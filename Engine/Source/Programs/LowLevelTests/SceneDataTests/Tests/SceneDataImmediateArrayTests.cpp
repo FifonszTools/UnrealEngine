@@ -232,6 +232,32 @@ TEST_CASE("SceneData::Immediate::IdReservedAfterTheCommitIsDirtyAtItsCommit", "[
 	Manager.EndUpdate();
 }
 
+TEST_CASE("SceneData::Immediate::CommitMarksOfALockedArrayGoToTheNextUpdate", "[SceneData][Immediate]")
+{
+	using namespace SceneData;
+	using namespace SceneData::Tests;
+
+	for (const EDirtyLockMode LockMode : { EDirtyLockMode::LockForUpdate, EDirtyLockMode::LockAndAccumulate })
+	{
+		FTestDomain Domain;
+		FTestManager Manager(Domain.LifetimeDomain, EAllocationMode::Deferred);
+		FTestManager::TDataArrayImmediate<int32> Values(Manager);
+
+		const FTestId Id = Manager.Allocate(0);
+		Values.Set(Id, 1);
+		Values.LockDirty(LockMode);
+
+		BeginUpdate(Manager);
+		REQUIRE(Manager.DirtyState.IsAdded(Id));
+		CHECK_FALSE(Values.IsDirty(Id));
+		Manager.EndUpdate();
+
+		BeginUpdate(Manager);
+		CHECK(Values.IsDirty(Id));
+		Manager.EndUpdate();
+	}
+}
+
 TEST_CASE("SceneData::Immediate::AnyAndAllYieldOnlyIdsWithAnElement", "[SceneData][Immediate]")
 {
 	using namespace SceneData;

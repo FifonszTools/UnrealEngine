@@ -1389,14 +1389,14 @@ public:
 			}
 		}
 
-		/** Deferred commit, Immediate members: every element of an id this commit added is dirty in this update, whether it was written before or after the reserve was committed. */
+		/** Deferred commit: marks the elements of added ids dirty, in the next update if the member's marks are locked. */
 		void MarkAddedElementsDirty(int32 MemberId, const FChunkBitMask& ElementMask)
 		{
 			if (AddedMask.IsEmpty())
 			{
 				return;
 			}
-			FHierarchicalDirtyMask& Mask = DirtyMasks[MemberId];
+			FHierarchicalDirtyMask& Mask = GetLockState(MemberId) == ELockState::Unlocked ? DirtyMasks[MemberId] : NextDirtyMasks[MemberId];
 			Mask.PadToNum(Owner->IdAllocator.GetMaxAllocatedIdChunked());
 			const FChunkBitMask& AddedBits = AddedMask.GetBits();
 			for (FChunkBitMask::FSetBitIterator ChunkIt(AddedMask.GetChunkSummary()); ChunkIt; ++ChunkIt)
@@ -1882,7 +1882,7 @@ enum class EMapping
 	 * No copy-on-write or parallel access.
 	 * Id views and filters yield committed ids, which include ids freed since the last commit: guard element access with Contains.
 	 * Num() and GetValidMask() count the elements of freed ids too, until the commit destructs them.
-	 * Only committed ids are marked dirty: every element of an id a commit adds is dirty in that update, whenever it was written, and dirty marks at ids the commit returns are cleared there.
+	 * Only committed ids are marked dirty: every element of an id a commit adds is dirty in that update, whenever it was written (the next one if its marks are locked), and dirty marks at ids the commit returns are cleared there.
 	 */
 	Immediate,
 	NUM
@@ -4036,8 +4036,7 @@ public:
 	bool HasDeferredAllocations() const
 	{
 		check(AllocationMode == EAllocationMode::Deferred);
-		FBaseAccessContext::FReadScope Scope(ResolveAccessContext(), AllocationResourceId);
-		return HasDeferredAllocationsInternal();
+		return ReadPendingState([this]() { return HasDeferredAllocationsInternal(); });
 	}
 
 	/**
@@ -4101,14 +4100,8 @@ public:
 	{
 		if (AllocationMode == EAllocationMode::Deferred)
 		{
-			FBaseAccessContext& AccessContext = ResolveAccessContext();
-			if (AccessContext.IsRoot() && IsInRenderingThread())
-			{
-				FBaseAccessContext::FReadScope Scope(AccessContext, AllocationResourceId);
-				return IsLiveIndexInternal(Id.GetIndex());
-			}
+			return ReadPendingState([this, Id]() { return IsLiveIndexInternal(Id.GetIndex()); });
 		}
-		ValidateAllocatorRead(EAllocatorRead::Pending);
 		return IsLiveIndexInternal(Id.GetIndex());
 	}
 
@@ -4699,6 +4692,20 @@ private:
 			ValidateDeferredAllocatorRead(Read);
 		}
 #endif
+	}
+
+	/** Pending-state read: syncs on the render thread's root context, validates elsewhere. */
+	template <typename ReadFunctionType>
+	SCENE_DATA_FORCEINLINE bool ReadPendingState(ReadFunctionType&& ReadFunction) const
+	{
+		FBaseAccessContext& AccessContext = ResolveAccessContext();
+		if (AccessContext.IsRoot() && IsInRenderingThread())
+		{
+			FBaseAccessContext::FReadScope Scope(AccessContext, AllocationResourceId);
+			return ReadFunction();
+		}
+		ValidateAllocatorRead(EAllocatorRead::Pending);
+		return ReadFunction();
 	}
 
 #if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
