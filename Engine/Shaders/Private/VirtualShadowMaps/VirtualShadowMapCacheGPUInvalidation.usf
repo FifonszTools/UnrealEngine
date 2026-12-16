@@ -229,8 +229,8 @@ void VSMResetInstanceStateCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex :
 		uint LastBit = uint(max(0, int(LastInstanceIdInWord) - int(LastInstanceInPrimitive)));
 		uint LastMask = 0xFFFFFFFFu >> LastBit;
 		uint Mask = FirstMask & LastMask;
-		InterlockedAnd(InOutViewInstanceState[WordIndex], Mask);
-		InterlockedAnd(InOutViewInstanceState[WordIndex + StateWordStride], Mask);
+		InterlockedAnd(InOutViewInstanceState[WordIndex], ~Mask);
+		InterlockedAnd(InOutViewInstanceState[WordIndex + StateWordStride], ~Mask);
 	}
 }
 

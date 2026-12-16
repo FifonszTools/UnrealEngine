@@ -2080,9 +2080,13 @@ void FVirtualShadowMapInvalidationSceneUpdater::PostGPUSceneUpdate(FRDGBuilder& 
 		for (SceneData::FPrimitiveId ScenePrimitiveId : PostUpdateChangeSet->AddedPrimitiveIds)
 		{
 			const FInstanceDataAllocation InstanceDataAllocation = InstanceDataAllocations[ScenePrimitiveId];
+			if (InstanceDataAllocation.NumInstanceSceneDataEntries <= 0)
+			{
+				continue;
+			}
 
 			int32 WordOffset = InstanceDataAllocation.InstanceSceneDataOffset / 32;
-			int32 NumWords = FMath::DivideAndRoundUp(InstanceDataAllocation.NumInstanceSceneDataEntries, 32);
+			int32 NumWords = FMath::DivideAndRoundUp((InstanceDataAllocation.InstanceSceneDataOffset % 32) + InstanceDataAllocation.NumInstanceSceneDataEntries, 32);
 			LoadBalancer.Add(WordOffset, NumWords, ScenePrimitiveId.Index);
 		}
 
