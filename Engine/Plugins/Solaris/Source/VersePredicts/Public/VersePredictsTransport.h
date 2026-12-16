@@ -60,6 +60,31 @@ public:
 
 	/** Server: fills OutHealth for Connection's open predicts streams; false without them. */
 	virtual bool ServerGetStreamsHealth(UNetConnection& Connection, FStreamsHealth& OutHealth) const = 0;
+
+	/** The send state of one rate group of a connection's predicts streams. */
+	struct FStreamGroupSendInfo
+	{
+		/** The position, among the predicts streams in their configured order, of the group's first stream: 0 is the definitions stream. */
+		int32 StreamGroup = 0;
+		float BytesPerSecond = 0.0f;
+		uint32 CreditBytes = 0U;
+		uint32 PacketsDelivered = 0U;
+		uint32 PacketsLost = 0U;
+		uint32 IndependentPacketsInFlight = 0U;
+		float RoundTripTimeSeconds = 0.0f;
+		float ConnectionPacketLossRatio = 0.0f;
+		float SmoothedRoundTripTimeSeconds = 0.0f;
+		float BaselineRoundTripTimeSeconds = 0.0f;
+		bool bCongested = false;
+		float DelaySeverity = 0.0f;
+		float LossSeverity = 0.0f;
+		bool bHeldBack = false;
+	};
+
+	/** Server: appends one entry per rate group of Connection's open predicts streams to OutGroups, in stream order; nothing without them. */
+	virtual void ServerGetStreamGroupSendInfos(UNetConnection& Connection, TArray<FStreamGroupSendInfo>& OutGroups) const
+	{
+	}
 };
 
 namespace UE::VersePredicts

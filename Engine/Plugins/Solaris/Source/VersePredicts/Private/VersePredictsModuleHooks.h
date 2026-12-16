@@ -5,6 +5,7 @@
 
 #include "VersePredictsTypes.h"
 #include "VersePredictsNetTypes.h"
+#include "VersePredictsTransport.h"
 
 class AVersePredictsClientConnection;
 class UNetConnection;
@@ -71,7 +72,11 @@ struct PredictsHooks
 	/** One VERSEPREDICTSSTATS line: the side, the node id and each counter of Stats as Name=number, separated by '|'. */
 	static FString FormatClientStatsLine(int32 NodeID, const FVersePredictsClientStats& Stats);
 	static FString FormatServerStatsLine(int32 NodeID, const FVersePredictsServerStats& Stats);
-	/** Logs the stats line of each client node whose session is still running, cut-off ones included, and of the server node, without changing any counter. A later session can reuse an ended one's node ID, so the ended session's line would read as the new one's. */
+#if WITH_ENGINE
+	/** One server VERSEPREDICTSSTREAMS line: the node id of a connection, the stream group and each value of Info as Name=number, separated by '|'. */
+	static FString FormatStreamsLine(int32 NodeID, const IVersePredictsStreamTransport::FStreamGroupSendInfo& Info);
+#endif
+	/** Logs the stats line of each client node whose session is still running, cut-off ones included, and of the server node, then the streams line of each stream group of each server connection, without changing any counter. A later session can reuse an ended one's node ID, so the ended session's line would read as the new one's. */
 	static void DumpStats();
 #endif
 };

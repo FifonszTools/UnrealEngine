@@ -5930,6 +5930,15 @@ FString PredictsHooks::FormatServerStatsLine(int32 NodeID, const FVersePredictsS
 		NodeID, NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded);
 }
 
+#if WITH_ENGINE
+FString PredictsHooks::FormatStreamsLine(int32 NodeID, const IVersePredictsStreamTransport::FStreamGroupSendInfo& Info)
+{
+	return FString::Printf(TEXT("VERSEPREDICTSSTREAMS|side=server|node=%d|stream=%d|BytesPerSecond=%.3f|CreditBytes=%u|DelaySeverity=%.6f|LossSeverity=%.6f|HeldBack=%d|Congested=%d|PacketsDelivered=%u|PacketsLost=%u|IndependentPacketsInFlight=%u|RoundTripTimeSeconds=%.6f|ConnectionPacketLossRatio=%.6f|SmoothedRoundTripTimeSeconds=%.6f|BaselineRoundTripTimeSeconds=%.6f"),
+		NodeID, Info.StreamGroup, Info.BytesPerSecond, Info.CreditBytes, Info.DelaySeverity, Info.LossSeverity, Info.bHeldBack ? 1 : 0, Info.bCongested ? 1 : 0, Info.PacketsDelivered, Info.PacketsLost, Info.IndependentPacketsInFlight,
+		Info.RoundTripTimeSeconds, Info.ConnectionPacketLossRatio, Info.SmoothedRoundTripTimeSeconds, Info.BaselineRoundTripTimeSeconds);
+}
+#endif
+
 void PredictsHooks::DumpStats()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(PredictsHooks::DumpStats);
@@ -5964,11 +5973,43 @@ void PredictsHooks::DumpStats()
 	{
 		UE_LOGF(LogVersePredicts, Display, "%ls", *FormatServerStatsLine(FVersePredictsNode::ServerID, Module.ReadServerStats()));
 	}
+#if WITH_ENGINE
+	const FVersePredictsReplication* Replication = GetServerReplication();
+	const IVersePredictsStreamTransport* Transport = UE::VersePredicts::GetStreamTransport();
+	if (!Replication || !Transport)
+	{
+		return;
+	}
+	TArray<TPair<int32, IVersePredictsStreamTransport::FStreamGroupSendInfo>> Lines;
+	Replication->ServerForEachStreamConnection([Transport, &Lines](UNetConnection& ParentConnection, const FVersePredictsReplication::FConnectionNodes& Nodes)
+	{
+		if (Nodes.IsEmpty())
+		{
+			return;
+		}
+		int32 NodeID = static_cast<int32>(Nodes[0]);
+		for (const FVersePredictsNode Node : Nodes)
+		{
+			NodeID = FMath::Min(NodeID, static_cast<int32>(Node));
+		}
+		TArray<IVersePredictsStreamTransport::FStreamGroupSendInfo> Groups;
+		Transport->ServerGetStreamGroupSendInfos(ParentConnection, Groups);
+		for (const IVersePredictsStreamTransport::FStreamGroupSendInfo& Group : Groups)
+		{
+			Lines.Emplace(NodeID, Group);
+		}
+	});
+	Lines.StableSort([](const TPair<int32, IVersePredictsStreamTransport::FStreamGroupSendInfo>& A, const TPair<int32, IVersePredictsStreamTransport::FStreamGroupSendInfo>& B) { return A.Key < B.Key; });
+	for (const TPair<int32, IVersePredictsStreamTransport::FStreamGroupSendInfo>& Line : Lines)
+	{
+		UE_LOGF(LogVersePredicts, Display, "%ls", *FormatStreamsLine(Line.Key, Line.Value));
+	}
+#endif
 }
 
 static FAutoConsoleCommand GVersePredictsDumpStatsCommand(
 	TEXT("Verse.Predicts.DumpStats"),
-	TEXT("Logs the <predicts> counters without resetting them: one VERSEPREDICTSSTATS line per client node whose session is still running and one for the server node of this process."),
+	TEXT("Logs the <predicts> counters without resetting them: one VERSEPREDICTSSTATS line per client node whose session is still running and one for the server node of this process, then one VERSEPREDICTSSTREAMS line per rate group of each server connection with open predicts streams, named by its lowest client node."),
 	FConsoleCommandDelegate::CreateStatic(&PredictsHooks::DumpStats));
 #endif
 

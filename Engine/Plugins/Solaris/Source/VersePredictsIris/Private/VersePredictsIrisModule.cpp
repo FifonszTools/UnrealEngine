@@ -127,6 +127,47 @@ namespace UE::VersePredicts::Private
 			return true;
 		}
 
+		virtual void ServerGetStreamGroupSendInfos(UNetConnection& Connection, TArray<FStreamGroupSendInfo>& OutGroups) const override
+		{
+			uint32 ConnectionId = 0;
+			UReplicationSystem* ReplicationSystem = GetConnectionReplicationSystem(Connection, ConnectionId);
+			if (!ReplicationSystem)
+			{
+				return;
+			}
+
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			const FName StreamNames[] = { DefinitionsDataStreamName, FieldsDataStreamName };
+			TArray<const FDataStreamIndependentSendInfo*, TInlineAllocator<UE_ARRAY_COUNT(StreamNames)>> SeenGroups;
+			for (int32 StreamIndex = 0; StreamIndex < UE_ARRAY_COUNT(StreamNames); ++StreamIndex)
+			{
+				const UDataStream* Stream = ReplicationSystem->GetDataStream(ConnectionId, StreamNames[StreamIndex]);
+				const FDataStreamIndependentSendInfo* SendInfo = (Stream && Stream->GetState() == UDataStream::EDataStreamState::Open) ? Stream->GetIndependentSendInfo() : nullptr;
+				if (!SendInfo || SeenGroups.Contains(SendInfo))
+				{
+					continue;
+				}
+				SeenGroups.Add(SendInfo);
+
+				FStreamGroupSendInfo& Group = OutGroups.AddDefaulted_GetRef();
+				Group.StreamGroup = StreamIndex;
+				Group.BytesPerSecond = SendInfo->BytesPerSecond;
+				Group.CreditBytes = SendInfo->CreditBytes;
+				Group.PacketsDelivered = SendInfo->PacketsDelivered;
+				Group.PacketsLost = SendInfo->PacketsLost;
+				Group.IndependentPacketsInFlight = SendInfo->IndependentPacketsInFlight;
+				Group.RoundTripTimeSeconds = SendInfo->RoundTripTimeSeconds;
+				Group.ConnectionPacketLossRatio = SendInfo->ConnectionPacketLossRatio;
+				Group.SmoothedRoundTripTimeSeconds = SendInfo->SmoothedRoundTripTimeSeconds;
+				Group.BaselineRoundTripTimeSeconds = SendInfo->BaselineRoundTripTimeSeconds;
+				Group.bCongested = SendInfo->bCongested;
+				Group.DelaySeverity = SendInfo->DelaySeverity;
+				Group.LossSeverity = SendInfo->LossSeverity;
+				Group.bHeldBack = SendInfo->bHeldBack;
+			}
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+		}
+
 	private:
 		static bool IsClosing(const UDataStream* Stream)
 		{

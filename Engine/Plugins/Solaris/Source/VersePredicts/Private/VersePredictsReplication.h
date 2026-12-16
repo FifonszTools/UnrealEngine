@@ -41,6 +41,10 @@ class FVersePredictsReplication
 	/** The client nodes of each parent connection: splitscreen players share theirs. */
 	using FConnectionNodes = TArray<FVersePredictsNode, TInlineAllocator<2>>;
 	const TMap<uint32, FConnectionNodes>& GetNodesByConnectionID() const { return NodesByConnectionID; }
+#if WITH_ENGINE
+	/** Server: calls Func with each open parent connection that has stream clients, and those clients. */
+	void ServerForEachStreamConnection(TFunctionRef<void(UNetConnection& ParentConnection, const FConnectionNodes& Nodes)> Func) const;
+#endif
 	uint32 GetClientConnectionId(FVersePredictsNode ClientNode) const
 	{
 		return ClientNode.IsValid() && ClientNode.Value < VersePredictsNet::Config::MaxClients ? ConnectionIdByNode[ClientNode.Value] : 0;

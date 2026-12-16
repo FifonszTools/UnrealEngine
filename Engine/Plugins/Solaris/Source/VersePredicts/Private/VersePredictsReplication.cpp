@@ -429,6 +429,20 @@ bool FVersePredictsReplication::IsClientConnection(FVersePredictsNode ClientNode
 	return Client && Connection && Client->Connection.Get() == Connection;
 }
 
+#if WITH_ENGINE
+void FVersePredictsReplication::ServerForEachStreamConnection(TFunctionRef<void(UNetConnection& ParentConnection, const FConnectionNodes& Nodes)> Func) const
+{
+	for (const TPair<uint32, FStreamConnection>& Pair : StreamConnections)
+	{
+		UNetConnection* NetConnection = Pair.Value.NetConnection.Get();
+		if (NetConnection && NetConnection->GetConnectionState() != USOCK_Closed)
+		{
+			Func(*NetConnection, Pair.Value.Nodes);
+		}
+	}
+}
+#endif
+
 UNetConnection* FVersePredictsReplication::GetClientConnection(FVersePredictsNode ClientNode)
 {
 	FClientInfo* Client = AllClients.Find(ClientNode);
