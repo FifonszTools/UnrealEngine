@@ -369,13 +369,6 @@ static bool MobileUsesPerspectiveCorrectShadowPermutation(EShaderPlatform Shader
 	return bMobileEnableMovableSpotlightShadows;
 }
 
-static TAutoConsoleVariable<int32> CVarDetectVertexShaderLayerAtRuntime(
-	TEXT("r.Shadow.DetectVertexShaderLayerAtRuntime"),
-	0,
-	TEXT("Forces the compilation of the vslayer shader permutation even if the platform (RHI) does not declare compile-time support through RHISupportsVertexShaderLayer.")
-	TEXT("Enabled by default for windows/SM5 as DX11 almost universally supports this at runtime."),
-	ECVF_ReadOnly | ECVF_RenderThreadSafe);
-
 enum class EShadowDepthShaderMode
 {
 	PerspectiveCorrect,
@@ -419,10 +412,8 @@ static constexpr EShadowDepthType GetShadowDepthTypesThatRequirePS()
 // TODO: Cache result for current platform...?
 EShadowDepthType GetPlatformSupportedShadowDepthTypes(EShaderPlatform Platform)
 {
-	// Compile VS layer permutation if RHI supports it unconditionally OR we have forced it on (default for DX11&12 at SM5)
-	static FShaderPlatformCachedIniValue<bool> DetectVertexShaderLayerRuntimeIniValue(TEXT("r.Shadow.DetectVertexShaderLayerAtRuntime"));
-	const bool bShouldCompileVSLayer = RHISupportsVertexShaderLayer(Platform) || DetectVertexShaderLayerRuntimeIniValue.Get(Platform) != 0;
-	
+	const bool bShouldCompileVSLayer = RHISupportsVertexShaderLayer(Platform);
+
 	EShadowDepthType Types = EShadowDepthType::None;
 
 	if (!IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM5))
@@ -1038,7 +1029,7 @@ void FProjectedShadowInfo::CopyCachedShadowMap(
 				else
 	#endif
 				{
-					check((RHISupportsVertexShaderLayer(SceneRenderer->ShaderPlatform) && GRHISupportsArrayIndexFromAnyShader));
+					check(DoesRuntimeSupportOnePassPointLightShadows(SceneRenderer->ShaderPlatform));
 					TShaderMapRef<TScreenVSForGS<true>> VertexShader(View.ShaderMap);
 					GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
 					ScreenVertexShader = VertexShader;
@@ -2069,7 +2060,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 	// Render non-VSM shadows
 	RenderShadowDepthMapAtlases(GraphBuilder);
 
-	const bool bUseGeometryShader = !GRHISupportsArrayIndexFromAnyShader;
+	const bool bUseGeometryShader = !DoesRuntimeSupportOnePassPointLightShadows(ShaderPlatform);
 
 	for (int32 CubemapIndex = 0; CubemapIndex < SortedShadowsForShadowDepthPass.ShadowMapCubemaps.Num(); CubemapIndex++)
 	{

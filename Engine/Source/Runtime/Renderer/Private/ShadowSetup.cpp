@@ -4803,7 +4803,7 @@ void ComputeWholeSceneShadowCacheModes(
 	FShadowSceneExtension& ShadowSceneExtension = Scene->GetExtension<FShadowSceneExtension>();
 
 	if (GCacheWholeSceneShadows 
-		&& (!bCubeShadowMap || RHISupportsGeometryShaders(GShaderPlatformForFeatureLevel[Scene->GetFeatureLevel()]) || (RHISupportsVertexShaderLayer(Scene->GetShaderPlatform()) && GRHISupportsArrayIndexFromAnyShader)))
+		&& (!bCubeShadowMap || RHISupportsGeometryShaders(GShaderPlatformForFeatureLevel[Scene->GetFeatureLevel()]) || DoesRuntimeSupportOnePassPointLightShadows(Scene->GetShaderPlatform())))
 	{
 		TArray<FCachedShadowMapData>* CachedShadowMapDatas = ShadowSceneExtension.GetCachedShadowMapDatas(LightSceneInfo->Id);
 

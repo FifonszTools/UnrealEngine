@@ -783,7 +783,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GMaxShadowDepthBufferSizeY = GMaxTextureDimensions;
 #endif
 
-    if(MTLDevice->supportsFamily(MTL::GPUFamilyApple6))
+    if(MTLDevice->supportsFamily(MTL::GPUFamilyApple5))
     {
         GRHISupportsArrayIndexFromAnyShader = true;
     }

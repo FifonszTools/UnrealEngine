@@ -2149,10 +2149,9 @@ RENDERCORE_API bool AreBufferSRVsAlwaysCreatedByDefault(EShaderPlatform ShaderPl
 
 RENDERCORE_API bool DoesRuntimeSupportOnePassPointLightShadows(EShaderPlatform Platform)
 {
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Shadow.DetectVertexShaderLayerAtRuntime"));
-
-	return (RHISupportsVertexShaderLayer(Platform)
-		|| (CVar && CVar->GetValueOnAnyThread() != 0 && GRHISupportsArrayIndexFromAnyShader != 0));
+	// A RuntimeDependent platform compiles the shaders, the device may still be unable to write the layer from a vertex shader
+	const ERHIFeatureSupport Support = FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderLayer(Platform);
+	return Support == ERHIFeatureSupport::RuntimeGuaranteed || (Support == ERHIFeatureSupport::RuntimeDependent && GRHISupportsArrayIndexFromAnyShader);
 }
 
 bool IsForwardShadingEnabled(const FStaticShaderPlatform Platform)
