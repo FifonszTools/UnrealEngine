@@ -222,9 +222,12 @@ namespace uba
 			createInfo.memWatchdog = false;
 			Scheduler scheduler(createInfo);
 
+			StringBuffer<> testApp;
+			GetTestAppPath(logger, testApp);
+
 			ProcessStartInfo processInfo;
-			processInfo.application = GetSystemApplication();
-			processInfo.arguments = GetSystemArguments();
+			processInfo.application = testApp.data;
+			processInfo.arguments = TC("sleep=10");
 			processInfo.workingDir = workingDir;
 			processInfo.description = TC("Memory kill return");
 			EnqueueProcessInfo enqueueInfo(processInfo);
