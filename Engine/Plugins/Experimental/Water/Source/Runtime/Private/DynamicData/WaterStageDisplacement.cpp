@@ -293,8 +293,8 @@ const FWaterStageType& FWaterStageDisplacement::StaticType()
 }
 
 FWaterDisplacementInputDispatchData::FWaterDisplacementInputDispatchData(
-	const FWaterInputGenerateData& InGenerateData, const FWaterZoneStaticInfo& InZoneInfo, const FWaterGlobalStaticInfo& InGlobalInfo, int32 InZoneIndex)
-	: FWaterInputDispatchData(GetWaterStageTypeId<FStageType>()), GenerateData(InGenerateData), ZoneInfo(InZoneInfo), GlobalInfo(InGlobalInfo), ZoneIndex(InZoneIndex)
+	const FWaterInputGenerateData& InGenerateData, const FWaterZoneStaticInfo& InZoneInfo, const FWaterGlobalStaticInfo& InGlobalInfo, int32 InZoneIndex, FWaterFFTCache& InFFTCache)
+	: FWaterInputDispatchData(GetWaterStageTypeId<FStageType>()), GenerateData(InGenerateData), ZoneInfo(InZoneInfo), GlobalInfo(InGlobalInfo), ZoneIndex(InZoneIndex), FFTCache(InFFTCache)
 {
 }
 
@@ -401,7 +401,7 @@ void FWaterStageDisplacement::Render_RenderThread(FRDGBuilder& GraphBuilder, con
 		return;
 	}
 
-	FFrame* Frame = GraphBuilder.AllocObject<FFrame>();
+	FFrame* Frame = GraphBuilder.AllocObject<FFrame>(Context.GetFFTCache());
 	Frame->DisplacementAtlas = DisplacementAtlas.Get();
 	Frame->NormalsAtlas = NormalsAtlas.Get();
 	Frame->Render_RT(GraphBuilder, Context, ZoneViewVisibility);
@@ -664,9 +664,9 @@ void FWaterStageDisplacement::FFrame::PrepareInputs_RT(FRDGBuilder& InGraphBuild
 	}
 
 	// Each input binds its own zone's static info (one input only ever affects one zone).
-	auto MakeDispatch = [&GenerateData, &InWaterStaticInfo](const FWaterInputProxy& Input)
+	auto MakeDispatch = [&GenerateData, &InWaterStaticInfo, &Cache = FFTCache](const FWaterInputProxy& Input)
 	{
-		return FWaterDisplacementInputDispatchData(GenerateData, InWaterStaticInfo.GetZone(Input.GetZoneIndex()), InWaterStaticInfo.Global, Input.GetZoneIndex());
+		return FWaterDisplacementInputDispatchData(GenerateData, InWaterStaticInfo.GetZone(Input.GetZoneIndex()), InWaterStaticInfo.Global, Input.GetZoneIndex(), Cache);
 	};
 
 	// Prepare each surviving input before culling its tiles and generating displacement.
@@ -709,9 +709,9 @@ void FWaterStageDisplacement::FFrame::GeneratePhase_RT(FRDGBuilder& InGraphBuild
 	FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
 	GenerateData.PageKind = PageKind;
 
-	auto MakeDispatch = [&GenerateData, &InWaterStaticInfo](const FWaterInputProxy& Input)
+	auto MakeDispatch = [&GenerateData, &InWaterStaticInfo, &Cache = FFTCache](const FWaterInputProxy& Input)
 	{
-		return FWaterDisplacementInputDispatchData(GenerateData, InWaterStaticInfo.GetZone(Input.GetZoneIndex()), InWaterStaticInfo.Global, Input.GetZoneIndex());
+		return FWaterDisplacementInputDispatchData(GenerateData, InWaterStaticInfo.GetZone(Input.GetZoneIndex()), InWaterStaticInfo.Global, Input.GetZoneIndex(), Cache);
 	};
 
 	if (PageKind == EWaterPageKind::Shape)

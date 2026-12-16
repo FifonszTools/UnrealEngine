@@ -18,6 +18,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FWaterWaveFoamParameters, )
 	SHADER_PARAMETER(float, FoamTexelSize)
 	SHADER_PARAMETER(float, FoamGenerationAmount)
 	SHADER_PARAMETER(float, FoamPinchThreshold)
+	SHADER_PARAMETER(float, FoamVarianceScale)
 END_SHADER_PARAMETER_STRUCT()
 
 /** Wave evaluation resources shared by displacement and foam; only displacement dispatches expose atlas writes. */
@@ -32,6 +33,7 @@ struct FWaterWaveInputContext
 	const FWaterDataAtlasData* NormalsAtlas = nullptr;
 	const FWaterGlobalStaticInfo* Global = nullptr;
 	const FWaterZoneStaticInfo* Zone = nullptr;
+	FWaterFFTCache* FFTCache = nullptr;
 
 	/** Bind addressing and bounds without allocating any foam resources for a displacement dispatch. */
 	template <typename ParameterType>

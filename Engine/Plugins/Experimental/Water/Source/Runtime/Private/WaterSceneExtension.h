@@ -11,6 +11,8 @@
 
 class FSceneInterface;
 class FSceneView;
+class FWaterFFTCache;
+class FWaterFFTSlopeVarianceCache;
 class FWaterInputsProxy;
 class FWaterInputProxy;
 
@@ -119,6 +121,9 @@ private:
 		/** A family can use water info even when none of its views drive simulation. */
 		bool bHasWaterViews = false;
 
+		/** Owned by the render graph and borrowed between preparation and generation. */
+		FWaterFFTCache* FFTCache = nullptr;
+
 		/** Only these views drive atlas residency, culling and generation for this family. */
 		TArray<const FSceneView*, TInlineAllocator<4>> WriterViews;
 	};
@@ -128,6 +133,9 @@ private:
 
 	/** Keeps each component proxy registered until the component replaces or removes it. */
 	TMap<uint64, FWaterInputHandle> AuthoredInputHandles;
+
+	/** Slope statistics survive render graphs and are shared by inputs with the same spectrum. */
+	TUniquePtr<FWaterFFTSlopeVarianceCache> FFTSlopeVarianceCache;
 
 	FWaterStaticInfoData StaticInfo;
 

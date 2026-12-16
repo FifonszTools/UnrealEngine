@@ -1,0 +1,23 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#define TWO_PI (2.0f * PI)
+
+// Complex = x + iy, where x and y are both real (floats) and i = sqrt(-1).
+typedef float2 Complex;
+
+// Gravity in m/s^2; this shader works in meters, unlike the cm/s^2 Gerstner path.
+float InGravity;
+
+float DeepDispersion(float k)
+{
+	return sqrt(abs(InGravity * k));
+}
+
+void DeepDispersion(float k, out float w, out float dwdk)
+{
+	w = DeepDispersion(k);
+	dwdk = InGravity / (2.0f * w);
+}

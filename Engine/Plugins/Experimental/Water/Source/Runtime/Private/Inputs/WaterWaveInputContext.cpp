@@ -12,6 +12,7 @@ FWaterWaveInputContext::FWaterWaveInputContext(const FWaterInputDispatchData& Di
 		NormalsAtlas = Foam->NormalsAtlas;
 		Global = &Foam->Context.GetStaticInfo().Global;
 		Zone = &Foam->Context.GetStaticInfo().GetZone(Foam->ZoneIndex);
+		FFTCache = &Foam->Context.GetFFTCache();
 	}
 	else
 	{
@@ -22,6 +23,7 @@ FWaterWaveInputContext::FWaterWaveInputContext(const FWaterInputDispatchData& Di
 		NormalsAtlas = Displacement->NormalsAtlasData.IsSet() ? &Displacement->NormalsAtlasData.GetValue() : nullptr;
 		Global = &Data.GlobalInfo;
 		Zone = &Data.ZoneInfo;
+		FFTCache = &Data.FFTCache;
 	}
 }
 
@@ -38,5 +40,6 @@ FWaterWaveFoamParameters FWaterWaveInputContext::MakeFoamParameters(FRDGBuilder&
 	Parameters.FoamTexelSize = Target.WorldExtent / Target.Resolution;
 	Parameters.FoamGenerationAmount = Strength * Foam->GenerationStrength * Foam->DeltaTime;
 	Parameters.FoamPinchThreshold = Foam->PinchThreshold;
+	Parameters.FoamVarianceScale = Foam->UnresolvedVarianceScale;
 	return Parameters;
 }

@@ -9,13 +9,13 @@
 #include "DynamicData/WaterDataAtlasTypes.h"
 #include "DynamicData/WaterInputsProxy.h"
 
-FWaterGenerationContext::FWaterGenerationContext(TConstArrayView<const FSceneView*> InWriterViews, const FWaterStaticInfoData& InStaticInfo,
-	TConstArrayView<FWaterAtlasViewParams> InViewParams,
-	TSharedPtr<FWaterInputsProxy> InInputs, FWaterSceneExtension& InScene, EPhase InPhase)
+FWaterGenerationContext::FWaterGenerationContext(TConstArrayView<const FSceneView*> InWriterViews, const FWaterStaticInfoData& InStaticInfo, TConstArrayView<FWaterAtlasViewParams> InViewParams,
+	TSharedPtr<FWaterInputsProxy> InInputs, FWaterFFTCache& InFFTCache, FWaterSceneExtension& InScene, EPhase InPhase)
 	: WriterViews(InWriterViews)
 	, ViewParams(InViewParams)
 	, StaticInfo(InStaticInfo)
 	, Inputs(MoveTemp(InInputs))
+	, FFTCache(InFFTCache)
 	, Scene(InScene)
 	, Phase(InPhase)
 {

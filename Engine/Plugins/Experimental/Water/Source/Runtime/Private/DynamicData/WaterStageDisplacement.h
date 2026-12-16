@@ -61,7 +61,8 @@ struct FWaterDisplacementViewData
 struct FWaterDisplacementInputDispatchData : FWaterInputDispatchData
 {
 	using FStageType = FWaterStageDisplacement;
-	FWaterDisplacementInputDispatchData(const FWaterInputGenerateData& InGenerateData, const FWaterZoneStaticInfo& InZoneInfo, const FWaterGlobalStaticInfo& InGlobalInfo, int32 InZoneIndex);
+
+	FWaterDisplacementInputDispatchData(const FWaterInputGenerateData& InGenerateData, const FWaterZoneStaticInfo& InZoneInfo, const FWaterGlobalStaticInfo& InGlobalInfo, int32 InZoneIndex, FWaterFFTCache& InFFTCache);
 
 	const FWaterInputGenerateData& GenerateData;
 	// Static water info of the input's zone; not ready (null texture) while that zone streams in.
@@ -69,6 +70,7 @@ struct FWaterDisplacementInputDispatchData : FWaterInputDispatchData
 	// Water time, shared by all zones.
 	const FWaterGlobalStaticInfo& GlobalInfo;
 	int32 ZoneIndex = INDEX_NONE;
+	FWaterFFTCache& FFTCache;
 };
 
 /** Explicitly configured displacement stage; graph-owned working state is isolated per generating family. */
@@ -138,6 +140,8 @@ private:
 
 	struct FFrame
 	{
+		explicit FFrame(FWaterFFTCache& InFFTCache) : FFTCache(InFFTCache) {}
+
 		/** Orchestrate this family: populate view and query pages, generate both atlases, then queue readbacks. */
 		void Render_RT(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, TConstArrayView<FWaterZoneViewVisibility> ZoneViewVisibility);
 
@@ -187,6 +191,8 @@ private:
 		// Input-bearing zones and the zones surviving CPU input culling for the deferred normals pass.
 		TArray<FWaterZoneCullBounds, TInlineAllocator<4>> CullZones;
 		TArray<int32, TInlineAllocator<4>> VisibleZoneIndices;
+
+		FWaterFFTCache& FFTCache;
 	};
 
 	TUniquePtr<FWaterDataAtlas> DisplacementAtlas;

@@ -1,0 +1,121 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "/Engine/Private/Common.ush"
+#include "WaterFFTSpectrumModel.ush"
+
+#ifndef SINGLE_CASCADE
+#define SINGLE_CASCADE 0
+#endif
+
+float2 InInvDomainSize01;
+
+// Per-cascade inner (long-wave) cutoff multiplier. 0 = last cascade (no inner cutoff).
+float2 InInnerCutoffMult01;
+
+// The active set can start above rung zero. Use the absolute rung for stable phases and the local index for the finest cascade's cutoff.
+uint InFirstRung;
+uint InPairStartIndex;
+
+uint WangHash(uint Seed)
+{
+	Seed = (Seed ^ 61) ^ (Seed >> 16);
+	Seed *= 9;
+	Seed = Seed ^ (Seed >> 4);
+	Seed *= 0x27d4eb2d;
+	Seed = Seed ^ (Seed >> 15);
+	return Seed;
+}
+
+uint Rand(inout uint Seed)
+{
+	// Xorshift algorithm from George Marsaglia's paper
+	Seed ^= (Seed << 13);
+	Seed ^= (Seed >> 17);
+	Seed ^= (Seed << 5);
+	return Seed;
+}
+
+float RandFloat(inout uint Seed)
+{
+	return Rand(Seed) / 4294967296.0f;
+}
+
+// https://www.alanzucconi.com/2015/09/16/how-to-sample-from-a-gaussian-distribution/
+float2 RandGauss2(inout uint Seed)
+{
+	float U1 = RandFloat(Seed);
+	float U2 = RandFloat(Seed);
+	U1 = max(U1, 1e-6f);
+
+	float2 SinCos;
+	sincos(TWO_PI * U2, SinCos.x, SinCos.y);
+
+	return sqrt(-2.0f * log(U1)) * SinCos;
+}
+
+RWTexture2D<float4> OutH0_0;
+RWTexture2D<float4> OutH0_1;
+
+float4 ComputeH0(int2 Coord, float InvDomainSizeM, uint ModeIndex, float InnerCutoffMult, uint CascadeIndex)
+{
+	const float2 k = TWO_PI * Coord * InvDomainSizeM;
+	const float kMag = length(k);
+
+	if (kMag < 0.0001f)
+	{
+		return 0.0;
+	}
+
+	float w, dwdk;
+	DeepDispersion(kMag, w, dwdk);
+
+	const float CosTheta = k.x / kMag;
+	float DeltaS = SampleSpectrum(w) * DirectionalSpreading(CosTheta);
+
+	const float dK = TWO_PI * InvDomainSizeM;
+	DeltaS *= (dK * dK) * dwdk / kMag;
+
+	// Each mode carries its displacement in cm. Both FFT passes sum these contributions without further scaling.
+	const float PowerFilter = WaterSpectrumPowerFilter(length(Coord), kMag, InnerCutoffMult, CascadeIndex);
+	const float AmplitudeCm = 100.0f * sqrt(abs(DeltaS) * 2.0f * PowerFilter);
+
+	uint Seed = WangHash(ModeIndex + WangHash((InFirstRung + CascadeIndex) * 2654435761u));
+	const float2 RandGaussValues = RandGauss2(Seed);
+	float AmpPos = RandGaussValues.x * AmplitudeCm;
+	float AmpNeg = RandGaussValues.y * AmplitudeCm;
+
+	const float ReverseWeight = lerp(0.3, 1.0, 1.0 - InWindAlignment * InWindAlignment);
+	if (k.x < 0.0)
+	{
+		AmpPos *= ReverseWeight;
+	}
+	else
+	{
+		AmpNeg *= ReverseWeight;
+	}
+
+	const float PhasePos = RandFloat(Seed) * TWO_PI;
+	const float PhaseNeg = RandFloat(Seed) * TWO_PI;
+
+	const float4 H0 = float4(AmpPos * Complex(cos(PhasePos), -sin(PhasePos)), AmpNeg * Complex(cos(PhaseNeg), -sin(PhaseNeg)));
+	return clamp(H0, -MaxHalfFloat, MaxHalfFloat);
+}
+
+[numthreads(8, 8, 1)]
+void MainCS(const uint2 GlobalThreadID : SV_DispatchThreadID)
+{
+	const int2 Coord = int2(GlobalThreadID) - InResolution / 2;
+
+	// Keep the original 256x256 seed indices for shared modes. Extra modes use a disjoint range.
+	const int SeedGridSize = 256;
+	const uint2 SeedCoord = uint2(Coord + SeedGridSize / 2);
+	const uint ModeIndex = all(SeedCoord < SeedGridSize)
+		? SeedCoord.y * SeedGridSize + SeedCoord.x
+		: SeedGridSize * SeedGridSize + GlobalThreadID.y * InResolution + GlobalThreadID.x;
+
+	OutH0_0[GlobalThreadID] = ComputeH0(Coord, InInvDomainSize01[0], ModeIndex, InInnerCutoffMult01[0], InPairStartIndex);
+#if !SINGLE_CASCADE
+	OutH0_1[GlobalThreadID] = ComputeH0(Coord, InInvDomainSize01[1], ModeIndex, InInnerCutoffMult01[1], InPairStartIndex + 1);
+#endif
+}

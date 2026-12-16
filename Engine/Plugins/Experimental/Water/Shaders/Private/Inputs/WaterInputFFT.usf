@@ -1,0 +1,405 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "../DynamicData/WaterPageHashTable.ush"
+#include "../DynamicData/WaterPageCoord.ush"
+#include "../WaterCommon.ush"
+
+#include "/Engine/Private/Common.ush"
+#include "/Plugin/Water/Shared/WaterFFTRoughnessDefinitions.h"
+
+// Values must match EWaterWaveDirectionMode (WaterCommon.h).
+#define DIRECTION_MODE_DIRECTIONAL 0
+#define DIRECTION_MODE_RADIAL 1
+#define DIRECTION_MODE_DIRECTIONTEXTURE 2
+#define DIRECTION_MODE_SPLINE 3
+#define DIRECTION_MODE_FLOWALIGNED 4
+
+#define PI2 (2.0f * PI)
+
+Buffer<uint> InPageIndicesPerInput;
+Buffer<uint> InSlotToAtlasPage;
+uint InPageListIndex;
+uint InPageListStride;
+
+StructuredBuffer<uint4> InHashTablePayload;
+
+Texture2D<float4> InFFTWaves_0;
+Texture2D<float4> InFFTWaves_1;
+Texture2D<float4> InFFTWaves_2;
+Texture2D<float4> InFFTWaves_3;
+Texture2D<float> InFFTVariance;
+float2 InFFTVarianceLookup; // log2 footprint origin (cm), sample count
+// The normals ladder sets the resolved bandwidth even when writing the coarser shape atlas.
+float3 InRoughnessNormalsConfig; // anchor extent, clipmap res (0 = disabled), usable page res
+float4 InRoughnessNormalsAnchors[WATER_MAX_ANCHOR_LODS];
+float4 InFFTInvDomainSizes;  // one entry per cascade (1/cm)
+// Per cascade: log2(0.25 * TexRes / DomainSize). SampleLevel mip = log2(TexelWidth) + bias.
+float4 InFFTLodBiases;
+// Each square FFT texture has a full mip chain. Skipped cascades bind a 1x1 texture with last mip 0.
+uint4 InFFTLastMips;
+SamplerState InFFTSampler;
+
+Texture2D<float2> InDirectionTexture;
+SamplerState InDirectionTextureSampler;
+
+// Grid center in wave space, indexed by cascade, heading and grid LOD.
+StructuredBuffer<float2> InGridPhaseOffsets;
+// .xy = direction (DIRECTIONAL mode) or RWS origin (RADIAL mode); .w = direction sign
+float4 InTargetPositionAndDirection;
+float InPageExtentLOD0;
+uint InPageResTotal;
+uint InFirstCascade;
+#if WATER_INPUT_FOAM
+uint InIsLastCascadeBatch;
+float InFoamChopSquared;
+RWStructuredBuffer<float4> FoamDerivatives;
+#endif
+// Pages per ring side of the ladder this phase writes (shape ClipmapRes or NormalsLadder.ClipmapRes), for
+// the ring-edge footprint/step blend in GetTexelSizeWithLOD.
+float InPageLadderClipmapRes;
+
+Texture2DArray<float4> InWaterInfoTexture; // One slice per view
+float2 InWaterInfoTextureSize;
+// Per-slice XY coverage windows, atlas snapshot translated space.
+float4 InWaterInfoAABBsViewRelative[WATER_INFO_MAX_SLICES];
+uint InWaterInfoNumSlices;
+float2 InWaterInfoHeightExtent;
+float InWaterInfoGroundZMin;
+// 0 when no water info texture is bound, so decoded flow velocity is 0.
+float InMaxFlowVelocity;
+
+#if WATER_INPUT_FOAM
+#include "WaterWaveFoam.ush"
+#include "WaterInputBounds.ush"
+#else
+#include "WaterInputCommon.ush"
+#endif
+
+static const float AngleDelta = PI2 / WATER_NUM_BRACKETS;
+static const float2x2 RotateByAngleDelta = float2x2(cos(AngleDelta), -sin(AngleDelta), sin(AngleDelta), cos(AngleDelta));
+
+// Blend two fixed headings to vary direction without distorting the wave field.
+void Bracketing(float2 InNormal, out float2 OutAxis0, out float2 OutAxis1, out float OutBlendAlpha, out uint OutBracketIndex0)
+{
+	// Heading angle of the original vector field direction. atan2 returns [-PI, PI], so adding
+	// PI2 keeps Angle >= 0 and the bracket index below stays non-negative (unsigned modulus).
+	float Angle = atan2(InNormal.y, InNormal.x) + PI2;
+
+	// Snap to nearest bracket; use pre-modulo value for Angle0 to avoid 2pi wrap error in Fractional.
+	const uint TInt = (uint)(Angle / AngleDelta);
+	OutBracketIndex0 = TInt % WATER_NUM_BRACKETS;
+	float Angle0 = TInt * AngleDelta;
+	float Fractional = Angle - Angle0;
+
+	sincos(Angle0, OutAxis0.y, OutAxis0.x);
+
+	OutAxis1 = mul(RotateByAngleDelta, OutAxis0);
+
+	OutBlendAlpha = Fractional / AngleDelta;
+}
+
+#if WATER_FFT_MANUAL_FILTERING
+// Float-precision filtering avoids hardware interpolation steps being amplified by fine-scale normal reconstruction.
+float3 SampleFFTManualBilinear(Texture2D<float4> WaveTex, float2 UV, uint Mip, uint MipSize)
+{
+	const float2 TexelPosition = frac(UV) * float(MipSize) - 0.5f;
+	const int2 TexelBase = int2(floor(TexelPosition));
+	const float2 Weight = frac(TexelPosition);
+	const int Size = int(MipSize);
+
+	// Wrapped UVs put TexelBase in [-1, Size - 1], so each neighbour needs at most one wrap.
+	const int2 Coords00 = select(TexelBase < 0, TexelBase + Size, TexelBase);
+	const int2 Coords11 = select(Coords00 + 1 >= Size, int2(0, 0), Coords00 + 1);
+	const float3 Sample00 = WaveTex.Load(int3(Coords00, Mip)).xyz;
+	const float3 Sample10 = WaveTex.Load(int3(Coords11.x, Coords00.y, Mip)).xyz;
+	const float3 Sample01 = WaveTex.Load(int3(Coords00.x, Coords11.y, Mip)).xyz;
+	const float3 Sample11 = WaveTex.Load(int3(Coords11, Mip)).xyz;
+	return lerp(lerp(Sample00, Sample10, Weight.x), lerp(Sample01, Sample11, Weight.x), Weight.y);
+}
+
+float3 SampleFFTManualTrilinear(Texture2D<float4> WaveTex, float2 UV, float Lod, uint LastMip)
+{
+	const float ClampedLod = clamp(Lod, 0.0f, float(LastMip));
+	const uint Mip0 = uint(floor(ClampedLod));
+	const uint Mip1 = min(Mip0 + 1u, LastMip);
+	const float MipWeight = frac(ClampedLod);
+	const uint Size0 = 1u << (LastMip - Mip0);
+	const float3 Sample0 = SampleFFTManualBilinear(WaveTex, UV, Mip0, Size0);
+	if (MipWeight == 0.0f)
+	{
+		return Sample0;
+	}
+
+	const uint Size1 = 1u << (LastMip - Mip1);
+	const float3 Sample1 = SampleFFTManualBilinear(WaveTex, UV, Mip1, Size1);
+	return lerp(Sample0, Sample1, MipWeight);
+}
+#endif
+
+float3 SampleCascade(Texture2D<float4> WaveTex, uint Slot, uint PhaseIndex, float2 LocalUV, float TexelWidthLog2, float WaterDepth)
+{
+	const uint NumHeadings = DIRECTION_MODE == DIRECTION_MODE_DIRECTIONAL ? 1u : WATER_NUM_BRACKETS;
+	const uint OffsetIndex = (InFirstCascade + Slot) * NumHeadings * WATER_MAX_ANCHOR_LODS + PhaseIndex;
+	const float2 UV = LocalUV + InGridPhaseOffsets[OffsetIndex];
+	const float InvDomainSize = InFFTInvDomainSizes[Slot];
+	const float Lod = TexelWidthLog2 + InFFTLodBiases[Slot];
+#if WATER_FFT_MANUAL_FILTERING
+	float3 Disp = SampleFFTManualTrilinear(WaveTex, UV * InvDomainSize, Lod, InFFTLastMips[Slot]);
+#else
+	float3 Disp = WaveTex.SampleLevel(InFFTSampler, UV * InvDomainSize, Lod).xyz;
+#endif
+
+	// The average wavelength is approximately one sixteenth of the domain size.
+	return Disp * lerp(0.4f, 1.0f, saturate(32.0f * WaterDepth * InvDomainSize - 1.0f));
+}
+
+float3 OceanWaves(const float2 PrimaryDir, const float2 PosGridLocalXY, const uint LodIndex, const uint BracketIndex, const float WaterDepth, const float TexelWidthLog2)
+{
+	float3 Disp = 0.0;
+
+	const float2 U = PrimaryDir;
+	const float2 V = float2(-U.y, U.x);
+	const float2 LocalUV = float2(dot(PosGridLocalXY, U), dot(PosGridLocalXY, V));
+	const uint PhaseIndex = BracketIndex * WATER_MAX_ANCHOR_LODS + LodIndex;
+
+	Disp += SampleCascade(InFFTWaves_0, 0u, PhaseIndex, LocalUV, TexelWidthLog2, WaterDepth);
+
+#if NUM_FFT_CASCADES >= 2
+	Disp += SampleCascade(InFFTWaves_1, 1u, PhaseIndex, LocalUV, TexelWidthLog2, WaterDepth);
+#endif
+
+#if NUM_FFT_CASCADES >= 3
+	Disp += SampleCascade(InFFTWaves_2, 2u, PhaseIndex, LocalUV, TexelWidthLog2, WaterDepth);
+#endif
+
+#if NUM_FFT_CASCADES >= 4
+	Disp += SampleCascade(InFFTWaves_3, 3u, PhaseIndex, LocalUV, TexelWidthLog2, WaterDepth);
+#endif
+
+	// Rotate the displacements into the target frame.
+	Disp.xy = Disp.x * U + Disp.y * V;
+
+	return Disp;
+}
+
+float3 OceanWavesBracketed(const float2 PrimaryDir, const float2 PosGridLocalXY, const uint LodIndex, const float WaterDepth, const float TexelWidthLog2)
+{
+	float2 OutAxis0, OutAxis1;
+	float OutBlendAlpha;
+	uint BracketIndex0;
+	Bracketing(PrimaryDir, OutAxis0, OutAxis1, OutBlendAlpha, BracketIndex0);
+	const uint BracketIndex1 = (BracketIndex0 + 1) % WATER_NUM_BRACKETS;
+
+	// Needed as linear blend can be visible in reflections.
+	OutBlendAlpha = smoothstep(0., 1.0, OutBlendAlpha);
+
+	return lerp(OceanWaves(OutAxis0, PosGridLocalXY, LodIndex, BracketIndex0, WaterDepth, TexelWidthLog2), OceanWaves(OutAxis1, PosGridLocalXY, LodIndex, BracketIndex1, WaterDepth, TexelWidthLog2), OutBlendAlpha);
+}
+
+float3 WaveField(const float2 OceanWaveDir, const float2 PosGridLocalXY, const uint LodIndex, const float WaterDepth, const float TexelWidthLog2)
+{
+#if DIRECTION_MODE == DIRECTION_MODE_DIRECTIONAL
+	return OceanWaves(OceanWaveDir, PosGridLocalXY, LodIndex, 0, WaterDepth, TexelWidthLog2);
+#else
+	return OceanWavesBracketed(OceanWaveDir, PosGridLocalXY, LodIndex, WaterDepth, TexelWidthLog2);
+#endif
+}
+
+#if !WATER_INPUT_FOAM
+float GetRoughnessTexelWidth(const FWaterInputData InputData, float ShapeTexelWidth)
+{
+	if (InRoughnessNormalsConfig.y > 0.0f)
+	{
+		const FWaterPageAddress Address = WaterComputePageAddress(InputData.PosViewRelativeXY, InRoughnessNormalsAnchors, InRoughnessNormalsConfig.x, (uint)InRoughnessNormalsConfig.y);
+		if (Address.bValid)
+		{
+			// The shape and normals ladders use different page resolutions.
+			const float HalfWidth = Address.PageExtent * 0.5f * InRoughnessNormalsConfig.y;
+			const float2 Distance = abs(InputData.PosViewRelativeXY);
+			const float Fade = smoothstep(GetWaterRingNearFadeRatio(), GetWaterRingFarFadeRatio(), max(Distance.x, Distance.y) / HalfWidth);
+			return (1.0f + Fade) * Address.PageExtent / InRoughnessNormalsConfig.z;
+		}
+	}
+
+	return ShapeTexelWidth;
+}
+#endif
+
+// The lookup combines all cascades before local depth is known, so roughness and foam use deep-water variance even in shallow water.
+float WaveSlopeVariance(float2 OceanWaveDir, float TexelWidth)
+{
+	const float SampleIndex = clamp((log2(TexelWidth) - InFFTVarianceLookup.x) / WATER_FFT_VARIANCE_LOG2_STEP, 0.0f, InFFTVarianceLookup.y - 1.0f);
+	float Variance = InFFTVariance.SampleLevel(InFFTSampler, float2((SampleIndex + 0.5f) / InFFTVarianceLookup.y, 0.5f), 0.0f);
+
+#if DIRECTION_MODE != DIRECTION_MODE_DIRECTIONAL
+	float2 Axis0, Axis1;
+	float BlendAlpha;
+	uint BracketIndex;
+	Bracketing(OceanWaveDir, Axis0, Axis1, BlendAlpha, BracketIndex);
+	BlendAlpha = smoothstep(0.0f, 1.0f, BlendAlpha);
+	// Treat rotated high-frequency realizations as independent; their variances add with squared amplitude weights.
+	Variance *= Square(1.0f - BlendAlpha) + Square(BlendAlpha);
+#endif
+	return Variance;
+}
+
+bool TryGetWaterDepthAndFlow(float2 PosViewRelativeXY, out float OutWaterDepth, out float2 OutFlowVelocity)
+{
+	float2 UV;
+	bool bHasWaterInfo;
+	const uint Slice = SelectWaterInfoSlice(PosViewRelativeXY, InWaterInfoAABBsViewRelative, InWaterInfoNumSlices, UV, bHasWaterInfo);
+	const float4 WaterInfo = SampleManualBilinear(InWaterInfoTexture, InWaterInfoTextureSize, Slice, UV);
+
+	// Atlas pages can extend beyond the water info coverage. Assume deep water there, but never extend shoreline flow past the boundary.
+	if (!bHasWaterInfo)
+	{
+		OutWaterDepth = 1e8f;
+		OutFlowVelocity = float2(0.0f, 0.0f);
+		return DIRECTION_MODE != DIRECTION_MODE_FLOWALIGNED;
+	}
+
+	const float WaterZ = WaterInfo.z * (InWaterInfoHeightExtent.y - InWaterInfoHeightExtent.x) + InWaterInfoHeightExtent.x;
+	const float GroundZ = WaterInfo.w * (InWaterInfoHeightExtent.y - InWaterInfoGroundZMin) + InWaterInfoGroundZMin;
+	OutWaterDepth = WaterZ - GroundZ;
+
+	// Matches DecodeWaterInfoVelocity in WaterDataFunctions.ush.
+	OutFlowVelocity = (WaterInfo.xy - 0.5f) * 2.0f * InMaxFlowVelocity;
+
+	// WaterInfoMerge writes zero for missing water, even where the ground is below the zone minimum.
+	return WaterInfo.z > 0.0f && OutWaterDepth >= 0.0f;
+}
+
+#if DIRECTION_MODE == DIRECTION_MODE_SPLINE
+float2 GetSplineWaveDirection(float SplinePointIndex)
+{
+	// The bounds query reports a forward segment index for both open ribbons and closed areas.
+	// Interpolate adjacent vertex tangents, using one-sided differences at the ends of a ribbon.
+	const bool bClosed = WaterInputBounds.BoundsMode == WATER_INPUT_BOUNDS_MODE_SPLINE_AREA;
+	const uint Count = WaterInputBounds.NumBoundsSplinePoints;
+	if ((!bClosed && WaterInputBounds.BoundsMode != WATER_INPUT_BOUNDS_MODE_SPLINE_RIBBON) || Count < (bClosed ? 3u : 2u))
+	{
+		return float2(0.0f, 0.0f);
+	}
+
+	const uint Start = min(uint(SplinePointIndex), Count - (bClosed ? 1u : 2u));
+	const uint End = (Start + 1u) % Count;
+	const uint Prev = Start > 0u ? Start - 1u : (bClosed ? Count - 1u : 0u);
+	const uint Next = End + 1u < Count ? End + 1u : (bClosed ? 0u : End);
+
+	const float2 Tangent0 = WaterInputBounds.BoundsSplinePointsViewRelative[End].xy - WaterInputBounds.BoundsSplinePointsViewRelative[Prev].xy;
+	const float2 Tangent1 = WaterInputBounds.BoundsSplinePointsViewRelative[Next].xy - WaterInputBounds.BoundsSplinePointsViewRelative[Start].xy;
+	const float SegmentS = smoothstep(0.0f, 1.0f, SplinePointIndex - float(Start));
+	const float2 Tangent = lerp(Tangent0 / max(length(Tangent0), 0.001f), Tangent1 / max(length(Tangent1), 0.001f), SegmentS);
+
+	return InTargetPositionAndDirection.w * float2(Tangent.y, -Tangent.x);
+}
+#endif
+
+float2 GetWaveDirection(float2 PosViewRelativeXY, float SplinePointIndex, float2 FlowVelocity, inout float Weight)
+{
+#if DIRECTION_MODE == DIRECTION_MODE_DIRECTIONAL
+	return InTargetPositionAndDirection.w * InTargetPositionAndDirection.xy;
+#elif DIRECTION_MODE == DIRECTION_MODE_RADIAL
+	return InTargetPositionAndDirection.w * (InTargetPositionAndDirection.xy - PosViewRelativeXY);
+#elif DIRECTION_MODE == DIRECTION_MODE_DIRECTIONTEXTURE
+	const float2 UV = GetWaterInputUV(PosViewRelativeXY);
+	const float2 Direction = WaterInputDirectionToWorld(InDirectionTexture.SampleLevel(InDirectionTextureSampler, UV, 0.0f).xy);
+	Weight *= saturate(length(Direction));
+	return Direction;
+#elif DIRECTION_MODE == DIRECTION_MODE_SPLINE
+	return GetSplineWaveDirection(SplinePointIndex);
+#elif DIRECTION_MODE == DIRECTION_MODE_FLOWALIGNED
+	// Ramp waves down as flow weakens. Speeds are in cm/s.
+	const float FullWeightFlowSpeed = 50.0f;
+	const float FlowSpeed = length(FlowVelocity);
+	Weight *= saturate(FlowSpeed / FullWeightFlowSpeed);
+	return InTargetPositionAndDirection.w * FlowVelocity / max(FlowSpeed, 0.01f);
+#endif
+}
+
+#if WATER_INPUT_FOAM
+[numthreads(64, 1, 1)]
+#else
+[numthreads(WATER_ATLAS_THREADS_PER_GROUP, 1, 1)]
+#endif
+void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_GroupThreadID)
+{
+#if WATER_INPUT_FOAM
+	const FWaterWaveFoamInputData InputData = ResolveWaterWaveFoamInputData(GroupID, GroupThreadID);
+#else
+	const FWaterInputData InputData = WaterResolveInputData(GroupID.xy, GroupThreadID);
+#endif
+	if (!InputData.bValid)
+	{
+		return;
+	}
+
+	float SplinePointIndex;
+	float Weight = GetWaterInputWeight(InputData.PosViewRelativeXY, SplinePointIndex);
+	if (Weight < 0.001f)
+	{
+		return;
+	}
+
+	float WaterDepth;
+	float2 FlowVelocity;
+	if (!TryGetWaterDepthAndFlow(InputData.PosViewRelativeXY, WaterDepth, FlowVelocity))
+	{
+		return;
+	}
+
+#if WATER_INPUT_FOAM
+	const float TexelWidthLog2 = log2(FoamTexelSize);
+#else
+	const float TexelWidthLog2 = log2(GetTexelSizeWithLOD(InputData.PosViewRelativeXY, InputData.PageScale, InPageLadderClipmapRes));
+#endif
+
+	const float2 OceanWaveDir = GetWaveDirection(InputData.PosViewRelativeXY, SplinePointIndex, FlowVelocity, Weight);
+#if DIRECTION_MODE != DIRECTION_MODE_DIRECTIONAL
+	// An empty direction texture or a degenerate tangent has no heading to bracket.
+	if (Weight < 0.001f || dot(OceanWaveDir, OceanWaveDir) < 1.e-10f)
+	{
+		return;
+	}
+#endif
+
+#if WATER_INPUT_FOAM
+	// Share the center sample between forward differences at adjacent foam texel centers.
+	const float2 Center = WaveField(OceanWaveDir, InputData.PosGridLocalXY, 0, WaterDepth, TexelWidthLog2).xy;
+	const float2 StepX = float2(FoamTexelSize, 0.0f);
+	const float2 StepY = StepX.yx;
+	const float2 Dx = (WaveField(OceanWaveDir, InputData.PosGridLocalXY + StepX, 0, WaterDepth, TexelWidthLog2).xy - Center) / FoamTexelSize;
+	const float2 Dy = (WaveField(OceanWaveDir, InputData.PosGridLocalXY + StepY, 0, WaterDepth, TexelWidthLog2).xy - Center) / FoamTexelSize;
+	float4 Derivatives = Weight * float4(Dx, Dy);
+	if (InFirstCascade != 0)
+	{
+		Derivatives += FoamDerivatives[InputData.SourceIndex];
+	}
+
+	// Threshold only after every cascade has contributed to this input's compression.
+	if (InIsLastCascadeBatch != 0)
+	{
+		const float Variance = Weight * Weight * WaveSlopeVariance(OceanWaveDir, FoamTexelSize) * InFoamChopSquared * FoamVarianceScale;
+		StoreWaterWaveFoam(InputData.OutputCoords, InputData.SourceIndex, WaterWaveFoamSource(Derivatives, Variance));
+	}
+	else
+	{
+		FoamDerivatives[InputData.SourceIndex] = Derivatives;
+	}
+#else
+	const float3 Disp = WaveField(OceanWaveDir, InputData.PosGridLocalXY, InputData.LodIndex, WaterDepth, TexelWidthLog2);
+
+	// The lookup includes every cascade, so write it to the shape page only once.
+	float SlopeVariance = 0.0f;
+	if (WaterInput.IsNormalsBand == 0 && InFirstCascade == 0)
+	{
+		const float RoughnessTexelWidth = GetRoughnessTexelWidth(InputData, exp2(TexelWidthLog2));
+		SlopeVariance = WaveSlopeVariance(OceanWaveDir, RoughnessTexelWidth);
+	}
+
+	// W stores slope variance, so the displacement amplitude weight applies squared.
+	const float4 Combined = LoadWaterDisplacement(InputData.OutputCoords) + float4(Weight * Disp, Weight * Weight * SlopeVariance);
+	StoreWaterDisplacement(InputData.OutputCoords, clamp(Combined, -MaxHalfFloat, MaxHalfFloat));
+#endif
+}

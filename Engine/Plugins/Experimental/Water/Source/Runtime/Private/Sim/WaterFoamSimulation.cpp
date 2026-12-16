@@ -68,6 +68,12 @@ namespace WaterFoamSimulation
 		TEXT("Threshold for pinch detection to generate foam"),
 		ECVF_RenderThreadSafe);
 
+	static TAutoConsoleVariable<float> CVarWaterFoamUnresolvedVarianceScale(
+		TEXT("r.Water.Foam.UnresolvedVarianceScale"),
+		1.0f,
+		TEXT("Scale unresolved FFT slope variance as a foam compression proxy, including each input's chop squared. 0 uses resolved compression only."),
+		ECVF_RenderThreadSafe);
+
 	static TAutoConsoleVariable<float> CVarWaterFoamForwardShift(
 		TEXT("r.Water.Foam.ForwardShift"),
 		0.5f,
@@ -246,6 +252,7 @@ void FWaterStageFoam::SimulateStep(FRDGBuilder& GraphBuilder, const FWaterGenera
 	Dispatch.DeltaTime = PassParameters->InDeltaTime;
 	Dispatch.GenerationStrength = FMath::Max(0.0f, WaterFoamSimulation::CVarWaterFoamGenerationStrength.GetValueOnRenderThread());
 	Dispatch.PinchThreshold = WaterFoamSimulation::CVarWaterFoamPinchThreshold.GetValueOnRenderThread();
+	Dispatch.UnresolvedVarianceScale = FMath::Max(0.0f, WaterFoamSimulation::CVarWaterFoamUnresolvedVarianceScale.GetValueOnRenderThread());
 
 	auto SetInputDispatchData = [&Dispatch, &PreViewTranslation, PassParameters, SimResolution](const FWaterRenderTargetVisibleInput& Input)
 	{

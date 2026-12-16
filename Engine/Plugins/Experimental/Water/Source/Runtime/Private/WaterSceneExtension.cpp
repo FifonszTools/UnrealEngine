@@ -26,6 +26,7 @@
 #include "Sim/WaterHeightfieldSimulation.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/ObjectKey.h"
+#include "Inputs/FFT/WaterFFT.h"
 
 IMPLEMENT_SCENE_EXTENSION(FWaterSceneExtension);
 
@@ -59,6 +60,7 @@ FWaterSceneExtension::FWaterSceneExtension(FScene& InScene)
 	: ISceneExtension(InScene)
 {
 	WaterInputsProxy = MakeShared<FWaterInputsProxy>();
+	FFTSlopeVarianceCache = MakeUnique<FWaterFFTSlopeVarianceCache>();
 	RegisterStages();
 }
 
@@ -232,7 +234,9 @@ void FWaterSceneExtension::FRenderer::PreInitViews(FRDGBuilder& GraphBuilder)
 			WriterParams.Add(Extension.ViewSnapshot.ViewParams[Extension.ViewSnapshot.ViewKeys.Find(View->GetViewKey())]);
 		}
 
-		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, Extension, FWaterGenerationContext::EPhase::Prepare);
+		FFTCache = GraphBuilder.AllocObject<FWaterFFTCache>(GraphBuilder, *Extension.FFTSlopeVarianceCache);
+		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, *FFTCache, Extension, FWaterGenerationContext::EPhase::Prepare);
+
 		for (const FWaterRenderStageRegistry::FStage& Stage : Extension.RenderStages.GetAllRegisteredStages())
 		{
 			Stage.Implementation->Prepare_RenderThread(GraphBuilder, Context);
@@ -324,12 +328,15 @@ void FWaterSceneExtension::FRenderer::PreRender(FRDGBuilder& GraphBuilder)
 			WriterParams.Add(Extension.ViewSnapshot.ViewParams[Extension.ViewSnapshot.ViewKeys.Find(View->GetViewKey())]);
 		}
 
-		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, Extension, FWaterGenerationContext::EPhase::Generate);
+		check(FFTCache);
+		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, *FFTCache, Extension, FWaterGenerationContext::EPhase::Generate);
 		const TArray<FWaterZoneViewVisibility, TInlineAllocator<4>> ZoneViewVisibility = BuildZoneViewVisibility(WriterViews, Extension.StaticInfo, Extension.WaterInputsProxy.Get());
 
 		for (const FWaterRenderStageRegistry::FStage& Stage : Extension.RenderStages.GetAllRegisteredStages())
 		{
 			Stage.Implementation->Render_RenderThread(GraphBuilder, Context, ZoneViewVisibility);
 		}
+
+		FFTCache = nullptr;
 	}
 }

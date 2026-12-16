@@ -13,6 +13,7 @@ float FoamWorldExtent;
 float FoamTexelSize;
 float FoamGenerationAmount;
 float FoamPinchThreshold;
+float FoamVarianceScale;
 
 // Coordinates for wave evaluation into a foam simulation tile, independent of displacement-atlas pages.
 struct FWaterWaveFoamInputData
@@ -33,11 +34,44 @@ FWaterWaveFoamInputData ResolveWaterWaveFoamInputData(uint3 GroupID, uint GroupT
 	return Out;
 }
 
+// E[max(Bound - J, 0)] for Gaussian J. Evaluate the small tail symmetrically to avoid cancellation for positive z.
+float ExpectedJacobianRamp(float Bound, float Mean, float Sigma)
+{
+	const float Delta = Bound - Mean;
+	const float Z = abs(Delta) / Sigma;
+	// Skip the tail correction below 1% one-sided Gaussian probability (Z >= 2.32635 standard deviations).
+	if (Z >= 2.32635f)
+	{
+		return max(Delta, 0.0f);
+	}
+
+	// Standard normal density: exp(-Z^2 / 2) / sqrt(2*pi).
+	const float Density = 0.3989422804f * exp(-0.5f * Z * Z);
+	// Abramowitz-Stegun 26.2.17: fixed numerical fit coefficients, not water tuning parameters (absolute CDF error below 7.5e-8).
+	const float T = rcp(1.0f + 0.2316419f * Z);
+	const float Tail = Density * T * (0.319381530f + T * (-0.356563782f + T * (1.781477937f + T * (-1.821255978f + T * 1.330274429f))));
+	return max(Delta, 0.0f) + Sigma * max(Density - Z * Tail, 0.0f);
+}
+
+float ExpectedFoamSource(float JacobianMean, float CompressionVariance, float Threshold)
+{
+	if (CompressionVariance <= 1.0e-12f)
+	{
+		return max(saturate(1.0f - JacobianMean) - Threshold, 0.0f);
+	}
+
+	// Average the existing clamped pinch ramp, not just the probability of crossing its threshold.
+	// For 0 <= T <= 1: max(saturate(1-J)-T, 0) = max(1-T-J, 0) - max(-J, 0).
+	const float Sigma = sqrt(CompressionVariance);
+	const float MaxSource = 1.0f - saturate(Threshold);
+	return max(-Threshold, 0.0f) + clamp(ExpectedJacobianRamp(MaxSource, JacobianMean, Sigma) - ExpectedJacobianRamp(0.0f, JacobianMean, Sigma), 0.0f, MaxSource);
+}
+
 // Derivatives are evaluated before bounds/feather weighting, so the edge of an input cannot create whitecaps.
-float WaterWaveFoamSource(float4 Derivatives)
+float WaterWaveFoamSource(float4 Derivatives, float Variance)
 {
 	const float Jacobian = (1.0f + Derivatives.x) * (1.0f + Derivatives.w) - Derivatives.y * Derivatives.z;
-	return max(saturate(1.0f - Jacobian) - FoamPinchThreshold, 0.0f);
+	return ExpectedFoamSource(Jacobian, Variance, FoamPinchThreshold);
 }
 
 void StoreWaterWaveFoam(uint2 TexelCoord, uint SourceIndex, float Source)

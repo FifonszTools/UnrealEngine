@@ -143,7 +143,10 @@ public:
 		// Split phase at the camera-independent grid center, retaining double precision at large world coordinates.
 		if (bRadial)
 		{
-			const double DirectionSign = bFlipDirection ? -1.0 : 1.0;
+			// Radial waves travel toward the center by default, matching FFT waves.
+			const float DirectionSign = bFlipDirection ? 1.0f : -1.0f;
+			Parameters->InTargetPositionAndDirection = FVector4f(Center.X, Center.Y, Center.Z, DirectionSign);
+
 			for (int32 LodIndex = 0; LodIndex < NumAnchorLODs; ++LodIndex)
 			{
 				const FVector2d CenterToGrid = GridAnchors.GridCenterWorld[LodIndex] - FVector2d(Center.X, Center.Y);
@@ -159,6 +162,8 @@ public:
 		}
 		else
 		{
+			Parameters->InTargetPositionAndDirection = FVector4f(Direction.X, Direction.Y, 0.0f, bFlipDirection ? -1.0f : 1.0f);
+
 			const FVector2f WindDir = Direction.GetSafeNormal();
 
 			for (int32 LodIndex = 0; LodIndex < NumAnchorLODs; ++LodIndex)
@@ -183,15 +188,6 @@ public:
 		Parameters->InWaves = InGraphBuilder.CreateSRV(WaveDataBuffer);
 		Parameters->InWaveAnglesAtGridCenter = InGraphBuilder.CreateSRV(FRDGBufferSRVDesc(WaveAnglesBuffer, PF_R32_FLOAT));
 		Parameters->InNumWaves = Waves.Num();
-
-		if (DirectionMode == EWaterWaveDirectionMode::Directional)
-		{
-			Parameters->InTargetPositionAndDirection = FVector4f(Direction.X, Direction.Y, 0.0f, bFlipDirection ? -1.0f : 1.0f);
-		}
-		else
-		{
-			Parameters->InTargetPositionAndDirection = FVector4f(Center.X, Center.Y, Center.Z, bFlipDirection ? -1.0f : 1.0f);
-		}
 
 		Parameters->InTime = GlobalInfo.Time;
 		Parameters->InGravity = Gravity;

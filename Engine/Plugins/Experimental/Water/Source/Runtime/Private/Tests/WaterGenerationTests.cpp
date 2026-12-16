@@ -9,13 +9,16 @@
 #include "GenerateMips.h"
 #include "GerstnerWaterWaves.h"
 #include "GlobalShader.h"
+#include "PixelFormat.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
 #include "RHI.h"
+#include "RHIGlobals.h"
 #include "SceneView.h"
 #include "ShaderCompilerCore.h"
 #include "RHIGPUReadback.h"
+#include "WaterFFTRoughnessDefinitions.h"
 #include "WaterGeneration.h"
 #include "Sim/WaterHeightfieldSimulation.h"
 #include "Sim/WaterFoamSimulation.h"
@@ -53,6 +56,7 @@
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/UnrealMemory.h"
+#include "Inputs/FFTWaterWaves.h"
 #include "Inputs/WaterInputBounds.h"
 #include "Inputs/Components/WaterInputFlattenComponent.h"
 #include "Inputs/WaterInputOccupancyTileCull.h"
@@ -70,12 +74,14 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Sim/WaterFixedStepClock.h"
+#include "Tests/AutomationCommon.h"
 #include "Tests/EnsureScope.h"
 #include "Tests/WaterGenerationTestTypes.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Utils/WaterMipGeneration.h"
+#include "Inputs/FFT/WaterFFT.h"
 
 #include <limits>
 
@@ -1284,6 +1290,25 @@ bool FWaterOccupancyCullTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// GPU readbacks only see mip zero. Copy higher mips into a matching single-level texture first.
+static void EnqueueWaterMipReadback(FRDGBuilder& GraphBuilder, FRDGTextureRef Source, int32 MipLevel, FRHIGPUTextureReadback* Readback)
+{
+	if (MipLevel == 0)
+	{
+		AddEnqueueCopyPass(GraphBuilder, Readback, Source);
+		return;
+	}
+
+	const FIntPoint Size(Source->Desc.Extent.X >> MipLevel, Source->Desc.Extent.Y >> MipLevel);
+	FRDGTextureRef Copy = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Size, Source->Desc.Format,
+		FClearValueBinding::None, TexCreate_ShaderResource), TEXT("WaterTest.MipReadback"));
+	FRHICopyTextureInfo CopyInfo;
+	CopyInfo.SourceMipIndex = MipLevel;
+	CopyInfo.Size = FIntVector(Size.X, Size.Y, 1);
+	AddCopyTexturePass(GraphBuilder, Source, Copy, CopyInfo);
+	AddEnqueueCopyPass(GraphBuilder, Readback, Copy);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterBatchedMipsTest, "Water.Generation.BatchedMips", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 
 bool FWaterBatchedMipsTest::RunTest(const FString& Parameters)
@@ -1380,19 +1405,8 @@ bool FWaterBatchedMipsTest::RunTest(const FString& Parameters)
 					Pair.Size = FMath::Max(Resolution >> MipLevel, 1);
 					Pair.Actual = MakeUnique<FRHIGPUTextureReadback>(TEXT("WaterTest.BatchedMip"));
 					Pair.Reference = MakeUnique<FRHIGPUTextureReadback>(TEXT("WaterTest.SerialMip"));
-					// Texture readbacks read mip zero, so copy each mip into a matching single-level texture.
-					auto EnqueueMip = [&GraphBuilder, MipLevel, Size = Pair.Size](FRDGTextureRef Source, FRHIGPUTextureReadback* Readback)
-					{
-						FRDGTextureRef Copy = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(Size, Size), PF_FloatRGBA,
-							FClearValueBinding::None, TexCreate_ShaderResource), TEXT("WaterTest.MipReadback"));
-						FRHICopyTextureInfo CopyInfo;
-						CopyInfo.SourceMipIndex = MipLevel;
-						CopyInfo.Size = FIntVector(Size, Size, 1);
-						AddCopyTexturePass(GraphBuilder, Source, Copy, CopyInfo);
-						AddEnqueueCopyPass(GraphBuilder, Readback, Copy);
-					};
-					EnqueueMip(Texture, Pair.Actual.Get());
-					EnqueueMip(Reference, Pair.Reference.Get());
+					EnqueueWaterMipReadback(GraphBuilder, Texture, MipLevel, Pair.Actual.Get());
+					EnqueueWaterMipReadback(GraphBuilder, Reference, MipLevel, Pair.Reference.Get());
 				}
 			}
 
@@ -1746,10 +1760,13 @@ bool FWaterGenerationContextTest::RunTest(const FString& Parameters)
 
 		FWaterStaticInfoData StaticInfo;
 		StaticInfo.Global.Time = 12.5f;
+		FRDGBuilder GraphBuilder(RHICmdList);
+		FWaterFFTSlopeVarianceCache VarianceCache;
+		FWaterFFTCache FFTCache(GraphBuilder, VarianceCache);
 		FWaterInputHandle InputHandle;
 		TWeakPtr<FInput> WeakInput;
 		{
-			FWaterGenerationContext Prepare({}, StaticInfo, {}, RenderExtension->WaterInputsProxy, *RenderExtension, FWaterGenerationContext::EPhase::Prepare);
+			FWaterGenerationContext Prepare({}, StaticInfo, {}, RenderExtension->WaterInputsProxy, FFTCache, *RenderExtension, FWaterGenerationContext::EPhase::Prepare);
 			Results->bFoundStage = Prepare.FindStage<FExecutionStage>() != nullptr;
 			TSharedRef<FInput> Input = MakeShared<FInput>(false);
 			WeakInput = Input;
@@ -1758,9 +1775,8 @@ bool FWaterGenerationContextTest::RunTest(const FString& Parameters)
 		}
 
 		{
-			FWaterGenerationContext Generate({}, StaticInfo, {}, RenderExtension->WaterInputsProxy, *RenderExtension, FWaterGenerationContext::EPhase::Generate);
+			FWaterGenerationContext Generate({}, StaticInfo, {}, RenderExtension->WaterInputsProxy, FFTCache, *RenderExtension, FWaterGenerationContext::EPhase::Generate);
 			FWaterStageDisplacement UnconfiguredStage;
-			FRDGBuilder GraphBuilder(RHICmdList);
 			UnconfiguredStage.Prepare_RenderThread(GraphBuilder, Generate);
 			UnconfiguredStage.Render_RenderThread(GraphBuilder, Generate, {});
 			GraphBuilder.Execute();
@@ -2191,6 +2207,20 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 	Second->UnregisterComponent();
 	TestEqual(TEXT("Removing the tallest input restores the remaining height"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
 
+	UFFTWaterWaves* FFT = NewObject<UFFTWaterWaves>(Component);
+	if (FFT == nullptr)
+	{
+		AddError(TEXT("Could not create FFT waves."));
+		return false;
+	}
+
+	FFT->SetWindSpeed(36.0f);
+	FFT->SetWeight(0.5f);
+	Component->SetWaterWaves(FFT);
+	const float WeightedFFTHeight = FFT->GetMaxWaveHeight() * 0.5f * 0.25f;
+	TestTrue(TEXT("The FFT spectrum has a positive height estimate"), WeightedFFTHeight > 0.0f);
+	TestEqual(TEXT("Global height includes source and component weights once"), Manager->GetGlobalMaxWaveHeight(), WeightedFFTHeight);
+
 	FSceneInterface* Scene = World->Scene;
 	FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
 	if (Scene == nullptr || Extension == nullptr)
@@ -2211,9 +2241,14 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 		}
 	});
 
+#if WITH_EDITOR
+	FFT->SetWindSpeed(0.0f);
+	TestEqual(TEXT("Calm wind clears the game-thread FFT contribution"), Manager->GetGlobalMaxWaveHeight(), 0.0f);
+#endif
+
 	Component->UnregisterComponent();
 	FlushRenderingCommands();
-	TestEqual(TEXT("The render thread receives the height captured before removal"), PublishedHeight.Get(), 12.5f);
+	TestEqual(TEXT("The render thread receives the FFT height captured before removal"), PublishedHeight.Get(), WeightedFFTHeight);
 	TestEqual(TEXT("Removing all waves clears the maximum"), Manager->GetGlobalMaxWaveHeight(), 0.0f);
 	TestTrue(TEXT("Unregistering releases input membership"), Subsystem->GetInputs().IsEmpty());
 #if WITH_EDITOR
@@ -4115,27 +4150,628 @@ bool FWaterRenderTargetViewRoutingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace WaterGenerationTests
+{
+	struct FScopedFFTSettings
+	{
+		FTestConsoleVariable Resolution{TEXT("r.Water.FFT.Resolution")};
+		FTestConsoleVariable TimeScale{TEXT("r.Water.FFT.TimeScale")};
+		FTestConsoleVariable CascadeMultiplier{TEXT("r.Water.FFT.CascadeMultiplier")};
+		FTestConsoleVariable SmallestCascade{TEXT("r.Water.FFT.SmallestCascadeDomainCm")};
+		FTestConsoleVariable BatchMips{TEXT("r.Water.FFT.BatchMips")};
+
+		explicit FScopedFFTSettings(int32 Size)
+		{
+			Resolution.Set(FString::FromInt(Size));
+			TimeScale.Set(TEXT("1"));
+			CascadeMultiplier.Set(TEXT("32"));
+			SmallestCascade.Set(TEXT("128"));
+			BatchMips.Set(TEXT("1"));
+		}
+	};
+
+	static bool CanRunFFT(FAutomationTestBase& Test, uint32 Size)
+	{
+		if (GUsingNullRHI || !IsFeatureLevelSupported(GMaxRHIShaderPlatform, ERHIFeatureLevel::SM5)
+			|| !UE::PixelFormat::HasCapabilities(PF_FloatRGBA, EPixelFormatCapabilities::TypedUAVStore)
+			|| !UE::PixelFormat::HasCapabilities(PF_R32_FLOAT, EPixelFormatCapabilities::TypedUAVStore))
+		{
+			Test.AddInfo(TEXT("FFT tests require SM5 and UAV stores for half-float displacement and float variance."));
+			return false;
+		}
+
+		if (Size > FDataDrivenShaderPlatformInfo::GetMaxComputeWorkgroupInvocations(GMaxRHIShaderPlatform)
+			|| Size > GetMaxWorkGroupInvocations() || Size * 4 * sizeof(FVector4f) > GetMaxComputeSharedMemory())
+		{
+			Test.AddInfo(FString::Printf(TEXT("Skipping the %u FFT because it exceeds the compute workgroup limits."), Size));
+			return false;
+		}
+
+		return true;
+	}
+
+	template <typename PixelType>
+	static bool ReadTexture(FRHIGPUTextureReadback& Readback, FIntPoint Size, TArray<PixelType>& OutPixels)
+	{
+		if (!Readback.IsReady())
+		{
+			return false;
+		}
+
+		int32 Pitch = 0;
+		int32 Height = 0;
+		const PixelType* Pixels = static_cast<const PixelType*>(Readback.Lock(Pitch, &Height));
+		if (Pixels == nullptr)
+		{
+			return false;
+		}
+
+		ON_SCOPE_EXIT { Readback.Unlock(); };
+		if (Pitch < Size.X || Height < Size.Y || Size.X <= 0 || Size.Y <= 0)
+		{
+			return false;
+		}
+
+		OutPixels.Reset(Size.X * Size.Y);
+		for (int32 Y = 0; Y < Size.Y; ++Y)
+		{
+			OutPixels.Append(Pixels + Y * Pitch, Size.X);
+		}
+
+		return true;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFFTOverlapTest, "Water.Generation.FFTOverlap", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterFFTOverlapTest::RunTest(const FString& Parameters)
+{
+	struct FResults
+	{
+		FString Error;
+		TArray<TArray<FFloat16Color>> Baseline;
+		double StormHeightSquared = 0.0;
+	};
+
+	// Keep the same scene cache across size changes, releasing its GPU resources on the render thread.
+	TUniquePtr<FWaterFFTSlopeVarianceCache> Cache = MakeUnique<FWaterFFTSlopeVarianceCache>();
+	ON_SCOPE_EXIT
+	{
+		ENQUEUE_RENDER_COMMAND(ReleaseWaterFFTTestCache)([Cache = MoveTemp(Cache)](FRHICommandListImmediate&) mutable { Cache.Reset(); });
+	};
+
+	// Double-precision RMS of the 1310.72 m JONSWAP cascade at 30 m/s, 1000 km fetch and 1.25 s. The cascade cutoffs shift with resolution.
+	// Finite half-float values can still hide clipping, so check energy as well as finiteness.
+	struct FCase
+	{
+		int32 Resolution;
+		double ExpectedRMS;
+	};
+
+	const FCase Cases[] = { { 128, 822.44 }, { 256, 564.16 }, { 512, 282.33 } };
+	for (const FCase& Case : Cases)
+	{
+		const int32 Resolution = Case.Resolution;
+		if (!WaterGenerationTests::CanRunFFT(*this, Resolution))
+		{
+			continue;
+		}
+
+		WaterGenerationTests::FScopedFFTSettings Settings(Resolution);
+		FTestConsoleVariable Overlap(TEXT("r.Water.FFT.Overlap"));
+		TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+
+		for (int32 Mode = 0; Mode < 2; ++Mode)
+		{
+			Overlap.Set(FString::FromInt(Mode));
+			ENQUEUE_RENDER_COMMAND(TestWaterFFTOverlap)([Results, Mode, Resolution, &VarianceCache = *Cache](FRHICommandListImmediate& RHICmdList)
+			{
+				IConsoleManager& Console = IConsoleManager::Get();
+				const TConsoleVariableData<bool>* EffectiveOverlap = Console.FindTConsoleVariableDataBool(TEXT("r.Water.FFT.Overlap"));
+				const TConsoleVariableData<bool>* EffectiveBatchMips = Console.FindTConsoleVariableDataBool(TEXT("r.Water.FFT.BatchMips"));
+				if (EffectiveOverlap == nullptr || EffectiveOverlap->GetValueOnRenderThread() != (Mode != 0)
+					|| EffectiveBatchMips == nullptr || !EffectiveBatchMips->GetValueOnRenderThread())
+				{
+					Results->Error = TEXT("The render thread did not receive the FFT overlap and batched mip settings.");
+					return;
+				}
+
+				FRDGBuilder GraphBuilder(RHICmdList);
+				FWaterFFTCache FFTCache(GraphBuilder, VarianceCache);
+				TArray<FRDGTextureRef> Textures;
+
+				// A storm needs two pairs. Light wind over a long fetch still needs to cover the 33 m JONSWAP peak.
+				for (float WindSpeed : { 30.0f, 0.4f })
+				{
+					FWaterFFTParams Params;
+					Params.SpectrumType = EWaterFFTSpectrum::JONSWAP;
+					Params.FetchLengthCm = 100000000.0f;
+					Params.WindSpeed = WindSpeed;
+					Params.SmallWaveCutoffCm = 16.0f;
+					const FWaterFFTData& Data = FFTCache.GetOrCompute(Params, 1.25f, 1.0f);
+					const float ExpectedFootprint = FMath::Log2(128.0f / Resolution) + WATER_FFT_VARIANCE_MIN_LOG2;
+					if (Data.SlopeVarianceTexture == nullptr || !FMath::IsNearlyEqual(Data.SlopeVarianceMinFootprintLog2, ExpectedFootprint))
+					{
+						Results->Error = TEXT("FFT slope variance lookup does not match the current resolution");
+						GraphBuilder.Execute();
+						return;
+					}
+
+					const float PeakWavelengthCm = WindSpeed == 30.0f ? 58570.0f : 3293.0f;
+					if (Data.DomainSizes.IsEmpty() || Data.WaveTextures.Num() != Data.DomainSizes.Num() || Data.DomainSizes.Last() < PeakWavelengthCm)
+					{
+						Results->Error = TEXT("FFT domains do not cover the JONSWAP peak");
+						GraphBuilder.Execute();
+						return;
+					}
+
+					Textures.Append(Data.WaveTextures);
+				}
+
+				// At 360 km/h the two longest bands at +40 dB can overflow half precision before the FFT even starts.
+				if (Resolution == 256)
+				{
+					FWaterFFTParams Extreme;
+					Extreme.SpectrumType = EWaterFFTSpectrum::Equalizer;
+					Extreme.WindSpeed = 100.0f;
+					Extreme.EqualizerWavelengthBands[18] = 1.0f;
+					Extreme.EqualizerWavelengthBands[19] = 1.0f;
+					const FWaterFFTData& Data = FFTCache.GetOrCompute(Extreme, 1.25f, 1.0f);
+					if (Data.WaveTextures.IsEmpty())
+					{
+						Results->Error = TEXT("Missing Equalizer storm textures");
+						GraphBuilder.Execute();
+						return;
+					}
+
+					Textures.Append(Data.WaveTextures);
+				}
+
+				for (FRDGTextureRef Texture : Textures)
+				{
+					if (Texture == nullptr || Texture->Desc.Extent != FIntPoint(Resolution, Resolution) || Texture->Desc.NumMips != int32(FMath::FloorLog2(Resolution)) + 1)
+					{
+						Results->Error = TEXT("Unexpected FFT texture size or mip count");
+						GraphBuilder.Execute();
+						return;
+					}
+				}
+
+				const int32 MipCount = FMath::FloorLog2(Resolution) + 1;
+				TArray<TUniquePtr<FRHIGPUTextureReadback>> Readbacks;
+				for (FRDGTextureRef Texture : Textures)
+				{
+					for (int32 Mip = 0; Mip < MipCount; ++Mip)
+					{
+						auto& Readback = Readbacks.Add_GetRef(MakeUnique<FRHIGPUTextureReadback>(TEXT("WaterTest.FFTOverlap")));
+						EnqueueWaterMipReadback(GraphBuilder, Texture, Mip, Readback.Get());
+					}
+				}
+
+				GraphBuilder.Execute();
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
+				RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+				if (Mode == 0)
+				{
+					Results->Baseline.SetNum(Readbacks.Num());
+				}
+				else if (Results->Baseline.Num() != Readbacks.Num())
+				{
+					Results->Error = TEXT("FFT overlap changed the number of displacement mips");
+					return;
+				}
+
+				TArray<FFloat16Color> Pixels;
+				for (int32 Index = 0; Index < Readbacks.Num(); ++Index)
+				{
+					const int32 Cascade = Index / MipCount;
+					const int32 Mip = Index % MipCount;
+					const int32 Size = Resolution >> Mip;
+					TArray<FFloat16Color>& Output = Mode == 0 ? Results->Baseline[Index] : Pixels;
+					if (Readbacks[Index] == nullptr || !WaterGenerationTests::ReadTexture(*Readbacks[Index], FIntPoint(Size), Output))
+					{
+						Results->Error = FString::Printf(TEXT("Could not read FFT cascade %d mip %d"), Cascade, Mip);
+						return;
+					}
+
+					// Overlap only changes texture lifetimes. Both runs use the same shader on the same device.
+					if (Mode != 0)
+					{
+						if (Pixels != Results->Baseline[Index])
+						{
+							Results->Error = FString::Printf(TEXT("Overlap changed FFT cascade %d mip %d"), Cascade, Mip);
+							return;
+						}
+
+						continue;
+					}
+
+					for (const FFloat16Color& Pixel : Output)
+					{
+						if (!FMath::IsFinite(Pixel.R.GetFloat()) || !FMath::IsFinite(Pixel.G.GetFloat()) || !FMath::IsFinite(Pixel.B.GetFloat()))
+						{
+							Results->Error = FString::Printf(TEXT("Nonfinite FFT displacement in cascade %d mip %d"), Cascade, Mip);
+							return;
+						}
+
+						if (Cascade == 2 && Mip == 0)
+						{
+							Results->StormHeightSquared += FMath::Square(double(Pixel.B.GetFloat()));
+						}
+					}
+				}
+			});
+
+			FlushRenderingCommands();
+			if (!Results->Error.IsEmpty())
+			{
+				AddError(Results->Error);
+				return false;
+			}
+		}
+
+		const double StormRMS = FMath::Sqrt(Results->StormHeightSquared / FMath::Square(Resolution));
+		AddInfo(FString::Printf(TEXT("Storm cascade RMS height at %d is %.3f cm"), Resolution, StormRMS));
+		TestEqual(TEXT("Storm cascade retains the reference wave energy"), StormRMS, Case.ExpectedRMS, Case.ExpectedRMS * 0.02);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFFTHeightTest, "Water.Generation.FFTHeight", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterFFTHeightTest::RunTest(const FString& Parameters)
+{
+	FWaterFFTParams Params;
+	Params.WindSpeed = 10.0f;
+	Params.SmallWaveCutoffCm = 16.0f;
+	for (float& Band : Params.EqualizerWavelengthBands)
+	{
+		Band = 0.6f;
+	}
+
+	// Five standard deviations from double-precision integration of the continuous spectra at 10 m/s.
+	// Allow 2% for the fixed quadrature used in height queries.
+	const auto CheckHeight = [this, &Params](EWaterFFTSpectrum Model, float ExpectedCm)
+	{
+		Params.SpectrumType = Model;
+		TestEqual(TEXT("Full-spectrum height estimate in cm"), Params.EstimateMaxWaveHeight(), ExpectedCm, ExpectedCm * 0.02f);
+	};
+
+	CheckHeight(EWaterFFTSpectrum::JONSWAP, 496.5f);
+	Params.PropagationDistanceCm = 300000000.0f;
+	CheckHeight(EWaterFFTSpectrum::JONSWAP, 341.0f);
+	CheckHeight(EWaterFFTSpectrum::Equalizer, 401.2f);
+
+	const float FlatHeight = Params.EstimateMaxWaveHeight();
+	Params.EqualizerWavelengthBands[12] = 1.0f;
+	const float BoostedHeight = Params.EstimateMaxWaveHeight();
+	TestTrue(TEXT("A boosted 41 m band increases the estimate"), BoostedHeight > FlatHeight);
+	Params.SmallWaveCutoffCm = 5000.0f;
+	TestTrue(TEXT("Filtering short waves reduces the boosted height"), Params.EstimateMaxWaveHeight() < BoostedHeight);
+	Params.WindSpeed = 0.0f;
+	TestEqual(TEXT("Calm wind contributes no FFT height"), Params.EstimateMaxWaveHeight(), 0.0f);
+
+	TStrongObjectPtr<UFFTWaterWaves> Source(NewObject<UFFTWaterWaves>());
+	if (Source.Get() == nullptr)
+	{
+		AddError(TEXT("Could not create FFT waves for height queries."));
+		return false;
+	}
+
+	Source->WindSpeed = 36.0f;
+	Source->Fetch = 100.0f;
+	Source->SpectrumType = EWaterFFTSpectrum::JONSWAP;
+	const float InitialHeight = Source->GetMaxWaveHeight();
+	TestEqual(TEXT("Repeated queries keep the same estimate"), Source->GetMaxWaveHeight(), InitialHeight);
+	Source->SetFetch(10.0f);
+	TestTrue(TEXT("A shorter fetch reduces the cached estimate"), Source->GetMaxWaveHeight() < InitialHeight);
+	Source->Fetch = 100.0f;
+	TestEqual(TEXT("Directly restoring fetch restores the original estimate"), Source->GetMaxWaveHeight(), InitialHeight);
+	Source->SpectrumType = EWaterFFTSpectrum::Equalizer;
+	const float EqualizerHeight = Source->GetMaxWaveHeight();
+	TestEqual(TEXT("Changing model replaces the previous estimate"), EqualizerHeight, 401.2f, 8.0f);
+	Source->Equalizer.bWavelength4096Enabled = false;
+	TestTrue(TEXT("Disabling a band reduces the cached estimate"), Source->GetMaxWaveHeight() < EqualizerHeight);
+	Source->Equalizer.bWavelength4096Enabled = true;
+	Source->Equalizer.Wavelength4096 = 1.0f;
+	TestTrue(TEXT("Editing a band increases the cached estimate"), Source->GetMaxWaveHeight() > EqualizerHeight);
+	Source->SetWindSpeed(0.0f);
+	TestEqual(TEXT("Calm wind replaces the cached estimate"), Source->GetMaxWaveHeight(), 0.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFFTSpectrumTest, "Water.Generation.FFTSpectrum", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterFFTSpectrumTest::RunTest(const FString& Parameters)
+{
+	if (!WaterGenerationTests::CanRunFFT(*this, 256))
+	{
+		return true;
+	}
+
+	WaterGenerationTests::FScopedFFTSettings Settings(256);
+
+	struct FResults
+	{
+		bool bShared = false;
+		bool bTimeAdvanced = false;
+		bool bChopShared = false;
+		bool bHeightChanged = false;
+		bool bChopRemoved = false;
+		bool bCalm = false;
+		TArray<float> TotalVariances;
+	};
+
+	TSharedRef<FResults> Results = MakeShared<FResults>();
+	ENQUEUE_RENDER_COMMAND(TestWaterFFTSpectrum)([Results](FRHICommandListImmediate& RHICmdList)
+	{
+		for (EWaterFFTSpectrum Spectrum : { EWaterFFTSpectrum::JONSWAP, EWaterFFTSpectrum::Equalizer })
+		{
+			FWaterFFTParams Params;
+			Params.SpectrumType = Spectrum;
+			for (float& Band : Params.EqualizerWavelengthBands)
+			{
+				Band = 0.6f;
+			}
+
+			FWaterFFTSlopeVarianceCache VarianceCache;
+			FRDGBuilder GraphBuilder(RHICmdList);
+			FWaterFFTCache FFTCache(GraphBuilder, VarianceCache);
+			const FWaterFFTData& Data = FFTCache.GetOrCompute(Params, 0.0f, 1.0f);
+			FRDGTextureRef Lookup = Data.SlopeVarianceTexture;
+			if (Lookup == nullptr || Data.WaveTextures.IsEmpty())
+			{
+				GraphBuilder.Execute();
+				return;
+			}
+
+			FRHIGPUTextureReadback InitialWave(TEXT("WaterTest.FFTInitial"));
+			FRHIGPUTextureReadback LaterWave(TEXT("WaterTest.FFTLater"));
+			FRHIGPUTextureReadback SmoothWave(TEXT("WaterTest.FFTSmooth"));
+			constexpr int32 SampleCount = 32;
+			if (Spectrum == EWaterFFTSpectrum::JONSWAP)
+			{
+				// The 1310.72 m cascade contains the JONSWAP peak at this wind speed and fetch.
+				constexpr int32 Cascade = 2;
+				const FWaterFFTParams OtherInput = Params;
+				const FWaterFFTData& Shared = FFTCache.GetOrCompute(OtherInput, 0.0f, 10.0f);
+				const FWaterFFTData& Later = FFTCache.GetOrCompute(Params, 1.0f, 1.0f);
+				Params.Chop = 0.0f;
+				const FWaterFFTData& Smooth = FFTCache.GetOrCompute(Params, 0.0f, 1.0f);
+				if (!Data.WaveTextures.IsValidIndex(Cascade) || !Shared.WaveTextures.IsValidIndex(Cascade)
+					|| !Later.WaveTextures.IsValidIndex(Cascade) || !Smooth.WaveTextures.IsValidIndex(Cascade)
+					|| Data.WaveTextures[Cascade] == nullptr || Later.WaveTextures[Cascade] == nullptr || Smooth.WaveTextures[Cascade] == nullptr)
+				{
+					GraphBuilder.Execute();
+					return;
+				}
+
+				FRDGTextureRef FirstWave = Data.WaveTextures[Cascade];
+				Results->bShared = Shared.WaveTextures[Cascade] == FirstWave;
+				Results->bTimeAdvanced = Later.WaveTextures[Cascade] != FirstWave && Later.SlopeVarianceTexture == Lookup;
+				Results->bChopShared = Smooth.WaveTextures[Cascade] != FirstWave && Smooth.SlopeVarianceTexture == Lookup;
+				const FResolveRect Row(0, 0, SampleCount, 1);
+				AddEnqueueCopyPass(GraphBuilder, &InitialWave, FirstWave, Row);
+				AddEnqueueCopyPass(GraphBuilder, &LaterWave, Later.WaveTextures[Cascade], Row);
+				AddEnqueueCopyPass(GraphBuilder, &SmoothWave, Smooth.WaveTextures[Cascade], Row);
+
+				Params.WindSpeed = 0.0f;
+				Results->bCalm = FFTCache.GetOrCompute(Params, 0.0f, 1.0f).WaveTextures.IsEmpty();
+			}
+
+			const FIntPoint LookupSize = Lookup->Desc.Extent;
+			FRHIGPUTextureReadback Readback(TEXT("WaterTest.FFTVariance"));
+			AddEnqueueCopyPass(GraphBuilder, &Readback, Lookup);
+			GraphBuilder.Execute();
+			RHICmdList.SubmitAndBlockUntilGPUIdle();
+			RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+			TArray<float> Variances;
+			if (!WaterGenerationTests::ReadTexture(Readback, LookupSize, Variances))
+			{
+				return;
+			}
+
+			Results->TotalVariances.Add(Variances.Last());
+			if (Spectrum == EWaterFFTSpectrum::JONSWAP)
+			{
+				const FIntPoint Size(SampleCount, 1);
+				TArray<FFloat16Color> Initial, Later, Smooth;
+				if (!WaterGenerationTests::ReadTexture(InitialWave, Size, Initial) || !WaterGenerationTests::ReadTexture(LaterWave, Size, Later)
+					|| !WaterGenerationTests::ReadTexture(SmoothWave, Size, Smooth))
+				{
+					return;
+				}
+
+				bool bHasChop = false;
+				bool bSmooth = true;
+				for (int32 X = 0; X < SampleCount; ++X)
+				{
+					Results->bHeightChanged |= FMath::Abs(Initial[X].B.GetFloat() - Later[X].B.GetFloat()) > 0.01f;
+					bHasChop |= FMath::Abs(Initial[X].R.GetFloat()) > 0.01f || FMath::Abs(Initial[X].G.GetFloat()) > 0.01f;
+					bSmooth &= Smooth[X].R.GetFloat() == 0.0f && Smooth[X].G.GetFloat() == 0.0f && Smooth[X].B.GetFloat() == Initial[X].B.GetFloat();
+				}
+
+				Results->bChopRemoved = bHasChop && bSmooth;
+			}
+		}
+	});
+	FlushRenderingCommands();
+
+	TestTrue(TEXT("Inputs resolving the same cascades share wave textures"), Results->bShared);
+	TestTrue(TEXT("Advancing time regenerates displacement but reuses the slope distribution"), Results->bTimeAdvanced);
+	TestTrue(TEXT("Chop changes horizontal displacement but shares the slope distribution"), Results->bChopShared);
+	TestTrue(TEXT("Advancing time changes the sampled wave heights"), Results->bHeightChanged);
+	TestTrue(TEXT("Zero chop removes horizontal displacement and preserves wave heights"), Results->bChopRemoved);
+	TestTrue(TEXT("Calm water skips the FFT"), Results->bCalm);
+
+	// Double-precision integration with 1024 log-radius samples at 30 m/s, full alignment, 100 km fetch and a flat 0 dB equalizer.
+	if (Results->TotalVariances.Num() != 2)
+	{
+		AddError(TEXT("Could not read back both FFT spectra."));
+		return false;
+	}
+
+	TestEqual(TEXT("JONSWAP total slope variance"), Results->TotalVariances[0], 0.255909f, 0.0013f);
+	TestEqual(TEXT("Equalizer total slope variance"), Results->TotalVariances[1], 0.148642f, 0.00075f);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFFTDisplacementTest, "Water.Generation.FFTDisplacement", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterFFTDisplacementTest::RunTest(const FString& Parameters)
+{
+	if (!WaterGenerationTests::CanRunFFT(*this, 128))
+	{
+		return true;
+	}
+
+	if (!WaterAtlasLayout::IsAtlasFormatSupported(PF_FloatRGBA))
+	{
+		AddInfo(TEXT("FFT displacement requires typed UAV loads and stores for PF_FloatRGBA."));
+		return true;
+	}
+
+	WaterGenerationTests::FScopedFFTSettings Settings(128);
+
+	TStrongObjectPtr<UFFTWaterWaves> Waves(NewObject<UFFTWaterWaves>());
+	if (Waves.Get() == nullptr)
+	{
+		AddError(TEXT("Could not create FFT waves."));
+		return false;
+	}
+
+	TUniquePtr<FWaterInputWavesProxy> Proxy(Waves->CreateRenderProxy());
+	if (Proxy == nullptr)
+	{
+		AddError(TEXT("Could not create an FFT wave proxy."));
+		return false;
+	}
+
+	TestTrue(TEXT("FFT waves contribute to normals pages"), Proxy->AffectsNormalsPages());
+	Proxy->SetBounds(UE::Geometry::FOrientedBox3d(FVector::ZeroVector, FVector(10000.0)));
+	Proxy->SetZoneIndex(0);
+
+	TSharedRef<TArray<FFloat16Color>> Samples = MakeShared<TArray<FFloat16Color>>();
+	ENQUEUE_RENDER_COMMAND(TestWaterFFTDisplacement)([Samples, Proxy = MoveTemp(Proxy)](FRHICommandListImmediate& RHICmdList)
+	{
+		// One 8x8 shape page, mapped from slot zero at the origin. No water info means deep water.
+		FRDGBuilder GraphBuilder(RHICmdList);
+		FWaterInputGenerateData Generate;
+		FWaterDataAtlasData& Atlas = Generate.ShapeAtlasData;
+		Atlas.Ladder = {80.0f, 4, 1};
+		Atlas.PageResTotal = 8;
+		Atlas.UsableRes = 8;
+		const FUintVector4 Payload[] = { FUintVector4(0, 0, 0, 1) };
+		Atlas.HashTablePayloadBuffer = CreateStructuredBuffer(GraphBuilder, TEXT("WaterTest.FFTPayload"), MakeArrayView(Payload));
+		const uint32 Zero = 0;
+		Generate.PageIndicesPerInput = CreateVertexBuffer(GraphBuilder, TEXT("WaterTest.FFTPage"), FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), 1), &Zero, sizeof(Zero));
+		Generate.PageIndicesPerInputSRV = GraphBuilder.CreateSRV(Generate.PageIndicesPerInput, PF_R32_UINT);
+		Atlas.SlotToAtlasPageSRV = Generate.PageIndicesPerInputSRV;
+		Generate.PageListIndex = 0;
+		Generate.PageListStride = 1;
+		Generate.GenerateArgsBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc(sizeof(uint32), 4), TEXT("WaterTest.FFTArgs"));
+		const uint32 Args[] = {1, 1, 1, 0};
+		GraphBuilder.QueueBufferUpload(Generate.GenerateArgsBuffer, Args, sizeof(Args));
+
+		FRDGTextureRef Output = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(8), PF_FloatRGBA,
+			FClearValueBinding::Black, TexCreate_UAV | TexCreate_ShaderResource), TEXT("WaterTest.FFTShape"));
+		Generate.OutDisplacementsUAV = GraphBuilder.CreateUAV(Output);
+		Generate.OutDisplacementsTrackedUAV = Generate.OutDisplacementsUAV;
+		AddClearUAVPass(GraphBuilder, Generate.OutDisplacementsUAV, FVector4f(0, 0, 0, 0));
+
+		const FWaterZoneStaticInfo Zone;
+		const FWaterGlobalStaticInfo Global;
+		FWaterFFTSlopeVarianceCache VarianceCache;
+		FWaterFFTCache FFTCache(GraphBuilder, VarianceCache);
+		const FWaterDisplacementInputDispatchData Dispatch(Generate, Zone, Global, 0, FFTCache);
+		Proxy->Generate_RenderThread(GraphBuilder, Dispatch);
+		FRHIGPUTextureReadback Readback(TEXT("WaterTest.FFTShape"));
+		AddEnqueueCopyPass(GraphBuilder, &Readback, Output);
+		GraphBuilder.Execute();
+		RHICmdList.SubmitAndBlockUntilGPUIdle();
+		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+		WaterGenerationTests::ReadTexture(Readback, FIntPoint(8), *Samples);
+	});
+	FlushRenderingCommands();
+
+	TestEqual(TEXT("The shape page was read back"), Samples->Num(), 64);
+	float MaxHeight = 0.0f;
+	for (const FFloat16Color& Sample : *Samples)
+	{
+		TestTrue(TEXT("Displacement is finite"), FMath::IsFinite(Sample.R.GetFloat()) && FMath::IsFinite(Sample.G.GetFloat()) && FMath::IsFinite(Sample.B.GetFloat()));
+		TestTrue(TEXT("Unresolved slope variance is positive"), FMath::IsFinite(Sample.A.GetFloat()) && Sample.A.GetFloat() > 0.0f);
+		MaxHeight = FMath::Max(MaxHeight, FMath::Abs(Sample.B.GetFloat()));
+	}
+
+	TestTrue(TEXT("FFT waves displace the shape page vertically"), MaxHeight > 0.0f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterWaveFoamTest, "Water.Generation.WaveFoam", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 
 bool FWaterWaveFoamTest::RunTest(const FString& Parameters)
 {
-	if (!IsFeatureLevelSupported(GMaxRHIShaderPlatform, ERHIFeatureLevel::SM5))
+	if (!WaterGenerationTests::CanRunFFT(*this, 256))
 	{
-		AddInfo(TEXT("Wave foam test skipped: this shader platform does not support SM5."));
 		return true;
 	}
 
-	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-	FSceneInterface* Scene = World ? World->Scene : nullptr;
+	if (!UE::PixelFormat::HasCapabilities(PF_R8, EPixelFormatCapabilities::TypedUAVStore))
+	{
+		AddInfo(TEXT("Wave foam requires UAV stores for PF_R8."));
+		return true;
+	}
+
+	WaterGenerationTests::FScopedFFTSettings Settings(256);
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create the foam test world."));
+		return false;
+	}
+
+	ON_SCOPE_EXIT { World->DestroyWorld(false); FlushRenderingCommands(); };
+	FSceneInterface* Scene = World->Scene;
 	if (Scene == nullptr || FWaterSceneExtension::Get(Scene) == nullptr)
 	{
-		AddError(TEXT("Requires an editor world with the Water scene extension."));
+		AddError(TEXT("Missing Water scene extension in the foam test world."));
 		return false;
 	}
 
 	TStrongObjectPtr<UGerstnerWaterWaves> Gerstner(NewObject<UGerstnerWaterWaves>());
+	TStrongObjectPtr<UFFTWaterWaves> FFT(NewObject<UFFTWaterWaves>());
+	if (Gerstner.Get() == nullptr || FFT.Get() == nullptr)
+	{
+		AddError(TEXT("Could not create the wave sources."));
+		return false;
+	}
+
 	TArray<TUniquePtr<FWaterInputWavesProxy>> Proxies;
 	Proxies.Emplace(Gerstner->CreateRenderProxy());
+	Proxies.Emplace(FFT->CreateRenderProxy());
+
+	// At 100 m/s the fifth cascade needs a second dispatch. Suppress its long waves so only the first batch can generate visible foam.
+	const int32 MultiBatchCase = Proxies.Num();
+	FFT->SpectrumType = EWaterFFTSpectrum::Equalizer;
+	FFT->WindSpeed = 360.0f;
+	FFT->Equalizer.bWavelength524288Enabled = false;
+	Proxies.Emplace(FFT->CreateRenderProxy());
+
+	// At 0.5 m/s the Equalizer spectrum fits in one 128 cm domain. A 128 cm foam texel leaves the entire domain unresolved.
+	const int32 FirstUnresolvedCase = Proxies.Num();
+	FFT->Equalizer.bWavelength524288Enabled = true;
+	FFT->WindSpeed = 1.8f;
+	FFT->Chop = 1.5f;
+	FFT->SmallWaveCutoff = 0.0f; // Keep the signal well above the R8 quantization floor.
+	Proxies.Emplace(FFT->CreateRenderProxy());
+	const int32 ResolvedOnlyCase = Proxies.Num();
+	Proxies.Emplace(FFT->CreateRenderProxy());
+	FFT->Chop = 0.0f;
+	Proxies.Emplace(FFT->CreateRenderProxy());
+
 	for (const TUniquePtr<FWaterInputWavesProxy>& Proxy : Proxies)
 	{
 		if (Proxy == nullptr)
@@ -4158,7 +4794,8 @@ bool FWaterWaveFoamTest::RunTest(const FString& Parameters)
 		TArray<float> Maxima;
 	};
 	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
-	ENQUEUE_RENDER_COMMAND(TestWaterWaveFoam)([Scene, Results, Proxies = MoveTemp(Proxies)](FRHICommandListImmediate& RHICmdList)
+	ENQUEUE_RENDER_COMMAND(TestWaterWaveFoam)(
+		[Scene, Results, MultiBatchCase, FirstUnresolvedCase, ResolvedOnlyCase, Proxies = MoveTemp(Proxies)](FRHICommandListImmediate& RHICmdList)
 	{
 		FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
 		if (Extension == nullptr)
@@ -4169,20 +4806,25 @@ bool FWaterWaveFoamTest::RunTest(const FString& Parameters)
 		FWaterStaticInfoData StaticInfo;
 		FWaterDataAtlasData Atlas;
 		Atlas.UsableRes = 32;
-		Atlas.Ladder = {320.0f, 4, 1};
+
+		FWaterFFTSlopeVarianceCache VarianceCache;
 		// No atlas texture or page-table resources: foam must evaluate the wave itself.
 		for (int32 Case = 0; Case < Proxies.Num(); ++Case)
 		{
+			const float WorldExtent = Case >= FirstUnresolvedCase ? 4096.0f : 320.0f;
+			Atlas.Ladder = {WorldExtent, 4, 1};
 			FRDGBuilder GraphBuilder(RHICmdList);
-			FWaterGenerationContext Context({}, StaticInfo, {}, nullptr, *Extension, FWaterGenerationContext::EPhase::Generate);
+			FWaterFFTCache FFTCache(GraphBuilder, VarianceCache);
+			FWaterGenerationContext Context({}, StaticInfo, {}, nullptr, FFTCache, *Extension, FWaterGenerationContext::EPhase::Generate);
 			FWaterFoamInputDispatchData Dispatch(Context);
 			Dispatch.ShapeAtlas = &Atlas;
 			Dispatch.ZoneIndex = 0;
 			Dispatch.GenerationStrength = 1.0f;
 			Dispatch.DeltaTime = 0.25f;
 			Dispatch.PinchThreshold = 0.0f;
+			Dispatch.UnresolvedVarianceScale = Case == MultiBatchCase || Case == ResolvedOnlyCase ? 0.0f : 1.0f;
 			const FWaterInputProxy* InputList[] = {Proxies[Case].Get()};
-			const TArray<FWaterRenderTargetVisibleInput> Visible = BuildWaterRenderTargetInputs(GraphBuilder, {FVector2D::ZeroVector, 320, 0}, 32, 42, InputList, {});
+			const TArray<FWaterRenderTargetVisibleInput> Visible = BuildWaterRenderTargetInputs(GraphBuilder, {FVector2D::ZeroVector, WorldExtent, 0}, 32, 42, InputList, {});
 			if (Visible.Num() != 1)
 			{
 				GraphBuilder.Execute();
@@ -4193,52 +4835,46 @@ bool FWaterWaveFoamTest::RunTest(const FString& Parameters)
 				FClearValueBinding::Black, TexCreate_UAV | TexCreate_ShaderResource, 1), TEXT("WaterTest.Foam"));
 			Dispatch.RenderTarget = Visible[0].RenderTarget;
 			Dispatch.RenderTarget.OutputUAV = GraphBuilder.CreateUAV(Output);
-			Dispatch.RenderTarget.WorldExtent = 320;
+			Dispatch.RenderTarget.WorldExtent = WorldExtent;
 			AddClearUAVPass(GraphBuilder, Dispatch.RenderTarget.OutputUAV, 0.0f);
-			for (int32 Step = 0; Step < 1; ++Step)
-			{
-				Proxies[Case]->PrepareGenerate_RenderThread(GraphBuilder, Dispatch);
-				Proxies[Case]->Generate_RenderThread(GraphBuilder, Dispatch);
-			}
+			Proxies[Case]->PrepareGenerate_RenderThread(GraphBuilder, Dispatch);
+			Proxies[Case]->Generate_RenderThread(GraphBuilder, Dispatch);
 
 			FRHIGPUTextureReadback Readback(TEXT("WaterTest.Foam"));
 			AddEnqueueCopyPass(GraphBuilder, &Readback, Output);
 			GraphBuilder.Execute();
 			RHICmdList.SubmitAndBlockUntilGPUIdle();
 			RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-			if (!Readback.IsReady())
-			{
-				return;
-			}
-
-			int32 RowPitch = 0;
-			const uint8* Data = static_cast<const uint8*>(Readback.Lock(RowPitch));
-			if (Data == nullptr)
+			TArray<uint8> Pixels;
+			if (!WaterGenerationTests::ReadTexture(Readback, FIntPoint(32), Pixels))
 			{
 				return;
 			}
 
 			uint8 Maximum = 0;
-			for (int32 Y = 0; Y < 32; ++Y)
+			for (uint8 Pixel : Pixels)
 			{
-				for (int32 X = 0; X < 32; ++X)
-				{
-					Maximum = FMath::Max(Maximum, Data[Y * RowPitch + X]);
-				}
+				Maximum = FMath::Max(Maximum, Pixel);
 			}
 
-			Readback.Unlock();
 			Results->Maxima.Add(Maximum / 255.0f);
 		}
 	});
 	FlushRenderingCommands();
-	if (Results->Maxima.Num() != 1)
+	if (Results->Maxima.Num() != FirstUnresolvedCase + 3)
 	{
 		AddError(TEXT("Foam GPU readback failed."));
 		return false;
 	}
 
 	TestTrue(TEXT("Gerstner generates foam without a displacement atlas"), Results->Maxima[0] > 0.0f);
+	TestTrue(TEXT("FFT generates foam without a displacement atlas"), Results->Maxima[1] > 0.0f);
+	TestTrue(TEXT("Resolved FFT foam retains the first batch derivatives"), Results->Maxima[MultiBatchCase] > 0.0f);
+	// At zero threshold and unit mean Jacobian the expected pinch is approximately sigma / sqrt(2*pi).
+	// The integrated slope variance is 0.03433, giving about 7 R8 steps after 0.25 s at 1.5 chop.
+	TestEqual(TEXT("Unresolved FFT waves generate foam with no resolved displacement"), Results->Maxima[FirstUnresolvedCase], 7.0f / 255.0f, 1.5f / 255.0f);
+	TestEqual(TEXT("Disabling unresolved variance leaves no foam on the coarse grid"), Results->Maxima[ResolvedOnlyCase], 0.0f);
+	TestEqual(TEXT("Zero chop removes unresolved compression"), Results->Maxima[FirstUnresolvedCase + 2], 0.0f);
 	return true;
 }
 

@@ -1,0 +1,132 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "/Plugin/Water/Shared/WaterFFTRoughnessDefinitions.h"
+#include "WaterFFTCommon.ush"
+
+#define INV_HPI (2.0f / PI)
+#define WATER_FFT_EQUALIZER_BAND_COUNT 20
+
+// All units in this shader are meters to make handling the spectra easier.
+int InResolution;
+float InWindSpeed;
+float InWindAlignment;
+// Small-wave suppression length l (m) for Tessendorf exp(-k^2 l^2). 0 = off.
+float InSmallWaveCutoff;
+// Fetch length (m) for fetch-limited spectra (JONSWAP). Distance over which wind acts on water surface.
+float InFetchLength;
+// Propagation distance (m) from storm center. Distance waves have traveled from generation area.
+float InPropagationDistance;
+// Swell steepness (dimensionless, Hs/Lp). Controls distance-dependent dissipation rate.
+float InSwellSteepness;
+// Equalizer wavelength bands (structured buffer of 20 floats): user-specified energy per wavelength band (2^0 to 2^19 cm).
+StructuredBuffer<float> InEqualizerWavelengthBands;
+
+float SampleSpectrum(float w)
+{
+#if !FFT_EQUALIZER
+	// Fetch-limited JONSWAP spectrum from Hasselmann et al. (1973), in metres and seconds.
+	const float U = InWindSpeed; // Wind speed at 10m height (m/s)
+	const float F = max(InFetchLength, 1000.0f); // Fetch length (m), clamped to 1km minimum to avoid division by zero
+	const float G = InGravity;              // Gravity (m/s^2)
+
+	const float DimensionlessFetch = (U * U) / (F * G);
+	const float Alpha = 0.076f * pow(DimensionlessFetch, 0.22f);
+
+	const float OmegaP = 22.0f * pow((G * G) / (U * F), 1.0f / 3.0f);
+
+	const float Gamma = 3.3f;
+
+	const float Sigma = (w <= OmegaP) ? 0.07f : 0.09f;
+
+	const float Beta = 1.25f;
+	float Spectrum = (Alpha * G * G / pow(w, 5.0f)) * exp(-Beta * pow(OmegaP / w, 4.0f));
+
+	const float R = exp(-Square(w - OmegaP) / (2.0f * Square(Sigma * OmegaP)));
+	const float PeakEnhancement = pow(Gamma, R);
+
+	float BaseSpectrum = WATER_FFT_SPECTRUM_POWER_SCALE * Spectrum * PeakEnhancement;
+
+	// Swell loses energy as it travels, especially above the peak frequency.
+	if (InPropagationDistance > 0.0f)
+	{
+		// Frequency ratio relative to peak (f/f_peak equivalent to w/w_peak)
+		const float FreqRatio = w / OmegaP;
+
+		const float SteepnessNorm = saturate((InSwellSteepness - 0.01f) / 0.04f); // 0.01->0, 0.05->1
+		const float AlphaBasePersistent = 5.0e-8f;  // Persistent swell base (>20,000 km e-folding)
+		const float AlphaBaseSteep = 3.6e-7f;       // Steep swell base (~2,800 km e-folding)
+		const float AlphaBase = lerp(AlphaBasePersistent, AlphaBaseSteep, SteepnessNorm);
+
+		// Frequency-dependent multiplier: higher frequencies dissipate faster
+		// Base decay through the peak frequency, rising to 20x at twice the peak and increasing above it.
+		const float FreqScalingExponent = 1.5f;
+		const float FreqMultiplier = 1.0f + 19.0f * pow(max(FreqRatio - 1.0f, 0.0f), FreqScalingExponent);
+
+		const float AlphaTotal = AlphaBase * FreqMultiplier;
+
+		// Apply exponential decay: exp(-alpha * distance)
+		const float DecayFactor = exp(-AlphaTotal * InPropagationDistance);
+
+		BaseSpectrum *= DecayFactor;
+	}
+
+	return BaseSpectrum;
+#else
+	// Equalizer spectrum: user-defined energy per wavelength band. Each slider: 0.0-1.0 -> -60dB to +40dB (0.0 = -60dB = off).
+	const float G = InGravity;
+	const float U = InWindSpeed; // Wind speed (m/s)
+
+	const float WavelengthMeters = (TWO_PI * G) / (w * w);
+	const float WavelengthCm = WavelengthMeters * 100.0f;
+
+	// Adjacent sliders are one octave apart. Interpolate in dB before converting to power.
+	const float BandIndexFloat = log2(WavelengthCm);
+	const int BandIndexLow = clamp((int)floor(BandIndexFloat), 0, WATER_FFT_EQUALIZER_BAND_COUNT - 1);
+	const int BandIndexHigh = clamp((int)ceil(BandIndexFloat), 0, WATER_FFT_EQUALIZER_BAND_COUNT - 1);
+	const float Frac = frac(BandIndexFloat);
+
+	const float SliderValueLow = InEqualizerWavelengthBands[BandIndexLow];
+	const float SliderValueHigh = InEqualizerWavelengthBands[BandIndexHigh];
+
+	const float SliderValue = lerp(SliderValueLow, SliderValueHigh, Frac);
+
+	// Convert slider value to dB: 0.0 -> -60dB, 0.6 -> 0dB, 1.0 -> +40dB
+	const float DB = -60.0f + 100.0f * SliderValue;
+
+	const float PowerScale = pow(10.0f, DB / 10.0f);
+
+	// Power at the neutral slider setting (0 dB).
+	const float BaselineSpectrum = WATER_FFT_SPECTRUM_POWER_SCALE * (8.1e-3f * G * G / pow(w, 5.0f));
+
+	// Suppress wavelengths larger than the wind can sustain.
+	const float MaxWavelengthMeters = TWO_PI * U * U / G;
+	const float WindAttenuationFactor = exp(-pow(WavelengthMeters / MaxWavelengthMeters, 4.0f));
+
+	return BaselineSpectrum * PowerScale * WindAttenuationFactor;
+#endif
+}
+
+float DirectionalSpreading(float CosTheta)
+{
+	return INV_HPI * pow(abs(CosTheta), 1.0 + 4.0 * InWindAlignment) * (1.0 + 4.0 * InWindAlignment);
+}
+
+// Adjacent cascades have independent phases, so their expected powers add. Split power as t and 1-t
+// across the overlap. Applying those weights to amplitude would lose half the power at the midpoint.
+float WaterSpectrumPowerFilter(float RadialMode, float WaveNumber, float InnerCutoffMult, uint CascadeIndex)
+{
+	const float ShortCutoff = float(InResolution) * 0.45f;
+	const float ShortWeight = 1.0f - smoothstep(ShortCutoff * 0.9f, ShortCutoff, RadialMode);
+
+	// The finest cascade has no neighbor at its short-wave edge. Keep its amplitude taper there.
+	float Power = CascadeIndex == 0 ? Square(ShortWeight) : ShortWeight;
+	if (InnerCutoffMult > 0.0f)
+	{
+		Power *= smoothstep(ShortCutoff * 0.9f / InnerCutoffMult, ShortCutoff / InnerCutoffMult, RadialMode);
+	}
+
+	return Power * exp(-Square(WaveNumber * InSmallWaveCutoff));
+}

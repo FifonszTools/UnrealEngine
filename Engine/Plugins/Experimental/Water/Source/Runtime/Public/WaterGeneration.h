@@ -22,6 +22,7 @@ class FSceneInterface;
 class FSceneViewFamily;
 class UWorld;
 class FSceneView;
+class FWaterFFTCache;
 class FWaterInputProxy;
 class FWaterInputsProxy;
 class FWaterSceneExtension;
@@ -90,6 +91,9 @@ public:
 	/** Read-only access to the input manager and its cached displacement bounds. */
 	TSharedPtr<const FWaterInputsProxy> GetInputsProxy() const { return Inputs; }
 
+	/** Wave textures shared by the displacement and foam stages during generation. */
+	FWaterFFTCache& GetFFTCache() const { return FFTCache; }
+
 	/** Preparation only, after updating registered inputs' bounds or zones. */
 	WATER_API void RefreshInputBounds() const;
 
@@ -113,9 +117,8 @@ private:
 	WATER_API IWaterRenderStage* FindStageByType(FWaterStageTypeId StageType) const;
 	WATER_API TConstArrayView<const FWaterInputProxy*> GetInputsByType(FWaterStageTypeId StageType) const;
 
-	FWaterGenerationContext(TConstArrayView<const FSceneView*> InWriterViews, const FWaterStaticInfoData& InStaticInfo,
-		TConstArrayView<FWaterAtlasViewParams> InViewParams,
-		TSharedPtr<FWaterInputsProxy> InInputs, FWaterSceneExtension& InScene, EPhase InPhase);
+	FWaterGenerationContext(TConstArrayView<const FSceneView*> InWriterViews, const FWaterStaticInfoData& InStaticInfo, TConstArrayView<FWaterAtlasViewParams> InViewParams,
+		TSharedPtr<FWaterInputsProxy> InInputs, FWaterFFTCache& InFFTCache, FWaterSceneExtension& InScene, EPhase InPhase);
 
 	/** Borrowed from this family's renderer. */
 	TConstArrayView<const FSceneView*> WriterViews;
@@ -128,6 +131,8 @@ private:
 
 	/** Retains the input manager while its lists are consumed. */
 	TSharedPtr<FWaterInputsProxy> Inputs;
+
+	FWaterFFTCache& FFTCache;
 
 	/** Scene owner used for stage lookup. */
 	FWaterSceneExtension& Scene;

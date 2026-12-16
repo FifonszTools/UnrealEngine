@@ -1,0 +1,189 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+// Radix-2 Cooley-Tukey FFT (with bit-reversal): the transform fits in groupshared memory at this resolution, so the in-place ping-pong outperforms a self-sorting Stockham variant here.
+// Online/per frame FFT computation. Computes up to 2 FFT cascades per dispatch for efficiency.
+// SINGLE_CASCADE=1 processes only cascade 0 (used when total cascade count is odd).
+// Does the "spectrum update"/wave propagation at the beginning before the first FFT pass (row).
+
+#include "/Engine/Private/Common.ush"
+#include "WaterFFTCommon.ush"
+
+#ifndef ROW_PASS
+#define ROW_PASS 0
+#endif
+
+#ifndef SINGLE_CASCADE
+#define SINGLE_CASCADE 0
+#endif
+
+Texture2D<float4> InH0_0;
+Texture2D<float4> InH0_1;
+Texture2D<float4> InR_0;
+Texture2D<float4> InI_0;
+Texture2D<float4> InR_1;
+Texture2D<float4> InI_1;
+RWTexture2D<float4> OutR_0;
+RWTexture2D<float4> OutI_0;
+RWTexture2D<float4> OutR_1;
+RWTexture2D<float4> OutI_1;
+
+float2 InInvDomainSize01;
+float InTime;
+float InChop;
+
+// 0 - Source real values loaded here
+// 1 - Source imaginary values loaded here
+// 2 - Destination real values in first pass
+// 3 - Destination imaginary values in first pass
+groupshared float3 SharedPingPongData[4][WATER_FFT_RESOLUTION];
+
+#if WATER_FFT_RESOLUTION > 512
+#error WATER_FFT_RESOLUTION above 512 exceeds the 32KB groupshared budget (48 bytes per thread)
+#endif
+
+void GetButterflyValues(uint PassIndex, uint ThreadIdx, out uint2 Indices, out Complex Twiddle)
+{
+	int SectionWidth = 2 << PassIndex;
+	int HalfSectionWidth = SectionWidth / 2;
+
+	int SectionStartOffset = ThreadIdx & ~(SectionWidth - 1);
+	int HalfSectionOffset = ThreadIdx & (HalfSectionWidth - 1);
+	int SectionOffset = ThreadIdx & (SectionWidth - 1);
+
+	sincos(TWO_PI * SectionOffset / (float) SectionWidth, Twiddle.y, Twiddle.x);
+	Twiddle.y = -Twiddle.y;
+
+	Indices.x = SectionStartOffset + HalfSectionOffset;
+	Indices.y = SectionStartOffset + HalfSectionOffset + HalfSectionWidth;
+
+	if (PassIndex == 0)
+	{
+		Indices = reversebits(Indices) >> (32 - FFT_BUTTERFLY_COUNT) & (WATER_FFT_RESOLUTION - 1);
+	}
+}
+
+void ButterflyPass(int PassIndex, uint ThreadIdx, uint T0, uint T1, out float3 ResultR, out float3 ResultI)
+{
+	uint2 Indices;
+	Complex Twiddle;
+	GetButterflyValues(PassIndex, ThreadIdx, Indices, Twiddle);
+
+	float3 InputR1, InputI1, InputR2, InputI2;
+
+	InputR1 = SharedPingPongData[T0][Indices.x];
+	InputI1 = SharedPingPongData[T1][Indices.x];
+	InputR2 = SharedPingPongData[T0][Indices.y];
+	InputI2 = SharedPingPongData[T1][Indices.y];
+	ResultR = InputR1 + Twiddle.x * InputR2 + Twiddle.y * InputI2;
+	ResultI = InputI1 - Twiddle.y * InputR2 + Twiddle.x * InputI2;
+}
+
+Complex ComplexMult(Complex A, Complex B)
+{
+	return Complex(
+		A.x * B.x - A.y * B.y,
+		A.x * B.y + A.y * B.x
+	);
+}
+
+// Advances the spectrum H0 to the current time and writes real/imaginary displacement components into shared memory.
+void AdvanceTime(int2 Coord, float InvDomainSize, float4 H0, uint ThreadIdx)
+{
+	const float2 k = TWO_PI * Coord * InvDomainSize;
+	const float kMag = length(k);
+	const float w = DeepDispersion(kMag);
+
+	float2 SinCosW;
+	sincos(w * InTime, SinCosW.x, SinCosW.y);
+
+	const Complex Forward  = Complex(SinCosW.y, -SinCosW.x);
+	const Complex Backward = Complex(SinCosW.y,  SinCosW.x);
+
+	const Complex H = ComplexMult(H0.xy, Forward) + ComplexMult(H0.zw, Backward);
+
+	const float2 dx = InChop * float2(-H.y * k.x, H.x * k.x) / max(kMag, 0.0001f);
+	const float2 dy = InChop * float2(-H.y * k.y, H.x * k.y) / max(kMag, 0.0001f);
+
+	SharedPingPongData[0][ThreadIdx].xyz = float3(dx.x, dy.x, H.x);
+	SharedPingPongData[1][ThreadIdx].xyz = float3(dx.y, dy.y, H.y);
+}
+
+void RunFFT(uint ThreadIdx, out float3 FinalR, out float3 FinalI)
+{
+	uint4 TextureIndices = uint4(0, 1, 2, 3);
+
+	for (int i = 0; i < FFT_BUTTERFLY_COUNT - 1; i++)
+	{
+		GroupMemoryBarrierWithGroupSync();
+		float3 R, I;
+		ButterflyPass(i, ThreadIdx, TextureIndices.x, TextureIndices.y, R, I);
+		SharedPingPongData[TextureIndices.z][ThreadIdx].xyz = R;
+		SharedPingPongData[TextureIndices.w][ThreadIdx].xyz = I;
+		TextureIndices.xyzw = TextureIndices.zwxy;
+	}
+
+	GroupMemoryBarrierWithGroupSync();
+	ButterflyPass(FFT_BUTTERFLY_COUNT - 1, ThreadIdx, TextureIndices.x, TextureIndices.y, FinalR, FinalI);
+
+	// Even finite spectrum coefficients can sum beyond the range of the half-float row and column textures.
+	FinalR = clamp(FinalR, -MaxHalfFloat, MaxHalfFloat);
+	FinalI = clamp(FinalI, -MaxHalfFloat, MaxHalfFloat);
+}
+
+[numthreads(WATER_FFT_RESOLUTION, 1, 1)]
+void MainCS(const uint2 GlobalThreadID : SV_DispatchThreadID)
+{
+	int2 Center = WATER_FFT_RESOLUTION / 2;
+	int2 Coord = GlobalThreadID - Center;
+
+	// Flip vertical and horizontal axis depending on whether we are in row or column pass.
+#if ROW_PASS
+	const uint2 TexturePos = GlobalThreadID;
+#else
+	const uint2 TexturePos = GlobalThreadID.yx;
+	// Centering the zero frequency in the input introduces alternating signs in the spatial domain.
+	const float Sign = ((GlobalThreadID.x + GlobalThreadID.y) & 1u) ? -1.0f : 1.0f;
+#endif
+
+	// === Cascade 0 ===
+#if ROW_PASS
+	AdvanceTime(Coord, InInvDomainSize01[0], InH0_0[TexturePos], GlobalThreadID.x);
+#else
+	SharedPingPongData[0][GlobalThreadID.x].xyz = InR_0[TexturePos].xyz;
+	SharedPingPongData[1][GlobalThreadID.x].xyz = InI_0[TexturePos].xyz;
+#endif
+
+	float3 FinalR, FinalI;
+	RunFFT(GlobalThreadID.x, FinalR, FinalI);
+
+#if ROW_PASS
+	// Row pass is first pass. Save all the output.
+	OutR_0[GlobalThreadID] = float4(FinalR, 0.0f);
+	OutI_0[GlobalThreadID] = float4(FinalI, 0.0f);
+#else
+	OutR_0[TexturePos] = float4(FinalR * Sign, 0.0f);
+#endif
+
+#if !SINGLE_CASCADE
+	// === Cascade 1 ===
+	// Cascade 0's final ButterflyPass reads groupshared after its last barrier; sync before cascade 1 overwrites it.
+	GroupMemoryBarrierWithGroupSync();
+#if ROW_PASS
+	AdvanceTime(Coord, InInvDomainSize01[1], InH0_1[TexturePos], GlobalThreadID.x);
+#else
+	SharedPingPongData[0][GlobalThreadID.x].xyz = InR_1[TexturePos].xyz;
+	SharedPingPongData[1][GlobalThreadID.x].xyz = InI_1[TexturePos].xyz;
+#endif
+
+	RunFFT(GlobalThreadID.x, FinalR, FinalI);
+
+#if ROW_PASS
+	// Row pass is first pass. Save all the output.
+	OutR_1[GlobalThreadID] = float4(FinalR, 0.0f);
+	OutI_1[GlobalThreadID] = float4(FinalI, 0.0f);
+#else
+	OutR_1[TexturePos] = float4(FinalR * Sign, 0.0f);
+#endif
+#endif // !SINGLE_CASCADE
+}

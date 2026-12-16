@@ -31,6 +31,7 @@ struct FWaterFoamInputDispatchData : FWaterInputDispatchData
 	float DeltaTime = 0.0f;
 	float GenerationStrength = 0.0f;
 	float PinchThreshold = 0.0f;
+	float UnresolvedVarianceScale = 0.0f;
 };
 
 /** Per-view foam resources; lifetime and scheduling metadata are supplied by the simulation base. */

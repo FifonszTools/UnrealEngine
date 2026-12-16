@@ -153,7 +153,8 @@ void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_Grou
 	const float2 StepY = StepX.yx;
 	const float2 Dx = (ComputeAllGerstnerWaves(InputData.PosGridLocalXY + StepX, 0, InTime, WindDir).xy - Center) / FoamTexelSize;
 	const float2 Dy = (ComputeAllGerstnerWaves(InputData.PosGridLocalXY + StepY, 0, InTime, WindDir).xy - Center) / FoamTexelSize;
-	StoreWaterWaveFoam(InputData.OutputCoords, InputData.SourceIndex, WaterWaveFoamSource(Weight * float4(Dx, Dy)));
+	// TODO: Unresolved variance could be precomputed for a set of Gerstner wave trains at each foam texel size.
+	StoreWaterWaveFoam(InputData.OutputCoords, InputData.SourceIndex, WaterWaveFoamSource(Weight * float4(Dx, Dy), /*Variance*/0.0f));
 #else
 	const float3 Disp = ComputeAllGerstnerWaves(InputData.PosGridLocalXY, InputData.LodIndex, InTime, WindDir);
 

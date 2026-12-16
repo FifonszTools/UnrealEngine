@@ -1,0 +1,129 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+// Expected unresolved slope variance from the spectrum model. Log-radius quadrature replaces the FFT-bin scan.
+#include "/Engine/Private/Common.ush"
+#include "WaterFFTSpectrumModel.ush"
+
+RWTexture2D<float> OutVariance;
+float InMinFootprintLog2;
+uint InNumCascades;
+// Domain (m), inner cutoff multiplier, displacement enabled, unused.
+float4 InVarianceCascades[WATER_FFT_MAX_CASCADES];
+
+groupshared float SharedVariance[WATER_FFT_VARIANCE_GROUP_SIZE];
+
+float Sinc(float Value)
+{
+	return abs(Value) < 0.001f ? 1.0f - Value * Value / 6.0f : sin(Value) / Value;
+}
+
+float MipAmplitude(float2 AngularFrequency, float MipScale)
+{
+	// Repeated 2x2 mip averaging is a box over MipScale base texels.
+	const float2 HalfFrequency = 0.5f * AngularFrequency;
+	return Sinc(MipScale * HalfFrequency.x) * Sinc(MipScale * HalfFrequency.y) / (Sinc(HalfFrequency.x) * Sinc(HalfFrequency.y));
+}
+
+float ResolvedSlopeFraction(float2 AngularFrequency, float Footprint)
+{
+	const float Mip = clamp(log2(0.25f * Footprint), 0.0f, log2(float(InResolution)));
+	const float MipScale = exp2(floor(Mip));
+	const float Filter = lerp(MipAmplitude(AngularFrequency, MipScale), MipAmplitude(AngularFrequency, 2.0f * MipScale), frac(Mip));
+
+	// Average the forward-difference response over grid rotations for an isotropic scalar.
+	// This ignores bilinear reconstruction and nonlinear choppiness; it does retain the mip and derivative bandwidths.
+	const float HalfPhase = 0.5f * length(AngularFrequency) * Footprint;
+	float DerivativePower = 0.0f;
+
+	[unroll]
+	for (uint Direction = 0; Direction < 4; ++Direction)
+	{
+		const float Angle = (float(Direction) + 0.5f) * (PI / 8.0f);
+		const float2 Axis = float2(cos(Angle), sin(Angle));
+		const float2 Response = Axis * float2(Sinc(HalfPhase * Axis.x), Sinc(HalfPhase * Axis.y));
+		DerivativePower += dot(Response, Response) * 0.25f;
+	}
+
+	return saturate(Filter * Filter * DerivativePower);
+}
+
+float IntegrateRadialSample(float WorldFootprintCm, uint SampleIndex)
+{
+	const float ReverseWeight = 1.0f - 0.7f * Square(InWindAlignment);
+
+	// The forward and reverse waves have independent phases, so their expected powers add.
+	const float DirectionPower = 1.0f + Square(ReverseWeight);
+	float Variance = 0.0f;
+
+	for (uint CascadeIndex = 0; CascadeIndex < InNumCascades; ++CascadeIndex)
+	{
+		const float4 Cascade = InVarianceCascades[CascadeIndex];
+		const float MinMode = Cascade.y > 0.0f ? max(1.0f, float(InResolution) * 0.405f / Cascade.y) : 1.0f;
+		const float MaxMode = float(InResolution) * 0.45f;
+		const float LogStep = log(MaxMode / MinMode) / float(WATER_FFT_VARIANCE_RADIAL_SAMPLES);
+		const float RadialMode = MinMode * exp((float(SampleIndex) + 0.5f) * LogStep);
+		const float WaveNumber = TWO_PI * RadialMode / Cascade.x;
+
+		float Frequency, FrequencyDerivative;
+		DeepDispersion(WaveNumber, Frequency, FrequencyDerivative);
+
+		const float PowerFilter = WaterSpectrumPowerFilter(RadialMode, WaveNumber, Cascade.y, CascadeIndex);
+
+		// In polar coordinates d^2k = k dk dtheta; changing variable to log(k) adds another factor of k.
+		const float SlopePower = abs(SampleSpectrum(Frequency)) * FrequencyDerivative * WaveNumber * WaveNumber * WaveNumber * LogStep * PowerFilter * DirectionPower;
+		const float Footprint = WorldFootprintCm * float(InResolution) / (100.0f * Cascade.x);
+		float AngularIntegral = 0.0f;
+
+		[unroll]
+		for (uint AngleIndex = 0; AngleIndex < 32; ++AngleIndex)
+		{
+			const float Angle = (float(AngleIndex) + 0.5f) * (0.5f * PI / 32.0f);
+			const float2 Axis = float2(cos(Angle), sin(Angle));
+			float MissingFraction = 1.0f;
+			if (Cascade.z != 0.0f && Footprint < exp2(WATER_FFT_VARIANCE_MIN_LOG2 + (WATER_FFT_VARIANCE_SAMPLES - 1) * WATER_FFT_VARIANCE_LOG2_STEP))
+			{
+				MissingFraction = Footprint <= exp2(WATER_FFT_VARIANCE_MIN_LOG2) ? 0.0f
+					: 1.0f - ResolvedSlopeFraction(TWO_PI * RadialMode * Axis / float(InResolution), Footprint);
+			}
+
+			// Spectrum spreading and the filter response are symmetric in all four quadrants.
+			AngularIntegral += DirectionalSpreading(Axis.x) * MissingFraction * (TWO_PI / 32.0f);
+		}
+
+		Variance += SlopePower * AngularIntegral;
+	}
+
+	return Variance;
+}
+
+[numthreads(WATER_FFT_VARIANCE_GROUP_SIZE, 1, 1)]
+void MainCS(uint3 GroupID : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
+{
+	const float WorldFootprintCm = exp2(InMinFootprintLog2 + float(GroupID.x) * WATER_FFT_VARIANCE_LOG2_STEP);
+
+	// Pair the two halves of the radial integral before the shared reduction so a 128-thread GPU still evaluates all 256 samples.
+	float Variance = 0.0f;
+	[loop]
+	for (uint SampleIndex = ThreadIndex; SampleIndex < WATER_FFT_VARIANCE_RADIAL_SAMPLES; SampleIndex += WATER_FFT_VARIANCE_GROUP_SIZE)
+	{
+		Variance += IntegrateRadialSample(WorldFootprintCm, SampleIndex);
+	}
+
+	SharedVariance[ThreadIndex] = Variance;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint Stride = WATER_FFT_VARIANCE_GROUP_SIZE / 2; Stride > 0; Stride >>= 1)
+	{
+		if (ThreadIndex < Stride)
+		{
+			SharedVariance[ThreadIndex] += SharedVariance[ThreadIndex + Stride];
+		}
+
+		GroupMemoryBarrierWithGroupSync();
+	}
+
+	if (ThreadIndex == 0)
+	{
+		OutVariance[uint2(GroupID.x, 0)] = SharedVariance[0];
+	}
+}
