@@ -450,7 +450,10 @@ namespace UE::StateStream::Private
 					// A dropped write's value goes now: no entity reads it, and the block may be kept for the page's other
 					// writes, long after the tick
 					WrittenMask &= ~RejectedMask;
-					OpenBlock->ReleaseSlotValues(RejectedMask);
+					if (OpenBlock)
+					{
+						OpenBlock->ReleaseSlotValues(RejectedMask);
+					}
 				}
 				if (AddedMask)
 				{
