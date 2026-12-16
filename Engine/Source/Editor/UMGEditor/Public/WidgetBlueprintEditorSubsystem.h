@@ -9,6 +9,7 @@
 #include "Components/PanelWidget.h"
 #include "Components/Widget.h"
 #include "Engine/Blueprint.h"
+#include "AssetRegistry/AssetData.h"
 #include "Extensions/UIComponent.h"
 #include "WidgetBlueprintEditorUtils.h"
 #include "EditorSubsystem.h"
@@ -32,6 +33,7 @@ class UMovieScene2DTransformSection;
 class UMovieSceneWidgetMaterialTrack;
 class FWidgetBlueprintEditor;
 class UTexture2D;
+class UWidgetEditingProjectSettings;
 
 // ============================================================================
 // Structs
@@ -180,9 +182,13 @@ struct FUMGWidgetClassEntry
 {
 	GENERATED_BODY()
 
-	/** The widget class. */
+	/** The widget class, or null when the class is not loaded. */
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	TSubclassOf<UWidget> WidgetClass;
+
+	/** Path of the widget class, also set when the class is not loaded. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	FSoftClassPath WidgetClassPath;
 
 	/** Whether this class is a panel (can have children). */
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
@@ -449,6 +455,19 @@ struct FUMGPropertyBindingInfo
 	bool bIsValid = false;
 };
 
+/** Widget classes the palette starts from, before it filters them. */
+struct FUMGWidgetClassSources
+{
+	/** Loaded classes derived from UWidget. */
+	TArray<UClass*> LoadedClasses;
+
+	/** Class assets the asset registry finds under UWidget, one per package that has no loaded class. */
+	TArray<FAssetData> UnloadedClassAssets;
+
+	/** Unloaded generated class assets, which include loose cooked classes. A package can also be in UnloadedClassAssets. */
+	TArray<FAssetData> UnloadedGeneratedClassAssets;
+};
+
 /**
  * Creates and edits UMG Widget Blueprints: builds and rearranges the widget tree,
  * manages named slots, UI components and widget animations, wraps and replaces widgets, and compiles.
@@ -617,6 +636,12 @@ public:
 
 	/** Builds the info record for Widget; Parent is the panel that holds it, or null. */
 	static UE_API FUMGWidgetInfo GetWidgetInfo(UWidget* Widget, UPanelWidget* Parent);
+
+	/**
+	 * Collects the widget classes for the palette and ListWidgetClasses without loading any class.
+	 * Generated class assets are searched only with bUseEditorConfigPaletteFiltering, because that search is slow in a large project.
+	 */
+	static UE_API FUMGWidgetClassSources GetWidgetClassSources(const UWidgetEditingProjectSettings& Settings);
 
 	// ---- Widget Tree Traversal ----
 
@@ -797,6 +822,7 @@ public:
 
 	/**
 	 * Lists available widget classes, optionally filtered by name substring.
+	 * Classes that are not loaded stay unloaded: their entries have a null WidgetClass and a WidgetClassPath.
 	 * @param Filter Substring to match against class names. Pass empty string to return all classes.
 	 */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"), Category = "UMG|Query")

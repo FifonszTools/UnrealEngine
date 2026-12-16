@@ -118,13 +118,15 @@ public:
 		EClassFlags AssetClassFlags = EClassFlags::CLASS_None;
 	};
 
-	UE_DEPRECATED(5.3, "This function has been deprecated. Use the version of IsUsableWidgetClass that takes a second argument of TSharedRef<FWidgetBlueprintEditor>.")
+	UE_DEPRECATED(5.3, "This function has been deprecated. Use the version of IsUsableWidgetClass that takes a second argument of TSharedPtr<FWidgetBlueprintEditor>.")
 	static UE_API bool IsUsableWidgetClass(const UClass* WidgetClass);
-	UE_DEPRECATED(5.3, "This function has been deprecated. Use the version of IsUsableWidgetClass that takes a second argument of TSharedRef<FWidgetBlueprintEditor>.")
+	UE_DEPRECATED(5.3, "This function has been deprecated. Use the version of IsUsableWidgetClass that takes a second argument of TSharedPtr<FWidgetBlueprintEditor>.")
 	static UE_API TValueOrError<FUsableWidgetClassResult, void> IsUsableWidgetClass(const FAssetData& WidgetAsset);
 
-	static UE_API bool IsUsableWidgetClass(const UClass* WidgetClass, TSharedRef<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor);
-	static UE_API TValueOrError<FUsableWidgetClassResult, void> IsUsableWidgetClass(const FAssetData& WidgetAsset, TSharedRef<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor);
+	/** Whether the palette lists the widget class. A null editor means the default UMG editor settings and no editor widgets. */
+	static UE_API bool IsUsableWidgetClass(const UClass* WidgetClass, TSharedPtr<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor);
+	/** Whether the palette lists the asset's widget class, without loading it. A null editor works as in the overload above. */
+	static UE_API TValueOrError<FUsableWidgetClassResult, void> IsUsableWidgetClass(const FAssetData& WidgetAsset, TSharedPtr<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor);
 
 	static UE_API void ExportWidgetsToText(TArray<UWidget*> WidgetsToExport, /*out*/ FString& ExportedText);
 

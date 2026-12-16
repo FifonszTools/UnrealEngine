@@ -7,6 +7,7 @@
 #include "Animation/MovieSceneWidgetMaterialTrack.h"
 #include "Animation/WidgetAnimation.h"
 #include "Animation/WidgetAnimationBinding.h"
+#include "AssetRegistry/AssetRegistryHelpers.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Binding/PropertyBinding.h"
 #include "Blueprint/UserWidget.h"
@@ -85,6 +86,7 @@
 #include "Templates/WidgetTemplateBlueprintClass.h"
 #include "Templates/WidgetTemplateImageClass.h"
 #include "AssetRegistry/AssetData.h"
+#include "Blueprint/BlueprintSupport.h"
 #include "Blueprint/BlueprintExtension.h"
 #include "Editor.h"
 #include "EdGraph/EdGraph.h"
@@ -95,7 +97,7 @@
 #include "Tracks/MovieScenePropertyTrack.h"
 #include "WidgetBlueprintExtension.h"
 #include "UObject/MetaData.h"
-#include "UObject/UObjectIterator.h"
+#include "UObject/UObjectHash.h"
 #include "UObject/UnrealType.h"
 #include "UIComponentWidgetBlueprintExtension.h"
 #include "AssetScriptingUtils.h"
@@ -2963,16 +2965,15 @@ UWidget* ConstructWidgetInstance(UWidgetBlueprint* WidgetBlueprint, TSubclassOf<
 }
 
 /**
- * Sources the description via FWidgetTemplateClass so it matches the UMG editor palette.
- * Class must be non-null and derive from UWidget.
+ * Sources the category and description from the palette template, which reads asset tags for an unloaded class.
+ * ClassOrNativeParent is the loaded class, or the native parent class of an unloaded one.
  */
-FUMGWidgetClassEntry MakeWidgetClassEntry(UClass* Class)
+FUMGWidgetClassEntry MakeWidgetClassEntry(const FWidgetTemplateClass& Template, const FSoftClassPath& ClassPath, const UClass& ClassOrNativeParent)
 {
 	FUMGWidgetClassEntry Entry;
-	Entry.WidgetClass = Class;
-	Entry.bIsPanel = Class->IsChildOf(UPanelWidget::StaticClass());
-
-	FWidgetTemplateClass Template(Class);
+	Entry.WidgetClass = Template.GetWidgetClass().Get();
+	Entry.WidgetClassPath = ClassPath;
+	Entry.bIsPanel = ClassOrNativeParent.IsChildOf(UPanelWidget::StaticClass());
 	Entry.Category = Template.GetCategory();
 	Entry.Description = Template.GetToolTipText();
 	return Entry;
@@ -4565,18 +4566,56 @@ TArray<FSoftObjectPath> UWidgetBlueprintEditorSubsystem::ListWidgetBlueprints(co
 	return Result;
 }
 
+FUMGWidgetClassSources UWidgetBlueprintEditorSubsystem::GetWidgetClassSources(const UWidgetEditingProjectSettings& Settings)
+{
+	FUMGWidgetClassSources Sources;
+	GetDerivedClasses(UWidget::StaticClass(), Sources.LoadedClasses);
+	TSet<FName> ProcessedPackages;
+	for (const UClass* Class : Sources.LoadedClasses)
+	{
+		ProcessedPackages.Add(Class->GetPackage()->GetFName());
+	}
+
+	const FAssetRegistryModule* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>(TEXT("AssetRegistry"));
+	if (!AssetRegistryModule)
+	{
+		return Sources;
+	}
+
+	TArray<FAssetData> ClassAssets;
+	UAssetRegistryHelpers::GetDerivedClassAssetData({ UWidget::StaticClass()->GetClassPathName() }, ClassAssets);
+	for (FAssetData& ClassAsset : ClassAssets)
+	{
+		bool bIsAlreadyProcessed = false;
+		ProcessedPackages.Add(ClassAsset.PackageName, &bIsAlreadyProcessed);
+		if (!bIsAlreadyProcessed)
+		{
+			Sources.UnloadedClassAssets.Add(MoveTemp(ClassAsset));
+		}
+	}
+
+	// GetDerivedClassAssetData does not find loose cooked classes, and this search takes more than 500ms in a large project.
+	if (Settings.bUseEditorConfigPaletteFiltering)
+	{
+		AssetRegistryModule->Get().GetAssetsByClass(
+			UBlueprintGeneratedClass::StaticClass()->GetClassPathName(), Sources.UnloadedGeneratedClassAssets, /*bSearchSubClasses*/ true);
+		Sources.UnloadedGeneratedClassAssets.RemoveAll([](const FAssetData& ClassAsset) { return ClassAsset.IsAssetLoaded(); });
+	}
+
+	return Sources;
+}
+
 TArray<FUMGWidgetClassEntry> UWidgetBlueprintEditorSubsystem::ListWidgetClasses(const FString& Filter)
 {
 	TArray<FUMGWidgetClassEntry> Result;
 
-	for (TObjectIterator<UClass> It; It; ++It)
+	const UWidgetEditingProjectSettings* Settings = FWidgetBlueprintEditorUtils::GetRelevantSettings(nullptr);
+	const FUMGWidgetClassSources Sources = GetWidgetClassSources(*Settings);
+	for (UClass* Class : Sources.LoadedClasses)
 	{
-		UClass* Class = *It;
-		if (!Class->IsChildOf(UWidget::StaticClass()))
-		{
-			continue;
-		}
-		if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated))
+		// REINST_ classes are flagged CLASS_NewerVersionExists.
+		if (Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
+			|| FKismetEditorUtilities::IsClassABlueprintSkeleton(Class))
 		{
 			continue;
 		}
@@ -4591,7 +4630,55 @@ TArray<FUMGWidgetClassEntry> UWidgetBlueprintEditorSubsystem::ListWidgetClasses(
 			continue;
 		}
 
-		Result.Add(UE::UMGEditor::Private::MakeWidgetClassEntry(Class));
+		// The palette's check for loaded classes runs on every class, so the result does not depend on what was loaded before.
+		if (Settings->bUseEditorConfigPaletteFiltering && !FWidgetBlueprintEditorUtils::IsUsableWidgetClass(Class, nullptr))
+		{
+			continue;
+		}
+
+		Result.Add(UE::UMGEditor::Private::MakeWidgetClassEntry(FWidgetTemplateClass(Class), FSoftClassPath(Class), *Class));
+	}
+
+	// A loose cooked class can be in both asset lists.
+	TSet<FName> ListedPackages;
+	auto AddUnloadedClass = [&Result, &Filter, &ListedPackages](const FAssetData& ClassAsset)
+	{
+		bool bIsAlreadyListed = false;
+		ListedPackages.Add(ClassAsset.PackageName, &bIsAlreadyListed);
+		if (bIsAlreadyListed)
+		{
+			return;
+		}
+
+		// A Blueprint asset names its generated class in a tag; a loose cooked class is the asset itself.
+		FString GeneratedClassPath;
+		const FSoftClassPath ClassPath(ClassAsset.GetTagValue(FBlueprintTags::GeneratedClassPath, GeneratedClassPath)
+			? FPackageName::ExportTextPathToObjectPath(GeneratedClassPath)
+			: ClassAsset.GetObjectPathString());
+		if (!Filter.IsEmpty() && !ClassPath.GetAssetName().Contains(Filter))
+		{
+			return;
+		}
+
+		const TValueOrError<FWidgetBlueprintEditorUtils::FUsableWidgetClassResult, void> Usable =
+			FWidgetBlueprintEditorUtils::IsUsableWidgetClass(ClassAsset, nullptr);
+		if (Usable.HasError())
+		{
+			return;
+		}
+
+		Result.Add(UE::UMGEditor::Private::MakeWidgetClassEntry(
+			FWidgetTemplateClass(ClassAsset, nullptr), ClassPath, *Usable.GetValue().NativeParentClass));
+	};
+
+	for (const FAssetData& ClassAsset : Sources.UnloadedClassAssets)
+	{
+		AddUnloadedClass(ClassAsset);
+	}
+
+	for (const FAssetData& ClassAsset : Sources.UnloadedGeneratedClassAssets)
+	{
+		AddUnloadedClass(ClassAsset);
 	}
 
 	return Result;
@@ -4605,7 +4692,7 @@ FUMGWidgetClassEntry UWidgetBlueprintEditorSubsystem::GetWidgetClassInfo(TSubcla
 		return FUMGWidgetClassEntry();
 	}
 
-	return UE::UMGEditor::Private::MakeWidgetClassEntry(WidgetClass.Get());
+	return UE::UMGEditor::Private::MakeWidgetClassEntry(FWidgetTemplateClass(WidgetClass), FSoftClassPath(WidgetClass.Get()), *WidgetClass.Get());
 }
 
 FUMGNavigationDoc UWidgetBlueprintEditorSubsystem::GetContainerWidgetNavigationDoc(TSubclassOf<UWidget> WidgetClass)

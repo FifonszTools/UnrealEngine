@@ -16,14 +16,11 @@
 #include "ClassViewerModule.h"
 #include "ClassViewerFilter.h"
 #include "EditorClassUtils.h"
-#include "Engine/BlueprintGeneratedClass.h"
 #include "DragDrop/WidgetTemplateDragDropOp.h"
 
 #include "Templates/WidgetTemplateClass.h"
 #include "Templates/WidgetTemplateBlueprintClass.h"
 
-#include "AssetRegistry/AssetRegistryModule.h"
-#include "AssetRegistry/AssetRegistryHelpers.h"
 #include "WidgetBlueprintEditorSubsystem.h"
 #include "WidgetBlueprintEditorUtils.h"
 #include "Misc/NamePermissionList.h"
@@ -234,20 +231,16 @@ void FWidgetCatalogViewModel::BuildClassWidgetList()
 	const UClass* ActiveWidgetBlueprintClass = ActiveWidgetBlueprint->GeneratedClass;
 	FName ActiveWidgetBlueprintClassName = ActiveWidgetBlueprintClass->GetFName();
 
-	// Locate all UWidget classes from code and loaded widget BPs
-	TArray<UClass*> Widgets;
-	GetDerivedClasses(UWidget::StaticClass(), Widgets);
-	TSet<FName> ProcessedPackages;
-	for (UClass* WidgetClass : Widgets)
+	const FUMGWidgetClassSources Sources =
+		UWidgetBlueprintEditorSubsystem::GetWidgetClassSources(*FWidgetBlueprintEditorUtils::GetRelevantSettings(BlueprintEditor));
+	for (UClass* WidgetClass : Sources.LoadedClasses)
 	{
 		const bool bIsSameClass = WidgetClass->GetFName() == ActiveWidgetBlueprintClassName;
 		if (bIsSameClass)
 		{
 			continue;
 		}
-		
-		// even if we reject the widget, consider its package processed:
-		ProcessedPackages.Add(WidgetClass->GetPackage()->GetFName());
+
 		if (!FWidgetBlueprintEditorUtils::IsUsableWidgetClass(WidgetClass, PinnedBPEditor.ToSharedRef()))
 		{
 			continue;
@@ -269,26 +262,11 @@ void FWidgetCatalogViewModel::BuildClassWidgetList()
 		}
 	}
 
-	// Locate all UWidget BP assets, include loaded and unloaded. Only parsed the unloaded.
-	const FAssetRegistryModule* AssetRegistryModule = FModuleManager::GetModulePtr<FAssetRegistryModule>(TEXT("AssetRegistry"));
-	if (!AssetRegistryModule)
-	{
-		return;
-	}
-	
-	TArray<FAssetData> AllWidgetClassAssetData;
-	UAssetRegistryHelpers::GetDerivedClassAssetData(
-		{
-			UWidget::StaticClass()->GetClassPathName()
-		},
-		AllWidgetClassAssetData
-	);
-	
-	// for a large working set with thousands of entries in AllWidgetClassAssetData
+	// for a large working set with thousands of entries in UnloadedClassAssets
 	// this loop costs us 100ms - acceptable for editor performance. Much of the
 	// time is spent finding the native parent class, which we could probably do
 	// more efficiently.
-	for (const FAssetData& BPAssetData : AllWidgetClassAssetData)
+	for (const FAssetData& BPAssetData : Sources.UnloadedClassAssets)
 	{
 		const bool bIsSameClass = BPAssetData.AssetName == ActiveWidgetBlueprintClassName;
 		if (bIsSameClass)
@@ -296,13 +274,6 @@ void FWidgetCatalogViewModel::BuildClassWidgetList()
 			continue;
 		}
 
-		// Was already parsed by the GetDerivedClasses(UWidget::StaticClass())
-		if (ProcessedPackages.Contains(BPAssetData.PackageName))
-		{
-			continue;
-		}
-
-		ProcessedPackages.Add(BPAssetData.PackageName);
 		TValueOrError<FWidgetBlueprintEditorUtils::FUsableWidgetClassResult, void> Usable = FWidgetBlueprintEditorUtils::IsUsableWidgetClass(BPAssetData, PinnedBPEditor.ToSharedRef());
 		if (Usable.HasError())
 		{
@@ -324,28 +295,10 @@ void FWidgetCatalogViewModel::BuildClassWidgetList()
 		}
 	}
 
-	TArray<FAssetData> AllGeneratedBPsAssetData; // if it's a widget already compiled
-
-	// this logic will take >500ms in a large project, but only if bUseEditorConfigPaletteFiltering is enabled
-	// It likely can be replaced with a call to UAssetRegistryHelpers::GetDerivedClassAssetData
-	// unfortunately at least for loose cooked classes that function does not work, so i'm leaving 
-	// this in place for users relying on bUseEditorConfigPaletteFiltering
-	if (FWidgetBlueprintEditorUtils::GetRelevantSettings(BlueprintEditor)->bUseEditorConfigPaletteFiltering)
-	{
-		const IAssetRegistry& AssetRegistry = AssetRegistryModule->Get();
-		AssetRegistry.GetAssetsByClass(UBlueprintGeneratedClass::StaticClass()->GetClassPathName(), AllGeneratedBPsAssetData, true);
-	}
-
-	for (const FAssetData& BPAssetData : AllGeneratedBPsAssetData)
+	for (const FAssetData& BPAssetData : Sources.UnloadedGeneratedClassAssets)
 	{
 		const bool bIsSameClass = BPAssetData.AssetName == ActiveWidgetBlueprintClassName;
 		if (bIsSameClass)
-		{
-			continue;
-		}
-
-		// Was already parsed by the TObjectIterator<UClass>
-		if (BPAssetData.IsAssetLoaded())
 		{
 			continue;
 		}

@@ -5,6 +5,7 @@
 
 #include "UMGEditorTestFlags.h"
 #include "UMGEditorTestWidgets.h"
+#include "UMGEditorProjectSettings.h"
 #include "WidgetBlueprintEditorSubsystem.h"
 #include "WidgetBlueprint.h"
 #include "Blueprint/UserWidget.h"
@@ -31,6 +32,8 @@
 #include "Components/MouseHoverComponent.h"
 #include "Components/SizeBoxComponent.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "PackageTools.h"
+#include "PropertyAccessCheck.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -326,7 +329,7 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 		{
 			// Every UWidget supplies a default palette category ("Misc"), so Category must never be empty.
 			TestFalse(
-				FString::Printf(TEXT("Category empty for %s"), *GetNameSafe(Entry.WidgetClass)),
+				FString::Printf(TEXT("Category empty for %s"), *Entry.WidgetClassPath.ToString()),
 				Entry.Category.IsEmpty());
 		}
 	});
@@ -357,7 +360,7 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 		for (const FUMGWidgetClassEntry& A : First)
 		{
 			const FUMGWidgetClassEntry* B = Second.FindByPredicate(
-				[&](const FUMGWidgetClassEntry& E) { return E.WidgetClass == A.WidgetClass; });
+				[&A](const FUMGWidgetClassEntry& E) { return E.WidgetClassPath == A.WidgetClassPath; });
 			TestNotNull(TEXT("Matching entry on second call"), B);
 			if (B)
 			{
@@ -373,6 +376,7 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 	{
 		FUMGWidgetClassEntry Entry = UE::UMGEditor::Tests::Utils()->GetWidgetClassInfo(UTextBlock::StaticClass());
 		TestTrue(TEXT("Class roundtrips"), Entry.WidgetClass == UTextBlock::StaticClass());
+		TestTrue(TEXT("Class path set"), Entry.WidgetClassPath == FSoftClassPath(UTextBlock::StaticClass()));
 	});
 
 	It("GetWidgetClassInfo flags panels", [this]()
@@ -410,6 +414,109 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 			TestEqual(TEXT("Category equal"), Single.Category.ToString(), FromList->Category.ToString());
 			TestEqual(TEXT("Description equal"), Single.Description.ToString(), FromList->Description.ToString());
 		}
+	});
+
+	It("ListWidgetClasses lists an unloaded widget Blueprint class without loading it", [this]()
+	{
+		// Palette filtering would also ask the host's class viewer filter, which may reject the test class.
+		UUMGEditorProjectSettings* Settings = GetMutableDefault<UUMGEditorProjectSettings>();
+		const bool bSavedPaletteFiltering = Settings->bUseEditorConfigPaletteFiltering;
+		Settings->bUseEditorConfigPaletteFiltering = false;
+		ON_SCOPE_EXIT
+		{
+			Settings->bUseEditorConfigPaletteFiltering = bSavedPaletteFiltering;
+		};
+
+		UWidgetBlueprint* UnloadedBP = UE::UMGEditor::Tests::Utils()->CreateWidgetBlueprint(
+			UE::UMGEditor::Tests::TestMountPoint, TEXT("WBP_ListUnloaded"), UUserWidget::StaticClass());
+		if (!TestNotNull(TEXT("BP created"), UnloadedBP))
+		{
+			return;
+		}
+		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(UnloadedBP);
+		const FSoftClassPath ClassPath(UnloadedBP->GeneratedClass);
+		UEditorAssetSubsystem* AssetSubsystem = GEditor->GetEditorSubsystem<UEditorAssetSubsystem>();
+		if (!TestTrue(TEXT("BP saved"), AssetSubsystem->SaveLoadedAsset(UnloadedBP, /*bOnlyIfIsDirty*/ false)))
+		{
+			return;
+		}
+		UPackageTools::UnloadPackages({ UnloadedBP->GetPackage() });
+		if (!TestNull(TEXT("Class unloaded"), ClassPath.ResolveClass()))
+		{
+			return;
+		}
+
+		TArray<FUMGWidgetClassEntry> Classes = UE::UMGEditor::Tests::Utils()->ListWidgetClasses(TEXT("WBP_ListUnloaded"));
+		const FUMGWidgetClassEntry* Unloaded = Classes.FindByPredicate(
+			[&ClassPath](const FUMGWidgetClassEntry& E) { return E.WidgetClassPath == ClassPath; });
+		if (!TestNotNull(TEXT("Unloaded class listed"), Unloaded))
+		{
+			return;
+		}
+		TestNull(TEXT("Class still unloaded"), ClassPath.ResolveClass());
+		TestNull(TEXT("WidgetClass of the unloaded entry"), Unloaded->WidgetClass.Get());
+
+		UClass* LoadedClass = ClassPath.TryLoadClass<UWidget>();
+		if (!TestNotNull(TEXT("Class loads"), LoadedClass))
+		{
+			return;
+		}
+		const FUMGWidgetClassEntry Loaded = UE::UMGEditor::Tests::Utils()->GetWidgetClassInfo(LoadedClass);
+		TestEqual(TEXT("bIsPanel matches the loaded class"), Unloaded->bIsPanel, Loaded.bIsPanel);
+		TestEqual(TEXT("Category matches the loaded class"), Unloaded->Category.ToString(), Loaded.Category.ToString());
+		TestEqual(TEXT("Description matches the loaded class"), Unloaded->Description.ToString(), Loaded.Description.ToString());
+		TestTrue(TEXT("Class path matches the loaded class"), Unloaded->WidgetClassPath == Loaded.WidgetClassPath);
+	});
+
+	It("ListWidgetClasses does not list skeleton classes", [this]()
+	{
+		if (!TestNotNull(TEXT("BP created"), BP))
+		{
+			return;
+		}
+		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		if (!TestNotNull(TEXT("BP has a skeleton class"), BP->SkeletonGeneratedClass.Get()))
+		{
+			return;
+		}
+		if (!UE::PropertyEditor::IsClassAllowed(BP->GeneratedClass))
+		{
+			AddInfo(TEXT("The class filter of this host rejects the test class; listing assertions skipped."));
+			return;
+		}
+
+		TArray<FUMGWidgetClassEntry> Classes = UE::UMGEditor::Tests::Utils()->ListWidgetClasses(BP->GetName());
+		TestFalse(TEXT("Skeleton class listed"), Classes.ContainsByPredicate(
+			[this](const FUMGWidgetClassEntry& E) { return E.WidgetClass == BP->SkeletonGeneratedClass; }));
+		TestTrue(TEXT("Generated class listed"), Classes.ContainsByPredicate(
+			[this](const FUMGWidgetClassEntry& E) { return E.WidgetClass == BP->GeneratedClass; }));
+	});
+
+	It("with palette filtering on, a loaded widget class that the palette rejects is not listed", [this]()
+	{
+		UUMGEditorProjectSettings* Settings = GetMutableDefault<UUMGEditorProjectSettings>();
+		const bool bSavedPaletteFiltering = Settings->bUseEditorConfigPaletteFiltering;
+		Settings->bUseEditorConfigPaletteFiltering = true;
+		const FName DenyOwner = TEXT("ListWidgetClassesPaletteTest");
+		const FString ClassPathName = UTextBlock::StaticClass()->GetPathName();
+		ON_SCOPE_EXIT
+		{
+			Settings->GetAllowedPaletteWidgets().RemoveDenyListItem(DenyOwner, ClassPathName);
+			Settings->bUseEditorConfigPaletteFiltering = bSavedPaletteFiltering;
+		};
+
+		auto IsTextBlockListed = []()
+		{
+			return UE::UMGEditor::Tests::Utils()->ListWidgetClasses(TEXT("TextBlock")).ContainsByPredicate(
+				[](const FUMGWidgetClassEntry& E) { return E.WidgetClass == UTextBlock::StaticClass(); });
+		};
+		if (!TestTrue(TEXT("TextBlock listed without a palette deny entry"), IsTextBlockListed()))
+		{
+			return;
+		}
+
+		Settings->GetAllowedPaletteWidgets().AddDenyListItem(DenyOwner, ClassPathName);
+		TestFalse(TEXT("TextBlock listed with a palette deny entry"), IsTextBlockListed());
 	});
 
 	// ---- GetContainerWidgetNavigationDoc ----

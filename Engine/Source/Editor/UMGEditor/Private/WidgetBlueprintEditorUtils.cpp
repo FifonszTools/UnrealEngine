@@ -1524,7 +1524,7 @@ private:
 	bool bIsNormalBlueprintType;
 };
 
-bool IsUsableWidgetClass(const FString& WidgetPathName, const FAssetData& WidgetAssetData, FName Category, const UClass* WidgetClass, TSharedRef<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor)
+bool IsUsableWidgetClass(const FString& WidgetPathName, const FAssetData& WidgetAssetData, FName Category, const UClass* WidgetClass, TSharedPtr<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor)
 {
 	const UWidgetEditingProjectSettings* UMGEditorProjectSettings = FWidgetBlueprintEditorUtils::GetRelevantSettings(InCurrentActiveBlueprintEditor);
 
@@ -1546,7 +1546,7 @@ bool IsUsableWidgetClass(const FString& WidgetPathName, const FAssetData& Widget
 		}
 	}
 
-	UWidgetBlueprint* WidgetBP = InCurrentActiveBlueprintEditor->GetWidgetBlueprintObj();
+	UWidgetBlueprint* WidgetBP = InCurrentActiveBlueprintEditor ? InCurrentActiveBlueprintEditor->GetWidgetBlueprintObj() : nullptr;
 	const bool bAllowEditorWidget = WidgetBP ? WidgetBP->AllowEditorWidget() : false;
 	if (!bAllowEditorWidget)
 	{
@@ -1638,7 +1638,7 @@ TValueOrError<FWidgetBlueprintEditorUtils::FUsableWidgetClassResult, void> FWidg
 	return MakeError();
 }
 
-bool FWidgetBlueprintEditorUtils::IsUsableWidgetClass(const UClass* WidgetClass, TSharedRef<FWidgetBlueprintEditor> BlueprintEditor)
+bool FWidgetBlueprintEditorUtils::IsUsableWidgetClass(const UClass* WidgetClass, TSharedPtr<FWidgetBlueprintEditor> BlueprintEditor)
 {
 	if (WidgetClass->IsChildOf(UWidget::StaticClass()))
 	{
@@ -1667,7 +1667,7 @@ bool FWidgetBlueprintEditorUtils::IsUsableWidgetClass(const UClass* WidgetClass,
 	return false;
 }
 
-TValueOrError<FWidgetBlueprintEditorUtils::FUsableWidgetClassResult, void> FWidgetBlueprintEditorUtils::IsUsableWidgetClass(const FAssetData& WidgetAsset, TSharedRef<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor)
+TValueOrError<FWidgetBlueprintEditorUtils::FUsableWidgetClassResult, void> FWidgetBlueprintEditorUtils::IsUsableWidgetClass(const FAssetData& WidgetAsset, TSharedPtr<FWidgetBlueprintEditor> InCurrentActiveBlueprintEditor)
 {
 	if (const UClass* WidgetAssetClass = WidgetAsset.GetClass(EResolveClass::No))
 	{
