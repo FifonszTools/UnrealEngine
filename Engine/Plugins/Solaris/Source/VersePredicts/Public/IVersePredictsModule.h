@@ -21,6 +21,7 @@ class IVersePredictsModule : public IModuleInterface
 public:
 	static UE_API FServerOnPredictsClientRuntimeErrorReport ServerOnPredictsClientRuntimeErrorReport;
 	static UE_API FClientOnPredictsFieldsReceived ClientOnFieldsReceived;
+	static UE_API FClientOnPredictsPayloadReceived ClientOnPayloadReceived;
 
 	UE_API FVersePredictsTimer ClientStartConfirmationTimer(TWeakObjectPtr<UObject> Scope, TFunction<void()> Func);
 	UE_API void ClientCancelTimer(FVersePredictsTimer& Timer);
@@ -101,6 +102,12 @@ public:
 
 	/// UE hookups
 	UE_API void ServerOnPlayerJoined(APlayerController*);
+	/**
+	 * Server: whether a whole payload, empty or not, went to Player within the last Seconds on its net driver's clock.
+	 * On the data streams the lead of Player's connection answers for its players.
+	 * False for a player the <predicts> runtime doesn't replicate to.
+	 */
+	UE_API bool ServerSentPayloadWithin(const APlayerController& Player, double Seconds) const;
 	UE_API void SetIsVkEditHook(TFunction<bool(UWorld*)>&&);
 	const TFunction<bool(UWorld*)>& GetIsVkEditHook() const { return _IsVkEditHook; }
 	/** Shows Message on the screen of the client whose world is World, on the device it runs on. Called on the game thread, outside any <predicts> call. */

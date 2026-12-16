@@ -54,8 +54,20 @@ public:
 	void SyncDriverSources(TConstArrayView<UObject*> Objects);
 
 private:
-	/** Client: finds new objects, and a tracked object's received vars go into the cache at the frame they belong to, instead of over the live values. */
+	/**
+	 * Client: finds new objects, and a tracked object's received vars go into the cache at the frame they belong to, instead of over the live values.
+	 * Their server frame moves the payload stream on for the state cache and is the server's progress (NoteServerProgress).
+	 */
 	void OnPredictsFieldsReceived(const UObject* WorldContext, UObject& Object, TArrayView<FPredictsReceivedField> Fields, uint64 ServerFrame);
+
+	/** Client: the server frame of a payload moves the payload stream on for the state cache and is the server's progress (NoteServerProgress). */
+	void OnPredictsPayloadReceived(const UObject* WorldContext, uint64 ServerFrame);
+
+	/**
+	 * Client: ServerFrame, a payload's or its fields', is how far the server is known to have run while Cadence runs in World.
+	 * Nothing for a ServerFrame of 0.
+	 */
+	void NoteServerProgress(const UWorld& World, uint64 ServerFrame) const;
 
 	/** Whether an object whose class has no <predicts> var still gets a source. A class with <predicts> vars none of which can be cached never does: a source that names its players would have their input replayed onto state no rewind restored. */
 	enum class ESourceWithoutVars : uint8
@@ -81,6 +93,7 @@ private:
 	TSet<TObjectKey<UObject>> DriverOnlyObjects;
 
 	FDelegateHandle FieldsReceivedHandle;
+	FDelegateHandle PayloadReceivedHandle;
 
 	TWeakObjectPtr<UCadenceSubsystem> Cadence;
 	FDelegateHandle FrameSettledHandle;

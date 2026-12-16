@@ -4,8 +4,10 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "CoreTypes.h"
+#include "Delegates/Delegate.h"
 #include "Math/NumericLimits.h"
 #include "Math/Quat.h"
 #include "Math/Vector.h"
@@ -46,6 +48,13 @@ struct FCadenceInputHeartbeat
 	uint32 AcceptedFrame = 0;
 };
 
+/**
+ * Whether another channel told the clients of ConnectionControllers' connection how far the server got within the last WithinSeconds.
+ * Asked by that connection's server manager each time a publication of its progress is due.
+ * True skips that publication.
+ */
+DECLARE_DELEGATE_RetVal_TwoParams(bool, FCadenceProgressCarried, TConstArrayView<APlayerController*> /*ConnectionControllers*/, double /*WithinSeconds*/);
+
 /** Per-connection home for Cadence tick offset and dilation (moved from APlayerController because offset/dilation are per connection, not per controller); server-spawned, owner-scoped so split-screen dedups; only exists when cadence.Enable is set. */
 UCLASS(MinimalAPI, NotPlaceable, Transient)
 class ACadenceClientManager : public AActor
@@ -66,6 +75,13 @@ public:
 	CADENCE_API virtual void Tick(float DeltaSeconds) override;
 	CADENCE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	//~ End AActor interface
+
+	/**
+	 * The query (FCadenceProgressCarried) a module binds when it carries the server's progress to the clients itself.
+	 * It holds one binding for the whole process.
+	 * Game thread only.
+	 */
+	static CADENCE_API FCadenceProgressCarried& OnQueryProgressCarried();
 
 	/** Per-connection tick-offset handshake: frames passed as ints (not FAsyncPhysicsTimestamp) to keep header light. */
 

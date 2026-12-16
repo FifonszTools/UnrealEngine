@@ -23,13 +23,15 @@ namespace VersePredictsNet
 {
 	namespace FieldCompressionPrivate
 	{
-		/** Node ID, section size and server frame of a raw section. */
-		constexpr int32 RawSectionHeaderBytes = sizeof(int32) + sizeof(uint32) + sizeof(uint64);
+		/** Node ID and section size of a raw section. */
+		constexpr int32 RawSectionHeaderBytes = sizeof(int32) + sizeof(uint32);
 		/** End-of-records cell and end-of-sections node ID. */
 		constexpr int32 RawTrailerBytes = sizeof(uint64) + sizeof(int32);
-		/** Node ID and server frame of a compressed section. */
-		constexpr int32 CompressedSectionHeaderBytes = sizeof(int32) + sizeof(uint64);
+		/** Node ID of a compressed section. */
+		constexpr int32 CompressedSectionHeaderBytes = sizeof(int32);
 		constexpr int32 MaxVarIntBytes = 3;
+		/** The count that ends a compressed section without a record can be any uint32. */
+		constexpr int32 MaxCountVarIntBytes = 5;
 		/** The zero block size that ends a compressed packet, so one cut at a block boundary doesn't read as whole. */
 		constexpr int32 EndOfBlocksBytes = 1;
 		/** Cell, serial, sequence number, flags and field count, and one field's index and size. */
@@ -79,10 +81,10 @@ namespace VersePredictsNet
 			Out.Add(static_cast<uint8>(Value));
 		}
 
-		bool ReadVarInt(TConstArrayView<uint8> In, int32& InOutOffset, uint32& OutValue)
+		bool ReadVarInt(TConstArrayView<uint8> In, int32& InOutOffset, uint32& OutValue, int32 MaxBytes = MaxVarIntBytes)
 		{
 			OutValue = 0;
-			for (int32 Shift = 0; Shift < 7 * MaxVarIntBytes; Shift += 7)
+			for (int32 Shift = 0; Shift < 7 * MaxBytes; Shift += 7)
 			{
 				if (InOutOffset >= In.Num())
 				{
@@ -272,7 +274,7 @@ namespace VersePredictsNet
 				return;
 			}
 
-			// Cell IDs line up even when only some records carry a frame or a resend sequence.
+			// Cell IDs line up even when only some records carry a resend sequence.
 			constexpr int32 CellIDBytes = sizeof(uint64);
 			check(HeaderBytes > CellIDBytes);
 			AddFragment(LiteralTag, CellIDBytes, /*bValueGroup*/ false);
@@ -371,7 +373,7 @@ namespace VersePredictsNet
 		Buffers.Release(Scratch);
 	}
 
-	bool FFieldPacketWriter::BeginSection(int32 NodeID, uint64 ServerFrame)
+	bool FFieldPacketWriter::BeginSection(int32 NodeID)
 	{
 		using namespace FieldCompressionPrivate;
 
@@ -389,7 +391,6 @@ namespace VersePredictsNet
 		{
 			AppendPod(Bytes, uint32{0});
 		}
-		AppendPod(Bytes, ServerFrame);
 
 		if (bCompress)
 		{
@@ -522,10 +523,27 @@ namespace VersePredictsNet
 			return false;
 		}
 
+		WriteSectionEnd(/*EmptySection*/ {});
+		return true;
+	}
+
+	void FFieldPacketWriter::EndEmptySection(uint64 ServerFrame, uint32 NumSectionsWithRecordsBefore)
+	{
+		check(NumRecords == 0);
+		WriteSectionEnd(FEmptyFieldSection{ServerFrame, NumSectionsWithRecordsBefore});
+	}
+
+	void FFieldPacketWriter::WriteSectionEnd(TOptional<FEmptyFieldSection> EmptySection)
+	{
 		if (bCompress)
 		{
 			FlushPending();
 			FieldCompressionPrivate::WriteVarInt(Bytes, 0);
+			if (EmptySection.IsSet())
+			{
+				FieldCompressionPrivate::AppendPod(Bytes, EmptySection->ServerFrame);
+				FieldCompressionPrivate::WriteVarInt(Bytes, EmptySection->NumSectionsWithRecordsBefore);
+			}
 			if (bAllowColumns && NumRecords > 1 && Scratch.bHasRepeatedValueGroup)
 			{
 				TryWriteFieldColumns();
@@ -536,12 +554,16 @@ namespace VersePredictsNet
 			uint64 EndOfRecords = 0;
 			int32 EndOfSections = FVersePredictsNode::InvalidID;
 			FieldCompressionPrivate::AppendPod(Bytes, EndOfRecords);
+			if (EmptySection.IsSet())
+			{
+				FieldCompressionPrivate::AppendPod(Bytes, EmptySection->ServerFrame);
+				FieldCompressionPrivate::AppendPod(Bytes, EmptySection->NumSectionsWithRecordsBefore);
+			}
 			const uint32 SectionBytes = static_cast<uint32>(Bytes.Num() - SectionStart - sizeof(uint32));
 			FMemory::Memcpy(Bytes.GetData() + SectionStart, &SectionBytes, sizeof(SectionBytes));
 			FieldCompressionPrivate::AppendPod(Bytes, EndOfSections);
 		}
 		check(Bytes.Num() <= MaxBytes);
-		return true;
 	}
 
 	bool FFieldPacketWriter::FitsCompressed(int32 RawBytes) const
@@ -689,7 +711,8 @@ namespace VersePredictsNet
 		Bytes.Append(Scratch.Block.GetData(), BlockBytes);
 	}
 
-	bool DecodeFieldPacket(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer, TFunctionRef<void(int32 NodeID, TConstArrayView<uint8> Section)> OnSection)
+	bool DecodeFieldPacket(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer,
+		TFunctionRef<void(int32 NodeID, TConstArrayView<uint8> Section, TOptional<FEmptyFieldSection> EmptySection)> OnSection)
 	{
 		using namespace FieldCompressionPrivate;
 
@@ -718,8 +741,25 @@ namespace VersePredictsNet
 				{
 					return false;
 				}
-				OnSection(NodeID, Packet.Mid(Offset, static_cast<int32>(SectionBytes)));
+				TConstArrayView<uint8> Section = Packet.Mid(Offset, static_cast<int32>(SectionBytes));
 				Offset += static_cast<int32>(SectionBytes);
+
+				// A section without a record ends with its server frame and its count, which OnSection takes apart from the bytes.
+				TOptional<FEmptyFieldSection> EmptySection;
+				int32 CellOffset = 0;
+				uint64 FirstCell = 0;
+				if (ReadPod(Section, CellOffset, FirstCell) && FirstCell == 0)
+				{
+					FEmptyFieldSection Empty;
+					if (!ReadPod(Section, CellOffset, Empty.ServerFrame) || !ReadPod(Section, CellOffset, Empty.NumSectionsWithRecordsBefore)
+						|| CellOffset != Section.Num())
+					{
+						return false;
+					}
+					EmptySection = Empty;
+					Section = Section.Left(static_cast<int32>(sizeof(uint64)));
+				}
+				OnSection(NodeID, Section, EmptySection);
 			}
 		}
 
@@ -730,13 +770,12 @@ namespace VersePredictsNet
 		}
 
 		int32 NodeID = FVersePredictsNode::InvalidID;
-		uint64 ServerFrame = 0;
-		if (!ReadPod(Packet, Offset, NodeID) || !ReadPod(Packet, Offset, ServerFrame) || NodeID == FVersePredictsNode::InvalidID)
+		if (!ReadPod(Packet, Offset, NodeID) || NodeID == FVersePredictsNode::InvalidID)
 		{
 			return false;
 		}
 
-		constexpr int32 MaxSectionBytes = sizeof(uint64) + MaxFieldPacketRecordBytes + sizeof(uint64);
+		constexpr int32 MaxSectionBytes = MaxFieldPacketRecordBytes + sizeof(uint64);
 		uint32 LayoutBytes = 0;
 		if (bFieldColumns && (!ReadVarInt(Packet, Offset, LayoutBytes) || LayoutBytes == 0 || LayoutBytes > MaxFieldLayoutBytes || Offset >= Packet.Num()))
 		{
@@ -749,9 +788,9 @@ namespace VersePredictsNet
 			LLM_SCOPE_BYTAG(VersePredictsFieldCompression);
 			DecodeBuffer.SetNumUninitialized(BufferBytes);
 		}
-		FMemory::Memcpy(DecodeBuffer.GetData(), &ServerFrame, sizeof(uint64));
-		char* const Records = reinterpret_cast<char*>(DecodeBuffer.GetData() + sizeof(uint64));
+		char* const Records = reinterpret_cast<char*>(DecodeBuffer.GetData());
 		int32 RecordBytes = 0;
+		TOptional<FEmptyFieldSection> EmptySection;
 		if (bFieldColumns)
 		{
 			TArrayView<uint8> Layout = MakeArrayView(DecodeBuffer.GetData() + MaxSectionBytes, static_cast<int32>(LayoutBytes));
@@ -781,19 +820,32 @@ namespace VersePredictsNet
 				RecordBytes += Decoded;
 				Offset += static_cast<int32>(BlockBytes);
 			}
+			// A row packet may hold no record: the server frame and the count after its blocks are then all it carries.
+			if (RecordBytes == 0)
+			{
+				FEmptyFieldSection Empty;
+				if (!ReadPod(Packet, Offset, Empty.ServerFrame)
+					|| !ReadVarInt(Packet, Offset, Empty.NumSectionsWithRecordsBefore, MaxCountVarIntBytes))
+				{
+					return false;
+				}
+				EmptySection = Empty;
+			}
 			if (Offset != Packet.Num())
 			{
 				return false;
 			}
 		}
 
-		if (RecordBytes == 0)
+		// Columns are only written for records.
+		if (RecordBytes == 0 && bFieldColumns)
 		{
 			return false;
 		}
 		const uint64 EndOfRecords = 0;
 		FMemory::Memcpy(Records + RecordBytes, &EndOfRecords, sizeof(uint64));
-		OnSection(NodeID, TConstArrayView<uint8>(DecodeBuffer.GetData(), static_cast<int32>(sizeof(uint64)) + RecordBytes + static_cast<int32>(sizeof(uint64))));
+		const int32 DecodedBytes = RecordBytes + static_cast<int32>(sizeof(uint64));
+		OnSection(NodeID, TConstArrayView<uint8>(DecodeBuffer.GetData(), DecodedBytes), EmptySection);
 		return true;
 	}
 

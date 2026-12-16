@@ -23,6 +23,7 @@
 #include "Algo/StableSort.h"
 #include "Compression/lz4.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/Optional.h"
 #include "Misc/ScopeExit.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -101,14 +102,29 @@ void UE::VersePredicts::ClientReceiveFields(UNetConnection& Connection, TConstAr
 {
 	check(IsInGameThread());
 	int64 WireBytes = Packet.Num();
-	const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, Buffers.DecodedRecords, [&Connection, &WireBytes](int32 NodeID, TConstArrayView<uint8> Section)
+	const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, Buffers.DecodedRecords,
+		[&Connection, &WireBytes, &Buffers](
+			int32 NodeID, TConstArrayView<uint8> Section, TOptional<VersePredictsNet::FEmptyFieldSection> EmptySection)
 	{
+		if (!EmptySection.IsSet())
+		{
+			++Buffers.NumSectionsWithRecordsReceived;
+		}
+		else if (Buffers.NumSectionsWithRecordsReceived < EmptySection->NumSectionsWithRecordsBefore)
+		{
+			// The server wrote this section before it heard that a section with records ahead of it was lost.
+			// Its server frame is past records the server has yet to send again, so nothing is taken from it.
+			return;
+		}
+
 		// A section carries the state of every player on the connection; NodeID is the lead the server wrote it for.
+		const uint64 EmptyPayloadServerFrame = EmptySection.IsSet() ? EmptySection->ServerFrame : 0;
 		bool bCountStats = true;
-		PredictsHooks::ClientForEachStreamConnection(Connection, [Section, &bCountStats, &WireBytes](AVersePredictsClientConnection& Target)
+		PredictsHooks::ClientForEachStreamConnection(Connection,
+			[Section, EmptyPayloadServerFrame, &bCountStats, &WireBytes](AVersePredictsClientConnection& Target)
 		{
 			FMemoryReaderView SectionReader{MakeMemoryView(Section)};
-			Target.ClientReceiveFields(SectionReader, bCountStats, /*bFromDefinitions*/ false, WireBytes);
+			Target.ClientReceiveFields(SectionReader, bCountStats, /*bFromDefinitions*/ false, WireBytes, EmptyPayloadServerFrame);
 			bCountStats = false;
 		});
 		WireBytes = 0;
@@ -434,6 +450,12 @@ void FVersePredictsReplication::MarkDirty()
 		return;
 	}
 
+	bMarkedDirty = true;
+	ScheduleReplicationPass();
+}
+
+void FVersePredictsReplication::ScheduleReplicationPass()
+{
 	if (bReplicating)
 	{
 		return;
@@ -861,8 +883,25 @@ void FVersePredictsReplication::ServerReplicateToClients()
 	}
 #endif
 
+#if WITH_ENGINE
+	// Nothing was marked since the last pass that built payloads, so there is none to build: a client due a payload gets an empty one.
+	if (!bMarkedDirty)
+	{
+		if (Verse::GPredictsSendEmptyPayloads)
+		{
+			for (TPair<FVersePredictsNode, FClientInfo>& Entry : AllClients)
+			{
+				ServerSendEmptyPayload(Entry.Key, Entry.Value);
+			}
+			ScheduleReplicationPass();
+		}
+		return;
+	}
+#endif // WITH_ENGINE
+
 	if (OutgoingPayloads.IsEmpty())
 	{
+		bMarkedDirty = false;
 		bAllClientsHadInitialSync = true;
 #if WITH_ENGINE
 		ServerAssignStreamLeads();
@@ -1013,18 +1052,40 @@ void FVersePredictsReplication::ServerReplicateToClients()
 					{
 						ServerQueueFieldFrames(Lane, NowSeconds);
 					}
+					if (Lane.HasDirtyFields())
+					{
+						// A record carries its server frame, so the pass needs no empty payload.
+						Client->LastPayloadSeconds = NowSeconds;
+					}
+					else
+					{
+						ServerSendEmptyPayload(PayloadIt->Node, *Client);
+					}
 				}
 				// Field values go out on the field stream, so a pass that only harvested them, or skipped them, still needs the next tick's pass.
 				bSentAnything |= Lane.HasDirtyFields() || Lane.bSkippingPass;
 			}
 		}
-		else
+		else if (PayloadIt->IsEmpty())
 		{
-			bSentAnything |= SendChunk(*PayloadIt);
+			// The pass has nothing for this client: a payload it is due still goes, empty, and doesn't keep the pass going.
+			if (Client)
+			{
+				ServerSendEmptyPayload(PayloadIt->Node, *Client);
+			}
 		}
-#else
+		else if (SendChunk(*PayloadIt))
+		{
+			bSentAnything = true;
+			// The client takes a payload's frame in once it has all of it, so the payload counts when its last chunk goes.
+			if (Client && PayloadIt->IsEmpty())
+			{
+				Client->LastPayloadSeconds = GetNetSeconds(*Client);
+			}
+		}
+#else // WITH_ENGINE
 		bSentAnything |= SendChunk(*PayloadIt);
-#endif
+#endif // WITH_ENGINE
 		// Kept in order: a player's first state must reach it after its connection's shared payload.
 		if (PayloadIt->IsEmpty())
 		{
@@ -1043,7 +1104,13 @@ void FVersePredictsReplication::ServerReplicateToClients()
 			{
 				TestEnv::ClientWriteReplicationSignal(false);
 			}
-#endif
+#else // !WITH_ENGINE
+			// The pass keeps its schedule with nothing left to send: the next one sends an empty payload to each client due one.
+			if (Verse::GPredictsSendEmptyPayloads)
+			{
+				ScheduleReplicationPass();
+			}
+#endif // !WITH_ENGINE
 			return;
 		}
 	}
@@ -1052,6 +1119,81 @@ void FVersePredictsReplication::ServerReplicateToClients()
 }
 
 #if WITH_ENGINE
+double FVersePredictsReplication::GetNetSeconds(const FClientInfo& Client)
+{
+	const APlayerController* Player = Client.Player.Get();
+	const UNetConnection* NetConnection = Player ? Player->GetNetConnection() : nullptr;
+	const UNetDriver* Driver = NetConnection ? NetConnection->GetDriver() : nullptr;
+	return Driver ? Driver->GetElapsedTime() : 0.0;
+}
+
+bool FVersePredictsReplication::ServerSentPayloadWithin(const APlayerController& Player, double Seconds) const
+{
+	for (const TPair<FVersePredictsNode, FClientInfo>& Entry : AllClients)
+	{
+		if (Entry.Value.Player.Get() != &Player)
+		{
+			continue;
+		}
+		// The lane's sections reach every player of a stream connection, so its lead answers for them.
+		const FClientInfo* Client = &Entry.Value;
+		if (const FStreamConnection* StreamConnection = Client->bUsesStreams ? StreamConnections.Find(Client->ParentConnectionId) : nullptr)
+		{
+			Client = AllClients.Find(StreamConnection->Lead);
+		}
+		return Client != nullptr && Client->State == FClientInfo::EState::HadInitialSync && !Client->bCutOffPending
+			&& Client->LastPayloadSeconds > 0.0 && GetNetSeconds(*Client) - Client->LastPayloadSeconds <= Seconds;
+	}
+	return false;
+}
+
+void FVersePredictsReplication::ServerSendEmptyPayload(FVersePredictsNode Node, FClientInfo& Client)
+{
+	const APlayerController* Player = Client.Player.Get();
+	if (!Verse::GPredictsSendEmptyPayloads || Player == nullptr || !Client.Connection.IsValid() || Client.State != FClientInfo::EState::HadInitialSync || Client.bCutOffPending)
+	{
+		return;
+	}
+
+	// Without a world tick driver a payload carries no server frame, so an empty one would carry nothing at all.
+	const uint64 ServerFrame = VersePredictsNet::GetServerFrameStamp(Player->GetWorld());
+	const double NowSeconds = GetNetSeconds(Client);
+	if (ServerFrame == 0 || NowSeconds - Client.LastPayloadSeconds < Verse::GPredictsEmptyPayloadAfterSeconds)
+	{
+		return;
+	}
+
+	if (Client.bUsesStreams)
+	{
+		// The lane's section reaches every player of the connection, so its lead stands for them.
+		FStreamConnection* StreamConnection = FindStreamConnection(Client);
+		if (StreamConnection == nullptr || StreamConnection->Lead != Node || StreamConnection->Lane.bSkippingPass || StreamConnection->Lane.HasDirtyFields())
+		{
+			return;
+		}
+		StreamConnection->Lane.ServerFrame = ServerFrame;
+		StreamConnection->Lane.bEmptySectionDue = true;
+		Client.LastPayloadSeconds = NowSeconds;
+		return;
+	}
+
+	TArray<uint8> Frame;
+	FMemoryWriter FrameWriter{Frame};
+	uint64 PayloadFrame = ServerFrame;
+	FrameWriter << PayloadFrame;
+	FOutgoingPayload Payload{.Node = Node};
+	CompressIntoChunk(::MoveTemp(Frame), Payload.Chunk);
+
+	TArray<uint8> Packet;
+	FMemoryWriter PacketWriter{Packet};
+	uint32 SyncEpoch = Client.Connection->GetServerCutOffCount();
+	PacketWriter << SyncEpoch;
+	ServerWriteOneOutgoingPayloadChunk(PacketWriter, Payload);
+	Stats.BytesSent += Packet.Num();
+	Client.Connection->Client_ReceiveDataFromServer(Packet);
+	Client.LastPayloadSeconds = NowSeconds;
+}
+
 bool FVersePredictsReplication::ServerSendToStreams(FOutgoingPayload& Payload)
 {
 	if (Payload.IsEmpty())
@@ -1748,15 +1890,6 @@ void AVersePredictsClientConnection::TryAdvancePayloadQueue()
 			Compressed.Data = MoveTemp(QueuedCompressedPayloads[0]);
 			QueuedCompressedPayloads.RemoveAt(0);
 
-#if !UE_BUILD_SHIPPING
-			// Counted here rather than per apply. A main chunk arrives as one non-empty payload, but every packet with no main-chunk data, such as
-			// one carrying only OOB data, also queues an empty one, and a retried payload is applied later without being taken off the queue again.
-			if (!Compressed.Data.IsEmpty())
-			{
-				++PayloadsAppliedCount;
-			}
-#endif
-
 			VersePredictsNet::FChunk& Payload = CurrentPayload.Emplace();
 			if (!DecompressPayload(Compressed, Payload.Data))
 			{
@@ -1792,6 +1925,25 @@ void AVersePredictsClientConnection::TryAdvancePayloadQueue()
 #endif
 				Payload.Pos = FrameReader.Tell();
 			}
+
+#if WITH_ENGINE
+			// An empty payload holds its server frame alone: there is nothing to apply, and the server didn't count it as built.
+			if (!bDefinitionsOverStreams && !Payload.Data.IsEmpty() && Payload.Pos == Payload.Data.Num())
+			{
+				PredictsHooks::ClientOnPayloadReceived(this, CurrentPayloadServerFrame);
+				CurrentPayload.Reset();
+				continue;
+			}
+#endif // WITH_ENGINE
+
+#if !UE_BUILD_SHIPPING
+			// Counted here rather than per apply. A main chunk arrives as one non-empty payload, but every packet with no main-chunk data, such as
+			// one carrying only OOB data, also queues an empty one, and a retried payload is applied later without being taken off the queue again.
+			if (!Payload.Data.IsEmpty())
+			{
+				++PayloadsAppliedCount;
+			}
+#endif // !UE_BUILD_SHIPPING
 		}
 
 		FMemoryReader PayloadReader{CurrentPayload->Data};
@@ -1806,6 +1958,12 @@ void AVersePredictsClientConnection::TryAdvancePayloadQueue()
 		CurrentPayload.Reset();
 #if WITH_ENGINE
 		ClientEndRearmResyncWait();
+		// On the RPC a payload is all the client gets, so its server frame says how far the server got.
+		// On the data streams an empty section of the field stream and each record's own server frame do.
+		if (!bDefinitionsOverStreams)
+		{
+			PredictsHooks::ClientOnPayloadReceived(this, CurrentPayloadServerFrame);
+		}
 #endif
 	}
 }

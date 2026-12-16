@@ -310,6 +310,14 @@ struct FPredictsReceivedField
 /** Client: one object's received fields before they are written; ServerFrame is the server simulation frame the values start at (0 without a world tick driver); Value is only valid during the broadcast. */
 DECLARE_MULTICAST_DELEGATE_FourParams(FClientOnPredictsFieldsReceived, const UObject* /*WorldContext*/, UObject& /*Object*/, TArrayView<FPredictsReceivedField> /*Fields*/, uint64 /*ServerFrame*/);
 
+/**
+ * Client: a payload from the server was taken in: any payload on the RPC, an empty one on the data streams.
+ * On the data streams the frame of a payload with fields comes with them, through FClientOnPredictsFieldsReceived.
+ * ServerFrame is the server simulation frame the server had reached when it sent it, never 0.
+ * A field the payload had no room for, or one sent again after a loss, can still follow.
+ */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FClientOnPredictsPayloadReceived, const UObject* /*WorldContext*/, uint64 /*ServerFrame*/);
+
 /** Server <predicts> runtime counters, plain increments on the registration and replication paths; reset each time the "VersePredicts.ServerStats" net analytics event is sent. The loaded declaration counts are computed when the stats are read, never stored. */
 struct FVersePredictsServerStats
 {

@@ -32,7 +32,7 @@ namespace UE::VersePredicts::Private
 {
 	/** Cell, serial, sequence number, flags and field count. */
 	constexpr int32 FieldRecordOverheadBytes = sizeof(uint64) + sizeof(uint32) + sizeof(uint32) + sizeof(uint8) + sizeof(uint16);
-	/** A record part's own server frame and part index. */
+	/** A record's own server frame and part index. */
 	constexpr int32 FieldRecordOwnFrameBytes = sizeof(uint64) + sizeof(uint8);
 	/** Longest an incomplete object's records wait for the resend or full record that makes them whole; past it they apply without a server frame. */
 	constexpr double MaxHeldRecordSeconds = 1.0;
@@ -703,10 +703,6 @@ void FVersePredictsReplication::ServerSendOversizeFields(FClientInfo& Lead, FFie
 			Object->FieldLastSeq[Value.Key] = Placeholder.Seq;
 		}
 
-		if (Records.IsEmpty())
-		{
-			Writer << Lane.ServerFrame;
-		}
 		EFieldRecordFlags Flags = EFieldRecordFlags::OwnServerFrame | EFieldRecordFlags::OnReliableStream;
 		Flags |= bFull ? EFieldRecordFlags::Full : EFieldRecordFlags::None;
 		ServerWriteFieldRecord(Lane, ObjectCellID, Placeholder.Seq, Flags, Placeholder.ServerFrame, 0, Entries, Writer, Placeholder.Serial);
@@ -823,7 +819,8 @@ void FVersePredictsReplication::ServerStampCoalescedFieldChanges(FFieldLane& Lan
 bool FVersePredictsReplication::ServerHasFieldData(uint32 ParentConnectionId) const
 {
 	const FStreamConnection* Connection = StreamConnections.Find(ParentConnectionId);
-	return Connection && Connection->Lead.Value != FVersePredictsNode::InvalidID && !Connection->Lane.bSkippingPass && Connection->Lane.HasDirtyFields();
+	return Connection && Connection->Lead.Value != FVersePredictsNode::InvalidID && !Connection->Lane.bSkippingPass
+		&& (Connection->Lane.HasDirtyFields() || Connection->Lane.bEmptySectionDue);
 }
 
 int32 FVersePredictsReplication::ServerWriteFieldPacket(uint32 ParentConnectionId, int32 MaxBytes, TArray<uint8>& OutBytes)
@@ -836,17 +833,27 @@ int32 FVersePredictsReplication::ServerWriteFieldPacket(uint32 ParentConnectionI
 	}
 
 	FFieldLane& Lane = Connection->Lane;
-	if (Lane.bSkippingPass || !Lane.HasDirtyFields())
+	const bool bHasRecords = Lane.HasDirtyFields();
+	if (Lane.bSkippingPass || (!bHasRecords && !Lane.bEmptySectionDue))
 	{
 		return 0;
 	}
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVersePredictsReplication::ServerWriteFieldPacket);
 	VersePredictsNet::FFieldPacketWriter Packet{FieldPacketWriterBuffers, OutBytes, MaxBytes, Verse::GPredictsFieldLaneCompress, Verse::CVarPredictsFieldLaneColumns.GetValueOnAnyThread()};
-	if (!Packet.BeginSection(Lane.NodeID, Lane.ServerFrame))
+	if (!Packet.BeginSection(Lane.NodeID))
 	{
 		OutBytes.Reset();
 		return 0;
+	}
+
+	if (!bHasRecords)
+	{
+		// A lost empty section is not sent again: the next one replaces it.
+		Packet.EndEmptySection(Lane.ServerFrame, Connection->NumSectionsWithRecordsNotLost);
+		Lane.bEmptySectionDue = false;
+		Connection->InFlight.Add(FFieldSection{0, OutBytes.Num()});
+		return 1;
 	}
 
 	const int32 NumRecords = ServerWriteLaneRecords(Lane, Packet);
@@ -855,6 +862,9 @@ int32 FVersePredictsReplication::ServerWriteFieldPacket(uint32 ParentConnectionI
 		return 0;
 	}
 	check(NumRecords > 0);
+	// An empty section still due from an earlier pass is dropped: the lane has had records since.
+	Lane.bEmptySectionDue = false;
+	++Connection->NumSectionsWithRecordsNotLost;
 	Connection->InFlight.Add(FFieldSection{NumRecords, OutBytes.Num()});
 	return 1;
 }
@@ -908,7 +918,9 @@ int32 FVersePredictsReplication::ServerWriteLaneRecords(FFieldLane& Lane, VerseP
 		{
 			const TMap<uint32, TArray<uint8>>* Values = FieldValueCache.Find(ObjectCellID);
 			TArray<FFieldRecordEntry, TInlineAllocator<8>> Entries;
-			int32 RecordBytes = FieldRecordOverheadBytes;
+			// Written from the dirty fields, a record carries the lane's server frame: every cached value is current as of it.
+			constexpr int32 HeaderBytes = FieldRecordOverheadBytes + FieldRecordOwnFrameBytes;
+			int32 RecordBytes = HeaderBytes;
 			for (TConstSetBitIterator<> It(Object->DirtyFields); It; ++It)
 			{
 				if (const TArray<uint8>* Bytes = Values ? Values->Find(It.GetIndex()) : nullptr)
@@ -928,8 +940,10 @@ int32 FVersePredictsReplication::ServerWriteLaneRecords(FFieldLane& Lane, VerseP
 			const bool bFull = Object->bFullHarvested;
 			if (Packet.MightFit(RecordBytes))
 			{
-				ServerWriteFieldRecord(Lane, ObjectCellID, Object->NextSeq, bFull ? EFieldRecordFlags::Full : EFieldRecordFlags::None, 0, 0, Entries, Packet.BeginRecord(), Lane.NextSerial);
-				if (Packet.TryCommitRecord(FieldRecordOverheadBytes, Entries))
+				const EFieldRecordFlags Flags = EFieldRecordFlags::OwnServerFrame | (bFull ? EFieldRecordFlags::Full : EFieldRecordFlags::None);
+				ServerWriteFieldRecord(Lane, ObjectCellID, Object->NextSeq, Flags, Lane.ServerFrame, 0, Entries,
+					Packet.BeginRecord(), Lane.NextSerial);
+				if (Packet.TryCommitRecord(HeaderBytes, Entries))
 				{
 					const uint32 Seq = Object->NextSeq++;
 					++Lane.NextSerial;
@@ -1116,6 +1130,12 @@ void FVersePredictsReplication::ServerOnFieldPacketDelivery(uint32 ParentConnect
 	{
 		const FFieldSection& Section = Connection->InFlight[Index];
 		Stats.BytesSent += Section.Bytes;
+		if (bLost && Section.RecordCount > 0)
+		{
+			--Connection->NumSectionsWithRecordsNotLost;
+			// An empty section that is already due would leave ahead of the records sent again, with a count the client now matches.
+			Connection->Lane.bEmptySectionDue = false;
+		}
 		ServerOnLaneDelivery(Connection->Lane, Section.RecordCount, bLost);
 	}
 
@@ -1234,7 +1254,8 @@ void AVersePredictsClientConnection::ClientPruneRemovedObjectCells(double NowSec
 	}
 }
 
-void AVersePredictsClientConnection::ClientReceiveFields(FArchive& Reader, bool bCountStats, bool bFromDefinitions, int64 WireBytes)
+void AVersePredictsClientConnection::ClientReceiveFields(
+	FArchive& Reader, bool bCountStats, bool bFromDefinitions, int64 WireBytes, uint64 EmptyPayloadServerFrame)
 {
 	if (!ShouldApplyServerData())
 	{
@@ -1248,8 +1269,6 @@ void AVersePredictsClientConnection::ClientReceiveFields(FArchive& Reader, bool 
 	}
 	ClientPruneRemovedObjectCells(FPlatformTime::Seconds());
 
-	uint64 SectionServerFrame = 0;
-	Reader << SectionServerFrame;
 	for (;;)
 	{
 		uint64 CellValue = 0;
@@ -1267,7 +1286,7 @@ void AVersePredictsClientConnection::ClientReceiveFields(FArchive& Reader, bool 
 		Reader << Seq;
 		Reader << RawFlags;
 		const EFieldRecordFlags Flags = static_cast<EFieldRecordFlags>(RawFlags);
-		uint64 ServerFrame = SectionServerFrame;
+		uint64 ServerFrame = 0;
 		uint8 PartIndex = 0;
 		if (EnumHasAnyFlags(Flags, EFieldRecordFlags::OwnServerFrame))
 		{
@@ -1421,6 +1440,12 @@ void AVersePredictsClientConnection::ClientReceiveFields(FArchive& Reader, bool 
 		return;
 	}
 	ClientRetryPendingFields();
+
+	// Only a section without a record reports a payload's frame: a record's own frame goes with its fields once they apply.
+	if (EmptyPayloadServerFrame != 0)
+	{
+		PredictsHooks::ClientOnPayloadReceived(this, EmptyPayloadServerFrame);
+	}
 }
 
 bool AVersePredictsClientConnection::ClientMergeRecord(FVersePredictsID ObjectCellID, uint32 Seq, EFieldRecordFlags Flags, uint64 ServerFrame, uint8 PartIndex, uint32 SupersededSeq)

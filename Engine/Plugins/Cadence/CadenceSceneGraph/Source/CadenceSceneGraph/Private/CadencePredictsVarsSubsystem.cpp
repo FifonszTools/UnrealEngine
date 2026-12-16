@@ -60,6 +60,7 @@ void UCadencePredictsVarsSubsystem::Initialize(FSubsystemCollectionBase& Collect
 	}
 
 	FieldsReceivedHandle = IVersePredictsModule::ClientOnFieldsReceived.AddUObject(this, &UCadencePredictsVarsSubsystem::OnPredictsFieldsReceived);
+	PayloadReceivedHandle = IVersePredictsModule::ClientOnPayloadReceived.AddUObject(this, &UCadencePredictsVarsSubsystem::OnPredictsPayloadReceived);
 	WorldPostActorTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UCadencePredictsVarsSubsystem::HandleWorldPostActorTick);
 }
 
@@ -67,6 +68,8 @@ void UCadencePredictsVarsSubsystem::Deinitialize()
 {
 	FWorldDelegates::OnWorldPostActorTick.Remove(WorldPostActorTickHandle);
 	WorldPostActorTickHandle.Reset();
+	IVersePredictsModule::ClientOnPayloadReceived.Remove(PayloadReceivedHandle);
+	PayloadReceivedHandle.Reset();
 	IVersePredictsModule::ClientOnFieldsReceived.Remove(FieldsReceivedHandle);
 	FieldsReceivedHandle.Reset();
 
@@ -260,6 +263,8 @@ void UCadencePredictsVarsSubsystem::OnPredictsFieldsReceived(const UObject* Worl
 	{
 		StateCache->NotePayloadServerFrame(static_cast<int64>(ServerFrame));
 	}
+	/** On the data streams a payload with fields reports no frame of its own, so theirs is how the server's progress is heard. */
+	NoteServerProgress(*World, ServerFrame);
 	if (!Source.IsValid())
 	{
 		return;
@@ -298,5 +303,46 @@ void UCadencePredictsVarsSubsystem::OnPredictsFieldsReceived(const UObject* Worl
 	if (bTracked && bCarriedRecordedVar)
 	{
 		StateCache->NoteUnlandedServerState(&Object, nullptr, Source->GetServerVars());
+	}
+}
+
+void UCadencePredictsVarsSubsystem::OnPredictsPayloadReceived(const UObject* WorldContext, uint64 ServerFrame)
+{
+	/** The delegate is shared by every world, and single-process PIE has a client connection per client world. */
+	UWorld* World = GetWorld();
+	if (WorldContext == nullptr || WorldContext->GetWorld() != World)
+	{
+		return;
+	}
+
+	if (UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(World))
+	{
+		StateCache->NotePayloadServerFrame(static_cast<int64>(ServerFrame));
+	}
+	NoteServerProgress(*World, ServerFrame);
+}
+
+void UCadencePredictsVarsSubsystem::NoteServerProgress(const UWorld& World, uint64 ServerFrame) const
+{
+	/** Fields that come without a world tick driver's frame say nothing of the frames the server ran. */
+	if (ServerFrame == 0)
+	{
+		return;
+	}
+
+	/** Reading the frame takes the frame model Cadence engaged with, so one that arrives while Cadence doesn't run here is not heard. */
+	if (UCadenceSubsystem* CadenceSubsystem = UCadenceSubsystem::GetActiveFor(&World))
+	{
+		/** ServerFrame is the frame after the last one the server ran: under the fixed tick that one is the frame before it. */
+		uint64 FrameRun = ServerFrame - 1;
+		/** Under the variable frame ServerFrame is the stamp its state sits at, and the whole step of it is the newest one known to exist. */
+		if (UCadenceSubsystem::IsVariableFrame(&World))
+		{
+			int64 Step = 0;
+			double Fraction = 0.0;
+			UCadenceSubsystem::DecodeStamp(static_cast<int64>(ServerFrame), Step, Fraction);
+			FrameRun = static_cast<uint64>(FMath::Max<int64>(Step, 0));
+		}
+		CadenceSubsystem->NoteServerFrameHeard(FrameRun);
 	}
 }

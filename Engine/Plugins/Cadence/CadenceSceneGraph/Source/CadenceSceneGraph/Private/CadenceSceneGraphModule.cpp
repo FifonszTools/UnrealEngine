@@ -1,13 +1,16 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "Cadence/CadenceClientManager.h"
 #include "Cadence/CadenceVisualDebugger.h"
 #include "CadencePredictsVarStateSource.h"
 #include "CadenceSceneGraphSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "IVersePredictsModule.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
+#include "VerseNativeCVars.h"
 #include "VerseVM/VVMVerseClass.h"
 
 #include "CadenceSceneGraph.gen.ipp"
@@ -28,6 +31,19 @@ namespace UE::CadenceSceneGraph::Private
 			{
 				OutVars.Add(Var);
 			}
+		});
+	}
+
+	/** Answers the Cadence managers for the <predicts> payloads, whose frames this module hands to Cadence as the server's progress. */
+	static void BindProgressCarried()
+	{
+		ACadenceClientManager::OnQueryProgressCarried().BindLambda([](TConstArrayView<APlayerController*> ConnectionControllers, double WithinSeconds)
+		{
+			/** With the cvar off a manager publishes on its own schedule, whatever payloads go. */
+			return ::Verse::GPredictsSendEmptyPayloads && ConnectionControllers.ContainsByPredicate([WithinSeconds](const APlayerController* Controller)
+			{
+				return Controller != nullptr && VersePredicts().ServerSentPayloadWithin(*Controller, WithinSeconds);
+			});
 		});
 	}
 
@@ -53,6 +69,7 @@ public:
 	virtual void StartupModule() override
 	{
 		UE::CadenceSceneGraph::Private::InstallPredictsVarsResolver();
+		UE::CadenceSceneGraph::Private::BindProgressCarried();
 #if WITH_CHAOS_VISUAL_DEBUGGER
 		UE::CadenceSceneGraph::Private::InstallRecordedVerseInputReader();
 #endif
@@ -60,6 +77,7 @@ public:
 
 	virtual void ShutdownModule() override
 	{
+		ACadenceClientManager::OnQueryProgressCarried().Unbind();
 		UE::Cadence::VD::SetPredictsVarsResolver(UE::Cadence::VD::FPredictsVarsResolver());
 #if WITH_CHAOS_VISUAL_DEBUGGER
 		UE::Cadence::VD::SetRecordedVerseInputReader(UE::Cadence::VD::FRecordedVerseInputReader());

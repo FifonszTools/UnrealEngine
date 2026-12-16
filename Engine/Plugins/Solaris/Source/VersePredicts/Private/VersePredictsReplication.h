@@ -68,6 +68,9 @@ class FVersePredictsReplication
 #if WITH_ENGINE
 	/** Server, after World's actors ticked: samples its stream connections due a sample, tracks the health of overloaded ones, and applies pending cut-offs and re-arms. */
 	void ServerTickConnections(UWorld* World);
+
+	/** Server: whether a whole payload, empty or not, went to Player within the last Seconds: see IVersePredictsModule::ServerSentPayloadWithin. */
+	bool ServerSentPayloadWithin(const APlayerController& Player, double Seconds) const;
 #endif
 
 	template <typename FuncType>
@@ -89,12 +92,16 @@ class FVersePredictsReplication
 #endif
 
 #if WITH_ENGINE
-	/** Server, during the connection's send (any thread): whether the field lane of a client on ParentConnectionId has fields to send. */
+	/**
+	 * Server, during the connection's send (any thread): whether the field lane of a client on ParentConnectionId has fields to send.
+	 * A section without a field that is due counts as well.
+	 */
 	bool ServerHasFieldData(uint32 ParentConnectionId) const;
 
 	/**
 	 * Server, during the connection's send (any thread): writes as many waiting fields of the connection's clients as fit in MaxBytes
 	 * into OutBytes, one section per client, and returns the number of sections written.
+	 * A lane with no field waiting writes the section without a record that is due.
 	 */
 	int32 ServerWriteFieldPacket(uint32 ParentConnectionId, int32 MaxBytes, TArray<uint8>& OutBytes);
 
@@ -194,6 +201,11 @@ private:
 		/** Replication passes so far, and whether the latest one sends nothing to this client (Verse.Predicts.FieldLane.Debug.SkipPass*). */
 		uint32 PassIndex{0};
 		bool bSkippingPass{false};
+		/**
+		 * The latest replication pass had no record for the lane: the next send writes a section without one, which carries ServerFrame.
+		 * A section with records reported lost before that send drops it.
+		 */
+		bool bEmptySectionDue{false};
 		/** Objects whose lost record the send couldn't send again; the next replication pass asks for a full record of each. */
 		TArray<FVersePredictsID> ObjectsNeedingFullRecord;
 		FRandomStream SkipPassRandom{0x5EED};
@@ -224,6 +236,11 @@ private:
 		/** Every field packet in flight, oldest first. */
 		TArray<FFieldSection> InFlight;
 		int32 InFlightHead{0};
+		/**
+		 * Sections with records written so far, less the ones reported lost: what the client has received once no loss is left to report.
+		 * A section without a record carries it, and a client that has received fewer takes nothing from that section.
+		 */
+		uint32 NumSectionsWithRecordsNotLost{0};
 
 		/** Whether the connection carries its <predicts> streams (Verse.Predicts.NetBreaker.*). */
 		UE::VersePredicts::Private::FPredictsNetBreaker NetBreaker;
@@ -279,6 +296,11 @@ private:
 		/** Re-armed onto a connection whose streams were closed: they reopen once the client says its own copies are gone. */
 		bool bReopenStreamsOnReady{false};
 		double LastRearmSeconds{-1.0};
+		/**
+		 * When a whole payload last went to the client, empty or not, on its net driver's clock.
+		 * A stream connection's lead stands for its players.
+		 */
+		double LastPayloadSeconds{0.0};
 
 		bool IsValid() const { return Player.IsValid() && Connection.IsValid(); }
 	};
@@ -298,6 +320,11 @@ private:
 
 	TArray<FOutgoingPayload> OutgoingPayloads;
 	bool bReplicating{false};
+	/**
+	 * Something was marked dirty since the last pass that built payloads.
+	 * A pass without it builds none.
+	 */
+	bool bMarkedDirty{false};
 	bool bAllClientsHadInitialSync{true};
 	TMap<FVersePredictsNode, FClientInfo> AllClients;
 	TMap<uint32, FConnectionNodes> NodesByConnectionID;
@@ -316,12 +343,25 @@ private:
 #endif
 
 	FClientInfo* FindClientForPlayer(APlayerController*);
+	/** Queues the next replication pass, Verse.Predicts.ReplicationDelaySeconds from now, unless one is queued. */
+	void ScheduleReplicationPass();
 	void ServerReplicateToClients();
 	void ServerWriteOneOutgoingPayloadChunk(FArchive&, FOutgoingPayload&);
 	void ServerMakeOutgoingPayload(FOutgoingPayload&, VersePredictsNet::FReplicationContext&);
 #if WITH_ENGINE
 	/** Queues the whole payload on the client's definitions stream; true if there was anything to send. */
 	bool ServerSendToStreams(FOutgoingPayload&);
+
+	/**
+	 * Sends Client, which the pass has nothing for, a payload that carries the server frame and no state.
+	 * On the RPC it holds only its frame, and on the data streams it is a section without a record on the connection's field lane.
+	 * It goes once the client had no payload of any kind for Verse.Predicts.EmptyPayloadAfterSeconds.
+	 * Nothing without Verse.Predicts.SendEmptyPayloads or a world tick driver's frame.
+	 */
+	void ServerSendEmptyPayload(FVersePredictsNode Node, FClientInfo& Client);
+
+	/** The elapsed time of the net driver Client's player is on, 0 without one. */
+	static double GetNetSeconds(const FClientInfo& Client);
 
 	/** The streams Client replicates over, and their field lane; null for an RPC client. */
 	FStreamConnection* FindStreamConnection(const FClientInfo& Client);
@@ -489,8 +529,13 @@ public:
 	/** Whether a newer server state of the object is on its way: see IVersePredictsModule::ClientIsStateInFlight. */
 	bool ClientIsObjectStateInFlight(FVersePredictsID ObjectCellID) const;
 
-	/** This client's field records, from ServerFrame to the end-of-records cell: applies what resolves and keeps the rest pending. bFromDefinitions for a fields payload of the definitions stream. With bCountStats, WireBytes are the bytes received that the stats count. */
-	void ClientReceiveFields(FArchive& Reader, bool bCountStats, bool bFromDefinitions, int64 WireBytes = 0);
+	/**
+	 * This client's field records, up to the end-of-records cell: applies what resolves and keeps the rest pending.
+	 * bFromDefinitions for a fields payload of the definitions stream.
+	 * With bCountStats, WireBytes are the bytes received that the stats count.
+	 * EmptyPayloadServerFrame is the server frame of a section without a record, reported as a payload's frame, and 0 for any other.
+	 */
+	void ClientReceiveFields(FArchive& Reader, bool bCountStats, bool bFromDefinitions, int64 WireBytes = 0, uint64 EmptyPayloadServerFrame = 0);
 
 	/** Client: the server said this player has everything the connection's shared definitions build on; they apply to it from then on. */
 	bool bJoinedSharedState{false};

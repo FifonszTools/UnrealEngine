@@ -669,7 +669,14 @@ void FPredictsDeltaTimeVarsTest::Define()
 			const UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
 			ENTITY_TEST_NOT_NULL(TEXT("the client has a Cadence state cache"), StateCache);
 
-			/** Nothing changes a var from here, so no payload leaves the server: the last ones are let through before the move. */
+			/** No var changes from here and no empty payload goes, so no payload leaves the server: the last ones are let through before the move. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
+			const IConsoleVariable* EmptyPayloadsCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Predicts.SendEmptyPayloads"));
+			ENTITY_TEST_NOT_NULL(TEXT("Verse.Predicts.SendEmptyPayloads exists"), EmptyPayloadsCVar);
+			if (!TestEqual(TEXT("Verse.Predicts.SendEmptyPayloads as the test set it"), EmptyPayloadsCVar->GetInt(), 0))
+			{
+				return;
+			}
 			CallOn(Fixture.ServerContext.World, [this]()
 			{
 				ServerParked->SetIntegrate(verse::FExecutionContext::GetActiveContext(), false);

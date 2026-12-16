@@ -885,7 +885,11 @@ public:
 		return bTickOffsetAssigned;
 	}
 
-	/** Client: the server reported having run ServerFrame (its manager's replicated progress, the fixed tick's dilation ack); the newest such frame dates silence for the state cache. */
+	/**
+	 * Client: the server reported having run ServerFrame.
+	 * It is the frame of a <predicts> payload, the manager's replicated progress where none carries it, or the fixed tick's dilation ack.
+	 * The newest such frame dates silence for the state cache.
+	 */
 	CADENCE_API void NoteServerFrameHeard(uint64 ServerFrame);
 	/** Variable frame: the dt the last forward frame ran with, what a frame without a recorded clock weighs as. */
 	double GetLastVariableFrameDt() const

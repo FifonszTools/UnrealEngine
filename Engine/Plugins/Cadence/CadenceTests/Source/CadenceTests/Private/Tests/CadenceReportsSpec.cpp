@@ -385,6 +385,12 @@ BEGIN_DEFINE_CADENCE_SPEC(FCadenceReportsSpec, UE::Cadence::Tests::FWorldsSpecBa
 	bool SetUpPayloadStream(const FVector& Location, AActor*& OutActor, int32& OutPayloadServer, int32* OutSourceId = nullptr, UE::Cadence::Tests::Private::ReportsSpec::EPayloadStream Stream = UE::Cadence::Tests::Private::ReportsSpec::EPayloadStream::WithObjectCopy);
 
 	/**
+	 * Turns the empty payloads of a <predicts> server in this process off, so the payload stream is the test's alone.
+	 * False, with an error, when the cvar is there and did not take.
+	 */
+	bool StopEmptyPayloads();
+
+	/**
 	 * The frames from FirstFrame up to the live slot, that slot left out, at which Object's source holds a capture.
 	 * They are what a replay from FirstFrame restores, in order.
 	 */
@@ -543,6 +549,18 @@ bool FCadenceReportsSpec::SetUpPayloadStream(const FVector& Location, AActor*& O
 	}
 	TArray<FCadenceGTResimTarget> Queued;
 	StateCache->TakePendingGTResims(Queued);
+	return true;
+}
+
+bool FCadenceReportsSpec::StopEmptyPayloads()
+{
+	Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
+	/** A build without the Verse cvars has no <predicts> payload either, which is the same premise. */
+	const IConsoleVariable* SendEmptyPayloads = IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Predicts.SendEmptyPayloads"));
+	if (SendEmptyPayloads != nullptr && !TestEqual(TEXT("Verse.Predicts.SendEmptyPayloads as the test set it"), SendEmptyPayloads->GetInt(), 0))
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -2602,6 +2620,10 @@ void FCadenceReportsSpec::Define()
 			 * The stream is alive and will reach it, so the transform is not queued on its own however long that takes.
 			 * Once the stream has been silent for cadence.VariableFrame.TransformWaitsForPayloadSeconds, it is.
 			 */
+			if (!StopEmptyPayloads())
+			{
+				return;
+			}
 			/** The wait the two phases below are timed against: set here, whatever the environment holds. */
 			Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSeconds"), TEXT("0.25"));
 			const IConsoleVariable* WaitCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSeconds"));
@@ -3504,6 +3526,10 @@ void FCadenceReportsSpec::Define()
 		It("stale payloads do not hold a transform past twice the wait", [this]()
 		{
 			/** A replicated transform waits ahead of the payload stream while payloads keep arriving that never reach its frame. Twice cadence.VariableFrame.TransformWaitsForPayloadSeconds after it arrived it is queued on its own, whatever the stream does. */
+			if (!StopEmptyPayloads())
+			{
+				return;
+			}
 			Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSeconds"), TEXT("0.25"));
 			const FVector Location(100.0, 300.0, 50.0);
 			AActor* Actor = nullptr;
@@ -3540,6 +3566,10 @@ void FCadenceReportsSpec::Define()
 		It("waiting transform is no silence to the timeout", [this]()
 		{
 			/** The client predicts a move and the server's transform that confirms it waits ahead of a payload stream gone silent. It is server word in no slot: the timeout does not take the object back to the older state it last landed. */
+			if (!StopEmptyPayloads())
+			{
+				return;
+			}
 			/** A wait longer than the timeout's limit (the delivery lag and 150 ms), so the judge has the time to act inside it. */
 			Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSeconds"), TEXT("1.0"));
 			const FVector Location(100.0, 300.0, 50.0);
@@ -3586,6 +3616,10 @@ void FCadenceReportsSpec::Define()
 		It("waiting transform is not delivered by the timeout while it waits", [this]()
 		{
 			/** The client's prediction differs from the transform that waits: the timeout does not deliver the kept state as its own correction inside the wait, the landing does, once. */
+			if (!StopEmptyPayloads())
+			{
+				return;
+			}
 			/** A wait longer than the timeout's limit (the delivery lag and 150 ms), so the judge has the time to act inside it. */
 			Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSeconds"), TEXT("1.0"));
 			const FVector Location(100.0, 300.0, 50.0);
@@ -3633,6 +3667,10 @@ void FCadenceReportsSpec::Define()
 		It("waiting transform outlasts a frame longer than the wait", [this]()
 		{
 			/** Packets are received before a frame's real time is added, so after a hitch the frame's whole length would count against a transform that arrived in it: its wait starts at the first pass that sees it. */
+			if (!StopEmptyPayloads())
+			{
+				return;
+			}
 			const FVector Location(100.0, 300.0, 50.0);
 			AActor* Actor = nullptr;
 			int32 PayloadServer = 0;

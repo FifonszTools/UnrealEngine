@@ -82,6 +82,7 @@ TRACE_DECLARE_FLOAT_COUNTER(VersePredictsClientBreakerLevel, TEXT("VersePredicts
 
 FServerOnPredictsClientRuntimeErrorReport IVersePredictsModule::ServerOnPredictsClientRuntimeErrorReport;
 FClientOnPredictsFieldsReceived IVersePredictsModule::ClientOnFieldsReceived;
+FClientOnPredictsPayloadReceived IVersePredictsModule::ClientOnPayloadReceived;
 
 #if !UE_BUILD_SHIPPING
 namespace VersePredictsTest
@@ -4333,6 +4334,15 @@ void IVersePredictsModule::ServerOnPlayerJoined(APlayerController* PC)
 	Server()->OnPlayerJoined(PC);
 }
 
+bool IVersePredictsModule::ServerSentPayloadWithin(const APlayerController& Player, double Seconds) const
+{
+#if WITH_ENGINE
+	return _Server != nullptr && _Server->_CachedRep.IsValid() && _Server->_CachedRep->ServerSentPayloadWithin(Player, Seconds);
+#else // WITH_ENGINE
+	return false;
+#endif // WITH_ENGINE
+}
+
 void IVersePredictsModule::SetIsVkEditHook(TFunction<bool(UWorld*)>&& Hook)
 {
 	_IsVkEditHook = MoveTemp(Hook);
@@ -6100,6 +6110,14 @@ bool PredictsHooks::ClientHasFieldsReceivedListener()
 void PredictsHooks::ClientOnFieldsReceived(const UObject* WorldContext, UObject& Object, TArrayView<FPredictsReceivedField> Fields, uint64 ServerFrame)
 {
 	IVersePredictsModule::ClientOnFieldsReceived.Broadcast(WorldContext, Object, Fields, ServerFrame);
+}
+
+void PredictsHooks::ClientOnPayloadReceived(const UObject* WorldContext, uint64 ServerFrame)
+{
+	if (ServerFrame != 0)
+	{
+		IVersePredictsModule::ClientOnPayloadReceived.Broadcast(WorldContext, ServerFrame);
+	}
 }
 
 void PredictsHooks::OnClientConnectionReady(FVersePredictsNode CallerNode, AVersePredictsClientConnection* Connection)

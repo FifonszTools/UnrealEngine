@@ -73,23 +73,33 @@ namespace UE::VersePredicts
 	}
 
 	/**
-	 * Client: what one connection's field packets decode in, kept between packets and freed with the connection's streams; empty until the
-	 * first compressed packet. A client receives on the game thread only, so it takes no lock.
+	 * Client: what one connection keeps between its field packets, freed with the connection's streams.
+	 * A client receives on the game thread only, so it takes no lock.
 	 */
 	struct FClientFieldPacketBuffers
 	{
+		/** What a compressed packet decodes in, empty until the first one. */
 		TArray<uint8> DecodedRecords;
+		/**
+		 * Sections with records received so far.
+		 * A section without a record says how many the server counts, and a client short of that takes nothing from it.
+		 */
+		uint32 NumSectionsWithRecordsReceived = 0;
 	};
 
 	/** Client: one definitions payload received on Connection, in the order the server queued it. */
 	VERSEPREDICTS_API void ClientReceiveDefinitions(UNetConnection& Connection, TConstArrayView64<uint8> Payload);
 
-	/** Server, during Connection's send (any thread): whether the field lane of a client on Connection has fields waiting to be written. */
+	/**
+	 * Server, during Connection's send (any thread): whether the field lane of a client on Connection has fields waiting to be written.
+	 * A section without a field that is due counts as well.
+	 */
 	VERSEPREDICTS_API bool ServerHasFieldData(UNetConnection& Connection);
 
 	/**
 	 * Server, during Connection's send (any thread): writes waiting fields of Connection's clients into at most MaxBytes of OutBytes,
 	 * one section per client; returns the number of sections written, 0 when nothing fit.
+	 * A section without a field carries its server frame, and how many sections with fields the client must have received by then.
 	 */
 	VERSEPREDICTS_API int32 ServerWriteFieldPacket(UNetConnection& Connection, int32 MaxBytes, TArray<uint8>& OutBytes);
 

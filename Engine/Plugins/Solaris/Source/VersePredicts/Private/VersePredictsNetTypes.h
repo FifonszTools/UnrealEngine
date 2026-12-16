@@ -106,7 +106,7 @@ namespace VersePredictsNet
 	{
 		/** The OOB section (OOBBytes) then the main section follow, each in FChunk data form. */
 		Definitions,
-		/** Field-lane records too large for a field packet follow, as in a field packet section from its ServerFrame on. */
+		/** Field-lane records too large for a field packet follow, as in a field packet section from its first record on. */
 		Fields,
 		/** Fields, LZ4-compressed: the uncompressed size, then one block. */
 		CompressedFields,
@@ -124,7 +124,10 @@ namespace VersePredictsNet
 		Full = 1 << 0,
 		/** One part of a record too large for one packet: the parts that follow carry the same sequence number, the last one without this flag. A value can span parts. */
 		MorePartsFollow = 1 << 1,
-		/** A part of a record too large for one packet: its own server frame and its part index follow the flags. */
+		/**
+		 * The record's own server frame and its part index follow the flags.
+		 * Without it the record's server frame is 0.
+		 */
 		OwnServerFrame = 1 << 2,
 		/**
 		 * A lost record sent again under its own sequence number and serial, with only the fields no record sent after it carries.

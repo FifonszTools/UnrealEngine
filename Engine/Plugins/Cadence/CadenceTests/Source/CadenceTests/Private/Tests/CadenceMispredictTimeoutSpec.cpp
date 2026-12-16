@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "InputAction.h"
 #include "InputActionValue.h"
@@ -402,6 +403,35 @@ void FCadenceMispredictTimeoutSpec::Define()
 		It(*(TEXT("a change only the owner predicts is corrected while nothing else moves and the tick offset sync is off") + Suffix), [RunOwnerSilent]()
 		{
 			RunOwnerSilent(/*bInputToProxies*/ true, /*bTickOffsetSync*/ false);
+		});
+		It(*(TEXT("silence dated without predicts") + Suffix), [this, RunOwnerSilent]()
+		{
+			/** No <predicts> runtime carries the server's frame here, so the manager's replicated progress has to date the silence alone. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.Enabled"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 100);
+			/** A build without the Verse cvars has no <predicts> runtime either, which is the same premise. */
+			const IConsoleVariable* PredictsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Predicts.Enabled"));
+			if (PredictsEnabled != nullptr && !TestEqual(TEXT("Verse.Predicts.Enabled as the test set it"), PredictsEnabled->GetInt(), 0))
+			{
+				return;
+			}
+			const IConsoleVariable* SendEmptyPayloads = IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Predicts.SendEmptyPayloads"));
+			if (SendEmptyPayloads != nullptr && !TestEqual(TEXT("Verse.Predicts.SendEmptyPayloads as the test set it"), SendEmptyPayloads->GetInt(), 1))
+			{
+				return;
+			}
+			const IConsoleVariable* PublishInterval = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.Progress.PublishIntervalTime"));
+			CADENCE_TEST_NOT_NULL(TEXT("cadence.Progress.PublishIntervalTime exists"), PublishInterval);
+			if (!TestEqual(TEXT("cadence.Progress.PublishIntervalTime as the test set it"), PublishInterval->GetInt(), 100))
+			{
+				return;
+			}
+			RunOwnerSilent(/*bInputToProxies*/ false, /*bTickOffsetSync*/ false);
+			/** The fixture applies cvars of its own after the read-backs above. */
+			TestTrue(TEXT("Verse.Predicts.Enabled and Verse.Predicts.SendEmptyPayloads stayed as the test set them through the run"),
+				(PredictsEnabled == nullptr || PredictsEnabled->GetInt() == 0) && (SendEmptyPayloads == nullptr || SendEmptyPayloads->GetInt() == 1));
+			TestEqual(TEXT("cadence.Progress.PublishIntervalTime at the end of the run"), PublishInterval->GetInt(), 100);
 		});
 
 		It(*(TEXT("a proxy driven by input the server ignores is corrected while nothing else moves") + Suffix), [this, Mode]()

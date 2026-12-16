@@ -3,6 +3,7 @@
 
 #include "PredictsTimeoutProbe.h"
 
+#include "Cadence/CadenceClientManager.h"
 #include "Cadence/CadenceReports.h"
 #include "Cadence/CadenceStateCacheSubsystem.h"
 #include "Cadence/CadenceSubsystem.h"
@@ -188,6 +189,17 @@ BEGIN_DEFINE_CADENCE_SPEC(FMispredictTimeoutTest, UE::Cadence::Tests::FWorldsSpe
 		ClientCorrections.Reset();
 		ClientTimeoutLandings.Reset();
 		return true;
+	}
+
+	/** Fails the test unless the cvar Name reads Value. */
+	bool TestCVar(const TCHAR* Name, float Value)
+	{
+		const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
+		if (!TestNotNull(FString::Printf(TEXT("the cvar %s exists"), Name), CVar))
+		{
+			return false;
+		}
+		return TestEqual(FString::Printf(TEXT("%s as the test set it"), Name), CVar->GetFloat(), Value);
 	}
 
 	/** A replicated entity with a transform and nothing else: no <predicts> handler touches it, so no client tracks it until predicted code does. */
@@ -691,9 +703,12 @@ void FMispredictTimeoutTest::Define()
 			TestTrue(FString::Printf(TEXT("the server's copy never moved (%.1f -> %.1f)"), ServerX, EntityX(ServerMover)), FMath::IsNearlyEqual(EntityX(ServerMover), ServerX, 0.01));
 		});
 
-		auto RunSilentVar = [this]()
+		auto RunSilentVar = [this](TFunction<void()> OnceTheClientBumped = nullptr)
 		{
-			/** The clock falls silent too, so no payload dates the silence: the server's own frames, heard through its manager's progress, the input heartbeat and the tick offset ack, have to. */
+			/**
+			 * The clock falls silent too, so no field arrives to date the silence.
+			 * The server's own frames have to: its empty payloads or its manager's progress, the input heartbeat, the tick offset ack.
+			 */
 			CallOn(Fixture.ServerContext.World, [this]() { ServerClock->SetHeartbeatOn(verse::FExecutionContext::GetActiveContext(), false); });
 			Fixture.Tick(30);
 			const int64 ClockBefore = ReadHeartbeat(Fixture.ClientContext.World, ClientClock);
@@ -702,6 +717,10 @@ void FMispredictTimeoutTest::Define()
 			if (!TestTrue(TEXT("the client's handler bumped the var the server never changes within 120 frames"), bBumped))
 			{
 				return;
+			}
+			if (OnceTheClientBumped)
+			{
+				OnceTheClientBumped();
 			}
 			const UCadenceSubsystem* ClientDriver = Fixture.ClientContext.World->GetSubsystem<UCadenceSubsystem>();
 			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
@@ -756,9 +775,140 @@ void FMispredictTimeoutTest::Define()
 		});
 		It("a var only the client changes is corrected while the server sends nothing at all and no input reaches the proxies", [this, RunSilentVar]()
 		{
-			/** No input heartbeat either, and the variable frame has no dilation ack: the manager's replicated progress is all that dates the silence. */
+			/** No input heartbeat either, and the variable frame has no dilation ack: only the frames of its empty payloads date the silence. */
 			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
 			RunSilentVar();
+		});
+		It("silence dated by payload frames", [this, RunSilentVar]()
+		{
+			/** No replicated progress, no input heartbeat and no dilation ack: only a payload's server frame says the server ran on. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 1);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 1) || !TestCVar(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0)
+				|| !TestCVar(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0) || !TestCVar(TEXT("cadence.Progress.PublishIntervalTime"), 0)
+				|| !TestCVar(TEXT("cadence.Input.ReplicateToSimProxies"), 0) || !TestCVar(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0))
+			{
+				return;
+			}
+			RunSilentVar();
+		});
+		It("no heard frame while disengaged", [this]()
+		{
+			UCadenceSubsystem* ClientCadence = Fixture.ClientContext.World->GetSubsystem<UCadenceSubsystem>();
+			ENTITY_TEST_NOT_NULL(TEXT("the client's Cadence subsystem"), ClientCadence);
+			/** A payload's frame is read with the frame model Cadence engaged with, so one that arrives while Cadence doesn't run is not heard. */
+			ClientCadence->Disengage();
+			if (!TestFalse(TEXT("Cadence runs in the client world after Disengage"), UCadenceSubsystem::IsRunning(Fixture.ClientContext.World)))
+			{
+				return;
+			}
+			const uint64 PayloadFrame = static_cast<uint64>(UCadenceSubsystem::EncodeStamp(1000, 0.5));
+			IVersePredictsModule::ClientOnPayloadReceived.Broadcast(Fixture.ClientContext.World, PayloadFrame);
+			const uint64 Heard = ClientCadence->GetNewestServerFrameHeard();
+			TestTrue(FString::Printf(TEXT("a payload frame that reached a world where Cadence does not run was heard as server frame %llu"), static_cast<unsigned long long>(Heard)), Heard == TNumericLimits<uint64>::Max());
+		});
+		It("silence dated by replicated progress", [this, RunSilentVar]()
+		{
+			/** No empty payload, no input heartbeat and no dilation ack: the manager's replicated progress is all that dates the silence. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 100);
+			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 0) || !TestCVar(TEXT("cadence.Progress.PublishIntervalTime"), 100)
+				|| !TestCVar(TEXT("cadence.Input.ReplicateToSimProxies"), 0) || !TestCVar(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0))
+			{
+				return;
+			}
+			RunSilentVar();
+		});
+		It("silence dated while no payload goes", [this, RunSilentVar]()
+		{
+			/** Payloads carry the server's progress until the passes stop: from then on only the manager's replicated progress dates the silence. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 1);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 100);
+			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 1) || !TestCVar(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0)
+				|| !TestCVar(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0) || !TestCVar(TEXT("cadence.Progress.PublishIntervalTime"), 100)
+				|| !TestCVar(TEXT("cadence.Input.ReplicateToSimProxies"), 0) || !TestCVar(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0))
+			{
+				return;
+			}
+			RunSilentVar([this]()
+			{
+				/**
+				 * The pass already queued still runs and queues the next one an hour away.
+				 * No payload goes from then on, as for a client between its login and its first payload.
+				 */
+				Fixture.CVars.SetInt(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 3600);
+				TestCVar(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 3600);
+			});
+		});
+		It("progress carried only while payloads go", [this]()
+		{
+			/** CadenceSceneGraph's answer to a server manager, asked here the way a manager asks it. */
+			static constexpr double WithinSeconds = 0.5;
+			/** More frames than WithinSeconds holds, so a payload sent before them is older than it. */
+			static constexpr int32 TicksPastWithin = 60;
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 1);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 1) || !TestCVar(TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"), 0)
+				|| !TestCVar(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 0))
+			{
+				return;
+			}
+			const FCadenceProgressCarried& ProgressCarried = ACadenceClientManager::OnQueryProgressCarried();
+			if (!TestTrue(TEXT("CadenceSceneGraph bound the query of the Cadence managers"), ProgressCarried.IsBound()))
+			{
+				return;
+			}
+			TArray<APlayerController*> Controllers;
+			for (FConstPlayerControllerIterator Controller = Fixture.ServerContext.World->GetPlayerControllerIterator(); Controller; ++Controller)
+			{
+				if (APlayerController* Player = Controller->Get())
+				{
+					Controllers.Add(Player);
+				}
+			}
+			if (!TestTrue(TEXT("the server holds a player controller for the client"), !Controllers.IsEmpty()))
+			{
+				return;
+			}
+			const auto SentPayload = [&Controllers]()
+			{
+				return Controllers.ContainsByPredicate([](const APlayerController* Player) { return VersePredicts().ServerSentPayloadWithin(*Player, WithinSeconds); });
+			};
+
+			Fixture.Tick(10);
+			TestTrue(TEXT("a payload on every pass carries the server's progress"), ProgressCarried.Execute(Controllers, WithinSeconds));
+
+			/** With the cvar off a payload still goes when it holds data, the clock's heartbeat here, and the manager publishes all the same. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 0))
+			{
+				return;
+			}
+			Fixture.Tick(TicksPastWithin);
+			TestTrue(TEXT("the clock's payloads still go with the cvar off"), SentPayload());
+			TestFalse(TEXT("payloads carry the server's progress for the manager with the cvar off"), ProgressCarried.Execute(Controllers, WithinSeconds));
+
+			/** No pass, so no payload, as for a client between its login and its first payload. */
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 1);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 3600);
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 1) || !TestCVar(TEXT("Verse.Predicts.ReplicationDelaySeconds"), 3600))
+			{
+				return;
+			}
+			Fixture.Tick(TicksPastWithin);
+			TestFalse(TEXT("a payload went to the client in the last half second, with no pass running"), SentPayload());
+			TestFalse(TEXT("the server's progress is carried with no payload going"), ProgressCarried.Execute(Controllers, WithinSeconds));
 		});
 
 		It("a move only the client makes is corrected while the server sends nothing at all", [this]()
@@ -817,7 +967,12 @@ void FMispredictTimeoutTest::Define()
 			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.StateCache.MispredictTimeout.MinGapMs"), TEXT("2000"));
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 0))
+			{
+				return;
+			}
 			CallOn(Fixture.ServerContext.World, [this]() { ServerClock->SetHeartbeatOn(verse::FExecutionContext::GetActiveContext(), false); });
 			TArray<TPair<double, uint64>> Produced;
 			int32 NextToDeliver = 0;
@@ -866,7 +1021,12 @@ void FMispredictTimeoutTest::Define()
 			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.StateCache.MispredictTimeout.MinGapMs"), TEXT("2000"));
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 0))
+			{
+				return;
+			}
 			CallOn(Fixture.ServerContext.World, [this]() { ServerClock->SetHeartbeatOn(verse::FExecutionContext::GetActiveContext(), false); });
 			TArray<TPair<double, uint64>> Produced;
 			int32 NextToDeliver = 0;
@@ -918,7 +1078,12 @@ void FMispredictTimeoutTest::Define()
 			Fixture.CVars.SetInt(TEXT("cadence.Input.ReplicateToSimProxies"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Progress.PublishIntervalTime"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.TickOffset.UpdateIntervalTime"), 0);
+			Fixture.CVars.SetInt(TEXT("Verse.Predicts.SendEmptyPayloads"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.StateCache.MispredictTimeout.MinGapMs"), TEXT("2000"));
+			if (!TestCVar(TEXT("Verse.Predicts.SendEmptyPayloads"), 0))
+			{
+				return;
+			}
 			CallOn(Fixture.ServerContext.World, [this]() { ServerClock->SetHeartbeatOn(verse::FExecutionContext::GetActiveContext(), false); });
 			TArray<TPair<double, uint64>> Produced;
 			int32 NextToDeliver = 0;

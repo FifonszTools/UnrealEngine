@@ -48,6 +48,11 @@ struct PredictsHooks
 	/** Server: forgets what each of Nodes still has to be sent and its relevancy, as for a client that left, while keeping the nodes allocated. */
 	static void ServerUnlinkClients(VersePredictsNet::FNodeSet Nodes);
 	static void ClientOnFieldsReceived(const UObject* WorldContext, UObject& Object, TArrayView<FPredictsReceivedField> Fields, uint64 ServerFrame);
+	/**
+	 * Client: reports a payload that was taken in to IVersePredictsModule::ClientOnPayloadReceived.
+	 * Nothing is reported for a ServerFrame of 0.
+	 */
+	static void ClientOnPayloadReceived(const UObject* WorldContext, uint64 ServerFrame);
 
 	/** Each field IVersePredictsModule::RegisterNativeReplicatedField registered for Class or a super class, a subclass's registration first. */
 	static void ForEachNativeReplicatedField(const UClass& Class, TFunctionRef<void(const FAnsiString& FieldName, FName PropertyName, bool bIncludeInFullState)> Func);

@@ -7,6 +7,7 @@
 #include "Compression/lz4.h"
 #include "Math/RandomStream.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Optional.h"
 #include "Serialization/Archive.h"
 #include "Tasks/Task.h"
 #include "VersePredictsContext.h"
@@ -70,33 +71,35 @@ namespace VersePredictsFieldCompressionTests
 		return Committed;
 	}
 
-	/** Whether Packet decodes to one section of NodeID, ServerFrame and exactly Committed. */
-	bool DecodesExactly(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer, int32 NodeID, uint64 ServerFrame, TConstArrayView<uint8> Committed)
+	/** Whether Packet decodes to one section of NodeID and exactly Committed. */
+	bool DecodesExactly(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer, int32 NodeID, TConstArrayView<uint8> Committed)
 	{
 		int32 NumSections = 0;
 		bool bMatches = false;
-		const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer, [&NumSections, &bMatches, NodeID, ServerFrame, Committed](int32 SectionNodeID, TConstArrayView<uint8> Section)
+		const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer, [&NumSections, &bMatches, NodeID, Committed](
+			int32 SectionNodeID, TConstArrayView<uint8> Section, TOptional<VersePredictsNet::FEmptyFieldSection> EmptySection)
 		{
 			++NumSections;
-			uint64 SectionFrame = 0;
 			uint64 EndOfRecords = 1;
-			const int32 RecordBytes = Section.Num() - 2 * static_cast<int32>(sizeof(uint64));
+			const int32 RecordBytes = Section.Num() - static_cast<int32>(sizeof(uint64));
 			if (RecordBytes >= 0)
 			{
-				FMemory::Memcpy(&SectionFrame, Section.GetData(), sizeof(uint64));
-				FMemory::Memcpy(&EndOfRecords, Section.GetData() + sizeof(uint64) + RecordBytes, sizeof(uint64));
+				FMemory::Memcpy(&EndOfRecords, Section.GetData() + RecordBytes, sizeof(uint64));
 			}
-			bMatches = SectionNodeID == NodeID && SectionFrame == ServerFrame && EndOfRecords == 0 && RecordBytes == Committed.Num()
-				&& FMemory::Memcmp(Section.GetData() + sizeof(uint64), Committed.GetData(), Committed.Num()) == 0;
+			// Only a section without a record comes with a server frame and a count.
+			bMatches = SectionNodeID == NodeID && EndOfRecords == 0 && RecordBytes == Committed.Num()
+				&& FMemory::Memcmp(Section.GetData(), Committed.GetData(), Committed.Num()) == 0
+				&& EmptySection.IsSet() == Committed.IsEmpty();
 		});
 		return bDecoded && NumSections == 1 && bMatches;
 	}
 
-	/** Decodes Packet and checks it holds one section of NodeID, ServerFrame and exactly Committed. */
-	bool DecodesTo(FAutomationTestBase& Test, const TCHAR* What, TConstArrayView<uint8> Packet, int32 NodeID, uint64 ServerFrame, TConstArrayView<uint8> Committed)
+	/** Decodes Packet and checks it holds one section of NodeID and exactly Committed. */
+	bool DecodesTo(FAutomationTestBase& Test, const TCHAR* What, TConstArrayView<uint8> Packet, int32 NodeID, TConstArrayView<uint8> Committed)
 	{
 		TArray<uint8> DecodeBuffer;
-		return Test.TestTrue(FString::Printf(TEXT("%s: decodes to the committed records"), What), DecodesExactly(Packet, DecodeBuffer, NodeID, ServerFrame, Committed));
+		return Test.TestTrue(FString::Printf(TEXT("%s: decodes to the committed records"), What),
+			DecodesExactly(Packet, DecodeBuffer, NodeID, Committed));
 	}
 }
 
@@ -143,7 +146,6 @@ bool FVersePredictsFieldPacketRoundTripTest::RunTest(const FString& Parameters)
 	using namespace VersePredictsFieldCompressionTests;
 
 	const int32 NodeID = 3;
-	const uint64 ServerFrame = 0x123456789ull;
 	VersePredictsNet::FFieldPacketWriterBuffers Buffers;
 	for (const bool bNoisy : {false, true})
 	{
@@ -154,7 +156,7 @@ bool FVersePredictsFieldPacketRoundTripTest::RunTest(const FString& Parameters)
 			Records.Add(MakeRecord(Random, 0x100000000ull + Index, Index + 1, 8 + Random.RandHelper(48), bNoisy));
 		}
 
-		for (const int32 MaxBytes : {48, 64, 200, 916, 1400, 8000})
+		for (const int32 MaxBytes : {40, 64, 200, 916, 1400, 8000})
 		{
 			int32 NumCommitted[2] = {};
 			for (const bool bCompress : {false, true})
@@ -162,7 +164,7 @@ bool FVersePredictsFieldPacketRoundTripTest::RunTest(const FString& Parameters)
 				const FString What = FString::Printf(TEXT("%s records, %d bytes, %s"), bNoisy ? TEXT("noisy") : TEXT("regular"), MaxBytes, bCompress ? TEXT("LZ4") : TEXT("raw"));
 				TArray<uint8> Bytes;
 				VersePredictsNet::FFieldPacketWriter Writer{Buffers, Bytes, MaxBytes, bCompress, /*bAllowColumns*/ true};
-				if (!Writer.BeginSection(NodeID, ServerFrame))
+				if (!Writer.BeginSection(NodeID))
 				{
 					TestTrue(*FString::Printf(TEXT("%s: only a packet too small for any record refuses a section"), *What), MaxBytes < 64);
 					continue;
@@ -177,7 +179,7 @@ bool FVersePredictsFieldPacketRoundTripTest::RunTest(const FString& Parameters)
 				}
 				if (bHasRecords)
 				{
-					DecodesTo(*this, *What, Bytes, NodeID, ServerFrame, Committed);
+					DecodesTo(*this, *What, Bytes, NodeID, Committed);
 				}
 			}
 			if (!bNoisy && MaxBytes >= 200)
@@ -206,7 +208,7 @@ bool FVersePredictsFieldPacketColumnSelectionTest::RunTest(const FString& Parame
 		for (const bool bColumns : {false, true})
 		{
 			FFieldPacketWriter Writer{Buffers, Packets[bColumns], Budget, /*bCompress*/ true, bColumns};
-			Writer.BeginSection(3, 17);
+			Writer.BeginSection(3);
 			Committed[bColumns] = FillPacket(Writer, Records, Counts[bColumns]);
 			if (!TestTrue(What, Writer.EndSection()))
 			{
@@ -216,7 +218,7 @@ bool FVersePredictsFieldPacketColumnSelectionTest::RunTest(const FString& Parame
 
 		TestEqual(TEXT("same record count"), Counts[0], Counts[1]);
 		TestTrue(TEXT("same records in order"), Committed[0] == Committed[1]);
-		DecodesTo(*this, What, Packets[1], 3, 17, Committed[0]);
+		DecodesTo(*this, What, Packets[1], 3, Committed[0]);
 		TestEqual(TEXT("columns off sends LZ4 rows"), Packets[0][0], static_cast<uint8>(EFieldPacketFormat::LZ4));
 		const bool bUsedColumns = Packets[1][0] == static_cast<uint8>(EFieldPacketFormat::LZ4FieldColumns);
 		TestEqual(What, bUsedColumns, bExpectColumns);
@@ -229,14 +231,17 @@ bool FVersePredictsFieldPacketColumnSelectionTest::RunTest(const FString& Parame
 			auto&& Reject = [this, &DecodeBuffer](const TArray<uint8>& Packet)
 			{
 				TestFalse(TEXT("a malformed column packet is rejected"), DecodeFieldPacket(Packet, DecodeBuffer,
-					[this](int32, TConstArrayView<uint8>) { AddError(TEXT("a malformed column packet delivered a section")); }));
+					[this](int32, TConstArrayView<uint8>, TOptional<FEmptyFieldSection>)
+				{
+					AddError(TEXT("a malformed column packet delivered a section"));
+				}));
 			};
 			TArray<uint8> Truncated = Packets[1];
 			Truncated.Pop();
 			Reject(Truncated);
 			auto&& RejectLayout = [&](TArray<uint8> Layout)
 			{
-				TArray<uint8> Corrupt(Packets[1].GetData(), 1 + sizeof(int32) + sizeof(uint64));
+				TArray<uint8> Corrupt(Packets[1].GetData(), 1 + sizeof(int32));
 				Corrupt.Add(static_cast<uint8>(Layout.Num()));
 				const int32 Start = Corrupt.AddUninitialized(LZ4_COMPRESSBOUND(Layout.Num()));
 				const int32 Size = LZ4_compress_default(reinterpret_cast<const char*>(Layout.GetData()), reinterpret_cast<char*>(Corrupt.GetData() + Start), Layout.Num(), Corrupt.Num() - Start);
@@ -289,7 +294,7 @@ bool FVersePredictsFieldValueColumnsTest::RunTest(const FString& Parameters)
 	for (const bool bColumns : {false, true})
 	{
 		FFieldPacketWriter Writer{Buffers, Packets[bColumns], 4096, true, bColumns};
-		Writer.BeginSection(17, 32);
+		Writer.BeginSection(17);
 		for (int32 Index = 0; Index < 128; ++Index)
 		{
 			TArray<uint8> Record;
@@ -346,7 +351,7 @@ bool FVersePredictsFieldValueColumnsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("field grouping preserved the packet cut"), Accepted[0] == Accepted[1]);
 	TestEqual(TEXT("mixed records chose field columns"), Packets[1][0], static_cast<uint8>(EFieldPacketFormat::LZ4FieldColumns));
 	TestTrue(TEXT("complete field packet is smaller"), Packets[1].Num() < Packets[0].Num());
-	if (!DecodesTo(*this, TEXT("mixed record headers, field sets and widths"), Packets[1], 17, 32, Accepted[0]))
+	if (!DecodesTo(*this, TEXT("mixed record headers, field sets and widths"), Packets[1], 17, Accepted[0]))
 	{
 		return false;
 	}
@@ -358,7 +363,7 @@ bool FVersePredictsFieldValueColumnsTest::RunTest(const FString& Parameters)
 	for (const bool bColumns : {false, true})
 	{
 		FFieldPacketWriter Writer{SingletonBuffers[bColumns], SingletonPackets[bColumns], 4096, true, bColumns};
-		Writer.BeginSection(17, 32);
+		Writer.BeginSection(17);
 		for (uint16 FieldIndex = 0; FieldIndex < 16; ++FieldIndex)
 		{
 			TArray<uint8> Record;
@@ -388,7 +393,7 @@ bool FVersePredictsFieldValueColumnsTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("records with no repeated field group stay LZ4 rows"), SingletonPackets[1][0], static_cast<uint8>(EFieldPacketFormat::LZ4));
 	TestTrue(TEXT("singleton-field packet matches LZ4 rows"), SingletonPackets[1] == SingletonPackets[0]);
-	return DecodesTo(*this, TEXT("records with no repeated field group"), SingletonPackets[1], 17, 32, SingletonAccepted);
+	return DecodesTo(*this, TEXT("records with no repeated field group"), SingletonPackets[1], 17, SingletonAccepted);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVersePredictsFieldPacketRejectedRecordTest, "Verse.Predicts.FieldCompression.RejectedRecord",
@@ -405,7 +410,7 @@ bool FVersePredictsFieldPacketRejectedRecordTest::RunTest(const FString& Paramet
 	{
 		TArray<uint8> Bytes;
 		VersePredictsNet::FFieldPacketWriter Writer{Buffers, Bytes, MaxBytes, /*bCompress*/ true, /*bAllowColumns*/ true};
-		TestTrue(TEXT("the section starts"), Writer.BeginSection(1, 42));
+		TestTrue(TEXT("the section starts"), Writer.BeginSection(1));
 		TArray<uint8> Committed;
 		uint32 Seq = 1;
 		auto CommitRegular = [&Writer, &Random, &Committed, &Seq]()
@@ -445,7 +450,7 @@ bool FVersePredictsFieldPacketRejectedRecordTest::RunTest(const FString& Paramet
 
 		TestTrue(TEXT("the section has records"), Writer.EndSection());
 		TestTrue(TEXT("the packet fits its budget"), Bytes.Num() <= MaxBytes);
-		DecodesTo(*this, TEXT("after a dropped record"), Bytes, 1, 42, Committed);
+		DecodesTo(*this, TEXT("after a dropped record"), Bytes, 1, Committed);
 	}
 	return true;
 }
@@ -466,7 +471,7 @@ bool FVersePredictsFieldPacketMalformedTest::RunTest(const FString& Parameters)
 	TArray<uint8> Bytes;
 	VersePredictsNet::FFieldPacketWriterBuffers Buffers;
 	VersePredictsNet::FFieldPacketWriter Writer{Buffers, Bytes, 916, /*bCompress*/ true, /*bAllowColumns*/ true};
-	Writer.BeginSection(2, 9);
+	Writer.BeginSection(2);
 	int32 NumCommitted = 0;
 	FillPacket(Writer, Records, NumCommitted);
 	if (!TestTrue(TEXT("the packet to corrupt has records"), Writer.EndSection() && Bytes.Num() > 16))
@@ -477,7 +482,8 @@ bool FVersePredictsFieldPacketMalformedTest::RunTest(const FString& Parameters)
 	TArray<uint8> DecodeBuffer;
 	auto Decode = [&DecodeBuffer](TConstArrayView<uint8> Packet)
 	{
-		return VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer, [](int32, TConstArrayView<uint8>) {});
+		return VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer,
+			[](int32, TConstArrayView<uint8>, TOptional<VersePredictsNet::FEmptyFieldSection>) {});
 	};
 	TestFalse(TEXT("an empty packet is malformed"), Decode({}));
 	TArray<uint8> UnknownFormat = Bytes;
@@ -485,7 +491,7 @@ bool FVersePredictsFieldPacketMalformedTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("an unknown format is refused"), Decode(UnknownFormat));
 	UnknownFormat[0] = 2;
 	TestFalse(TEXT("the unused format byte 2 is refused"), Decode(UnknownFormat));
-	for (const int32 Truncated : {1, 5, 13, 14, 15})
+	for (const int32 Truncated : {1, 3, 5, 6, 7})
 	{
 		TestFalse(*FString::Printf(TEXT("a packet cut to %d bytes is malformed"), Truncated), Decode(MakeArrayView(Bytes.GetData(), Truncated)));
 	}
@@ -503,11 +509,87 @@ bool FVersePredictsFieldPacketMalformedTest::RunTest(const FString& Parameters)
 		{
 			Corrupt[1 + Random.RandHelper(Corrupt.Num() - 1)] ^= static_cast<uint8>(1 + Random.RandHelper(255));
 		}
-		VersePredictsNet::DecodeFieldPacket(Corrupt, DecodeBuffer, [this](int32, TConstArrayView<uint8> Section)
+		VersePredictsNet::DecodeFieldPacket(Corrupt, DecodeBuffer,
+			[this](int32, TConstArrayView<uint8> Section, TOptional<VersePredictsNet::FEmptyFieldSection>)
 		{
-			TestTrue(TEXT("a decoded section is within the most a packet decodes to"), Section.Num() <= VersePredictsNet::MaxFieldPacketRecordBytes + 2 * static_cast<int32>(sizeof(uint64)));
+			TestTrue(TEXT("a decoded section is within the most a packet decodes to"),
+				Section.Num() <= VersePredictsNet::MaxFieldPacketRecordBytes + static_cast<int32>(sizeof(uint64)));
 		});
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVersePredictsFieldPacketEmptySectionTest, "Verse.Predicts.FieldCompression.EmptySection",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FVersePredictsFieldPacketEmptySectionTest::RunTest(const FString& Parameters)
+{
+	using namespace VersePredictsFieldCompressionTests;
+
+	// A section without a record carries the server frame and the count its writer gave it.
+	const int32 NodeID = 5;
+	const uint64 ServerFrame = 0x1122334455ull;
+	VersePredictsNet::FFieldPacketWriterBuffers Buffers;
+	TArray<uint8> DecodeBuffer;
+	auto Decode = [&DecodeBuffer](TConstArrayView<uint8> Packet)
+	{
+		return VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer,
+			[](int32, TConstArrayView<uint8>, TOptional<VersePredictsNet::FEmptyFieldSection>) {});
+	};
+	// Raw, the count is four bytes.
+	// Compressed, it is a varint: one byte under 128, five for the largest.
+	struct FCountCase
+	{
+		uint32 Count;
+		int32 CompressedBytes;
+	};
+	const FCountCase CountCases[] = {{5, 1}, {300, 2}, {MAX_uint32, 5}};
+	for (const bool bCompress : {false, true})
+	{
+		for (const FCountCase& Case : CountCases)
+		{
+			const FString What = FString::Printf(TEXT("%s, count %u"), bCompress ? TEXT("LZ4") : TEXT("raw"), Case.Count);
+			TArray<uint8> Bytes;
+			VersePredictsNet::FFieldPacketWriter Writer{Buffers, Bytes, 64, bCompress, /*bAllowColumns*/ true};
+			if (!TestTrue(*FString::Printf(TEXT("%s: a section begins in 64 bytes"), *What), Writer.BeginSection(NodeID)))
+			{
+				continue;
+			}
+			Writer.EndEmptySection(ServerFrame, Case.Count);
+			const int32 ExpectedBytes = bCompress ? 14 + Case.CompressedBytes : 29 + static_cast<int32>(sizeof(uint32));
+			if (!TestEqual(*FString::Printf(TEXT("%s: an empty section is its format, node, end, frame and count"), *What),
+				Bytes.Num(), ExpectedBytes))
+			{
+				continue;
+			}
+			DecodesTo(*this, *FString::Printf(TEXT("%s, no record"), *What), Bytes, NodeID, {});
+			TOptional<VersePredictsNet::FEmptyFieldSection> Decoded;
+			VersePredictsNet::DecodeFieldPacket(Bytes, DecodeBuffer,
+				[&Decoded](int32, TConstArrayView<uint8>, TOptional<VersePredictsNet::FEmptyFieldSection> EmptySection)
+			{
+				Decoded = EmptySection;
+			});
+			if (!TestTrue(*FString::Printf(TEXT("%s: the section comes with its server frame and its count"), *What), Decoded.IsSet()))
+			{
+				continue;
+			}
+			TestEqual(*FString::Printf(TEXT("%s: the server frame comes back"), *What), Decoded->ServerFrame, ServerFrame);
+			TestEqual(*FString::Printf(TEXT("%s: the count comes back"), *What), Decoded->NumSectionsWithRecordsBefore, Case.Count);
+
+			TestFalse(*FString::Printf(TEXT("%s: an empty section cut by a byte is malformed"), *What),
+				Decode(MakeArrayView(Bytes.GetData(), Bytes.Num() - 1)));
+			TArray<uint8> Trailing = Bytes;
+			Trailing.Add(0);
+			TestFalse(*FString::Printf(TEXT("%s: an empty section with a byte after its end is malformed"), *What), Decode(Trailing));
+		}
+	}
+
+	// Columns are only written for records, so a column packet without a layout stays malformed.
+	TArray<uint8> EmptyColumns;
+	EmptyColumns.Add(static_cast<uint8>(VersePredictsNet::EFieldPacketFormat::LZ4FieldColumns));
+	EmptyColumns.Append(reinterpret_cast<const uint8*>(&NodeID), sizeof(NodeID));
+	EmptyColumns.Add(0);
+	TestFalse(TEXT("a column packet without a layout is malformed"), Decode(EmptyColumns));
 	return true;
 }
 
@@ -528,13 +610,13 @@ bool FVersePredictsFieldPacketRecordLimitTest::RunTest(const FString& Parameters
 	TArray<uint8> Bytes;
 	VersePredictsNet::FFieldPacketWriterBuffers Buffers;
 	VersePredictsNet::FFieldPacketWriter Writer{Buffers, Bytes, 65535, /*bCompress*/ true, /*bAllowColumns*/ true};
-	Writer.BeginSection(4, 5);
+	Writer.BeginSection(4);
 	int32 NumCommitted = 0;
 	const TArray<uint8> Committed = FillPacket(Writer, Records, NumCommitted);
 	TestTrue(TEXT("the section has records"), Writer.EndSection());
 	TestTrue(*FString::Printf(TEXT("the records stop at the window (%d bytes)"), Committed.Num()), Committed.Num() <= VersePredictsNet::MaxFieldPacketRecordBytes && Committed.Num() > VersePredictsNet::MaxFieldPacketRecordBytes - Records[0].Num());
 	TestTrue(TEXT("the packet is far smaller than its budget"), Bytes.Num() < 65535 / 4);
-	DecodesTo(*this, TEXT("a packet at the window"), Bytes, 4, 5, Committed);
+	DecodesTo(*this, TEXT("a packet at the window"), Bytes, 4, Committed);
 
 	// A packet whose blocks decode past the window is malformed, however it was made.
 	TArray<uint8> Zeros;
@@ -542,9 +624,7 @@ bool FVersePredictsFieldPacketRecordLimitTest::RunTest(const FString& Parameters
 	TArray<uint8> Oversized;
 	Oversized.Add(static_cast<uint8>(VersePredictsNet::EFieldPacketFormat::LZ4));
 	const int32 NodeID = 4;
-	const uint64 ServerFrame = 5;
 	Oversized.Append(reinterpret_cast<const uint8*>(&NodeID), sizeof(NodeID));
-	Oversized.Append(reinterpret_cast<const uint8*>(&ServerFrame), sizeof(ServerFrame));
 	LZ4_stream_t Stream;
 	LZ4_initStream(&Stream, sizeof(Stream));
 	TArray<uint8> Block;
@@ -560,7 +640,8 @@ bool FVersePredictsFieldPacketRecordLimitTest::RunTest(const FString& Parameters
 	}
 	Oversized.Add(0);
 	TArray<uint8> DecodeBuffer;
-	TestFalse(TEXT("a packet that decodes past the window is malformed"), VersePredictsNet::DecodeFieldPacket(Oversized, DecodeBuffer, [](int32, TConstArrayView<uint8>) {}));
+	TestFalse(TEXT("a packet that decodes past the window is malformed"), VersePredictsNet::DecodeFieldPacket(Oversized, DecodeBuffer,
+		[](int32, TConstArrayView<uint8>, TOptional<VersePredictsNet::FEmptyFieldSection>) {}));
 	return true;
 }
 
@@ -579,30 +660,65 @@ bool FVersePredictsFieldPacketRawSectionsTest::RunTest(const FString& Parameters
 		Packet.Append(reinterpret_cast<const uint8*>(&SectionBytes), sizeof(SectionBytes));
 		Packet.Append(Section);
 	};
-	const uint8 First[] = {1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0};
-	const uint8 Second[] = {9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0xAA};
+	// The first section holds no record and ends with its server frame and its count of 7, the second holds one cell and has neither.
+	const uint8 First[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 0, 0, 0};
+	const uint8 Second[] = {0xAA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	const uint64 FirstServerFrame = 0x0807060504030201ull;
+	const int32 BytesUpToEndOfRecords = static_cast<int32>(sizeof(uint64));
 	AppendSection(1, First);
 	AppendSection(2, Second);
 	const int32 EndOfSections = FVersePredictsNode::InvalidID;
 	Packet.Append(reinterpret_cast<const uint8*>(&EndOfSections), sizeof(EndOfSections));
 
-	TArray<TPair<int32, int32>> Seen;
-	TArray<uint8> DecodeBuffer;
-	const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer, [&Seen](int32 NodeID, TConstArrayView<uint8> Section)
+	struct FSeenSection
 	{
-		Seen.Emplace(NodeID, Section.Num());
+		int32 NodeID;
+		int32 NumBytes;
+		TOptional<VersePredictsNet::FEmptyFieldSection> EmptySection;
+	};
+	TArray<FSeenSection> Seen;
+	TArray<uint8> DecodeBuffer;
+	auto Ignore = [](int32, TConstArrayView<uint8>, TOptional<VersePredictsNet::FEmptyFieldSection>) {};
+	const bool bDecoded = VersePredictsNet::DecodeFieldPacket(Packet, DecodeBuffer,
+		[&Seen](int32 NodeID, TConstArrayView<uint8> Section, TOptional<VersePredictsNet::FEmptyFieldSection> EmptySection)
+	{
+		Seen.Add(FSeenSection{NodeID, Section.Num(), EmptySection});
 	});
 	TestTrue(TEXT("a raw packet with two sections decodes"), bDecoded);
-	TestTrue(TEXT("each section comes with its node and size"), Seen.Num() == 2 && Seen[0] == TPair<int32, int32>(1, UE_ARRAY_COUNT(First)) && Seen[1] == TPair<int32, int32>(2, UE_ARRAY_COUNT(Second)));
+	if (TestEqual(TEXT("sections of the raw packet"), Seen.Num(), 2))
+	{
+		TestTrue(TEXT("the section without a record comes with its node and its bytes up to the end of records"),
+			Seen[0].NodeID == 1 && Seen[0].NumBytes == BytesUpToEndOfRecords);
+		if (TestTrue(TEXT("the section without a record comes with what follows its end of records"), Seen[0].EmptySection.IsSet()))
+		{
+			TestEqual(TEXT("the server frame of the section without a record"), Seen[0].EmptySection->ServerFrame, FirstServerFrame);
+			TestEqual(TEXT("the count of the section without a record"), Seen[0].EmptySection->NumSectionsWithRecordsBefore, uint32{7});
+		}
+		TestTrue(TEXT("the section with a record comes whole with its node, and with no server frame or count"),
+			Seen[1].NodeID == 2 && Seen[1].NumBytes == static_cast<int32>(UE_ARRAY_COUNT(Second)) && !Seen[1].EmptySection.IsSet());
+	}
 
 	TArray<uint8> Overrun = Packet;
 	const uint32 TooLong = 1000;
 	FMemory::Memcpy(Overrun.GetData() + 1 + sizeof(int32), &TooLong, sizeof(TooLong));
-	TestFalse(TEXT("a section longer than the packet is malformed"), VersePredictsNet::DecodeFieldPacket(Overrun, DecodeBuffer, [](int32, TConstArrayView<uint8>) {}));
+	TestFalse(TEXT("a section longer than the packet is malformed"), VersePredictsNet::DecodeFieldPacket(Overrun, DecodeBuffer, Ignore));
 	TArray<uint8> Trailing = Packet;
 	Trailing.Add(0);
-	TestFalse(TEXT("a raw packet with bytes after its end is malformed"), VersePredictsNet::DecodeFieldPacket(Trailing, DecodeBuffer, [](int32, TConstArrayView<uint8>) {}));
-	TestFalse(TEXT("a raw packet without its end is malformed"), VersePredictsNet::DecodeFieldPacket(MakeArrayView(Packet.GetData(), Packet.Num() - sizeof(int32)), DecodeBuffer, [](int32, TConstArrayView<uint8>) {}));
+	TestFalse(TEXT("a raw packet with bytes after its end is malformed"), VersePredictsNet::DecodeFieldPacket(Trailing, DecodeBuffer, Ignore));
+	TestFalse(TEXT("a raw packet without its end is malformed"),
+		VersePredictsNet::DecodeFieldPacket(MakeArrayView(Packet.GetData(), Packet.Num() - sizeof(int32)), DecodeBuffer, Ignore));
+
+	// The first section again, cut after its end of records, then after its server frame.
+	for (const int32 BytesCut : {static_cast<int32>(sizeof(uint64) + sizeof(uint32)), static_cast<int32>(sizeof(uint32))})
+	{
+		TArray<uint8> Cut = Packet;
+		const uint32 CutSectionBytes = static_cast<uint32>(static_cast<int32>(UE_ARRAY_COUNT(First)) - BytesCut);
+		FMemory::Memcpy(Cut.GetData() + 1 + sizeof(int32), &CutSectionBytes, sizeof(CutSectionBytes));
+		const int32 FirstSectionOffset = 1 + static_cast<int32>(sizeof(int32) + sizeof(uint32));
+		Cut.RemoveAt(FirstSectionOffset + static_cast<int32>(CutSectionBytes), BytesCut);
+		TestFalse(*FString::Printf(TEXT("a raw section without a record that lacks its last %d bytes is malformed"), BytesCut),
+			VersePredictsNet::DecodeFieldPacket(Cut, DecodeBuffer, Ignore));
+	}
 	TestTrue(TEXT("raw packets decode without the buffer"), DecodeBuffer.IsEmpty());
 	return true;
 }
@@ -630,7 +746,7 @@ bool FVersePredictsFieldPacketInterleavedWritersTest::RunTest(const FString& Par
 		VersePredictsNet::FFieldPacketWriter First{Buffers, Bytes[0], 916, /*bCompress*/ true, /*bAllowColumns*/ true};
 		VersePredictsNet::FFieldPacketWriter Second{Buffers, Bytes[1], 916, /*bCompress*/ true, /*bAllowColumns*/ true};
 		VersePredictsNet::FFieldPacketWriter* Writers[2] = {&First, &Second};
-		TestTrue(TEXT("both sections start"), First.BeginSection(1, 10) && Second.BeginSection(2, 20));
+		TestTrue(TEXT("both sections start"), First.BeginSection(1) && Second.BeginSection(2));
 		for (int32 Index = 0; Index < 200; ++Index)
 		{
 			for (int32 Which = 0; Which < 2; ++Which)
@@ -649,8 +765,8 @@ bool FVersePredictsFieldPacketInterleavedWritersTest::RunTest(const FString& Par
 			}
 		}
 		TestTrue(TEXT("both sections have records"), First.EndSection() && Second.EndSection());
-		DecodesTo(*this, TEXT("the first of two interleaved writers"), Bytes[0], 1, 10, Committed[0]);
-		DecodesTo(*this, TEXT("the second of two interleaved writers"), Bytes[1], 2, 20, Committed[1]);
+		DecodesTo(*this, TEXT("the first of two interleaved writers"), Bytes[0], 1, Committed[0]);
+		DecodesTo(*this, TEXT("the second of two interleaved writers"), Bytes[1], 2, Committed[1]);
 	}
 	return true;
 }
@@ -699,7 +815,7 @@ bool FVersePredictsFieldPacketParallelWritersTest::RunTest(const FString& Parame
 					{
 					}
 					int32 NumCommitted = 0;
-					const bool bBegan = Writer.BeginSection(Task + 1, Round);
+					const bool bBegan = Writer.BeginSection(Task + 1);
 					if (bBegan)
 					{
 						Committed = FillPacket(Writer, Slice, NumCommitted);
@@ -712,7 +828,7 @@ bool FVersePredictsFieldPacketParallelWritersTest::RunTest(const FString& Parame
 						continue;
 					}
 				}
-				if (!DecodesExactly(Bytes, DecodeBuffer, Task + 1, Round, Committed))
+				if (!DecodesExactly(Bytes, DecodeBuffer, Task + 1, Committed))
 				{
 					++NumFailed;
 				}

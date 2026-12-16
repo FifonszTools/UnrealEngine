@@ -7,6 +7,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "CoreTypes.h"
+#include "Misc/Optional.h"
 #include "Templates/Function.h"
 #include "Templates/Tuple.h"
 #include "Templates/UniquePtr.h"
@@ -15,15 +16,32 @@ class FArchive;
 
 namespace VersePredictsNet
 {
-	/** The first byte of a field packet. */
+	/**
+	 * The first byte of a field packet.
+	 * A Raw or LZ4 section without a record ends with the server frame and the count given to FFieldPacketWriter::EndEmptySection.
+	 * Compressed, the count is a varint.
+	 */
 	enum class EFieldPacketFormat : uint8
 	{
-		/** Sections as the lane writes them: node ID, section size, server frame, records, end-of-records; then end-of-sections. */
+		/**
+		 * Sections as the lane writes them: node ID, section size, records, end-of-records.
+		 * End-of-sections follows the last section.
+		 */
 		Raw,
-		/** One section: node ID and server frame, then LZ4 stream blocks, each a varint size and its bytes, that decode to its records; a zero size ends them. */
+		/**
+		 * One section: node ID, then LZ4 stream blocks, each a varint size and its bytes, that decode to its records.
+		 * A zero size ends them.
+		 */
 		LZ4,
-		/** Node ID and frame, then the decoded layout size and one LZ4 block: group descriptions, fragment order and byte planes. */
+		/** Node ID, then the decoded layout size and one LZ4 block: group descriptions, fragment order and byte planes. */
 		LZ4FieldColumns = 3, // Wire value 2 is reserved.
+	};
+
+	/** What a section without a record carries: the server frame its lane had reached, and the sections with records written before it. */
+	struct FEmptyFieldSection
+	{
+		uint64 ServerFrame{0};
+		uint32 NumSectionsWithRecordsBefore{0};
 	};
 
 	/** Most record bytes one compressed field packet decodes to: the LZ4 stream window. */
@@ -84,7 +102,7 @@ namespace VersePredictsNet
 		FFieldPacketWriter& operator=(const FFieldPacketWriter&) = delete;
 
 		/** Starts the section; false when MaxBytes can't hold the smallest record. */
-		bool BeginSection(int32 NodeID, uint64 ServerFrame);
+		bool BeginSection(int32 NodeID);
 
 		/** Whether another record may still go in. */
 		bool CanTakeMore() const;
@@ -104,10 +122,17 @@ namespace VersePredictsNet
 		/** Ends the section; false when it has no record, and the packet is left empty. */
 		bool EndSection();
 
+		/**
+		 * Ends a section that took no record: ServerFrame and NumSectionsWithRecordsBefore go out after its node.
+		 * DecodeFieldPacket hands both back.
+		 */
+		void EndEmptySection(uint64 ServerFrame, uint32 NumSectionsWithRecordsBefore);
+
 	private:
 		using FScratch = FFieldPacketWriterBuffers::FScratch;
 
 		bool FitsCompressed(int32 RawBytes) const;
+		void WriteSectionEnd(TOptional<FEmptyFieldSection> EmptySection);
 		void FlushPending();
 		bool TryCommitAlone(int32 RecordBytes);
 		void AppendBlock(int32 CompressedBytes);
@@ -127,9 +152,12 @@ namespace VersePredictsNet
 
 	/**
 	 * Calls OnSection with the node ID and bytes of each section of Packet, laid out as the raw form carries them; false when Packet is malformed.
+	 * A section without a record comes with what its writer gave EndEmptySection, which is not among its bytes.
+	 * EmptySection is unset for a section with records.
 	 * A compressed section decodes into DecodeBuffer, which the caller keeps between packets so each one doesn't allocate.
 	 */
-	bool DecodeFieldPacket(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer, TFunctionRef<void(int32 NodeID, TConstArrayView<uint8> Section)> OnSection);
+	bool DecodeFieldPacket(TConstArrayView<uint8> Packet, TArray<uint8>& DecodeBuffer,
+		TFunctionRef<void(int32 NodeID, TConstArrayView<uint8> Section, TOptional<FEmptyFieldSection> EmptySection)> OnSection);
 
 	/** LZ4-compresses Raw into Out: its size, then one block. False when that isn't smaller or Raw is over MaxFieldPayloadRawBytes, and Out is unchanged. */
 	bool CompressFieldPayload(TConstArrayView64<uint8> Raw, TArray64<uint8>& Out);

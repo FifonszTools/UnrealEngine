@@ -76,6 +76,21 @@ FAutoConsoleVariableRef CVarPredictsTransportUseDataStreams(
 	TEXT("Server: replicate <predicts> state to clients that connect from now on over the VersePredicts Iris data streams instead of the reliable RPC. ")
 	TEXT("A client takes whatever transport its server chose, so only the server's value matters."));
 
+bool GPredictsSendEmptyPayloads = true;
+FAutoConsoleVariableRef CVarPredictsSendEmptyPayloads(
+	TEXT("Verse.Predicts.SendEmptyPayloads"),
+	GPredictsSendEmptyPayloads,
+	TEXT("Server: a replication pass sends an empty payload to a client that had no payload for Verse.Predicts.EmptyPayloadAfterSeconds, so the server frame a payload carries tells the client how far the server got. ")
+	TEXT("0 sends a payload only when it has data, as before. ")
+	TEXT("A client reports the server frame of every payload it takes in whatever its own value, so only the server's value matters."));
+
+float GPredictsEmptyPayloadAfterSeconds = 0.0f;
+FAutoConsoleVariableRef CVarPredictsEmptyPayloadAfterSeconds(
+	TEXT("Verse.Predicts.EmptyPayloadAfterSeconds"),
+	GPredictsEmptyPayloadAfterSeconds,
+	TEXT("Server, with Verse.Predicts.SendEmptyPayloads: how long a client goes without a payload of any kind before a replication pass sends it an empty one. ")
+	TEXT("0 sends one on every pass that has nothing for the client."));
+
 int32 GPredictsDefinitionsMaxEnqueuedBytes = 16 * 1024 * 1024;
 FAutoConsoleVariableRef CVarPredictsDefinitionsMaxEnqueuedBytes(
 	TEXT("Verse.Predicts.Definitions.MaxEnqueuedBytes"),

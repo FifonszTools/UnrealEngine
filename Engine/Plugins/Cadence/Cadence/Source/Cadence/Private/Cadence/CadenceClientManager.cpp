@@ -32,7 +32,7 @@ namespace
 	int32 GCadenceProgressPublishIntervalTime = 100;
 	FAutoConsoleVariableRef CVarCadenceProgressPublishIntervalTime(
 		TEXT("cadence.Progress.PublishIntervalTime"), GCadenceProgressPublishIntervalTime,
-		TEXT("Milliseconds between the server's progress publications to each client (ACadenceClientManager::ServerProgressFrame), which date silence for the state cache. 0 disables them."), ECVF_Default);
+		TEXT("Milliseconds between the server's progress publications to each client (ACadenceClientManager::ServerProgressFrame), which date silence for the state cache. 0 disables them. A publication is skipped when a module carried the progress to that client's connection within the interval (ACadenceClientManager::OnQueryProgressCarried)."), ECVF_Default);
 
 	int32 GCadenceTickOffsetBufferTime = 90;
 	FAutoConsoleVariableRef CVarCadenceTickOffsetBufferTime(
@@ -255,6 +255,12 @@ void ACadenceClientManager::GetConnectionPlayerControllers(TArray<APlayerControl
 			}
 		}
 	}
+}
+
+FCadenceProgressCarried& ACadenceClientManager::OnQueryProgressCarried()
+{
+	static FCadenceProgressCarried ProgressCarried;
+	return ProgressCarried;
 }
 
 void ACadenceClientManager::Tick(float DeltaSeconds)
@@ -758,6 +764,17 @@ void ACadenceClientManager::ServerPublishProgress(float DeltaSeconds)
 		return;
 	}
 	ServerProgressCountdown = 0.0f;
+
+	const FCadenceProgressCarried& ProgressCarried = OnQueryProgressCarried();
+	if (ProgressCarried.IsBound())
+	{
+		TArray<APlayerController*> ConnectionControllers;
+		GetConnectionPlayerControllers(ConnectionControllers);
+		if (ProgressCarried.Execute(ConnectionControllers, UpdateIntervalMs * 0.001))
+		{
+			return;
+		}
+	}
 
 	const UWorld* World = GetWorld();
 	const UCadenceSubsystem* Cadence = World ? World->GetSubsystem<UCadenceSubsystem>() : nullptr;
