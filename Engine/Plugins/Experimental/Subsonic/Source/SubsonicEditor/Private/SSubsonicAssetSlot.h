@@ -26,6 +26,10 @@ namespace UE::Subsonic::Editor
 			, _Icon(nullptr)
 		{ }
 			SLATE_ARGUMENT(const UClass*, AllowedClass)
+
+			// The classes the picker lists, with their subclasses, in place of AllowedClass when set.
+			SLATE_ARGUMENT(TArray<const UClass*>, AllowedClasses)
+
 			SLATE_ARGUMENT(FText, Hint)
 
 			// Null shows a plus.
@@ -46,7 +50,7 @@ namespace UE::Subsonic::Editor
 		bool IsHighlighted() const;
 		TSharedRef<SWidget> MakePickerMenu();
 
-		const UClass* AllowedClass = nullptr;
+		TArray<const UClass*> AllowedClasses;
 		TAttribute<bool> IsDropTarget;
 		FOnShouldFilterAsset OnShouldFilterAsset;
 		FOnAssetSelected OnAssetPicked;

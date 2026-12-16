@@ -173,7 +173,7 @@ namespace UE::Subsonic::Editor
 	{
 		using namespace AssetSlotPrivate;
 
-		AllowedClass = InArgs._AllowedClass;
+		AllowedClasses = InArgs._AllowedClasses.IsEmpty() ? TArray<const UClass*>{ InArgs._AllowedClass } : InArgs._AllowedClasses;
 		IsDropTarget = InArgs._IsDropTarget;
 		OnShouldFilterAsset = InArgs._OnShouldFilterAsset;
 		OnAssetPicked = InArgs._OnAssetPicked;
@@ -282,7 +282,6 @@ namespace UE::Subsonic::Editor
 
 	TSharedRef<SWidget> SSubsonicAssetSlot::MakePickerMenu()
 	{
-		const TArray<const UClass*> AllowedClasses = { AllowedClass };
 		const TArray<UFactory*> NoFactories;
 
 		return PropertyCustomizationHelpers::MakeAssetPickerWithMenu(FAssetData(), false /* AllowClear */, AllowedClasses, NoFactories,

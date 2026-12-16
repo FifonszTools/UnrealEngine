@@ -12,8 +12,9 @@
 #include "SubsonicBindingUtils.h"
 #include "SubsonicEventCollection.h"
 #include "SubsonicEventCollectionObjects.h"
+#include "StructUtils/InstancedStruct.h"
 #include "SubsonicGeneratorSourceParameterStore.h"
-#include "SubsonicSoundContainer.h"
+#include "SubsonicPlayActionEventViewCustomization.h"
 #include "SubsonicSourceParameterEdits.h"
 #include "UObject/UnrealType.h"
 
@@ -61,13 +62,13 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemSourceParametersPrivate
 			return Target;
 		}
 
-		// A sound context is a FGeneratorSourceContext, or a struct of a sound container and the store.
-		const FStructProperty* SoundsProperty = CastField<FStructProperty>(ContextStruct->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FGeneratorSourcePlayContext, Sounds)));
+		// A sound context is a FGeneratorSourceContext, or a struct of a sound kind and the store (see
+		// FGeneratorSourcePlayContext::Sound).
+		const FStructProperty* SoundKindProperty = CastField<FStructProperty>(ContextStruct->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FGeneratorSourcePlayContext, Sound)));
 		const FStructProperty* StoreProperty = CastField<FStructProperty>(ContextStruct->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FGeneratorSourcePlayContext, SourceParameters)));
 		const void* ContextStoreAddress = StoreProperty ? StoreProperty->ContainerPtrToValuePtr<void>(Context.ValueAddress) : nullptr;
 		const bool bIsStoreOfContext = ContextStoreAddress && ContextStoreAddress == Target.Store;
-		const UScriptStruct* SoundsStruct = SoundsProperty ? SoundsProperty->Struct.Get() : nullptr;
-		const bool bIsPlayContext = bIsStoreOfContext && SoundsStruct == FSoundContainer::StaticStruct();
+		const bool bIsPlayContext = bIsStoreOfContext && SoundKindProperty && SoundKindProperty->Struct == FInstancedStruct::StaticStruct();
 		const bool bIsSoundContext = ContextStruct == FGeneratorSourceContext::StaticStruct();
 		if (!bIsPlayContext && !bIsSoundContext)
 		{
@@ -84,18 +85,11 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemSourceParametersPrivate
 			return Target;
 		}
 
-		// Sound mode's sound, whose inputs are candidates; a selector offers the built-ins alone.
-		const FSoundContainer* Sounds = SoundsProperty ? SoundsProperty->ContainerPtrToValuePtr<FSoundContainer>(Context.ValueAddress) : nullptr;
-		if (!Sounds)
-		{
-			return Target;
-		}
-
-		const TArray<FSoundContainerEntry>& Entries = Sounds->SoundData;
-		const bool bIsSoundMode = Sounds->IsMode<FSoundContainerMode_Sound>();
-		const bool bHasEntry = !Entries.IsEmpty();
-		const bool bHasSound = bIsSoundMode && bHasEntry && !Entries[0].SoundWave.IsNull();
-		Target.Sound.Sound = bHasSound ? Entries[0].SoundWave.LoadSynchronous() : nullptr;
+		// The MetaSound kind's MetaSound Source, or Single mode's wave, whose inputs are candidates; a selector offers the
+		// built-ins alone, as does a MetaSound Patch, which plays nothing yet.
+		const FInstancedStruct* Kind = SoundKindProperty->ContainerPtrToValuePtr<FInstancedStruct>(Context.ValueAddress);
+		bool bIsSoundSet = false;
+		Target.Sound.Sound = Editor::PlayActionCardModel::FindKindSound(*Kind, true /* bLoad */, bIsSoundSet);
 		return Target;
 	}
 

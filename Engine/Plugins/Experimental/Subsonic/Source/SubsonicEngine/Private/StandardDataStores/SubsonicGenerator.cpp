@@ -267,14 +267,14 @@ namespace UE::Subsonic
 	void FSubsonicGenerator::SetVolume(float dB)
 	{
 		SharedVolumeDecibels = dB;
-		VolumeLinear = Audio::ConvertToLinear(SoundContainer::StackDecibels(dB, StackedVolumeDecibels));
+		VolumeLinear = Audio::ConvertToLinear(UE::SoundContainer::StackDecibels(dB, StackedVolumeDecibels));
 	}
 
 	void FSubsonicGenerator::SetPitchShift(float SharedSemitones)
 	{
 		SharedPitchSemitones = SharedSemitones;
 		constexpr int32 PitchShiftInterpolationFrames = 64;
-		const float Semitones = SoundContainer::StackSemitones(SharedSemitones, StackedPitchSemitones);
+		const float Semitones = UE::SoundContainer::StackSemitones(SharedSemitones, StackedPitchSemitones);
 
 		// Within what the resampler takes, which refuses any other ratio and keeps its last. A shared pitch from Set
 		// Parameters, which no knob bounds, can reach past it, and a selector wave's own pitch stacks on that.
@@ -290,7 +290,7 @@ namespace UE::Subsonic
 	void FSubsonicGenerator::SetHighpassCutoff(float SharedFreqHz)
 	{
 		SharedHighpassHertz = SharedFreqHz;
-		const float FreqHz = SoundContainer::StackHighpassCutoff(SharedFreqHz, StackedHighpassHertz);
+		const float FreqHz = UE::SoundContainer::StackHighpassCutoff(SharedFreqHz, StackedHighpassHertz);
 		if (FreqHz <= 0.0f)
 		{
 			HighpassFilter.SetEnabled(false);
@@ -305,7 +305,7 @@ namespace UE::Subsonic
 	void FSubsonicGenerator::SetLowpassCutoff(float SharedFreqHz)
 	{
 		SharedLowpassHertz = SharedFreqHz;
-		const float FreqHz = SoundContainer::StackLowpassCutoff(SharedFreqHz, StackedLowpassHertz);
+		const float FreqHz = UE::SoundContainer::StackLowpassCutoff(SharedFreqHz, StackedLowpassHertz);
 		if (FreqHz <= 0.0f || FreqHz >= SampleRate * 0.5f)
 		{
 			LowpassFilter.SetEnabled(false);

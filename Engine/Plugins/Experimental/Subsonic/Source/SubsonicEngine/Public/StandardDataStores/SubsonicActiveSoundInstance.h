@@ -32,17 +32,15 @@ class USoundBase;
 class USoundConcurrency;
 class USoundModulatorBase;
 class UWorld;
+struct FSoundContainerEntryPlaybackData;
 
+namespace UE::SoundContainer
+{
+	struct FWindowEndTiming;
+}
 
 namespace UE::Subsonic
 {
-	struct FSoundContainerEntryPlaybackData;
-
-	namespace SoundContainer
-	{
-		struct FWindowEndTiming;
-	}
-
 	/**
 	 * One named Subsonic sound: an FActiveSound the audio device plays under an audio component id of its own, with no
 	 * UAudioComponent behind it.
@@ -181,7 +179,7 @@ namespace UE::Subsonic
 		/**
 		 * Ends the sound now playing at Entry's window. A sound cannot end a wave at a point in it, so a timer follows where
 		 * it is along its wave, from Entry's StartTime (the top, for a wave that cannot seek) at GetPlaybackRate, and ends it
-		 * where the window ends (SoundContainer::TimeWindowEnd): fading it out over the window's fade out, from the level
+		 * where the window ends (UE::SoundContainer::TimeWindowEnd): fading it out over the window's fade out, from the level
 		 * that fade has reached, or stopping it when the window has none, whatever other fade is running. A pause holds the
 		 * timer and a pitch set here retimes it; the start and a stop drop it. Does nothing for a sound with no timeline to
 		 * time, a MetaSound or another procedural wave, or one that loops.
@@ -389,13 +387,13 @@ namespace UE::Subsonic
 		void ReanchorWindowEnd();
 
 		/** The window end's timing from where the wave is now. */
-		TOptional<SoundContainer::FWindowEndTiming> TimeWindowEndFromNow() const;
+		TOptional<UE::SoundContainer::FWindowEndTiming> TimeWindowEndFromNow() const;
 
 		/** Times the end of the window StartWindowEnd follows, from where its wave is now, unless the sound is held. */
 		void ScheduleWindowEnd();
 
 		/** Ends the window as Timing says, from now: stopping the sound, or fading it out to stop by the window's end. */
-		void EndWindow(const SoundContainer::FWindowEndTiming& Timing);
+		void EndWindow(const UE::SoundContainer::FWindowEndTiming& Timing);
 
 		/** Drops the window end of the play under the id, as its stop or a later start does. */
 		void ClearWindowEnd();

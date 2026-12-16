@@ -58,6 +58,8 @@ public class SubsonicEditor : ModuleRules
 				"SignalProcessing",
 				"Slate",
 				"SlateCore",
+				"SoundContainer",
+				"SoundContainerEditor",
 				"SourceControl",
 				"StructUtilsEditor",
 				"SubsonicCore",

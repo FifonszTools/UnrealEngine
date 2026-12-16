@@ -541,8 +541,9 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemPrivate
 		return PathAfterIndex == EntryDataSegment || PathAfterIndex.StartsWith(EntryDataSegment + TEXT("."));
 	}
 
-	// Whether writing Path changes which sound plays: a container's mode or entries other than their playback values, or a
-	// source context's own Sound. The editor changes those only through pickers that also conform the sounds and prune parameters.
+	// Whether writing Path changes which sound plays: a container's mode or entries other than their playback values, or the
+	// Sound of a Generator Source context that is not a play's (see ChangesSoundKind for a play's). The editor changes those
+	// only through pickers that also conform the sounds and prune parameters.
 	bool ChangesSound(const FString& Path, const FString& EnclosingPath, const FProperty* EnclosingProperty)
 	{
 		static const FString ModeName = GET_MEMBER_NAME_STRING_CHECKED(FSoundContainer, Mode);
@@ -560,7 +561,25 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemPrivate
 			}
 			return NextSegment.Equals(ModeName, ESearchCase::IgnoreCase);
 		}
-		return IsGeneratorSourceContext(EnclosingStruct) && NextSegment.Equals(SoundName, ESearchCase::IgnoreCase);
+		return EnclosingStruct == FGeneratorSourceContext::StaticStruct() && NextSegment.Equals(SoundName, ESearchCase::IgnoreCase);
+	}
+
+	// Whether writing Path of an action of ActionType switches the sound kind of a play that holds a MetaSound or a
+	// container (see FSoundContainerConsumer::MetaSoundPath), or sets the MetaSound, which only the card's Source menu and
+	// SetMetaSound do: Path is the MetaSound, or the member that holds the kind, as "Context.Sound" holds it, or a member
+	// around that. Inside the container, ChangesSound applies.
+	bool ChangesSoundKind(const UScriptStruct& ActionType, const FString& Path)
+	{
+		const FSoundContainerConsumer* Consumer = SoundContainer::FindConsumer(ActionType);
+		if (!Consumer || Consumer->MetaSoundPath.IsNone())
+		{
+			return false;
+		}
+
+		const FString MetaSoundPath = Consumer->MetaSoundPath.ToString();
+		int32 KindPathEnd = INDEX_NONE;
+		const FString KindPath = MetaSoundPath.FindLastChar(TEXT('.'), KindPathEnd) ? MetaSoundPath.Left(KindPathEnd) : MetaSoundPath;
+		return IsWithinPath(Path, MetaSoundPath) || IsWithinPath(KindPath, Path);
 	}
 
 	// The index of the entry whose playback values Path writes, inside the container at EnclosingPath, or INDEX_NONE for any
@@ -590,7 +609,7 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemPrivate
 
 	void RaiseSoundEditError(const TCHAR* FunctionName, const FString& Path)
 	{
-		RaiseError(FunctionName, FString::Printf(TEXT("'%s' changes which sound plays; SetContainerSound sets a Play Source's or Play Sound's one sound, AddContainerSounds and RemoveContainerSound a selector's waves, SetContainerSoundMode the mode, and the Event Collection Editor does the rest"), *Path));
+		RaiseError(FunctionName, FString::Printf(TEXT("'%s' changes which sound plays; SetMetaSound sets a Play Source's or Play Sound's MetaSound, SetContainerSound its Single mode wave, AddContainerSounds and RemoveContainerSound a selector's waves, SetContainerSoundMode the mode, and the Event Collection Editor does the rest"), *Path));
 	}
 
 	// Events, collection parameters and audio objects share one namespace, as the editor's event rename enforces.
@@ -1385,24 +1404,36 @@ namespace UE::Subsonic
 			}
 		}
 
-		// A sound container consumer's Sound mode sound must pass CanPlaySound and the consumer's CanPlayAlone rule.
+		// A sound container consumer's Single mode wave must be one the container holds, and the MetaSound of its MetaSound kind
+		// one it plays (see FSoundContainerConsumer::IsMetaSoundAsset), as SetContainerSound and SetMetaSound check, unless a
+		// binding can supply it, since a play takes the binding's in its place, and validation leaves a bound one to the play.
 		const Core::FSubsonicEventActionBase* SuppliedAction = Action.GetPtr<Core::FSubsonicEventActionBase>();
 		const UScriptStruct* SuppliedStruct = Action.GetScriptStruct();
 		if (SuppliedAction && SuppliedStruct)
 		{
 			const TOptional<Editor::PlayActionCardModel::FCardAction> SuppliedCard = Editor::PlayActionCardModel::FindCardAction(*SuppliedAction, *SuppliedStruct);
-			const bool bIsSoundMode = SuppliedCard && SuppliedCard->Sounds.IsMode<FSoundContainerMode_Sound>() && !SuppliedCard->Sounds.SoundData.IsEmpty();
-			const USoundWave* SuppliedSound = bIsSoundMode ? SuppliedCard->Sounds.SoundData[0].SoundWave.LoadSynchronous() : nullptr;
-			if (SuppliedSound)
+			const bool bIsSingleMode = SuppliedCard && SuppliedCard->Sounds.IsMode<FSoundContainerMode_Single>() && !SuppliedCard->Sounds.SoundData.IsEmpty();
+			const USoundWave* SuppliedWave = bIsSingleMode ? SuppliedCard->Sounds.SoundData[0].SoundWave.LoadSynchronous() : nullptr;
+			if (SuppliedWave && !UE::SoundContainer::CanHoldWave(*SuppliedWave) && !SoundContainer::IsEntryWaveBound(*SuppliedAction, SuppliedCard->Consumer.ContainerPath, 0))
 			{
-				const FSoundContainerRules* Rules = SuppliedCard->Consumer.Rules;
-				const bool bConsumerPlaysAlone = !Rules || !Rules->CanPlayAlone || Rules->CanPlayAlone(*SuppliedSound);
-				if (!Editor::PlayActionCardModel::CanPlaySound(SuppliedSound) || !bConsumerPlaysAlone)
-				{
-					RaiseError(TEXT("SetAction"), FString::Printf(TEXT("'%s' is a %s, which a %s can't play; use a Sound Wave or a MetaSound"),
-						*ToDisplayPath(SuppliedSound), *SuppliedSound->GetClass()->GetName(), *SuppliedStruct->GetDisplayNameText().ToString()));
-					return;
-				}
+				RaiseError(TEXT("SetAction"), FString::Printf(TEXT("'%s' is a %s, which a sound container doesn't hold; use a SoundWave whose class is exactly SoundWave"),
+					*ToDisplayPath(SuppliedWave), *SuppliedWave->GetClass()->GetName()));
+				return;
+			}
+
+			// If the copy's MetaSound is set and unbound, then it is loaded to check, since Play Sound's soft reference can name
+			// any asset, such as a MetaSound Patch, and Play Source's interface any MetaSound document.
+			const TOptional<Editor::PlayActionCardModel::FCardMetaSound> SuppliedMetaSound = SuppliedCard
+				? TOptional<Editor::PlayActionCardModel::FCardMetaSound>()
+				: Editor::PlayActionCardModel::FindCardMetaSound(*SuppliedAction, *SuppliedStruct);
+			const bool bIsMetaSoundUnbound = SuppliedMetaSound && Editor::PlayActionCardModel::FindMetaSoundParameter(*SuppliedMetaSound).IsNone();
+			UObject* SuppliedMetaSoundObject = bIsMetaSoundUnbound ? SuppliedMetaSound->Path.TryLoad() : nullptr;
+			const FSoundContainerConsumer* MetaSoundConsumer = SuppliedMetaSound ? SuppliedMetaSound->Consumer : nullptr;
+			if (SuppliedMetaSoundObject && MetaSoundConsumer && MetaSoundConsumer->IsMetaSoundAsset && !MetaSoundConsumer->IsMetaSoundAsset(FAssetData(SuppliedMetaSoundObject)))
+			{
+				RaiseError(TEXT("SetAction"), FString::Printf(TEXT("'%s' is a %s, which a %s can't play; Play Sound plays a MetaSound Source, and Play Source a MetaSound Source or Patch that declares the UE.Source interface and an output format"),
+					*ToDisplayPath(SuppliedMetaSoundObject), *SuppliedMetaSoundObject->GetClass()->GetName(), *SuppliedStruct->GetDisplayNameText().ToString()));
+				return;
 			}
 		}
 
@@ -1629,6 +1660,12 @@ namespace UE::Subsonic
 		{
 			RaiseError(TEXT("SetActionProperty"), FString::Printf(TEXT("'%s' has no property at '%s' (see the exported value of '%s' in DescribeEventCollection)"),
 				*ActionType->GetName(), *Path, *RootName));
+			return;
+		}
+
+		if (ChangesSoundKind(*ActionType, Path))
+		{
+			RaiseSoundEditError(TEXT("SetActionProperty"), Path);
 			return;
 		}
 

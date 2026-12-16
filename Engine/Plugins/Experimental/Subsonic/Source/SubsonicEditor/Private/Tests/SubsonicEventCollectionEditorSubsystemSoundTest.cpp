@@ -17,6 +17,7 @@
 #include "ScopedTransaction.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveProcedural.h"
+#include "SoundContainerEditorHooks.h"
 #include "SoundControlBus.h"
 #include "SoundControlBusMix.h"
 #include "SSubsonicPlayActionCard.h"
@@ -25,12 +26,14 @@
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/PropertyBag.h"
 #include "SubsonicActionEventViewCustomization.h"
+#include "SubsonicBindingUtils.h"
 #include "SubsonicControlBusMixActionEventViewCustomization.h"
 #include "SubsonicEventCollection.h"
 #include "SubsonicEventCollectionEditorSubsystem.h"
 #include "SubsonicEventCollectionObjects.h"
 #include "SubsonicPlayActionEventViewCustomization.h"
 #include "SubsonicSoundContainer.h"
+#include "Tests/SubsonicEditorTestMetaSounds.h"
 #include "Tests/SubsonicEditorTestTransactions.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyAccessUtil.h"
@@ -46,7 +49,9 @@ namespace UE::Subsonic::Editor::Test
 		const FName GainParameterName = "Gain";
 		const FName WaveParameterName = "WaveParameter";
 		const FName SoundsParameterName = "SoundsParameter";
-		const FName ContainerPath = "Context.Sounds";
+		const FName MetaSoundParameterName = "MetaSoundParameter";
+		const FName ContainerPath = "Context.Sound.Container";
+		const FName MetaSoundPath = "Context.Sound.MetaSound";
 		const FName PermissionOwner = "SubsonicEventCollectionEditorSubsystemSoundTest";
 		const TCHAR* HiddenFolder = TEXT("/Game/SubsonicEventCollectionEditorSubsystemSoundTest");
 		const TCHAR* ReadOnlyFolder = TEXT("/Game/SubsonicEventCollectionEditorSubsystemSoundTestReadOnly");
@@ -139,6 +144,7 @@ namespace UE::Subsonic::Editor::Test
 			Parameters.AddProperty(GainParameterName, EPropertyBagPropertyType::Float);
 			Parameters.AddProperty(WaveParameterName, EPropertyBagPropertyType::Object, USoundWave::StaticClass());
 			Parameters.AddProperty(SoundsParameterName, EPropertyBagPropertyType::Struct, FSoundContainer::StaticStruct());
+			Parameters.AddProperty(MetaSoundParameterName, EPropertyBagPropertyType::Object, UMetaSoundSource::StaticClass());
 		}
 
 		const FSubsonicActionDescription* FindActionDescription(const FSubsonicEventCollectionDescription& Description, int32 ActionIndex = 0)
@@ -190,21 +196,68 @@ namespace UE::Subsonic::Editor::Test
 			return Action->Sounds.SoundData[EntryIndex].SoundWave.Get();
 		}
 
-		// The parameter a binding on Path names, or None when the action is missing or Path is unbound.
+		// The action's MetaSound kind, unset when the action is missing or plays a container.
+		TOptional<PlayActionCardModel::FCardMetaSound> FindCardMetaSound(const USubsonicEventCollection& Collection, int32 ActionIndex = 0)
+		{
+			const Core::FSubsonicEventActionDefinition* Definition = Collection.GetDefinition().FindAction(MakeActionHandle(Collection, ActionIndex));
+			const UScriptStruct* ActionStruct = Definition ? Definition->GetAction().GetScriptStruct() : nullptr;
+			if (!ActionStruct)
+			{
+				return { };
+			}
+			return PlayActionCardModel::FindCardMetaSound(Definition->GetAction().Get(), *ActionStruct);
+		}
+
+		bool HoldsMetaSoundKind(const USubsonicEventCollection& Collection)
+		{
+			return FindCardMetaSound(Collection).IsSet();
+		}
+
+		// The MetaSound the action plays in its MetaSound kind, or null when it holds none or plays a container.
+		const UObject* GetMetaSound(const USubsonicEventCollection& Collection)
+		{
+			const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = FindCardMetaSound(Collection);
+			return MetaSound ? MetaSound->Path.ResolveObject() : nullptr;
+		}
+
+		// Writes MetaSound into the MetaSound member of Action, of the type ActionStruct, in its MetaSound kind: Play Sound's soft
+		// reference or Play Source's interface. It skips the checks an edit makes, as a copy a script hands SetAction can hold
+		// any object. False when the action holds no MetaSound member.
+		bool WriteMetaSound(Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, UObject& MetaSound)
+		{
+			const Core::BindingUtils::FResolvedActionProperty Resolved = Core::BindingUtils::ResolvePropertyByPath(&Action, &ActionStruct, MetaSoundPath);
+			void* Value = const_cast<void*>(Resolved.ValueAddress);
+			if (!Value)
+			{
+				return false;
+			}
+
+			if (const FSoftObjectProperty* SoftProperty = CastField<FSoftObjectProperty>(Resolved.Property))
+			{
+				SoftProperty->SetPropertyValue(Value, FSoftObjectPtr(&MetaSound));
+				return true;
+			}
+
+			if (const FInterfaceProperty* InterfaceProperty = CastField<FInterfaceProperty>(Resolved.Property))
+			{
+				InterfaceProperty->SetPropertyValue(Value, FScriptInterface(&MetaSound, MetaSound.GetInterfaceAddress(InterfaceProperty->InterfaceClass)));
+				return true;
+			}
+			return false;
+		}
+
+		// The parameter a binding on Path names, or None when the action is missing or Path is unbound. Read from the action,
+		// so it answers in either sound kind.
 		FName GetBoundParameter(const USubsonicEventCollection& Collection, FName Path)
 		{
-			const TOptional<PlayActionCardModel::FCardAction> Action = FindCardAction(Collection);
-			if (!Action)
-			{
-				return NAME_None;
-			}
-			const Core::FSubsonicEventActionBase* ActionBase = Action->Action;
+			const Core::FSubsonicEventActionDefinition* Definition = Collection.GetDefinition().FindAction(MakeActionHandle(Collection));
+			const Core::FSubsonicEventActionBase* ActionBase = Definition ? Definition->GetAction().GetPtr<Core::FSubsonicEventActionBase>() : nullptr;
 			return ActionBase ? ActionBase->GetBoundParameterForProperty(Path) : NAME_None;
 		}
 
 		FName MakeVolumePath(int32 EntryIndex)
 		{
-			return PlayActionCardModel::GetKnobPropertyPath(ContainerPath, { .Knob = PlayActionCardModel::EKnob::Volume, .EntryIndex = EntryIndex });
+			return CardModel::GetKnobPropertyPath(ContainerPath, { .Knob = CardModel::EKnob::Volume, .EntryIndex = EntryIndex });
 		}
 
 		// RaiseScriptError only reports from inside a script frame, which a direct C++ call doesn't have.
@@ -225,20 +278,22 @@ namespace UE::Subsonic::Editor::Test
 		// Starting states the parity tests run each edit from, set on the action directly so both collections match.
 		enum class EStart : uint8
 		{
-			SoundWithWave,
-			SoundEmpty,
-			SoundEmptyWithBoundValue,
+			SingleWithWave,
+			SingleEmpty,
+			SingleEmptyWithBoundValue,
 			RandomWithWaves,
 			ShuffleWithWaves,
-			RandomWithBoundWave
+			RandomWithBoundWave,
+			MetaSound
 		};
 
-		const EStart AllStarts[] = { EStart::SoundWithWave, EStart::SoundEmpty, EStart::SoundEmptyWithBoundValue, EStart::RandomWithWaves, EStart::ShuffleWithWaves, EStart::RandomWithBoundWave };
+		const EStart AllStarts[] = { EStart::SingleWithWave, EStart::SingleEmpty, EStart::SingleEmptyWithBoundValue, EStart::RandomWithWaves, EStart::ShuffleWithWaves, EStart::RandomWithBoundWave, EStart::MetaSound };
 
-		// False when the action is missing or plays no container.
+		// False when the action is missing or plays no container, or the MetaSound start finds no MetaSound to play.
 		bool ApplyStart(USubsonicEventCollection& Collection, EStart Start, USoundWave* First, USoundWave* Second)
 		{
 			using namespace PlayActionCardModel;
+			using namespace CardModel;
 
 			Core::FSubsonicEventActionDefinition* Definition = FindMutableActionDefinition(Collection);
 			Core::FSubsonicEventActionBase* Action = Definition ? Definition->GetMutableActionBase() : nullptr;
@@ -251,16 +306,24 @@ namespace UE::Subsonic::Editor::Test
 
 			switch (Start)
 			{
-				case EStart::SoundWithWave:
+				case EStart::SingleWithWave:
 					ApplySound(*Action, *ActionStruct, First);
 					WriteKnobValue(*Sounds, { .Knob = EKnob::Attack, .EntryIndex = 0 }, 0.25f);
 					break;
 
-				case EStart::SoundEmpty:
+				case EStart::SingleEmpty:
 					ApplySound(*Action, *ActionStruct, nullptr);
 					break;
 
-				case EStart::SoundEmptyWithBoundValue:
+				// The MetaSound kind, which every container edit switches from, as the card's Single and Selector pages do.
+				case EStart::MetaSound:
+					if (!ApplyMetaSound(*Action, *ActionStruct, MakeTestMetaSound(/*bIsOneShot*/ true)))
+					{
+						return false;
+					}
+					break;
+
+				case EStart::SingleEmptyWithBoundValue:
 					ApplySound(*Action, *ActionStruct, nullptr);
 					Action->AddPropertyBinding(GainParameterName, MakeVolumePath(0));
 					break;
@@ -395,10 +458,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(AreEqual(2, ActionTypes.Num()));
 			USoundWave* First = MakeWave();
 			USoundWave* Second = MakeWave();
-			// A transient MetaSound has no graph to register, which MetaSound reports.
-			TestRunner->AddExpectedMessagePlain(TEXT("Registration failed for MetaSound node class"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 0);
-			UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
-			USoundWave* const Sounds[] = { MakeWave(), MetaSound, nullptr };
+			USoundWave* const Sounds[] = { MakeWave(), nullptr };
 			for (const UScriptStruct* ActionType : ActionTypes)
 			{
 				for (const EStart Start : AllStarts)
@@ -421,48 +481,179 @@ namespace UE::Subsonic::Editor::Test
 						Subsystem->SetContainerSound(ScriptCollection, PlayEventName, 0, Sound);
 
 						ASSERT_THAT(IsTrue(DescribesSameAction(CardCollection, ScriptCollection, Case)));
-						ASSERT_THAT(IsTrue(GetSoundMode(*ScriptCollection) == FSoundContainerMode_Sound::StaticStruct()));
+						ASSERT_THAT(IsTrue(GetSoundMode(*ScriptCollection) == FSoundContainerMode_Single::StaticStruct()));
 						ASSERT_THAT(IsTrue(GetEntryWave(*ScriptCollection, 0) == Sound));
 					}
 				}
 			}
 		}
 
-		TEST_METHOD(SetContainerSoundSetsAMetaSoundOnEachConsumerInOneUndoableEdit)
+		TEST_METHOD(SetMetaSoundSwitchesEachConsumerToItsMetaSoundInOneUndoableEdit)
 		{
 			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
 
 			const TArray<const UScriptStruct*> ActionTypes = GetContainerActionTypes();
 			ASSERT_THAT(AreEqual(2, ActionTypes.Num()));
+			UMetaSoundSource* MetaSound = MakeTestMetaSound(/*bIsOneShot*/ true);
+			UMetaSoundSource* OtherMetaSound = MakeTestMetaSound(/*bIsOneShot*/ false);
+			ASSERT_THAT(IsNotNull(MetaSound));
+			ASSERT_THAT(IsNotNull(OtherMetaSound));
 			for (const UScriptStruct* ActionType : ActionTypes)
 			{
 				USubsonicEventCollection* Collection = MakeCollectionWithAction(ActionType);
 				USoundWave* Wave = MakeWave();
-				// A transient MetaSound has no graph to register, which MetaSound reports.
-				TestRunner->AddExpectedMessagePlain(TEXT("Registration failed for MetaSound node class"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 0);
-				UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
-
 				Subsystem->SetContainerSound(Collection, PlayEventName, 0, Wave);
-				ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == Wave));
 
+				// The MetaSound takes the container's place, as the card's MetaSound pick does.
 				const int32 TransactionCount = GetTransactionCount();
-				Subsystem->SetContainerSound(Collection, PlayEventName, 0, MetaSound);
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, MetaSound);
 				ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
-				ASSERT_THAT(AreEqual(1, GetEntryCount(*Collection)));
-				ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == MetaSound));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
+				ASSERT_THAT(AreEqual(INDEX_NONE, GetEntryCount(*Collection)));
 
-				// Setting the sound it holds writes nothing.
-				Subsystem->SetContainerSound(Collection, PlayEventName, 0, MetaSound);
+				// Setting the MetaSound it holds writes nothing, and another replaces it.
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, MetaSound);
 				ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, OtherMetaSound);
+				ASSERT_THAT(AreEqual(TransactionCount + 2, GetTransactionCount()));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == OtherMetaSound));
 
+				// Undo brings back the first MetaSound, then the container with its wave.
 				ASSERT_THAT(IsTrue(GEditor->UndoTransaction()));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
+				ASSERT_THAT(IsTrue(GEditor->UndoTransaction()));
+				ASSERT_THAT(IsFalse(HoldsMetaSoundKind(*Collection)));
 				ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == Wave));
 				ASSERT_THAT(IsTrue(GEditor->RedoTransaction()));
-				ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == MetaSound));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
 
-				Subsystem->SetContainerSound(Collection, PlayEventName, 0, nullptr);
+				// None clears the MetaSound and keeps the kind.
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, nullptr);
+				ASSERT_THAT(IsTrue(HoldsMetaSoundKind(*Collection)));
+				ASSERT_THAT(IsNull(GetMetaSound(*Collection)));
+
+				// A container edit switches back to a new container, as the card's Single and Selector pages do.
+				Subsystem->SetContainerSound(Collection, PlayEventName, 0, Wave);
+				ASSERT_THAT(IsFalse(HoldsMetaSoundKind(*Collection)));
 				ASSERT_THAT(AreEqual(1, GetEntryCount(*Collection)));
-				ASSERT_THAT(IsNull(GetEntryWave(*Collection, 0)));
+				ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == Wave));
+			}
+		}
+
+		TEST_METHOD(SetMetaSoundRefusesWhatTheActionCannotPlayAndWhatABindingSupplies)
+		{
+			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
+
+			UMetaSoundSource* MetaSound = MakeTestMetaSound(/*bIsOneShot*/ true);
+			UMetaSoundPatch* SourcePatch = MakeTestMetaSoundPatch(/*bDeclaresSource*/ true, /*bDeclaresOutputFormat*/ true);
+			UMetaSoundPatch* Patch = MakeTestMetaSoundPatch(/*bDeclaresSource*/ false, /*bDeclaresOutputFormat*/ true);
+			ASSERT_THAT(IsNotNull(MetaSound));
+			ASSERT_THAT(IsNotNull(SourcePatch));
+			ASSERT_THAT(IsNotNull(Patch));
+
+			// Play Source takes a MetaSound that declares UE.Source and an output format, a MetaSound Patch among them.
+			USubsonicEventCollection* PlaySource = MakeCollectionWithAction(FSubsonicEventAction_GeneratorSourcePlay::StaticStruct());
+			Subsystem->AddAction(PlaySource, PlayEventName, FSubsonicEventAction_GeneratorSourceStop::StaticStruct());
+			Subsystem->SetMetaSound(PlaySource, PlayEventName, 0, SourcePatch);
+			ASSERT_THAT(IsTrue(GetMetaSound(*PlaySource) == SourcePatch));
+			const int32 TransactionCount = GetTransactionCount();
+			FString Error = CaptureError(*TestRunner, TEXT("which a Play Source can't play"), [this, PlaySource, Patch]()
+			{
+				Subsystem->SetMetaSound(PlaySource, PlayEventName, 0, Patch);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("declares the UE.Source interface and an output format"))));
+			Error = CaptureError(*TestRunner, TEXT("which a Play Source can't play"), [this, PlaySource]()
+			{
+				Subsystem->SetMetaSound(PlaySource, PlayEventName, 0, MakeWave());
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("is a SoundWave"))));
+			Error = CaptureError(*TestRunner, TEXT("plays no sounds of its own"), [this, PlaySource, MetaSound]()
+			{
+				Subsystem->SetMetaSound(PlaySource, PlayEventName, 1, MetaSound);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("action 1 of event 'Play' is a Stop Source"))));
+			ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
+			ASSERT_THAT(IsTrue(GetMetaSound(*PlaySource) == SourcePatch));
+
+			// Play Sound takes a MetaSound Source only.
+			UScriptStruct* PlaySoundStruct = FindPlaySoundStruct();
+			ASSERT_THAT(IsNotNull(PlaySoundStruct));
+			USubsonicEventCollection* PlaySound = MakeCollectionWithAction(PlaySoundStruct);
+			Error = CaptureError(*TestRunner, TEXT("which a Play Sound can't play"), [this, PlaySound, SourcePatch]()
+			{
+				Subsystem->SetMetaSound(PlaySound, PlayEventName, 0, SourcePatch);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("Play Sound plays a MetaSound Source"))));
+			ASSERT_THAT(IsFalse(HoldsMetaSoundKind(*PlaySound)));
+
+			// A binding that supplies what the action plays holds it: the container, Single mode's wave, or the MetaSound.
+			Core::FSubsonicEventActionBase* Action = FindMutableAction(*PlaySound);
+			ASSERT_THAT(IsNotNull(Action));
+			Action->AddPropertyBinding(SoundsParameterName, ContainerPath);
+			Error = CaptureError(*TestRunner, TEXT("SetMetaSound: the sounds are bound to parameter 'SoundsParameter'"), [this, PlaySound, MetaSound]()
+			{
+				Subsystem->SetMetaSound(PlaySound, PlayEventName, 0, MetaSound);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("(at 'Context.Sound.Container')"))));
+			Action->RemovePropertyBinding(ContainerPath);
+			Action->AddPropertyBinding(WaveParameterName, SoundContainer::MakeWavePropertyPath(ContainerPath, 0));
+			Error = CaptureError(*TestRunner, TEXT("SetMetaSound: the sound is bound to parameter 'WaveParameter'"), [this, PlaySound, MetaSound]()
+			{
+				Subsystem->SetMetaSound(PlaySound, PlayEventName, 0, MetaSound);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("which a MetaSound would replace"))));
+			ASSERT_THAT(IsFalse(HoldsMetaSoundKind(*PlaySound)));
+
+			Action->RemovePropertyBinding(SoundContainer::MakeWavePropertyPath(ContainerPath, 0));
+			Subsystem->SetMetaSound(PlaySound, PlayEventName, 0, MetaSound);
+			ASSERT_THAT(IsTrue(GetMetaSound(*PlaySound) == MetaSound));
+			Action = FindMutableAction(*PlaySound);
+			ASSERT_THAT(IsNotNull(Action));
+			Action->AddPropertyBinding(MetaSoundParameterName, MetaSoundPath);
+			Error = CaptureError(*TestRunner, TEXT("SetMetaSound: the MetaSound is bound to parameter 'MetaSoundParameter'"), [this, PlaySound]()
+			{
+				Subsystem->SetMetaSound(PlaySound, PlayEventName, 0, nullptr);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("(at 'Context.Sound.MetaSound')"))));
+
+			// A container edit would drop the bound MetaSound too.
+			Error = CaptureError(*TestRunner, TEXT("SetContainerSound: the MetaSound is bound to parameter 'MetaSoundParameter'"), [this, PlaySound]()
+			{
+				Subsystem->SetContainerSound(PlaySound, PlayEventName, 0, MakeWave());
+			});
+			ASSERT_THAT(IsTrue(GetMetaSound(*PlaySound) == MetaSound));
+		}
+
+		TEST_METHOD(BindActionPropertyBindsEachConsumersMetaSoundToAnObjectParameter)
+		{
+			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
+
+			// Play Sound's MetaSound, a soft MetaSound Source, and Play Source's, an interface any MetaSound implements, each take
+			// an Object parameter of class MetaSoundSource, whose default becomes the MetaSound.
+			UMetaSoundSource* MetaSound = MakeTestMetaSound(/*bIsOneShot*/ true);
+			ASSERT_THAT(IsNotNull(MetaSound));
+			const TArray<const UScriptStruct*> ActionTypes = GetContainerActionTypes();
+			ASSERT_THAT(AreEqual(2, ActionTypes.Num()));
+			for (const UScriptStruct* ActionType : ActionTypes)
+			{
+				USubsonicEventCollection* Collection = MakeCollectionWithAction(ActionType);
+				FInstancedPropertyBag& Parameters = Collection->GetMutableDefinition().GetMutableParameters().GetParameters();
+				Parameters.SetValueObject(MetaSoundParameterName, MetaSound);
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, nullptr);
+				ASSERT_THAT(IsTrue(HoldsMetaSoundKind(*Collection)));
+
+				const int32 TransactionCount = GetTransactionCount();
+				Subsystem->BindActionProperty(Collection, PlayEventName, 0, MetaSoundPath, MetaSoundParameterName);
+				ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
+				ASSERT_THAT(AreEqual(MetaSoundParameterName, GetBoundParameter(*Collection, MetaSoundPath)));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
+
+				// A float parameter can't drive it.
+				const FString Error = CaptureError(*TestRunner, TEXT("parameter 'Gain' is a float, which can't drive 'Context.Sound.MetaSound'"), [this, Collection]()
+				{
+					Subsystem->BindActionProperty(Collection, PlayEventName, 0, MetaSoundPath, GainParameterName);
+				});
+				ASSERT_THAT(AreEqual(MetaSoundParameterName, GetBoundParameter(*Collection, MetaSoundPath)));
 			}
 		}
 
@@ -489,27 +680,35 @@ namespace UE::Subsonic::Editor::Test
 				{
 					Subsystem->SetContainerSound(Collection, PlayEventName, 0, ProceduralSound);
 				});
-				ASSERT_THAT(IsTrue(Error.Contains(TEXT("use a Sound Wave or a MetaSound"))));
+				ASSERT_THAT(IsTrue(Error.Contains(TEXT("use a SoundWave whose class is exactly SoundWave"))));
 
-				// SetAction runs the same check on a copy whose Sound mode sound the action can't play.
+				// A MetaSound is never a container's; SetMetaSound plays it.
+				UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
+				Error = CaptureError(*TestRunner, TEXT("is a MetaSound, which a sound container doesn't hold"), [this, Collection, MetaSound]()
+				{
+					Subsystem->SetContainerSound(Collection, PlayEventName, 0, MetaSound);
+				});
+				ASSERT_THAT(IsTrue(Error.Contains(FString::Printf(TEXT("call SetMetaSound to make the %s play it"), *ActionName))));
+
+				// SetAction refuses a copy whose Single mode wave the container doesn't hold: a procedural wave.
 				FInstancedStruct Copy = Subsystem->GetAction(Collection, PlayEventName, 0);
 				Core::FSubsonicEventActionBase* CopyAction = Copy.GetMutablePtr<Core::FSubsonicEventActionBase>();
 				ASSERT_THAT(IsNotNull(CopyAction));
 				const FSoundContainerConsumer* CopyConsumer = nullptr;
 				FSoundContainer* CopySounds = PlayActionCardModel::FindMutableCardSounds(*CopyAction, *Copy.GetScriptStruct(), CopyConsumer);
 				ASSERT_THAT(IsNotNull(CopySounds));
-				ASSERT_THAT(IsTrue(CopySounds->IsMode<FSoundContainerMode_Sound>()));
+				ASSERT_THAT(IsTrue(CopySounds->IsMode<FSoundContainerMode_Single>()));
 				if (CopySounds->SoundData.IsEmpty())
 				{
 					CopySounds->SoundData.AddDefaulted();
 				}
 				CopySounds->SoundData[0].SoundWave = ProceduralSound;
 				const int32 CountBeforeSetAction = GetTransactionCount();
-				Error = CaptureError(*TestRunner, FString::Printf(TEXT("which a %s can't play"), *ActionName), [this, Collection, &Copy]()
+				Error = CaptureError(*TestRunner, TEXT("which a sound container doesn't hold"), [this, Collection, &Copy]()
 				{
 					Subsystem->SetAction(Collection, PlayEventName, 0, Copy);
 				});
-				ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetAction"))));
+				ASSERT_THAT(IsTrue(Error.Contains(TEXT("SoundWaveProcedural"))));
 				ASSERT_THAT(AreEqual(CountBeforeSetAction, GetTransactionCount()));
 
 				Core::FSubsonicEventActionBase* Action = FindMutableAction(*Collection);
@@ -524,21 +723,103 @@ namespace UE::Subsonic::Editor::Test
 
 				Action->RemovePropertyBinding(SoundContainer::MakeWavePropertyPath(ContainerPath, 0));
 				Action->AddPropertyBinding(SoundsParameterName, ContainerPath);
-				Error = CaptureError(*TestRunner, TEXT("SetContainerSound: the sound is bound to parameter 'SoundsParameter' (at 'Context.Sounds')"), [this, Collection]()
+				Error = CaptureError(*TestRunner, TEXT("SetContainerSound: the sound is bound to parameter 'SoundsParameter' (at 'Context.Sound.Container')"), [this, Collection]()
 				{
 					Subsystem->SetContainerSound(Collection, PlayEventName, 0, MakeWave());
 				});
-				ASSERT_THAT(IsFalse(Error.IsEmpty()));
+				ASSERT_THAT(IsTrue(Error.Contains(TEXT("the sound is bound to parameter 'SoundsParameter' (at 'Context.Sound.Container')"))));
 				ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
+			}
+		}
+
+		TEST_METHOD(SetActionLeavesAWaveABindingCanSupplyToThePlay)
+		{
+			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
+
+			// A copy of Play Source's action whose Single mode entry names a procedural wave, which the container refuses.
+			USubsonicEventCollection* Collection = MakeCollectionWithPlay();
+			FInstancedStruct Copy = Subsystem->GetAction(Collection, PlayEventName, 0);
+			Core::FSubsonicEventActionBase* CopyAction = Copy.GetMutablePtr<Core::FSubsonicEventActionBase>();
+			const FSoundContainerConsumer* CopyConsumer = nullptr;
+			FSoundContainer* CopySounds = CopyAction ? PlayActionCardModel::FindMutableCardSounds(*CopyAction, *Copy.GetScriptStruct(), CopyConsumer) : nullptr;
+			ASSERT_THAT(IsTrue(CopySounds && CopySounds->IsMode<FSoundContainerMode_Single>()));
+			CA_ASSUME(CopyAction && CopySounds);
+			CopySounds->SoundData.SetNum(1);
+			CopySounds->SoundData[0].SoundWave = NewObject<USoundWaveProcedural>(GetTransientPackage());
+
+			// Unbound, the copy is refused, and the action keeps what it had.
+			int32 TransactionCount = GetTransactionCount();
+			FString Error = CaptureRaisedError([this, Collection, &Copy]() { Subsystem->SetAction(Collection, PlayEventName, 0, Copy); });
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("which a sound container doesn't hold"))));
+			ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
+
+			// While a binding of the entry's wave can supply the wave, the play takes the binding's wave in its place, so the copy
+			// is taken, with its binding.
+			const FName WavePath = SoundContainer::MakeWavePropertyPath(ContainerPath, 0);
+			CopyAction->AddPropertyBinding(WaveParameterName, WavePath);
+			TransactionCount = GetTransactionCount();
+			Error = CaptureRaisedError([this, Collection, &Copy]() { Subsystem->SetAction(Collection, PlayEventName, 0, Copy); });
+			ASSERT_THAT(IsTrue(Error.IsEmpty()));
+			ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
+			ASSERT_THAT(AreEqual(WaveParameterName, GetBoundParameter(*Collection, WavePath)));
+		}
+
+		TEST_METHOD(SetActionRefusesAMetaSoundTheActionCannotPlayUnlessABindingCanSupplyIt)
+		{
+			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
+
+			// Play Sound plays no MetaSound Patch, and Play Source no MetaSound that doesn't declare UE.Source.
+			UMetaSoundSource* MetaSound = MakeTestMetaSound(/*bIsOneShot*/ true);
+			UMetaSoundPatch* SourcePatch = MakeTestMetaSoundPatch(/*bDeclaresSource*/ true, /*bDeclaresOutputFormat*/ true);
+			UMetaSoundPatch* Patch = MakeTestMetaSoundPatch(/*bDeclaresSource*/ false, /*bDeclaresOutputFormat*/ true);
+			ASSERT_THAT(IsTrue(MetaSound && SourcePatch && Patch));
+			CA_ASSUME(MetaSound && SourcePatch && Patch);
+			const TArray<const UScriptStruct*> ActionTypes = GetContainerActionTypes();
+			ASSERT_THAT(AreEqual(2, ActionTypes.Num()));
+			for (const UScriptStruct* ActionType : ActionTypes)
+			{
+				const FString ActionName = ActionType->GetDisplayNameText().ToString();
+				UMetaSoundPatch* Refused = ActionType == FSubsonicEventAction_GeneratorSourcePlay::StaticStruct() ? Patch : SourcePatch;
+				USubsonicEventCollection* Collection = MakeCollectionWithAction(ActionType);
+				Subsystem->SetMetaSound(Collection, PlayEventName, 0, MetaSound);
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
+
+				// A copy of the action whose MetaSound is one the action can't play.
+				FInstancedStruct Copy = Subsystem->GetAction(Collection, PlayEventName, 0);
+				Core::FSubsonicEventActionBase* CopyAction = Copy.GetMutablePtr<Core::FSubsonicEventActionBase>();
+				ASSERT_THAT(IsNotNull(CopyAction));
+				CA_ASSUME(CopyAction);
+				ASSERT_THAT(IsTrue(WriteMetaSound(*CopyAction, *Copy.GetScriptStruct(), *Refused)));
+
+				// Unbound, the copy is refused, and the action keeps its MetaSound. Each pattern names its action, so each claims
+				// only its own error.
+				int32 TransactionCount = GetTransactionCount();
+				FString Error = CaptureError(*TestRunner, FString::Printf(TEXT("is a MetaSoundPatch, which a %s can't play"), *ActionName), [this, Collection, &Copy]()
+				{
+					Subsystem->SetAction(Collection, PlayEventName, 0, Copy);
+				});
+				ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetAction: '"))));
+				ASSERT_THAT(IsTrue(Error.Contains(FString::Printf(TEXT("%s' is a MetaSoundPatch, which a %s can't play"), *Refused->GetName(), *ActionName))));
+				ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
+				ASSERT_THAT(IsTrue(GetMetaSound(*Collection) == MetaSound));
+
+				// While a binding of the MetaSound can supply it, the play takes the binding's MetaSound in its place, so the copy
+				// is taken, with its binding.
+				CopyAction->AddPropertyBinding(MetaSoundParameterName, MetaSoundPath);
+				TransactionCount = GetTransactionCount();
+				Error = CaptureRaisedError([this, Collection, &Copy]() { Subsystem->SetAction(Collection, PlayEventName, 0, Copy); });
+				ASSERT_THAT(IsTrue(Error.IsEmpty()));
+				ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
+				ASSERT_THAT(AreEqual(MetaSoundParameterName, GetBoundParameter(*Collection, MetaSoundPath)));
 			}
 		}
 
 		TEST_METHOD(GetContainerSoundModesListsTheSelectorRulesOnly)
 		{
-			// Sound mode isn't a selector rule; SetContainerSound sets it.
+			// Single mode isn't a selector rule; SetContainerSound sets it.
 			const TArray<UScriptStruct*> Modes = Subsystem->GetContainerSoundModes();
 			ASSERT_THAT(IsTrue(Modes.Num() >= 2));
-			ASSERT_THAT(IsFalse(Modes.Contains(FSoundContainerMode_Sound::StaticStruct())));
+			ASSERT_THAT(IsFalse(Modes.Contains(FSoundContainerMode_Single::StaticStruct())));
 			ASSERT_THAT(IsTrue(Modes.Contains(FSoundContainerMode_Random::StaticStruct())));
 			ASSERT_THAT(IsTrue(Modes.Contains(FSoundContainerMode_Shuffle::StaticStruct())));
 			ASSERT_THAT(IsFalse(Modes.Contains(FSoundContainerMode_Selector::StaticStruct())));
@@ -579,7 +860,7 @@ namespace UE::Subsonic::Editor::Test
 			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
 
 			USubsonicEventCollection* Collection = MakeCollectionWithPlay();
-			ASSERT_THAT(IsTrue(ApplyStart(*Collection, EStart::SoundEmptyWithBoundValue, nullptr, nullptr)));
+			ASSERT_THAT(IsTrue(ApplyStart(*Collection, EStart::SingleEmptyWithBoundValue, nullptr, nullptr)));
 
 			Subsystem->SetContainerSoundMode(Collection, PlayEventName, 0, FSoundContainerMode_Random::StaticStruct());
 			ASSERT_THAT(IsTrue(IsSelector(*Collection)));
@@ -588,7 +869,7 @@ namespace UE::Subsonic::Editor::Test
 
 			// Without the binding the empty entry goes, as no play picks it.
 			USubsonicEventCollection* Unbound = MakeCollectionWithPlay();
-			ASSERT_THAT(IsTrue(ApplyStart(*Unbound, EStart::SoundEmpty, nullptr, nullptr)));
+			ASSERT_THAT(IsTrue(ApplyStart(*Unbound, EStart::SingleEmpty, nullptr, nullptr)));
 			Subsystem->SetContainerSoundMode(Unbound, PlayEventName, 0, FSoundContainerMode_Random::StaticStruct());
 			ASSERT_THAT(AreEqual(0, GetEntryCount(*Unbound)));
 		}
@@ -612,7 +893,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
 
 			ASSERT_THAT(IsTrue(GEditor->UndoTransaction()));
-			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Single::StaticStruct()));
 			ASSERT_THAT(IsTrue(GetEntryWave(*Collection, 0) == Wave));
 
 			ASSERT_THAT(IsTrue(GEditor->RedoTransaction()));
@@ -661,18 +942,18 @@ namespace UE::Subsonic::Editor::Test
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("remove the binding in the Event Collection Editor"))));
 			ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
-			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Single::StaticStruct()));
 
 			// The card refuses the same switch.
 			SSubsonicPlayActionCard::SetSoundMode(MakeContext(*Collection), *FSoundContainerMode_Random::StaticStruct());
 			ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
 		}
 
-		TEST_METHOD(SetContainerSoundModeRefusesSoundModeAndPointsToSetContainerSound)
+		TEST_METHOD(SetContainerSoundModeRefusesSingleModeAndPointsToSetContainerSound)
 		{
 			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
 
-			// SetContainerSoundMode refuses Sound mode, bound or not.
+			// SetContainerSoundMode refuses Single mode, bound or not.
 			USubsonicEventCollection* Collection = MakeCollectionWithPlay();
 			ASSERT_THAT(IsTrue(ApplyStart(*Collection, EStart::RandomWithBoundWave, nullptr, MakeWave())));
 			const TOptional<PlayActionCardModel::FCardAction> Action = FindCardAction(*Collection);
@@ -680,20 +961,20 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(PlayActionCardModel::IsSoundBound(*Action)));
 			const int32 TransactionCount = GetTransactionCount();
 
-			const FString Error = CaptureError(*TestRunner, TEXT("SetContainerSoundMode: Sound mode is set by SetContainerSound"), [this, Collection]()
+			const FString Error = CaptureError(*TestRunner, TEXT("SetContainerSoundMode: Single mode is set by SetContainerSound"), [this, Collection]()
 			{
-				Subsystem->SetContainerSoundMode(Collection, PlayEventName, 0, FSoundContainerMode_Sound::StaticStruct());
+				Subsystem->SetContainerSoundMode(Collection, PlayEventName, 0, FSoundContainerMode_Single::StaticStruct());
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("pass a selector rule of GetContainerSoundModes here"))));
 			ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
 			ASSERT_THAT(IsTrue(IsSelector(*Collection)));
 
-			// SetContainerSound sets Sound mode.
+			// SetContainerSound sets Single mode.
 			USubsonicEventCollection* Unbound = MakeCollectionWithPlay();
 			Subsystem->AddContainerSounds(Unbound, PlayEventName, 0, { MakeWave(), MakeWave() });
 			ASSERT_THAT(IsTrue(IsSelector(*Unbound)));
 			Subsystem->SetContainerSound(Unbound, PlayEventName, 0, MakeWave());
-			ASSERT_THAT(IsTrue(GetSoundMode(*Unbound) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Unbound) == FSoundContainerMode_Single::StaticStruct()));
 
 			// Another rule still switches.
 			Subsystem->SetContainerSoundMode(Collection, PlayEventName, 0, FSoundContainerMode_Shuffle::StaticStruct());
@@ -722,7 +1003,7 @@ namespace UE::Subsonic::Editor::Test
 				SSubsonicPlayActionCard::SetSoundMode(Context, *FSoundContainerMode_Shuffle::StaticStruct());
 				ASSERT_THAT(AreEqual(TransactionCount, GetTransactionCount()));
 
-				TestRunner->AddExpectedMessagePlain(TEXT("the sounds are bound to parameter 'SoundsParameter' (at 'Context.Sounds')"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
+				TestRunner->AddExpectedMessagePlain(TEXT("the sounds are bound to parameter 'SoundsParameter' (at 'Context.Sound.Container')"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
 				FString Error = CaptureRaisedError([this, Collection]() { Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { MakeWave() }); });
 				ASSERT_THAT(IsTrue(Error.Contains(TEXT("AddContainerSounds"))));
 				ASSERT_THAT(IsTrue(Error.Contains(TEXT("change the parameter's value instead"))));
@@ -793,7 +1074,7 @@ namespace UE::Subsonic::Editor::Test
 			USoundWave* Second = MakeWave();
 			const int32 TransactionCount = GetTransactionCount();
 
-			// The new action's Sound mode holds an empty entry, which the first wave fills.
+			// The new action's Single mode holds an empty entry, which the first wave fills.
 			Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { First, Second });
 			ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
 			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Random::StaticStruct()));
@@ -806,7 +1087,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(AreEqual(TransactionCount + 1, GetTransactionCount()));
 
 			ASSERT_THAT(IsTrue(GEditor->UndoTransaction()));
-			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Single::StaticStruct()));
 			ASSERT_THAT(IsNull(GetEntryWave(*Collection, 0)));
 
 			ASSERT_THAT(IsTrue(GEditor->RedoTransaction()));
@@ -835,16 +1116,17 @@ namespace UE::Subsonic::Editor::Test
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("pass only Sound Waves"))));
 
-			// A MetaSound plays only in Sound mode. Not initialized: an empty transient MetaSound fails to register.
+			// The container holds exact SoundWaves only; a MetaSound plays in place of one through SetMetaSound. Not
+			// initialized: an empty transient MetaSound fails to register.
 			UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
-			Error = CaptureError(*TestRunner, TEXT("a selector takes only Sound Waves; call SetContainerSound"), [this, Collection, MetaSound]()
+			Error = CaptureError(*TestRunner, TEXT("is a MetaSound, which a sound container doesn't hold; call SetMetaSound"), [this, Collection, MetaSound]()
 			{
 				Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { MetaSound });
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("MetaSoundSource"))));
 
 			USoundWaveProcedural* ProceduralSound = NewObject<USoundWaveProcedural>(GetTransientPackage());
-			Error = CaptureError(*TestRunner, TEXT("a selector takes only Sound Waves; it can't be played"), [this, Collection, ProceduralSound]()
+			Error = CaptureError(*TestRunner, TEXT("which a sound container doesn't hold; pass SoundWaves whose class is exactly SoundWave"), [this, Collection, ProceduralSound]()
 			{
 				Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { ProceduralSound });
 			});
@@ -881,7 +1163,7 @@ namespace UE::Subsonic::Editor::Test
 				Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { MakeWave() });
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("which a selector would hide"))));
-			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Single::StaticStruct()));
 
 			// The card refuses the same drop.
 			SSubsonicPlayActionCard::AddWaves(MakeContext(*Collection), { MakeWave() });
@@ -915,7 +1197,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetContainerSound: "))));
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("is not accessible"))));
 			ASSERT_THAT(IsNull(GetEntryWave(*OtherCollection, 0)));
-			ASSERT_THAT(IsTrue(GetSoundMode(*OtherCollection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*OtherCollection) == FSoundContainerMode_Single::StaticStruct()));
 		}
 
 		TEST_METHOD(RemoveContainerSoundMatchesTheCardAndMovesLaterBindings)
@@ -976,7 +1258,7 @@ namespace UE::Subsonic::Editor::Test
 				ASSERT_THAT(IsNotNull(Action));
 				ASSERT_THAT(IsNotNull(Sounds));
 				Action->AddPropertyBinding(GainParameterName, MakeVolumePath(1));
-				PlayActionCardModel::WriteKnobValue(*Sounds, { .Knob = PlayActionCardModel::EKnob::Volume, .EntryIndex = 1 }, 0.0f);
+				CardModel::WriteKnobValue(*Sounds, { .Knob = CardModel::EKnob::Volume, .EntryIndex = 1 }, 0.0f);
 			}
 
 			SSubsonicPlayActionCard::RemoveWave(MakeContext(*Collections[0]), 0);
@@ -1012,13 +1294,12 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Action.IsSet()));
 			ASSERT_THAT(IsTrue(Action->Sounds.IsMode<FSoundContainerMode_Random>()));
 			ASSERT_THAT(IsTrue(Action->Sounds.SoundData.IsEmpty()));
-			ASSERT_THAT(IsTrue(PlayActionCardModel::HasCard(*Action)));
 
 			ASSERT_THAT(IsTrue(GEditor->UndoTransaction()));
 			ASSERT_THAT(AreEqual(1, GetEntryCount(*ScriptCollection)));
 		}
 
-		TEST_METHOD(RemoveContainerSoundRefusesSoundModeOtherActionsAndBadIndices)
+		TEST_METHOD(RemoveContainerSoundRefusesSingleModeAMetaSoundOtherActionsAndBadIndices)
 		{
 			using namespace EventCollectionEditorSubsystemSoundTestPrivate;
 
@@ -1026,11 +1307,19 @@ namespace UE::Subsonic::Editor::Test
 			Subsystem->AddAction(Collection, PlayEventName, FSubsonicEventAction_GeneratorSourceStop::StaticStruct());
 			Subsystem->SetContainerSound(Collection, PlayEventName, 0, MakeWave());
 
-			FString Error = CaptureError(*TestRunner, TEXT("is in Sound mode"), [this, Collection]()
+			FString Error = CaptureError(*TestRunner, TEXT("is in Single mode"), [this, Collection]()
 			{
 				Subsystem->RemoveContainerSound(Collection, PlayEventName, 0, 0);
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("call SetContainerSound with None"))));
+
+			USubsonicEventCollection* MetaSoundCollection = MakeCollectionWithPlay();
+			Subsystem->SetMetaSound(MetaSoundCollection, PlayEventName, 0, nullptr);
+			Error = CaptureError(*TestRunner, TEXT("plays a MetaSound, which holds no waves"), [this, MetaSoundCollection]()
+			{
+				Subsystem->RemoveContainerSound(MetaSoundCollection, PlayEventName, 0, 0);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("call SetContainerSound or AddContainerSounds"))));
 
 			Error = CaptureError(*TestRunner, TEXT("plays no sounds of its own"), [this, Collection]()
 			{
@@ -1218,7 +1507,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetContainerSound"))));
 			Error = CaptureRaisedError([this, Collection]() { Subsystem->GetInstancedMix(Collection, PlayEventName, 0); });
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("GetInstancedMix"))));
-			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Sound::StaticStruct()));
+			ASSERT_THAT(IsTrue(GetSoundMode(*Collection) == FSoundContainerMode_Single::StaticStruct()));
 		}
 
 		TEST_METHOD(PlaySoundErrorsUseContainerWording)
@@ -1229,7 +1518,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsNotNull(PlaySoundStruct));
 			USubsonicEventCollection* Collection = MakeCollectionWithAction(PlaySoundStruct);
 
-			FString Error = CaptureError(*TestRunner, TEXT("is in Sound mode, which keeps its one entry"), [this, Collection]()
+			FString Error = CaptureError(*TestRunner, TEXT("is in Single mode, which keeps its one entry"), [this, Collection]()
 			{
 				Subsystem->RemoveContainerSound(Collection, PlayEventName, 0, 0);
 			});
@@ -1242,11 +1531,11 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("to remove a wave, call RemoveContainerSound"))));
 
 			UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
-			Error = CaptureError(*TestRunner, TEXT("a selector takes only Sound Waves"), [this, Collection, MetaSound]()
+			Error = CaptureError(*TestRunner, TEXT("which a sound container doesn't hold"), [this, Collection, MetaSound]()
 			{
 				Subsystem->AddContainerSounds(Collection, PlayEventName, 0, { MetaSound });
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("call SetContainerSound to play it in Sound mode"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("call SetMetaSound to play a MetaSound in place of the waves"))));
 		}
 
 		TEST_METHOD(StageEditsThroughTheInstancedMixShowInDescribeAndUndo)
@@ -1503,10 +1792,10 @@ namespace UE::Subsonic::Editor::Test
 			TArray<FSubsonicRemovedBinding> Removed;
 			Subsystem->AddParameter(Collection, NAME_None, "Sounds", EPropertyBagPropertyType::Struct, Removed, FSoundContainer::StaticStruct(), true /* bIsPublic */);
 
-			// Sound mode with two waves, as text a script builds; Sound mode keeps one entry.
+			// Single mode with two waves, as text a script builds; Single mode keeps one entry.
 			USoundWave* First = MakeWave();
 			USoundWave* Second = MakeWave();
-			const FString Text = FString::Printf(TEXT("(Mode=/Script/SubsonicEngine.SoundContainerMode_Sound(),SoundData=((SoundWave=\"%s\"),(SoundWave=\"%s\")))"), *First->GetPathName(), *Second->GetPathName());
+			const FString Text = FString::Printf(TEXT("(Mode=/Script/SoundContainer.SoundContainerMode_Single(),SoundData=((SoundWave=\"%s\"),(SoundWave=\"%s\")))"), *First->GetPathName(), *Second->GetPathName());
 			Subsystem->SetParameterValue(Collection, NAME_None, "Sounds", Text);
 
 			const FSubsonicParameterStore& Parameters = Collection->GetDefinition().GetParameters();
@@ -1516,7 +1805,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsNotNull(BagMemory));
 			ASSERT_THAT(IsNotNull(Desc->CachedProperty));
 			const FSoundContainer* Sounds = Desc->CachedProperty->ContainerPtrToValuePtr<FSoundContainer>(BagMemory);
-			ASSERT_THAT(IsTrue(Sounds->IsMode<FSoundContainerMode_Sound>()));
+			ASSERT_THAT(IsTrue(Sounds->IsMode<FSoundContainerMode_Single>()));
 			ASSERT_THAT(AreEqual(1, Sounds->SoundData.Num()));
 			ASSERT_THAT(IsTrue(Sounds->SoundData[0].SoundWave.Get() == First));
 
@@ -1524,7 +1813,7 @@ namespace UE::Subsonic::Editor::Test
 			FSoundContainer Expected;
 			const UScriptStruct* ContainerStruct = FSoundContainer::StaticStruct();
 			ASSERT_THAT(IsNotNull(ContainerStruct->ImportText(*Text, &Expected, nullptr, PPF_None, nullptr, ContainerStruct->GetName())));
-			const FSoundContainerRules* Rules = PlayActionCardModel::GetConsumerWithoutAction().Rules;
+			const FSoundContainerRules* Rules = &UE::SoundContainer::Editor::GetDefaultRules();
 			ASSERT_THAT(IsNotNull(Rules));
 			Expected.Conform(*Rules);
 			ASSERT_THAT(AreEqual(Expected.SoundData.Num(), Sounds->SoundData.Num()));

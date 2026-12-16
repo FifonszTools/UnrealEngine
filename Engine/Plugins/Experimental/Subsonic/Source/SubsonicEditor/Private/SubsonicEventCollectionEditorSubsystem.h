@@ -397,13 +397,17 @@ namespace UE::Subsonic
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		FInstancedStruct GetAction(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex);
 
-		/** Replaces an action of a local event with Action, which may be of another action type. A Play Source's sounds are conformed as the editor does. */
+		/**
+		 * Replaces an action of a local event with Action, which may be of another action type. A Play Source's sounds are conformed as the editor does.
+		 * Raises for a Single mode wave that Action changes when it is not an exact SoundWave, which a sound container doesn't hold, and for a MetaSound
+		 * the action can't play, which SetMetaSound refuses, unless a binding of Action can supply the wave or the MetaSound.
+		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		void SetAction(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, const FInstancedStruct& Action);
 
 		/**
 		 * Sets one property of an action of a local event from text, in the format DescribeEventCollection exports. PropertyPath is
-		 * dot-qualified and may index arrays, as in "MaxCount" or "Context.Sounds.SoundData[0].EntryData.Volume".
+		 * dot-qualified and may index arrays, as in "MaxCount" or "Context.Sound.Container.SoundData[0].EntryData.Volume".
 		 * To change which sound a Play Source or a Play Sound plays, use SetContainerSound and the other Sound functions; to
 		 * change the audio object, SetActionAudioHandle.
 		 * A path a binding supplies is refused, as is an entry's playback value while a binding supplies the entry's wave, which
@@ -611,31 +615,44 @@ namespace UE::Subsonic
 		// Sound and mixes
 
 		/**
-		 * Makes Sound, a Sound Wave or a MetaSound, the one sound of a Play Source or a Play Sound in Sound mode. Null clears
-		 * it. Refused while a binding supplies the sound or the whole container.
+		 * Makes Sound, a Sound Wave whose class is exactly SoundWave, the one sound of a Play Source or a Play Sound in Single
+		 * mode. An action playing a MetaSound switches to a new sound container first, as the card's Single entry does; a
+		 * MetaSound goes through SetMetaSound. Null clears it. Refused while a binding supplies the sound, the whole container
+		 * or the MetaSound.
 		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		void SetContainerSound(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, USoundWave* Sound);
 
 		/**
-		 * Returns the selector rules SetContainerSoundMode takes, such as Random and Shuffle. Sound mode isn't one;
+		 * Makes MetaSound what a Play Source or a Play Sound plays, as the card's MetaSound entry does: an action playing a
+		 * sound container switches to the MetaSound kind, which drops the container and the bindings inside it, and the source
+		 * parameters MetaSound does not offer go. Play Sound plays a MetaSound Source; Play Source plays a MetaSound Source or
+		 * Patch that declares the UE.Source interface and an output format, and a Patch plays nothing yet. Null clears it.
+		 * Refused while a binding supplies what the action plays.
+		 */
+		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
+		void SetMetaSound(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, UObject* MetaSound);
+
+		/**
+		 * Returns the selector rules SetContainerSoundMode takes, such as Random and Shuffle. Single mode isn't one;
 		 * SetContainerSound sets it.
 		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		TArray<UScriptStruct*> GetContainerSoundModes();
 
 		/**
-		 * Switches the sounds of a Play Source or a Play Sound to Mode, a selector rule of GetContainerSoundModes. A selector
-		 * keeps a Sound Wave and drops a MetaSound. Each entry
-		 * keeps its playback values. Refused while a binding supplies the whole container, or, from Sound mode, its sound.
+		 * Switches the sounds of a Play Source or a Play Sound to Mode, a selector rule of GetContainerSoundModes. Each entry
+		 * keeps its playback values. An action playing a MetaSound switches to a new sound container first, as the card's
+		 * Selector entry does. Refused while a binding supplies the whole container, from Single mode its sound, or the
+		 * MetaSound.
 		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		void SetContainerSoundMode(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, UScriptStruct* Mode);
 
 		/**
-		 * Adds Sound Waves to the selector of a Play Source or a Play Sound. A Sound mode action becomes a Random selector that
-		 * keeps its wave. Waves it holds already are skipped. Refused while a binding
-		 * supplies the whole container, or Sound mode's sound.
+		 * Adds Sound Waves to the selector of a Play Source or a Play Sound. A Single mode action becomes a Random selector that
+		 * keeps its wave, and an action playing a MetaSound a Random selector of the new waves alone. Waves it holds already are
+		 * skipped. Refused while a binding supplies the whole container, Single mode's sound, or the MetaSound.
 		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		void AddContainerSounds(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, const TArray<USoundWave*>& Sounds);
@@ -643,7 +660,7 @@ namespace UE::Subsonic
 		/**
 		 * Removes the wave at SoundIndex from the selector of a Play Source or a Play Sound.
 		 * The wave's bindings go with it, and bindings on later waves move with them. Refused while a binding supplies the
-		 * whole container.
+		 * whole container, and for an action playing a MetaSound, which holds no waves.
 		 */
 		UFUNCTION(meta = (PythonCallable), Category = "Audio|Subsonic")
 		void RemoveContainerSound(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, int32 SoundIndex);

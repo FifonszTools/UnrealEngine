@@ -179,6 +179,10 @@ namespace UE::Subsonic::Editor
 		// Unset draws no drop indicator and leaves the drop to the row.
 		virtual TOptional<EItemDropZone> CanAcceptRowDrop(const FDragDropEvent& DragDropEvent, const FActionEventViewContext& Context) const;
 
+		// Why the row refuses a drag that CanAcceptRowDrop leaves unset, which the row shows on the drag while it is over
+		// the row, or empty to show nothing.
+		virtual FText GetRowDropRefusal(const FDragDropEvent& DragDropEvent, const FActionEventViewContext& Context) const;
+
 		// Whether the available view shows a body for the action as it stands; evaluated per frame. While it does
 		// not, the row keeps its header content and View menu but has no chevron, body or collapsed summary.
 		virtual bool HasBody(const FActionEventViewContext& Context) const;

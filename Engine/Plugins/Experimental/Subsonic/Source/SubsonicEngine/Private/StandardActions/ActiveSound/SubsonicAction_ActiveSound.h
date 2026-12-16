@@ -16,6 +16,7 @@
 
 
 // Forward Declarations
+class UMetaSoundSource;
 class USoundAttenuation;
 class USoundConcurrency;
 class USoundWave;
@@ -88,46 +89,88 @@ namespace UE::Subsonic
 		FSoundModulationDefaultRoutingSettings ModulationRouting;
 	};
 
-	// What Play Sound plays: one sound container, which holds how a play picks a sound and the values it plays it with
-	// (see FSoundContainer), and the parameters set on a MetaSound.
+	// What Play Sound plays, as one of two kinds: a MetaSound Source (FActiveSoundPlaySound_MetaSound) or a sound container
+	// (FActiveSoundPlaySound_SoundContainer). The kinds are data only; FActiveSoundPlayContext reads them.
+	USTRUCT(meta = (Abstract, Hidden))
+	struct FActiveSoundPlaySound
+	{
+		GENERATED_BODY()
+	};
+
+	// One MetaSound Source, played with the action's source parameters.
+	//~ The reference is soft, and the executor loads it as it registers, whatever the load behavior (see
+	//~ SoundContainer::GatherWavesToLoadWithParent), so a play never waits on it. One a binding supplies loads as it plays.
+	USTRUCT(DisplayName = "MetaSound")
+	struct FActiveSoundPlaySound_MetaSound : public FActiveSoundPlaySound
+	{
+		GENERATED_BODY()
+
+		UPROPERTY(EditAnywhere, Category = "Subsonic", meta = (DisplayName = "MetaSound"))
+		TSoftObjectPtr<UMetaSoundSource> MetaSound;
+	};
+
+	// One exact SoundWave, or several to pick from each play, with the values they play with (see FSoundContainer).
+	USTRUCT(DisplayName = "Sound Container")
+	struct FActiveSoundPlaySound_SoundContainer : public FActiveSoundPlaySound
+	{
+		GENERATED_BODY()
+
+		UPROPERTY(EditAnywhere, Category = "Subsonic")
+		FSoundContainer Container;
+	};
+
+	// What Play Sound plays, a MetaSound Source or a sound container (see FActiveSoundPlaySound), and the parameters set on a
+	// MetaSound.
 	USTRUCT()
 	struct FActiveSoundPlayContext
 	{
 		GENERATED_BODY()
 
-		// Starts conformed: Sound mode with its one entry, empty, and the playback values GetSoundRules names.
-		FActiveSoundPlayContext()
-		{
-			ConformSoundsToMode();
-		}
+		// Starts with the Sound Container kind, conformed: Single mode with its one entry, empty, and the playback values
+		// GetSoundRules names.
+		FActiveSoundPlayContext();
 
-		// What Play Sound plays from a container: what Play Source plays, a plain wave alone or picked by a selector,
-		// or a MetaSound alone. It reads FSoundContainerPlaybackData from the container and
-		// FSoundContainerEntryPlaybackData from each entry, except an entry's ReleaseTime: a sound has no
-		// release. It cannot end a wave at a point in it either, so a timer ends an entry's window (see
-		// FSubsonicActiveSoundInstance::StartWindowEnd).
+		// What Play Sound plays from a container: what Play Source plays, a wave alone or picked by a selector. It reads
+		// FSoundContainerPlaybackData from the container and FSoundContainerEntryPlaybackData from each entry, except an
+		// entry's ReleaseTime: a sound has no release. It cannot end a wave at a point in it either, so a timer ends an
+		// entry's window (see FSubsonicActiveSoundInstance::StartWindowEnd).
 		static const FSoundContainerRules& GetSoundRules();
 
-		// Conforms Sounds to its mode under GetSoundRules (see FSoundContainer::Conform).
+		// The container of the Sound Container kind; null in MetaSound kind.
+		const FSoundContainer* FindSounds() const;
+		FSoundContainer* FindMutableSounds();
+
+		// The MetaSound kind's reference to its MetaSound; null in Sound Container kind.
+		const TSoftObjectPtr<UMetaSoundSource>* FindMetaSound() const;
+
+		// Switches to the Sound Container kind, with a new container conformed to Single mode, unless it holds one already.
+		// Returns the container.
+		FSoundContainer& SwitchToSounds();
+
+		// Switches to the MetaSound kind, unless it is that kind already, and sets MetaSound, or clears it for null. A switch
+		// drops the container. Returns false, changing nothing, for anything but a MetaSound Source.
+		bool SwitchToMetaSound(UObject* MetaSound);
+
+		// Conforms the container to its mode under GetSoundRules (see FSoundContainer::Conform). Nothing in MetaSound kind.
 		void ConformSoundsToMode();
 
-		// The sound Sound mode plays: its first entry's wave, loaded if it is not yet. Null in any other mode, as only Sound
-		// mode plays a MetaSound, the one sound the store sets parameters on.
+		// The one sound a play plays, which takes the store's parameters, loaded if it is not yet: the MetaSound kind's
+		// MetaSound Source, or Single mode's wave. Null for a selector, and while no sound is set.
 		USoundWave* GetSound() const;
 
 #if WITH_EDITOR
-		// As on FGeneratorSourceContext, against the sound GetSound returns.
+		// As on FGeneratorSourceContext, against the sound GetSound returns. RemoveStaleParameters keeps every parameter
+		// while a sound is set but GetSound returns none.
 		bool RemoveStaleParameters();
 		void RepopulateInterfaceParameterMetadata();
 #endif // WITH_EDITOR
 
-		// One wave or MetaSound, or several waves to pick from each play, with the values they play with.
-		//~ Sound mode: one entry, a wave or a MetaSound, with its window and fades. Selector mode: waves, each with its
-		//~ own window and fades, and level, pitch and filter values that stack on the container's.
-		UPROPERTY(EditAnywhere, Category = "Subsonic")
-		FSoundContainer Sounds;
+		// What plays: a MetaSound Source, or a sound container of one exact SoundWave or several to pick from each play.
+		//~ NoClear, since the action plays nothing without a kind.
+		UPROPERTY(EditAnywhere, Category = "Subsonic", meta = (NoClear, ExcludeBaseStruct))
+		TInstancedStruct<FActiveSoundPlaySound> Sound;
 
-		// Parameters set on a MetaSound that Sound mode plays. A wave ignores the store.
+		// Parameters set on the MetaSound. A wave ignores the store.
 		UPROPERTY(EditAnywhere, Category = "Parameters")
 		FGeneratorSourceParameterStore SourceParameters;
 	};
@@ -156,9 +199,9 @@ namespace UE::Subsonic
 		TArray<TInstancedStruct<FSubsonicEventAction_ActiveSoundModifierBase>> Modifiers;
 	};
 
-	// Plays a sound under a name: one wave or MetaSound, or one of several waves picked each play.
-	//~ Played straight on the audio device with no UAudioComponent: in Sound mode, a wave played with Context's
-	//~ playback values, or a MetaSound with the parameters Context's store sets on it; in Selector mode, one of several
+	// Plays a sound under a name: a MetaSound Source, one wave, or one of several waves picked each play.
+	//~ Played straight on the audio device with no UAudioComponent: a MetaSound with the parameters Context's store sets on
+	//~ it; in Single mode, the container's wave played with Context's playback values; in Selector mode, one of several
 	//~ waves, picked each play and played with the container's playback values and the wave's own, stacked on them.
 	//~ Each play is a new sound, which takes the handle from the last one: the trigger mode decides what becomes of
 	//~ that one, and how many may play at once, and the playback mode whether a wave loops. The modifiers set the
@@ -182,8 +225,11 @@ namespace UE::Subsonic
 		// SoundContainer::FPlayLevelUpdater), a MetaSound's inputs, and the attenuation. A value its event passed stays.
 		virtual void OnBoundValuesChanged(const Core::FSubsonicExecutor& InExecutor, const Core::FActionHandle& InHandle, const Core::FExecutorContext& InContext, TConstArrayView<Core::FObservedBindingChange> Changes) const override;
 
-		// Action-relative binding path of Context's sound container, "Context.Sounds".
+		// Action-relative binding path of the container in Context's Sound Container kind, "Context.Sound.Container".
 		static FName MakeSoundsPropertyPath();
+
+		// Action-relative binding path of the MetaSound in Context's MetaSound kind, "Context.Sound.MetaSound".
+		static FName MakeMetaSoundPropertyPath();
 
 		// Where the action's sound container is and what it plays from it, as the engine module registers them (see
 		// SoundContainer::RegisterConsumer).
@@ -201,8 +247,9 @@ namespace UE::Subsonic
 		virtual void OnPostLoad() override;
 
 		// Drops the parameters the Sound does not expose, which a Sound set outside the Inspector, such as from the card,
-		// leaves behind, and the bindings that name an entry past the end of Context's container (see
-		// SoundContainer::RemoveBindingsPastEntries).
+		// leaves behind, the bindings inside the kind Context no longer holds after a switch (see
+		// SoundContainer::RemoveBindingsOutsideHeldKind), and the bindings that name an entry past the end of Context's
+		// container (see SoundContainer::RemoveBindingsPastEntries).
 		virtual bool OnPostEditChange(const Core::FActionHandle& InHandle, bool bInIsInteractive, UObject* InOuter) override;
 #endif // WITH_EDITOR
 

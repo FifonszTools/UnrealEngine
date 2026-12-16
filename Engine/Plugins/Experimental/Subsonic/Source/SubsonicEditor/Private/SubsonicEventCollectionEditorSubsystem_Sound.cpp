@@ -3,7 +3,9 @@
 
 #include "SubsonicEventCollectionEditorSubsystem.h"
 
+#include "AssetRegistry/AssetData.h"
 #include "AudioEditorScriptingUtils.h"
+#include "MetasoundSource.h"
 #include "Misc/Optional.h"
 #include "Sound/SoundWave.h"
 #include "SoundControlBusMix.h"
@@ -51,6 +53,7 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemSoundPrivate
 {
 	using namespace EventCollectionEditorSubsystemPrivate;
 	using Editor::PlayActionCardModel::FCardAction;
+	using Editor::PlayActionCardModel::FCardMetaSound;
 
 	// The action at ActionIndex of a local event, raising when the index is out of range or the action failed to load.
 	const TInstancedStruct<Core::FSubsonicEventActionBase>* FindLocalAction(const TCHAR* FunctionName, USubsonicEventCollection& Collection, FName EventName, int32 ActionIndex)
@@ -68,24 +71,59 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemSoundPrivate
 		return &Event->GetActionCollection()[ActionIndex].GetAction();
 	}
 
-	// The card of the action at ActionIndex of a local event, raising unless the action plays from a sound container, as
-	// Play Source and Play Sound do.
-	TOptional<FCardAction> FindLocalCardAction(const TCHAR* FunctionName, USubsonicEventCollection& Collection, FName EventName, int32 ActionIndex)
+	// What the action at ActionIndex of a local event plays: its card while it plays a sound container, or its MetaSound kind
+	// (see FSoundContainerConsumer::MetaSoundPath), one of the two for a Play Source or a Play Sound.
+	struct FLocalSoundAction
 	{
+		const UScriptStruct* ActionStruct = nullptr;
+		TOptional<FCardAction> Card;
+		TOptional<FCardMetaSound> MetaSound;
+
+		explicit operator bool() const
+		{
+			return Card.IsSet() || MetaSound.IsSet();
+		}
+	};
+
+	// What the action at ActionIndex of a local event plays, raising unless it plays a sound container or a MetaSound, as
+	// Play Source and Play Sound do.
+	FLocalSoundAction FindLocalSoundAction(const TCHAR* FunctionName, USubsonicEventCollection& Collection, FName EventName, int32 ActionIndex)
+	{
+		FLocalSoundAction Found;
 		const TInstancedStruct<Core::FSubsonicEventActionBase>* Action = FindLocalAction(FunctionName, Collection, EventName, ActionIndex);
 		if (!Action)
 		{
-			return { };
+			return Found;
 		}
 
-		const UScriptStruct* ActionStruct = Action->GetScriptStruct();
-		TOptional<FCardAction> CardAction = Editor::PlayActionCardModel::FindCardAction(Action->Get(), *ActionStruct);
-		if (!CardAction)
+		Found.ActionStruct = Action->GetScriptStruct();
+		Found.Card = Editor::PlayActionCardModel::FindCardAction(Action->Get(), *Found.ActionStruct);
+		if (!Found.Card)
+		{
+			Found.MetaSound = Editor::PlayActionCardModel::FindCardMetaSound(Action->Get(), *Found.ActionStruct);
+		}
+
+		if (!Found)
 		{
 			RaiseError(FunctionName, FString::Printf(TEXT("action %d of event '%s' is a %s, which plays no sounds of its own; use a Play Source or a Play Sound"),
-				ActionIndex, *EventName.ToString(), *ActionStruct->GetDisplayNameText().ToString()));
+				ActionIndex, *EventName.ToString(), *Found.ActionStruct->GetDisplayNameText().ToString()));
 		}
-		return CardAction;
+		return Found;
+	}
+
+	// Raises when a binding drives the MetaSound of an action in the MetaSound kind, which then takes no edit of what it
+	// plays.
+	bool ValidateMetaSoundUnbound(const TCHAR* FunctionName, const FCardMetaSound& MetaSound)
+	{
+		const FName BoundParameter = Editor::PlayActionCardModel::FindMetaSoundParameter(MetaSound);
+		if (BoundParameter.IsNone())
+		{
+			return true;
+		}
+
+		RaiseError(FunctionName, FString::Printf(TEXT("the MetaSound is bound to parameter '%s' (at '%s'), which supplies what the action plays; remove the binding in the Event Collection Editor first"),
+			*BoundParameter.ToString(), *MetaSound.Consumer->MetaSoundPath.ToString()));
+		return false;
 	}
 
 	// Raises when a binding supplies the whole container, which then takes no edit of its sounds.
@@ -104,12 +142,12 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemSoundPrivate
 		return false;
 	}
 
-	// Raises when a binding drives the Sound mode sound, the first entry's wave: a selector would hide it, and no sound may
+	// Raises when a binding drives the Single mode sound, the first entry's wave: a selector would hide it, and no sound may
 	// be set over it. Reason says which.
 	bool ValidateSoundUnbound(const TCHAR* FunctionName, const FCardAction& Action, const TCHAR* Reason)
 	{
 		FName BoundPath;
-		const FName BoundParameter = Editor::PlayActionCardModel::FindBoundParameter(Action, Editor::PlayActionCardModel::GetSoundPropertyPath(Action), &BoundPath);
+		const FName BoundParameter = Editor::PlayActionCardModel::FindBoundParameter(Action, Editor::CardModel::GetSoundPropertyPath(Action), &BoundPath);
 		if (BoundParameter.IsNone())
 		{
 			return true;
@@ -187,9 +225,9 @@ namespace UE::Subsonic
 {
 	TArray<UScriptStruct*> USubsonicEventCollectionEditorSubsystem::GetContainerSoundModes()
 	{
-		// Selector rules only; SetContainerSound sets Sound mode.
+		// Selector rules only; SetContainerSound sets Single mode.
 		TArray<UScriptStruct*> Modes;
-		for (const UScriptStruct* RuleType : Editor::PlayActionCardModel::GetSelectorRuleTypes())
+		for (const UScriptStruct* RuleType : Editor::CardModel::GetSelectorRuleTypes())
 		{
 			Modes.Add(const_cast<UScriptStruct*>(RuleType));
 		}
@@ -200,6 +238,7 @@ namespace UE::Subsonic
 	{
 		using namespace EventCollectionEditorSubsystemSoundPrivate;
 		using namespace Editor::PlayActionCardModel;
+		using namespace Editor::CardModel;
 
 		if (!ValidateCollection(TEXT("SetContainerSound"), Collection, EAssetAccess::Write))
 		{
@@ -211,50 +250,120 @@ namespace UE::Subsonic
 			return;
 		}
 
-		const TOptional<FCardAction> Action = FindLocalCardAction(TEXT("SetContainerSound"), *Collection, EventName, ActionIndex);
+		const FLocalSoundAction Action = FindLocalSoundAction(TEXT("SetContainerSound"), *Collection, EventName, ActionIndex);
 		if (!Action)
 		{
 			return;
 		}
 
-		// The sound must pass CanPlaySound; the consumer's rules then decide what Sound mode keeps.
-		const bool bCanPlay = CanPlaySound(Sound);
-		const FSoundContainerRules* Rules = Action->Consumer.Rules;
-		const bool bConsumerPlaysAlone = !Sound || !Rules || !Rules->CanPlayAlone || Rules->CanPlayAlone(*Sound);
-		if (Sound && (!bCanPlay || !bConsumerPlaysAlone))
+		// A container holds only exact SoundWaves (see UE::SoundContainer::CanHoldWave). A MetaSound Source is a wave of
+		// another class, which SetMetaSound plays.
+		if (Sound && !UE::SoundContainer::CanHoldWave(*Sound))
 		{
-			const UScriptStruct* ActionStruct = Action->ActionStruct;
-			const FString ActionTypeName = ActionStruct ? ActionStruct->GetDisplayNameText().ToString() : FString(TEXT("this action"));
-			RaiseError(TEXT("SetContainerSound"), FString::Printf(TEXT("'%s' is a %s, which a %s can't play; use a Sound Wave or a MetaSound"),
-				*ToDisplayPath(Sound), *Sound->GetClass()->GetName(), *ActionTypeName));
+			const FString ActionTypeName = Action.ActionStruct->GetDisplayNameText().ToString();
+			RaiseError(TEXT("SetContainerSound"), Sound->IsA<UMetaSoundSource>()
+				? FString::Printf(TEXT("'%s' is a MetaSound, which a sound container doesn't hold; call SetMetaSound to make the %s play it"), *ToDisplayPath(Sound), *ActionTypeName)
+				: FString::Printf(TEXT("'%s' is a %s, which a %s can't play; use a SoundWave whose class is exactly SoundWave"), *ToDisplayPath(Sound), *Sound->GetClass()->GetName(), *ActionTypeName));
 			return;
 		}
 
-		const FString SoundPath = GetSoundPropertyPath(*Action).ToString();
-		FName BoundParameter;
-		FString BoundPath;
-		const Core::FSubsonicEventActionBase* ActionBase = Action->Action;
-		if (ActionBase && FindOverlappingBinding(*ActionBase, SoundPath, BoundParameter, BoundPath))
+		if (Action.Card)
 		{
-			RaiseError(TEXT("SetContainerSound"), FString::Printf(TEXT("the sound is bound to parameter '%s' (at '%s'); change the parameter's value instead"),
-				*BoundParameter.ToString(), *BoundPath));
+			const FString SoundPath = GetSoundPropertyPath(*Action.Card).ToString();
+			FName BoundParameter;
+			FString BoundPath;
+			const Core::FSubsonicEventActionBase* ActionBase = Action.Card->Action;
+			if (ActionBase && FindOverlappingBinding(*ActionBase, SoundPath, BoundParameter, BoundPath))
+			{
+				RaiseError(TEXT("SetContainerSound"), FString::Printf(TEXT("the sound is bound to parameter '%s' (at '%s'); change the parameter's value instead"),
+					*BoundParameter.ToString(), *BoundPath));
+				return;
+			}
+
+			// By path, so a wave that fails to load can still be cleared.
+			const TArray<FSoundContainerEntry>& Entries = Action.Card->Sounds.SoundData;
+			const FSoftObjectPath HeldPath = Entries.IsEmpty() ? FSoftObjectPath() : Entries[0].SoundWave.ToSoftObjectPath();
+			const bool bIsSingleMode = Action.Card->Sounds.IsMode<FSoundContainerMode_Single>();
+			if (bIsSingleMode && Entries.Num() <= 1 && HeldPath == FSoftObjectPath(Sound))
+			{
+				return;
+			}
+		}
+		else if (!ValidateMetaSoundUnbound(TEXT("SetContainerSound"), *Action.MetaSound))
+		{
 			return;
 		}
 
-		// By path, so a sound that fails to load can still be cleared.
-		const TArray<FSoundContainerEntry>& Entries = Action->Sounds.SoundData;
-		const FSoftObjectPath HeldPath = Entries.IsEmpty() ? FSoftObjectPath() : Entries[0].SoundWave.ToSoftObjectPath();
-		const bool bIsSoundMode = Action->Sounds.IsMode<FSoundContainerMode_Sound>();
-		const bool bIsHeld = bIsSoundMode && Entries.Num() <= 1 && HeldPath == FSoftObjectPath(Sound);
-		if (bIsHeld)
+		// An action playing a MetaSound switches to a new container first, as the card's Single entry does.
+		const Core::FActionHandle ActionHandle { .Event = MakeEventHandle(*Collection, EventName), .Index = ActionIndex };
+		TransactSoundEdit(*Collection, ActionHandle, LOCTEXT("SetContainerSound", "Set Sound"), [Sound](Core::FSubsonicEventActionBase& MutableAction, const UScriptStruct& ActionStruct)
+		{
+			const FSoundContainerConsumer* Consumer = nullptr;
+			if (FindOrSwitchToCardSounds(MutableAction, ActionStruct, Consumer))
+			{
+				ApplySound(MutableAction, ActionStruct, Sound);
+			}
+		});
+	}
+
+	void USubsonicEventCollectionEditorSubsystem::SetMetaSound(USubsonicEventCollection* Collection, FName EventName, int32 ActionIndex, UObject* MetaSound)
+	{
+		using namespace EventCollectionEditorSubsystemSoundPrivate;
+		using namespace Editor::PlayActionCardModel;
+
+		if (!ValidateCollection(TEXT("SetMetaSound"), Collection, EAssetAccess::Write))
+		{
+			return;
+		}
+
+		if (MetaSound && !CheckCanReadAsset(TEXT("SetMetaSound"), MetaSound))
+		{
+			return;
+		}
+
+		const FLocalSoundAction Action = FindLocalSoundAction(TEXT("SetMetaSound"), *Collection, EventName, ActionIndex);
+		if (!Action)
+		{
+			return;
+		}
+
+		const FString ActionTypeName = Action.ActionStruct->GetDisplayNameText().ToString();
+		const FSoundContainerConsumer* Consumer = SoundContainer::FindConsumer(*Action.ActionStruct);
+		if (!Consumer || !Consumer->SwitchToMetaSound)
+		{
+			RaiseError(TEXT("SetMetaSound"), FString::Printf(TEXT("action %d of event '%s' is a %s, which plays no MetaSound"), ActionIndex, *EventName.ToString(), *ActionTypeName));
+			return;
+		}
+
+		if (MetaSound && Consumer->IsMetaSoundAsset && !Consumer->IsMetaSoundAsset(FAssetData(MetaSound)))
+		{
+			RaiseError(TEXT("SetMetaSound"), FString::Printf(TEXT("'%s' is a %s, which a %s can't play; Play Sound plays a MetaSound Source, and Play Source a MetaSound Source or Patch that declares the UE.Source interface and an output format"),
+				*ToDisplayPath(MetaSound), *MetaSound->GetClass()->GetName(), *ActionTypeName));
+			return;
+		}
+
+		// A switch from a container would drop what a binding on it, or on Single mode's sound, supplies.
+		if (Action.Card)
+		{
+			if (!ValidateContainerUnbound(TEXT("SetMetaSound"), *Action.Card))
+			{
+				return;
+			}
+
+			if (Action.Card->Sounds.IsMode<FSoundContainerMode_Single>() && !ValidateSoundUnbound(TEXT("SetMetaSound"), *Action.Card, TEXT("which a MetaSound would replace")))
+			{
+				return;
+			}
+		}
+		else if (!ValidateMetaSoundUnbound(TEXT("SetMetaSound"), *Action.MetaSound) || Action.MetaSound->Path == FSoftObjectPath(MetaSound))
 		{
 			return;
 		}
 
 		const Core::FActionHandle ActionHandle { .Event = MakeEventHandle(*Collection, EventName), .Index = ActionIndex };
-		TransactSoundEdit(*Collection, ActionHandle, LOCTEXT("SetContainerSound", "Set Sound"), [Sound](Core::FSubsonicEventActionBase& MutableAction, const UScriptStruct& ActionStruct)
+		TransactSoundEdit(*Collection, ActionHandle, LOCTEXT("SetMetaSound", "Set MetaSound"), [MetaSound](Core::FSubsonicEventActionBase& MutableAction, const UScriptStruct& ActionStruct)
 		{
-			ApplySound(MutableAction, ActionStruct, Sound);
+			ApplyMetaSound(MutableAction, ActionStruct, MetaSound);
 		});
 	}
 
@@ -267,9 +376,9 @@ namespace UE::Subsonic
 			return;
 		}
 
-		if (Mode == FSoundContainerMode_Sound::StaticStruct())
+		if (Mode == FSoundContainerMode_Single::StaticStruct())
 		{
-			RaiseError(TEXT("SetContainerSoundMode"), TEXT("Sound mode is set by SetContainerSound, as the card's drop-down reaches it only through its Sound page; pass a selector rule of GetContainerSoundModes here"));
+			RaiseError(TEXT("SetContainerSoundMode"), TEXT("Single mode is set by SetContainerSound, as the card's drop-down reaches it only through its Single page; pass a selector rule of GetContainerSoundModes here"));
 			return;
 		}
 
@@ -281,29 +390,40 @@ namespace UE::Subsonic
 			return;
 		}
 
-		const TOptional<FCardAction> Action = FindLocalCardAction(TEXT("SetContainerSoundMode"), *Collection, EventName, ActionIndex);
-		if (!Action || !ValidateContainerUnbound(TEXT("SetContainerSoundMode"), *Action))
+		const FLocalSoundAction Action = FindLocalSoundAction(TEXT("SetContainerSoundMode"), *Collection, EventName, ActionIndex);
+		if (!Action)
 		{
 			return;
 		}
 
-		const UScriptStruct* CurrentMode = Action->Sounds.Mode.GetScriptStruct();
-		if (CurrentMode == Mode)
+		if (Action.Card)
+		{
+			if (!ValidateContainerUnbound(TEXT("SetContainerSoundMode"), *Action.Card) || Action.Card->Sounds.Mode.GetScriptStruct() == Mode)
+			{
+				return;
+			}
+
+			// Every mode it takes is a selector rule, which would hide Single mode's bound sound.
+			const bool bIsSelector = Action.Card->Sounds.IsMode<FSoundContainerMode_Selector>();
+			if (!bIsSelector && !ValidateSoundUnbound(TEXT("SetContainerSoundMode"), *Action.Card, TEXT("which a selector would hide")))
+			{
+				return;
+			}
+		}
+		else if (!ValidateMetaSoundUnbound(TEXT("SetContainerSoundMode"), *Action.MetaSound))
 		{
 			return;
 		}
 
-		// Every mode it takes is a selector rule, which would hide Sound mode's bound sound.
-		const bool bIsSelector = Action->Sounds.IsMode<FSoundContainerMode_Selector>();
-		if (!bIsSelector && !ValidateSoundUnbound(TEXT("SetContainerSoundMode"), *Action, TEXT("which a selector would hide")))
-		{
-			return;
-		}
-
+		// An action playing a MetaSound switches to a new container first, as the card's Selector entry does.
 		const Core::FActionHandle ActionHandle { .Event = MakeEventHandle(*Collection, EventName), .Index = ActionIndex };
 		TransactSoundEdit(*Collection, ActionHandle, LOCTEXT("SetContainerSoundMode", "Set Sound Mode"), [Mode](Core::FSubsonicEventActionBase& MutableAction, const UScriptStruct& ActionStruct)
 		{
-			Editor::PlayActionCardModel::SwitchSoundMode(MutableAction, ActionStruct, *Mode);
+			const FSoundContainerConsumer* Consumer = nullptr;
+			if (Editor::PlayActionCardModel::FindOrSwitchToCardSounds(MutableAction, ActionStruct, Consumer))
+			{
+				Editor::PlayActionCardModel::SwitchSoundMode(MutableAction, ActionStruct, *Mode);
+			}
 		});
 	}
 
@@ -311,6 +431,7 @@ namespace UE::Subsonic
 	{
 		using namespace EventCollectionEditorSubsystemSoundPrivate;
 		using namespace Editor::PlayActionCardModel;
+		using namespace Editor::CardModel;
 
 		if (!ValidateCollection(TEXT("AddContainerSounds"), Collection, EAssetAccess::Write))
 		{
@@ -319,7 +440,7 @@ namespace UE::Subsonic
 
 		if (Sounds.IsEmpty())
 		{
-			RaiseError(TEXT("AddContainerSounds"), TEXT("Sounds must hold at least one Sound Wave; to remove a wave, call RemoveContainerSound, and to clear Sound mode's sound, call SetContainerSound with None"));
+			RaiseError(TEXT("AddContainerSounds"), TEXT("Sounds must hold at least one Sound Wave; to remove a wave, call RemoveContainerSound, and to clear Single mode's sound, call SetContainerSound with None"));
 			return;
 		}
 
@@ -337,39 +458,67 @@ namespace UE::Subsonic
 				return;
 			}
 
-			// A selector plays only plain waves; a MetaSound plays in Sound mode alone.
-			if (ResolveSoundKind(Sound) != ESoundKind::Wave)
+			// A container holds only exact SoundWaves (see UE::SoundContainer::CanHoldWave). A MetaSound Source is a wave of
+			// another class, which SetMetaSound plays in place of the container.
+			if (!UE::SoundContainer::CanHoldWave(*Sound))
 			{
-				const TCHAR* Instead = CanPlaySound(Sound) ? TEXT("call SetContainerSound to play it in Sound mode") : TEXT("it can't be played");
-				RaiseError(TEXT("AddContainerSounds"), FString::Printf(TEXT("'%s' is a %s, and a selector takes only Sound Waves; %s"),
-					*ToDisplayPath(Sound), *Sound->GetClass()->GetName(), Instead));
+				RaiseError(TEXT("AddContainerSounds"), Sound->IsA<UMetaSoundSource>()
+					? FString::Printf(TEXT("'%s' is a MetaSound, which a sound container doesn't hold; call SetMetaSound to play a MetaSound in place of the waves"), *ToDisplayPath(Sound))
+					: FString::Printf(TEXT("'%s' is a %s, which a sound container doesn't hold; pass SoundWaves whose class is exactly SoundWave"), *ToDisplayPath(Sound), *Sound->GetClass()->GetName()));
 				return;
 			}
 		}
 
-		const TOptional<FCardAction> Action = FindLocalCardAction(TEXT("AddContainerSounds"), *Collection, EventName, ActionIndex);
-		if (!Action || !ValidateContainerUnbound(TEXT("AddContainerSounds"), *Action))
+		const FLocalSoundAction Action = FindLocalSoundAction(TEXT("AddContainerSounds"), *Collection, EventName, ActionIndex);
+		if (!Action)
 		{
 			return;
 		}
 
-		const bool bIsSelector = Action->Sounds.IsMode<FSoundContainerMode_Selector>();
-		if (!bIsSelector && !ValidateSoundUnbound(TEXT("AddContainerSounds"), *Action, TEXT("which a selector would hide")))
+		TArray<USoundWave*> NewWaves;
+		if (Action.Card)
 		{
-			return;
+			if (!ValidateContainerUnbound(TEXT("AddContainerSounds"), *Action.Card))
+			{
+				return;
+			}
+
+			const bool bIsSelector = Action.Card->Sounds.IsMode<FSoundContainerMode_Selector>();
+			if (!bIsSelector && !ValidateSoundUnbound(TEXT("AddContainerSounds"), *Action.Card, TEXT("which a selector would hide")))
+			{
+				return;
+			}
+
+			// A selector that holds every wave already writes nothing, while Single mode still becomes a selector.
+			NewWaves = FindNewWaves(*Action.Card, Sounds);
+			if (NewWaves.IsEmpty() && bIsSelector)
+			{
+				return;
+			}
+		}
+		else
+		{
+			if (!ValidateMetaSoundUnbound(TEXT("AddContainerSounds"), *Action.MetaSound))
+			{
+				return;
+			}
+
+			// The new container holds none of them yet.
+			for (USoundWave* Sound : Sounds)
+			{
+				NewWaves.AddUnique(Sound);
+			}
 		}
 
-		// A selector that holds every wave already writes nothing, while Sound mode still becomes a selector.
-		const TArray<USoundWave*> NewWaves = FindNewWaves(*Action, Sounds);
-		if (NewWaves.IsEmpty() && bIsSelector)
-		{
-			return;
-		}
-
+		// An action playing a MetaSound switches to a new container first, as a drop of waves on its row does.
 		const Core::FActionHandle ActionHandle { .Event = MakeEventHandle(*Collection, EventName), .Index = ActionIndex };
 		TransactSoundEdit(*Collection, ActionHandle, LOCTEXT("AddContainerSounds", "Add Waves"), [&NewWaves](Core::FSubsonicEventActionBase& MutableAction, const UScriptStruct& ActionStruct)
 		{
-			AddWaves(MutableAction, ActionStruct, NewWaves);
+			const FSoundContainerConsumer* Consumer = nullptr;
+			if (FindOrSwitchToCardSounds(MutableAction, ActionStruct, Consumer))
+			{
+				AddWaves(MutableAction, ActionStruct, NewWaves);
+			}
 		});
 	}
 
@@ -382,16 +531,29 @@ namespace UE::Subsonic
 			return;
 		}
 
-		const TOptional<FCardAction> Action = FindLocalCardAction(TEXT("RemoveContainerSound"), *Collection, EventName, ActionIndex);
-		if (!Action || !ValidateContainerUnbound(TEXT("RemoveContainerSound"), *Action))
+		const FLocalSoundAction Found = FindLocalSoundAction(TEXT("RemoveContainerSound"), *Collection, EventName, ActionIndex);
+		if (!Found)
 		{
 			return;
 		}
 
-		// Only a selector's entries can be removed; Sound mode keeps its one entry, which a clear empties.
+		if (!Found.Card)
+		{
+			RaiseError(TEXT("RemoveContainerSound"), FString::Printf(TEXT("action %d of event '%s' plays a MetaSound, which holds no waves; call SetContainerSound or AddContainerSounds to play waves instead"),
+				ActionIndex, *EventName.ToString()));
+			return;
+		}
+
+		const TOptional<FCardAction>& Action = Found.Card;
+		if (!ValidateContainerUnbound(TEXT("RemoveContainerSound"), *Action))
+		{
+			return;
+		}
+
+		// Only a selector's entries can be removed; Single mode keeps its one entry, which a clear empties.
 		if (!Action->Sounds.IsMode<FSoundContainerMode_Selector>())
 		{
-			RaiseError(TEXT("RemoveContainerSound"), FString::Printf(TEXT("action %d of event '%s' is in Sound mode, which keeps its one entry; call SetContainerSound with None to clear its sound"),
+			RaiseError(TEXT("RemoveContainerSound"), FString::Printf(TEXT("action %d of event '%s' is in Single mode, which keeps its one entry; call SetContainerSound with None to clear its sound"),
 				ActionIndex, *EventName.ToString()));
 			return;
 		}

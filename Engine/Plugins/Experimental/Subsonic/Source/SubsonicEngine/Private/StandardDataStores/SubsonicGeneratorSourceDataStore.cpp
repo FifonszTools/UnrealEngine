@@ -18,6 +18,7 @@
 #include "Misc/App.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Sound/SoundBase.h"
+#include "Sound/SoundWave.h"
 #include "StandardDataStores/SubsonicRelay.h"
 #include "StandardDataStores/SubsonicStandardDataStoreHandles.h"
 #include "StructUtils/PropertyBag.h"
@@ -513,6 +514,15 @@ namespace UE::Subsonic
 			GeneratorSourceDataStorePrivate::StopAllOnInstance(Instances, *Relay);
 		});
 		Sources.Remove(Key);
+	}
+
+	USoundWave* USubsonicGeneratorSourceDataStore::FindPlayableSound(UObject& Asset)
+	{
+		if (UMetaSoundSource* MetaSound = Cast<UMetaSoundSource>(&Asset))
+		{
+			return MetaSound;
+		}
+		return Asset.GetClass() == USoundWave::StaticClass() ? CastChecked<USoundWave>(&Asset) : nullptr;
 	}
 
 	bool USubsonicGeneratorSourceDataStore::PlaySound(const FExecutorScopeKey& InKey, FName Name, USoundWave& Sound, const FGeneratorSourceParameterStore& Params, const FGeneratorSourceTrigger& Trigger,

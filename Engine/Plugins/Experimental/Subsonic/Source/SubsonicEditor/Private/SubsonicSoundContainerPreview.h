@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Misc/CoreMiscDefines.h"
 #include "PreviewScene.h"
+#include "SoundContainerEditorHooks.h"
 #include "SubsonicSoundContainer.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/GCObject.h"
@@ -101,5 +102,19 @@ namespace UE::Subsonic::Editor
 
 		// The release time of the entry playing, which a stop fades it out over.
 		float ReleaseTime = 0.0f;
+	};
+
+	/**
+	 * The preview the SoundContainer editors' lanes play a wave through (see UE::SoundContainer::Editor::RegisterPreview):
+	 * USubsonicEditorSubsystem's sound container preview, which plays it as Play Sound plays it. The editor module registers
+	 * it at startup. Plays nothing once the editor shuts down.
+	 */
+	class FSubsystemSoundContainerPreview final : public UE::SoundContainer::Editor::ISoundContainerPreview
+	{
+	public:
+		virtual int32 Play(const FSoundContainer& Sounds, int32 EntryIndex) override;
+		virtual bool IsPlaying(int32 PreviewId) const override;
+		virtual void Update(int32 PreviewId, const FSoundContainer& Sounds) override;
+		virtual void Stop() override;
 	};
 } // namespace UE::Subsonic::Editor

@@ -7,24 +7,24 @@
 #include "IDetailTreeNode.h"
 #include "IPropertyRowGenerator.h"
 #include "IPropertyTypeCustomization.h"
-#include "MetasoundSource.h"
 #include "Misc/Optional.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "PropertyHandle.h"
 #include "Sound/SoundWave.h"
-#include "StandardActions/SubsonicAction_GeneratorSource.h"
-#include "SubsonicPlayActionEventViewCustomization.h"
-#include "SubsonicPlayModes.h"
-#include "SubsonicSoundContainer.h"
-#include "SubsonicSoundContainerCustomization.h"
-#include "SubsonicSoundContainerEditSource.h"
+#include "Sound/SoundWaveProcedural.h"
+#include "SoundContainer.h"
+#include "SoundContainerCardModel.h"
+#include "SoundContainerCustomization.h"
+#include "SoundContainerEditorHooks.h"
+#include "SoundContainerEditSource.h"
+#include "StructUtils/PropertyBag.h"
 #include "UObject/Package.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 
 
-namespace UE::Subsonic::Editor::Test
+namespace UE::SoundContainer::Editor::Test
 {
 	namespace SoundContainerEditingTestPrivate
 	{
@@ -35,9 +35,9 @@ namespace UE::Subsonic::Editor::Test
 			return Wave;
 		}
 
-		PlayActionCardModel::FKnobTarget MakeTarget(PlayActionCardModel::EKnob Knob, int32 EntryIndex)
+		CardModel::FKnobTarget MakeTarget(CardModel::EKnob Knob, int32 EntryIndex)
 		{
-			return PlayActionCardModel::FKnobTarget{ .Knob = Knob, .EntryIndex = EntryIndex };
+			return CardModel::FKnobTarget{ .Knob = Knob, .EntryIndex = EntryIndex };
 		}
 
 		// Lays a container's row out as its name alone, with no rows of its own, so a test builds none of the container's
@@ -87,13 +87,17 @@ namespace UE::Subsonic::Editor::Test
 			return nullptr;
 		}
 
-		// A Play Source context in memory, shown as a details panel shows it, with the handle of its Sounds member, so a test
-		// edits the container through FPropertySoundContainerSource as the panel's rows do. The handle notifies the change
-		// types it sends into ChangeTypes.
+		// The name of the container the bag of a test's FShownContext holds.
+		const FName SoundsName = "Sounds";
+
+		// A property bag in memory holding a container, shown as a details panel shows it, with the handle of the container, so
+		// a test edits the container through FPropertySoundContainerSource as the panel's rows do. The handle notifies the
+		// change types it sends into ChangeTypes.
 		struct FShownContext
 		{
 			FShownContext()
-				: Scope(MakeShared<FStructOnScope>(FGeneratorSourcePlayContext::StaticStruct()))
+				: Bag(MakeBag())
+				, Scope(MakeShared<FStructOnScope>(Bag.GetPropertyBagStruct(), Bag.GetMutableValue().GetMemory()))
 				, Generator(FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor").CreatePropertyRowGenerator(FPropertyRowGeneratorArgs()))
 			{
 				const TSharedRef<TSharedPtr<IPropertyHandle>> CapturedHandle = MakeShared<TSharedPtr<IPropertyHandle>>();
@@ -103,7 +107,7 @@ namespace UE::Subsonic::Editor::Test
 				}));
 				Generator->SetStructure(Scope);
 
-				SoundsHandle = FindHandle(Generator->GetRootTreeNodes(), GET_MEMBER_NAME_CHECKED(FGeneratorSourcePlayContext, Sounds));
+				SoundsHandle = FindHandle(Generator->GetRootTreeNodes(), SoundsName);
 				if (!SoundsHandle.IsValid())
 				{
 					SoundsHandle = *CapturedHandle;
@@ -120,9 +124,18 @@ namespace UE::Subsonic::Editor::Test
 
 			FSoundContainer& GetSounds()
 			{
-				return reinterpret_cast<FGeneratorSourcePlayContext*>(Scope->GetStructMemory())->Sounds;
+				return *Bag.GetValueStruct<FSoundContainer>(SoundsName).GetValue();
 			}
 
+			static FInstancedPropertyBag MakeBag()
+			{
+				FInstancedPropertyBag NewBag;
+				NewBag.AddProperty(SoundsName, EPropertyBagPropertyType::Struct, FSoundContainer::StaticStruct());
+				return NewBag;
+			}
+
+			// The bag the scope shows, which must stay where it is while the scope points into it.
+			FInstancedPropertyBag Bag;
 			TSharedRef<FStructOnScope> Scope;
 			TSharedRef<IPropertyRowGenerator> Generator;
 			TSharedPtr<IPropertyHandle> SoundsHandle;
@@ -131,50 +144,43 @@ namespace UE::Subsonic::Editor::Test
 		};
 	} // namespace SoundContainerEditingTestPrivate
 
-	TEST_CLASS_WITH_FLAGS(SoundContainerEditingTest, "Audio.Subsonic.Editor",
+	TEST_CLASS_WITH_FLAGS(SoundContainerEditingTest, "Audio.SoundContainer.Editor",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 	{
-		TEST_METHOD(AContainerNoActionHoldsTakesNoBindingUnderPlaySourcesRules)
+		TEST_METHOD(AContainerNoHostHoldsTakesNoBindingUnderTheDefaultRules)
 		{
-			using namespace PlayActionCardModel;
+			using namespace CardModel;
 			using namespace SoundContainerEditingTestPrivate;
 
 			FSoundContainer Sounds;
 			Sounds.SoundData.AddDefaulted_GetRef().SoundWave = MakeWave(2.0f);
-			const FCardAction Action(Sounds);
+			const FContainerView View(Sounds);
 
-			// No action holds the container, so nothing in it reads as bound, and it plays under Play Source's rules, which apply
+			// No host holds the container, so nothing in it reads as bound, and it plays under the default rules, which apply
 			// every value a card shows.
-			ASSERT_THAT(IsNull(Action.Action));
-			ASSERT_THAT(IsNull(Action.ActionStruct));
-			ASSERT_THAT(IsTrue(&Action.Consumer == &GetConsumerWithoutAction()));
-			ASSERT_THAT(IsTrue(Action.Consumer.Rules == &FGeneratorSourcePlayContext::GetSoundRules()));
-			ASSERT_THAT(IsFalse(IsContainerBound(Action)));
-			ASSERT_THAT(IsFalse(IsEntryBound(Action, 0)));
-			ASSERT_THAT(IsFalse(IsSoundBound(Action)));
-			ASSERT_THAT(IsTrue(FindSoundsParameter(Action).IsNone()));
+			ASSERT_THAT(IsTrue(View.ContainerPath.IsNone()));
+			ASSERT_THAT(IsTrue(View.Rules == &GetDefaultRules()));
+			ASSERT_THAT(IsFalse(IsContainerBound(View)));
+			ASSERT_THAT(IsFalse(IsEntryBound(View, 0)));
+			ASSERT_THAT(IsFalse(IsSoundBound(View)));
 			for (const EKnob Knob : { EKnob::Volume, EKnob::Pitch, EKnob::LowPass, EKnob::HighPass, EKnob::Attack, EKnob::Decay, EKnob::Release, EKnob::Start, EKnob::Stop })
 			{
-				ASSERT_THAT(IsTrue(IsKnobAppliedByRules(Action, Knob)));
-				ASSERT_THAT(IsFalse(IsKnobBound(Action, MakeTarget(Knob, 0))));
-				ASSERT_THAT(IsFalse(IsKnobHeldAtDefault(Action, MakeTarget(Knob, 0))));
+				ASSERT_THAT(IsTrue(IsKnobAppliedByRules(View, Knob)));
+				ASSERT_THAT(IsFalse(IsKnobBound(View, MakeTarget(Knob, 0))));
+				ASSERT_THAT(IsFalse(IsKnobHeldAtDefault(View, MakeTarget(Knob, 0))));
 			}
-
-			// A selector picks plain waves only, as Play Source's does.
-			ASSERT_THAT(IsTrue(CanSelectWave(Action, *MakeWave(1.0f))));
-			ASSERT_THAT(IsFalse(CanSelectWave(Action, *NewObject<UMetaSoundSource>(GetTransientPackage()))));
 		}
 
 		TEST_METHOD(APropertySourceKnobEditWritesTheContainerAndNotifiesOnce)
 		{
-			using namespace PlayActionCardModel;
+			using namespace CardModel;
 			using namespace SoundContainerEditingTestPrivate;
 
 			FShownContext Shown;
 			ASSERT_THAT(IsTrue(Shown.Source.IsValid()));
 			Shown.GetSounds().SoundData.AddDefaulted_GetRef().SoundWave = MakeWave(2.0f);
 
-			const TOptional<FCardAction> Action = Shown.Source->FindCardAction();
+			const TOptional<FContainerView> Action = Shown.Source->FindContainerView();
 			ASSERT_THAT(IsTrue(Action.IsSet() && &Action->Sounds == &Shown.GetSounds()));
 			ASSERT_THAT(IsFalse(Shown.Source->IsReadOnly()));
 
@@ -203,7 +209,7 @@ namespace UE::Subsonic::Editor::Test
 
 		TEST_METHOD(APropertySourceDragIsOneEditOfInteractiveSteps)
 		{
-			using namespace PlayActionCardModel;
+			using namespace CardModel;
 			using namespace SoundContainerEditingTestPrivate;
 
 			FShownContext Shown;
@@ -251,24 +257,24 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Shown.Source.IsValid()));
 			Shown.GetSounds().SoundData.AddDefaulted_GetRef().SoundWave = MakeWave(2.0f);
 
-			Shown.Source->SetPlaybackMode(ESubsonicPlaybackMode::Loop);
-			ASSERT_THAT(IsTrue(Shown.GetSounds().PlaybackMode == ESubsonicPlaybackMode::Loop));
-			Shown.Source->SetPlaybackMode(ESubsonicPlaybackMode::Loop);
+			Shown.Source->SetPlaybackMode(ESoundContainerPlaybackMode::Loop);
+			ASSERT_THAT(IsTrue(Shown.GetSounds().PlaybackMode == ESoundContainerPlaybackMode::Loop));
+			Shown.Source->SetPlaybackMode(ESoundContainerPlaybackMode::Loop);
 			ASSERT_THAT(AreEqual(1, Shown.ChangeTypes.Num()));
 
 			// A loop leaves out the window's end and the fade out to it, which the knobs then gray out.
-			ASSERT_THAT(IsFalse(Shown.Source->CanEditKnob(PlayActionCardModel::FKnobTarget{ .Knob = PlayActionCardModel::EKnob::Stop, .EntryIndex = 0 })));
-			ASSERT_THAT(IsTrue(Shown.Source->CanEditKnob(PlayActionCardModel::FKnobTarget{ .Knob = PlayActionCardModel::EKnob::Start, .EntryIndex = 0 })));
+			ASSERT_THAT(IsFalse(Shown.Source->CanEditKnob(CardModel::FKnobTarget{ .Knob = CardModel::EKnob::Stop, .EntryIndex = 0 })));
+			ASSERT_THAT(IsTrue(Shown.Source->CanEditKnob(CardModel::FKnobTarget{ .Knob = CardModel::EKnob::Start, .EntryIndex = 0 })));
 
 			// One Shot is the mode's zero value, which the write must still carry.
-			Shown.Source->SetPlaybackMode(ESubsonicPlaybackMode::OneShot);
-			ASSERT_THAT(IsTrue(Shown.GetSounds().PlaybackMode == ESubsonicPlaybackMode::OneShot));
+			Shown.Source->SetPlaybackMode(ESoundContainerPlaybackMode::OneShot);
+			ASSERT_THAT(IsTrue(Shown.GetSounds().PlaybackMode == ESoundContainerPlaybackMode::OneShot));
 			ASSERT_THAT(AreEqual(2, Shown.ChangeTypes.Num()));
 		}
 
 		TEST_METHOD(TheDetailsEditsConformTheModeAndScaleANewWave)
 		{
-			using namespace PlayActionCardModel;
+			using namespace CardModel;
 			using namespace SoundContainerEditingTestPrivate;
 
 			FShownContext Shown;
@@ -284,7 +290,7 @@ namespace UE::Subsonic::Editor::Test
 			const FKnobTarget Attack = MakeTarget(EKnob::Attack, 0);
 			Shown.Source->SetKnobValue(Attack, GetKnobSpec(EKnob::Attack, Wave->Duration), 0.5f);
 
-			// A selector keeps the plain wave, and its values.
+			// A selector keeps the exact wave, and its values.
 			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Random::StaticStruct());
 			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Random>()));
 			ASSERT_THAT(AreEqual(1, Shown.GetSounds().SoundData.Num()));
@@ -295,33 +301,35 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Shown.GetSounds().SoundData[0].SoundWave.Get() == LongWave));
 			ASSERT_THAT(IsTrue(ReadKnobValue(Shown.GetSounds(), Attack) == 1.0f));
 
-			// A selector plays no MetaSound, so one is refused in place of a wave.
+			// The container holds exact SoundWaves only, so a procedural wave is refused in place of a wave.
 			const int32 ChangeCount = Shown.ChangeTypes.Num();
-			FSoundContainerCustomization::SetEntryWave(Source, 0, NewObject<UMetaSoundSource>(GetTransientPackage()));
+			FSoundContainerCustomization::SetEntryWave(Source, 0, NewObject<USoundWaveProcedural>(GetTransientPackage()));
 			ASSERT_THAT(IsTrue(Shown.GetSounds().SoundData[0].SoundWave.Get() == LongWave));
 			ASSERT_THAT(AreEqual(ChangeCount, Shown.ChangeTypes.Num()));
 
-			// Back in Sound mode, a clear empties the one entry and keeps it, and on the way into a selector the empty entry,
-			// which no play would pick, goes.
-			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Sound::StaticStruct());
+			// Back in Single mode, a clear empties the one entry and keeps it, and on the way into a selector the empty
+			// entry, which no play would pick, goes.
+			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Single::StaticStruct());
 			FSoundContainerCustomization::SetSound(Source, nullptr);
-			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Sound>()));
+			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Single>()));
 			ASSERT_THAT(AreEqual(1, Shown.GetSounds().SoundData.Num()));
 			ASSERT_THAT(IsTrue(Shown.GetSounds().SoundData[0].SoundWave.IsNull()));
 			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Shuffle::StaticStruct());
 			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Shuffle>()));
 			ASSERT_THAT(AreEqual(0, Shown.GetSounds().SoundData.Num()));
 
-			// Sound mode takes a MetaSound alone, as Play Source plays one.
-			UMetaSoundSource* MetaSound = NewObject<UMetaSoundSource>(GetTransientPackage());
-			FSoundContainerCustomization::SetSound(Source, MetaSound);
-			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Sound>()));
-			ASSERT_THAT(IsTrue(Shown.GetSounds().SoundData[0].SoundWave.Get() == MetaSound));
+			// Single mode refuses a wave the container does not hold too, and writes nothing.
+			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Single::StaticStruct());
+			const int32 ChangeCountBeforeProcedural = Shown.ChangeTypes.Num();
+			FSoundContainerCustomization::SetSound(Source, NewObject<USoundWaveProcedural>(GetTransientPackage()));
+			ASSERT_THAT(AreEqual(ChangeCountBeforeProcedural, Shown.ChangeTypes.Num()));
+			ASSERT_THAT(IsTrue(Shown.GetSounds().IsMode<FSoundContainerMode_Single>()));
+			ASSERT_THAT(IsTrue(Shown.GetSounds().SoundData.Num() == 1 && Shown.GetSounds().SoundData[0].SoundWave.IsNull()));
 
 			// The mode it has already writes nothing.
 			const int32 ChangeCountBeforeSameMode = Shown.ChangeTypes.Num();
-			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Sound::StaticStruct());
+			FSoundContainerCustomization::SetMode(Source, *FSoundContainerMode_Single::StaticStruct());
 			ASSERT_THAT(AreEqual(ChangeCountBeforeSameMode, Shown.ChangeTypes.Num()));
 		}
 	};
-} // namespace UE::Subsonic::Editor::Test
+} // namespace UE::SoundContainer::Editor::Test

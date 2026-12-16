@@ -8,11 +8,13 @@
 #include "K2Node_SetSubsonicExecutorParametersCustomization.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
-#include "SoundWaveLaneDataCache.h"
+#include "SoundContainerEditorHooks.h"
 #include "StandardActions/SubsonicAction_ControlBusMix.h"
 #include "StandardActions/SubsonicAction_GeneratorSource.h"
 #include "SubsonicActionEventViewCustomization.h"
+#include "StructUtils/InstancedStruct.h"
 #include "SubsonicAudioHandleCustomization.h"
+#include "SubsonicBindingUtils.h"
 #include "SubsonicControlBusMixActionEventViewCustomization.h"
 #include "SubsonicDataStoreHandle.h"
 #include "SubsonicEventCollection.h"
@@ -27,7 +29,7 @@
 #include "SubsonicPlayActionEventViewCustomization.h"
 #include "SubsonicSlateStyle.h"
 #include "SubsonicSoundContainer.h"
-#include "SubsonicSoundContainerCustomization.h"
+#include "SubsonicSoundContainerPreview.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
@@ -114,9 +116,6 @@ namespace UE::Subsonic::Editor
 				FGeneratorSourceParameterStore::StaticStruct()->GetFName(),
 				FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FSubsonicGeneratorSourceParameterStoreCustomization::MakeInstance));
 
-			PropertyModule.RegisterCustomPropertyTypeLayout(
-				FSoundContainer::StaticStruct()->GetFName(),
-				FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FSoundContainerCustomization::MakeInstance));
 
 			RegisterModifierActionCustomizations(PropertyModule);
 			RegisterAudioHandleCustomizations(PropertyModule);
@@ -136,7 +135,12 @@ namespace UE::Subsonic::Editor
 			FEdGraphUtilities::RegisterVisualPinFactory(PinFactory);
 
 			StyleSet = MakeShared<FSlateStyle>();
-			WaveformLaneDataCache = MakeUnique<FSoundWaveLaneDataCache>();
+
+			// The sound container editors play a lane's wave through the subsystem's preview, and read the rules of the
+			// containers the actions hold from their consumers.
+			SoundContainerPreview = MakeShared<FSubsystemSoundContainerPreview>();
+			UE::SoundContainer::Editor::RegisterPreview(SoundContainerPreview.ToSharedRef());
+			RegisterSoundContainerRules();
 
 			FSubsonicActionEventViewRegistry::Get().Register(
 				*FSubsonicEventAction_GeneratorSourcePlay::StaticStruct(),
@@ -171,8 +175,6 @@ namespace UE::Subsonic::Editor
 					SubsonicEditorModulePrivate::ActiveSoundPlayContextName);
 				PropertyModule.UnregisterCustomPropertyTypeLayout(
 					FGeneratorSourceParameterStore::StaticStruct()->GetFName());
-				PropertyModule.UnregisterCustomPropertyTypeLayout(
-					FSoundContainer::StaticStruct()->GetFName());
 				for (const FName& ModifierActionType : ModifierActionCustomizationTypes)
 				{
 					PropertyModule.UnregisterCustomPropertyTypeLayout(ModifierActionType);
@@ -212,7 +214,27 @@ namespace UE::Subsonic::Editor
 				PropertyModule->NotifyCustomizationModuleChanged();
 			}
 
-			WaveformLaneDataCache.Reset();
+			// If UObjects are shut down or the engine is exiting, then the registrations are left alone, since the action types
+			// may be gone, and the registry goes away with the SoundContainerEditor module anyway.
+			if (UObjectInitialized() && !IsEngineExitRequested())
+			{
+				for (const FSoundContainerRulesRegistration& Registration : SoundContainerRulesRegistrations)
+				{
+					const UStruct* HolderStruct = Registration.HolderStruct.Get();
+					if (HolderStruct && Registration.Rules)
+					{
+						UE::SoundContainer::Editor::UnregisterRules(*HolderStruct, Registration.ContainerPath, *Registration.Rules);
+					}
+				}
+			}
+			SoundContainerRulesRegistrations.Reset();
+
+			if (SoundContainerPreview.IsValid())
+			{
+				UE::SoundContainer::Editor::UnregisterPreview(SoundContainerPreview.ToSharedRef());
+				SoundContainerPreview.Reset();
+			}
+
 			StyleSet.Reset();
 		}
 
@@ -273,10 +295,67 @@ namespace UE::Subsonic::Editor
 			}
 		}
 
+		// Registers Rules with the sound container editors for the container at ContainerPath from HolderStruct, and keeps the
+		// registration to undo at shutdown.
+		void AddSoundContainerRules(const UStruct& HolderStruct, const FName ContainerPath, const FSoundContainerRules& Rules)
+		{
+			UE::SoundContainer::Editor::RegisterRules(HolderStruct, ContainerPath, Rules);
+			SoundContainerRulesRegistrations.Add({ .HolderStruct = &HolderStruct, .ContainerPath = ContainerPath, .Rules = &Rules });
+		}
+
+		// Registers with the sound container editors the rules of the container each action type holds that registered a
+		// consumer of its own (see SoundContainer::FindConsumer), so a container inside an action plays under its action's
+		// rules there too. A type that derives from one inherits its registration.
+		void RegisterSoundContainerRules()
+		{
+			const UScriptStruct* ActionBaseStruct = Core::FSubsonicEventActionBase::StaticStruct();
+			for (TObjectIterator<UScriptStruct> StructIt; StructIt; ++StructIt)
+			{
+				const UScriptStruct* ActionStruct = *StructIt;
+				if (ActionStruct == ActionBaseStruct || !ActionStruct->IsChildOf(ActionBaseStruct))
+				{
+					continue;
+				}
+
+				const FSoundContainerConsumer* Consumer = SoundContainer::FindConsumer(*ActionStruct);
+				const UScriptStruct* SuperStruct = Cast<UScriptStruct>(ActionStruct->GetSuperStruct());
+				const bool bIsOwnRegistration = Consumer && Consumer->Rules && (!SuperStruct || SoundContainer::FindConsumer(*SuperStruct) != Consumer);
+				if (!bIsOwnRegistration)
+				{
+					continue;
+				}
+
+				AddSoundContainerRules(*ActionStruct, Consumer->ContainerPath, *Consumer->Rules);
+
+				// The UStruct that declares the container registers too, under the container's name, since an Inspector asks
+				// each UStruct around a container for the path from it, and an instanced struct between the container and the
+				// action, as the action's kind is, ends that walk outward. The path resolves on a new action, which holds the
+				// container kind.
+				TInstancedStruct<Core::FSubsonicEventActionBase> NewAction;
+				NewAction.InitializeAsScriptStruct(ActionStruct);
+				const Core::BindingUtils::FResolvedActionProperty Resolved = Core::BindingUtils::ResolvePropertyByPath(NewAction.GetMemory(), ActionStruct, Consumer->ContainerPath);
+				const UStruct* OwnerStruct = Resolved.Property ? Resolved.Property->GetOwnerStruct() : nullptr;
+				if (OwnerStruct && !ActionStruct->IsChildOf(OwnerStruct))
+				{
+					AddSoundContainerRules(*OwnerStruct, Resolved.Property->GetFName(), *Consumer->Rules);
+				}
+			}
+		}
+
 		TArray<FName> ModifierActionCustomizationTypes;
 		TArray<FName> AudioHandleCustomizationTypes;
 		TSharedPtr<FSlateStyleSet> StyleSet;
-		TUniquePtr<FSoundWaveLaneDataCache> WaveformLaneDataCache;
+		TSharedPtr<FSubsystemSoundContainerPreview> SoundContainerPreview;
+
+		// A registration RegisterSoundContainerRules made: the action type or the UStruct that declares its container, the
+		// path from it to the container, and its consumer's rules.
+		struct FSoundContainerRulesRegistration
+		{
+			TWeakObjectPtr<const UStruct> HolderStruct;
+			FName ContainerPath;
+			const FSoundContainerRules* Rules = nullptr;
+		};
+		TArray<FSoundContainerRulesRegistration> SoundContainerRulesRegistrations;
 		TSharedPtr<FGraphPanelPinFactory> PinFactory;
 	};
 } // namespace UE::Subsonic::Editor

@@ -119,7 +119,7 @@ namespace UE::Subsonic
 
 		// Game thread, before any relay command reaches the generator: the level, pitch and filter values of the sound's own,
 		// which every Volume, PitchShift, HighpassCutoff and LowpassCutoff after it stacks with (see
-		// SoundContainer::StackDecibels and its siblings).
+		// UE::SoundContainer::StackDecibels and its siblings).
 		void SetStackedValues(const FSoundContainerEntryPlaybackData& InStackedValues);
 
 		// Render thread, via the relay. A set ReleaseTimeOverride replaces ReleaseTime for this stop.

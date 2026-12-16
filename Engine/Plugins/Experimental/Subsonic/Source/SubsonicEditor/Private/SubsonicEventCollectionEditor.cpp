@@ -8,6 +8,7 @@
 #include "AudioDeviceHandle.h"
 #include "AudioDeviceManager.h"
 #include "CoreGlobals.h"
+#include "DragAndDrop/DecoratedDragDropOp.h"
 #include "Editor/EditorEngineDelegates.h"
 #include "Editor/Transactor.h"
 #include "Engine/Engine.h"
@@ -137,6 +138,26 @@ namespace UE::Subsonic::Editor
 
 	namespace EventCollectionEditorPrivate
 	{
+		// Shows Reason on the dragged operation's tooltip with the error icon, as the action cards do for a drop they refuse,
+		// or restores the operation's own tooltip while Reason is empty.
+		void SetDropRefusalTooltip(const FDragDropEvent& DragDropEvent, const FText& Reason)
+		{
+			const TSharedPtr<FDecoratedDragDropOp> Operation = DragDropEvent.GetOperationAs<FDecoratedDragDropOp>();
+			if (!Operation.IsValid())
+			{
+				return;
+			}
+
+			if (Reason.IsEmpty())
+			{
+				Operation->ResetToDefaultToolTip();
+			}
+			else
+			{
+				Operation->SetToolTip(Reason, FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error")));
+			}
+		}
+
 		// The names of Definition's own collection parameters, names (see SubsonicDataStoreHandle.h) left out.
 		TSet<FName> GetLocalParameterNames(const Core::FSubsonicEventCollectionDefinition& Definition)
 		{
@@ -431,6 +452,10 @@ namespace UE::Subsonic::Editor
 			RowStyle = &FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("TableView.Row");
 		}
 
+		// Whether the row shows its event view's refusal on the drag over it (see
+		// ISubsonicActionEventViewCustomization::GetRowDropRefusal), which it takes back as the drag leaves.
+		const TSharedRef<bool> bIsShowingDropRefusal = MakeShared<bool>(false);
+
 		return SNew(SHandleVariantTableRow, TableView)
 		.Style(RowStyle)
 		.OnDragDetected_Lambda([this, HandleVariant](const FGeometry& Geometry, const FPointerEvent& MouseEvent)
@@ -450,8 +475,35 @@ namespace UE::Subsonic::Editor
 			}
 			return FReply::Unhandled();
 		})
-		.OnCanAcceptDrop(this, &FEventCollectionEditor::HandleRow_CanAcceptDrop)
-		.OnAcceptDrop(this, &FEventCollectionEditor::HandleRow_AcceptDrop);
+		.OnCanAcceptDrop_Lambda([this, bIsShowingDropRefusal](const FDragDropEvent& DragDropEvent, EItemDropZone InitZone, TSharedPtr<FHandleVariant> TargetVariant)
+		{
+			const TOptional<EItemDropZone> Zone = HandleRow_CanAcceptDrop(DragDropEvent, InitZone, TargetVariant);
+
+			// If the row's event view refuses a drag that is not a reorder, then the drag says why while it is over the row,
+			// since a row with no body, such as a Play action's in the MetaSound kind, has nothing else to say it.
+			const TSharedPtr<FDragDropOperation> Operation = DragDropEvent.GetOperation();
+			const bool bIsViewDrag = !Zone.IsSet() && TargetVariant.IsValid() && Operation.IsValid() && !Operation->IsOfType<FActionDragDropOp>()
+				&& IsActionEventViewActive(*TargetVariant) && !TargetVariant->GetCustomizationContext().bIsReadOnly;
+			const FText Refusal = bIsViewDrag
+				? TargetVariant->GetCustomization()->GetRowDropRefusal(DragDropEvent, TargetVariant->GetCustomizationContext())
+				: FText::GetEmpty();
+			if (!Refusal.IsEmpty() || *bIsShowingDropRefusal)
+			{
+				SetDropRefusalTooltip(DragDropEvent, Refusal);
+				*bIsShowingDropRefusal = !Refusal.IsEmpty();
+			}
+
+			return Zone;
+		})
+		.OnAcceptDrop(this, &FEventCollectionEditor::HandleRow_AcceptDrop)
+		.OnDragLeave_Lambda([bIsShowingDropRefusal](const FDragDropEvent& DragDropEvent)
+		{
+			if (*bIsShowingDropRefusal)
+			{
+				SetDropRefusalTooltip(DragDropEvent, FText::GetEmpty());
+				*bIsShowingDropRefusal = false;
+			}
+		});
 	}
 
 	TOptional<EItemDropZone> FEventCollectionEditor::HandleRow_CanAcceptDrop(const FDragDropEvent& DragDropEvent, EItemDropZone InitZone, TSharedPtr<FHandleVariant> TargetVariant) const
@@ -854,9 +906,9 @@ namespace UE::Subsonic::Editor
 					]
 				];
 
-				// If the action plays from a sound container, then its sentence ends with the button that binds the whole
-				// container, in either view, shown as a knob's is: while the header line is hovered, and always while the
-				// container is bound.
+				// If the action plays a sound container or a MetaSound, then its sentence ends with the button that binds what it
+				// plays, the whole container or the MetaSound, in either view, shown as a knob's is: while the header line is
+				// hovered, and always while it is bound.
 				if (CurrentActionStruct && SoundContainer::FindConsumer(*CurrentActionStruct))
 				{
 					ActionNameBox->AddSlot()
@@ -864,7 +916,7 @@ namespace UE::Subsonic::Editor
 					.AutoWidth()
 					.Padding(0.f, 0.f, 5.0f, 0.f)
 					[
-						SSubsonicPlayActionCard::MakeContainerBindButton(Context, IsHeaderLineHovered)
+						SSubsonicPlayActionCard::MakeSourceBindButton(Context, IsHeaderLineHovered)
 					];
 				}
 
@@ -4946,8 +4998,8 @@ namespace UE::Subsonic::Editor
 		}
 
 		// Inspector -> card. An edit that changes what an inspected card's rows are built from (an array
-		// element added, removed or replaced, a new Sound, a mode such as Play Source's Sound or Selector,
-		// whether an enum or an instanced struct's type) regenerates the row. The collection's own PostEditChangeChainProperty has already pruned and
+		// element added, removed or replaced, a new wave, a mode such as Play Source's Single or Selector,
+		// whether an enum or an instanced struct's type, such as the kind of sound a Play Source plays) regenerates the row. The collection's own PostEditChangeChainProperty has already pruned and
 		// rebound by now, so only the view follows. Other value sets need nothing: card widgets re-read the
 		// action every frame, and nothing inside a parameter store shapes a card's rows.
 		const EPropertyChangeType::Type StructuralChangeTypes = EPropertyChangeType::ArrayAdd

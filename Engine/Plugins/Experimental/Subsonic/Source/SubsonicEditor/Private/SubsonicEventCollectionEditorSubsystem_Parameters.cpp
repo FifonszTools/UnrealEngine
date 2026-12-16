@@ -18,6 +18,7 @@
 #include "SubsonicEventCollectionObjects.h"
 #include "SubsonicParameterBagSchema.h"
 #include "SubsonicParameterStore.h"
+#include "SoundContainerEditorHooks.h"
 #include "SubsonicPlayActionEventViewCustomization.h"
 #include "SubsonicSoundContainer.h"
 #include "UObject/UObjectIterator.h"
@@ -581,7 +582,7 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemPrivate
 	void ConformSoundContainerValue(const FProperty& Property, void* Value)
 	{
 		const bool bIsSoundContainer = GetStructType(&Property) == FSoundContainer::StaticStruct();
-		const FSoundContainerRules* SoundRules = Editor::PlayActionCardModel::GetConsumerWithoutAction().Rules;
+		const FSoundContainerRules* SoundRules = &UE::SoundContainer::Editor::GetDefaultRules();
 		if (bIsSoundContainer && SoundRules)
 		{
 			FSoundContainer* Sounds = static_cast<FSoundContainer*>(Value);

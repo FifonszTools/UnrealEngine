@@ -145,6 +145,12 @@ namespace UE::Subsonic
 		UE_INTERNAL bool PlaySound(const FExecutorScopeKey& InKey, FName Name, USoundWave& Sound, const FGeneratorSourceParameterStore& Params, const FGeneratorSourceTrigger& Trigger,
 			const FSoundContainerEntryPlaybackData* StackedValues = nullptr, const FSoundContainerPlay* ContainerPlay = nullptr);
 
+		// The sound PlaySound builds a generator for from Asset: a plain wave, which a wave player plays, or a MetaSound
+		// Source, which builds its own generator. Null for any other asset, such as a MetaSound Patch, since MetasoundEngine
+		// builds a generator from a MetaSound Source only. If PlaySound learns to build one from a patch, then this and the
+		// generator creation in PlaySound change together.
+		UE_INTERNAL static USoundWave* FindPlayableSound(UObject& Asset);
+
 		UE_INTERNAL UE_API void SetParameters(const FExecutorScopeKey& InKey, FName SourceName, FGeneratorSourceParameterStore Params);
 
 		// Frees the mixer generator sources of the name's sounds that finished, as PlaySound does before it counts, and

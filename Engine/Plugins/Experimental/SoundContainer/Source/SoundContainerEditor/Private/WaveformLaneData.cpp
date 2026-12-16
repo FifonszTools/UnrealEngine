@@ -7,7 +7,7 @@
 #include "Math/UnrealMathUtility.h"
 #include "SampledSequenceDrawingUtils.h"
 
-namespace UE::Subsonic::Editor
+namespace UE::SoundContainer::Editor
 {
 	namespace WaveformLaneDataPrivate
 	{
@@ -305,4 +305,4 @@ namespace UE::Subsonic::Editor
 		const bool bTakesStart = FromStartPixels < FromEndPixels || (FromStartPixels == FromEndPixels && LocalPosition.X <= StartX);
 		return bTakesStart ? EWaveformLaneHandle::WindowStart : EWaveformLaneHandle::WindowEnd;
 	}
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "SubsonicSoundContainerCustomization.h"
+#include "SoundContainerCustomization.h"
 
 #include "Algo/AllOf.h"
 #include "AssetRegistry/AssetData.h"
@@ -21,15 +21,15 @@
 #include "PropertyCustomizationHelpers.h"
 #include "PropertyHandle.h"
 #include "Sound/SoundWave.h"
-#include "SSubsonicSoundContainerWidgets.h"
+#include "SSoundContainerWidgets.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/ISlateStyle.h"
 #include "Styling/SlateColor.h"
 #include "Styling/SlateStyleRegistry.h"
-#include "SubsonicPlayActionEventViewCustomization.h"
-#include "SubsonicSoundContainer.h"
-#include "SubsonicSoundContainerEditSource.h"
+#include "SoundContainer.h"
+#include "SoundContainerCardModel.h"
+#include "SoundContainerEditSource.h"
 #include "Textures/SlateIcon.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -42,10 +42,10 @@
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
-#define LOCTEXT_NAMESPACE "SubsonicSoundContainerCustomization"
+#define LOCTEXT_NAMESPACE "SoundContainerCustomization"
 
 
-namespace UE::Subsonic::Editor
+namespace UE::SoundContainer::Editor
 {
 	namespace SoundContainerCustomizationPrivate
 	{
@@ -58,8 +58,8 @@ namespace UE::Subsonic::Editor
 
 		const FSlateBrush* GetBrush(FName Name)
 		{
-			const ISlateStyle* Style = FSlateStyleRegistry::FindSlateStyle("SubsonicStyle");
-			ensureMsgf(Style, TEXT("Missing slate style 'SubsonicStyle'"));
+			const ISlateStyle* Style = FSlateStyleRegistry::FindSlateStyle("SoundContainerStyle");
+			ensureMsgf(Style, TEXT("Missing slate style 'SoundContainerStyle'"));
 			return Style ? Style->GetBrush(Name) : FAppStyle::GetNoBrush();
 		}
 
@@ -69,21 +69,34 @@ namespace UE::Subsonic::Editor
 			return Sounds.SoundData.IsValidIndex(EntryIndex) ? Sounds.SoundData[EntryIndex].SoundWave.ToSoftObjectPath() : FSoftObjectPath();
 		}
 
-		// Whether the rows built for the first of Containers fit every one, as each edit writes to all of them: the same kind
-		// of mode, a selector's entries as many, and Sound mode's one sound the same, which its picker shows.
+		// Whether the rows built for the first of Containers fit every one, as each edit writes to all of them: the
+		// same kind of mode, and the same sounds, which the pickers show: Single mode's one, and each entry's of a
+		// selector, whose entries are as many in each.
 		bool AreLaidOutAlike(TConstArrayView<FSoundContainer*> Containers)
 		{
 			const FSoundContainer& First = *Containers[0];
 			const bool bIsSelector = First.IsMode<FSoundContainerMode_Selector>();
-			return Algo::AllOf(Containers, [&First, bIsSelector](const FSoundContainer* Sounds)
+			const int32 NumShown = bIsSelector ? First.SoundData.Num() : 1;
+			return Algo::AllOf(Containers, [&First, bIsSelector, NumShown](const FSoundContainer* Sounds)
 			{
-				return Sounds->IsMode<FSoundContainerMode_Selector>() == bIsSelector
-					&& (bIsSelector ? Sounds->SoundData.Num() == First.SoundData.Num() : GetEntryWavePath(*Sounds, 0) == GetEntryWavePath(First, 0));
+				if (Sounds->IsMode<FSoundContainerMode_Selector>() != bIsSelector || (bIsSelector && Sounds->SoundData.Num() != NumShown))
+				{
+					return false;
+				}
+
+				for (int32 EntryIndex = 0; EntryIndex < NumShown; ++EntryIndex)
+				{
+					if (GetEntryWavePath(*Sounds, EntryIndex) != GetEntryWavePath(First, EntryIndex))
+					{
+						return false;
+					}
+				}
+				return true;
 			});
 		}
 
-		// Whether the entry at EntryIndex names a plain wave, which has a lane: read from the wave while it is loaded, and from
-		// its class in the asset registry while it is not, so a check made every frame loads nothing.
+		// Whether the entry at EntryIndex names an exact wave, which has a lane: read from the wave while it is loaded,
+		// and from its class in the asset registry while it is not, so a check made every frame loads nothing.
 		bool NamesPlainWave(const FSoundContainer& Sounds, int32 EntryIndex)
 		{
 			if (!Sounds.SoundData.IsValidIndex(EntryIndex) || Sounds.SoundData[EntryIndex].SoundWave.IsNull())
@@ -94,9 +107,9 @@ namespace UE::Subsonic::Editor
 			const TSoftObjectPtr<USoundWave>& Wave = Sounds.SoundData[EntryIndex].SoundWave;
 			if (const USoundWave* ResidentWave = Wave.Get())
 			{
-				return PlayActionCardModel::ResolveSoundKind(ResidentWave) == PlayActionCardModel::ESoundKind::Wave;
+				return UE::SoundContainer::CanHoldWave(*ResidentWave);
 			}
-			return PlayActionCardModel::IsWaveAsset(IAssetRegistry::GetChecked().GetAssetByObjectPath(Wave.ToSoftObjectPath()));
+			return CardModel::IsWaveAsset(IAssetRegistry::GetChecked().GetAssetByObjectPath(Wave.ToSoftObjectPath()));
 		}
 
 		// The assets that hold the objects PropertyHandle edits, which a picker's asset reference filter weighs a pick against.
@@ -163,7 +176,7 @@ namespace UE::Subsonic::Editor
 				SLATE_DEFAULT_SLOT(FArguments, Content)
 			SLATE_END_ARGS()
 
-			void Construct(const FArguments& InArgs, const TSharedRef<SSubsonicSoundContainerLane>& InLane)
+			void Construct(const FArguments& InArgs, const TSharedRef<SSoundContainerLane>& InLane)
 			{
 				Lane = InLane;
 				ChildSlot
@@ -179,7 +192,7 @@ namespace UE::Subsonic::Editor
 
 			virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
 			{
-				const TSharedPtr<SSubsonicSoundContainerLane> PinnedLane = Lane.Pin();
+				const TSharedPtr<SSoundContainerLane> PinnedLane = Lane.Pin();
 				if (InKeyEvent.GetKey() != EKeys::SpaceBar || InKeyEvent.IsRepeat() || !PinnedLane.IsValid() || IsTextFocused(InKeyEvent.GetUserIndex()))
 				{
 					return FReply::Unhandled();
@@ -205,18 +218,18 @@ namespace UE::Subsonic::Editor
 				return FocusedWidget.IsValid() && (FocusedWidget->GetType() == EditableTextType || FocusedWidget->GetType() == MultiLineEditableTextType);
 			}
 
-			TWeakPtr<SSubsonicSoundContainerLane> Lane;
+			TWeakPtr<SSoundContainerLane> Lane;
 		};
 
 		// The lane of the entry at EntryIndex beside its bank of knobs, and a Close button, for Window. Window closes once
 		// Source no longer finds its container, as when the panel that opened it is rebuilt or closed.
 		TSharedRef<SWidget> MakeLaneDialogContent(const TSharedRef<FSoundContainerEditSource>& Source, const int32 EntryIndex, const USoundWave& Wave, const bool bIsSelector, const TSharedRef<SWindow>& Window)
 		{
-			// Sound mode's one entry plays with the shared values, which its bank shows beside its own; a selector wave's bank
-			// shows its own, which stack on the shared values the details panel shows.
-			const ESoundContainerKnobBank Bank = bIsSelector ? ESoundContainerKnobBank::Entry : ESoundContainerKnobBank::Sound;
+			// Single mode's one entry plays with the shared values, which its bank shows beside its own; a selector
+			// wave's bank shows its own, which stack on the shared values the details panel shows.
+			const ESoundContainerKnobBank Bank = bIsSelector ? ESoundContainerKnobBank::Entry : ESoundContainerKnobBank::Single;
 			const TWeakPtr<SWindow> WeakWindow = Window;
-			TSharedPtr<SSubsonicSoundContainerLane> Lane;
+			TSharedPtr<SSoundContainerLane> Lane;
 			const TSharedRef<SBorder> Panel = SNew(SBorder)
 				.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 				.Padding(12.0f)
@@ -226,8 +239,8 @@ namespace UE::Subsonic::Editor
 					.AutoHeight()
 					[
 						SNew(SHorizontalBox)
-						// The wave's lane, as the card's Sound mode lane sits: in a slot under its name and length, stretched to the
-						// bank's height.
+						// The wave's lane, as the card's Single mode lane sits: in a slot under its name and length,
+						// stretched to the bank's height.
 						+ SHorizontalBox::Slot()
 						.FillWidth(1.0f)
 						[
@@ -235,7 +248,7 @@ namespace UE::Subsonic::Editor
 							.MinDesiredWidth(LaneDialogLaneWidth)
 							[
 								SNew(SBorder)
-								.BorderImage(GetBrush("SubsonicEventCollection.SlotCard"))
+								.BorderImage(GetBrush("SoundContainerEditor.SlotCard"))
 								.Padding(8.0f)
 								[
 									SNew(SVerticalBox)
@@ -266,7 +279,7 @@ namespace UE::Subsonic::Editor
 									+ SVerticalBox::Slot()
 									.FillHeight(1.0f)
 									[
-										SAssignNew(Lane, SSubsonicSoundContainerLane, Source, Wave)
+										SAssignNew(Lane, SSoundContainerLane, Source, Wave)
 										.EntryIndex(EntryIndex)
 										.Height(LaneDialogLaneHeight)
 										.LoopTogglePlace(SoundContainerWidgets::ELoopTogglePlace::LaneDialog)
@@ -279,7 +292,7 @@ namespace UE::Subsonic::Editor
 						.VAlign(VAlign_Center)
 						.Padding(12.0f, 0.0f, 0.0f, 0.0f)
 						[
-							SNew(SSubsonicSoundContainerKnobBank, Source)
+							SNew(SSoundContainerKnobBank, Source)
 							.Bank(Bank)
 							.EntryIndex(EntryIndex)
 						]
@@ -313,7 +326,7 @@ namespace UE::Subsonic::Editor
 			const TSharedRef<int32> MissedChecks = MakeShared<int32>(0);
 			Content->RegisterActiveTimer(0.25f, FWidgetActiveTimerDelegate::CreateLambda([Source, WeakWindow, MissedChecks](double, float)
 			{
-				if (Source->FindCardAction().IsSet())
+				if (Source->FindContainerView().IsSet())
 				{
 					*MissedChecks = 0;
 					return EActiveTimerReturnType::Continue;
@@ -333,13 +346,13 @@ namespace UE::Subsonic::Editor
 			return Content;
 		}
 
-		// Shows in Window the lane of the entry at EntryIndex of Source's container, titled with ContainerName and the wave's
-		// name. Returns the content, which takes the keyboard focus, or null, touching nothing, for an entry with no plain wave,
-		// which has no lane.
+		// Shows in Window the lane of the entry at EntryIndex of Source's container, titled with ContainerName and the
+		// wave's name. Returns the content, which takes the keyboard focus, or null, touching nothing, for an entry
+		// with no exact wave, which has no lane.
 		TSharedPtr<SWidget> FillLaneDialog(const TSharedRef<SWindow>& Window, const TSharedRef<FSoundContainerEditSource>& Source, const int32 EntryIndex, const FText& ContainerName)
 		{
-			const TOptional<PlayActionCardModel::FCardAction> Action = Source->FindCardAction();
-			const USoundWave* Wave = Action ? PlayActionCardModel::GetEntryWave(*Action, EntryIndex) : nullptr;
+			const TOptional<CardModel::FContainerView> View = Source->FindContainerView();
+			const USoundWave* Wave = View ? CardModel::GetEntryWave(*View, EntryIndex) : nullptr;
 			if (!Wave)
 			{
 				return nullptr;
@@ -349,7 +362,7 @@ namespace UE::Subsonic::Editor
 			Window->SetTitle(ContainerName.IsEmpty() ? WaveName : FText::Format(LOCTEXT("LaneDialogTitle", "{0}: {1}"), ContainerName, WaveName));
 
 			// The content takes the keyboard focus, so the space bar plays and stops the lane's wave.
-			const TSharedRef<SWidget> Content = MakeLaneDialogContent(Source, EntryIndex, *Wave, Action->Sounds.IsMode<FSoundContainerMode_Selector>(), Window);
+			const TSharedRef<SWidget> Content = MakeLaneDialogContent(Source, EntryIndex, *Wave, View->Sounds.IsMode<FSoundContainerMode_Selector>(), Window);
 			Window->SetContent(Content);
 			Window->SetWidgetToFocusOnActivate(Content);
 			return Content;
@@ -408,7 +421,7 @@ namespace UE::Subsonic::Editor
 			SNew(SComboButton)
 			.IsEnabled(IsEditableAttribute)
 			.OnGetMenuContent(FOnGetContent::CreateSP(this, &FSoundContainerCustomization::MakeModeMenu))
-			.ToolTipText(LOCTEXT("ModeTooltip", "How a play picks the wave it plays: the one Sound, or one of several Waves by a selection rule."))
+			.ToolTipText(LOCTEXT("ModeTooltip", "How a play picks the wave it plays: Single plays the one Sound, and a selection rule picks one of several Waves."))
 			.ButtonContent()
 			[
 				SNew(STextBlock)
@@ -419,8 +432,7 @@ namespace UE::Subsonic::Editor
 
 		if (const TSharedPtr<IPropertyHandle> PlaybackModeHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FSoundContainer, PlaybackMode)))
 		{
-			ChildBuilder.AddProperty(PlaybackModeHandle.ToSharedRef())
-				.Visibility(TAttribute<EVisibility>::CreateSP(this, &FSoundContainerCustomization::GetPlaybackModeVisibility));
+			ChildBuilder.AddProperty(PlaybackModeHandle.ToSharedRef());
 		}
 
 		// The rows follow the mode as it stood when they were built (see RequestRefresh). Each writes to every container shown,
@@ -447,12 +459,6 @@ namespace UE::Subsonic::Editor
 
 	void FSoundContainerCustomization::AddSoundRows(IDetailChildrenBuilder& ChildBuilder)
 	{
-		// Loaded as the rows are built, as the card loads it, since the rows that hide for a MetaSound read only a loaded sound.
-		if (const TOptional<PlayActionCardModel::FCardAction> Action = Source->FindCardAction())
-		{
-			PlayActionCardModel::LoadSound(*Action);
-		}
-
 		const FText SoundRowName = LOCTEXT("SoundRowName", "Sound");
 		ChildBuilder.AddCustomRow(SoundRowName)
 		.NameContent()
@@ -475,7 +481,7 @@ namespace UE::Subsonic::Editor
 				.IsEnabled(TAttribute<bool>::CreateSP(this, &FSoundContainerCustomization::IsEditable))
 				.ObjectPath(TAttribute<FString>::CreateSP(this, &FSoundContainerCustomization::GetSoundPath))
 				.OnObjectChanged(FOnSetObject::CreateSP(this, &FSoundContainerCustomization::OnSoundPicked))
-				.OnShouldFilterAsset_Static(&SoundContainerWidgets::ShouldFilterSoundAsset)
+				.OnShouldFilterAsset_Static(&SoundContainerWidgets::ShouldFilterWaveAsset)
 				.OwnerAssetDataArray(StructPropertyHandle.IsValid() ? SoundContainerCustomizationPrivate::GetOwnerAssets(*StructPropertyHandle) : TArray<FAssetData>())
 				.ThumbnailPool(ThumbnailPool)
 			]
@@ -488,10 +494,9 @@ namespace UE::Subsonic::Editor
 			]
 		];
 
-		// The level, pitch and filters Sound mode plays with. The one entry's window, fades and release show only on its lane,
-		// beside the wave they are times in. None for a MetaSound, which plays with its own parameters.
+		// The level, pitch and filters Single mode plays with. The one entry's window, fades and release show only on
+		// its lane, beside the wave they are times in.
 		FDetailWidgetRow& LevelsRow = ChildBuilder.AddCustomRow(LOCTEXT("SoundLevelsRowFilter", "Levels"));
-		LevelsRow.Visibility(TAttribute<EVisibility>::CreateSP(this, &FSoundContainerCustomization::GetSoundBankVisibility));
 		FillBankRow(LevelsRow,
 			LOCTEXT("SoundLevelsRowName", "Levels"),
 			LOCTEXT("SoundValuesRowTooltip", "The level, pitch and filters the sound plays with. Its window, fades and release are on its lane: open it with the button beside the Sound."),
@@ -517,7 +522,7 @@ namespace UE::Subsonic::Editor
 	void FSoundContainerCustomization::OnGenerateWaveEntry(TSharedRef<IPropertyHandle> EntryHandle, int32 Index, IDetailChildrenBuilder& ChildBuilder)
 	{
 		// Closed until opened, so a long selector shows one row per wave. The element's own button inserts, duplicates or
-		// deletes the entry, as no binding names an entry of a container no action holds.
+		// deletes the entry, as no binding names an entry of a container a details panel shows.
 		const FText EntryName = FText::Format(LOCTEXT("WaveEntryName", "Wave {0}"), Index);
 		IDetailGroup& Group = ChildBuilder.AddGroup(FName(*FString::Printf(TEXT("Wave%d"), Index)), EntryName);
 		Group.HeaderRow()
@@ -545,7 +550,8 @@ namespace UE::Subsonic::Editor
 					return false;
 				})
 				.OnObjectChanged(FOnSetObject::CreateSP(this, &FSoundContainerCustomization::OnEntryWavePicked, Index))
-				.OnShouldFilterAsset_Static(&SoundContainerWidgets::ShouldFilterSelectorAsset)
+				.OnShouldFilterAsset_Static(&SoundContainerWidgets::ShouldFilterWaveAsset)
+				.OwnerAssetDataArray(StructPropertyHandle.IsValid() ? SoundContainerCustomizationPrivate::GetOwnerAssets(*StructPropertyHandle) : TArray<FAssetData>())
 				.ThumbnailPool(ThumbnailPool)
 			]
 			+ SHorizontalBox::Slot()
@@ -590,7 +596,7 @@ namespace UE::Subsonic::Editor
 			SNew(SBox)
 			.Padding(FMargin(0.0f, 4.0f))
 			[
-				SNew(SSubsonicSoundContainerKnobBank, Source.ToSharedRef())
+				SNew(SSoundContainerKnobBank, Source.ToSharedRef())
 				.Bank(Bank)
 				.EntryIndex(EntryIndex)
 			]
@@ -608,7 +614,7 @@ namespace UE::Subsonic::Editor
 			.IsEnabled_Lambda([WeakSource = Source.ToWeakPtr(), EntryIndex]()
 			{
 				// The lane draws one wave, and its knobs reach as far as that wave runs, so every container shown names the same
-				// plain wave at the entry.
+				// exact wave at the entry.
 				const TSharedPtr<FPropertySoundContainerSource> PinnedSource = WeakSource.Pin();
 				const TArray<FSoundContainer*> Containers = PinnedSource.IsValid() ? PinnedSource->GetContainers() : TArray<FSoundContainer*>();
 				return !Containers.IsEmpty() && SoundContainerCustomizationPrivate::NamesPlainWave(*Containers[0], EntryIndex)
@@ -624,7 +630,7 @@ namespace UE::Subsonic::Editor
 			}))
 			[
 				SNew(SImage)
-				.Image(SoundContainerCustomizationPrivate::GetBrush("SubsonicEditor.LaneEditor"))
+				.Image(SoundContainerCustomizationPrivate::GetBrush("SoundContainerEditor.LaneEditor"))
 				.DesiredSizeOverride(FVector2D(16.0f, 16.0f))
 				.ColorAndOpacity(FSlateColor::UseForeground())
 			];
@@ -636,8 +642,8 @@ namespace UE::Subsonic::Editor
 	{
 		FMenuBuilder MenuBuilder(true /*bInShouldCloseWindowAfterMenuSelection*/, nullptr);
 
-		TArray<const UScriptStruct*> ModeTypes = { FSoundContainerMode_Sound::StaticStruct() };
-		ModeTypes.Append(PlayActionCardModel::GetSelectorRuleTypes());
+		TArray<const UScriptStruct*> ModeTypes = { FSoundContainerMode_Single::StaticStruct() };
+		ModeTypes.Append(CardModel::GetSelectorRuleTypes());
 		for (const UScriptStruct* ModeType : ModeTypes)
 		{
 			MenuBuilder.AddMenuEntry(
@@ -727,18 +733,6 @@ namespace UE::Subsonic::Editor
 		return Containers.IsEmpty() ? FString() : SoundContainerCustomizationPrivate::GetEntryWavePath(*Containers[0], EntryIndex).ToString();
 	}
 
-	EVisibility FSoundContainerCustomization::GetSoundBankVisibility() const
-	{
-		const TOptional<PlayActionCardModel::FCardAction> Action = Source.IsValid() ? Source->FindCardAction() : TOptional<PlayActionCardModel::FCardAction>();
-		return Action && PlayActionCardModel::HasCard(*Action) ? EVisibility::Visible : EVisibility::Collapsed;
-	}
-
-	EVisibility FSoundContainerCustomization::GetPlaybackModeVisibility() const
-	{
-		const TOptional<PlayActionCardModel::FCardAction> Action = Source.IsValid() ? Source->FindCardAction() : TOptional<PlayActionCardModel::FCardAction>();
-		return !Action || PlayActionCardModel::GetPlaybackMode(*Action).IsSet() ? EVisibility::Visible : EVisibility::Collapsed;
-	}
-
 	bool FSoundContainerCustomization::IsEditable() const
 	{
 		return Source.IsValid() && !Source->IsReadOnly();
@@ -797,16 +791,16 @@ namespace UE::Subsonic::Editor
 
 		if (const TUniquePtr<ISoundContainerEdit> Edit = Source.BeginEdit(LOCTEXT("SetSoundModeTransaction", "Set Sound Mode")))
 		{
-			Edit->Write([&ModeType](FSoundContainer& Sounds, const PlayActionCardModel::FCardAction& Action)
+			Edit->Write([&ModeType](FSoundContainer& Sounds, const CardModel::FContainerView& View)
 			{
-				PlayActionCardModel::SwitchMode(Action, Sounds, ModeType);
+				CardModel::SwitchMode(View, Sounds, ModeType);
 			}, ESoundContainerEditStep::Final);
 		}
 	}
 
 	void FSoundContainerCustomization::SetSound(const FPropertySoundContainerSource& Source, USoundWave* Sound)
 	{
-		if (!PlayActionCardModel::CanPlaySound(Sound))
+		if (Sound && !UE::SoundContainer::CanHoldWave(*Sound))
 		{
 			return;
 		}
@@ -816,7 +810,7 @@ namespace UE::Subsonic::Editor
 		const TArray<FSoundContainer*> Containers = Source.GetContainers();
 		const bool bIsHeld = Algo::AllOf(Containers, [&SoundPath](const FSoundContainer* Sounds)
 		{
-			return Sounds->IsMode<FSoundContainerMode_Sound>() && Sounds->SoundData.Num() <= 1
+			return Sounds->IsMode<FSoundContainerMode_Single>() && Sounds->SoundData.Num() <= 1
 				&& SoundContainerCustomizationPrivate::GetEntryWavePath(*Sounds, 0) == SoundPath;
 		});
 		if (Containers.IsEmpty() || bIsHeld)
@@ -826,16 +820,16 @@ namespace UE::Subsonic::Editor
 
 		if (const TUniquePtr<ISoundContainerEdit> Edit = Source.BeginEdit(LOCTEXT("SetSoundTransaction", "Set Sound")))
 		{
-			Edit->Write([Sound](FSoundContainer& Sounds, const PlayActionCardModel::FCardAction&)
+			Edit->Write([Sound](FSoundContainer& Sounds, const CardModel::FContainerView& View)
 			{
-				PlayActionCardModel::ApplySound(Sounds, Sound);
+				CardModel::ApplySound(View, Sounds, Sound);
 			}, ESoundContainerEditStep::Final);
 		}
 	}
 
 	void FSoundContainerCustomization::SetEntryWave(const FPropertySoundContainerSource& Source, const int32 EntryIndex, USoundWave* Wave)
 	{
-		if (Wave && PlayActionCardModel::ResolveSoundKind(Wave) != PlayActionCardModel::ESoundKind::Wave)
+		if (Wave && !UE::SoundContainer::CanHoldWave(*Wave))
 		{
 			return;
 		}
@@ -853,9 +847,9 @@ namespace UE::Subsonic::Editor
 
 		if (const TUniquePtr<ISoundContainerEdit> Edit = Source.BeginEdit(LOCTEXT("ReplaceWaveTransaction", "Replace Wave")))
 		{
-			Edit->Write([EntryIndex, Wave](FSoundContainer& Sounds, const PlayActionCardModel::FCardAction& Action)
+			Edit->Write([EntryIndex, Wave](FSoundContainer& Sounds, const CardModel::FContainerView& View)
 			{
-				PlayActionCardModel::WriteEntryWave(Action, Sounds, EntryIndex, Wave);
+				CardModel::WriteEntryWave(View, Sounds, EntryIndex, Wave);
 			}, ESoundContainerEditStep::Final);
 		}
 	}
@@ -932,8 +926,8 @@ namespace UE::Subsonic::Editor
 			return;
 		}
 
-		// The window keeps its place, and the keyboard focus if it had it. An entry the edit left with no plain wave, as after
-		// undoing the wave's pick, has no lane to show.
+		// The window keeps its place, and the keyboard focus if it had it. An entry the edit left with no exact wave,
+		// as after undoing the wave's pick, has no lane to show.
 		const bool bHadFocus = FSlateApplication::Get().GetActiveTopLevelWindow() == Window;
 		const TSharedPtr<SWidget> Content = FillLaneDialog(Window.ToSharedRef(), Source.ToSharedRef(), Target.EntryIndex, Target.ContainerName);
 		if (!Content.IsValid())
@@ -948,6 +942,6 @@ namespace UE::Subsonic::Editor
 			FSlateApplication::Get().SetAllUserFocus(Content.ToSharedRef(), EFocusCause::SetDirectly);
 		}
 	}
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor
 
 #undef LOCTEXT_NAMESPACE

@@ -34,7 +34,7 @@ namespace UE::Subsonic::Editor::Test
 		const FName HitEventName = "Hit";
 		const FName GainName = "Gain";
 		const FName FootstepsName = "Footsteps";
-		const FName VolumePath = "Context.Sounds.SoundData[0].EntryData.Volume";
+		const FName VolumePath = "Context.Sound.Container.SoundData[0].EntryData.Volume";
 		const FName PermissionOwner = "SubsonicEventCollectionEditorSubsystemStructureTest";
 		const TCHAR* TestFolder = TEXT("/Game/SubsonicEventCollectionEditorSubsystemStructureTest");
 		const TCHAR* HiddenFolder = TEXT("/Game/SubsonicEventCollectionEditorSubsystemStructureTest/Hidden");

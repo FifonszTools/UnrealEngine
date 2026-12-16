@@ -8,10 +8,12 @@
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
 #include "Math/UnrealMathUtility.h"
+#include "Misc/DataValidation.h"
 #include "Misc/StringBuilder.h"
 #include "Sound/SoundWave.h"
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/PropertyBag.h"
+#include "SubsonicBindingUtils.h"
 #include "SubsonicBuiltInParameters.h"
 #include "SubsonicEventCollection.h"
 #include "SubsonicGeneratorSourceParameterStore.h"
@@ -21,15 +23,10 @@
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UnrealType.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(SubsonicSoundContainer)
-
 namespace UE::Subsonic
 {
 	namespace SoundContainerPrivate
 	{
-		// Deep enough for any action's layout; stops a struct that holds an instanced struct of its own type.
-		constexpr int32 MaxSearchDepth = 16;
-
 		// Each registered consumer by its action type's path (see SoundContainer::RegisterConsumer), which a type Live Coding
 		// reinstances keeps. Game thread only.
 		TMap<FTopLevelAssetPath, FSoundContainerConsumer>& GetConsumers()
@@ -37,413 +34,10 @@ namespace UE::Subsonic
 			static TMap<FTopLevelAssetPath, FSoundContainerConsumer> Consumers;
 			return Consumers;
 		}
-
-		// The wave Entry names, loaded if it is not yet. Null when it names none or the load fails.
-		USoundWave* LoadEntryWave(const FSoundContainerEntry& Entry)
-		{
-			return Entry.SoundWave.IsNull() ? nullptr : Entry.SoundWave.LoadSynchronous();
-		}
-
-		void VisitStruct(const UStruct& Struct, const void* Memory, TFunctionRef<void(const FSoundContainer&)> Func, int32 Depth);
-
-		void VisitValue(const FProperty& Property, const void* Value, TFunctionRef<void(const FSoundContainer&)> Func, int32 Depth)
-		{
-			if (const FStructProperty* StructProperty = CastField<FStructProperty>(&Property))
-			{
-				if (StructProperty->Struct == FSoundContainer::StaticStruct())
-				{
-					Func(*static_cast<const FSoundContainer*>(Value));
-				}
-				else if (StructProperty->Struct == TBaseStructure<FInstancedStruct>::Get())
-				{
-					// The instanced value may be a container itself, or hold one among its members.
-					const FInstancedStruct& Instanced = *static_cast<const FInstancedStruct*>(Value);
-					if (const UScriptStruct* InstancedStruct = Instanced.GetScriptStruct(); InstancedStruct == FSoundContainer::StaticStruct())
-					{
-						Func(*static_cast<const FSoundContainer*>(static_cast<const void*>(Instanced.GetMemory())));
-					}
-					else if (InstancedStruct)
-					{
-						VisitStruct(*InstancedStruct, Instanced.GetMemory(), Func, Depth + 1);
-					}
-				}
-				else if (StructProperty->Struct)
-				{
-					VisitStruct(*StructProperty->Struct, Value, Func, Depth + 1);
-				}
-			}
-			else if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(&Property))
-			{
-				if (CastField<FStructProperty>(ArrayProperty->Inner))
-				{
-					FScriptArrayHelper Elements(ArrayProperty, Value);
-					for (int32 Index = 0; Index < Elements.Num(); ++Index)
-					{
-						VisitValue(*ArrayProperty->Inner, Elements.GetRawPtr(Index), Func, Depth + 1);
-					}
-				}
-			}
-		}
-
-		void VisitStruct(const UStruct& Struct, const void* Memory, TFunctionRef<void(const FSoundContainer&)> Func, int32 Depth)
-		{
-			if (!Memory || Depth > MaxSearchDepth)
-			{
-				return;
-			}
-
-			for (TFieldIterator<FProperty> PropertyIterator(&Struct); PropertyIterator; ++PropertyIterator)
-			{
-				const FProperty* Property = *PropertyIterator;
-				for (int32 ArrayIndex = 0; ArrayIndex < Property->ArrayDim; ++ArrayIndex)
-				{
-					VisitValue(*Property, Property->ContainerPtrToValuePtr<void>(Memory, ArrayIndex), Func, Depth);
-				}
-			}
-		}
-
-#if WITH_EDITOR
-		void AddWarning(TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext, const FText& Message)
-		{
-			OutValidationContext.Add(Core::Validation::FSubsonicDataValidationContext
-			{
-				.Severity = Core::Validation::ESeverity::Warning,
-				.Message = Message,
-				.ProducerId = "ActionConfig"
-			});
-		}
-#endif // WITH_EDITOR
 	} // namespace SoundContainerPrivate
-
-	int32 FSoundContainerShuffle::Next(TConstArrayView<int32> Candidates, TConstArrayView<uint32> EntryWaveKeys)
-	{
-		const int32 NumCandidates = Candidates.Num();
-		if (NumCandidates <= 0)
-		{
-			return INDEX_NONE;
-		}
-
-		const auto MakeSlot = [EntryWaveKeys](int32 Candidate)
-		{
-			return TPair<int32, uint32>(Candidate, EntryWaveKeys.IsValidIndex(Candidate) ? EntryWaveKeys[Candidate] : 0);
-		};
-
-		// Every candidate in the pass with the wave it named, so a slot whose entry is a candidate still names its wave.
-		const bool bIsSamePass = Algo::AllOf(Candidates, [this, &MakeSlot](int32 Candidate)
-		{
-			return Order.Contains(MakeSlot(Candidate));
-		});
-		if (bIsSamePass)
-		{
-			while (NextPosition < Order.Num() && !Candidates.Contains(Order[NextPosition].Key))
-			{
-				++NextPosition;
-			}
-		}
-
-		if (!bIsSamePass || NextPosition >= Order.Num())
-		{
-			Order.Reset(NumCandidates);
-			for (const int32 Candidate : Candidates)
-			{
-				Order.Add(MakeSlot(Candidate));
-			}
-
-			for (int32 Index = NumCandidates - 1; Index > 0; --Index)
-			{
-				Order.Swap(Index, FMath::RandRange(0, Index));
-			}
-
-			// A later slot naming another wave, swapped to the front, keeps the pass a permutation and moves the repeat out of
-			// first place. Entries can share a wave, so a slot naming the same one would not. Without such a slot every
-			// candidate names the wave that played last, and the pass begins with it.
-			if (NumCandidates > 1 && LastWaveKey.IsSet() && Order[0].Value == LastWaveKey.GetValue())
-			{
-				TArray<int32, TInlineAllocator<16>> OtherWavePositions;
-				for (int32 Position = 1; Position < NumCandidates; ++Position)
-				{
-					if (Order[Position].Value != LastWaveKey.GetValue())
-					{
-						OtherWavePositions.Add(Position);
-					}
-				}
-
-				if (!OtherWavePositions.IsEmpty())
-				{
-					Order.Swap(0, OtherWavePositions[FMath::RandRange(0, OtherWavePositions.Num() - 1)]);
-				}
-			}
-
-			NextPosition = 0;
-		}
-
-		const TPair<int32, uint32>& Slot = Order[NextPosition++];
-		LastWaveKey = Slot.Value;
-		return Slot.Key;
-	}
-
-	void FSoundContainerMode::ConformEntries(TArray<FSoundContainerEntry>& Entries, const FSoundContainerRules& Rules) const
-	{
-	}
-
-	int32 FSoundContainerMode::PickIndex(TConstArrayView<FSoundContainerEntry> Entries, TFunctionRef<FSoundContainerShuffle&()> GetShuffleState) const
-	{
-		return INDEX_NONE;
-	}
-
-	void FSoundContainerMode_Sound::ConformEntries(TArray<FSoundContainerEntry>& Entries, const FSoundContainerRules& Rules) const
-	{
-		Entries.SetNum(1);
-	}
-
-	int32 FSoundContainerMode_Sound::PickIndex(TConstArrayView<FSoundContainerEntry> Entries, TFunctionRef<FSoundContainerShuffle&()> GetShuffleState) const
-	{
-		return !Entries.IsEmpty() && !Entries[0].SoundWave.IsNull() ? 0 : INDEX_NONE;
-	}
-
-	void FSoundContainerMode_Selector::ConformEntries(TArray<FSoundContainerEntry>& Entries, const FSoundContainerRules& Rules) const
-	{
-		if (!Rules.CanSelect)
-		{
-			return;
-		}
-
-		for (FSoundContainerEntry& Entry : Entries)
-		{
-			const USoundWave* Wave = SoundContainerPrivate::LoadEntryWave(Entry);
-			if (Wave && !Rules.CanSelect(*Wave))
-			{
-				Entry.SoundWave.Reset();
-			}
-		}
-	}
-
-	TArray<int32, TInlineAllocator<16>> FSoundContainerMode_Selector::GetPickableIndices(TConstArrayView<FSoundContainerEntry> Entries)
-	{
-		TArray<int32, TInlineAllocator<16>> Indices;
-		for (int32 Index = 0; Index < Entries.Num(); ++Index)
-		{
-			if (!Entries[Index].SoundWave.IsNull())
-			{
-				Indices.Add(Index);
-			}
-		}
-		return Indices;
-	}
-
-	int32 FSoundContainerMode_Random::PickIndex(TConstArrayView<FSoundContainerEntry> Entries, TFunctionRef<FSoundContainerShuffle&()> GetShuffleState) const
-	{
-		const TArray<int32, TInlineAllocator<16>> Candidates = GetPickableIndices(Entries);
-		return Candidates.IsEmpty() ? INDEX_NONE : Candidates[FMath::RandRange(0, Candidates.Num() - 1)];
-	}
-
-	int32 FSoundContainerMode_Shuffle::PickIndex(TConstArrayView<FSoundContainerEntry> Entries, TFunctionRef<FSoundContainerShuffle&()> GetShuffleState) const
-	{
-		const TArray<int32, TInlineAllocator<16>> Candidates = GetPickableIndices(Entries);
-		if (Candidates.IsEmpty())
-		{
-			return INDEX_NONE;
-		}
-
-		TArray<uint32, TInlineAllocator<16>> WaveKeys;
-		WaveKeys.Reserve(Entries.Num());
-		for (const FSoundContainerEntry& Entry : Entries)
-		{
-			WaveKeys.Add(SoundContainer::GetWaveKey(Entry));
-		}
-		return GetShuffleState().Next(Candidates, WaveKeys);
-	}
-
-#if WITH_EDITOR
-	void FSoundContainerMode::IsDataValid(TConstArrayView<FSoundContainerEntry> Entries, const FSoundContainerRules& Rules, TFunctionRef<bool(int32 EntryIndex)> IsWaveBound, TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext) const
-	{
-	}
-
-	void FSoundContainerMode_Sound::IsDataValid(TConstArrayView<FSoundContainerEntry> Entries, const FSoundContainerRules& Rules, TFunctionRef<bool(int32 EntryIndex)> IsWaveBound, TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext) const
-	{
-		using namespace SoundContainerPrivate;
-
-		// The play judges a sound a binding supplies.
-		const bool bIsBound = !Entries.IsEmpty() && IsWaveBound(0);
-		if (const USoundWave* Wave = bIsBound || Entries.IsEmpty() ? nullptr : LoadEntryWave(Entries[0]))
-		{
-			if (Rules.CanPlayAlone && !Rules.CanPlayAlone(*Wave))
-			{
-				AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_CannotPlayAlone",
-					"The sound is of a type this action cannot play; it will not produce audio."));
-			}
-		}
-		else if (!bIsBound)
-		{
-			AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_NoSound",
-				"No sound is assigned; it will not produce audio."));
-		}
-
-		if (Entries.Num() > 1)
-		{
-			AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_ExtraSounds",
-				"Sound mode plays only its first sound; switch it to a Selector to pick among several."));
-		}
-	}
-
-	void FSoundContainerMode_Selector::IsDataValid(TConstArrayView<FSoundContainerEntry> Entries, const FSoundContainerRules& Rules, TFunctionRef<bool(int32 EntryIndex)> IsWaveBound, TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext) const
-	{
-		using namespace SoundContainerPrivate;
-
-		// An entry whose wave a binding supplies counts as one a play can pick, as the play judges the wave it gets.
-		int32 NumEmpty = 0;
-		int32 NumPlayable = 0;
-		int32 NumUnplayable = 0;
-		for (int32 Index = 0; Index < Entries.Num(); ++Index)
-		{
-			const FSoundContainerEntry& Entry = Entries[Index];
-			if (IsWaveBound(Index))
-			{
-				++NumPlayable;
-			}
-			else if (Entry.SoundWave.IsNull())
-			{
-				++NumEmpty;
-			}
-			else if (const USoundWave* Wave = LoadEntryWave(Entry); Wave && (!Rules.CanSelect || Rules.CanSelect(*Wave)))
-			{
-				++NumPlayable;
-			}
-			else
-			{
-				++NumUnplayable;
-			}
-		}
-
-		if (NumPlayable == 0)
-		{
-			AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_NoPlayableEntries",
-				"The Selector has no sound this action can play; it will not produce audio."));
-			return;
-		}
-
-		if (NumEmpty > 0)
-		{
-			AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_EmptyEntries",
-				"The Selector has empty entries; no play picks them."));
-		}
-
-		if (NumUnplayable > 0)
-		{
-			AddWarning(OutValidationContext, NSLOCTEXT("SubsonicEngine", "SoundContainer_UnplayableEntries",
-				"The Selector has sounds this action cannot play or load; a play passes over them."));
-		}
-	}
-#endif // WITH_EDITOR
-
-	void FSoundContainer::Conform(const FSoundContainerRules& Rules)
-	{
-		if (const FSoundContainerMode* ContainerMode = Mode.GetPtr())
-		{
-			ContainerMode->ConformEntries(SoundData, Rules);
-		}
-
-		if (Rules.ContainerDataType && ContainerData.GetScriptStruct() != Rules.ContainerDataType)
-		{
-			ContainerData.InitializeAsScriptStruct(Rules.ContainerDataType);
-		}
-
-		if (Rules.EntryDataType)
-		{
-			for (FSoundContainerEntry& Entry : SoundData)
-			{
-				if (Entry.EntryData.GetScriptStruct() != Rules.EntryDataType)
-				{
-					Entry.EntryData.InitializeAsScriptStruct(Rules.EntryDataType);
-				}
-			}
-		}
-	}
-
-	int32 FSoundContainer::PickIndex(TFunctionRef<FSoundContainerShuffle&()> GetShuffleState) const
-	{
-		const FSoundContainerMode* ContainerMode = Mode.GetPtr();
-		return ContainerMode ? ContainerMode->PickIndex(SoundData, GetShuffleState) : INDEX_NONE;
-	}
-
-	void FSoundContainer::SetMode(TInstancedStruct<FSoundContainerMode> NewMode, const FSoundContainerRules& Rules)
-	{
-		Mode = MoveTemp(NewMode);
-		Conform(Rules);
-	}
-
-#if WITH_EDITOR
-	void FSoundContainer::IsDataValid(const FSoundContainerRules& Rules, TFunctionRef<bool(int32 EntryIndex)> IsWaveBound, TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext) const
-	{
-		if (const FSoundContainerMode* ContainerMode = Mode.GetPtr())
-		{
-			ContainerMode->IsDataValid(SoundData, Rules, IsWaveBound, OutValidationContext);
-		}
-	}
-#endif // WITH_EDITOR
 
 	namespace SoundContainerPrivate
 	{
-		// The amount a value with a random offset above zero moves by: anywhere within the offset, either way. None for an
-		// offset of zero, which leaves the value where it is.
-		float PickRandomDelta(float Offset)
-		{
-			return Offset > 0.0f ? FMath::FRandRange(-Offset, Offset) : 0.0f;
-		}
-
-		float RandomizeValue(float Value, float Offset)
-		{
-			return Value + PickRandomDelta(Offset);
-		}
-
-		// A cutoff moved by Delta while it has a random offset above zero. If it is bypassed (zero or less), then it stays
-		// bypassed, since a random amount would turn its filter on; a moved cutoff stays at 20 Hz or above, since one at zero
-		// or below would bypass the filter instead.
-		float MoveCutoff(float Hertz, float Offset, float Delta)
-		{
-			constexpr float MinHertz = 20.0f;
-			constexpr float MaxHertz = 20000.0f;
-			return Hertz > 0.0f && Offset > 0.0f ? FMath::Clamp(Hertz + Delta, MinHertz, MaxHertz) : Hertz;
-		}
-
-		// Delta held within an Offset either way, or none for an offset of zero. A play's pick is within it already; a value
-		// whose offset shrank since, as after a binding replaced the values holding it, keeps to the new one.
-		float LimitDelta(float Offset, float Delta)
-		{
-			return Offset > 0.0f ? FMath::Clamp(Delta, -Offset, Offset) : 0.0f;
-		}
-
-		// The level, pitch and filters of Values, shared or an entry's, moved by Deltas.
-		template <typename DataType>
-		DataType MoveLevels(const DataType& Values, const FSoundContainerRandomDeltas& Deltas)
-		{
-			DataType Played = Values;
-			Played.Volume = Values.Volume + LimitDelta(Values.VolumeRandomOffset, Deltas.Volume);
-			Played.PitchShift = Values.PitchShift + LimitDelta(Values.PitchShiftRandomOffset, Deltas.PitchShift);
-			Played.LowpassCutoff = MoveCutoff(Values.LowpassCutoff, Values.LowpassCutoffRandomOffset, LimitDelta(Values.LowpassCutoffRandomOffset, Deltas.LowpassCutoff));
-			Played.HighpassCutoff = MoveCutoff(Values.HighpassCutoff, Values.HighpassCutoffRandomOffset, LimitDelta(Values.HighpassCutoffRandomOffset, Deltas.HighpassCutoff));
-			return Played;
-		}
-
-		// The amounts to move the level, pitch and filters of Values, shared or an entry's, by.
-		template <typename DataType>
-		FSoundContainerRandomDeltas PickLevelDeltas(const DataType& Values)
-		{
-			return FSoundContainerRandomDeltas
-			{
-				.Volume = PickRandomDelta(Values.VolumeRandomOffset),
-				.PitchShift = PickRandomDelta(Values.PitchShiftRandomOffset),
-				.LowpassCutoff = PickRandomDelta(Values.LowpassCutoffRandomOffset),
-				.HighpassCutoff = PickRandomDelta(Values.HighpassCutoffRandomOffset)
-			};
-		}
-
-		// A time as RandomizeValue moves it, kept at zero or above once it moves.
-		float RandomizeTime(float Seconds, float Offset)
-		{
-			return Offset > 0.0f ? FMath::Max(0.0f, RandomizeValue(Seconds, Offset)) : Seconds;
-		}
-
 		// The levels in the order their fields come.
 		constexpr SoundContainer::ELevels LevelsInOrder[] =
 		{
@@ -638,83 +232,6 @@ namespace UE::Subsonic
 
 	namespace SoundContainer
 	{
-		uint32 GetWaveKey(const FSoundContainerEntry& Entry)
-		{
-			return GetTypeHash(Entry.SoundWave.ToSoftObjectPath());
-		}
-
-		TOptional<FWindowEndTiming> TimeWindowEnd(const FSoundContainerEntryPlaybackData& Entry, float WaveDuration, float Position, float PitchRatio)
-		{
-			const float Duration = FMath::Max(0.0f, WaveDuration);
-			const bool bEndsBeforeTheWave = Entry.StopTime > 0.0f && Entry.StopTime < Duration;
-			if (!bEndsBeforeTheWave && Entry.DecayTime <= 0.0f)
-			{
-				return { };
-			}
-
-			// Along the wave, then in wall seconds at the rate the wave plays.
-			const float EndPosition = bEndsBeforeTheWave ? Entry.StopTime : Duration;
-			const float DecayTime = FMath::Max(0.0f, Entry.DecayTime);
-			const float FadeStart = FMath::Max(EndPosition - DecayTime, Position);
-			const float Rate = FMath::Max(PitchRatio, UE_KINDA_SMALL_NUMBER);
-			return FWindowEndTiming
-			{
-				.FadeDelaySeconds = FMath::Max(0.0f, FadeStart - Position) / Rate,
-				.FadeSeconds = FMath::Max(0.0f, EndPosition - FadeStart) / Rate,
-				.FadeFromLevel = DecayTime > 0.0f ? FMath::Clamp((EndPosition - FadeStart) / DecayTime, 0.0f, 1.0f) : 1.0f
-			};
-		}
-
-		float StackDecibels(float SharedDecibels, float EntryDecibels)
-		{
-			return SharedDecibels + EntryDecibels;
-		}
-
-		float StackSemitones(float SharedSemitones, float EntrySemitones)
-		{
-			return SharedSemitones + EntrySemitones;
-		}
-
-		float StackHighpassCutoff(float SharedHertz, float EntryHertz)
-		{
-			if (SharedHertz <= 0.0f)
-			{
-				return FMath::Max(EntryHertz, 0.0f);
-			}
-
-			return EntryHertz <= 0.0f ? SharedHertz : FMath::Max(SharedHertz, EntryHertz);
-		}
-
-		float StackLowpassCutoff(float SharedHertz, float EntryHertz)
-		{
-			if (SharedHertz <= 0.0f)
-			{
-				return FMath::Max(EntryHertz, 0.0f);
-			}
-
-			return EntryHertz <= 0.0f ? SharedHertz : FMath::Min(SharedHertz, EntryHertz);
-		}
-
-		FSoundContainerPlaybackData RandomizeSharedValues(const FSoundContainerPlaybackData& Shared, FSoundContainerRandomDeltas* OutDeltas)
-		{
-			const FSoundContainerRandomDeltas Deltas = SoundContainerPrivate::PickLevelDeltas(Shared);
-			if (OutDeltas)
-			{
-				*OutDeltas = Deltas;
-			}
-			return SoundContainerPrivate::MoveLevels(Shared, Deltas);
-		}
-
-		FSoundContainerPlaybackData ApplyRandomDeltas(const FSoundContainerPlaybackData& Shared, const FSoundContainerRandomDeltas& Deltas)
-		{
-			return SoundContainerPrivate::MoveLevels(Shared, Deltas);
-		}
-
-		FSoundContainerEntryPlaybackData ApplyRandomDeltas(const FSoundContainerEntryPlaybackData& Entry, const FSoundContainerRandomDeltas& Deltas)
-		{
-			return SoundContainerPrivate::MoveLevels(Entry, Deltas);
-		}
-
 		bool FBoundLevels::SetsShared() const
 		{
 			return (Holder == EHolder::Level && bShared) || Holder == EHolder::SharedValues || Holder == EHolder::Container;
@@ -947,8 +464,8 @@ namespace UE::Subsonic
 
 		FGeneratorLevels FGeneratorLevels::Make(const FSoundContainerPlay& Play, const ELevels SharedLevels, const ELevels EntryLevels)
 		{
-			const FSoundContainerPlaybackData Shared = ApplyRandomDeltas(Play.Shared, Play.SharedDeltas);
-			const FSoundContainerEntryPlaybackData Entry = ApplyRandomDeltas(Play.Entry, Play.EntryDeltas);
+			const FSoundContainerPlaybackData Shared = UE::SoundContainer::ApplyRandomDeltas(Play.Shared, Play.SharedDeltas);
+			const FSoundContainerEntryPlaybackData Entry = UE::SoundContainer::ApplyRandomDeltas(Play.Entry, Play.EntryDeltas);
 			return FGeneratorLevels
 			{
 				.SharedLevels = SharedLevels,
@@ -1064,55 +581,6 @@ namespace UE::Subsonic
 			}
 		}
 
-		FSoundContainerEntryPlaybackData RandomizeEntryValues(const FSoundContainerEntryPlaybackData& Entry, float WaveDuration, ESubsonicPlaybackMode PlaybackMode, FSoundContainerRandomDeltas* OutDeltas)
-		{
-			using namespace SoundContainerPrivate;
-
-			const FSoundContainerRandomDeltas Deltas = PickLevelDeltas(Entry);
-			if (OutDeltas)
-			{
-				*OutDeltas = Deltas;
-			}
-			FSoundContainerEntryPlaybackData Played = MoveLevels(Entry, Deltas);
-
-			// If a fade or the release moves, then it stays at zero or above, since a negative time has no length.
-			Played.AttackTime = RandomizeTime(Entry.AttackTime, Entry.AttackTimeRandomOffset);
-			Played.DecayTime = RandomizeTime(Entry.DecayTime, Entry.DecayTimeRandomOffset);
-			Played.ReleaseTime = RandomizeTime(Entry.ReleaseTime, Entry.ReleaseTimeRandomOffset);
-
-			// If the window's end moves, then it stays above zero, since zero would play to the end of the wave instead. An end
-			// of zero stays so, as a bypassed filter does, since a random amount would cut a wave that plays to its end. If the
-			// container loops, then the end stays as it is, since a loop plays the whole wave and never reaches it.
-			constexpr float MinWindowSeconds = 0.01f;
-			const bool bLoops = PlaybackMode == ESubsonicPlaybackMode::Loop;
-			const bool bMovesStop = !bLoops && Entry.StopTime > 0.0f && Entry.StopTimeRandomOffset > 0.0f;
-			if (bMovesStop)
-			{
-				Played.StopTime = FMath::Max(MinWindowSeconds, RandomizeValue(Entry.StopTime, Entry.StopTimeRandomOffset));
-			}
-
-			// If the window's start moves, then it stays before the window's end, which is the end of the wave for a window that
-			// reaches it, or that a loop plays whole, so the play keeps something to play.
-			if (Entry.StartTimeRandomOffset > 0.0f)
-			{
-				const float Duration = FMath::Max(0.0f, WaveDuration);
-				const bool bEndsAtStop = !bLoops && Played.StopTime > 0.0f && (Duration <= 0.0f || Played.StopTime < Duration);
-				const float WindowEnd = bEndsAtStop ? Played.StopTime : Duration;
-				Played.StartTime = RandomizeTime(Entry.StartTime, Entry.StartTimeRandomOffset);
-				if (WindowEnd > 0.0f)
-				{
-					Played.StartTime = FMath::Min(Played.StartTime, FMath::Max(0.0f, WindowEnd - MinWindowSeconds));
-				}
-			}
-
-			// If the end moved, then it stays after the start, for the same reason.
-			if (bMovesStop)
-			{
-				Played.StopTime = FMath::Max(Played.StopTime, Played.StartTime + MinWindowSeconds);
-			}
-			return Played;
-		}
-
 		FGeneratorSourceParameterStore MakeBuiltInParameterStore(const FSoundContainerPlaybackData& Shared, const FSoundContainerEntryPlaybackData& Entry)
 		{
 			const TPair<FName, float> Values[] =
@@ -1145,16 +613,24 @@ namespace UE::Subsonic
 			return Store;
 		}
 
-		void ForEachContainer(const UStruct& Struct, const void* Memory, TFunctionRef<void(const FSoundContainer&)> Func)
-		{
-			SoundContainerPrivate::VisitStruct(Struct, Memory, Func, 0);
-		}
-
 		void GatherWavesToLoadWithParent(const Core::FSubsonicEventCollectionDefinition& Collection, TArray<FSoftObjectPath>& OutPaths)
 		{
 			// A set keeps each path once without a scan of the paths gathered so far.
 			TSet<FSoftObjectPath> Gathered(OutPaths);
-			const auto GatherFromEvent = [&OutPaths, &Gathered](const Core::FSubsonicEvent& Event)
+			const auto Gather = [&OutPaths, &Gathered](const FSoftObjectPath& Path)
+			{
+				bool bIsGathered = false;
+				if (!Path.IsNull())
+				{
+					Gathered.Add(Path, &bIsGathered);
+					if (!bIsGathered)
+					{
+						OutPaths.Add(Path);
+					}
+				}
+			};
+
+			const auto GatherFromEvent = [&Gather](const Core::FSubsonicEvent& Event)
 			{
 				for (const Core::FSubsonicEventActionDefinition& Definition : Event.GetActionCollection())
 				{
@@ -1165,28 +641,35 @@ namespace UE::Subsonic
 					}
 
 					const TInstancedStruct<Core::FSubsonicEventActionBase>& Action = Definition.GetAction();
-					if (const UScriptStruct* ActionStruct = Action.GetScriptStruct())
+					const UScriptStruct* ActionStruct = Action.GetScriptStruct();
+					if (!ActionStruct)
 					{
-						ForEachContainer(*ActionStruct, Action.GetMemory(), [&OutPaths, &Gathered](const FSoundContainer& Container)
-						{
-							if (Container.LoadBehavior != ESubsonicSoundContainerLoadBehavior::WithParent)
-							{
-								return;
-							}
+						continue;
+					}
 
-							for (const FSoundContainerEntry& Entry : Container.SoundData)
-							{
-								bool bIsGathered = false;
-								if (!Entry.SoundWave.IsNull())
-								{
-									Gathered.Add(Entry.SoundWave.ToSoftObjectPath(), &bIsGathered);
-									if (!bIsGathered)
-									{
-										OutPaths.Add(Entry.SoundWave.ToSoftObjectPath());
-									}
-								}
-							}
-						});
+					UE::SoundContainer::ForEachContainer(*ActionStruct, Action.GetMemory(), [&Gather](const FSoundContainer& Container)
+					{
+						if (Container.LoadBehavior != ESoundContainerLoadBehavior::WithParent)
+						{
+							return;
+						}
+
+						for (const FSoundContainerEntry& Entry : Container.SoundData)
+						{
+							Gather(Entry.SoundWave.ToSoftObjectPath());
+						}
+					});
+
+					// A MetaSound held in place of a container has no load behavior, so a soft one loads with the executor, as
+					// its play would otherwise wait on it. The path resolves only while the action holds the MetaSound.
+					const FSoundContainerConsumer* Consumer = FindConsumer(*ActionStruct);
+					if (Consumer && !Consumer->MetaSoundPath.IsNone())
+					{
+						const Core::BindingUtils::FResolvedActionProperty Resolved = Core::BindingUtils::ResolvePropertyByPath(Action.GetMemory(), ActionStruct, Consumer->MetaSoundPath);
+						if (const FSoftObjectProperty* SoftProperty = CastField<FSoftObjectProperty>(Resolved.Property); SoftProperty && Resolved.ValueAddress)
+						{
+							Gather(SoftProperty->GetPropertyValue(Resolved.ValueAddress).ToSoftObjectPath());
+						}
 					}
 				}
 			};
@@ -1250,6 +733,36 @@ namespace UE::Subsonic
 				|| !Action.GetBoundParameterForProperty(MakeEntryPropertyPath(ContainerPath, EntryIndex)).IsNone()
 				|| !Action.GetBoundParameterForProperty(FName(EntriesPath)).IsNone()
 				|| !Action.GetBoundParameterForProperty(ContainerPath).IsNone();
+		}
+
+		void ValidateSounds(const FSoundContainer& Sounds, TFunctionRef<bool(int32 EntryIndex)> IsWaveBound, TArray<Core::Validation::FSubsonicDataValidationContext>& OutValidationContext)
+		{
+			FDataValidationContext Context;
+			Sounds.IsDataValid(IsWaveBound, Context);
+			for (const FDataValidationContext::FIssue& Issue : Context.GetIssues())
+			{
+				Core::Validation::ESeverity Severity = Core::Validation::ESeverity::Info;
+				switch (Issue.Severity)
+				{
+					case EMessageSeverity::Error:
+						Severity = Core::Validation::ESeverity::Error;
+						break;
+					case EMessageSeverity::Warning:
+					case EMessageSeverity::PerformanceWarning:
+						Severity = Core::Validation::ESeverity::Warning;
+						break;
+					default:
+						break;
+				}
+
+				// If an issue holds a tokenized message, then its text is there, since FIssue leaves Message empty for one.
+				OutValidationContext.Add(Core::Validation::FSubsonicDataValidationContext
+				{
+					.Severity = Severity,
+					.Message = Issue.TokenizedMessage.IsValid() ? Issue.TokenizedMessage->ToText() : Issue.Message,
+					.ProducerId = "ActionConfig"
+				});
+			}
 		}
 
 		bool RemoveBindingsPastEntries(Core::FSubsonicEventActionBase& Action, FName ContainerPath, int32 NumEntries)
@@ -1348,7 +861,7 @@ namespace UE::Subsonic
 
 		bool IsBindingLeftOutByLoop(const FSoundContainer& Sounds, const FName ContainerPath, const FName PropertyPath)
 		{
-			if (Sounds.PlaybackMode != ESubsonicPlaybackMode::Loop)
+			if (Sounds.PlaybackMode != ESoundContainerPlaybackMode::Loop)
 			{
 				return false;
 			}
@@ -1375,7 +888,7 @@ namespace UE::Subsonic
 
 		bool RemoveBindingsLeftOutByLoop(Core::FSubsonicEventActionBase& Action, const FSoundContainer& Sounds, const FName ContainerPath)
 		{
-			if (Sounds.PlaybackMode != ESubsonicPlaybackMode::Loop)
+			if (Sounds.PlaybackMode != ESoundContainerPlaybackMode::Loop)
 			{
 				return false;
 			}
@@ -1456,6 +969,30 @@ namespace UE::Subsonic
 				}
 			}
 			return bChanged;
+		}
+
+		bool RemoveBindingsOutsideHeldKind(Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, const FName KindPath)
+		{
+			// The paths inside "<KindPath>", which follow it with a dot, that name nothing in the kind it holds.
+			const FString InsidePrefix = KindPath.ToString() + TEXT(".");
+			TArray<FName> DanglingPaths;
+			for (const TPair<FName, Core::FSubsonicEventActionBoundProperties>& Binding : Action.GetBindings())
+			{
+				for (const FName& Path : Binding.Value.Properties)
+				{
+					if (Path.ToString().StartsWith(InsidePrefix, ESearchCase::IgnoreCase)
+						&& !Core::BindingUtils::ResolvePropertyByPath(&Action, &ActionStruct, Path).Property)
+					{
+						DanglingPaths.Add(Path);
+					}
+				}
+			}
+
+			for (const FName& Path : DanglingPaths)
+			{
+				Action.RemovePropertyBinding(Path);
+			}
+			return !DanglingPaths.IsEmpty();
 		}
 #endif // WITH_EDITOR
 	} // namespace SoundContainer

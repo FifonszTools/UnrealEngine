@@ -84,8 +84,12 @@ namespace UE::Subsonic::Editor
 		// wave's entry values at their defaults and drops the parameters no sound offers.
 		void BindSoundContainerPath(const Core::FSubsonicEventCollectionDefinition& Definition, FName EventName, Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, FName ParameterName, FName PropertyPath);
 
-		// Binds PropertyPath to ParameterName: BindSoundContainerPath for a whole sound container or a wave, else
-		// BindActionProperty.
+		// Binds the MetaSound of an action in the MetaSound kind (see FSoundContainerConsumer::MetaSoundPath) to
+		// ParameterName, copies in the parameter's default and drops the parameters that MetaSound does not offer.
+		void BindMetaSoundPath(const Core::FSubsonicEventCollectionDefinition& Definition, FName EventName, Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, FName ParameterName);
+
+		// Binds PropertyPath to ParameterName: BindSoundContainerPath for a whole sound container or a wave, BindMetaSoundPath
+		// for the MetaSound kind's MetaSound, else BindActionProperty.
 		void BindPickedProperty(const Core::FSubsonicEventCollectionDefinition& Definition, FName EventName, Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, FName ParameterName, FName PropertyPath);
 
 		// Removes the binding of PropertyPath. The property keeps the value the binding gave it.

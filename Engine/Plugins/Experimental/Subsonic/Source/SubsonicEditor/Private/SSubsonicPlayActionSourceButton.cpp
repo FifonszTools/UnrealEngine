@@ -7,13 +7,17 @@
 #include "AssetRegistry/AssetData.h"
 #include "ContentBrowserDelegates.h"
 #include "IContentBrowserSingleton.h"
+#include "Metasound.h"
+#include "MetasoundSource.h"
 #include "Misc/Attribute.h"
 #include "Misc/Optional.h"
 #include "Sound/SoundWave.h"
+#include "SSoundContainerWidgets.h"
 #include "SSubsonicPlayActionCard.h"
 #include "SSubsonicSourceDropdown.h"
 #include "Styling/AppStyle.h"
 #include "Styling/ISlateStyle.h"
+#include "Styling/SlateIconFinder.h"
 #include "Styling/SlateStyleRegistry.h"
 #include "SubsonicPlayActionEventViewCustomization.h"
 #include "SubsonicSoundContainer.h"
@@ -35,34 +39,33 @@ namespace UE::Subsonic::Editor
 			return Style ? Style->GetBrush(Name) : FAppStyle::GetNoBrush();
 		}
 
-		// The waves a selector can pick under the action's rules: empty and unplayable entries are left out. Reads only loaded waves, as it runs every frame and must never load one; the card and its summary,
-		// built with the row, load them.
+		// The waves a selector can pick: empty entries, and those naming a wave the container doesn't hold, are left out. Reads
+		// only loaded waves, as it runs every frame and must never load one; the card and its summary, built with the row,
+		// load them.
 		int32 CountPickableWaves(const PlayActionCardModel::FCardAction& Action)
 		{
-			return Algo::CountIf(Action.Sounds.SoundData, [&Action](const FSoundContainerEntry& Entry)
+			return Algo::CountIf(Action.Sounds.SoundData, [](const FSoundContainerEntry& Entry)
 			{
 				const USoundWave* Wave = Entry.SoundWave.Get();
-				return Wave && PlayActionCardModel::CanSelectWave(Action, *Wave);
+				return Wave && UE::SoundContainer::CanHoldWave(*Wave);
 			});
 		}
 
-		// Sound mode's sound, from its path, so a text read every frame never loads it. Unset while there is none.
-		TOptional<FText> GetSoundName(const PlayActionCardModel::FCardAction& Action)
+		// The name of the asset at Path, read from the path, so a text read every frame never loads it. Unset for a null path.
+		TOptional<FText> GetAssetName(const FSoftObjectPath& Path)
 		{
-			const TArray<FSoundContainerEntry>& Entries = Action.Sounds.SoundData;
-			if (!Action.Sounds.IsMode<FSoundContainerMode_Sound>() || Entries.IsEmpty() || Entries[0].SoundWave.IsNull())
+			if (Path.IsNull())
 			{
 				return { };
 			}
 
 			// The loaded object's name, which a redirect from a renamed asset leads to where the stored path does not.
-			if (const USoundWave* Loaded = Entries[0].SoundWave.Get())
+			if (const UObject* Loaded = Path.ResolveObject())
 			{
 				return FText::FromString(Loaded->GetName());
 			}
 
 			// Else the name the path holds: the asset's, or a subobject's, the last of its sub-path.
-			const FSoftObjectPath Path = Entries[0].SoundWave.ToSoftObjectPath();
 			const FString SubPath = Path.GetSubPathString();
 			if (SubPath.IsEmpty())
 			{
@@ -74,16 +77,25 @@ namespace UE::Subsonic::Editor
 			return FText::FromString(SubPath.Mid(SeparatorIndex + 1));
 		}
 
-		// Sound mode plays an exact SoundWave or a MetaSound, and the picker lists USoundWave and every subclass.
-		bool ShouldFilterSoundAsset(const FAssetData& Asset)
+		// Single mode's wave. Unset while there is none, and in Selector mode.
+		TOptional<FText> GetSoundName(const PlayActionCardModel::FCardAction& Action)
 		{
-			return !PlayActionCardModel::IsPlayableSoundAsset(Asset);
+			const TArray<FSoundContainerEntry>& Entries = Action.Sounds.SoundData;
+			return Action.Sounds.IsMode<FSoundContainerMode_Single>() && !Entries.IsEmpty()
+				? GetAssetName(Entries[0].SoundWave.ToSoftObjectPath())
+				: TOptional<FText>();
 		}
 
-		// The note both pages show while a binding drives the whole container, which supplies the mode and every entry.
+		// The note every page shows while a binding drives the whole container, which supplies the mode and every entry.
 		FText MakeSoundsBoundNote()
 		{
 			return LOCTEXT("SoundsBoundNote", "A parameter binding drives the sounds; unbind them with the bind button that ends the action's header to change them here.");
+		}
+
+		// The note every page shows while a binding drives the MetaSound of an action in the MetaSound kind.
+		FText MakeMetaSoundBoundNote()
+		{
+			return LOCTEXT("MetaSoundBoundNote", "A parameter binding drives the MetaSound; unbind it with the bind button that ends the action's header to change what this action plays here.");
 		}
 	} // namespace PlayActionSourceButtonPrivate
 
@@ -105,11 +117,22 @@ namespace UE::Subsonic::Editor
 
 	const FSlateBrush* SSubsonicPlayActionSourceButton::GetButtonIcon() const
 	{
+		if (IsMetaSoundChosen())
+		{
+			return FSlateIconFinder::FindIconBrushForClass(UMetaSoundSource::StaticClass());
+		}
 		return PlayActionSourceButtonPrivate::GetBrush(IsSoundModeChosen(FSoundContainerMode_Selector::StaticStruct()) ? "SubsonicEditor.Shuffle" : "SubsonicEditor.Speaker");
 	}
 
 	FText SSubsonicPlayActionSourceButton::GetButtonText() const
 	{
+		using namespace PlayActionSourceButtonPrivate;
+
+		if (const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = PlayActionCardModel::FindCardMetaSound(Context))
+		{
+			return GetAssetName(MetaSound->Path).Get(LOCTEXT("NoMetaSoundButtonText", "None"));
+		}
+
 		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
 		if (!Action)
 		{
@@ -120,11 +143,11 @@ namespace UE::Subsonic::Editor
 		{
 			FFormatNamedArguments Arguments;
 			Arguments.Add(TEXT("Selection"), Action->Sounds.Mode.GetScriptStruct()->GetDisplayNameText());
-			Arguments.Add(TEXT("NumWaves"), PlayActionSourceButtonPrivate::CountPickableWaves(*Action));
+			Arguments.Add(TEXT("NumWaves"), CountPickableWaves(*Action));
 			return FText::Format(LOCTEXT("SelectorButtonText", "{Selection} ({NumWaves} {NumWaves}|plural(one=wave,other=waves))"), Arguments);
 		}
 
-		return PlayActionSourceButtonPrivate::GetSoundName(*Action).Get(LOCTEXT("NoSoundButtonText", "None"));
+		return GetSoundName(*Action).Get(LOCTEXT("NoSoundButtonText", "None"));
 	}
 
 	FText SSubsonicPlayActionSourceButton::GetButtonToolTipText() const
@@ -134,7 +157,14 @@ namespace UE::Subsonic::Editor
 			return LOCTEXT("ReadOnlyTooltip", "Inherited: edit the sound on the ancestor that authors this action.");
 		}
 
-		return LOCTEXT("SourceButtonTooltip", "What this action plays. Sound plays one SoundWave or MetaSound; Selector picks one of several SoundWaves each time the action plays. Sounds dropped on the row or the card set or add to it.");
+		return LOCTEXT("SourceButtonTooltip", "What this action plays. MetaSound plays a MetaSound, whose parameters are set in the Inspector; Single plays one SoundWave; Selector picks one of several SoundWaves each time the action plays. Sounds dropped on the row or the card set or add to it.");
+	}
+
+	FText SSubsonicPlayActionSourceButton::GetMetaSoundSubtitle() const
+	{
+		const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = PlayActionCardModel::FindCardMetaSound(Context);
+		const TOptional<FText> MetaSoundName = MetaSound ? PlayActionSourceButtonPrivate::GetAssetName(MetaSound->Path) : TOptional<FText>();
+		return MetaSoundName.Get(LOCTEXT("MetaSoundSubtitle", "One MetaSound"));
 	}
 
 	FText SSubsonicPlayActionSourceButton::GetSelectorSubtitle() const
@@ -151,23 +181,29 @@ namespace UE::Subsonic::Editor
 		return FText::Format(LOCTEXT("SelectorStateSubtitle", "{Selection}, {NumWaves} {NumWaves}|plural(one=wave,other=waves)"), Arguments);
 	}
 
-	FText SSubsonicPlayActionSourceButton::GetSoundSubtitle() const
+	FText SSubsonicPlayActionSourceButton::GetSingleSubtitle() const
 	{
 		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
 		const TOptional<FText> SoundName = Action ? PlayActionSourceButtonPrivate::GetSoundName(*Action) : TOptional<FText>();
-		return SoundName.Get(LOCTEXT("SoundSubtitle", "One SoundWave or MetaSound"));
+		return SoundName.Get(LOCTEXT("SingleSubtitle", "One SoundWave"));
 	}
 
 	bool SSubsonicPlayActionSourceButton::IsButtonTextDim() const
 	{
-		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
-		if (!Action)
+		using namespace PlayActionSourceButtonPrivate;
+
+		if (const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = PlayActionCardModel::FindCardMetaSound(Context))
 		{
-			return true;
+			return MetaSound->Path.IsNull();
 		}
 
-		const bool bIsEmptySoundMode = Action->Sounds.IsMode<FSoundContainerMode_Sound>() && !PlayActionSourceButtonPrivate::GetSoundName(*Action).IsSet();
-		return bIsEmptySoundMode;
+		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
+		return !Action || (Action->Sounds.IsMode<FSoundContainerMode_Single>() && !GetSoundName(*Action).IsSet());
+	}
+
+	bool SSubsonicPlayActionSourceButton::IsMetaSoundChosen() const
+	{
+		return PlayActionCardModel::FindCardMetaSound(Context).IsSet();
 	}
 
 	bool SSubsonicPlayActionSourceButton::IsSoundModeChosen(const UScriptStruct* ModeType) const
@@ -175,6 +211,57 @@ namespace UE::Subsonic::Editor
 		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
 		const UScriptStruct* CurrentType = Action ? Action->Sounds.Mode.GetScriptStruct() : nullptr;
 		return CurrentType && CurrentType->IsChildOf(ModeType);
+	}
+
+	bool SSubsonicPlayActionSourceButton::ShouldFilterMetaSoundAsset(const FAssetData& Asset) const
+	{
+		const TInstancedStruct<Core::FSubsonicEventActionBase>* Action = Context.FindActionStruct();
+		const UScriptStruct* ActionStruct = Action ? Action->GetScriptStruct() : nullptr;
+		const FSoundContainerConsumer* Consumer = ActionStruct ? SoundContainer::FindConsumer(*ActionStruct) : nullptr;
+		return !Consumer || !Consumer->IsMetaSoundAsset || !Consumer->IsMetaSoundAsset(Asset);
+	}
+
+	TSharedRef<SWidget> SSubsonicPlayActionSourceButton::MakeMetaSoundPage()
+	{
+		using namespace PlayActionSourceButtonPrivate;
+
+		// A switch from a container would drop what a binding on it supplies.
+		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
+		if (Action && PlayActionCardModel::IsContainerBound(*Action))
+		{
+			return SSubsonicSourceDropdown::MakeNote(MakeSoundsBoundNote());
+		}
+		if (Action && Action->Sounds.IsMode<FSoundContainerMode_Single>() && PlayActionCardModel::IsSoundBound(*Action))
+		{
+			return SSubsonicSourceDropdown::MakeNote(LOCTEXT("MetaSoundOverBoundSoundNote", "A parameter binding drives the Sound; unbind it in the Inspector to play a MetaSound."));
+		}
+
+		const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = Action ? TOptional<PlayActionCardModel::FCardMetaSound>() : PlayActionCardModel::FindCardMetaSound(Context);
+		if (MetaSound && !PlayActionCardModel::FindMetaSoundParameter(*MetaSound).IsNone())
+		{
+			return SSubsonicSourceDropdown::MakeNote(MakeMetaSoundBoundNote());
+		}
+
+		// Every MetaSound document class, which the action narrows to the MetaSounds it plays.
+		FAssetPickerConfig PickerConfig;
+		PickerConfig.Filter.ClassPaths.Add(UMetaSoundSource::StaticClass()->GetClassPathName());
+		PickerConfig.Filter.ClassPaths.Add(UMetaSoundPatch::StaticClass()->GetClassPathName());
+		PickerConfig.Filter.bRecursiveClasses = true;
+		PickerConfig.OnShouldFilterAsset = FOnShouldFilterAsset::CreateSP(this, &SSubsonicPlayActionSourceButton::ShouldFilterMetaSoundAsset);
+		PickerConfig.OnAssetSelected = FOnAssetSelected::CreateSP(this, &SSubsonicPlayActionSourceButton::OnMetaSoundPicked);
+		PickerConfig.InitialAssetViewType = EAssetViewType::List;
+		PickerConfig.SelectionMode = ESelectionMode::Single;
+		PickerConfig.bAddFilterUI = false;
+		PickerConfig.bAllowDragging = false;
+		PickerConfig.bAllowNullSelection = false;
+		PickerConfig.bFocusSearchBoxWhenOpened = true;
+		PickerConfig.bShowBottomToolbar = false;
+		if (UObject* Current = MetaSound ? MetaSound->Path.ResolveObject() : nullptr)
+		{
+			PickerConfig.InitialAssetSelection = FAssetData(Current);
+		}
+
+		return SSubsonicSourceDropdown::MakeAssetPicker(PickerConfig);
 	}
 
 	TSharedRef<SWidget> SSubsonicPlayActionSourceButton::MakeSelectorPage()
@@ -186,15 +273,21 @@ namespace UE::Subsonic::Editor
 		const TOptional<PlayActionCardModel::FCardAction> Action = PlayActionCardModel::FindCardAction(Context);
 		if (Action && PlayActionCardModel::IsContainerBound(*Action))
 		{
-			return SSubsonicSourceDropdown::MakeNote(PlayActionSourceButtonPrivate::MakeSoundsBoundNote());
+			return SSubsonicSourceDropdown::MakeNote(MakeSoundsBoundNote());
 		}
-		if (Action && Action->Sounds.IsMode<FSoundContainerMode_Sound>() && PlayActionCardModel::IsSoundBound(*Action))
+		if (Action && Action->Sounds.IsMode<FSoundContainerMode_Single>() && PlayActionCardModel::IsSoundBound(*Action))
 		{
 			return SSubsonicSourceDropdown::MakeNote(LOCTEXT("SelectorBoundNote", "A parameter binding drives the Sound; unbind it in the Inspector to make this action a selector."));
 		}
 
+		const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = Action ? TOptional<PlayActionCardModel::FCardMetaSound>() : PlayActionCardModel::FindCardMetaSound(Context);
+		if (MetaSound && !PlayActionCardModel::FindMetaSoundParameter(*MetaSound).IsNone())
+		{
+			return SSubsonicSourceDropdown::MakeNote(MakeMetaSoundBoundNote());
+		}
+
 		TSharedRef<SVerticalBox> Page = SNew(SVerticalBox);
-		for (const UScriptStruct* RuleType : PlayActionCardModel::GetSelectorRuleTypes())
+		for (const UScriptStruct* RuleType : CardModel::GetSelectorRuleTypes())
 		{
 			Page->AddSlot()
 			.AutoHeight()
@@ -211,7 +304,7 @@ namespace UE::Subsonic::Editor
 		return Page;
 	}
 
-	TSharedRef<SWidget> SSubsonicPlayActionSourceButton::MakeSoundPage()
+	TSharedRef<SWidget> SSubsonicPlayActionSourceButton::MakeSinglePage()
 	{
 		using namespace PlayActionSourceButtonPrivate;
 
@@ -225,11 +318,17 @@ namespace UE::Subsonic::Editor
 			return SSubsonicSourceDropdown::MakeNote(LOCTEXT("SoundBoundNote", "A parameter binding drives the Sound; unbind it in the Inspector to pick one here."));
 		}
 
+		const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = Action ? TOptional<PlayActionCardModel::FCardMetaSound>() : PlayActionCardModel::FindCardMetaSound(Context);
+		if (MetaSound && !PlayActionCardModel::FindMetaSoundParameter(*MetaSound).IsNone())
+		{
+			return SSubsonicSourceDropdown::MakeNote(MakeMetaSoundBoundNote());
+		}
+
 		FAssetPickerConfig PickerConfig;
 		PickerConfig.Filter.ClassPaths.Add(USoundWave::StaticClass()->GetClassPathName());
 		PickerConfig.Filter.bRecursiveClasses = true;
-		PickerConfig.OnShouldFilterAsset = FOnShouldFilterAsset::CreateStatic(&ShouldFilterSoundAsset);
-		PickerConfig.OnAssetSelected = FOnAssetSelected::CreateSP(this, &SSubsonicPlayActionSourceButton::OnSoundPicked);
+		PickerConfig.OnShouldFilterAsset = FOnShouldFilterAsset::CreateStatic(&UE::SoundContainer::Editor::SoundContainerWidgets::ShouldFilterWaveAsset);
+		PickerConfig.OnAssetSelected = FOnAssetSelected::CreateSP(this, &SSubsonicPlayActionSourceButton::OnWavePicked);
 		PickerConfig.InitialAssetViewType = EAssetViewType::List;
 		PickerConfig.SelectionMode = ESelectionMode::Single;
 		PickerConfig.bAddFilterUI = false;
@@ -237,7 +336,7 @@ namespace UE::Subsonic::Editor
 		PickerConfig.bAllowNullSelection = false;
 		PickerConfig.bFocusSearchBoxWhenOpened = true;
 		PickerConfig.bShowBottomToolbar = false;
-		if (USoundWave* Sound = Action ? PlayActionCardModel::LoadSound(*Action) : nullptr)
+		if (USoundWave* Sound = Action ? CardModel::LoadSound(*Action) : nullptr)
 		{
 			PickerConfig.InitialAssetSelection = FAssetData(Sound);
 		}
@@ -257,12 +356,23 @@ namespace UE::Subsonic::Editor
 			.AutoHeight()
 			[
 				SSubsonicSourceDropdown::MakeEntry(
-					LOCTEXT("SoundEntry", "Sound"),
-					TAttribute<FText>::CreateSP(this, &SSubsonicPlayActionSourceButton::GetSoundSubtitle),
+					LOCTEXT("MetaSoundEntry", "MetaSound"),
+					TAttribute<FText>::CreateSP(this, &SSubsonicPlayActionSourceButton::GetMetaSoundSubtitle),
 					true,
-					TAttribute<bool>::CreateSP(this, &SSubsonicPlayActionSourceButton::IsSoundModeChosen, static_cast<const UScriptStruct*>(FSoundContainerMode_Sound::StaticStruct())),
-					FSimpleDelegate::CreateSP(this, &SSubsonicPlayActionSourceButton::ShowSoundPage),
-					LOCTEXT("SoundEntryTooltip", "Play one Sound: a SoundWave, shaped on the card, or a MetaSound, whose parameters are set in the Inspector."))
+					TAttribute<bool>::CreateSP(this, &SSubsonicPlayActionSourceButton::IsMetaSoundChosen),
+					FSimpleDelegate::CreateSP(this, &SSubsonicPlayActionSourceButton::ShowMetaSoundPage),
+					LOCTEXT("MetaSoundEntryTooltip", "Play a MetaSound, whose parameters are set in the Inspector. The picker lists the MetaSounds this action plays."))
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SSubsonicSourceDropdown::MakeEntry(
+					LOCTEXT("SingleEntry", "Single"),
+					TAttribute<FText>::CreateSP(this, &SSubsonicPlayActionSourceButton::GetSingleSubtitle),
+					true,
+					TAttribute<bool>::CreateSP(this, &SSubsonicPlayActionSourceButton::IsSoundModeChosen, static_cast<const UScriptStruct*>(FSoundContainerMode_Single::StaticStruct())),
+					FSimpleDelegate::CreateSP(this, &SSubsonicPlayActionSourceButton::ShowSinglePage),
+					LOCTEXT("SingleEntryTooltip", "Play one SoundWave, shaped on the card."))
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
@@ -277,6 +387,16 @@ namespace UE::Subsonic::Editor
 			];
 	}
 
+	void SSubsonicPlayActionSourceButton::OnMetaSoundPicked(const FAssetData& Asset)
+	{
+		// A MetaSound that fails to load is ignored rather than clearing the action's.
+		if (UObject* MetaSound = Asset.GetAsset())
+		{
+			SSubsonicPlayActionCard::SetMetaSound(Context, MetaSound);
+			Dropdown->CloseMenu();
+		}
+	}
+
 	void SSubsonicPlayActionSourceButton::OnSelectionChosen(const UScriptStruct* RuleType)
 	{
 		if (RuleType)
@@ -286,7 +406,7 @@ namespace UE::Subsonic::Editor
 		Dropdown->CloseMenu();
 	}
 
-	void SSubsonicPlayActionSourceButton::OnSoundPicked(const FAssetData& Asset)
+	void SSubsonicPlayActionSourceButton::OnWavePicked(const FAssetData& Asset)
 	{
 		// A sound that fails to load is ignored rather than clearing the Sound.
 		if (USoundWave* Sound = Cast<USoundWave>(Asset.GetAsset()))
@@ -296,14 +416,19 @@ namespace UE::Subsonic::Editor
 		}
 	}
 
+	void SSubsonicPlayActionSourceButton::ShowMetaSoundPage()
+	{
+		Dropdown->ShowPage(MakeMetaSoundPage());
+	}
+
 	void SSubsonicPlayActionSourceButton::ShowSelectorPage()
 	{
 		Dropdown->ShowPage(MakeSelectorPage());
 	}
 
-	void SSubsonicPlayActionSourceButton::ShowSoundPage()
+	void SSubsonicPlayActionSourceButton::ShowSinglePage()
 	{
-		Dropdown->ShowPage(MakeSoundPage());
+		Dropdown->ShowPage(MakeSinglePage());
 	}
 } // namespace UE::Subsonic::Editor
 

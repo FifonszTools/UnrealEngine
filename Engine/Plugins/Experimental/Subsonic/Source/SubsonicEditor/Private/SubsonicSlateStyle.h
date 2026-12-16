@@ -51,13 +51,6 @@ namespace UE::Subsonic::Editor
 				Set("SubsonicEditor.Stop.Action", new IMAGE_BRUSH_SVG(TEXT("Icons/stop_action"), Icon16));
 				Set("SubsonicEditor.Shuffle", new IMAGE_BRUSH_SVG(TEXT("Icons/shuffle"), Icon16));
 
-				// The engine's loop icon ("Animation.Loop.Enabled"), dimmed and struck through, for a lane's Loop toggle while
-				// the action plays once.
-				Set("SubsonicEditor.Loop.Off", new IMAGE_BRUSH_SVG(TEXT("Icons/loop_off"), Icon20));
-
-				// A wave's bars and an arrow out of them, for the button that opens a sound container wave's lane in a window of its
-				// own (see FSoundContainerCustomization).
-				Set("SubsonicEditor.LaneEditor", new IMAGE_BRUSH_SVG(TEXT("Icons/lane_editor"), Icon16));
 
 				Set("SubsonicEditor.Play.Thumbnail", new IMAGE_BRUSH_SVG(TEXT("Icons/play_thumbnail"), Icon64));
 				Set("SubsonicEditor.Play.Thumbnail.Hovered", new IMAGE_BRUSH_SVG(TEXT("Icons/play_thumbnail_hover"), Icon64));
@@ -93,11 +86,9 @@ namespace UE::Subsonic::Editor
 				Set("SubsonicEditor.Color.Audition", FColor(0x4F, 0xC3, 0xF7));
 				Set("SubsonicEditor.Color.Warning", FColor(0xFF, 0xB8, 0x00));
 
-				// Play action inline card accents: a control's default colour, and the one it
-				// takes once its value differs from the default. The waveform lane's colours live in
+				// Play action inline card accents: a control's default colour. The waveform lane's colours live in
 				// FWaveformLaneStyle.
 				Set("SubsonicEditor.Color.Accent", FColor(0x4A, 0x90, 0xD9));
-				Set("SubsonicEditor.Color.Edited", FColor(0xFF, 0xB8, 0x00));
 			}
 
 			// Card brushes, accent colors, and the shared event/parameter row style.
@@ -144,7 +135,7 @@ namespace UE::Subsonic::Editor
 				Set("SubsonicEventCollection.WaveRow.DragOver", new FSlateRoundedBoxBrush(FLinearColor::Transparent, 4.0f, FStyleColors::Primary, 2.0f));
 				Set("SubsonicEventCollection.CountBadge", new FSlateRoundedBoxBrush(FLinearColor(FColor(0x2A, 0x2A, 0x2A)), 3.0f));
 
-				Set("SubsonicEditor.WaveformLane", FWaveformLaneStyle());
+				Set("SubsonicEditor.WaveformLane", UE::SoundContainer::Editor::FWaveformLaneStyle());
 			}
 
 			// The Play Source row's sound drop-down: an input-styled button opening a panel of entries under a dim

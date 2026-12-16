@@ -115,7 +115,7 @@ namespace UE::Subsonic::Editor::BindingMenu
 			for (const FName Name : Names)
 			{
 				const Core::BindingUtils::FBindingSource Source = Core::BindingUtils::FindBindingSource(CollectionDef, Event, Name, TargetProperty);
-				if (Source.Desc && Source.Desc->CachedProperty)
+				if (Source.Desc && Source.Desc->CachedProperty && CanOfferParameter(*Source.Desc->CachedProperty, TargetProperty))
 				{
 					Candidates.Add(Name, Source);
 				}
@@ -134,9 +134,13 @@ namespace UE::Subsonic::Editor::BindingMenu
 		{
 			Store.ForEachParameter([&CollectionDef, Event, &TargetProperty, &bFound](const FPropertyBagPropertyDesc& Desc, ESubsonicMemberAccess /* Access */)
 			{
-				bFound = bFound || (Desc.CachedProperty
-					&& Core::BindingUtils::ArePropertiesBindingCompatible(Desc.CachedProperty, &TargetProperty)
-					&& Core::BindingUtils::FindBindingSource(CollectionDef, Event, Desc.Name, TargetProperty).Desc != nullptr);
+				if (bFound || !Desc.CachedProperty || !Core::BindingUtils::ArePropertiesBindingCompatible(Desc.CachedProperty, &TargetProperty))
+				{
+					return;
+				}
+
+				const Core::BindingUtils::FBindingSource Source = Core::BindingUtils::FindBindingSource(CollectionDef, Event, Desc.Name, TargetProperty);
+				bFound = Source.Desc && Source.Desc->CachedProperty && CanOfferParameter(*Source.Desc->CachedProperty, TargetProperty);
 			});
 			return bFound;
 		};
@@ -154,6 +158,14 @@ namespace UE::Subsonic::Editor::BindingMenu
 			}
 		}
 		return false;
+	}
+
+	bool CanOfferParameter(const FProperty& Parameter, const FProperty& TargetProperty)
+	{
+		static const FName ExactClassName(TEXT("ExactClass"));
+		const FObjectPropertyBase* ParameterObject = CastField<FObjectPropertyBase>(&Parameter);
+		const FObjectPropertyBase* TargetObject = CastField<FObjectPropertyBase>(&TargetProperty);
+		return !ParameterObject || !TargetObject || !TargetProperty.HasMetaData(ExactClassName) || ParameterObject->PropertyClass == TargetObject->PropertyClass;
 	}
 
 	TSharedRef<SWidget> MakeMenu(const FMenuArgs& Args)
@@ -303,7 +315,7 @@ namespace UE::Subsonic::Editor::BindingMenu
 	{
 		constexpr float IconSize = 16.0f;
 		const ISlateStyle* SubsonicStyle = FSlateStyleRegistry::FindSlateStyle("SubsonicStyle");
-		const FWaveformLaneStyle* LaneStyle = SubsonicStyle ? &SubsonicStyle->GetWidgetStyle<FWaveformLaneStyle>("SubsonicEditor.WaveformLane") : &FWaveformLaneStyle::GetDefault();
+		const UE::SoundContainer::Editor::FWaveformLaneStyle* LaneStyle = SubsonicStyle ? &SubsonicStyle->GetWidgetStyle<UE::SoundContainer::Editor::FWaveformLaneStyle>("SubsonicEditor.WaveformLane") : &UE::SoundContainer::Editor::FWaveformLaneStyle::GetDefault();
 
 		return SNew(SBorder)
 			.BorderImage(&LaneStyle->BindButtonBrush)
@@ -316,7 +328,7 @@ namespace UE::Subsonic::Editor::BindingMenu
 				SNew(SImage)
 				.Image_Lambda([IsBound]()
 				{
-					return GetBindButtonIcon(IsBound.Get());
+					return UE::SoundContainer::Editor::GetBindButtonIcon(IsBound.Get());
 				})
 				.DesiredSizeOverride(FVector2D(IconSize, IconSize))
 				.ColorAndOpacity_Lambda([IsBound, LaneStyle]()

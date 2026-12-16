@@ -24,10 +24,12 @@ namespace UE::Subsonic
 	 * loaded while those executors are registered.
 	 *
 	 * As an executor registers, the data store requests, without waiting, every wave of each WithParent container in
-	 * its collection's effective, enabled actions; SoundContainer::GatherWavesToLoadWithParent finds them by reflection, so any
+	 * its collection's effective, enabled actions, and each MetaSound such an action holds as a soft reference in a
+	 * container's place, as Play Sound does; SoundContainer::GatherWavesToLoadWithParent finds them by reflection, so any
 	 * action holding a container is covered. LoadWave gives a play its pick, loading it then if no request has, and
-	 * KeepWave keeps the pick that plays with the executor. Both let go of the waves as the executor unregisters. A playing
-	 * wave decodes through its own proxy, so letting go never cuts a sound that is still playing.
+	 * KeepWave keeps what a play plays with the executor: a container's pick, or a MetaSound Source in a container's
+	 * place. Both let go of the waves as the executor unregisters. A playing wave decodes through its own proxy, so
+	 * letting go never cuts a sound that is still playing.
 	 *
 	 * It also keeps where each action's Shuffle stands, per executor (FindOrAddShuffle), for every action that picks from a
 	 * container, until that executor or the action's collection unregisters.
@@ -50,11 +52,12 @@ namespace UE::Subsonic
 
 		// The wave of Container's entry at Index, loaded if it is not yet. A WithParent container's wave loads here only
 		// if its request has not finished, or it was added after the executor registered, which warns. Null if the entry
-		// names no wave or the load fails. Only the pick that plays is kept (see KeepWave), so one set aside unplayed stays
+		// names no wave, the load fails, or the wave is one the container doesn't hold, as a binding can supply (see
+		// UE::SoundContainer::CanHoldWave). Only the pick that plays is kept (see KeepWave), so one set aside unplayed stays
 		// loaded only while something else holds it.
 		UE_INTERNAL USoundWave* LoadWave(const Core::FExecutorScopeKey& InKey, const FSoundContainer& Container, int32 Index);
 
-		// Keeps Wave, the pick a play of the executor InKey plays, loaded while that executor is registered.
+		// Keeps Wave, a play's pick or MetaSound Source, loaded while the executor InKey is registered.
 		UE_INTERNAL void KeepWave(const Core::FExecutorScopeKey& InKey, USoundWave& Wave);
 
 		// Where Action's Shuffle stands within the executor InKey.

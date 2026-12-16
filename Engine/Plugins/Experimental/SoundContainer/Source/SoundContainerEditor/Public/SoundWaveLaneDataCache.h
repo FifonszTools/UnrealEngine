@@ -13,12 +13,14 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "WaveformLaneData.h"
 
+#define UE_API SOUNDCONTAINEREDITOR_API
+
 class USoundWave;
 class UImportSubsystem;
 class UObject;
 struct FPropertyChangedEvent;
 
-namespace UE::Subsonic::Editor
+namespace UE::SoundContainer::Editor
 {
 	// Process-wide cache of decoded waveform peaks, keyed by sound wave identity and validated
 	// against the imported payload hash so a missed reimport notification self-heals on next lookup. Data
@@ -26,7 +28,7 @@ namespace UE::Subsonic::Editor
 	// Created and torn down once by FModule::StartupModule / ShutdownModule.
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSoundWaveLaneDataInvalidated, const USoundWave& /* Wave */);
 
-	class FSoundWaveLaneDataCache
+	class UE_INTERNAL FSoundWaveLaneDataCache
 	{
 	public:
 		UE_NONCOPYABLE(FSoundWaveLaneDataCache)
@@ -35,19 +37,19 @@ namespace UE::Subsonic::Editor
 		~FSoundWaveLaneDataCache();
 
 		// The module's instance; null outside the editor module's lifetime.
-		static FSoundWaveLaneDataCache* Get();
+		UE_API static FSoundWaveLaneDataCache* Get();
 
 		// Null for a procedural wave, one with no payload data or no channel count, or one the import cannot read;
 		// never built from paint or tick.
-		TSharedPtr<const FWaveformLaneData> GetOrBuild(const USoundWave& Wave);
+		UE_API TSharedPtr<const FWaveformLaneData> GetOrBuild(const USoundWave& Wave);
 
-		void Invalidate(const USoundWave& Wave);
+		UE_API void Invalidate(const USoundWave& Wave);
 
 		// Broadcast when a wave's entry is dropped for a reimport or Invalidate, whether or not one was cached, since
 		// data handed out earlier may still be drawn, when a property change leaves a cached wave with a different
 		// imported payload, and when GetOrBuild finds a cached entry whose payload changed. Other property changes
 		// (volume, pitch, a slider mid-drag) do not fire it.
-		FOnSoundWaveLaneDataInvalidated& OnInvalidated();
+		UE_API FOnSoundWaveLaneDataInvalidated& OnInvalidated();
 
 	private:
 		struct FEntry
@@ -76,4 +78,6 @@ namespace UE::Subsonic::Editor
 		FOnSoundWaveLaneDataInvalidated OnInvalidatedDelegate;
 		FDelegateHandle PostEngineInitHandle;
 	};
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor
+
+#undef UE_API

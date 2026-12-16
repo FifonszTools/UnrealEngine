@@ -117,6 +117,11 @@ namespace UE::Subsonic::Editor
 		return { };
 	}
 
+	FText ISubsonicActionEventViewCustomization::GetRowDropRefusal(const FDragDropEvent& DragDropEvent, const FActionEventViewContext& Context) const
+	{
+		return FText::GetEmpty();
+	}
+
 	bool ISubsonicActionEventViewCustomization::HasBody(const FActionEventViewContext& Context) const
 	{
 		return true;

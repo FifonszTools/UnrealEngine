@@ -48,7 +48,7 @@ namespace UE::Subsonic::Editor::Test
 		const TCHAR* TestFolder = TEXT("/Game/SubsonicEventCollectionEditorSubsystemAuditionTest");
 		const TCHAR* NoDeviceError = TEXT("couldn't start its audition, as its preview scene has no audio device");
 		const FName SoundHandleName = "AuditionSound";
-		const FName SharedVolumePath = "Context.Sounds.ContainerData.Volume";
+		const FName SharedVolumePath = "Context.Sound.Container.ContainerData.Volume";
 
 		// Play auto-auditions; Hit doesn't; Secret is private. Gain, Count and Mute are public float, int and bool parameters.
 		USubsonicEventCollection* MakeAuditionCollection(USubsonicEventCollectionEditorSubsystem& Subsystem)

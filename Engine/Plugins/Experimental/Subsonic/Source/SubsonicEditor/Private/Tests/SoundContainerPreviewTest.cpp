@@ -4,8 +4,8 @@
 #include "AudioDeviceManager.h"
 #include "CQTest.h"
 #include "Editor.h"
-#include "MetasoundSource.h"
 #include "Sound/SoundWave.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "StructUtils/InstancedStruct.h"
 #include "SubsonicBindingUtils.h"
 #include "SubsonicEventCollection.h"
@@ -198,7 +198,7 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(PlayedValues->Volume == -12.0f));
 		}
 
-		TEST_METHOD(AMetaSoundInASelectorGivesNoPreview)
+		TEST_METHOD(AWaveTheContainerDoesNotHoldGivesNoPreview)
 		{
 			using namespace SoundContainerPreviewTestPrivate;
 
@@ -208,14 +208,42 @@ namespace UE::Subsonic::Editor::Test
 				return;
 			}
 
-			// The Play event runs, but a selector plays no MetaSound, so Play Sound starts nothing.
+			// The Play event runs, but a container holds only exact SoundWaves, so Play Sound starts nothing for a procedural
+			// wave.
 			FSoundContainer Sounds;
 			Sounds.Mode = TInstancedStruct<FSoundContainerMode>::Make<FSoundContainerMode_Random>();
-			Sounds.SoundData.AddDefaulted_GetRef().SoundWave = NewObject<UMetaSoundSource>(GetTransientPackage());
+			Sounds.SoundData.AddDefaulted_GetRef().SoundWave = NewObject<USoundWaveProcedural>(GetTransientPackage());
 
 			FSoundContainerPreview Preview;
 			ASSERT_THAT(AreEqual(INDEX_NONE, Preview.Play(Sounds, 0)));
 			ASSERT_THAT(IsNotNull(Preview.GetCollection()));
+		}
+
+		TEST_METHOD(APlayThatStartsNothingCutsAnEarlierPreviewsFadeOutAndGivesNoPreview)
+		{
+			using namespace SoundContainerPreviewTestPrivate;
+
+			if (!HasAudioDevice())
+			{
+				TestRunner->AddInfo(TEXT("Skipped: no audio device (e.g. -nosound)."));
+				return;
+			}
+
+			// The second wave fades out over its release of 0.5 seconds after Stop, so it still plays at the next Play.
+			FSoundContainerPreview Preview;
+			ASSERT_THAT(IsTrue(Preview.Play(MakeTwoWaves(*MakeWave(1.0f), *MakeWave(2.0f)), 1) != INDEX_NONE));
+			Preview.Stop();
+			const TOptional<float> ReleaseFadeOut = FindStopFadeOut(*Preview.GetCollection());
+			ASSERT_THAT(IsTrue(ReleaseFadeOut.IsSet() && ReleaseFadeOut.GetValue() == 0.5f));
+
+			// A wave the container doesn't hold starts nothing, so the Play gives no preview rather than the sound still fading
+			// out, which the Play stops at once.
+			FSoundContainer Sounds;
+			Sounds.Mode = TInstancedStruct<FSoundContainerMode>::Make<FSoundContainerMode_Random>();
+			Sounds.SoundData.AddDefaulted_GetRef().SoundWave = NewObject<USoundWaveProcedural>(GetTransientPackage());
+			ASSERT_THAT(AreEqual(INDEX_NONE, Preview.Play(Sounds, 0)));
+			const TOptional<float> CutFadeOut = FindStopFadeOut(*Preview.GetCollection());
+			ASSERT_THAT(IsTrue(CutFadeOut.IsSet() && CutFadeOut.GetValue() == 0.0f));
 		}
 
 		TEST_METHOD(AnEntryWithNoSoundPlaysNothing)

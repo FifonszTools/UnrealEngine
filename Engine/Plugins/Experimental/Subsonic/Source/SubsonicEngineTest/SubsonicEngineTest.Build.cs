@@ -18,7 +18,9 @@ public class SubsonicEngineTest : ModuleRules
 				"CQTest",
 				"Engine",
 				"MetasoundEngine",
+				"MetasoundFrontend",
 				"SignalProcessing",
+				"SoundContainer",
 				"SubsonicCore",
 				"SubsonicEngine"
 			}

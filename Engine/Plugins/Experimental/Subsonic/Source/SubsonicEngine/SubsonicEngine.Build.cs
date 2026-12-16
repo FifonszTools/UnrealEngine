@@ -16,6 +16,8 @@ public class SubsonicEngine : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
+				"MetasoundFrontend",
+				"SoundContainer",
 				"SubsonicCore",
 			}
 		);
@@ -27,7 +29,6 @@ public class SubsonicEngine : ModuleRules
 				"AudioMixer",
 				"AudioModulation",
 				"MetasoundEngine",
-				"MetasoundFrontend",
 				"MetasoundGenerator",
 				"MetasoundGraphCore",
 				"PropertyBindingUtils",

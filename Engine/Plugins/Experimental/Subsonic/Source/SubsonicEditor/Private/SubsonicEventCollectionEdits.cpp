@@ -192,6 +192,7 @@ namespace UE::Subsonic::Editor
 				return true;
 			}
 
+			// An entry's wave, as a lane's bind button and the Inspector bind it.
 			for (int32 EntryIndex = 0; EntryIndex < CardAction->Sounds.SoundData.Num(); ++EntryIndex)
 			{
 				if (PropertyPath == SoundContainer::MakeWavePropertyPath(ContainerPath, EntryIndex))
@@ -217,26 +218,47 @@ namespace UE::Subsonic::Editor
 			SoundContainer::ResetValuesOfBoundWaves(Action, *Sounds, ContainerPath);
 			BindingMenu::SeedBoundValues(Definition, EventName, Action, ActionStruct);
 
-			// The default can give Sound mode another sound, whose parameters it then offers. A MetaSound reports its graph's inputs
-			// only once initialized.
-			const bool bHasSound = Sounds->IsMode<FSoundContainerMode_Sound>() && !Sounds->SoundData.IsEmpty();
-			USoundWave* Sound = bHasSound ? Sounds->SoundData[0].SoundWave.LoadSynchronous() : nullptr;
-			if (Sound)
-			{
-				Sound->InitResources();
-			}
-
+			// The default can give Single mode another sound, which offers parameters of its own.
 			if (Consumer->RemoveStaleParameters)
 			{
 				Consumer->RemoveStaleParameters(Action);
 			}
 		}
 
+		void BindMetaSoundPath(const Core::FSubsonicEventCollectionDefinition& Definition, FName EventName, Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, FName ParameterName)
+		{
+			const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = PlayActionCardModel::FindCardMetaSound(Action, ActionStruct);
+			if (!MetaSound)
+			{
+				return;
+			}
+
+			const FSoundContainerConsumer& Consumer = *MetaSound->Consumer;
+			BindActionProperty(Definition, EventName, Action, ActionStruct, ParameterName, Consumer.MetaSoundPath);
+
+			// The default can be another MetaSound, whose parameters a MetaSound Source reports only once initialized, and
+			// pruning against a partial set would drop parameters it still offers.
+			const TOptional<PlayActionCardModel::FCardMetaSound> BoundMetaSound = PlayActionCardModel::FindCardMetaSound(Action, ActionStruct);
+			if (USoundWave* Sound = BoundMetaSound ? Cast<USoundWave>(BoundMetaSound->Path.TryLoad()) : nullptr)
+			{
+				Sound->InitResources();
+			}
+			if (Consumer.RemoveStaleParameters)
+			{
+				Consumer.RemoveStaleParameters(Action);
+			}
+		}
+
 		void BindPickedProperty(const Core::FSubsonicEventCollectionDefinition& Definition, FName EventName, Core::FSubsonicEventActionBase& Action, const UScriptStruct& ActionStruct, FName ParameterName, FName PropertyPath)
 		{
+			const TOptional<PlayActionCardModel::FCardMetaSound> MetaSound = PlayActionCardModel::FindCardMetaSound(Action, ActionStruct);
 			if (IsSoundContainerPath(Action, ActionStruct, PropertyPath))
 			{
 				BindSoundContainerPath(Definition, EventName, Action, ActionStruct, ParameterName, PropertyPath);
+			}
+			else if (MetaSound && PropertyPath == MetaSound->Consumer->MetaSoundPath)
+			{
+				BindMetaSoundPath(Definition, EventName, Action, ActionStruct, ParameterName);
 			}
 			else
 			{

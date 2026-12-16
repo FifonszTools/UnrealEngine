@@ -122,7 +122,7 @@ namespace UE::Subsonic
 		USoundWave* Wave = SoftWave.Get();
 		if (!Wave && !SoftWave.IsNull())
 		{
-			if (Container.LoadBehavior == ESubsonicSoundContainerLoadBehavior::WithParent)
+			if (Container.LoadBehavior == ESoundContainerLoadBehavior::WithParent)
 			{
 				UE_LOGF(LogSubsonic, Warning,
 					"Loading '%ls' as it plays: its container loads with the executor, which has not loaded it yet.",
@@ -131,7 +131,7 @@ namespace UE::Subsonic
 			Wave = SoftWave.LoadSynchronous();
 		}
 
-		return Wave;
+		return Wave && UE::SoundContainer::CanHoldWave(*Wave) ? Wave : nullptr;
 	}
 
 	void USubsonicSoundContainerDataStore::KeepWave(const Core::FExecutorScopeKey& InKey, USoundWave& Wave)

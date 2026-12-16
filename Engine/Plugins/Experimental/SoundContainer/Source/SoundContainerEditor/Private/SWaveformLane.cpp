@@ -19,7 +19,7 @@
 #include "Styling/WidgetStyle.h"
 #include "Templates/Tuple.h"
 
-namespace UE::Subsonic::Editor
+namespace UE::SoundContainer::Editor
 {
 	namespace WaveformLanePrivate
 	{
@@ -146,9 +146,9 @@ namespace UE::Subsonic::Editor
 		{
 			Style = *InArgs._Style;
 		}
-		else if (const ISlateStyle* SubsonicStyle = FSlateStyleRegistry::FindSlateStyle("SubsonicStyle"))
+		else if (const ISlateStyle* SoundContainerStyle = FSlateStyleRegistry::FindSlateStyle("SoundContainerStyle"))
 		{
-			Style = SubsonicStyle->GetWidgetStyle<FWaveformLaneStyle>("SubsonicEditor.WaveformLane");
+			Style = SoundContainerStyle->GetWidgetStyle<FWaveformLaneStyle>("SoundContainerEditor.WaveformLane");
 		}
 		else
 		{
@@ -943,4 +943,4 @@ namespace UE::Subsonic::Editor
 		CachedData = InDataRef;
 		CachedNumBars = NumBars;
 	}
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor

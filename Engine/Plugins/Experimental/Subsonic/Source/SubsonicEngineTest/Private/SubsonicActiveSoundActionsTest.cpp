@@ -37,6 +37,7 @@
 #include "SubsonicParameterStore.h"
 #include "SubsonicPlayModes.h"
 #include "SubsonicSoundContainer.h"
+#include "SubsonicValidation.h"
 #include "Templates/Function.h"
 #include "Templates/Tuple.h"
 #include "UObject/Package.h"
@@ -82,22 +83,42 @@ namespace UE::Subsonic::Test
 			return Action;
 		}
 
-		// A Play Sound action playing Sound under HandleName, from its container's one Sound mode entry, in PlaybackMode and
+		// The instanced struct that holds the sound kind of a Play Sound action of Struct at Memory, its Context's Sound,
+		// reached through reflection. Null for an action of another type.
+		FInstancedStruct* FindPlaySoundKind(const UScriptStruct* Struct, void* Memory)
+		{
+			const FStructProperty* ContextProperty = Struct && Memory ? CastField<FStructProperty>(Struct->FindPropertyByName("Context")) : nullptr;
+			return ContextProperty ? FindMember<FInstancedStruct>(*ContextProperty->Struct, ContextProperty->ContainerPtrToValuePtr<void>(Memory), "Sound") : nullptr;
+		}
+
+		// The sound container of a Play Sound action of Struct at Memory, held by its Sound Container kind as a new action
+		// holds it. Null in the MetaSound kind.
+		FSoundContainer* FindPlaySounds(const UScriptStruct* Struct, void* Memory)
+		{
+			FInstancedStruct* Kind = FindPlaySoundKind(Struct, Memory);
+			const UScriptStruct* KindStruct = Kind ? Kind->GetScriptStruct() : nullptr;
+			return KindStruct ? FindMember<FSoundContainer>(*KindStruct, Kind->GetMutableMemory(), "Container") : nullptr;
+		}
+
+		FSoundContainer* FindPlaySounds(FActionStruct& PlayAction)
+		{
+			return FindPlaySounds(PlayAction.GetScriptStruct(), PlayAction.GetMutableMemory());
+		}
+
+		// A Play Sound action playing Sound under HandleName, from its container's one Single mode entry, in PlaybackMode and
 		// TriggerMode. Limit plays at most MaxCount sounds at once, or the action's own default when unset. Each play is a
 		// new sound, which takes the name.
-		FActionStruct MakePlayAction(const FName HandleName, USoundWave* Sound, const ESubsonicPlaybackMode PlaybackMode = ESubsonicPlaybackMode::OneShot
+		FActionStruct MakePlayAction(const FName HandleName, USoundWave* Sound, const ESoundContainerPlaybackMode PlaybackMode = ESoundContainerPlaybackMode::OneShot
 			, const ESubsonicTriggerMode TriggerMode = ESubsonicTriggerMode::Limit, const TOptional<int32> MaxCount = {})
 		{
 			FActionStruct Action = MakeAction(TEXT("SubsonicEventAction_ActiveSoundPlay"), HandleName);
 			const UScriptStruct* Struct = Action.GetScriptStruct();
-			const FStructProperty* ContextProperty = Struct ? CastField<FStructProperty>(Struct->FindPropertyByName("Context")) : nullptr;
-			if (!ContextProperty)
+			if (!Struct)
 			{
 				return Action;
 			}
 
-			void* ContextMemory = ContextProperty->ContainerPtrToValuePtr<void>(Action.GetMutableMemory());
-			if (FSoundContainer* Sounds = FindMember<FSoundContainer>(*ContextProperty->Struct, ContextMemory, "Sounds"))
+			if (FSoundContainer* Sounds = FindPlaySounds(Action))
 			{
 				if (Sounds->SoundData.Num() == 1)
 				{
@@ -116,12 +137,21 @@ namespace UE::Subsonic::Test
 			return Action;
 		}
 
-		// The sound container of a Play Sound action, reached through reflection as MakePlayAction reaches it.
-		FSoundContainer* FindPlaySounds(FActionStruct& PlayAction)
+		// A Play Sound action playing MetaSound under HandleName in its MetaSound kind, which has no container and so no
+		// playback mode, under TriggerMode and MaxCount as MakePlayAction takes them. The kind is set through reflection, as
+		// the switch that the editors make is editor-only.
+		FActionStruct MakeMetaSoundPlayAction(const FName HandleName, UMetaSoundSource* MetaSound, const ESubsonicTriggerMode TriggerMode = ESubsonicTriggerMode::Limit, const TOptional<int32> MaxCount = {})
 		{
-			const UScriptStruct* Struct = PlayAction.GetScriptStruct();
-			const FStructProperty* ContextProperty = Struct ? CastField<FStructProperty>(Struct->FindPropertyByName("Context")) : nullptr;
-			return ContextProperty ? FindMember<FSoundContainer>(*ContextProperty->Struct, ContextProperty->ContainerPtrToValuePtr<void>(PlayAction.GetMutableMemory()), "Sounds") : nullptr;
+			FActionStruct Action = MakePlayAction(HandleName, nullptr, ESoundContainerPlaybackMode::OneShot, TriggerMode, MaxCount);
+			FInstancedStruct* Kind = FindPlaySoundKind(Action.GetScriptStruct(), Action.GetMutableMemory());
+			const UScriptStruct* MetaSoundKind = FindEngineStruct(TEXT("ActiveSoundPlaySound_MetaSound"));
+			const FSoftObjectProperty* MetaSoundProperty = MetaSoundKind ? CastField<FSoftObjectProperty>(MetaSoundKind->FindPropertyByName("MetaSound")) : nullptr;
+			if (Kind && MetaSoundProperty)
+			{
+				Kind->InitializeAs(MetaSoundKind);
+				MetaSoundProperty->SetObjectPropertyValue(MetaSoundProperty->ContainerPtrToValuePtr<void>(Kind->GetMutableMemory()), MetaSound);
+			}
+			return Action;
 		}
 
 		// Adds to Play Sound's routing a modifier of ModifierStructName, whose types are private to SubsonicEngine too, that
@@ -464,7 +494,7 @@ namespace UE::Subsonic::Test
 			Parameters.GetParameters().AddProperty("Detune", EPropertyBagPropertyType::Float);
 			Parameters.SetMemberAccess("Pitch", ESubsonicMemberAccess::Public);
 
-			const FName PitchPath("Context.Sounds.ContainerData.PitchShift");
+			const FName PitchPath("Context.Sound.Container.ContainerData.PitchShift");
 			FActionStruct Bound = MakePlayAction("TestBoundPitch", MakeSound(/*bLooping*/ false));
 			FSoundContainer* BoundSounds = FindPlaySounds(Bound);
 			FSoundContainerPlaybackData* BoundShared = BoundSounds ? BoundSounds->ContainerData.GetMutablePtr<FSoundContainerPlaybackData>() : nullptr;
@@ -731,8 +761,8 @@ namespace UE::Subsonic::Test
 			FAudioThreadSuspendContext AudioThreadSuspend;
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestReentrant", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::Loop));
-			AddAction(*Collection, "Replace", MakePlayAction("TestReentrant", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::Loop));
+			AddAction(*Collection, "Play", MakePlayAction("TestReentrant", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::Loop));
+			AddAction(*Collection, "Replace", MakePlayAction("TestReentrant", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::Loop));
 
 			FSoundExecutor Executor;
 			ASubsonicActiveSoundTestOwner& Owner = Executor.Spawner.SpawnActor<ASubsonicActiveSoundTestOwner>();
@@ -780,7 +810,7 @@ namespace UE::Subsonic::Test
 			FAudioThreadSuspendContext AudioThreadSuspend;
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestLoop", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::Loop));
+			AddAction(*Collection, "Play", MakePlayAction("TestLoop", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::Loop));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -812,7 +842,7 @@ namespace UE::Subsonic::Test
 			}
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestMaxCount", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 2));
+			AddAction(*Collection, "Play", MakePlayAction("TestMaxCount", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 2));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -912,7 +942,7 @@ namespace UE::Subsonic::Test
 			USoundWave* ShortSound = MakeSound(/*bLooping*/ false, /*Duration*/ 0.5f * ShortSoundLength->GetFloat());
 			USoundAttenuation* Attenuation = NewObject<USoundAttenuation>(GetTransientPackage());
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			for (const TPair<FName, ESubsonicPlaybackMode>& Play : { TPair<FName, ESubsonicPlaybackMode>("OneShot", ESubsonicPlaybackMode::OneShot), TPair<FName, ESubsonicPlaybackMode>("Loop", ESubsonicPlaybackMode::Loop) })
+			for (const TPair<FName, ESoundContainerPlaybackMode>& Play : { TPair<FName, ESoundContainerPlaybackMode>("OneShot", ESoundContainerPlaybackMode::OneShot), TPair<FName, ESoundContainerPlaybackMode>("Loop", ESoundContainerPlaybackMode::Loop) })
 			{
 				FActionStruct PlayAction = MakePlayAction(Play.Key, ShortSound, Play.Value);
 				AddPlayAttenuation(PlayAction, Attenuation);
@@ -991,9 +1021,9 @@ namespace UE::Subsonic::Test
 			ASSERT_THAT(IsFalse(EndlessMetaSound->IsOneShot()));
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "OneShot", MakePlayAction("TestOneShotMetaSound", OneShotMetaSound, ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 2));
-			AddAction(*Collection, "Steal", MakePlayAction("TestStolenMetaSound", OneShotMetaSound, ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Steal, /*MaxCount*/ 1));
-			AddAction(*Collection, "Endless", MakePlayAction("TestEndlessMetaSound", EndlessMetaSound, ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 1));
+			AddAction(*Collection, "OneShot", MakeMetaSoundPlayAction("TestOneShotMetaSound", OneShotMetaSound, ESubsonicTriggerMode::Limit, /*MaxCount*/ 2));
+			AddAction(*Collection, "Steal", MakeMetaSoundPlayAction("TestStolenMetaSound", OneShotMetaSound, ESubsonicTriggerMode::Steal, /*MaxCount*/ 1));
+			AddAction(*Collection, "Endless", MakeMetaSoundPlayAction("TestEndlessMetaSound", EndlessMetaSound, ESubsonicTriggerMode::Limit, /*MaxCount*/ 1));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -1024,6 +1054,34 @@ namespace UE::Subsonic::Test
 			ASSERT_THAT(IsTrue(Replacement.IsValid() && Replacement != Endless && Replacement->IsPlaying()));
 		}
 
+		TEST_METHOD(TheMetaSoundKindPlaysItsMetaSoundSourceOnTheDevice)
+		{
+			using namespace ActiveSoundActionsTestPrivate;
+
+			if (!HasMainAudioDevice())
+			{
+				TestRunner->AddWarning(TEXT("There is no audio device for Play Sound to play on; skipping."));
+				return;
+			}
+
+			// Runs the commands the device sends to the audio thread inline, so a sound it took is found under the id at once.
+			FAudioThreadSuspendContext AudioThreadSuspend;
+			UMetaSoundSource* MetaSound = MakeMetaSound(/*bIsOneShot*/ true);
+			ASSERT_THAT(IsNotNull(MetaSound));
+
+			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
+			AddAction(*Collection, "PlayMetaSound", MakeMetaSoundPlayAction("TestMetaSoundSource", MetaSound));
+
+			FSoundExecutor Executor;
+			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
+
+			// The kind has no container to pick from, so the play plays its MetaSound Source.
+			Executor.Execute("PlayMetaSound");
+			const TSharedPtr<FSubsonicActiveSoundInstance> Played = Executor.Find("TestMetaSoundSource");
+			ASSERT_THAT(IsTrue(Played.IsValid() && Played->IsPlaying() && Played->GetSound() == MetaSound));
+			ASSERT_THAT(AreEqual(1, CountSoundsPlayingOnDevice(Played->GetAudioComponentID())));
+		}
+
 		TEST_METHOD(StealAtAMaxCountOfOneStopsTheLastSoundThoughItEndsByItself)
 		{
 			using namespace ActiveSoundActionsTestPrivate;
@@ -1038,7 +1096,7 @@ namespace UE::Subsonic::Test
 			FAudioThreadSuspendContext AudioThreadSuspend;
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestStealOne", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Steal, /*MaxCount*/ 1));
+			AddAction(*Collection, "Play", MakePlayAction("TestStealOne", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Steal, /*MaxCount*/ 1));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -1070,7 +1128,7 @@ namespace UE::Subsonic::Test
 			FAudioThreadSuspendContext AudioThreadSuspend;
 
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestSteal", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Steal, /*MaxCount*/ 2));
+			AddAction(*Collection, "Play", MakePlayAction("TestSteal", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Steal, /*MaxCount*/ 2));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -1115,8 +1173,8 @@ namespace UE::Subsonic::Test
 
 			// Two actions play one-shots under one name under Limit: Fill at a Max Count of 3, and PlayOne at 1.
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Fill", MakePlayAction("TestReform", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 3));
-			AddAction(*Collection, "PlayOne", MakePlayAction("TestReform", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 1));
+			AddAction(*Collection, "Fill", MakePlayAction("TestReform", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 3));
+			AddAction(*Collection, "PlayOne", MakePlayAction("TestReform", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 1));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -1142,6 +1200,40 @@ namespace UE::Subsonic::Test
 			ASSERT_THAT(IsTrue(Executor.Find("TestReform") == Third));
 		}
 
+		TEST_METHOD(AContainerWithNoWaveToPickStopsNoneOfTheNamesSoundsUnderLimit)
+		{
+			using namespace ActiveSoundActionsTestPrivate;
+
+			if (!HasMainAudioDevice())
+			{
+				TestRunner->AddWarning(TEXT("There is no audio device for Play Sound to play on; skipping."));
+				return;
+			}
+
+			// Runs the commands the device sends to the audio thread inline, so the device answers for the sounds at once.
+			FAudioThreadSuspendContext AudioThreadSuspend;
+
+			// Two actions play under one name under Limit: Fill plays a one-shot at a Max Count of 3, and PlayNothing, whose
+			// Single mode entry holds no wave, has a Max Count of 1.
+			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
+			AddAction(*Collection, "Fill", MakePlayAction("TestNoWave", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 3));
+			AddAction(*Collection, "PlayNothing", MakePlayAction("TestNoWave", nullptr, ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 1));
+
+			FSoundExecutor Executor;
+			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
+
+			// Three plays fill the name.
+			Executor.Execute("Fill");
+			Executor.Execute("Fill");
+			Executor.Execute("Fill");
+			ASSERT_THAT(AreEqual(3, Executor.CountPlayingSounds("TestNoWave")));
+
+			// If the container has no wave to pick, then the play starts nothing and stops nothing, since only a play that can
+			// start brings the name within its Max Count: all three sounds play on.
+			Executor.Execute("PlayNothing");
+			ASSERT_THAT(AreEqual(3, Executor.CountPlayingSounds("TestNoWave")));
+		}
+
 		TEST_METHOD(LimitLetsAtLeastOneSoundPlay)
 		{
 			using namespace ActiveSoundActionsTestPrivate;
@@ -1154,7 +1246,7 @@ namespace UE::Subsonic::Test
 
 			// A Max Count below one, as an action authored before its clamp may hold, lets one sound play.
 			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
-			AddAction(*Collection, "Play", MakePlayAction("TestOneAtATime", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 0));
+			AddAction(*Collection, "Play", MakePlayAction("TestOneAtATime", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Limit, /*MaxCount*/ 0));
 
 			FSoundExecutor Executor;
 			ASSERT_THAT(IsTrue(Executor.Start(*Collection)));
@@ -1258,24 +1350,70 @@ namespace UE::Subsonic::Test
 			// play stops a loop.
 			ASSERT_THAT(IsTrue(PlayWave.Get().IsPropertyVisible(TriggerModeName)));
 			ASSERT_THAT(IsTrue(PlayWave.Get().IsPropertyVisible(MaxCountName)));
-			ASSERT_THAT(IsTrue(MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::OneShot, ESubsonicTriggerMode::Steal).Get().IsPropertyVisible(MaxCountName)));
-			const FActionStruct LoopWave = MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::Loop);
+			ASSERT_THAT(IsTrue(MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::OneShot, ESubsonicTriggerMode::Steal).Get().IsPropertyVisible(MaxCountName)));
+			const FActionStruct LoopWave = MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::Loop);
 			ASSERT_THAT(IsFalse(LoopWave.Get().IsPropertyVisible(TriggerModeName)));
 			ASSERT_THAT(IsFalse(LoopWave.Get().IsPropertyVisible(MaxCountName)));
 
 			// A binding on the sounds can give a play a sound that plays once, so both modes show whatever its default plays.
-			FActionStruct BoundLoopWave = MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESubsonicPlaybackMode::Loop);
-			BoundLoopWave.GetMutable().AddPropertyBinding("Sounds", "Context.Sounds");
+			FActionStruct BoundLoopWave = MakePlayAction("TestVisible", MakeSound(/*bLooping*/ false), ESoundContainerPlaybackMode::Loop);
+			BoundLoopWave.GetMutable().AddPropertyBinding("Sounds", "Context.Sound.Container");
 			ASSERT_THAT(IsTrue(BoundLoopWave.Get().IsPropertyVisible(TriggerModeName)));
 			ASSERT_THAT(IsTrue(BoundLoopWave.Get().IsPropertyVisible(MaxCountName)));
 
-			// A MetaSound plays as its graph does, whatever its container's playback mode: one that declares the OneShot
+			// A MetaSound plays as its graph does, with no container and so no playback mode: one that declares the OneShot
 			// interface shows the trigger mode, and one that plays until stopped shows neither.
-			const FActionStruct PlayOneShotMetaSound = MakePlayAction("TestVisible", OneShotMetaSound, ESubsonicPlaybackMode::Loop);
+			const FActionStruct PlayOneShotMetaSound = MakeMetaSoundPlayAction("TestVisible", OneShotMetaSound);
+			ASSERT_THAT(IsNull(FindPlaySounds(PlayOneShotMetaSound.GetScriptStruct(), const_cast<uint8*>(PlayOneShotMetaSound.GetMemory()))));
 			ASSERT_THAT(IsTrue(PlayOneShotMetaSound.Get().IsPropertyVisible(TriggerModeName)));
-			const FActionStruct PlayEndlessMetaSound = MakePlayAction("TestVisible", NewObject<UMetaSoundSource>(GetTransientPackage()));
+			ASSERT_THAT(IsTrue(PlayOneShotMetaSound.Get().IsPropertyVisible(MaxCountName)));
+			UMetaSoundSource* EndlessMetaSound = MakeMetaSound(/*bIsOneShot*/ false);
+			ASSERT_THAT(IsNotNull(EndlessMetaSound));
+			const FActionStruct PlayEndlessMetaSound = MakeMetaSoundPlayAction("TestVisible", EndlessMetaSound);
 			ASSERT_THAT(IsFalse(PlayEndlessMetaSound.Get().IsPropertyVisible(TriggerModeName)));
 			ASSERT_THAT(IsFalse(PlayEndlessMetaSound.Get().IsPropertyVisible(MaxCountName)));
+
+			// One with no MetaSound set warns that it plays nothing.
+			const FActionStruct PlayNoMetaSound = MakeMetaSoundPlayAction("TestVisible", nullptr);
+			TArray<Core::Validation::FSubsonicDataValidationContext> Findings;
+			PlayNoMetaSound.Get().IsDataValid(Core::FSubsonicEventCollectionDefinition(), Core::FSubsonicEvent(), 0, Findings);
+			ASSERT_THAT(AreEqual(1, Findings.Num()));
+			ASSERT_THAT(AreEqual(FString(TEXT("ActiveSoundPlay_NoMetaSound")), FTextInspector::GetKey(Findings[0].Message).Get(FString())));
+			Findings.Reset();
+			PlayEndlessMetaSound.Get().IsDataValid(Core::FSubsonicEventCollectionDefinition(), Core::FSubsonicEvent(), 0, Findings);
+			ASSERT_THAT(AreEqual(0, Findings.Num()));
+		}
+
+		TEST_METHOD(PlaySoundWarnsOfAMetaSoundPathThatLoadsNoMetaSoundSource)
+		{
+			using namespace ActiveSoundActionsTestPrivate;
+
+			// A path that loads no MetaSound Source, here a SoundWave's, as a path to another class or a deleted asset does,
+			// plays nothing, so validation warns, as Single mode's does for a wave that doesn't load. The soft reference is
+			// written directly, past the class an edit checks.
+			FActionStruct Play = MakeMetaSoundPlayAction("TestOtherClass", nullptr);
+			FInstancedStruct* Kind = FindPlaySoundKind(Play.GetScriptStruct(), Play.GetMutableMemory());
+			const UScriptStruct* KindStruct = Kind ? Kind->GetScriptStruct() : nullptr;
+			const FSoftObjectProperty* MetaSoundProperty = KindStruct ? CastField<FSoftObjectProperty>(KindStruct->FindPropertyByName("MetaSound")) : nullptr;
+			ASSERT_THAT(IsNotNull(MetaSoundProperty));
+			CA_ASSUME(Kind && MetaSoundProperty);
+			MetaSoundProperty->SetPropertyValue(MetaSoundProperty->ContainerPtrToValuePtr<void>(Kind->GetMutableMemory()), FSoftObjectPtr(NewObject<USoundWave>(GetTransientPackage())));
+
+			TArray<Core::Validation::FSubsonicDataValidationContext> Findings;
+			Play.Get().IsDataValid(Core::FSubsonicEventCollectionDefinition(), Core::FSubsonicEvent(), 0, Findings);
+			ASSERT_THAT(AreEqual(1, Findings.Num()));
+
+			// A formatted message carries the key of its pattern, the last format data.
+			TArray<FHistoricTextFormatData> FormatData;
+			FTextInspector::GetHistoricFormatData(Findings[0].Message, FormatData);
+			ASSERT_THAT(IsFalse(FormatData.IsEmpty()));
+			ASSERT_THAT(AreEqual(FString(TEXT("ActiveSoundPlay_MetaSoundNotLoaded")), FTextInspector::GetKey(FormatData.Last().SourceFmt.GetSourceText()).Get(FString())));
+
+			// A binding on the MetaSound can supply one validation cannot see, so it warns of nothing.
+			Play.GetMutable().AddPropertyBinding("MetaSoundParameter", "Context.Sound.MetaSound");
+			Findings.Reset();
+			Play.Get().IsDataValid(Core::FSubsonicEventCollectionDefinition(), Core::FSubsonicEvent(), 0, Findings);
+			ASSERT_THAT(AreEqual(0, Findings.Num()));
 		}
 #endif // WITH_EDITOR
 	};

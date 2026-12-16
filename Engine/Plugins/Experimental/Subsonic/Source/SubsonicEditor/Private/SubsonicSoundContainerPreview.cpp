@@ -12,6 +12,7 @@
 #include "StandardDataStores/SubsonicActiveSoundInstance.h"
 #include "StructUtils/InstancedStruct.h"
 #include "SubsonicBindingUtils.h"
+#include "SubsonicEditorSubsystem.h"
 #include "SubsonicEventCollection.h"
 #include "SubsonicEventCollectionObjects.h"
 #include "SubsonicExecutor.h"
@@ -153,10 +154,9 @@ namespace UE::Subsonic::Editor
 			return INDEX_NONE;
 		}
 
-		if (IsPlaying(PlayingId))
-		{
-			ExecuteStop(0.0f);
-		}
+		// The stop also cuts short an earlier preview that still fades out after Stop, since that sound plays under the same
+		// name, and the check after the play would otherwise take it for one this play started.
+		ExecuteStop(0.0f);
 		PlayingId = INDEX_NONE;
 
 		if (!WritePlayedSounds(MakeEntrySounds(Sounds, EntryIndex)) || !Executor->GetExecutor().ExecuteEvent(PlayEventName, FSubsonicParameterStore()))
@@ -330,5 +330,42 @@ namespace UE::Subsonic::Editor
 		}
 
 		Executor->GetExecutor().ExecuteEvent(StopEventName, FSubsonicParameterStore());
+	}
+
+	namespace SoundContainerPreviewPrivate
+	{
+		// The owner of the sound container preview a lane's Play button plays; null once the editor shuts down.
+		USubsonicEditorSubsystem* FindEditorSubsystem()
+		{
+			return GEditor ? GEditor->GetEditorSubsystem<USubsonicEditorSubsystem>() : nullptr;
+		}
+	} // namespace SoundContainerPreviewPrivate
+
+	int32 FSubsystemSoundContainerPreview::Play(const FSoundContainer& Sounds, const int32 EntryIndex)
+	{
+		USubsonicEditorSubsystem* Subsystem = SoundContainerPreviewPrivate::FindEditorSubsystem();
+		return Subsystem ? Subsystem->PlaySoundContainerPreview(Sounds, EntryIndex) : INDEX_NONE;
+	}
+
+	bool FSubsystemSoundContainerPreview::IsPlaying(const int32 PreviewId) const
+	{
+		const USubsonicEditorSubsystem* Subsystem = SoundContainerPreviewPrivate::FindEditorSubsystem();
+		return Subsystem && Subsystem->IsSoundContainerPreviewPlaying(PreviewId);
+	}
+
+	void FSubsystemSoundContainerPreview::Update(const int32 PreviewId, const FSoundContainer& Sounds)
+	{
+		if (USubsonicEditorSubsystem* Subsystem = SoundContainerPreviewPrivate::FindEditorSubsystem())
+		{
+			Subsystem->UpdateSoundContainerPreview(PreviewId, Sounds);
+		}
+	}
+
+	void FSubsystemSoundContainerPreview::Stop()
+	{
+		if (USubsonicEditorSubsystem* Subsystem = SoundContainerPreviewPrivate::FindEditorSubsystem())
+		{
+			Subsystem->StopSoundContainerPreview();
+		}
 	}
 } // namespace UE::Subsonic::Editor

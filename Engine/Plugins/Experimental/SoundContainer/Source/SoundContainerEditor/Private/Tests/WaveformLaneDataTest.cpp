@@ -10,7 +10,7 @@
 #include "WaveformLaneData.h"
 
 
-namespace UE::Subsonic::Editor::Test
+namespace UE::SoundContainer::Editor::Test
 {
 	namespace WaveformLaneDataTestPrivate
 	{
@@ -20,7 +20,7 @@ namespace UE::Subsonic::Editor::Test
 		}
 	} // namespace WaveformLaneDataTestPrivate
 
-	TEST_CLASS_WITH_FLAGS(WaveformLaneDataTest, "Audio.Subsonic.Editor",
+	TEST_CLASS_WITH_FLAGS(WaveformLaneDataTest, "Audio.SoundContainer.Editor",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 	{
 		TEST_METHOD(StereoRampDeinterleavesPerChannelMinMax)
@@ -497,4 +497,4 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(OutlinesMatch({ { { 1.0f, 0.6f }, { 4.0f, 0.0f } } }, BuildWaveformEnvelopeOutline(Envelope, 4.0f))));
 		}
 	};
-} // namespace UE::Subsonic::Editor::Test
+} // namespace UE::SoundContainer::Editor::Test

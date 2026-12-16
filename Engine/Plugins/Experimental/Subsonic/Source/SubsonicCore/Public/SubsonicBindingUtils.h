@@ -82,6 +82,8 @@ namespace UE::Subsonic::Core
 		//     properties of the same kind, or from a hard object reference into a soft one, which stores the
 		//     object's path; a soft reference never drives a hard one, which would need a load, and no other
 		//     mix of kinds (weak, lazy, class) binds,
+		//   * a hard object reference into an FInterfaceProperty whose interface the object property's class
+		//     implements, such as Play Source's MetaSound,
 		//   * FFloatProperty <-> FDoubleProperty in either direction (a real-valued conversion happens
 		//     at copy time; see CopyCompatibleValue).
 		// Does not currently handle inner-type variance for container properties (TArray, etc.).
@@ -96,6 +98,7 @@ namespace UE::Subsonic::Core
 		//   * FObjectPropertyBase widening of the same kind -> CopyCompleteValue (pointer copy is type-stable),
 		//   * a hard object reference into a soft one -> the object read through the source and stored
 		//     through the destination, which keeps its path,
+		//   * a hard object reference into an interface -> the object stored with its interface address,
 		//   * FFloatProperty <-> FDoubleProperty -> read via the source's typed getter, cast, write
 		//     via the destination's typed setter.
 		// Returns false if the property pair isn't supported, a fixed-size array on either side among them, since

@@ -291,7 +291,7 @@ namespace UE::Subsonic
 		WindowEnd->AnchorSeconds = Now;
 	}
 
-	TOptional<SoundContainer::FWindowEndTiming> FSubsonicActiveSoundInstance::TimeWindowEndFromNow() const
+	TOptional<UE::SoundContainer::FWindowEndTiming> FSubsonicActiveSoundInstance::TimeWindowEndFromNow() const
 	{
 		check(WindowEnd.IsSet());
 
@@ -299,7 +299,7 @@ namespace UE::Subsonic
 		Window.StopTime = WindowEnd->StopTime;
 		Window.DecayTime = WindowEnd->DecayTime;
 		const float Played = bIsPaused ? 0.0f : static_cast<float>(FPlatformTime::Seconds() - WindowEnd->AnchorSeconds) * WindowEnd->PlaybackRate;
-		return SoundContainer::TimeWindowEnd(Window, WindowEnd->WaveDuration, WindowEnd->AnchorPosition + Played, WindowEnd->PlaybackRate);
+		return UE::SoundContainer::TimeWindowEnd(Window, WindowEnd->WaveDuration, WindowEnd->AnchorPosition + Played, WindowEnd->PlaybackRate);
 	}
 
 	void FSubsonicActiveSoundInstance::ScheduleWindowEnd()
@@ -314,7 +314,7 @@ namespace UE::Subsonic
 			return;
 		}
 
-		const TOptional<SoundContainer::FWindowEndTiming> Timing = TimeWindowEndFromNow();
+		const TOptional<UE::SoundContainer::FWindowEndTiming> Timing = TimeWindowEndFromNow();
 		if (!Timing.IsSet())
 		{
 			// The window ends with the wave and has no fade out, so the wave plays to its own end.
@@ -339,7 +339,7 @@ namespace UE::Subsonic
 
 			// This ticker is done once it returns, so the reschedule or the end below must not remove it.
 			WindowEnd->Timer.Reset();
-			const TOptional<SoundContainer::FWindowEndTiming> TimingNow = TimeWindowEndFromNow();
+			const TOptional<UE::SoundContainer::FWindowEndTiming> TimingNow = TimeWindowEndFromNow();
 			if (TimingNow.IsSet() && TimingNow->FadeDelaySeconds > UE_KINDA_SMALL_NUMBER)
 			{
 				ScheduleWindowEnd();
@@ -352,7 +352,7 @@ namespace UE::Subsonic
 		}), Timing->FadeDelaySeconds);
 	}
 
-	void FSubsonicActiveSoundInstance::EndWindow(const SoundContainer::FWindowEndTiming& Timing)
+	void FSubsonicActiveSoundInstance::EndWindow(const UE::SoundContainer::FWindowEndTiming& Timing)
 	{
 		ClearWindowEnd();
 		if (Timing.FadeSeconds <= 0.0f)

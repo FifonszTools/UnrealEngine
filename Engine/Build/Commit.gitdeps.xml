@@ -89373,12 +89373,14 @@
     <File Name="Engine/Plugins/Experimental/Shotgrid/Resources/W18_SG_QAT_40x40.png" Hash="c0cd7ee9a8acfbfde8c4215cc9d3dbdc2f5281ce" />
     <File Name="Engine/Plugins/Experimental/Shotgrid/Resources/W20_SG_QAT_24x24.png" Hash="068d90bc19491ff36356ab0e6dceb72da0d64ed6" />
     <File Name="Engine/Plugins/Experimental/Signals/Resources/Icon128.png" Hash="6ea57bacfdde1725a7d1a30cfff45c96ad158d81" />
+    <File Name="Engine/Plugins/Experimental/SoundContainer/Content/Editor/Slate/Icons/lane_editor.svg" Hash="e526cdfdce80e62e413007b7617d346e384d56c8" />
+    <File Name="Engine/Plugins/Experimental/SoundContainer/Content/Editor/Slate/Icons/loop_off.svg" Hash="43cfe97e4e41f49d61a49f68ada467221b35565f" />
+    <File Name="Engine/Plugins/Experimental/SoundContainer/Content/Editor/Slate/Icons/play.svg" Hash="3eb537562eacdbc03bb6c4a711e5477fd1c8ce5c" />
+    <File Name="Engine/Plugins/Experimental/SoundContainer/Content/Editor/Slate/Icons/stop_action.svg" Hash="14c5cf2301add42530d19af98cb469e32b8bf2b3" />
     <File Name="Engine/Plugins/Experimental/StudioTelemetry/Resources/Icon128.png" Hash="999db2543e227fcfa6ece50ec9b4a96f54476b95" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/alert_triangle.svg" Hash="e280938158bbcc886f6b12e105d197889fd932ef" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/arm.svg" Hash="275969c126614ad75cf0c4adacc236ebcc6b40c6" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/audition_headphones.svg" Hash="400acf8081b9daeebac323fa4baaae70a823f638" />
-    <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/lane_editor.svg" Hash="e526cdfdce80e62e413007b7617d346e384d56c8" />
-    <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/loop_off.svg" Hash="43cfe97e4e41f49d61a49f68ada467221b35565f" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/play.svg" Hash="3eb537562eacdbc03bb6c4a711e5477fd1c8ce5c" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/play_40x.png" Hash="5dedda4d5f2b0f3b53672fca84554c468000ac1e" />
     <File Name="Engine/Plugins/Experimental/Subsonic/Content/Editor/Slate/Icons/play_active_valid.svg" Hash="828238015a960717e764110f97c05dd3674923b8" />

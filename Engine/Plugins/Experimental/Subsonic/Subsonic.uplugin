@@ -61,6 +61,10 @@
 		{
 			"Name": "Metasound",
 			"Enabled": true
+		},
+		{
+			"Name": "SoundContainer",
+			"Enabled": true
 		}
 	]
 }

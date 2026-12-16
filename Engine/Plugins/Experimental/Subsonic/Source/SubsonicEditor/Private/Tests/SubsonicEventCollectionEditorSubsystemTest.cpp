@@ -378,15 +378,15 @@ namespace UE::Subsonic::Editor::Test
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("its editable properties are"))));
 
-			Error = CaptureError(*TestRunner, TEXT("'Context.Sounds.Mode' changes which sound plays"), [this, Collection]()
+			Error = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.Mode' changes which sound plays"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.Mode", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.Mode", TEXT("()"));
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetContainerSound sets a Play Source's or Play Sound's one sound"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("SetMetaSound sets a Play Source's or Play Sound's MetaSound, SetContainerSound its Single mode wave"))));
 
-			Error = CaptureError(*TestRunner, TEXT("'Context.Sounds.SoundData' changes which sound plays"), [this, Collection]()
+			Error = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.SoundData' changes which sound plays"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 1, "Context.Sounds.SoundData", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 1, "Context.Sound.Container.SoundData", TEXT("()"));
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("changes which sound plays"))));
 
@@ -424,20 +424,22 @@ namespace UE::Subsonic::Editor::Test
 			Subsystem->AddAction(Collection, PlayEventName, FSubsonicEventAction_GeneratorSourcePlay::StaticStruct());
 
 			Subsystem->SetActionProperty(Collection, PlayEventName, 0, "MaxCount", TEXT("8"));
-			Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[0].EntryData.Volume", TEXT("-6.0"));
+			Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[0].EntryData.Volume", TEXT("-6.0"));
 
 			const FInstancedStruct Action = Subsystem->GetAction(Collection, PlayEventName, 0);
 			const FSubsonicEventAction_GeneratorSourcePlay* PlayAction = Action.GetPtr<FSubsonicEventAction_GeneratorSourcePlay>();
 			ASSERT_THAT(IsNotNull(PlayAction));
 			ASSERT_THAT(AreEqual(8, PlayAction->MaxCount));
-			ASSERT_THAT(AreEqual(1, PlayAction->Context.Sounds.SoundData.Num()));
-			const FSoundContainerEntryPlaybackData* EntryPlayback = PlayAction->Context.Sounds.SoundData[0].EntryData.GetPtr<FSoundContainerEntryPlaybackData>();
+			const FSoundContainer* Sounds = PlayAction->Context.FindSounds();
+			ASSERT_THAT(IsNotNull(Sounds));
+			ASSERT_THAT(AreEqual(1, Sounds->SoundData.Num()));
+			const FSoundContainerEntryPlaybackData* EntryPlayback = Sounds->SoundData[0].EntryData.GetPtr<FSoundContainerEntryPlaybackData>();
 			ASSERT_THAT(IsNotNull(EntryPlayback));
 			ASSERT_THAT(IsNear(-6.0f, EntryPlayback->Volume, UE_KINDA_SMALL_NUMBER));
 
 			const FString Error = CaptureError(*TestRunner, TEXT("must be at least 0"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[0].EntryData.AttackTime", TEXT("-1"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[0].EntryData.AttackTime", TEXT("-1"));
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("AttackTime' must be at least 0"))));
 		}
@@ -479,8 +481,10 @@ namespace UE::Subsonic::Editor::Test
 			const FInstancedStruct Action = Subsystem->GetAction(Collection, PlayEventName, 0);
 			const FSubsonicEventAction_GeneratorSourcePlay* PlayAction = Action.GetPtr<FSubsonicEventAction_GeneratorSourcePlay>();
 			ASSERT_THAT(IsNotNull(PlayAction));
-			ASSERT_THAT(AreEqual(1, PlayAction->Context.Sounds.SoundData.Num()));
-			ASSERT_THAT(IsTrue(PlayAction->Context.Sounds.SoundData[0].SoundWave.Get() == Sound));
+			const FSoundContainer* Sounds = PlayAction->Context.FindSounds();
+			ASSERT_THAT(IsNotNull(Sounds));
+			ASSERT_THAT(AreEqual(1, Sounds->SoundData.Num()));
+			ASSERT_THAT(IsTrue(Sounds->SoundData[0].SoundWave.Get() == Sound));
 
 			const int32 TransactionCount = TransactionBuffer->GetUndoableTransactionCount();
 			Subsystem->SetContainerSound(Collection, PlayEventName, 0, Sound);
@@ -497,7 +501,7 @@ namespace UE::Subsonic::Editor::Test
 			{
 				Subsystem->SetContainerSound(Collection, PlayEventName, 0, ProceduralSound);
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("use a Sound Wave or a MetaSound"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("use a SoundWave whose class is exactly SoundWave"))));
 		}
 
 		TEST_METHOD(SetActionPropertyRefusesAPathUnderABinding)
@@ -532,13 +536,13 @@ namespace UE::Subsonic::Editor::Test
 			const Core::FActionHandle ActionHandle { .Event = { .Collection = Collection->GetHandle(), .EventName = PlayEventName }, .Index = 0 };
 			Core::FSubsonicEventActionDefinition* ActionDefinition = Collection->GetMutableDefinition().FindMutableAction(ActionHandle);
 			ASSERT_THAT(IsNotNull(ActionDefinition));
-			ActionDefinition->GetMutableActionBase()->AddPropertyBinding("Wave", "Context.Sounds.SoundData[0].SoundWave");
+			ActionDefinition->GetMutableActionBase()->AddPropertyBinding("Wave", "Context.Sound.Container.SoundData[0].SoundWave");
 
 			const FString Error = CaptureError(*TestRunner, TEXT("stays at its default while the entry's wave is bound to parameter 'Wave'"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[0].EntryData.Volume", TEXT("-6.0"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[0].EntryData.Volume", TEXT("-6.0"));
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("(at 'Context.Sounds.SoundData[0].SoundWave')"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("(at 'Context.Sound.Container.SoundData[0].SoundWave')"))));
 		}
 
 		TEST_METHOD(SetActionReplacesTheActionWithAnotherType)
@@ -667,27 +671,27 @@ namespace UE::Subsonic::Editor::Test
 			ASSERT_THAT(IsTrue(Handle->Tags == TArray<FName>{ LoudTag }));
 
 			// A path spelling an index another way can't reach a bound value under it.
-			const FString Error = CaptureError(*TestRunner, TEXT("'Context.Sounds.SoundData[ 0 ].EntryData' must index arrays with plain numbers"), [this, Collection]()
+			const FString Error = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.SoundData[ 0 ].EntryData' must index arrays with plain numbers"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[ 0 ].EntryData", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[ 0 ].EntryData", TEXT("()"));
 			});
 			ASSERT_THAT(IsTrue(Error.Contains(TEXT("plain numbers"))));
 
-			const FString SuffixError = CaptureError(*TestRunner, TEXT("'Context.Sounds.SoundData[0]x.EntryData' must index arrays with plain numbers"), [this, Collection]()
+			const FString SuffixError = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.SoundData[0]x.EntryData' must index arrays with plain numbers"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[0]x.EntryData", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[0]x.EntryData", TEXT("()"));
 			});
 			ASSERT_THAT(IsTrue(SuffixError.Contains(TEXT("plain numbers"))));
 
-			const FString RepeatedError = CaptureError(*TestRunner, TEXT("'Context.Sounds.SoundData[0][1].EntryData' must index arrays with plain numbers"), [this, Collection]()
+			const FString RepeatedError = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.SoundData[0][1].EntryData' must index arrays with plain numbers"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[0][1].EntryData", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[0][1].EntryData", TEXT("()"));
 			});
 			ASSERT_THAT(IsTrue(RepeatedError.Contains(TEXT("plain numbers"))));
 
-			const FString NestedError = CaptureError(*TestRunner, TEXT("'Context.Sounds.SoundData[[0].EntryData' must index arrays with plain numbers"), [this, Collection]()
+			const FString NestedError = CaptureError(*TestRunner, TEXT("'Context.Sound.Container.SoundData[[0].EntryData' must index arrays with plain numbers"), [this, Collection]()
 			{
-				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.SoundData[[0].EntryData", TEXT("()"));
+				Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.SoundData[[0].EntryData", TEXT("()"));
 			});
 			ASSERT_THAT(IsTrue(NestedError.Contains(TEXT("plain numbers"))));
 		}

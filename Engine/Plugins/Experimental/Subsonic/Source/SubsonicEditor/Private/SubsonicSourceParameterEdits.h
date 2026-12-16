@@ -25,7 +25,8 @@ namespace UE::Subsonic
 namespace UE::Subsonic::Editor::SourceParameterEdits
 {
 	// The sound a store's candidates resolve against: a sound context's store (FGeneratorSourceContext, or a play context of
-	// a sound container) lists the sound's inputs and the built-ins, a bare store the built-ins alone.
+	// a sound kind, a MetaSound or a sound container) lists the sound's inputs and the built-ins, a bare store the built-ins
+	// alone.
 	struct FStoreSound
 	{
 		bool bIsContextStore = false;

@@ -59,6 +59,17 @@ namespace UE::Subsonic::Core::BindingUtils
 			const bool bToSoftObject = To.IsA<FSoftObjectProperty>() && !To.IsA<FSoftClassProperty>();
 			return bFromHardObject && bToSoftObject;
 		}
+
+		// The hard object property of From, if every object it holds implements the interface To holds: From's class
+		// implements it. Null for any other pair, a class property among them.
+		const FObjectProperty* FindObjectForInterface(const FProperty& From, const FProperty& To)
+		{
+			const FInterfaceProperty* ToInterface = CastField<FInterfaceProperty>(&To);
+			const FObjectProperty* FromObject = CastField<FObjectProperty>(&From);
+			const bool bImplements = ToInterface && FromObject && !FromObject->IsA<FClassProperty>() && FromObject->PropertyClass && ToInterface->InterfaceClass
+				&& FromObject->PropertyClass->ImplementsInterface(ToInterface->InterfaceClass);
+			return bImplements ? FromObject : nullptr;
+		}
 	} // namespace BindingUtilsPrivate
 
 	FName MakePathName(TConstArrayView<FName> Segments)
@@ -111,6 +122,11 @@ namespace UE::Subsonic::Core::BindingUtils
 		const bool bToFloat    = ToAction->IsA<FFloatProperty>();
 		const bool bToDouble   = ToAction->IsA<FDoubleProperty>();
 		if ((bFromFloat || bFromDouble) && (bToFloat || bToDouble))
+		{
+			return true;
+		}
+
+		if (BindingUtilsPrivate::FindObjectForInterface(*FromBag, *ToAction))
 		{
 			return true;
 		}
@@ -182,6 +198,15 @@ namespace UE::Subsonic::Core::BindingUtils
 			{
 				ToObj->SetObjectPropertyValue(ToAddr, FromObj->GetObjectPropertyValue(FromAddr));
 			}
+			return true;
+		}
+
+		// An object into an interface it implements: the interface holds the object and its interface address.
+		if (const FObjectProperty* FromObject = BindingUtilsPrivate::FindObjectForInterface(*FromProp, *ToProp))
+		{
+			const FInterfaceProperty* ToInterface = CastFieldChecked<FInterfaceProperty>(ToProp);
+			UObject* Object = FromObject->GetObjectPropertyValue(FromAddr);
+			ToInterface->SetPropertyValue(ToAddr, FScriptInterface(Object, Object ? Object->GetInterfaceAddress(ToInterface->InterfaceClass) : nullptr));
 			return true;
 		}
 
@@ -599,7 +624,7 @@ namespace UE::Subsonic::Core::BindingUtils
 	{
 		// The property each stale binding drives, with the event whose action holds it. Each entry's path resolves as
 		// FindStaleBindings resolves it, so a nested, instanced or array-element path (e.g.
-		// "Context.Sounds.SoundData[0].EntryData.AttackTime") gives its leaf property, where a lookup among the
+		// "Context.Sound.Container.SoundData[0].EntryData.AttackTime") gives its leaf property, where a lookup among the
 		// action's own members would find none and leave every such binding behind on a rename.
 		struct FStaleTarget
 		{

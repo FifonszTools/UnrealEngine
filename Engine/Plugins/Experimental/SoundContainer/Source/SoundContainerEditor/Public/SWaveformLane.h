@@ -16,24 +16,26 @@
 #include "WaveformLaneData.h"
 #include "Widgets/SLeafWidget.h"
 
-namespace UE::Subsonic::Editor
-{
-	// Visual constants for SWaveformLane; registered as "SubsonicEditor.WaveformLane" in FSlateStyle.
-	struct FWaveformLaneStyle : public FSlateWidgetStyle
-	{
-		FWaveformLaneStyle();
+#define UE_API SOUNDCONTAINEREDITOR_API
 
-		static const FWaveformLaneStyle& GetDefault();
-		virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+namespace UE::SoundContainer::Editor
+{
+	// Visual constants for SWaveformLane; registered as "SoundContainerEditor.WaveformLane" in FSlateStyle.
+	struct UE_INTERNAL FWaveformLaneStyle : public FSlateWidgetStyle
+	{
+		UE_API FWaveformLaneStyle();
+
+		UE_API static const FWaveformLaneStyle& GetDefault();
+		UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
 		virtual const FName GetTypeName() const override { return TypeName; }
 
-		static const FName TypeName;
+		UE_API static const FName TypeName;
 
 		FSlateRoundedBoxBrush BackgroundBrush;
 		float BarGap;
 		float BarWidth;
 
-		// The binding button beside a box while the box is hovered, which the Play Source card's knobs show too: its shape,
+		// The binding button beside a box while the box is hovered, which the knobs of a host's card show too: its shape,
 		// filled with BindButtonColor and its chain icon (see GetBindButtonIcon) tinted BindIconColor, or BoundColor and
 		// BoundIconColor while the value is bound.
 		FSlateRoundedBoxBrush BindButtonBrush;
@@ -67,10 +69,10 @@ namespace UE::Subsonic::Editor
 		float WindowLineThickness;
 	};
 
-	// The chain icon on every binding button in the collection editor: a lane box's, a knob's, a lane's wave's, the action
-	// row's and an Inspector row's. If bIsBound is true, then the icon is the linked chain ("Icons.Link"), else the broken
-	// chain ("Icons.Unlink").
-	const FSlateBrush* GetBindButtonIcon(bool bIsBound);
+	// The chain icon on every binding button the container's editors show, a lane box's, a knob's and a lane's wave's, and on
+	// those of an editor that hosts them. If bIsBound is true, then the icon is the linked chain ("Icons.Link"), else the
+	// broken chain ("Icons.Unlink").
+	UE_INTERNAL UE_API const FSlateBrush* GetBindButtonIcon(bool bIsBound);
 
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FIsWaveformLaneHandleEditable, EWaveformLaneHandle /* Handle */);
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FIsWaveformLaneHandleBindable, EWaveformLaneHandle /* Handle */);
@@ -88,7 +90,7 @@ namespace UE::Subsonic::Editor
 	// Envelope. Hovering a box shows its label and a binding button, which asks the owner for the box's binding menu;
 	// a bound box keeps both in view. The pointer is a grab hand over an editable box, closed while it drags, and a
 	// resize arrow over a bar.
-	class SWaveformLane : public SLeafWidget
+	class UE_INTERNAL SWaveformLane : public SLeafWidget
 	{
 	public:
 		SLATE_BEGIN_ARGS(SWaveformLane)
@@ -107,7 +109,7 @@ namespace UE::Subsonic::Editor
 			SLATE_ATTRIBUTE(bool, IsWaveBound) // a binding supplies the wave: its bars and envelope draw in a desaturated BoundColor
 			SLATE_ARGUMENT(float, LaneHeight) // desired height, 76 by default (16 for a collapsed summary); a taller slot stretches the lane
 			SLATE_ATTRIBUTE(TOptional<float>, PlayheadSeconds)
-			SLATE_STYLE_ARGUMENT(FWaveformLaneStyle, Style) // unset: "SubsonicEditor.WaveformLane" from the SubsonicStyle set
+			SLATE_STYLE_ARGUMENT(FWaveformLaneStyle, Style) // unset: "SoundContainerEditor.WaveformLane" from the SoundContainerStyle set
 			SLATE_EVENT(FIsWaveformLaneHandleBindable, CanBindHandle) // unbound, no box shows a binding button
 			SLATE_EVENT(FGetWaveformLaneHandleLabel, GetHandleBindBlockedReason) // why a box's binding button takes no press, as when no parameter can drive its value, shown as its tooltip; empty, or unbound, while it can bind
 			SLATE_EVENT(FGetWaveformLaneHandleLabel, GetHandleLabel) // a hovered or bound box's label; unbound, none shows
@@ -118,11 +120,11 @@ namespace UE::Subsonic::Editor
 			SLATE_EVENT(FOnWaveformLaneHandleDragged, OnHandleDragged) // each value a drag reaches (see DragWaveformLaneHandle)
 		SLATE_END_ARGS()
 
-		virtual ~SWaveformLane() override;
+		UE_API virtual ~SWaveformLane() override;
 
-		void Construct(const FArguments& InArgs);
+		UE_API void Construct(const FArguments& InArgs);
 
-		virtual FVector2D ComputeDesiredSize(float) const override;
+		UE_API virtual FVector2D ComputeDesiredSize(float) const override;
 
 	private:
 		// One drawable band's peaks for one bar, before gain and clamping are applied at paint time.
@@ -172,14 +174,14 @@ namespace UE::Subsonic::Editor
 
 		bool IsBoxBound(EWaveformLaneHandle Handle) const;
 
-		virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
-		virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
-		virtual FReply OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-		virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-		virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-		virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
-		virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-		virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+		UE_API virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
+		UE_API virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
+		UE_API virtual FReply OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+		UE_API virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+		UE_API virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+		UE_API virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
+		UE_API virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+		UE_API virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 		// Regroups InData's fixed-resolution bins to one entry per bar (and, when bStackChannels, per
 		// channel band); a no-op when neither the data nor the bar count changed since the last call.
@@ -223,4 +225,6 @@ namespace UE::Subsonic::Editor
 		mutable TSharedPtr<const FWaveformLaneData> CachedData;
 		mutable int32 CachedNumBars = 0;
 	};
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor
+
+#undef UE_API

@@ -9,7 +9,9 @@
 #include "Misc/Optional.h"
 #include "Templates/SharedPointer.h"
 
-namespace UE::Subsonic::Editor
+#define UE_API SOUNDCONTAINEREDITOR_API
+
+namespace UE::SoundContainer::Editor
 {
 	// Per-channel min/max peaks for one waveform lane, one entry per bin.
 	struct FWaveformLanePeaks
@@ -37,7 +39,7 @@ namespace UE::Subsonic::Editor
 	// Bins interleaved PCM into fixed-resolution per-channel min/max peaks via
 	// SampledSequenceDrawingUtils::GroupInterleavedSamplesIntoMinMaxBins. Pure; safe to call off
 	// the game thread.
-	TSharedRef<FWaveformLaneData> BuildWaveformLaneData(
+	UE_INTERNAL UE_API TSharedRef<FWaveformLaneData> BuildWaveformLaneData(
 		TConstArrayView<int16> InterleavedPcm,
 		int32 NumChannels,
 		uint32 SampleRate,
@@ -45,7 +47,7 @@ namespace UE::Subsonic::Editor
 
 	// True when a bin draws in the clip colour: the source bin already clipped, or Gain pushes either
 	// peak to full scale.
-	bool IsWaveformBinClipped(float BinMax, float BinMin, float Gain);
+	UE_INTERNAL UE_API bool IsWaveformBinClipped(float BinMax, float BinMin, float Gain);
 
 	// Per-lane playback envelope applied to drawn bar height; does not affect the underlying peaks.
 	struct FWaveformLaneEnvelope
@@ -73,12 +75,12 @@ namespace UE::Subsonic::Editor
 		// Fade In/Out, else LevelLinear. EndSeconds < 0 resolves against DurationSeconds, and both
 		// bounds clamp to the wave, as the generator clamps them. Before StartSeconds, LevelLinear
 		// when bPlaysBeforeStart.
-		float EvaluateGain(float TimeSeconds, float DurationSeconds) const;
+		UE_INTERNAL UE_API float EvaluateGain(float TimeSeconds, float DurationSeconds) const;
 	};
 
 	// The window within the wave: a negative end is the wave's end, both bounds clamp to [0, DurationSeconds], and
 	// the end never comes before the start. An end of exactly 0 is an empty window, not "to the end".
-	void GetWaveformLaneWindowBounds(const FWaveformLaneEnvelope& Envelope, float DurationSeconds, float& OutStartSeconds, float& OutEndSeconds);
+	UE_INTERNAL UE_API void GetWaveformLaneWindowBounds(const FWaveformLaneEnvelope& Envelope, float DurationSeconds, float& OutStartSeconds, float& OutEndSeconds);
 
 	// Envelope's gain outline as lines of (seconds, linear gain) points, each drawn on its own: the fade-in from 0 at the
 	// window's start up to the level, the level between the fades, and the fade-out from the level down to 0 at the
@@ -86,15 +88,15 @@ namespace UE::Subsonic::Editor
 	// cross in an X rather than blending into the curve their product makes, and the level line is left out while they
 	// leave it no room. A fade of no length draws no line, as the window's bar marks the edge. Empty for a non-positive
 	// duration.
-	TArray<TArray<FVector2f>> BuildWaveformEnvelopeOutline(const FWaveformLaneEnvelope& Envelope, float DurationSeconds);
+	UE_INTERNAL UE_API TArray<TArray<FVector2f>> BuildWaveformEnvelopeOutline(const FWaveformLaneEnvelope& Envelope, float DurationSeconds);
 
 	// How far down the wave, as a fraction of its height, the outline draws LevelLinear, as the mock maps it: zero
 	// gain just above the bottom edge, unity on the centre line, and gain 2 (about +6 dB) near the top. A gain
 	// outside those pins to the nearer one.
-	float GetWaveformLaneEnvelopeY(float LevelLinear);
+	UE_INTERNAL UE_API float GetWaveformLaneEnvelopeY(float LevelLinear);
 
 	// The level whose outline sits YFraction down the wave: GetWaveformLaneEnvelopeY's inverse, within 0 and 2.
-	float GetWaveformLaneEnvelopeLevel(float YFraction);
+	UE_INTERNAL UE_API float GetWaveformLaneEnvelopeLevel(float YFraction);
 
 	// The shortest window a drag leaves, so the bounds never meet and a drag never empties the window.
 	constexpr float WaveformLaneMinWindowSeconds = 0.01f;
@@ -117,19 +119,21 @@ namespace UE::Subsonic::Editor
 	// with the pointer, and one above it, drawn pinned at gain 2, holds as the pointer moves up and falls in proportion as
 	// it moves down. A window bound stays between the wave's start or end and WaveformLaneMinWindowSeconds short of the
 	// other bound; an end reaching the wave's end reads -1, as FWaveformLaneEnvelope::EndSeconds has it.
-	float DragWaveformLaneHandle(EWaveformLaneHandle Handle, const FWaveformLaneEnvelope& EnvelopeAtPress, float DurationSeconds, float DeltaSeconds, float DeltaYFraction);
+	UE_INTERNAL UE_API float DragWaveformLaneHandle(EWaveformLaneHandle Handle, const FWaveformLaneEnvelope& EnvelopeAtPress, float DurationSeconds, float DeltaSeconds, float DeltaYFraction);
 
 	// Where a lane centers the box that drags Handle, in pixels within a wave area of WaveSize. Every box sits at the
 	// level's height (see GetWaveformLaneEnvelopeY): the fade-in box at the inner end of its ramp, the fade-out box at the
 	// inner end of its own, and the level's box midway between them. A fade longer than the window ends at the window's far
 	// bound, as the outline draws it. Unset for a window bound, which has a bar instead, for an empty window, which has no
 	// room to fade and whose bars take every press (see FindWaveformLaneHandleAt), and for a non-positive duration.
-	TOptional<FVector2f> GetWaveformLaneBoxCenter(EWaveformLaneHandle Handle, const FWaveformLaneEnvelope& Envelope, float DurationSeconds, FVector2f WaveSize);
+	UE_INTERNAL UE_API TOptional<FVector2f> GetWaveformLaneBoxCenter(EWaveformLaneHandle Handle, const FWaveformLaneEnvelope& Envelope, float DurationSeconds, FVector2f WaveSize);
 
 	// What a press at LocalPosition, in pixels within a wave area of WaveSize, drags: the box (see GetWaveformLaneBoxCenter)
 	// whose center lies within ReachPixels across each axis, the nearest if several do, else the window bound whose bar lies
 	// within ReachPixels across, the nearer if both do, or the one on the press's side where they meet. A zero fade's box
 	// sits on its bar, so a press on the box draws the fade out while a press elsewhere on the bar moves the bound. An empty
 	// window has no room to fade, so its bars take every press. Unset elsewhere, and for a non-positive duration.
-	TOptional<EWaveformLaneHandle> FindWaveformLaneHandleAt(const FWaveformLaneEnvelope& Envelope, float DurationSeconds, FVector2f LocalPosition, FVector2f WaveSize, float ReachPixels);
-} // namespace UE::Subsonic::Editor
+	UE_INTERNAL UE_API TOptional<EWaveformLaneHandle> FindWaveformLaneHandleAt(const FWaveformLaneEnvelope& Envelope, float DurationSeconds, FVector2f LocalPosition, FVector2f WaveSize, float ReachPixels);
+} // namespace UE::SoundContainer::Editor
+
+#undef UE_API

@@ -8,7 +8,7 @@
 #include "Subsystems/ImportSubsystem.h"
 #include "UObject/UObjectGlobals.h"
 
-namespace UE::Subsonic::Editor
+namespace UE::SoundContainer::Editor
 {
 	namespace SoundWaveLaneDataCachePrivate
 	{
@@ -168,4 +168,4 @@ namespace UE::Subsonic::Editor
 		RecencyOrder.Remove(Key);
 		RecencyOrder.Add(Key);
 	}
-} // namespace UE::Subsonic::Editor
+} // namespace UE::SoundContainer::Editor

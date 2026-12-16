@@ -5,9 +5,14 @@
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/StaticMesh.h"
+#include "MetasoundSource.h"
 #include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWave.h"
+#include "SoundContainer.h"
+#include "StandardActions/SubsonicAction_GeneratorSource.h"
 #include "StructUtils/PropertyBag.h"
 #include "SubsonicBindingMenu.h"
+#include "SubsonicBindingUtils.h"
 #include "SubsonicEventCollection.h"
 #include "SubsonicEventCollectionObjects.h"
 #include "SubsonicParameterBagSchema.h"
@@ -100,6 +105,39 @@ namespace UE::Subsonic::Editor::Test
 
 			// Without a target, the event's own still comes first.
 			ASSERT_THAT(IsTrue(FindParameterLevel(Definition, EventName, "Gain") == EParameterLevel::Event));
+		}
+
+		TEST_METHOD(AnEntrysWaveIsOfferedOnlyAParameterOfExactlyItsClass)
+		{
+			using namespace BindingMenu;
+
+			const FName EventName = "TestEvent";
+			USubsonicEventCollection* Collection = NewObject<USubsonicEventCollection>(GetTransientPackage());
+			Core::FSubsonicEventCollectionDefinition& Definition = Collection->GetMutableDefinition();
+			Definition.AddEvent(EventName);
+			FInstancedPropertyBag& Parameters = Definition.GetMutableParameters().GetParameters();
+
+			// UMetaSoundSource derives from USoundWave, so the type gate admits a MetaSound Source parameter for an entry's
+			// wave, but the wave is marked ExactClass and takes exactly a SoundWave, so the menu offers no such parameter.
+			const FProperty* WaveProperty = FSoundContainerEntry::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FSoundContainerEntry, SoundWave));
+			ASSERT_THAT(IsNotNull(WaveProperty));
+			Parameters.AddProperty("Source", EPropertyBagPropertyType::Object, UMetaSoundSource::StaticClass());
+			const FProperty* SourceParameter = Parameters.FindPropertyDescByName("Source")->CachedProperty;
+			ASSERT_THAT(IsTrue(Core::BindingUtils::ArePropertiesBindingCompatible(SourceParameter, WaveProperty)));
+			ASSERT_THAT(IsFalse(CanOfferParameter(*SourceParameter, *WaveProperty)));
+			ASSERT_THAT(IsFalse(HasCompatibleParameter(Definition, EventName, *WaveProperty)));
+
+			// A Sound Wave parameter is offered, a soft one as a hard one.
+			Parameters.AddProperty("Wave", EPropertyBagPropertyType::SoftObject, USoundWave::StaticClass());
+			ASSERT_THAT(IsTrue(HasCompatibleParameter(Definition, EventName, *WaveProperty)));
+
+			// So is the MetaSound Source parameter for Play Source's MetaSound, which no ExactClass marks. The bag struct
+			// changed as Wave was added, so its property is read again.
+			const FProperty* MetaSoundProperty = FGeneratorSourcePlaySound_MetaSound::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FGeneratorSourcePlaySound_MetaSound, MetaSound));
+			ASSERT_THAT(IsNotNull(MetaSoundProperty));
+			SourceParameter = Parameters.FindPropertyDescByName("Source")->CachedProperty;
+			ASSERT_THAT(IsTrue(CanOfferParameter(*SourceParameter, *MetaSoundProperty)));
+			ASSERT_THAT(IsTrue(HasCompatibleParameter(Definition, EventName, *MetaSoundProperty)));
 		}
 
 		TEST_METHOD(AnAncestorParameterIsHiddenOnlyByAPublicOneOfItsName)

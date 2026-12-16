@@ -6,6 +6,7 @@
 
 #include "AudioEditorScriptingUtils.h"
 #include "StructUtils/PropertyBag.h"
+#include "SubsonicBindingMenu.h"
 #include "SubsonicBindingUtils.h"
 #include "SubsonicDataStoreHandle.h"
 #include "SubsonicEventCollection.h"
@@ -78,7 +79,7 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemBindingsPrivate
 
 		if (!Action.Get().IsPropertyVisible(RootProperty->GetFName()))
 		{
-			RaiseError(FunctionName, FString::Printf(TEXT("'%s' is hidden while the action is set up as it is, so the editor offers no binding for it; change what hides it first, such as the sound with SetContainerSound"), *RootName));
+			RaiseError(FunctionName, FString::Printf(TEXT("'%s' is hidden while the action is set up as it is, so the editor offers no binding for it; change what hides it first, such as the sound, with SetContainerSound or SetMetaSound"), *RootName));
 			return nullptr;
 		}
 
@@ -169,7 +170,7 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemBindingsPrivate
 	}
 
 	// Raises unless a binding of ParameterName on Target, in an action of Event, reads a parameter (see
-	// BindingUtils::FindBindingSource).
+	// BindingUtils::FindBindingSource) that the binding menu offers for Target (see BindingMenu::CanOfferParameter).
 	bool ValidateBindingSource(const TCHAR* FunctionName, const USubsonicEventCollection& Collection, FName EventName, const Core::FSubsonicEvent& Event, FName ParameterName, const FProperty& Target, const FString& Path)
 	{
 		const Core::FSubsonicEventCollectionDefinition& Definition = Collection.GetDefinition();
@@ -177,7 +178,17 @@ namespace UE::Subsonic::EventCollectionEditorSubsystemBindingsPrivate
 		const bool bIsAudioHandle = Source.Desc && Core::DataStoreNames::IsAudioHandleParameter(*Source.Desc);
 		if (Source.Desc && Source.Desc->CachedProperty && !bIsAudioHandle)
 		{
-			return true;
+			if (Editor::BindingMenu::CanOfferParameter(*Source.Desc->CachedProperty, Target))
+			{
+				return true;
+			}
+
+			// If Target is marked ExactClass and the parameter's class is a subclass of Target's, then the type gate admits the
+			// parameter and the menu leaves it out, since every object it holds is one Target refuses.
+			const FString TargetClassName = CastFieldChecked<FObjectPropertyBase>(&Target)->PropertyClass->GetName();
+			RaiseError(FunctionName, FString::Printf(TEXT("parameter '%s' is a %s, and '%s' takes exactly a %s, no subclass; bind a %s parameter, or change the class with SetParameterType"),
+				*ParameterName.ToString(), *Source.Desc->CachedProperty->GetCPPType(), *Path, *TargetClassName, *TargetClassName));
+			return false;
 		}
 
 		const FPropertyBagPropertyDesc* EventDesc = Event.GetParameters().FindPropertyDescByName(ParameterName);

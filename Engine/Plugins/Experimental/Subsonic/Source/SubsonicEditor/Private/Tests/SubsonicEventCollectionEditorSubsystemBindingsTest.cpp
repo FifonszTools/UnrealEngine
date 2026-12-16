@@ -17,6 +17,7 @@
 #include "SubsonicEventCollectionObjects.h"
 #include "SubsonicPropertyBindingExtension.h"
 #include "SubsonicSoundContainer.h"
+#include "Tests/SubsonicEditorTestMetaSounds.h"
 #include "Tests/SubsonicEditorTestTransactions.h"
 #include "UObject/Package.h"
 
@@ -30,11 +31,11 @@ namespace UE::Subsonic::Editor::Test
 		const FName GainName = "Gain";
 		const FName LevelName = "Level";
 		const FName ReleaseTimeName = "ReleaseTime";
-		const FName VolumePath = "Context.Sounds.SoundData[0].EntryData.Volume";
-		const FName StopTimePath = "Context.Sounds.SoundData[0].EntryData.StopTime";
-		const FName SharedVolumePath = "Context.Sounds.ContainerData.Volume";
-		const FName WavePath = "Context.Sounds.SoundData[0].SoundWave";
-		const FName SoundsPath = "Context.Sounds";
+		const FName VolumePath = "Context.Sound.Container.SoundData[0].EntryData.Volume";
+		const FName StopTimePath = "Context.Sound.Container.SoundData[0].EntryData.StopTime";
+		const FName SharedVolumePath = "Context.Sound.Container.ContainerData.Volume";
+		const FName WavePath = "Context.Sound.Container.SoundData[0].SoundWave";
+		const FName SoundsPath = "Context.Sound.Container";
 		const FName SoundsName = "Sounds";
 		const FName WaveName = "Wave";
 
@@ -267,19 +268,20 @@ namespace UE::Subsonic::Editor::Test
 			AddTestParameter(*Subsystem, Collection, NAME_None, "Flag", EPropertyBagPropertyType::Bool);
 			Subsystem->SetActionAudioHandle(Collection, PlayEventName, 0, TEXT("Source_01"));
 
-			// 1: a Play Source, whose Sounds are bound whole; 2: a Play Source of a MetaSound, which hides Trigger Mode.
+			// 1: a Play Source, whose container is bound whole; 2: a Play Source of a MetaSound that plays until stopped, which
+			// hides Trigger Mode.
 			Subsystem->AddAction(Collection, PlayEventName, FSubsonicEventAction_GeneratorSourcePlay::StaticStruct());
 			Subsystem->AddAction(Collection, PlayEventName, FSubsonicEventAction_GeneratorSourcePlay::StaticStruct());
-			// A transient MetaSound has no graph to register, which MetaSound reports.
-			TestRunner->AddExpectedMessagePlain(TEXT("Registration failed for MetaSound node class"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 0);
-			Subsystem->SetContainerSound(Collection, PlayEventName, 2, NewObject<UMetaSoundSource>(GetTransientPackage()));
+			UMetaSoundSource* EndlessMetaSound = MakeTestMetaSound(/*bIsOneShot*/ false);
+			ASSERT_THAT(IsNotNull(EndlessMetaSound));
+			Subsystem->SetMetaSound(Collection, PlayEventName, 2, EndlessMetaSound);
 			Core::FSubsonicEventCollectionDefinition& Definition = Collection->GetMutableDefinition();
 			const Core::FEventHandle EventHandle { .Collection = Collection->GetHandle(), .EventName = PlayEventName };
 			Core::FSubsonicEventActionDefinition* SoundsAction = Definition.FindMutableAction({ .Event = EventHandle, .Index = 1 });
 			ASSERT_THAT(IsNotNull(SoundsAction));
 			Core::FSubsonicEventActionBase* SoundsActionBase = SoundsAction->GetMutableActionBase();
 			ASSERT_THAT(IsNotNull(SoundsActionBase));
-			SoundsActionBase->AddPropertyBinding("Sounds", "Context.Sounds");
+			SoundsActionBase->AddPropertyBinding("Sounds", "Context.Sound.Container");
 
 			// 3: an empty action.
 			Definition.AddAction(EventHandle, INDEX_NONE);
@@ -299,8 +301,8 @@ namespace UE::Subsonic::Editor::Test
 				{ PlayEventName, 0, "Nope", GainName, TEXT("has no editable property 'Nope'") },
 				{ PlayEventName, 1, "Context.Nope", GainName, TEXT("has no property at 'Context.Nope'") },
 				{ PlayEventName, 2, "Context.SourceParameters.ParameterInfo", GainName, TEXT("as 'Context.SourceParameters.ParameterInfo' is read-only") },
-				{ PlayEventName, 1, "Context.Sounds.SoundData[00].EntryData.Volume", GainName, TEXT("must index arrays with plain numbers") },
-				{ PlayEventName, 1, VolumePath, GainName, TEXT("is inside 'Context.Sounds', which is bound to parameter 'Sounds'; call UnbindActionProperty") },
+				{ PlayEventName, 1, "Context.Sound.Container.SoundData[00].EntryData.Volume", GainName, TEXT("must index arrays with plain numbers") },
+				{ PlayEventName, 1, VolumePath, GainName, TEXT("is inside 'Context.Sound.Container', which is bound to parameter 'Sounds'; call UnbindActionProperty") },
 				{ PlayEventName, 2, "TriggerMode", GainName, TEXT("'TriggerMode' is hidden while the action is set up as it is") },
 				{ PlayEventName, 3, ReleaseTimeName, GainName, TEXT("action 3 of event 'Play' failed to load") },
 				{ PlayEventName, 0, ReleaseTimeName, NAME_None, TEXT("ParameterName must not be None; to remove a binding, call UnbindActionProperty") },
@@ -440,6 +442,8 @@ namespace UE::Subsonic::Editor::Test
 			using namespace EventCollectionEditorSubsystemBindingsTestPrivate;
 
 			USubsonicEventCollection* Collection = MakePlaySourceCollection(*Subsystem);
+			const FName SourceName = "Source";
+			AddTestParameter(*Subsystem, Collection, NAME_None, SourceName, EPropertyBagPropertyType::Object, UMetaSoundSource::StaticClass(), true /* bIsPublic */);
 			Subsystem->BindActionProperty(Collection, PlayEventName, 0, WavePath, WaveName);
 
 			// An entry's values stay at their defaults while its wave is bound.
@@ -451,22 +455,31 @@ namespace UE::Subsonic::Editor::Test
 
 			// A loop never reaches an entry's stop time, so the stop time takes no binding.
 			Subsystem->UnbindActionProperty(Collection, PlayEventName, 0, WavePath);
-			Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sounds.PlaybackMode", TEXT("Loop"));
+			Subsystem->SetActionProperty(Collection, PlayEventName, 0, "Context.Sound.Container.PlaybackMode", TEXT("Loop"));
 			const int32 TransactionCount = TransactionBuffer->GetUndoableTransactionCount();
-			Error = CaptureError(*TestRunner, TEXT("takes no binding while 'Context.Sounds' loops"), [this, Collection]()
+			Error = CaptureError(*TestRunner, TEXT("takes no binding while 'Context.Sound.Container' loops"), [this, Collection]()
 			{
 				Subsystem->BindActionProperty(Collection, PlayEventName, 0, StopTimePath, GainName);
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("takes no binding while 'Context.Sounds' loops"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("takes no binding while 'Context.Sound.Container' loops"))));
 
 			// The sounds take only a sound container.
-			Error = CaptureError(*TestRunner, TEXT("parameter 'Gain' is a float, which can't drive 'Context.Sounds'"), [this, Collection]()
+			Error = CaptureError(*TestRunner, TEXT("parameter 'Gain' is a float, which can't drive 'Context.Sound.Container'"), [this, Collection]()
 			{
 				Subsystem->BindActionProperty(Collection, PlayEventName, 0, SoundsPath, GainName);
 			});
-			ASSERT_THAT(IsTrue(Error.Contains(TEXT("parameter 'Gain' is a float, which can't drive 'Context.Sounds'"))));
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("parameter 'Gain' is a float, which can't drive 'Context.Sound.Container'"))));
+
+			// An entry's wave takes exactly a SoundWave, so a MetaSound Source parameter, whose class derives from USoundWave,
+			// doesn't drive it, as the binding menu doesn't offer one.
+			Error = CaptureError(*TestRunner, TEXT("takes exactly a SoundWave, no subclass"), [this, Collection, SourceName]()
+			{
+				Subsystem->BindActionProperty(Collection, PlayEventName, 0, WavePath, SourceName);
+			});
+			ASSERT_THAT(IsTrue(Error.Contains(TEXT("parameter 'Source' is a TObjectPtr<UMetaSoundSource>, and 'Context.Sound.Container.SoundData[0].SoundWave' takes exactly a SoundWave, no subclass"))));
 			ASSERT_THAT(AreEqual(TransactionCount, TransactionBuffer->GetUndoableTransactionCount()));
 			ASSERT_THAT(IsTrue(GetBinding(*Subsystem, Collection, PlayEventName, 0, StopTimePath).IsNone()));
+			ASSERT_THAT(IsTrue(GetBinding(*Subsystem, Collection, PlayEventName, 0, WavePath).IsNone()));
 		}
 
 		TEST_METHOD(UnbindRefusesUnboundPropertiesAndAudioHandles)
