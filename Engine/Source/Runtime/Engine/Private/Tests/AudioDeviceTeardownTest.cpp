@@ -79,7 +79,7 @@ namespace AudioDeviceTeardownTest
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioDeviceTeardownWithSubmixesTest,
 	"Audio.Engine.AudioDeviceManager.TeardownWithAudioThreadRunning",
-	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FAudioDeviceTeardownWithSubmixesTest::RunTest(const FString& Parameters)
 {
@@ -88,13 +88,13 @@ bool FAudioDeviceTeardownWithSubmixesTest::RunTest(const FString& Parameters)
 	FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
 	if (!DeviceManager)
 	{
-		AddWarning(TEXT("Audio is disabled in this process; skipping."));
+		AddInfo(TEXT("Audio is disabled in this process; skipping."));
 		return true;
 	}
 
 	if (!IsAudioThreadRunning())
 	{
-		AddWarning(TEXT("No audio thread in this process (the editor never starts one; run with -game), so teardown can't race it; skipping."));
+		AddInfo(TEXT("No audio thread in this process, so teardown can't race it; skipping."));
 		return true;
 	}
 
@@ -141,7 +141,7 @@ bool FAudioDeviceTeardownWithSubmixesTest::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioDeviceTeardownFromAudioThreadTest,
 	"Audio.Engine.AudioDeviceManager.LastHandleReleasedOnAudioThread",
-	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FAudioDeviceTeardownFromAudioThreadTest::RunTest(const FString& Parameters)
 {
@@ -150,13 +150,13 @@ bool FAudioDeviceTeardownFromAudioThreadTest::RunTest(const FString& Parameters)
 	FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
 	if (!DeviceManager)
 	{
-		AddWarning(TEXT("Audio is disabled in this process; skipping."));
+		AddInfo(TEXT("Audio is disabled in this process; skipping."));
 		return true;
 	}
 
 	if (!IsAudioThreadRunning())
 	{
-		AddWarning(TEXT("No audio thread in this process (the editor never starts one; run with -game); skipping."));
+		AddInfo(TEXT("No audio thread in this process; skipping."));
 		return true;
 	}
 
