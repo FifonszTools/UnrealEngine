@@ -1055,19 +1055,20 @@ FORCENOINLINE static const UPTRINT* CallstackTrace_GetStackFrame()
 {
 	// Returns the stack frame's address for the caller.
 
-#if defined(__clang__)
+#if defined(_MSC_VER)
+	// The caller's stack pointer is one slot above the return address.
+	// On clang-cl, this calculation does not depend on the frame layout
+	// that sanitizer instrumentation can change.
+	enum { Bias = 1 };
+	return (UPTRINT*)_AddressOfReturnAddress() + Bias;
+
+#elif defined(__clang__)
 	// Using __builtin_frame_address(0) will cause this function to get a frame
 	// pointer, which takes one push on the stack. As the function will not be
 	// inlined, there is a return address too - another push. So the bias adjust
 	// the stack frame to match the caller.
 	enum { Bias = 2 };
 	return (UPTRINT*)__builtin_frame_address(0) + Bias;
-
-#elif defined(_MSC_VER)
-	// _AddressOfReturnAddress() is already pointing at the callers frame, but it
-	// is off by one push due to the return address itself. Bias adjusts for that.
-	enum { Bias = 1 };
-	return (UPTRINT*)_AddressOfReturnAddress() + Bias;
 
 #else
 	return nullptr;

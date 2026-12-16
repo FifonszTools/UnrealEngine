@@ -96,7 +96,7 @@ void FMemScope::ActivateScope(int32 InTag)
 {
 	if (auto LogScope = FMemoryMemoryScopeFields::LogScopeType::ScopedEnter<FMemoryMemoryScopeFields>())
 	{
-		if (const auto& __restrict MemoryScope = *(FMemoryMemoryScopeFields*)(&LogScope))
+		if (const FMemoryMemoryScopeFields MemoryScope{LogScope})
 		{
 			Inner.SetActive();
 			LogScope += LogScope
@@ -123,7 +123,7 @@ FMemScopePtr::FMemScopePtr(uint64 InPtr, HeapId InRootHeap)
 	{
 		if (auto LogScope = FMemoryMemoryScopePtrFields::LogScopeType::ScopedEnter<FMemoryMemoryScopePtrFields>())
 		{
-			if (const auto& __restrict MemoryScope = *(FMemoryMemoryScopePtrFields*)(&LogScope))
+			if (const FMemoryMemoryScopePtrFields MemoryScope{LogScope})
 			{
 				Inner.SetActive();
 				LogScope += LogScope

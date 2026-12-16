@@ -16,15 +16,5 @@ null:FCoreStyle::Get
 null:FCoreStyle::GetCoreStyle
 pointer-overflow:FUObjectAllocator::AllocateUObject
 pointer-overflow:FUnixPlatformMisc::Prefetch
-object-size:Writer.cpp
-object-size:LogTrace.cpp
-object-size:CountersTrace.cpp
-object-size:LoadTimeTrace.cpp
-object-size:TlsBuffer.cpp
-object-size:CpuProfilerTrace.cpp
-object-size:TraceAuxiliary.cpp
-object-size:Channel.cpp
-object-size:Trace.cpp
-object-size:VVMSamplingProfiler.cpp
 alignment:TraceAnalysis/Private/Analysis/Engine.cpp
 alignment:TraceAnalysis/Public/Trace/Analyzer.h

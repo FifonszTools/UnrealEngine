@@ -1203,8 +1203,9 @@ private:
 /**
  * Factory functions for types derived from TCbBuffer.
  *
- * This uses the curiously recurring template pattern to construct the correct derived type, that
- * must inherit from TCbBuffer and this type to expose the factory functions.
+ * This uses the curiously recurring template pattern to construct the derived type.
+ * Derived types must inherit from this empty base before TCbBuffer, otherwise it can be
+ * placed past the end of the object, which is UB.
  */
 template <typename Type, typename ViewType>
 class TCbBufferFactory
@@ -1250,7 +1251,7 @@ class FCbObject;
  * @see FCbFieldView
  * @see TCbBuffer
  */
-class FCbField : public TCbBuffer<FCbFieldView>, public TCbBufferFactory<FCbField, FCbFieldView>
+class FCbField : public TCbBufferFactory<FCbField, FCbFieldView>, public TCbBuffer<FCbFieldView>
 {
 public:
 	using TCbBuffer::TCbBuffer;
@@ -1369,7 +1370,7 @@ inline FCbFieldIterator TCbBuffer<ViewType>::begin() const
  * @see FCbArrayView
  * @see TCbBuffer
  */
-class FCbArray : public TCbBuffer<FCbArrayView>, public TCbBufferFactory<FCbArray, FCbArrayView>
+class FCbArray : public TCbBufferFactory<FCbArray, FCbArrayView>, public TCbBuffer<FCbArrayView>
 {
 public:
 	using TCbBuffer::TCbBuffer;
@@ -1390,7 +1391,7 @@ public:
  * @see FCbObjectView
  * @see TCbBuffer
  */
-class FCbObject : public TCbBuffer<FCbObjectView>, public TCbBufferFactory<FCbObject, FCbObjectView>
+class FCbObject : public TCbBufferFactory<FCbObject, FCbObjectView>, public TCbBuffer<FCbObjectView>
 {
 public:
 	using TCbBuffer::TCbBuffer;

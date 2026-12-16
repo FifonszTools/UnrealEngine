@@ -1422,6 +1422,14 @@ namespace UnrealBuildTool
 				target.WindowsPlatform.bAllowRadLinker = false;
 			}
 
+			// RadLink cannot resolve the UBSan runtime's /export aliases that refer to /alternatename symbols.
+			// RadObj also needs to be disabled because it requires RadLink.
+			if (target.WindowsPlatform.bEnableUndefinedBehaviorSanitizer)
+			{
+				target.WindowsPlatform.bAllowRadObj = false;
+				target.WindowsPlatform.bAllowRadLinker = false;
+			}
+
 			// TODO: Arm64 rad binaries currently unavailable
 			if (ArchitectureConfig.GetHostArchitecture() != UnrealArch.X64)
 			{

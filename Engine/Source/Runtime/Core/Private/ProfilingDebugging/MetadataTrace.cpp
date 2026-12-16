@@ -48,7 +48,7 @@ void FMetadataRestoreScope::ActivateScope(uint32 InStackId)
 {
 	if (auto LogScope = FMetadataStackRestoreStackFields::LogScopeType::ScopedEnter<FMetadataStackRestoreStackFields>())
 	{
-		if (const auto& __restrict MemoryScope = *(FMetadataStackRestoreStackFields*)(&LogScope))
+		if (const FMetadataStackRestoreStackFields MemoryScope{LogScope})
 		{
 			Inner.SetActive();
 			LogScope += LogScope << MemoryScope.Id(InStackId);

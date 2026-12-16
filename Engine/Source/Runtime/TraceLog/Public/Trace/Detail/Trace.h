@@ -109,19 +109,24 @@ class FChannel;
 		bIsDefinition32 = ((0, ##__VA_ARGS__) & Definition32bit) != 0, \
 		bIsDefinition64 = ((0, ##__VA_ARGS__) & Definition64bit) != 0,}; \
 		typedef std::conditional_t<bIsDefinition8, UE::Trace::FEventRef8, std::conditional_t<bIsDefinition16, UE::Trace::FEventRef16 , std::conditional_t<bIsDefinition64, UE::Trace::FEventRef64, UE::Trace::FEventRef32>>> DefinitionType;\
+		typedef std::conditional<bIsImportant != 0, UE::Trace::Private::FImportantLogScope, UE::Trace::Private::FLogScope>::type LogScopeType; \
+		LogScopeType& LogScope_Private; \
+		explicit F##LoggerName##EventName##Fields(LogScopeType& InScope) : LogScope_Private(InScope) {} \
 		static constexpr uint32 GetSize() { return EventProps_Meta::Size; } \
 		static uint32 GetUid() { static uint32 Uid { Initialize() }; return Uid; } \
+		static void FillFieldDescs_Private(UE::Trace::FFieldDesc*, UE::Trace::Private::TFieldIndexTag<0>) {} \
 		static uint32 FORCENOINLINE Initialize() \
 		{ \
 			static const uint32 Uid_ThreadSafeInit = [] () \
 			{ \
 				using namespace UE::Trace; \
-				static F##LoggerName##EventName##Fields Fields; \
+				static FFieldDesc Descs[EventProps_Meta::NumFields ? EventProps_Meta::NumFields : 1]; \
+				FillAllFieldDescs_Private(Descs); \
 				static UE::Trace::Private::FEventInfo Info = \
 				{ \
 					FLiteralName(#LoggerName), \
 					FLiteralName(#EventName), \
-					(FFieldDesc*)(&Fields), \
+					EventProps_Meta::NumFields ? Descs : nullptr, \
 					EventProps_Meta::NumFields, \
 					uint16(EventFlags), \
 				}; \
@@ -133,9 +138,12 @@ class FChannel;
 
 #define TRACE_PRIVATE_EVENT_FIELD(FieldType, FieldName) \
 		FieldType> FieldName##_Meta; \
-		FieldName##_Meta const FieldName##_Field = UE::Trace::FLiteralName(#FieldName); \
+		static void FillFieldDescs_Private(UE::Trace::FFieldDesc* Out, UE::Trace::Private::TFieldIndexTag<(FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)) + 1>) { \
+			FillFieldDescs_Private(Out, UE::Trace::Private::TFieldIndexTag<FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)>{}); \
+			Out[FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)] = FieldName##_Meta::MakeDesc(UE::Trace::FLiteralName(#FieldName)); \
+		} \
 		template <typename... Ts> auto FieldName(Ts... ts) const { \
-			LogScopeType::FFieldSet<FieldName##_Meta, FieldType>::Impl((LogScopeType*)this, Forward<Ts>(ts)...); \
+			LogScopeType::FFieldSet<FieldName##_Meta, FieldType>::Impl(&LogScope_Private, Forward<Ts>(ts)...); \
 			return true; \
 		} \
 		typedef UE::Trace::TField< \
@@ -144,10 +152,13 @@ class FChannel;
 
 #define TRACE_PRIVATE_EVENT_REFFIELD(RefLogger, RefEventType, FieldName) \
 		F##RefLogger##RefEventType##Fields::DefinitionType> FieldName##_Meta; \
-		FieldName##_Meta const FieldName##_Field = FieldName##_Meta(UE::Trace::FLiteralName(#FieldName), RefLogger##RefEventType##Event.GetUid()); \
+		static void FillFieldDescs_Private(UE::Trace::FFieldDesc* Out, UE::Trace::Private::TFieldIndexTag<(FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)) + 1>) { \
+			FillFieldDescs_Private(Out, UE::Trace::Private::TFieldIndexTag<FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)>{}); \
+			Out[FieldName##_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)] = FieldName##_Meta::MakeDesc(UE::Trace::FLiteralName(#FieldName), RefLogger##RefEventType##Event.GetUid()); \
+		} \
 		template <typename DefinitionType> auto FieldName(UE::Trace::TEventRef<DefinitionType> Reference) const { \
 			checkfSlow(Reference.RefTypeId == F##RefLogger##RefEventType##Fields::GetUid(), TEXT("Incorrect reference type passed to event. Field expected %s with uid %u but got a reference with uid %u"), TEXT(#RefEventType), F##RefLogger##RefEventType##Fields::GetUid(), Reference.RefTypeId);\
-			LogScopeType::FFieldSet<FieldName##_Meta, F##RefLogger##RefEventType##Fields::DefinitionType>::Impl((LogScopeType*)this, Reference); \
+			LogScopeType::FFieldSet<FieldName##_Meta, F##RefLogger##RefEventType##Fields::DefinitionType>::Impl(&LogScope_Private, Reference); \
 			return true; \
 		} \
 		typedef UE::Trace::TField< \
@@ -156,20 +167,25 @@ class FChannel;
 
 #define TRACE_PRIVATE_EVENT_END() \
 		std::conditional<bIsDefinition != 0, DefinitionType, UE::Trace::DisabledField>::type> DefinitionId_Meta;\
-		DefinitionId_Meta const DefinitionId_Field = UE::Trace::FLiteralName("");\
 		static constexpr uint16 NumDefinitionFields = (bIsDefinition != 0) ? 1 : 0;\
+		static void FillAllFieldDescs_Private(UE::Trace::FFieldDesc* Out) \
+		{ \
+			FillFieldDescs_Private(Out, UE::Trace::Private::TFieldIndexTag<DefinitionId_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)>{}); \
+			if constexpr (bIsDefinition != 0) \
+			{ \
+				Out[DefinitionId_Meta::Index & int(UE::Trace::EIndexPack::NumFieldsMask)] = DefinitionId_Meta::MakeDesc(UE::Trace::FLiteralName("")); \
+			} \
+		} \
 		template<typename RefType>\
 		auto SetDefinitionId(const RefType& Id) const \
 		{ \
-			LogScopeType::FFieldSet<DefinitionId_Meta, RefType>::Impl((LogScopeType*)this, Id); \
+			LogScopeType::FFieldSet<DefinitionId_Meta, RefType>::Impl(&LogScope_Private, Id); \
 			return true; \
 		} \
 		typedef UE::Trace::TField<DefinitionId_Meta::Index + NumDefinitionFields, DefinitionId_Meta::Offset + DefinitionId_Meta::Size, UE::Trace::EventProps> EventProps_Meta; \
-		EventProps_Meta const EventProps_Private = {}; \
 		static_assert(bIsUncached == 0 || bIsImportant != 0, "Uncached events must be Important events.");\
 		static_assert(bIsImportant == 0 || bIsUncached != 0 || TRACE_PRIVATE_ALLOW_IMPORTANTS_CACHE, "Cached important events are disabled in this configuration. If possible, declare the event as Important|Uncached and write on every connection.");\
-		typedef std::conditional<bIsImportant != 0, UE::Trace::Private::FImportantLogScope, UE::Trace::Private::FLogScope>::type LogScopeType; \
-		explicit operator bool () const { return true; } \
+		constexpr explicit operator bool () const { return true; } \
 		enum { EventFlags = PartialEventFlags|((EventProps_Meta::NumAuxFields != 0) ? UE::Trace::Private::FEventInfo::Flag_MaybeHasAux : 0), }; \
 		static_assert( \
 			(bIsImportant == 0) || (uint32(EventFlags) & uint32(UE::Trace::Private::FEventInfo::Flag_NoSync)), \
@@ -180,7 +196,7 @@ class FChannel;
 #define TRACE_PRIVATE_LOG_PRELUDE(EnterFunc, LoggerName, EventName, ChannelsExpr, ...) \
 	if (TRACE_PRIVATE_CHANNELEXPR_IS_ENABLED(ChannelsExpr)) \
 		if (auto LogScope = F##LoggerName##EventName##Fields::LogScopeType::EnterFunc<F##LoggerName##EventName##Fields>(__VA_ARGS__)) \
-			if (const auto& __restrict EventName = *UE_LAUNDER((F##LoggerName##EventName##Fields*)(&LogScope))) \
+			if (const F##LoggerName##EventName##Fields EventName{LogScope}) \
 				((void)EventName),
 
 #define TRACE_PRIVATE_LOG_PRELUDE_CONDITIONAL(EnterFunc, LoggerName, EventName, ChannelsExpr, Condition, ...) \

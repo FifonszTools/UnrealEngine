@@ -34,6 +34,10 @@ UE_TRACE_API void Field_WriteStringWide(uint32, const WIDECHAR*, int32);
 
 class FEventNode;
 
+// TFieldIndexTag<N> selects the overload that fills the first N field descriptors.
+template <int>
+struct TFieldIndexTag {};
+
 } // namespace Private
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -100,6 +104,8 @@ struct FLiteralName
 ////////////////////////////////////////////////////////////////////////////////
 struct FFieldDesc
 {
+	FFieldDesc() = default;
+
 	FFieldDesc(const FLiteralName& Name, uint8 Type, uint16 Offset, uint16 Size, uint32 ReferencedUid = 0)
 	: Name(Name.Ptr)
 	, ValueOffset(Offset)
@@ -141,12 +147,9 @@ enum class EIndexPack
 			Size	= TFieldType<Type>::Size, \
 		}; \
 		static_assert((Index & int(EIndexPack::NumFieldsMask)) < int(EIndexPack::NumFieldsMax), "Trace events may only have up to EIndexPack::NumFieldsMax fields"); \
-	private: \
-		FFieldDesc FieldDesc; \
-	public: \
-		TField(const FLiteralName& Name) \
-		: FieldDesc(Name, Tid, Offset, Size) \
+		static FFieldDesc MakeDesc(const FLiteralName& Name, uint32 ReferencedUid = 0) \
 		{ \
+			return FFieldDesc(Name, Tid, Offset, Size, ReferencedUid); \
 		}
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -184,11 +187,6 @@ template <int InIndex, int InOffset, typename DefinitionType>
 struct TField<InIndex, InOffset, TEventRef<DefinitionType>>
 {
 	TRACE_PRIVATE_FIELD(InIndex, InOffset, DefinitionType);
-public:
-	TField(const FLiteralName& Name, uint32 ReferencedUid)
-		: FieldDesc(Name, Tid, Offset, Size, ReferencedUid)
-	{
-	}
 };
 
 ////////////////////////////////////////////////////////////////////////////////

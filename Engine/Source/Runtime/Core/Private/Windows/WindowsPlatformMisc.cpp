@@ -1319,9 +1319,11 @@ void FWindowsPlatformMisc::SetGracefulTerminationHandler()
 	auto* SetCtrlCProc = (uint8*)SetConsoleCtrlHandler;
 	if (SetCtrlCProc[0] == 0xff && SetCtrlCProc[1] == 0x25)
 	{
-		// Follow a possible "jmp [eip] + disp32" instruction to get to the actual
-		// implementation of the SetConsoleCtrlHandler function.
-		SetCtrlCProc = *(uint8**)(SetCtrlCProc + 6 + *(uint32*)(SetCtrlCProc + 2));
+		// Follow the indirect jump to the SetConsoleCtrlHandler implementation.
+		// Both the displacement and the target pointer may be unaligned.
+		int32 Disp32;
+		FMemory::Memcpy(&Disp32, SetCtrlCProc + 2, sizeof(Disp32));
+		FMemory::Memcpy(&SetCtrlCProc, SetCtrlCProc + 6 + Disp32, sizeof(SetCtrlCProc));
 	}
 
 	// Patch the start of the SetConsoleCtrlHandler function.
