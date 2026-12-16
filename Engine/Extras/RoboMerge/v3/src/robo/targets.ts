@@ -1733,7 +1733,8 @@ export async function parseChangeTargets(ctx: ChangeTargetsContext, change: Chan
 					info.filterRefusals = filterRefusals
 				}
 
-				if (info.targets && flags.has('ignore')) {
+				// a reconsider on one edge overrides ignore, as it overrides a skip of that edge
+				if (info.targets && flags.has('ignore') && !optTargetBranch) {
 					if (sourceBranch.config.disallowDeadend) {
 						info.errors = ['deadend (ignore) disabled for this stream']
 					}

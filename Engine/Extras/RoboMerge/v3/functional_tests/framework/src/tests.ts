@@ -117,6 +117,7 @@ import { ShelveUnresolvedTypeChange } from './tests/shelve-unresolved-type-chang
 import { DescriptorMergeCheckDuplicate, DescriptorMergeCheckGoodMerge, DescriptorMergeCheckInherited, JsonMergeCheckRepeatedKey } from './tests/json-merge-check'
 import { StructuredMergeDescriptor, StructuredMergeIni, StructuredMergeSameKey } from './tests/structured-merge'
 import { MoveShelfAcrossServers, MoveShelfSameServer } from './tests/move-shelf'
+import { ReconsiderOverridesIgnore } from './tests/reconsider-overrides-ignore'
 
 
 const P4_USERS: [string, string][] = [
@@ -472,7 +473,8 @@ async function go() {
 		new StructuredMergeDescriptor(p4),
 		new StructuredMergeSameKey(p4),
 		new MoveShelfSameServer(p4),
-		new MoveShelfAcrossServers(p4)
+		new MoveShelfAcrossServers(p4),
+		new ReconsiderOverridesIgnore(p4)
 	]
 
 	const TARGET_TEST_DEFS: [string[], string | null][] = [
