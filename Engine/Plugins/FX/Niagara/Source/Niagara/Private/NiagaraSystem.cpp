@@ -4222,6 +4222,22 @@ bool UNiagaraSystem::RequestCompile(bool bForce, FNiagaraSystemUpdateContext* Op
 		return false;
 	}
 
+#if WITH_EDITOR
+	// Request on-demand rendering bring-up before mutating ActiveCompilations or reading preview shader platform globals.
+	// Do not hold bCompilationReentrantGuard across bring-up: EnsureRendering drains FinishAllCompilation(), and
+	// QueryCompileComplete early-outs while that guard is set. If the Resources broadcast already launched a compile
+	// for this system during bring-up, let it stand rather than launching a duplicate.
+	const int32 NumActiveBeforeBringUp = ActiveCompilations.Num();
+	if (!UE::Niagara::EnsureShaderTypesForCompile(*this))
+	{
+		return false;
+	}
+	if (TargetPlatform == nullptr && ActiveCompilations.Num() > NumActiveBeforeBringUp)
+	{
+		return true;
+	}
+#endif
+
 	// we don't want to stack compilations, so we remove requests that have not started processing yet
 	for (int i = ActiveCompilations.Num() - 1; i >= 1; i--)
 	{

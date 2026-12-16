@@ -62,6 +62,7 @@
 	#include "INiagaraEditorOnlyDataUtlities.h"
 	#include "Interfaces/ITargetPlatform.h"
 	#include "Internationalization/Regex.h"
+	#include "NiagaraAsyncCompile.h"
 	#include "ShaderCodeLibrary.h"
 	#include "ShaderLibrary/IShaderLibraryCookHost.h"
 
@@ -3213,6 +3214,14 @@ void UNiagaraScript::RequestCompile(const FGuid& ScriptVersion, bool bForceCompi
 			CachedScriptVMId = LastGeneratedVMId;
 			return;
 		}
+
+#if WITH_EDITOR
+		// Request on-demand rendering bring-up before marking the script BeingCreated or reading preview shader platform globals.
+		if (!UE::Niagara::EnsureShaderTypesForCompile(*this))
+		{
+			return;
+		}
+#endif
 
 		COOK_STAT(auto Timer = NiagaraScriptCookStats::UsageStats.TimeSyncWork());
 

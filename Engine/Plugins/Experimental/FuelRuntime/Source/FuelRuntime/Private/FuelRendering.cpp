@@ -544,6 +544,16 @@ namespace UE::Fuel
 		{
 			return true;
 		}
+		static bool bBringingUpRendering = false;
+		if (bBringingUpRendering)
+		{
+			if (OutError)
+			{
+				*OutError = TEXT("rendering bring-up is already in progress");
+			}
+			return false;
+		}
+		TGuardValue<bool> BringUpGuard(bBringingUpRendering, true);
 		if (FinalFailureReason)
 		{
 			if (OutError)

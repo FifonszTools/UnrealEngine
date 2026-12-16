@@ -31,6 +31,12 @@
 #include "DerivedDataRequestOwner.h"
 #endif
 
+#if WITH_EDITOR
+#include "RenderingThread.h"
+#include "Shader.h"
+#include "UObject/UObjectThreadContext.h"
+#endif
+
 DECLARE_CYCLE_STAT(TEXT("Niagara - System - Precompile"), STAT_Niagara_System_Precompile, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Niagara - System - CompileScriptTaskGT"), STAT_Niagara_System_CompileScriptTaskGT, STATGROUP_Niagara);
 
@@ -1235,5 +1241,47 @@ bool FNiagaraActiveCompilationDefault::BlocksBeginCacheForCooked() const
 }
 
 #endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+namespace UE::Niagara
+{
+	bool EnsureShaderTypesForCompile(const UObject& Asset)
+	{
+		if (FShaderTypeRegistration::AreShaderTypesInitialized())
+		{
+			return true;
+		}
+		// EnsureRendering calls FlushAsyncLoading(), which must not run reentrantly from PostLoad.
+		if (FUObjectThreadContext::Get().IsRoutingPostLoad)
+		{
+			return true;
+		}
+		FString BringUpReason;
+		const FCoreRenderDelegates::ERenderingBringUpResult BringUpResult = FCoreRenderDelegates::TryEnsureRendering(&BringUpReason);
+		if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::NotSupported
+			|| (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::Succeeded && FShaderTypeRegistration::AreShaderTypesInitialized()))
+		{
+			return true;
+		}
+		const bool bIsSystem = Asset.IsA<UNiagaraSystem>();
+		const TCHAR* AssetKind = bIsSystem ? TEXT("system") : TEXT("script");
+		const FString AssetPath = Asset.GetPathName();
+		if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::InProgress)
+		{
+			UE_LOGF(LogNiagara, Warning, "%ls compile of Niagara %ls %ls: %ls.",
+				bIsSystem ? TEXT("Deferring") : TEXT("Skipping"), AssetKind, *AssetPath, *BringUpReason);
+		}
+		else
+		{
+			const TCHAR* Reason = BringUpReason.IsEmpty()
+				? TEXT("the host's on-demand rendering bring-up reported success, but shader types are still unavailable")
+				: *BringUpReason;
+			UE_LOGF(LogNiagara, Error, "Can't compile Niagara %ls %ls: %ls, so it is left uncompiled.",
+				AssetKind, *AssetPath, Reason);
+		}
+		return false;
+	}
+}
+#endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE // NiagaraAsyncCompile

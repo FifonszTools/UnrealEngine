@@ -634,6 +634,13 @@ void FFuel::Startup(const FString& InCmdLine, UE::Fuel::EFuelBootMode Mode)
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::PostEngineInit);
 	LOG_TIME("post-init");
 
+	FCoreRenderDelegates::SetRequestRenderingBringUp(
+		FCoreRenderDelegates::FRequestRenderingBringUp::CreateStatic(&UE::Fuel::EnsureRendering));
+	UE::Fuel::AddShutdownCleanup(TEXT("rendering bring-up delegate"), []()
+	{
+		FCoreRenderDelegates::SetRequestRenderingBringUp({});
+	});
+
 	if (FParse::Param(FCommandLine::Get(), TEXT("ShaderEnvironment")))
 	{
 		FString Error;

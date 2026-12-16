@@ -157,6 +157,31 @@ public:
 	static RENDERCORE_API bool IsRenderingAvailable(ERenderingAvailablePhase Phase);
 	/** True between BeginRenderingBringUp and EndRenderingBringUp. */
 	static RENDERCORE_API bool IsRenderingBringUpInProgress();
+
+	enum class ERenderingBringUpResult : uint8
+	{
+		/** No host callback is registered for on-demand rendering bring-up. */
+		NotSupported,
+		/** The host callback ran and reported that rendering is available. */
+		Succeeded,
+		/** A rendering bring-up is already in progress on the current call stack. */
+		InProgress,
+		/** The host callback ran and failed; see OutError. */
+		Failed,
+	};
+
+	DECLARE_DELEGATE_RetVal_OneParam(bool, FRequestRenderingBringUp, FString* /*OutError*/);
+	/**
+	 * Registers (or clears, when unbound) the host callback that brings rendering up on demand in a process
+	 * that booted without rendering (e.g. Fuel). Game thread only.
+	 */
+	static RENDERCORE_API void SetRequestRenderingBringUp(FRequestRenderingBringUp InDelegate);
+	/**
+	 * Asks the registered host callback, if any, to bring rendering up on demand.
+	 * When the result is InProgress or Failed, fills OutReason with a standardized reason phrase
+	 * (empty for Succeeded and NotSupported). Game thread only.
+	 */
+	static RENDERCORE_API ERenderingBringUpResult TryEnsureRendering(FString* OutReason = nullptr);
 #endif // WITH_EDITOR
 };
 

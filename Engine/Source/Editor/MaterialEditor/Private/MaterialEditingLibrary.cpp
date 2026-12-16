@@ -57,6 +57,7 @@
 #include "IAssetTools.h"
 #include "Misc/App.h"
 #include "Misc/FeedbackContext.h"
+#include "RenderingThread.h"
 #include "RenderUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialEditingLibrary)
@@ -497,12 +498,23 @@ namespace MaterialEditingLibraryImpl
 
 	// Raises and returns false if this editor has no renderer. Materials then never get a material resource, so
 	// their compile results would read as a clean compile. Checked explicitly rather than inferred from a missing
-	// resource, which with a renderer only means PostLoad compilation is disabled.
+	// resource, which with a renderer only means PostLoad compilation is disabled. When the host supports
+	// on-demand rendering bring-up, request it before failing.
 	bool RequireRenderer(const UMaterialInterface* Material)
 	{
-		if (!FApp::CanEverRender())
+		if (!FApp::CanEverRender() || FCoreRenderDelegates::IsRenderingBringUpInProgress())
 		{
-			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Cannot compile material '%s': this editor has no renderer, so materials can't be compiled. Run without -nullrhi, or pass -AllowCommandletRendering to a commandlet."), *Material->GetPathName()));
+			FString BringUpReason;
+			if (FCoreRenderDelegates::TryEnsureRendering(&BringUpReason) == FCoreRenderDelegates::ERenderingBringUpResult::Succeeded)
+			{
+				return true;
+			}
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+				TEXT("Cannot compile material '%s': %s."),
+				*Material->GetPathName(),
+				BringUpReason.IsEmpty()
+					? TEXT("this editor has no renderer, so materials can't be compiled. Run without -nullrhi, or pass -AllowCommandletRendering to a commandlet")
+					: *BringUpReason));
 			return false;
 		}
 		return true;

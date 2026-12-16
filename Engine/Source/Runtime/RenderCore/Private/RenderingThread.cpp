@@ -67,7 +67,69 @@ namespace UE::RenderCore::Private
 {
 	// Game thread only, as are the broadcasts.
 	static bool GRenderingBringUpInProgress = false;
+	static bool GRequestingRenderingBringUp = false;
 	static TOptional<ERenderingAvailablePhase> GLastBroadcastRenderingAvailablePhase;
+
+	static FCoreRenderDelegates::FRequestRenderingBringUp& GetRequestRenderingBringUpDelegate()
+	{
+		// Constructed in place and intentionally never destroyed: same teardown-order reason as GetOnRenderingAvailable.
+		static TTypeCompatibleBytes<FCoreRenderDelegates::FRequestRenderingBringUp> Storage;
+		static FCoreRenderDelegates::FRequestRenderingBringUp* Delegate =
+			new(Storage.GetTypedPtr()) FCoreRenderDelegates::FRequestRenderingBringUp();
+		return *Delegate;
+	}
+}
+
+void FCoreRenderDelegates::SetRequestRenderingBringUp(FRequestRenderingBringUp InDelegate)
+{
+	check(IsInGameThread());
+	UE::RenderCore::Private::GetRequestRenderingBringUpDelegate() = MoveTemp(InDelegate);
+}
+
+FCoreRenderDelegates::ERenderingBringUpResult FCoreRenderDelegates::TryEnsureRendering(FString* OutReason)
+{
+	using namespace UE::RenderCore::Private;
+	check(IsInGameThread());
+
+	if (OutReason)
+	{
+		OutReason->Reset();
+	}
+
+	FRequestRenderingBringUp& Delegate = GetRequestRenderingBringUpDelegate();
+	if (!Delegate.IsBound())
+	{
+		return ERenderingBringUpResult::NotSupported;
+	}
+	if (GRequestingRenderingBringUp || GRenderingBringUpInProgress)
+	{
+		if (OutReason)
+		{
+			*OutReason = TEXT("the host's on-demand rendering bring-up is still in progress");
+		}
+		return ERenderingBringUpResult::InProgress;
+	}
+	FString HostError;
+	TGuardValue<bool> ReentrancyGuard(GRequestingRenderingBringUp, true);
+	if (!Delegate.Execute(&HostError))
+	{
+		if (OutReason)
+		{
+			*OutReason = FString::Printf(
+				TEXT("the host's on-demand rendering bring-up failed (%s)"),
+				HostError.IsEmpty() ? TEXT("unknown error") : *HostError);
+		}
+		return ERenderingBringUpResult::Failed;
+	}
+	if (!FApp::CanEverRender() || GRenderingBringUpInProgress)
+	{
+		if (OutReason)
+		{
+			*OutReason = TEXT("the host's on-demand rendering bring-up reported success, but rendering is still unavailable");
+		}
+		return ERenderingBringUpResult::Failed;
+	}
+	return ERenderingBringUpResult::Succeeded;
 }
 
 void FCoreRenderDelegates::BeginRenderingBringUp()
