@@ -977,7 +977,8 @@ bool FMorphTargetLegacyPackageMigrationAndSaveTest::RunTest(const FString& Param
 	const FMorphTargetLODModel* ExpectedSmileLod0Ptr = ImportedModel->LODModels[0].MorphTargets.Find(FName("Smile"));
 	const FMorphTargetLODModel* ExpectedSmileLod1Ptr = ImportedModel->LODModels[1].MorphTargets.Find(FName("Smile"));
 	const FMorphTargetLODModel* ExpectedBlinkLod0Ptr = ImportedModel->LODModels[0].MorphTargets.Find(FName("Blink"));
-	if (!TestTrue(TEXT("Baseline morph LOD models exist"), ExpectedSmileLod0Ptr != nullptr && ExpectedSmileLod1Ptr != nullptr && ExpectedBlinkLod0Ptr != nullptr))
+	if (!TestTrue(TEXT("Baseline morph LOD models exist"), ExpectedSmileLod0Ptr != nullptr && ExpectedSmileLod1Ptr != nullptr && ExpectedBlinkLod0Ptr != nullptr) 
+		|| ExpectedSmileLod0Ptr == nullptr || ExpectedSmileLod1Ptr == nullptr || ExpectedBlinkLod0Ptr == nullptr)
 	{
 		return false;
 	}
