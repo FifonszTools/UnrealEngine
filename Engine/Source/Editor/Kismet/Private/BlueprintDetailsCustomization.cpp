@@ -3564,19 +3564,24 @@ private:
 
 void FBlueprintGraphArgumentGroupLayout::SetOnRebuildChildren( FSimpleDelegate InOnRegenerateChildren )
 {
-	GraphActionDetailsPtr.Pin()->SetRefreshDelegate(InOnRegenerateChildren, TargetNode == GraphActionDetailsPtr.Pin()->GetFunctionEntryNode().Get());
+	TSharedPtr<FBaseBlueprintGraphActionDetails> GraphActionDetails = GraphActionDetailsPtr.Pin();
+	if (GraphActionDetails.IsValid())
+	{
+		GraphActionDetails->SetRefreshDelegate(InOnRegenerateChildren, TargetNode == GraphActionDetails->GetFunctionEntryNode().Get());
+	}
 }
 
 void FBlueprintGraphArgumentGroupLayout::GenerateChildContent( IDetailChildrenBuilder& ChildrenBuilder )
 {
 	bool WasContentAdded = false;
-	if(TargetNode.IsValid())
+	TSharedPtr<FBaseBlueprintGraphActionDetails> GraphActionDetails = GraphActionDetailsPtr.Pin();
+	if(TargetNode.IsValid() && GraphActionDetails.IsValid())
 	{
 		TArray<TSharedPtr<FUserPinInfo>> Pins = TargetNode->UserDefinedPins;
 
 		if(Pins.Num() > 0)
 		{
-			bool bIsInputNode = TargetNode == GraphActionDetailsPtr.Pin()->GetFunctionEntryNode().Get();
+			bool bIsInputNode = TargetNode == GraphActionDetails->GetFunctionEntryNode().Get();
 			for (int32 i = 0; i < Pins.Num(); ++i)
 			{
 				// If possible, use stable guids for the argument names since the path names are used to store
