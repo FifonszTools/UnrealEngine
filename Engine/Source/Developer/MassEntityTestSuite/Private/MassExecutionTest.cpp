@@ -150,6 +150,54 @@ struct FExecution_Sparse : FEntityTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FExecution_Sparse, "System.Mass.Execution.Sparse");
+
+struct FExecution_ExtractedContextReleasesEntityManager : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const int32 BaselineReferenceCount = EntityManager.GetSharedReferenceCount();
+		{
+			FMassProcessingContext ProcessingContext(EntityManager);
+			FMassExecutionContext ExecutionContext = MoveTemp(ProcessingContext).GetExecutionContext();
+		}
+		AITEST_EQUAL("Extracting the execution context leaves no reference to the entity manager behind"
+			, EntityManager.GetSharedReferenceCount(), BaselineReferenceCount);
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FExecution_ExtractedContextReleasesEntityManager, "System.Mass.Execution.ExtractedContextReleasesEntityManager");
+
+struct FExecution_MovedProcessingContextOwnsExecutionContext : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const int32 BaselineReferenceCount = EntityManager.GetSharedReferenceCount();
+		int32 FlushCount = 0;
+		{
+			FMassProcessingContext Source(EntityManager);
+			Source.GetExecutionContext().Defer().PushCommand<FMassDeferredSetCommand>([&FlushCount](FMassEntityManager&)
+			{
+				++FlushCount;
+			});
+			FMassProcessingContext Destination(MoveTemp(Source));
+		}
+		AITEST_EQUAL("The deferred command pushed before the move is flushed exactly once", FlushCount, 1);
+		AITEST_EQUAL("Destroying a moved processing context and its source leaves no reference to the entity manager behind"
+			, EntityManager.GetSharedReferenceCount(), BaselineReferenceCount);
+		{
+			FMassProcessingContext Source(EntityManager);
+			(void)Source.GetExecutionContext();
+			FMassProcessingContext Destination(MoveTemp(Source));
+			FMassExecutionContext ExecutionContext = MoveTemp(Destination).GetExecutionContext();
+		}
+		AITEST_EQUAL("Extracting from a moved processing context leaves no reference to the entity manager behind"
+			, EntityManager.GetSharedReferenceCount(), BaselineReferenceCount);
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FExecution_MovedProcessingContextOwnsExecutionContext, "System.Mass.Execution.MovedProcessingContextOwnsExecutionContext");
 } // FMassExecutionTest
 
 UE_ENABLE_OPTIMIZATION_SHIP

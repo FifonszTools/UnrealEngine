@@ -9,10 +9,10 @@ namespace UE::Mass
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FProcessingContext::~FProcessingContext()
 	{
-		if (ExecutionContextPtr)
+		if (HostedExecutionContext.IsSet())
 		{
-			checkf(ExecutionContextPtr->GetSharedDeferredCommandBuffer(), TEXT("A valid execution context without a valid command buffer is unexpected"));
-			checkf(ExecutionContextPtr->GetSharedDeferredCommandBuffer() == CommandBuffer
+			checkf(HostedExecutionContext->GetSharedDeferredCommandBuffer(), TEXT("A valid execution context without a valid command buffer is unexpected"));
+			checkf(HostedExecutionContext->GetSharedDeferredCommandBuffer() == CommandBuffer
 			   , TEXT("Hosted Execution Context's command buffer is not the same as FProcessingContext's command buffer. "
 				 "This is not supposed to happen. Make sure FProcessingContext.CommandBuffer never gets assigned after FMassExecutionContext's creation"));
 
@@ -26,8 +26,6 @@ namespace UE::Mass
 			{
 				EntityManager->AppendCommands(CommandBuffer);
 			}
-
-			ExecutionContextPtr->~FMassExecutionContext();
 		}
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS

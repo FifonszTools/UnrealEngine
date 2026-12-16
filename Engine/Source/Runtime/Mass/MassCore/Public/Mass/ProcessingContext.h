@@ -6,6 +6,7 @@
 #include "Mass/ExecutionContext.h"
 #include "Mass/CommandBuffer.h"
 #include "Mass/EntityManager.h"
+#include "Misc/Optional.h"
 #include "StructUtils/InstancedStruct.h"
 
 #define UE_API MASSCORE_API
@@ -14,7 +15,11 @@ namespace UE::Mass
 {
 	struct FProcessingContext
 	{
-		FProcessingContext(FProcessingContext&&) = default;
+		/**
+		 * Takes over Other's hosted execution context, command buffer and AuxData.
+		 * Other keeps its entity manager and creates a fresh execution context if asked again.
+		 */
+		FProcessingContext(FProcessingContext&& Other);
 
 		explicit FProcessingContext(FMassEntityManager& InEntityManager, const float InDeltaSeconds = 0.f, const bool bInFlushCommandBuffer = true);
 		explicit FProcessingContext(const TSharedRef<FMassEntityManager>& InEntityManager, const float InDeltaSeconds = 0.f, const bool bInFlushCommandBuffer = true);
@@ -22,7 +27,17 @@ namespace UE::Mass
 		explicit FProcessingContext(const TSharedPtr<FMassEntityManager>& InEntityManager, const float InDeltaSeconds = 0.f, const bool bInFlushCommandBuffer = true);
 		UE_API ~FProcessingContext();
 
+		/**
+		 * Returns the hosted execution context, creating it on first call.
+		 * The reference stays valid until this processing context is moved from, its rvalue overload runs, or it is destroyed.
+		 */
 		[[nodiscard]] FMassExecutionContext& GetExecutionContext() &;
+
+		/**
+		 * Moves the hosted execution context out and destroys the hosted one, creating it first if needed.
+		 * Any reference previously returned by the lvalue overload dangles afterwards.
+		 * The caller takes over the command buffer: this processing context's destructor neither flushes nor appends it.
+		 */
 		[[nodiscard]] FMassExecutionContext GetExecutionContext() &&;
 		bool GetWillFlushCommands() const;
 		float GetDeltaSeconds() const;
@@ -47,8 +62,7 @@ namespace UE::Mass
 		bool bFlushCommandBuffer = true;
 
 	protected:
-		FMassExecutionContext* ExecutionContextPtr = nullptr;
-		alignas(FMassExecutionContext) uint8 ExecutionContextBuffer[sizeof(FMassExecutionContext)];
+		TOptional<FMassExecutionContext> HostedExecutionContext;
 	};
 
 	//----------------------------------------------------------------------//
@@ -84,34 +98,43 @@ namespace UE::Mass
 
 	}
 
+	inline FProcessingContext::FProcessingContext(FProcessingContext&& Other)
+		: AuxData(MoveTemp(Other.AuxData))
+		, CommandBuffer(MoveTemp(Other.CommandBuffer))
+		, EntityManager(Other.EntityManager)
+		, DeltaSeconds(Other.DeltaSeconds)
+		, bFlushCommandBuffer(Other.bFlushCommandBuffer)
+		, HostedExecutionContext(MoveTemp(Other.HostedExecutionContext))
+	{
+		// TOptional's move leaves Other set, and Other's destructor would treat it as live and dereference Other's moved-out command buffer
+		Other.HostedExecutionContext.Reset();
+	}
+
 	inline FMassExecutionContext& FProcessingContext::GetExecutionContext() &
 	{
-		if (ExecutionContextPtr == nullptr)
+		if (HostedExecutionContext.IsSet() == false)
 		{
-			ExecutionContextPtr = new(&ExecutionContextBuffer) FMassExecutionContext(*EntityManager, DeltaSeconds);
+			FMassExecutionContext& ExecutionContext = HostedExecutionContext.Emplace(*EntityManager, DeltaSeconds);
 
 			if (CommandBuffer.IsValid() == false)
 			{
 				CommandBuffer = MakeShareable(new FMassCommandBuffer());
 			}
 
-			ExecutionContextPtr->SetDeferredCommandBuffer(CommandBuffer);
+			ExecutionContext.SetDeferredCommandBuffer(CommandBuffer);
 
-			ExecutionContextPtr->SetFlushDeferredCommands(false);
-			ExecutionContextPtr->SetAuxData(AuxData);
-			ExecutionContextPtr->SetExecutionType(EMassExecutionContextType::Processor);
+			ExecutionContext.SetFlushDeferredCommands(false);
+			ExecutionContext.SetAuxData(AuxData);
+			ExecutionContext.SetExecutionType(EMassExecutionContextType::Processor);
 		}
-		return *ExecutionContextPtr;
+		return HostedExecutionContext.GetValue();
 	}
 
 	inline FMassExecutionContext FProcessingContext::GetExecutionContext() &&
 	{
-		// Move the execution context out, then destruct the moved-from copy left in ExecutionContextBuffer. TSharedRef copies
-		// on move, so that copy still holds a reference to the entity manager and would otherwise keep it alive forever.
-		FMassExecutionContext& LocalExecutionContext = GetExecutionContext();
-		FMassExecutionContext Result(MoveTemp(LocalExecutionContext));
-		LocalExecutionContext.~FMassExecutionContext();
-		ExecutionContextPtr = nullptr;
+		FMassExecutionContext Result(MoveTemp(GetExecutionContext()));
+		// the destructor gates flushing on IsSet(), and this context's command buffer has moved out with Result
+		HostedExecutionContext.Reset();
 		CommandBuffer.Reset();
 
 		return Result;
@@ -119,8 +142,8 @@ namespace UE::Mass
 
 	inline void FProcessingContext::SetCommandBuffer(TSharedPtr<FMassCommandBuffer>&& InCommandBuffer)
 	{
-		checkf(ExecutionContextPtr == nullptr, TEXT("Setting command buffer after ExecutionContext creation is not supported"));
-		if (ExecutionContextPtr == nullptr)
+		checkf(HostedExecutionContext.IsSet() == false, TEXT("Setting command buffer after ExecutionContext creation is not supported"));
+		if (HostedExecutionContext.IsSet() == false)
 		{
 			CommandBuffer = MoveTemp(InCommandBuffer);
 		}
@@ -128,8 +151,8 @@ namespace UE::Mass
 
 	inline void FProcessingContext::SetCommandBuffer(const TSharedPtr<FMassCommandBuffer>& InCommandBuffer)
 	{
-		checkf(ExecutionContextPtr == nullptr, TEXT("Setting command buffer after ExecutionContext creation is not supported"));
-		if (ExecutionContextPtr == nullptr)
+		checkf(HostedExecutionContext.IsSet() == false, TEXT("Setting command buffer after ExecutionContext creation is not supported"));
+		if (HostedExecutionContext.IsSet() == false)
 		{
 			CommandBuffer = InCommandBuffer;
 		}
