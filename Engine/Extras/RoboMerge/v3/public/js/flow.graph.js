@@ -44,6 +44,8 @@ class Graph {
         this.nodeLabels = new Map();
         this.links = [];
         this.aliases = new Map();
+        // decorated alias -> { in, out } cell ports, for nodes drawn as a cell of a stream's box
+        this.ports = new Map();
         this.allInfos = [];
         this.connectedNodes = new Set();
         this.branchList = [];
@@ -54,6 +56,7 @@ class Graph {
     
     singleBot(botName) {
         this.branchList = this.allBranches.filter(b => b.bot === botName);
+        this.findSharedNodes();
         this.addNodesAndEdges(false);
         const title = this.options.aliases.length > 0 ? botName + ' (' + this.options.aliases.join(", ") + ')': botName
         const lines = this.makeGraph(title, botName + ' integration paths');
@@ -137,6 +140,10 @@ class Graph {
                 if (this.isHidden(info.info.id) || (this.options.hideDisconnected && !this.connectedNodes.has(info.info.id))) {
                     continue;
                 }
+                if (info.info.cells) {
+                    lines.push(this.boxLine(info));
+                    continue;
+                }
                 const attrs = [
                     ['label', `"${info.info.name}"`],
                     ['tooltip', `"${info.info.tooltip}"`],
@@ -160,8 +167,9 @@ class Graph {
         lines.push('}');
         return lines;
     }
-    // Where two branches flow both ways, only one direction sets the ranks: forced over
-    // on-request, otherwise the one heading toward the group's most important node.
+    // Where two branches flow both ways, only one direction sets the ranks: the one into a
+    // box's node cell, then forced over on-request, then the one heading toward the group's
+    // most important node.
     // Two-way pairs with the same style are drawn as one edge with arrows at both ends.
     linkLines() {
         const neighbours = new Map();
@@ -188,40 +196,106 @@ class Graph {
             }
         }
 
-        const byEnds = new Map(this.links.map(link => [link.src + '->' + link.dst, link]));
+        // Each group's hub lists its children busiest first, alternating between the two ends,
+        // so ones with more hanging off them get room at the sides and single nodes sit between
+        const lines = [];
+        const links = [...this.links];
+        const hubOut = new Set();
+        for (const hub of roots.filter(root => depth.get(root) === 0)) {
+            const feedsHub = new Set(links.filter(l => l.dst === hub && l.isForced).map(l => l.src));
+            const out = links.filter(l => l.src === hub && l.dst !== hub && !feedsHub.has(l.dst));
+            const children = [...new Set(out.map(l => l.dst))];
+            if (children.length < 3) {
+                continue;
+            }
+            const busy = (id) => new Set(neighbours.get(id)).size - 1;
+            const sorted = children.map((id, i) => ({ id, i })).sort((a, b) => busy(b.id) - busy(a.id) || a.i - b.i);
+            const left = [], right = [];
+            sorted.forEach(({ id }, i) => i % 2 ? right.unshift(id) : left.push(id));
+            const place = new Map([...left, ...right].map((id, i) => [id, i]));
+            const slots = out.map(l => links.indexOf(l));
+            out.sort((a, b) => place.get(a.dst) - place.get(b.dst));
+            slots.forEach((slot, i) => links[slot] = out[i]);
+            out.forEach(l => hubOut.add(l));
+            lines.push(`${hub} [ordering=out];`);
+        }
+
+        // pair with the reverse edge between the same cells if there is one, else any between the same nodes
+        const ends = (src, srcPort, dst, dstPort) => `${src}:${srcPort || ''}->${dst}:${dstPort || ''}`;
+        const byEnds = new Map(this.links.map(link => [ends(link.src, link.srcPort, link.dst, link.dstPort), link]));
+        const byNodes = new Map();
+        for (const link of this.links) {
+            setDefault(byNodes, link.src + '->' + link.dst, []).push(link);
+        }
+        // A node feeding one of a box's node cells sits above the box, so the box's own
+        // edges back to that node don't set ranks
+        const feedsCell = new Set(this.links.filter(l => l.dstPort && l.dstPort !== 'stream').map(l => l.src + '->' + l.dst));
+        const yields = (l) => l.srcPort === 'stream' && feedsCell.has(l.dst + '->' + l.src);
+        // such an edge heads up, so it leaves from the top of the cell rather than wherever dot picks
+        const upward = (l) => ({ ...l, srcPort: l.srcPort + ':n' });
         const sameStyle = (a, b) => JSON.stringify(a.styles) === JSON.stringify(b.styles);
         const done = new Set();
-        const lines = [];
-        for (const link of this.links) {
+        // each edge line goes where its own link sits, so pairing doesn't undo the hubs' child order
+        const edgeLines = [];
+        const at = (...pair) => links.indexOf(pair.find(l => hubOut.has(l)) || pair[0]);
+        for (const link of links) {
             if (done.has(link)) {
                 continue;
             }
             done.add(link);
-            const reverse = link.src !== link.dst ? byEnds.get(link.dst + '->' + link.src) : null;
+            const exact = byEnds.get(ends(link.dst, link.dstPort, link.src, link.srcPort));
+            const reverse = link.src === link.dst ? null :
+                exact && !done.has(exact) ? exact : (byNodes.get(link.dst + '->' + link.src) || []).find(l => !done.has(l));
             if (!reverse || done.has(reverse)) {
-                lines.push(this.linkLine(link.src, link.dst, link.styles, link.tooltip));
+                edgeLines.push([at(link), yields(link)
+                    ? this.linkLine(upward(link), [...link.styles, ['constraint', 'false']], link.tooltip)
+                    : this.linkLine(link, link.styles, link.tooltip)]);
                 continue;
             }
             done.add(reverse);
             const towardHub = (l) => depth.get(l.dst) < depth.get(l.src);
-            const leads = link.isForced !== reverse.isForced ? link.isForced : towardHub(link) || !towardHub(reverse);
+            const leads = yields(link) !== yields(reverse) ? !yields(link) :
+                link.isForced !== reverse.isForced ? link.isForced : towardHub(link) || !towardHub(reverse);
             const [ranked, other] = leads ? [link, reverse] : [reverse, link];
-            if (sameStyle(link, reverse)) {
+            // a pair that leaves and lands on different cells of a box stays two arrows
+            const samePorts = link.srcPort === reverse.dstPort && link.dstPort === reverse.srcPort;
+            if (sameStyle(link, reverse) && samePorts) {
                 const head = ranked.styles.find(([key]) => key === 'arrowhead');
                 const styles = [...ranked.styles, ...(head ? [['arrowtail', head[1]]] : []), ['dir', 'both']];
-                lines.push(this.linkLine(ranked.src, ranked.dst, styles, ranked.tooltip + '\n' + other.tooltip));
+                edgeLines.push([at(ranked, other), this.linkLine(ranked, styles, ranked.tooltip + '\n' + other.tooltip)]);
             }
             else {
-                lines.push(this.linkLine(ranked.src, ranked.dst, ranked.styles, ranked.tooltip));
-                lines.push(this.linkLine(other.src, other.dst, [...other.styles, ['constraint', 'false']], other.tooltip));
+                edgeLines.push([at(ranked), this.linkLine(ranked, ranked.styles, ranked.tooltip)]);
+                // dot draws two edges pinned to the same cell on top of each other, so the
+                // reverse one goes to the box's outer corner (the stream cell is leftmost)
+                const corner = (port, compass) => samePorts && port === 'stream' ? `${port}:${compass}` : port;
+                const moved = samePorts ? { ...other, srcPort: corner(other.srcPort, 'nw'), dstPort: corner(other.dstPort, 'sw') }
+                    : yields(other) ? upward(other) : other;
+                edgeLines.push([at(other), this.linkLine(moved, [...other.styles, ['constraint', 'false']], other.tooltip)]);
             }
         }
-        return lines;
+        edgeLines.sort((a, b) => a[0] - b[0]);
+        return [...lines, ...edgeLines.map(([, line]) => line)];
     }
-    linkLine(src, dst, styles, tooltip) {
+    linkLine(link, styles, tooltip) {
+        const end = (id, port) => port ? `${id}:${port}` : id;
         const styleStrs = styles.map(([key, value]) => `${key}=${value}`);
         const suffix = styleStrs.length === 0 ? '' : ` [${styleStrs.join(', ')}]`;
-        return `${src} -> ${dst}${suffix} [tooltip="${tooltip}"];`;
+        return `${end(link.src, link.srcPort)} -> ${end(link.dst, link.dstPort)}${suffix} [tooltip="${tooltip}"];`;
+    }
+    // A stream's box: the stream's own cell first, then a cell per node that has one
+    boxLine({ info, importance, fontSize }) {
+        const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const padding = Math.round(6 + 6 * importance);
+        const border = importance > .5 ? 2 : 1;
+        const bg = info.graphNodeColor || 'moccasin';
+        const cells = info.cells.map(cell => {
+            const text = cell.port === 'stream' ? `<B>${esc(cell.label)}</B>` : esc(cell.label);
+            // spaces either side: the font's real width can run past what graphviz allows for
+            return `<TD PORT="${cell.port}">&#160;${text}&#160;</TD>`;
+        });
+        const table = `<TABLE BORDER="0" CELLBORDER="${border}" CELLSPACING="0" CELLPADDING="${padding}" BGCOLOR="${esc(bg)}"><TR>${cells.join('')}</TR></TABLE>`;
+        return `${info.id} [shape=none, style="", margin=0, fontsize=${fontSize}, tooltip="${info.tooltip}", label=<${table}>];`;
     }
     addBranch(branchStatus, group = null, title = null) {
         const branch = branchStatus.def;
@@ -258,12 +332,13 @@ class Graph {
         if (this.isHidden(srcInfo.id) || this.isHidden(dstInfo.id)) {
             return;
         }
-        const hasEdge = (edges, target) => edges.has(srcBranchStatus.def.name + '->' + target.id);
-        const isForced = hasEdge(srcInfo.forcedEdges, dstInfo);
+        const dstId = this.getIdForBot(srcBranchStatus.bot)(dst);
+        const hasEdge = (edges) => edges.has(srcBranchStatus.def.name + '->' + dstId);
+        const isForced = hasEdge(srcInfo.forcedEdges);
         if (!isForced && this.options.showOnlyForced) {
             return;
         }
-        const isFiltered = hasEdge(srcInfo.filteredEdges, dstInfo);
+        const isFiltered = hasEdge(srcInfo.filteredEdges);
         if (isFiltered && !this.options.showFiltered) {
             return;
         }
@@ -271,7 +346,7 @@ class Graph {
         this.connectedNodes.add(srcInfo.id);
         this.connectedNodes.add(dstInfo.id);
         const edgeStyle = isForced ? (isGated ? 'gated' : 'forced') :
-                hasEdge(srcInfo.blockAssetDests, dstInfo) ? 'blockAssets' : 'onRequest';
+                hasEdge(srcInfo.blockAssetDests) ? 'blockAssets' : 'onRequest';
         this.usedEdgeStyles.add(edgeStyle);
         const styles = [...EDGE_STYLES[edgeStyle]];
 
@@ -284,73 +359,103 @@ class Graph {
             tooltipcontent += `\nlast good CL path:\n${isGated}`
         }
 
-        const link = { src: srcInfo.id, dst: dstInfo.id, styles, tooltip: tooltipcontent, isForced };
+        const srcPorts = this.ports.get(src);
+        const dstPorts = this.ports.get(decoratedAlias(srcBranchStatus.bot, dst));
+        const link = { src: srcInfo.id, dst: dstInfo.id, srcPort: srcPorts && srcPorts.out, dstPort: dstPorts && dstPorts.in,
+            styles, tooltip: tooltipcontent, isForced };
         this.links.push(link);
     }
     // Nodes of different bots in the same stream share one node, whatever their streamSubpath.
-    // A bot with two nodes in one stream keeps them apart, keyed by rootPath.
+    // Where a bot splits a stream across several nodes, or has a uniqueBranch node in it, the
+    // stream is drawn as one box: the stream's own cell, then a cell per such node. Edges land
+    // on a node's cell; edges out of a node watching the whole stream leave from the stream's
+    // cell, as every node of the stream sees every change in it.
     findSharedNodes() {
         const byStream = new Map();
         for (const branchStatus of this.branchList) {
-            const def = branchStatus.def;
-            const key = def.uniqueBranch ? def.name : (def.stream || def.rootPath);
-            setDefault(byStream, key, []).push(branchStatus);
+            setDefault(byStream, branchStatus.def.stream || branchStatus.def.rootPath, []).push(branchStatus);
         }
-        const keyOf = new Map();
+
         for (const [key, members] of byStream) {
-            const bots = new Set(members.map(b => b.bot));
+            if (members.length < 2) {
+                continue;
+            }
+            const nodesOfBot = new Map();
             for (const b of members) {
-                keyOf.set(b, bots.size === members.length ? key : b.def.rootPath);
+                setDefault(nodesOfBot, b.bot, []).push(b);
             }
-        }
+            const leaf = key.replace(/\/\.\.\.$/, '').split('/').pop();
+            const wholeStream = b => !b.def.stream || b.def.rootPath === b.def.stream + '/...';
 
-        const streamMap = new Map();
-        for (const branchStatus of this.branchList) {
-            const key = keyOf.get(branchStatus);
-
-            const [color, streams] = setDefault(streamMap, key, [null, []]);
-            streams.push(branchStatus);
-            const nodeColor = branchStatus.def.config.graphNodeColor;
-            if (!color && nodeColor) {
-                streamMap.set(key, [nodeColor, streams]);
-            }
-        }
-
-        // create a shared info for each set of nodes monitoring the same stream
-        for (const [k, v] of streamMap) {
-            const [color, streams] = v;
-            if (streams.length > 1) {
-
-                // create a tooltip with information from all the branches
-                let globalToolTip = '';
-                for (const branchStatus of streams) {
-                    let tooltip = `${branchStatus.bot} - ${branchStatus.def.rootPath}`;
-                    if (branchStatus.def.aliases && branchStatus.def.aliases.length !== 0) {
-                        const displayAliases = branchStatus.def.aliases.map(a => a === branchStatus.def.upperName ? branchStatus.display_name : a);
-                        tooltip += ` (${displayAliases.join(', ')})`;
+            // cell label -> members; '' is the stream's own cell. Regular nodes get cells before uniqueBranch ones
+            const cellMembers = new Map([['', []]]);
+            for (const b of [...members].sort((x, y) => !!x.def.uniqueBranch - !!y.def.uniqueBranch)) {
+                let label = '';
+                if (nodesOfBot.get(b.bot).length > 1 || b.def.uniqueBranch) {
+                    if (!wholeStream(b)) {
+                        label = b.def.rootPath.slice(b.def.stream.length + 1).replace(/\/\.\.\.$/, '');
                     }
-                    globalToolTip += tooltip + "\n";
-                }
-                globalToolTip = globalToolTip.trim();
-
-                const info = new Info(k.replace(/[^\w]+/g, '_'), globalToolTip, k, streams);
-                this.allInfos.push(info);
-                if (color) {
-                    info.graphNodeColor = color;
-                }
-                for (const branchStatus of streams) {
-                    for (const alias of branchStatus.def.aliases) {
-                        this.aliases.set(decoratedAlias(branchStatus.bot, alias), info);
+                    else {
+                        const name = b.display_name;
+                        const at = name.toLowerCase().indexOf(leaf.toLowerCase());
+                        label = at < 0 ? name : name.slice(at + leaf.length).replace(/^[-_.\s]+|[-_.\s]+$/g, '');
+                        if (!label && b.def.uniqueBranch) {
+                            label = name;
+                        }
+                    }
+                    // two nodes of one bot never share a cell
+                    const taken = cellMembers.get(label);
+                    if (taken && taken.some(other => other.bot === b.bot)) {
+                        label = b.display_name;
                     }
                 }
-                setDefault(this.nodeLabels, 'nogroup', []).push(info);
+                setDefault(cellMembers, label, []).push(b);
             }
+
+            const tooltip = members.map(b => {
+                let tip = `${b.bot} - ${b.def.rootPath}`;
+                if (b.def.aliases && b.def.aliases.length !== 0) {
+                    tip += ` (${b.def.aliases.map(a => a === b.def.upperName ? b.display_name : a).join(', ')})`;
+                }
+                return tip;
+            }).join('\n');
+
+            const streamMembers = cellMembers.get('');
+            const streamLabel = streamMembers.length === 1 ? streamMembers[0].display_name : streamMembers.length > 1 ? key : leaf;
+            const boxed = cellMembers.size > 1;
+            const info = new Info(key.replace(/[^\w]+/g, '_'), tooltip, boxed ? streamLabel : key, members);
+            const color = members.map(b => b.def.config.graphNodeColor).find(c => c);
+            if (color) {
+                info.graphNodeColor = color;
+            }
+            if (boxed) {
+                info.cells = [];
+                let n = 0;
+                for (const [label, cellNodes] of cellMembers) {
+                    const port = label ? `c${++n}` : 'stream';
+                    info.cells.push({ port, label: label || streamLabel });
+                    for (const b of cellNodes) {
+                        const ports = { in: port, out: wholeStream(b) ? 'stream' : port };
+                        for (const alias of b.def.aliases) {
+                            this.ports.set(decoratedAlias(b.bot, alias), ports);
+                        }
+                    }
+                }
+            }
+            this.allInfos.push(info);
+            for (const b of members) {
+                for (const alias of b.def.aliases) {
+                    this.aliases.set(decoratedAlias(b.bot, alias), info);
+                }
+            }
+            setDefault(this.nodeLabels, 'nogroup', []).push(info);
         }
     }
     getIdForBot(bot) {
         return (alias) => {
             const info = this.aliases.get(decoratedAlias(bot, alias));
-            return info ? info.id : alias;
+            const ports = this.ports.get(decoratedAlias(bot, alias));
+            return info ? info.id + (ports ? ':' + ports.in : '') : alias;
         };
     }
 }
