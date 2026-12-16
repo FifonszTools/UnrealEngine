@@ -852,7 +852,7 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& Ren
 #if WITH_EDITOR
 	// Init the section info only for uncooked editor.
 	// Cooked packages don't need this and don't want any LOD screen size changes that it applies.
-	if (!Owner->GetPackage()->HasAnyPackageFlags(PKG_FilterEditorOnly))
+	if (Owner && !Owner->GetPackage()->HasAnyPackageFlags(PKG_FilterEditorOnly))
 	{
 		ResolveSectionInfo(RenderData, Owner);
 	}
@@ -864,7 +864,7 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& Ren
 	// RayTracingGeometryGroup has to be registered ahead of the per-LOD resource init below.
 	if (IsRayTracingAllowed() && RenderData.RayTracingProxy != nullptr)
 	{
-		checkf(Owner->bSupportRayTracing, TEXT("Unexpected RayTracingProxy on '%s' (support ray tracing is disabled on this UStaticMesh)."), *GetPathNameSafe(Owner));
+		checkf(!Owner || Owner->bSupportRayTracing, TEXT("Unexpected RayTracingProxy on '%s' (support ray tracing is disabled on this UStaticMesh)."), *GetPathNameSafe(Owner));
 
 		ENQUEUE_RENDER_COMMAND(RegisterStaticMeshRayTracingGeometryGroup)(
 			[&RenderData](FRHICommandListImmediate&)
