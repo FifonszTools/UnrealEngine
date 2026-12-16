@@ -6,6 +6,7 @@
 
 #include "HAL/PlatformProcess.h"
 #include "IMediaEventSink.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "Apple/AppleStringUtils.h"
 #include "Misc/CommandLine.h"
@@ -28,6 +29,53 @@
 
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "IPlatformFilePak.h"
+
+namespace AvfMediaPlayer
+{
+	/** @return The error code that describes InError, which may be nil. */
+	EMediaErrorCode GetErrorCode(NSError* InError)
+	{
+		if (InError != nil)
+		{
+			if ([InError.domain isEqualToString:AVFoundationErrorDomain]
+				&& (InError.code == AVErrorFileFormatNotRecognized || InError.code == AVErrorDecoderNotFound))
+			{
+				return EMediaErrorCode::UnsupportedMedia;
+			}
+			if (([InError.domain isEqualToString:NSCocoaErrorDomain] && InError.code == NSFileReadNoSuchFileError)
+				|| ([InError.domain isEqualToString:NSURLErrorDomain] && InError.code == NSURLErrorFileDoesNotExist))
+			{
+				return EMediaErrorCode::SourceNotFound;
+			}
+		}
+		return EMediaErrorCode::Unknown;
+	}
+
+	/** @return The reason for an open that failed with InError, which may be nil, using the error it wraps where that tells more. */
+	FMediaErrorInfo MakeOpenError(NSError* InError)
+	{
+		NSError* Underlying = (InError != nil) ? InError.userInfo[NSUnderlyingErrorKey] : nil;
+		EMediaErrorCode Code = GetErrorCode(InError);
+		if (Code == EMediaErrorCode::Unknown)
+		{
+			Code = GetErrorCode(Underlying);
+		}
+
+		NSString* Description = (InError != nil) ? InError.localizedDescription : nil;
+		NSString* UnderlyingDescription = (Underlying != nil) ? Underlying.localizedDescription : nil;
+		FString Message = TEXT("AVFoundation could not open the media");
+		if (Description != nil)
+		{
+			Message += FString::Printf(TEXT(": %s"), *FString(Description));
+		}
+		if (UnderlyingDescription != nil)
+		{
+			Message += FString::Printf(TEXT(" (%s)"), *FString(UnderlyingDescription));
+		}
+		Message += TEXT(".");
+		return FMediaErrorInfo(Code, Message);
+	}
+}
 
 /* FAVPlayerDelegate
  *****************************************************************************/
@@ -462,6 +510,7 @@ void FAvfMediaPlayer::OnStatusNotification()
 									}
 									else
 									{
+										EventSink.ReceiveMediaError(AvfMediaPlayer::MakeOpenError(PlayerItem.error));
 										CurrentState = EMediaState::Error;
 										EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 									}
@@ -478,6 +527,7 @@ void FAvfMediaPlayer::OnStatusNotification()
 			{
 				if (Duration == FTimespan::Zero() || CurrentState == EMediaState::Closed)
 				{
+					EventSink.ReceiveMediaError(AvfMediaPlayer::MakeOpenError(PlayerItem.error));
 					CurrentState = EMediaState::Error;
 					EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 				}
@@ -694,6 +744,7 @@ bool FAvfMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/)
 	if (nsMediaUrl == nil)
 	{
 		UE_LOGF(LogAvfMedia, Error, "Failed to open Media file: %ls", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("The media URL is not valid.")));
 
 		return false;
 	}
@@ -716,6 +767,7 @@ bool FAvfMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/)
 	if (!MediaPlayer)
 	{
 		UE_LOGF(LogAvfMedia, Error, "Failed to create instance of an AVPlayer");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("AVFoundation could not create a player.")));
 		return false;
 	}
 
@@ -740,6 +792,7 @@ bool FAvfMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/)
 	if (PlayerItem == nil)
 	{
 		UE_LOGF(LogAvfMedia, Error, "Failed to open player item with Url: %ls", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("AVFoundation could not create a player item for the media.")));
 		return false;
 	}
 
@@ -768,8 +821,10 @@ bool FAvfMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/)
 
 			UE_LOGF(LogAvfMedia, Warning, "Failed to load video tracks. [%ls]", *FString(errstr));
 
-			PlayerTasks.Enqueue([this]()
+			const FMediaErrorInfo OpenError = AvfMediaPlayer::MakeOpenError(Error);
+			PlayerTasks.Enqueue([this, OpenError]()
 			{
+				EventSink.ReceiveMediaError(OpenError);
 				CurrentState = EMediaState::Error;
 				EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 			});

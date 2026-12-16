@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AvfMediaCapturePlayer.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "Misc/MessageDialog.h"
 
@@ -225,6 +226,10 @@ void FAvfMediaCapturePlayer::HandleAuthStatusError(EAvfMediaCaptureAuthStatus Au
 	
 	if(ErrorString.Len() > 0)
 	{
+		const EMediaErrorCode Code = (AuthStatus == EAvfMediaCaptureAuthStatus::MissingInfoPListEntry) ? EMediaErrorCode::InvalidSettings
+			: (AuthStatus == EAvfMediaCaptureAuthStatus::Restricted || AuthStatus == EAvfMediaCaptureAuthStatus::Denied) ? EMediaErrorCode::DeviceUnavailable
+			: EMediaErrorCode::Unknown;
+		EventSink.ReceiveMediaError(FMediaErrorInfo(Code, ErrorString));
 		EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 
 		ErrorString += FString(TEXT(" (")) + URL + FString(TEXT(")"));
@@ -261,6 +266,7 @@ void FAvfMediaCapturePlayer::CreateCaptureSession(NSString* DeviceIDString, AVMe
 		}
 		else
 		{
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, TEXT("The capture session could not be set up for the device.")));
 			Close();
 		}
 	}
@@ -327,6 +333,7 @@ bool FAvfMediaCapturePlayer::Open(const FString& Url, const IMediaOptions* Optio
 		return MediaCaptureHelper != nil || CaptureAuthStatus == EAvfMediaCaptureAuthStatus::NotDetermined;
 	}
 	
+	EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("The URL does not name a capture device.")));
 	return false;
 }
 
