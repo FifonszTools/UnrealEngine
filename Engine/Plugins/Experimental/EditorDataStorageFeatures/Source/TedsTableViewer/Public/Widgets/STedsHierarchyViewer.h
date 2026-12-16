@@ -34,6 +34,11 @@ namespace UE::Editor
 		{
 			class FTableViewerWidgetDropHandler;
 		}
+
+		namespace QueryStack
+		{
+			class FTopLevelRowsNode;
+		}
 	}
 }
 
@@ -81,6 +86,7 @@ namespace UE::Editor::DataStorage
 			, _ShowWires(false)
 			, _ShowDropIndicator(false)
 			, _ShowHiddenRows(false)
+			, _ParentFallsBackToVisibleAncestor(true)
 			, _GenerateRowToolTip(false)
 			, _AllowDragToScroll(false)
 			, _IsReadOnly(false)
@@ -155,6 +161,9 @@ namespace UE::Editor::DataStorage
 
 		// If true, rows tagged with FHideRowFromUITag will still be displayed
 		SLATE_ARGUMENT(bool, ShowHiddenRows)
+
+		// If true, a row whose parent isn't displayed is shown under its nearest displayed ancestor instead of at the top level.
+		SLATE_ARGUMENT(bool, ParentFallsBackToVisibleAncestor)
 
 		/** When true, each row builds an SRowToolTip bound to its data Item and tags every cell widget row with FTedsTableViewerHasTooltipTag.
 			Slate resolves tooltips per hover: a cell's own SetToolTip wins when hovering that cell, the row tooltip shows when hovering uncovered row space.
@@ -382,7 +391,7 @@ namespace UE::Editor::DataStorage
 		TAttribute<FText> EmptyRowsMessage;
 
 		// A specialized query stack node to only contain the top level rows present in the actual query stack we are using.
-		TSharedPtr<QueryStack::IRowNode> TopLevelRowsNode;
+		TSharedPtr<QueryStack::FTopLevelRowsNode> TopLevelRowsNode;
 
 		// The executor used to update the hierarchy stack.
 		QueryStack::FExplicitUpdateExecutor QueryStackExecutor;
@@ -399,6 +408,8 @@ namespace UE::Editor::DataStorage
 
 		// Hierarchy data that is used to extract information about the parent of a row
 		TSharedPtr<IHierarchyViewerDataInterface> HierarchyInterface;
+
+		bool bParentFallsBackToVisibleAncestor = true;
 
 		// If we need to update the expansion state of all rows the next time the model changes
 		mutable TOptional<bool> bExpansionStateChangeRequested;

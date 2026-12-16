@@ -267,6 +267,8 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 			TableViewer =
 				SNew(SHierarchyViewer, HierarchyData)
 					.AllNodeProvider(RowQueryStack)
+					// Query results can skip rows of the hierarchy, and each row is shown under its actual parent only
+					.ParentFallsBackToVisibleAncestor(false)
 					.GenericMetaData(DebuggerMetaData)
 					.ShowHiddenRows(Model->GetShowHiddenRows())
 					.EmptyRowsMessage(LOCTEXT("EmptyRowsMessage", "The provided query has no results."))

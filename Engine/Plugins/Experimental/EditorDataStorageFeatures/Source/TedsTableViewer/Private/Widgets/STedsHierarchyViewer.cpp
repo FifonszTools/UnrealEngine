@@ -47,6 +47,7 @@ namespace UE::Editor::DataStorage
 		TSharedPtr<IHierarchyViewerDataInterface> InHierarchyInterface)
 	{
 		HierarchyInterface = MoveTemp(InHierarchyInterface);
+		bParentFallsBackToVisibleAncestor = InArgs._ParentFallsBackToVisibleAncestor;
 		OnSelectionChanged = InArgs._OnSelectionChanged;
 		bPersistUIRowsOnClose = InArgs._PersistUIRowsOnClose;
 		GetCustomTableViewerRowMapping = InArgs._GetCustomTableViewerRowMapping;
@@ -101,7 +102,8 @@ namespace UE::Editor::DataStorage
 			.bReadOnly = InArgs._IsReadOnly
 		});
 
-		TopLevelRowsNode = MakeShared<QueryStack::FTopLevelRowsNode>(Model->GetDataStorageInterface(), HierarchyInterface, Model->GetRowNode());
+		TopLevelRowsNode = MakeShared<QueryStack::FTopLevelRowsNode>(Model->GetDataStorageInterface(), HierarchyInterface, Model->GetRowNode(),
+			bParentFallsBackToVisibleAncestor);
 
 		ExecutorInstanceName = FName("TableViewerModel", InstanceCounter++);
 		GeneratedTableViewerIdentifier = FName("TEDSHierarchyViewerID", InstanceCounter);
@@ -338,7 +340,7 @@ namespace UE::Editor::DataStorage
 				return FTedsRowHandle(InvalidRowHandle);
 			}
 		
-			return FTedsRowHandle(HierarchyInterface->GetParent(*Storage, InItem));
+			return FTedsRowHandle(TopLevelRowsNode->GetShownParent(InItem));
 		}
 
 		return FTedsRowHandle(InvalidRowHandle);
@@ -448,7 +450,8 @@ namespace UE::Editor::DataStorage
 	void SHierarchyViewer::SetQueryStack(TSharedPtr<QueryStack::IRowNode> InRowQueryStack)
 	{
 		Model->SetQueryStack(InRowQueryStack);
-		TopLevelRowsNode = MakeShared<QueryStack::FTopLevelRowsNode>(Model->GetDataStorageInterface(), HierarchyInterface, Model->GetRowNode());
+		TopLevelRowsNode = MakeShared<QueryStack::FTopLevelRowsNode>(Model->GetDataStorageInterface(), HierarchyInterface, Model->GetRowNode(),
+			bParentFallsBackToVisibleAncestor);
 		QueryStackExecutor = QueryStack::FExplicitUpdateExecutor(ExecutorInstanceName, TopLevelRowsNode);
 		QueryStackExecutor.Update();
 		OnModelChanged();
