@@ -527,7 +527,9 @@ void UEnhancedPlayerInput::ProcessActionMappingEvent(
 	EKeyEvent KeyEvent,
 	const TArray<UInputModifier*>& Modifiers,
 	const TArray<UInputTrigger*>& Triggers,
-	const bool bHasAlwaysTickTrigger /*= false*/)
+	const bool bHasAlwaysTickTrigger /*= false*/,
+	const FKey& ResolvedKey /*= EKeys::Invalid*/,
+	const bool bKeyIsReleased /*= false*/)
 {	
 	FInputActionInstance& ActionData = FindOrAddActionEventData(Action);
 
@@ -555,6 +557,24 @@ void UEnhancedPlayerInput::ProcessActionMappingEvent(
 		// Do this only for no triggers?
 		TriggerStateTracker.SetStateForNoTriggers(ModifiedValue.IsNonZero() ? ETriggerState::Triggered : ETriggerState::None);	
 		TriggerStateTracker.SetMappingTriggerApplied(Triggers.Num() > 0);
+
+		// Follow the same winning trigger state as the tracker below. A release can drive
+		// an action-level Released/Tap trigger, but must yield to a still-active mapping.
+		const ETriggerState MappingState = TriggerStateTracker.GetState();
+		const ETriggerState BestState = ActionData.TriggerStateTracker.GetState();
+		if (MappingState >= BestState && (MappingState != ETriggerState::None || (Triggers.IsEmpty() && bKeyIsReleased)))
+		{
+			FActionInputSources& Sources = ActionInputSourcesThisTick.FindOrAdd(FObjectKey(Action.Get()));
+			if (MappingState > BestState)
+			{
+				Sources = {};
+			}
+			// An always-ticking mapping can stay Ongoing between taps without a new key event.
+			if (ResolvedKey.IsValid())
+			{
+				GatherMappingSources(ResolvedKey, Sources);
+			}
+		}
 
 		const EInputActionAccumulationBehavior AccumulationBehavior = ActionData.GetSourceAction()->AccumulationBehavior;
 
@@ -631,9 +651,80 @@ void UEnhancedPlayerInput::RestoreFromShadow(const FElapsedTimeShadow& Shadow, F
 	}
 }
 
+void UEnhancedPlayerInput::FKeyInputSources::Record(FKeyInputSource Sample, uint64 BatchBase, bool bAnalog, bool bRelease)
+{
+	// A touch can arrive as a mouse button event on the same device as a real mouse.
+	auto MatchesSource = [&Sample](const FKeyInputSource& Source)
+	{
+		return Source.DeviceId == Sample.DeviceId && Source.bIsTouchEvent == Sample.bIsTouchEvent;
+	};
+
+	if (bAnalog)
+	{
+		// Analog values accumulate within a batch. Only a previous contributor can
+		// release the axis, and an idle sample must never replace a nonzero sample.
+		const bool bSampledThisBatch = !Devices.IsEmpty() && Devices.Last().EventOrder > BatchBase;
+		if (bRelease && (bSampledThisBatch || bLastSourceReleased || !Devices.ContainsByPredicate(MatchesSource)))
+		{
+			return;
+		}
+		if (!bSampledThisBatch || bLastSourceReleased)
+		{
+			Devices.Reset();
+		}
+	}
+	else
+	{
+		if (bRelease && !Devices.IsEmpty())
+		{
+			if (!Sample.DeviceId.IsValid())
+			{
+				// A simulated flush releases the entire key without identifying a device.
+				const FKeyInputSource Last = Devices.Last();
+				Devices.Reset();
+				Devices.Add(Last);
+				bLastSourceReleased = true;
+				return;
+			}
+			if (!Devices.ContainsByPredicate(MatchesSource))
+			{
+				return;
+			}
+		}
+		if (bLastSourceReleased)
+		{
+			Devices.Pop(EAllowShrinking::No);
+		}
+	}
+
+	Devices.RemoveAllSwap(MatchesSource, EAllowShrinking::No);
+	Devices.Add(Sample);
+	bLastSourceReleased = bRelease;
+}
+
+void UEnhancedPlayerInput::OnDirectInputSample(const FKey& Key, FInputDeviceId DeviceId, bool bIsRelease, bool bAccumulate)
+{
+	FKeyInputSources& Sources = InputSourcesByKey.FindOrAdd(Key);
+	const FKeyInputSource Sample{ DeviceId, Key.IsTouch(), InputEventBase + EventCount };
+	if (bAccumulate)
+	{
+		Sources.Record(Sample, InputEventBase, /*bAnalog=*/true, bIsRelease);
+	}
+	else
+	{
+		// Touch positions and absolute gestures replace the previous sample for this key.
+		Sources.Devices.Reset();
+		Sources.Devices.Add(Sample);
+		Sources.bLastSourceReleased = bIsRelease;
+	}
+}
+
 bool UEnhancedPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 {
 	const bool bResult = Super::InputKey(Params);
+	const bool bAnalog = Params.Key.IsAnalog();
+	const bool bRelease = Params.Event == IE_Released || (bAnalog && Params.AmountDepressed == 0.f);
+	InputSourcesByKey.FindOrAdd(Params.Key).Record({ Params.InputDevice, Params.bIsTouchEvent, InputEventBase + EventCount }, InputEventBase, bAnalog, bRelease);
 
 	if (Params.Event == IE_Pressed)
 	{
@@ -1379,8 +1470,7 @@ void UEnhancedPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool
 	}
 
 	bAnyKeyActuatedPrevious = bWasAnyKeyDownLastFrame;
-	
-	
+	InputEventBase += EventCount;
 	Super::EvaluateKeyMapState(DeltaTime, bGamePaused, KeysWithEvents);
 }
 
@@ -1455,6 +1545,8 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 	ActionsWithEventsThisTick.Reset();
 	ActionsWithSameTickPulseThisTick.Reset();
 	ActionsGenuinelyActuatedThisTick.Reset();
+	Swap(ActionInputSourcesThisTick, ActionInputSourcesLastTick);
+	ActionInputSourcesThisTick.Reset();
 
 	// Calculate the current delta time as a fallback in case the Time Dilation is set to 0.0
 	// This will ensure that Timed Triggers are calculated in real time.
@@ -1494,6 +1586,7 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 		}
 
 		FKeyState* KeyState = nullptr;
+		FKey ResolvedKey;
 
 		// If the mapping was to AnyKey, then it won't be in the KeyStateMap and we need to handle it specially. 
 		if (Mapping.Key == EKeys::AnyKey)
@@ -1511,6 +1604,7 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 				if (CurrentlyInUseAnyKeySubstitute == NAME_None && UE::Input::IsAnyKeyStateConsideredPressed(KeyStatePair.Key, KeyStatePair.Value))
 				{
 					KeyState = &KeyStatePair.Value;
+					ResolvedKey = KeyStatePair.Key;
 					CurrentlyInUseAnyKeySubstitute = KeyStatePair.Key.GetFName();
 					break;
 				}
@@ -1526,6 +1620,7 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 					}
 
 					KeyState = &KeyStatePair.Value;
+					ResolvedKey = KeyStatePair.Key;
 					break;
 				}
 			}
@@ -1534,11 +1629,13 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 		// that we are grabbing the actual FKey name that it represents
 		else if (Mapping.Key.IsVirtual())
 		{
-			KeyState = GetKeyState(Mapping.Key.GetVirtualKey());
+			ResolvedKey = Mapping.Key.GetVirtualKey();
+			KeyState = GetKeyState(ResolvedKey);
 		}
 		else
 		{
-			KeyState = GetKeyState(Mapping.Key);
+			ResolvedKey = Mapping.Key;
+			KeyState = GetKeyState(ResolvedKey);
 		}
 		
 		FVector RawKeyValue = KeyState ? KeyState->RawValue : FVector::ZeroVector;
@@ -1629,7 +1726,7 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 		}
 
 		// Perform update
-		ProcessActionMappingEvent(Mapping.Action, NonDilatedDeltaTime, bGamePaused, RawKeyValue, KeyEvent, Mapping.Modifiers, Mapping.Triggers, Mapping.bHasAlwaysTickTrigger);
+		ProcessActionMappingEvent(Mapping.Action, NonDilatedDeltaTime, bGamePaused, RawKeyValue, KeyEvent, Mapping.Modifiers, Mapping.Triggers, Mapping.bHasAlwaysTickTrigger, ResolvedKey, bKeyIsReleased);
 	}
 
 
@@ -1696,7 +1793,8 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 		bool bSameTickFullPulse = false;
 		const FActionProcessing Processing = (Action && HasActionProcessing()) ? GetActionProcessing(*Action) : FActionProcessing();
 
-		if (ActionsWithEventsThisTick.Contains(Action))
+		const bool bHadEvents = ActionsWithEventsThisTick.Contains(Action);
+		if (bHadEvents)
 		{
 			// Apply action modifiers
 			FInputActionValue RawValue = ActionData.Value; 
@@ -1771,10 +1869,22 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 			Shadow->ProcessedElapsedProcessedTime = ActionData.ElapsedProcessedTime;
 			Shadow->ProcessedElapsedTriggeredTime = ActionData.ElapsedTriggeredTime;
 		}
-		// Track the time that this trigger was last used
-		if(TriggerState == ETriggerState::Triggered)
+		if (TriggerState == ETriggerState::Triggered)
 		{
 			ActionData.LastTriggeredWorldTime = CurrentTime;
+		}
+		else if (Action && (ActionData.TriggerEvent == ETriggerEvent::Completed || ActionData.TriggerEvent == ETriggerEvent::Canceled))
+		{
+			// The mapping that ended can already be at None, or have been unmapped entirely.
+			const FObjectKey ActionKey(Action.Get());
+			if (FActionInputSources* Previous = ActionInputSourcesLastTick.Find(ActionKey))
+			{
+				ActionInputSourcesThisTick.Add(ActionKey, MoveTemp(*Previous));
+			}
+		}
+		else if (bHadEvents && ActionData.TriggerEvent == ETriggerEvent::None)
+		{
+			ActionInputSourcesThisTick.Remove(FObjectKey(Action.Get()));
 		}
 	}
 }
@@ -2244,6 +2354,87 @@ FInputActionValue UEnhancedPlayerInput::GetActionValue(TObjectPtr<const UInputAc
 
 	const FInputActionInstance* ActionData = FindActionInstanceData(ForAction);
 	return ActionData ? ActionData->GetValue() : FInputActionValue(ForAction->ValueType, FInputActionValue::Axis3D::ZeroVector);
+}
+
+void UEnhancedPlayerInput::FActionInputSources::Add(FInputActionSource Source, uint64 EventOrder)
+{
+	if (!Source.DeviceId.IsValid() && Source.PointerType == EInputActionPointerType::None)
+	{
+		return;
+	}
+
+	const int32 Index = Entries.AddUnique(Source);
+	if (Source.DeviceId.IsValid() && EventOrder > LastEventOrder)
+	{
+		LastEventOrder = EventOrder;
+		Entries.Swap(0, Index);
+	}
+}
+
+void UEnhancedPlayerInput::GatherMappingSources(const FKey& Key, FActionInputSources& Sources) const
+{
+	EInputActionPointerType PointerType = EInputActionPointerType::None;
+	if (Key.IsTouch())
+	{
+		PointerType = EInputActionPointerType::Touch;
+	}
+	else if (Key.IsMouseButton())
+	{
+		PointerType = EInputActionPointerType::Mouse;
+	}
+
+	auto GatherKey = [this, &Sources, PointerType](const FKey& SourceKey)
+	{
+		if (const FKeyInputSources* KeySources = InputSourcesByKey.Find(SourceKey))
+		{
+			const TConstArrayView<FKeyInputSource> Devices = KeySources->Devices;
+			for (const FKeyInputSource& Source : KeySources->bLastSourceReleased ? Devices.Right(1) : Devices)
+			{
+				Sources.Add({ Source.DeviceId, Source.bIsTouchEvent ? EInputActionPointerType::Touch : PointerType }, Source.EventOrder);
+			}
+		}
+		else
+		{
+			Sources.Add({ INPUTDEVICEID_NONE, PointerType }, 0);
+		}
+	};
+
+	// PlayerInput synthesizes paired axes from their components. An unchanged
+	// component can still contribute when only the other axis was sampled.
+	const EKeys::FPairedKeyDetails* Pair = Key.IsAxis2D() ? EKeys::GetPairedKeyDetails(Key) : nullptr;
+	if (Pair)
+	{
+		const FKeyState* State = GetKeyState(Key);
+		if (State)
+		{
+			const bool bReleased = State->RawValue.IsZero();
+			auto GatherAxis = [this, &GatherKey, bReleased](const FKey& Axis, double Value)
+			{
+				// On return to center, an explicit Released trigger still needs its device.
+				const FKeyState* AxisState = bReleased ? GetKeyState(Axis) : nullptr;
+				if (Value != 0.0 || (AxisState && AxisState->bActuatedPrevious))
+				{
+					GatherKey(Axis);
+				}
+			};
+			GatherAxis(Pair->XKeyDetails->GetKey(), State->RawValue.X);
+			GatherAxis(Pair->YKeyDetails->GetKey(), State->RawValue.Y);
+			return;
+		}
+	}
+	GatherKey(Key);
+}
+
+TConstArrayView<FInputActionSource> UEnhancedPlayerInput::GetActiveInputSourcesForAction(const UInputAction* Action) const
+{
+	if (Action)
+	{
+		if (const FActionInputSources* Sources = ActionInputSourcesThisTick.Find(FObjectKey(Action)))
+		{
+			return Sources->Entries;
+		}
+	}
+	return {};
 }
 
 int32 UEnhancedPlayerInput::AddMapping(const FEnhancedActionKeyMapping& Mapping)

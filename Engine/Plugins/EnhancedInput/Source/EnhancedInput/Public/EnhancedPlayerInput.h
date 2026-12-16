@@ -28,6 +28,23 @@ class UEnhancedInputUserSettings;
 class IEnhancedInputSubsystemInterface;
 class IEnhancedPlayerInputAsyncMirror;
 
+/** Pointer type for routing an action event, independent of the physical device ID. */
+enum class EInputActionPointerType : uint8
+{
+	None,  // Non-pointer input, such as keyboard or gamepad
+	Mouse,
+	Touch,
+};
+
+/** A device and pointer type contributing to an action event. */
+struct FInputActionSource
+{
+	FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+	EInputActionPointerType PointerType = EInputActionPointerType::None;
+
+	bool operator==(const FInputActionSource&) const = default;
+};
+
 // Internal representation containing event variants
 enum class ETriggerEventInternal : uint8;
 enum class EKeyEvent : uint8;
@@ -285,6 +302,16 @@ public:
 	 */
 	UE_API bool IsKeyDownOrPendingPress(const FKey& Key) const;
 
+	/**
+	 * Unique (device ID, pointer type) pairs for the most recent action event, or empty on idle ticks.
+	 * Only mappings with the strongest trigger state contribute. Different pointer types
+	 * can share a device ID. The most recent source with a valid device ID comes first,
+	 * if available. Remaining entries are unordered. A pointer may have an unknown device ID.
+	 * Completed and Canceled retain the previous active sources.
+	 * Views are valid only until the next ProcessInputStack.
+	 */
+	UE_API TConstArrayView<FInputActionSource> GetActiveInputSourcesForAction(const UInputAction* Action) const;
+
 protected:
 
 	/**
@@ -475,7 +502,9 @@ private:
 		EKeyEvent KeyEvent,
 		const TArray<UInputModifier*>& Modifiers,
 		const TArray<UInputTrigger*>& Triggers,
-		const bool bHasAlwaysTickTrigger = false);
+		const bool bHasAlwaysTickTrigger = false,
+		const FKey& ResolvedKey = EKeys::Invalid,
+		const bool bKeyIsReleased = false);
 
 	template<typename T>
 	void GatherActionEventDataForActionMap(const T& ActionMap, TMap<TObjectPtr<const UInputAction>, FInputActionInstance>& FoundActionEventData) const;
@@ -571,6 +600,39 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TMap<FKey, FVector> KeysPressedThisTick;
+
+	struct FKeyInputSource
+	{
+		FInputDeviceId DeviceId;
+		bool bIsTouchEvent;
+		uint64 EventOrder;
+	};
+
+	struct FKeyInputSources
+	{
+		TArray<FKeyInputSource, TInlineAllocator<1>> Devices;
+		// A release is kept at the end for release triggers. Earlier digital sources are still held.
+		bool bLastSourceReleased = false;
+
+		void Record(FKeyInputSource Sample, uint64 BatchBase, bool bAnalog, bool bRelease);
+	};
+
+	struct FActionInputSources
+	{
+		TArray<FInputActionSource, TInlineAllocator<2>> Entries;
+		uint64 LastEventOrder = 0;
+
+		void Add(FInputActionSource Source, uint64 EventOrder);
+	};
+
+	UE_API virtual void OnDirectInputSample(const FKey& Key, FInputDeviceId DeviceId, bool bIsRelease, bool bAccumulate) override;
+	void GatherMappingSources(const FKey& Key, FActionInputSources& Sources) const;
+
+	/** EventCount restarts at each key evaluation. Keep held inputs comparable across evaluations. */
+	uint64 InputEventBase = 0;
+	TMap<FKey, FKeyInputSources> InputSourcesByKey;
+	TMap<FObjectKey, FActionInputSources> ActionInputSourcesThisTick;
+	TMap<FObjectKey, FActionInputSources> ActionInputSourcesLastTick;
 
 	/** Inputs injected since the last call to ProcessInputStack */
 	UPROPERTY(Transient)

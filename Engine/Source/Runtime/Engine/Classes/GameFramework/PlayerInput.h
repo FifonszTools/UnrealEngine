@@ -717,6 +717,12 @@ public:
 protected:
 	
 	/**
+	 * Reports the source of a touch, motion or gesture sample written directly to key state outside InputKey.
+	 * Called after advancing EventCount. Accumulated samples can have multiple contributors in one update.
+	 */
+	virtual void OnDirectInputSample(const FKey& Key, FInputDeviceId DeviceId, bool bIsRelease, bool bAccumulate) {}
+
+	/**
 	 * Evaluates the current state of the KeyStateMap this tick.
 	 * Should only be called from UPlayerInput::ProcessInputStack
 	 */

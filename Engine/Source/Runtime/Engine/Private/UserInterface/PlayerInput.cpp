@@ -621,6 +621,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	// Without this, EnhancedInput mappings flagged bShouldBeIgnored during a flush stay stuck because their
 	// lifecycle clear depends on bWasJustFlushed reaching false (mirrors the InputKey/InputAxis paths).
 	KeyState.bWasJustFlushed = false;
+	OnDirectInputSample(EKeys::TouchKeys[TouchIndex], TouchId.GetDeviceId(), Type == ETouchType::Ended, /*bAccumulate=*/false);
 
 	// for now, if we have a player, assume it sucks up all touch input
 	// @todo: Here we could look for game touch zones, etc, and only return true if some non-Slate in-game zone used the touch
@@ -648,25 +649,19 @@ bool UPlayerInput::InputMotion(
 	const FVector& InAcceleration,
 	const uint64 Timestamp)
 {
-	FKeyState& KeyStateTilt = KeyStateMap.FindOrAdd(EKeys::Tilt);
-	KeyStateTilt.RawValueAccumulator += InTilt;
-	KeyStateTilt.EventAccumulator[IE_Repeat].Add(++EventCount);
-	KeyStateTilt.SampleCountAccumulator++;
+	auto AccumulateMotion = [this, DeviceId](const FKey& Key, const FVector& Value)
+	{
+		FKeyState& KeyState = KeyStateMap.FindOrAdd(Key);
+		KeyState.RawValueAccumulator += Value;
+		KeyState.EventAccumulator[IE_Repeat].Add(++EventCount);
+		KeyState.SampleCountAccumulator++;
+		OnDirectInputSample(Key, DeviceId, Value.IsZero(), /*bAccumulate=*/true);
+	};
 
-	FKeyState& KeyStateRotationRate = KeyStateMap.FindOrAdd(EKeys::RotationRate);
-	KeyStateRotationRate.RawValueAccumulator += InRotationRate;
-	KeyStateRotationRate.EventAccumulator[IE_Repeat].Add(++EventCount);
-	KeyStateRotationRate.SampleCountAccumulator++;
-
-	FKeyState& KeyStateGravity = KeyStateMap.FindOrAdd(EKeys::Gravity);
-	KeyStateGravity.RawValueAccumulator += InGravity;
-	KeyStateGravity.EventAccumulator[IE_Repeat].Add(++EventCount);
-	KeyStateGravity.SampleCountAccumulator++;
-
-	FKeyState& KeyStateAcceleration = KeyStateMap.FindOrAdd(EKeys::Acceleration);
-	KeyStateAcceleration.RawValueAccumulator += InAcceleration;
-	KeyStateAcceleration.EventAccumulator[IE_Repeat].Add(++EventCount);
-	KeyStateAcceleration.SampleCountAccumulator++;
+	AccumulateMotion(EKeys::Tilt, InTilt);
+	AccumulateMotion(EKeys::RotationRate, InRotationRate);
+	AccumulateMotion(EKeys::Gravity, InGravity);
+	AccumulateMotion(EKeys::Acceleration, InAcceleration);
 
 	// for now, if we have a player, assume it sucks up all motion input
 	// @todo: Here we could look for game kismet, etc, and only return true if some non-Slate in-game handler used the touch
@@ -697,6 +692,7 @@ bool UPlayerInput::InputGesture(
 
 	KeyState.Value.X = KeyState.RawValue.X = KeyState.RawValueAccumulator.X = Value;
 	KeyState.EventAccumulator[Event].Add(++EventCount);
+	OnDirectInputSample(Gesture, DeviceId, Event == IE_Released || Value == 0.f, /*bAccumulate=*/false);
 
 	return true;
 }
@@ -705,7 +701,8 @@ bool UPlayerInput::InputGesture(const FInputKeyEventArgs& Params)
 {
 	FKeyState& KeyState = KeyStateMap.FindOrAdd(Params.Key);
 
-	if (Params.Key.ShouldZeroAxisWithoutSamples())
+	const bool bAccumulate = Params.Key.ShouldZeroAxisWithoutSamples();
+	if (bAccumulate)
 	{
 		// A delta gesture can land several samples in one game frame: an input-thread poll rate above the
 		// frame rate, or several touch moves per pump. Each is a slice of the frame's movement, so sum them.
@@ -722,6 +719,9 @@ bool UPlayerInput::InputGesture(const FInputKeyEventArgs& Params)
 		KeyState.Value.Y = KeyState.RawValue.Y = KeyState.RawValueAccumulator.Y = Params.AmountDepressed2D.Y;
 	}
 	KeyState.EventAccumulator[Params.Event].Add(++EventCount);
+	// A gesture can start with zero delta and still drive a Boolean action.
+	const bool bIsRelease = Params.Event == IE_Released && (!bAccumulate || Params.AmountDepressed2D.IsZero());
+	OnDirectInputSample(Params.Key, Params.InputDevice, bIsRelease, bAccumulate);
 
 	UE_LOGF(LogPlayerInput, VeryVerbose, "[%s] Frame: %llu %ls (outer: %ls) received gesture: Key: %ls Value: %ls Event:  %ls",
 		__func__,
