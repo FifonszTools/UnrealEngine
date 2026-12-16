@@ -258,6 +258,22 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::Subscribe()
 		bSubscribed = true;
 
 		LoreSourceControlAPI::RunSubscribeAsync(LoreRepositoryRoot);
+
+		// After subscribing, query remote heads to deal with any PUSHED notifications we might have missed.
+		TArray<FString> BranchIds;
+		BranchIds.Add(LoreSourceControlCached::GetBranchId(LoreRepositoryRoot));
+		BranchIds.Add(LoreSourceControlCached::GetBranchParentId(LoreRepositoryRoot));
+
+		for (const FString& Branch : BranchIds)
+		{
+			if (!Branch.IsEmpty())
+			{
+				TSharedRef<FBranchInfo> Operation = ISourceControlOperation::Create<FBranchInfo>();
+				Operation->SetBranch(Branch);
+
+				FLoreSourceControlModule::Get().GetProvider().Execute(Operation, TArray<FString>{ LoreRepositoryRoot }, EConcurrency::Asynchronous);
+			}
+		}
 	}
 }
 

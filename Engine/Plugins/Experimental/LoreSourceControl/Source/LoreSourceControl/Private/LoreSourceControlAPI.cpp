@@ -721,9 +721,74 @@ bool CacheMinimalState(
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors)
 {
-	if (!LoreSourceControlAPI::RunRepositoryMinimalState(InRepositoryRoot, TArray<FString>(), OutMessages, OutWarnings, OutErrors))
+	// A personal branch syncs to its parent, whose remote head the status doesn't report; it's queried alongside the status.
+	const bool bDoHead = true;
+	const bool bDoParentHead = (LoreSourceControlCached::GetBranchCategory(InRepositoryRoot) == ID_BranchCategory_Personal);
+
+	const FString BranchId = LoreSourceControlCached::GetBranchId(InRepositoryRoot);
+	const FString BranchParentId = LoreSourceControlCached::GetBranchParentId(InRepositoryRoot, BranchId);
+
+	TArray<FString> StatusMessages, StatusWarnings, StatusErrors;
+	TArray<FString> ParentMessages, ParentWarnings, ParentErrors;
+
+	TArray<UE::Tasks::TTask<bool>> Tasks;
+
+	UE::Tasks::TTask<bool> StatusTask;
+	if (bDoHead)
 	{
-		return false;
+		StatusTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &StatusMessages, &StatusWarnings, &StatusErrors]()
+			{
+				return LoreSourceControlAPI::RunRepositoryMinimalState(InRepositoryRoot, TArray<FString>(), StatusMessages, StatusWarnings, StatusErrors);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(StatusTask);
+	}
+
+	UE::Tasks::TTask<bool> ParentTask;
+	if (bDoParentHead)
+	{
+		ParentTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &BranchParentId, &ParentMessages, &ParentWarnings, &ParentErrors]()
+			{
+				FString DummyHeadLocal;
+				FString DummyHeadRemote;
+				return LoreSourceControlAPI::RunBranchHead(InRepositoryRoot, BranchParentId, ParentMessages, ParentWarnings, ParentErrors, DummyHeadLocal, DummyHeadRemote);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(ParentTask);
+	}
+
+	UE::Tasks::Wait(Tasks);
+
+	if (bDoHead)
+	{
+		OutMessages.Append(MoveTemp(StatusMessages));
+		OutWarnings.Append(MoveTemp(StatusWarnings));
+		OutErrors.Append(MoveTemp(StatusErrors));
+
+		if (!StatusTask.GetResult())
+		{
+			return false;
+		}
+	}
+
+	if (bDoParentHead)
+	{
+		OutMessages.Append(MoveTemp(ParentMessages));
+		OutWarnings.Append(MoveTemp(ParentWarnings));
+		OutErrors.Append(MoveTemp(ParentErrors));
+
+		if (!ParentTask.GetResult())
+		{
+			OutWarnings.Add(
+				FText::Format(LOCTEXT("CacheErrorBranch", "Could not update cache for branch '{0}'."), FText::FromString(BranchParentId)).ToString()
+			);
+		}
 	}
 
 	const bool bRemoteAvailable = LoreSourceControlCached::GetRemoteAvailable(InRepositoryRoot);
@@ -737,32 +802,32 @@ bool CacheMinimalState(
 	BranchIds.AddUnique(LoreSourceControlCached::GetBranchId(InRepositoryRoot));
 	BranchIds.AddUnique(LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot));
 
-	for (const FString& BranchId : BranchIds)
+	for (const FString& Branch : BranchIds)
 	{
-		FString BranchName = LoreSourceControlCached::GetBranchName(InRepositoryRoot, BranchId);
+		FString BranchName = LoreSourceControlCached::GetBranchName(InRepositoryRoot, Branch);
 		if (BranchName.IsEmpty())
 		{
 			FLoreSourceControlBranchPtr Description;
-			if (!LoreSourceControlAPI::RunBranchInfo(InRepositoryRoot, BranchId, OutMessages, OutWarnings, OutErrors, Description))
+			if (!LoreSourceControlAPI::RunBranchInfo(InRepositoryRoot, Branch, OutMessages, OutWarnings, OutErrors, Description))
 			{
 				OutWarnings.Add(
-					FText::Format(LOCTEXT("CacheErrorBranch", "Could not update cache for branch '{0}'."), FText::FromString(BranchId)).ToString()
+					FText::Format(LOCTEXT("CacheErrorBranch", "Could not update cache for branch '{0}'."), FText::FromString(Branch)).ToString()
 				);
 			}
 			else
 			{
 				// This will remain empty if the user is on a branch that's been deleted as its info won't be cached.
-				BranchName = LoreSourceControlCached::GetBranchName(InRepositoryRoot, BranchId);
+				BranchName = LoreSourceControlCached::GetBranchName(InRepositoryRoot, Branch);
 				if (BranchName.IsEmpty())
 				{
 					OutWarnings.Add(
-						FText::Format(LOCTEXT("CacheErrorBranchName", "Could not determine name for branch '{0}' - is the branch already deleted?"), FText::FromString(BranchId)).ToString()
+						FText::Format(LOCTEXT("CacheErrorBranchName", "Could not determine name for branch '{0}' - is the branch already deleted?"), FText::FromString(Branch)).ToString()
 					);
 				}
 			}
 		}
 
-		const FString& BranchHeadIdLocal = LoreSourceControlCached::GetBranchHeadIdLocal(InRepositoryRoot, BranchId);
+		const FString& BranchHeadIdLocal = LoreSourceControlCached::GetBranchHeadIdLocal(InRepositoryRoot, Branch);
 		if (!BranchHeadIdLocal.IsEmpty())
 		{
 			const uint64 RevisionNumber = LoreSourceControlCached::GetRevisionNumber(BranchHeadIdLocal);
@@ -778,7 +843,7 @@ bool CacheMinimalState(
 			}
 		}
 
-		const FString& BranchHeadIdRemote = LoreSourceControlCached::GetBranchHeadIdRemote(InRepositoryRoot, BranchId);
+		const FString& BranchHeadIdRemote = LoreSourceControlCached::GetBranchHeadIdRemote(InRepositoryRoot, Branch);
 		if (!BranchHeadIdRemote.IsEmpty())
 		{
 			const uint64 RevisionNumber = LoreSourceControlCached::GetRevisionNumber(BranchHeadIdRemote);
@@ -1745,6 +1810,11 @@ namespace Helpers
 
 struct FRepositoryStatusRevisionCache
 {
+	explicit FRepositoryStatusRevisionCache(bool bInLocal = false)
+		: bLocal(bInLocal)
+	{
+	}
+
 	void Capture(FLoreRepositoryStatusRevisionEventDataView InEvent)
 	{
 		bPopulated = true;
@@ -1780,10 +1850,15 @@ struct FRepositoryStatusRevisionCache
 			LoreSourceControlCached::MergedRevisionId.Emplace(InRepositoryRoot, MergedRevisionId);
 			LoreSourceControlCached::MergedParentRevisionId.Emplace(InRepositoryRoot, MergedParentRevisionId);
 			LoreSourceControlCached::CurrentRevisionId.Emplace(InRepositoryRoot, CurrentRevisionId);
-			LoreSourceControlCached::RemoteAvailable.Emplace(InRepositoryRoot, bRemoteAvailable);
-			LoreSourceControlCached::RemoteAuthorized.Emplace(InRepositoryRoot, bRemoteAuthorized);
-			LoreSourceControlCached::LocalAhead.Emplace(InRepositoryRoot, bLocalAhead);
-			LoreSourceControlCached::RemoteAhead.Emplace(InRepositoryRoot, bRemoteAhead);
+
+			// A local call doesn't query the remote, so it reports it as unavailable; keep what the last remote query reported.
+			if (!bLocal)
+			{
+				LoreSourceControlCached::RemoteAvailable.Emplace(InRepositoryRoot, bRemoteAvailable);
+				LoreSourceControlCached::RemoteAuthorized.Emplace(InRepositoryRoot, bRemoteAuthorized);
+				LoreSourceControlCached::LocalAhead.Emplace(InRepositoryRoot, bLocalAhead);
+				LoreSourceControlCached::RemoteAhead.Emplace(InRepositoryRoot, bRemoteAhead);
+			}
 		}
 		LoreSourceControlCached::Lock.Unlock();
 
@@ -1795,6 +1870,7 @@ struct FRepositoryStatusRevisionCache
 	}
 
 	bool bPopulated = false;
+	bool bLocal;
 
 	FString RepositoryId;
 	FString BranchId;
@@ -2559,6 +2635,7 @@ bool RunFileStatus(
 	using namespace Helpers;
 
 	const bool bScan = InParameters.Contains(TEXT("--scan"));
+	const bool bLocal = InParameters.Contains(TEXT("--local"));
 
 	const FDateTime DateTimeNow = FDateTime::Now();
 
@@ -2629,7 +2706,7 @@ bool RunFileStatus(
 			}
 		};
 
-		FRepositoryStatusRevisionCache RevisionCache;
+		FRepositoryStatusRevisionCache RevisionCache(bLocal);
 
 		const auto Handler = [&HandlerRepositoryStatusFile, &HandlerFilterExclude, &RevisionCache](FLoreEventView Event, uint64 UserContext)
 		{
@@ -2655,6 +2732,7 @@ bool RunFileStatus(
 		if (InFiles.Num() == 0 || RepositoryFiles.Num() > 0)
 		{
 			FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+			Globals.SetLocal(bLocal);
 
 			FLoreRepositoryStatusArgs Args{};
 			Args
@@ -3514,6 +3592,7 @@ bool RunBranchStatus(
 	const bool bSkipLockStatus = InParameters.Contains(TEXT("--skip-lock-status"));
 	const bool bSkipHeadStatus = InParameters.Contains(TEXT("--skip-head-status"));
 	const bool bConstrained = InParameters.Contains(TEXT("--constrained"));
+	const bool bLocal = InParameters.Contains(TEXT("--local"));
 
 	const FDateTime DateTimeNow = FDateTime::Now();
 
@@ -3551,7 +3630,7 @@ bool RunBranchStatus(
 		const FString Function = ANSI_TO_TCHAR(__FUNCTION__);
 		BranchTask = UE::Tasks::Launch(
 			UE_SOURCE_LOCATION,
-			[Function, &InRepositoryRoot, &InFiles, &DateTimeNow, &CommonPath, &BranchId, &BranchParentId, &FilteredFiles, &SourceChanges, &BranchMessages, &BranchWarnings, &BranchErrors]()
+			[Function, &InRepositoryRoot, &InFiles, bLocal, &DateTimeNow, &CommonPath, &BranchId, &BranchParentId, &FilteredFiles, &SourceChanges, &BranchMessages, &BranchWarnings, &BranchErrors]()
 			{
 				FScopedCall Call(*Function);
 
@@ -3603,6 +3682,7 @@ bool RunBranchStatus(
 				};
 
 				FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+				Globals.SetLocal(bLocal);
 
 				FLoreBranchDiffArgs Args{};
 				Args

@@ -848,6 +848,9 @@ static TArray<FString> DefaultStatusParameters(const FString& InRepositoryRoot, 
 		Parameters.Add(TEXT("--skip-head-status"));
 	}
 
+	// The remote heads are refreshed by branch info, which follows the push notifications, so the status can stay local.
+	Parameters.Add(TEXT("--local"));
+
 	return Parameters;
 }
 
@@ -3984,12 +3987,8 @@ bool FLoreSyncPreviewWorker::ExecuteRepository(const FRepositoryInputContext& In
 	{
 		const FString BranchId = LoreSourceControlCached::GetLocalBranchId(InContext.RepositoryRoot);
 
-		// CacheMinimalState just refreshed the remote head of the current branch; only query when it is unknown.
-		// It did not refresh that of a personal branch's parent, which is the one a personal branch syncs to: always query it.
-		if (!LoreSourceControlPersonalBranch::IsActive(InContext.RepositoryRoot))
-		{
+		// CacheMinimalState just refreshed the remote head, also that of a personal branch's parent; only query when it is unknown.
 		Revision = LoreSourceControlCached::GetBranchHeadIdRemote(InContext.RepositoryRoot, BranchId);
-		}
 		if (Revision.IsEmpty())
 		{
 			FLoreSourceControlBranchPtr Description;
@@ -4199,12 +4198,8 @@ bool FLoreSyncWorker::ExecuteRepository(const FRepositoryInputContext& InContext
 	{
 		const FString BranchId = LoreSourceControlCached::GetLocalBranchId(InContext.RepositoryRoot);
 
-		// CacheMinimalState just refreshed the remote head of the current branch; only query when it is unknown.
-		// It did not refresh that of a personal branch's parent, which is the one a personal branch syncs to: always query it.
-		if (!LoreSourceControlPersonalBranch::IsActive(InContext.RepositoryRoot))
-		{
+		// The sync preview before it refreshed the remote head, also that of a personal branch's parent; only query when it is unknown.
 		Revision = LoreSourceControlCached::GetBranchHeadIdRemote(InContext.RepositoryRoot, BranchId);
-		}
 		if (Revision.IsEmpty())
 		{
 			FString RevisionLocal;
@@ -4603,30 +4598,78 @@ bool FLoreUpdateStatusWorker::ExecuteRepository(const FRepositoryInputContext& I
 		ParametersForDirectories.Remove(TEXT("--scan"));
 	}
 
-	if (LoreSourceControlPersonalBranch::IsActive(InContext.RepositoryRoot))
+	const bool bDoDirectoryStatus = RequestedDirectories.Num() > 0;
+	const bool bDoFileStatus = RequestedFiles.Num() > 0;
+
+	TArray<FString> DirectoryMessages, DirectoryWarnings, DirectoryErrors;
+	TArray<FString> FileMessages, FileWarnings, FileErrors;
+
+	TArray<UE::Tasks::TTask<bool>> Tasks;
+
+	// The unscanned directory status is a read in Lore, so it runs alongside the scanning file status.
+	UE::Tasks::TTask<bool> DirectoryTask;
+	if (bDoDirectoryStatus)
 	{
-		if (RequestedDirectories.Num() > 0)
-		{
-			bDirectoriesSuccessful = LoreSourceControlAPI::RunBranchStatus(InContext.RepositoryRoot, ParametersForDirectories, RequestedDirectories.Array(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages, FileStatesFromDirectories);
-		}
-		if (RequestedFiles.Num() > 0)
-		{
-			bFilesSuccessful = LoreSourceControlAPI::RunBranchFileStatus(InContext.RepositoryRoot, ParametersForFiles, RequestedFiles.Array(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages, FileStates);
-		}
-		OutContext.bCommandSuccessful = bDirectoriesSuccessful && bFilesSuccessful;
+		DirectoryTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InContext, &ParametersForDirectories, &RequestedDirectories, &DirectoryMessages, &DirectoryWarnings, &DirectoryErrors, &FileStatesFromDirectories]()
+			{
+				if (LoreSourceControlPersonalBranch::IsActive(InContext.RepositoryRoot))
+				{
+					return LoreSourceControlAPI::RunBranchStatus(InContext.RepositoryRoot, ParametersForDirectories, RequestedDirectories.Array(), DirectoryMessages, DirectoryWarnings, DirectoryErrors, FileStatesFromDirectories);
+				}
+				else
+				{
+					return LoreSourceControlAPI::RunRepositoryStatus(InContext.RepositoryRoot, ParametersForDirectories, RequestedDirectories.Array(), DirectoryMessages, DirectoryWarnings, DirectoryErrors, FileStatesFromDirectories);
+				}
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(DirectoryTask);
 	}
-	else
+
+	UE::Tasks::TTask<bool> FileTask;
+	if (bDoFileStatus)
 	{
-		if (RequestedDirectories.Num() > 0)
-		{
-			bDirectoriesSuccessful = LoreSourceControlAPI::RunRepositoryStatus(InContext.RepositoryRoot, ParametersForDirectories, RequestedDirectories.Array(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages, FileStatesFromDirectories);
-		}
-		if (RequestedFiles.Num() > 0)
-		{
-			bFilesSuccessful = LoreSourceControlAPI::RunRepositoryFileStatus(InContext.RepositoryRoot, ParametersForFiles, RequestedFiles.Array(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages, FileStates);
-		}
-		OutContext.bCommandSuccessful = bDirectoriesSuccessful && bFilesSuccessful;
+		FileTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InContext, &ParametersForFiles, &RequestedFiles, &FileMessages, &FileWarnings, &FileErrors, &FileStates]()
+			{
+				if (LoreSourceControlPersonalBranch::IsActive(InContext.RepositoryRoot))
+				{
+					return LoreSourceControlAPI::RunBranchFileStatus(InContext.RepositoryRoot, ParametersForFiles, RequestedFiles.Array(), FileMessages, FileWarnings, FileErrors, FileStates);
+				}
+				else
+				{
+					return LoreSourceControlAPI::RunRepositoryFileStatus(InContext.RepositoryRoot, ParametersForFiles, RequestedFiles.Array(), FileMessages, FileWarnings, FileErrors, FileStates);
+				}
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(FileTask);
 	}
+
+	UE::Tasks::Wait(Tasks);
+
+	if (bDoDirectoryStatus)
+	{
+		bDirectoriesSuccessful = DirectoryTask.GetResult();
+
+		OutContext.InfoMessages.Append(MoveTemp(DirectoryMessages));
+		OutContext.WarningMessages.Append(MoveTemp(DirectoryWarnings));
+		OutContext.ErrorMessages.Append(MoveTemp(DirectoryErrors));
+	}
+
+	if (bDoFileStatus)
+	{
+		bFilesSuccessful = FileTask.GetResult();
+
+		OutContext.InfoMessages.Append(MoveTemp(FileMessages));
+		OutContext.WarningMessages.Append(MoveTemp(FileWarnings));
+		OutContext.ErrorMessages.Append(MoveTemp(FileErrors));
+	}
+
+	OutContext.bCommandSuccessful = bDirectoriesSuccessful && bFilesSuccessful;
 
 	// A file reported by both queries keeps its scanned state.
 	{
