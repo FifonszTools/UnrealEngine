@@ -27,7 +27,9 @@ export class Vault {
             this._vault = JSON.parse(vaultString)
         }
         catch (err) {
-            vaultLogger.error(`Failed to parse vault file: ${err}`)
+            // Node's message quotes the text near the error, which may be a secret: log only the position
+            const where = String(err).match(/position \d+( \(line \d+ column \d+\))?/)
+            vaultLogger.error(`Failed to parse vault file: invalid JSON${where ? ' at ' + where[0] : ''}`)
             return
         }
 

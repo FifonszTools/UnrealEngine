@@ -363,6 +363,7 @@ export function checkTaggedResult(result: any[], skipWarnings: boolean): { recor
 
 interface ExecOpts {
 	stdin?: string
+	secretStdin?: boolean // stdin is a password: never log it or put it in errors
 	quiet?: boolean
 	noCwd?: boolean
 	numRetries?: number
@@ -672,6 +673,7 @@ export class PerforceContext {
 		}
 		if (serverDetails && serverDetails.password) {
 			opts.stdin = serverDetails.password
+			opts.secretStdin = true
 		}
 		else {
 			loginArgs.push('-s')
@@ -2990,6 +2992,9 @@ export class PerforceContext {
 		let exitedNonZero = true
 		let pooled = false
 
+		const stdinForError = () => opts.secretStdin ? "STDIN: [hidden]"
+			: "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin!)
+
 		// What the caller gets from a finished p4, given what execFile reports. A pooled command's result comes
 		// through here too, so both paths give the same responses and errors.
 		const settle = (err: Error | null, stdout: string | Buffer, stderr: string | Buffer, done: (response: string) => void, fail: (reason: [Error, string]) => void) => {
@@ -2998,7 +3003,7 @@ export class PerforceContext {
 				errstr += "STDERR:\n" + PerforceContext._truncateErrorMessage(stderr) + "\n";
 				errstr += "STDOUT:\n" + PerforceContext._truncateErrorMessage(stdout) + "\n";
 				if (opts.stdin)
-					errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
+					errstr += stdinForError() + "\n";
 				fail([new Error(withoutProgramArgs(errstr)), stderr.toString().replace(newline_rex, '\n')]);
 			}
 			else if (err) {
@@ -3012,7 +3017,7 @@ export class PerforceContext {
 				}
 
 				if (opts.stdin)
-					errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
+					errstr += stdinForError() + "\n";
 
 				fail([new Error(withoutProgramArgs(errstr)), stdout ? stdout.toString() : '']);
 			}
@@ -3107,7 +3112,7 @@ export class PerforceContext {
 				// write some stdin if requested
 				if (opts.stdin) {
 					try {
-						logger[logLevel](`-> Writing to p4 stdin:\n${opts.stdin}`);
+						logger[logLevel](opts.secretStdin ? '-> Writing to p4 stdin: [hidden]' : `-> Writing to p4 stdin:\n${opts.stdin}`);
 
 						const childStdin = child.stdin!
 						childStdin.write(opts.stdin);
