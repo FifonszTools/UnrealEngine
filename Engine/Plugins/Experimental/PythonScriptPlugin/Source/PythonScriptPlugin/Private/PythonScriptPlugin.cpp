@@ -3751,17 +3751,11 @@ bool FPythonScriptPlugin::IsPythonFileRunPermitted(const FString& InFilenamePath
 	FString PackagePath;
 	// An unmapped absolute filename can come back as a "package name" that is just the filename without its extension, so require a mounted root.
 	// Python filenames can contain dots (eg, "my.tool.py") that are not valid in package names, but they must still be attributed.
+	// Note: This doesn't check that the result is under a Content/Python folder, as we also want to block running a file via its absolute path
+	//       anywhere under a disallowed plugin.
 	if (FPackageName::TryConvertFilenameToLongPackageName(Filename, PackagePath, nullptr, FPackageName::EConvertFlags::AllowDots))
 	{
-		if (const FName MountPoint = FPackageName::GetPackageMountPoint(PackagePath, /*InWithoutSlashes*/false); !MountPoint.IsNone())
-		{
-			// Python content lives in a content root's top-level Python folder, eg "/MyPlugin/Python/my_script"; the root may span several path components
-			if (!FStringView(PackagePath).RightChop(MountPoint.GetStringLength()).StartsWith(TEXTVIEW("Python/"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		else
+		if (const FName MountPoint = FPackageName::GetPackageMountPoint(PackagePath, /*InWithoutSlashes*/false); MountPoint.IsNone())
 		{
 			PackagePath.Reset();
 		}
