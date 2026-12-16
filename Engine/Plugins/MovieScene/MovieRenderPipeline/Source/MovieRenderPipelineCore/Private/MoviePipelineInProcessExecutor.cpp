@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MoviePipelineInProcessExecutor.h"
+#include "Graph/MovieGraphDataSourceConfig.h"
 #include "Engine/GameInstance.h"
 #include "MoviePipeline.h"
 #include "Engine/World.h"
@@ -21,6 +22,17 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MoviePipelineInProcessExecutor)
 
 #define LOCTEXT_NAMESPACE "MoviePipelineInProcessExecutor"
+
+namespace UE::MoviePipeline::InProcessExecutor::Private
+{
+	/** The init config for a graph pipeline; the pipeline takes its data source from the job. */
+	FMovieGraphInitConfig MakeGraphInitConfig(const UE::MoviePipeline::FViewportArgs& InViewportArgs)
+	{
+		FMovieGraphInitConfig InitConfig;
+		InitConfig.bRenderViewport = InViewportArgs.bRenderViewport;
+		return InitConfig;
+	}
+}
 
 void UMoviePipelineInProcessExecutor::Start(const UMoviePipelineExecutorJob* InJob)
 {
@@ -44,15 +56,38 @@ void UMoviePipelineInProcessExecutor::Start(const UMoviePipelineExecutorJob* InJ
 		UE_LOGF(LogMovieRenderPipeline, Log, "Starting %ls", *GetNameSafe(World));
 	}
 
+	// A job that renders a level sequence needs one; a job with another data source renders with a graph only.
+	if (!InJob->RendersLevelSequence())
+	{
+		if (!InJob->IsUsingGraphConfiguration() && !InJob->IsUsingBasicConfiguration())
+		{
+			UE_LOGF(LogMovieRenderPipeline, Error, "Job '%ls' renders '%ls' with a data source other than a level sequence, which needs a graph configuration.", *InJob->JobName, *InJob->GetSourceName());
+
+			FText FailureReason = LOCTEXT("NonSequenceJobNeedsGraphFailureDialog", "One or more jobs in the queue renders something other than a level sequence and needs a Movie Render Graph configuration. See log for details.");
+			OnPipelineErrored(nullptr, true, FailureReason);
+			FinishWithFailedJob(Queue->GetJobs()[CurrentPipelineIndex]);
+			return;
+		}
+
+		FText SourceReason;
+		if (!InJob->DataSource->Validate(SourceReason))
+		{
+			UE_LOGF(LogMovieRenderPipeline, Error, "Job '%ls' can't render: %ls", *InJob->JobName, *SourceReason.ToString());
+
+			FText FailureReason = LOCTEXT("NonSequenceJobSourceFailureDialog", "One or more jobs in the queue has nothing to render. See log for details.");
+			OnPipelineErrored(nullptr, true, FailureReason);
+			FinishWithFailedJob(Queue->GetJobs()[CurrentPipelineIndex]);
+			return;
+		}
+	}
 	// Check for null sequence
-	ULevelSequence* LevelSequence = Cast<ULevelSequence>(InJob->Sequence.TryLoad());
-	if (!LevelSequence)
+	else if (!Cast<ULevelSequence>(InJob->Sequence.TryLoad()))
 	{
 		UE_LOGF(LogMovieRenderPipeline, Error, "Failed to load Sequence specified by job: %ls", *InJob->Sequence.ToString());
 
 		FText FailureReason = LOCTEXT("InvalidSequenceFailureDialog", "One or more jobs in the queue has an invalid/null sequence. See log for details.");
 		OnPipelineErrored(nullptr, true, FailureReason);
-		OnExecutorFinishedImpl();
+		FinishWithFailedJob(Queue->GetJobs()[CurrentPipelineIndex]);
 		return;
 	}
 
@@ -106,7 +141,7 @@ void UMoviePipelineInProcessExecutor::OnMapLoadFinished(UWorld* NewWorld)
 
 		FText FailureReason = LOCTEXT("OutOfBoundsFailureDialog", "The job index is out of bounds, did you clear the Queue while rendering was happening? See log for details.");
 		OnPipelineErrored(nullptr, true, FailureReason);
-		OnExecutorFinishedImpl();
+		FinishWithFailedJob(nullptr);
 		return;
 	}
 	
@@ -160,13 +195,15 @@ void UMoviePipelineInProcessExecutor::OnMapLoadFinished(UWorld* NewWorld)
 		}
 		else if (UMovieGraphPipeline* PipelineAsGraph = Cast<UMovieGraphPipeline>(ActiveMoviePipeline))
 		{
-			PipelineAsGraph->Initialize(Queue->GetJobs()[CurrentPipelineIndex], FMovieGraphInitConfig());
+			UMoviePipelineExecutorJob* Job = Queue->GetJobs()[CurrentPipelineIndex];
+			PipelineAsGraph->Initialize(Job, UE::MoviePipeline::InProcessExecutor::Private::MakeGraphInitConfig(ViewportInitArgs));
 		}
 		RemainingInitializationFrames = -1;
 	}
 	else
 	{
 		RemainingInitializationFrames = ExecutorSettings->InitialDelayFrameCount;	
+		DelayedInitializationJob = CurrentJob;
 	}
 }
 
@@ -177,14 +214,53 @@ void UMoviePipelineInProcessExecutor::OnTick()
 		if (RemainingInitializationFrames == 0)
 		{
 			UE_LOGF(LogMovieRenderPipeline, Log, "Delay finished, initializing...");
+			UMoviePipelineExecutorJob* Job = Queue->GetJobs().IsValidIndex(CurrentPipelineIndex) ? Queue->GetJobs()[CurrentPipelineIndex] : nullptr;
+			UMoviePipelineExecutorJob* PipelineJob = DelayedInitializationJob.Get();
+			DelayedInitializationJob.Reset();
+			if (!Job || Job != PipelineJob)
+			{
+				// As when the map finishes loading with the job gone (OnMapLoadFinished), and put back what Start changed.
+				// A different job at the index (the queue changed during the delay) would render in the map and pipeline
+				// made for the job that was there. Let go of the pipeline that never started, so cancelling or quitting
+				// later doesn't finish it and run this job's completion a second time.
+				FCoreDelegates::OnBeginFrame.RemoveAll(this);
+				FCoreDelegates::GetApplicationWillTerminateDelegate().RemoveAll(this);
+				if (ActiveMoviePipeline)
+				{
+					ActiveMoviePipeline->OnMoviePipelineWorkFinished().RemoveAll(this);
+					ActiveMoviePipeline = nullptr;
+				}
+				RestoreState();
+				if (!Job)
+				{
+					UE_LOGF(LogMovieRenderPipeline, Error, "Out of bounds Job Index (%d) in Queue (Length: %d)!", CurrentPipelineIndex, Queue->GetJobs().Num());
+					OnPipelineErrored(nullptr, true, LOCTEXT("OutOfBoundsFailureDialog", "The job index is out of bounds, did you clear the Queue while rendering was happening? See log for details."));
+				}
+				else
+				{
+					UE_LOGF(LogMovieRenderPipeline, Error, "The job at index %d changed from '%ls' to '%ls' while it waited to initialize!", CurrentPipelineIndex, *GetNameSafe(PipelineJob), *GetNameSafe(Job));
+					OnPipelineErrored(nullptr, true, LOCTEXT("JobChangedFailureDialog", "The queue changed while a job waited to start rendering. Don't remove or reorder jobs while rendering is happening. See log for details."));
+				}
+				FinishWithFailedJob(PipelineJob);
+				return;
+			}
+
+			const UMoviePipelineBase* InitializingPipeline = ActiveMoviePipeline;
 			UMoviePipeline* PipelineAsLegacy = Cast<UMoviePipeline>(ActiveMoviePipeline);
 			if (PipelineAsLegacy)
 			{
-				PipelineAsLegacy->Initialize(Queue->GetJobs()[CurrentPipelineIndex]);
+				PipelineAsLegacy->Initialize(Job);
 			}
 			else if (UMovieGraphPipeline* PipelineAsGraph = Cast<UMovieGraphPipeline>(ActiveMoviePipeline))
 			{
-				// PipelineAsGraph->Initialize(Queue->GetJobs()[CurrentPipelineIndex], FMovieGraphInitConfig());
+				PipelineAsGraph->Initialize(Job, UE::MoviePipeline::InProcessExecutor::Private::MakeGraphInitConfig(ViewportInitArgs));
+			}
+
+			// A pipeline that fails while initializing finishes at once: its finish has already restored the window, and
+			// may have started the next job, whose own delay starts counting on the next frame.
+			if (ActiveMoviePipeline != InitializingPipeline)
+			{
+				return;
 			}
 		}
 
@@ -201,6 +277,18 @@ void UMoviePipelineInProcessExecutor::OnTick()
 			GameViewportWindow->SetAcceptsInput(false);
 		}
 	}
+}
+
+void UMoviePipelineInProcessExecutor::FinishWithFailedJob(UMoviePipelineExecutorJob* InJob)
+{
+	// The queue engine subsystem only broadcasts OnRenderFinished for a render whose job reported a result, so a RenderJob caller would
+	// otherwise never hear that the render ended.
+	FMoviePipelineOutputData OutputData;
+	OutputData.Job = InJob;
+	OutputData.bSuccess = false;
+	OnIndividualJobFinishedDelegateNative.Broadcast(OutputData);
+
+	OnExecutorFinishedImpl();
 }
 
 void UMoviePipelineInProcessExecutor::OnApplicationQuit()
@@ -220,6 +308,13 @@ void UMoviePipelineInProcessExecutor::OnApplicationQuit()
 
 void UMoviePipelineInProcessExecutor::OnMoviePipelineFinished(FMoviePipelineOutputData InOutputData)
 {
+	// A job whose pipeline failed, such as one whose data source shut it down with an error after the job's own checks
+	// passed, fails the render, as in the PIE executor; otherwise the executor would report success.
+	if (!InOutputData.bSuccess)
+	{
+		OnPipelineErrored(Cast<UMoviePipeline>(InOutputData.Pipeline), true, FText());
+	}
+
 	FCoreDelegates::OnBeginFrame.RemoveAll(this);
 	OnIndividualJobFinishedDelegateNative.Broadcast(InOutputData);
 
@@ -287,7 +382,13 @@ void UMoviePipelineInProcessExecutor::ModifyState(const UMoviePipelineExecutorJo
 
 	// Force the engine into fixed timestep mode. There may be a global delay on the job that passes a fixed
 	// number of frames, so we want those frames to always pass the same amount of time for determinism. 
-	if (ULevelSequence* LevelSequence = CastChecked<ULevelSequence>(InJob->Sequence.TryLoad()))
+	if (!InJob->RendersLevelSequence())
+	{
+		// Until the graph pipeline sets its own time step, step at the rate of what the job renders.
+		FApp::SetUseFixedTimeStep(true);
+		FApp::SetFixedDeltaTime(InJob->DataSource->GetDisplayRate().AsInterval());
+	}
+	else if (ULevelSequence* LevelSequence = CastChecked<ULevelSequence>(InJob->Sequence.TryLoad()))
 	{
 		FApp::SetUseFixedTimeStep(true);
 		FApp::SetFixedDeltaTime(InJob->GetConfiguration()->GetEffectiveFrameRate(LevelSequence).AsInterval());

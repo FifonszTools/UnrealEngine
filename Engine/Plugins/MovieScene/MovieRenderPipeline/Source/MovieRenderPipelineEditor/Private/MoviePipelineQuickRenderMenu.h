@@ -8,6 +8,7 @@
 #include "Textures/SlateIcon.h"
 
 struct FToolMenuContext;
+class IMovieGraphQuickRenderSource;
 class SWidget;
 class SWindow;
 class UToolMenu;
@@ -24,9 +25,24 @@ public:
 	/** Removes the Quick Render button from level editor toolbar. */
 	static void RemoveQuickRenderButtonToolMenu();
 
-private:
+	/**
+	 * Adds the options menu's sections other than the button mode to InMenu (see UE::MovieGraph::QuickRenderMenu::AddOptionsSections()). The output
+	 * section shows only while the level editor's button is in Quick Render mode when bOutputOnlyInQuickRenderButtonMode is set. With InSource,
+	 * Open Output Directory and the settings window's render use that source.
+	 */
+	static void AddQuickRenderOptionsSections(UToolMenu* InMenu, const bool bOutputOnlyInQuickRenderButtonMode, const IMovieGraphQuickRenderSource* InSource);
+
 	static void LoadQuickRenderSettings();
-	
+
+	/**
+	 * Starts a Quick Render with the active mode and settings, of InSource when it is given, or opens the settings window first if it should be shown
+	 * before a render.
+	 */
+	static void BeginQuickRenderFromUI(const IMovieGraphQuickRenderSource* InSource = nullptr);
+
+	static FSlateIcon GetIconForQuickRenderMode(EMovieGraphQuickRenderMode QuickRenderMode);
+
+private:
 	static void QuickRenderButtonPressed();
 	
 	static TSharedRef<SWidget> GenerateQuickRenderOptionsMenu();
@@ -34,12 +50,16 @@ private:
 	static TSharedRef<SWidget> GenerateQuickRenderSettingsWindowToolbar();
 
 	static void GenerateModesMenuSection(UToolMenu* InMenu);
-	static void GenerateQuickRenderMenuSection(UToolMenu* InMenu);
+	static void GenerateQuickRenderMenuSection(UToolMenu* InMenu, const IMovieGraphQuickRenderSource* InSource);
 	static void GenerateQuickRenderConfigurationMenuSection(UToolMenu* InMenu);
-	static void GenerateOutputMenuSection(UToolMenu* InMenu);
-	static void GenerateSettingsMenuSection(UToolMenu* InMenu);
 
-	static FSlateIcon GetIconForQuickRenderMode(EMovieGraphQuickRenderMode QuickRenderMode);
+	/** The name and tooltip InMode shows: InSource's own (see IMovieGraphQuickRenderSource::GetModeText()) while it is registered, else the mode's. */
+	static void GetQuickRenderModeText(EMovieGraphQuickRenderMode InMode, const IMovieGraphQuickRenderSource* InSource, FText& OutLabel, FText& OutToolTip);
+	static void GenerateOutputMenuSection(UToolMenu* InMenu, const bool bOnlyInQuickRenderButtonMode, const IMovieGraphQuickRenderSource* InSource);
+	static void GenerateSettingsMenuSection(UToolMenu* InMenu, const IMovieGraphQuickRenderSource* InSource);
+
+	/** InSource while it is registered as a source, else null. */
+	static const IMovieGraphQuickRenderSource* GetRegisteredSource(const IMovieGraphQuickRenderSource* InSource);
 
 	/** Populates the QuickRenderModeSettings member with the settings for the provided mode. */
 	static void InitQuickRenderModeSettingsFromMode(const EMovieGraphQuickRenderMode QuickRenderMode);
@@ -56,6 +76,9 @@ private:
 
 	/** The settings for the currently-active mode within Quick Render. */
 	inline static TStrongObjectPtr<UMovieGraphQuickRenderModeSettings> QuickRenderModeSettings = nullptr;
+
+	/** The source the settings window renders, set by the button or menu entry that opened it; null for the current sequence. */
+	inline static const IMovieGraphQuickRenderSource* WindowSource = nullptr;
 
 	/** All of the different mode names that are available to be used. */
 	inline static TArray<TSharedPtr<FName>> QuickRenderModes;

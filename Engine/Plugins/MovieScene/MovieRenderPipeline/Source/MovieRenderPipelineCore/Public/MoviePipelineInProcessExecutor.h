@@ -53,9 +53,18 @@ private:
 	UE_API void ModifyState(const UMoviePipelineExecutorJob* InJob);
 	UE_API void RestoreState();
 
+	/**
+	 * Ends the render after a job fails before its pipeline renders anything: reports InJob (null when the job is gone) as failed to
+	 * OnIndividualJobFinished's listeners, as a pipeline's finish does, then finishes the executor.
+	 */
+	UE_API void FinishWithFailedJob(UMoviePipelineExecutorJob* InJob);
+
 private:
 	/** If using delayed initialization, how many frames are left before we call Initialize. Will be -1 if not actively counting down. */
 	int32 RemainingInitializationFrames;
+
+	/** The job the active pipeline was created for, which it initializes with once the delay has passed. */
+	TWeakObjectPtr<UMoviePipelineExecutorJob> DelayedInitializationJob;
 
 	struct FSavedState
 	{

@@ -460,7 +460,7 @@ void UMovieGraphGlobalVariable_ShotName::UpdateValue(const FMovieGraphTraversalC
 
 void UMovieGraphGlobalVariable_SequenceName::UpdateValue(const FMovieGraphTraversalContext* InTraversalContext, const UMovieGraphPipeline* InPipeline)
 {
-	SetValueString(InTraversalContext->Job->Sequence.GetAssetName());
+	SetValueString(InTraversalContext->Job->GetSourceName());
 }
 
 void UMovieGraphGlobalVariable_FrameNumber::UpdateValue(const FMovieGraphTraversalContext* InTraversalContext, const UMovieGraphPipeline* InPipeline)

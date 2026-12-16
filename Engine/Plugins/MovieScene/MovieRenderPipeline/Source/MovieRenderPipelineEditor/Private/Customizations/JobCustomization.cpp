@@ -8,6 +8,7 @@
 
 // MovieRenderPipeline
 #include "Graph/MovieGraphConfig.h"
+#include "Graph/MovieGraphDataSourceConfig.h"
 #include "Graph/MovieGraphCustomizationUtils.h"
 #include "MovieJobVariableAssignmentContainer.h"
 #include "MoviePipelineBasicConfig.h"
@@ -270,6 +271,27 @@ void FJobDetailsCustomization::CustomizeDetails(IDetailLayoutBuilder& InDetailBu
 		InDetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMoviePipelineExecutorJob, JobName)));
 	InDetailBuilder.HideProperty(
 		InDetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMoviePipelineExecutorJob, Sequence)));
+
+	// A job's data source shows as the settings of what it renders, in place of a picker for its class; a level sequence job
+	// has none, so it shows nothing. Settings show only when every selected job has one, as Map shows one value for all of them.
+	InDetailBuilder.HideProperty(
+		InDetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMoviePipelineExecutorJob, DataSource)));
+	if (!Jobs.IsEmpty() && Shots.IsEmpty())
+	{
+		TArray<UObject*> DataSources;
+		for (const UMoviePipelineExecutorJob* Job : Jobs)
+		{
+			if (Job->DataSource)
+			{
+				DataSources.Add(Job->DataSource);
+			}
+		}
+		if (DataSources.Num() == Jobs.Num())
+		{
+			InDetailBuilder.EditCategory(TEXT("Movie Render Pipeline"))
+				.AddExternalObjects(DataSources, EPropertyLocation::Default, FAddPropertyParams().HideRootObjectNode(true));
+		}
+	}
 
 	if (!Jobs.IsEmpty() && Shots.IsEmpty())
 	{

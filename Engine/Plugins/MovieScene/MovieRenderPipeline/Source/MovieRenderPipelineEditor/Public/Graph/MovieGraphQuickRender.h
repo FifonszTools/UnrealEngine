@@ -16,6 +16,7 @@
 #define UE_API MOVIERENDERPIPELINEEDITOR_API
 
 class FEditorViewportClient;
+class IMovieGraphQuickRenderSource;
 class UMovieSceneEntitySystemLinker;
 
 /**
@@ -34,6 +35,18 @@ public:
 	UE_API void BeginQuickRender(const EMovieGraphQuickRenderMode InQuickRenderMode, const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings);
 
 	/**
+	 * Begins a quick render of InSource in place of the current level sequence, whether or not the source is active, unless the settings name a level
+	 * sequence (LevelSequenceOverride), which is rendered instead. Only the modes that render the
+	 * current sequence (Current Sequence, Use Viewport Camera and Current Viewport) use the source, and only in play in the editor: in
+	 * Editor World mode, Current Viewport renders the editor world as it is, and the other two report that the source needs play in the editor.
+	 * The other modes render as BeginQuickRender() does. See IMovieGraphQuickRenderSource.
+	 */
+	UE_API void BeginQuickRenderFromSource(const EMovieGraphQuickRenderMode InQuickRenderMode, const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings, const IMovieGraphQuickRenderSource& InSource);
+
+	/** The tag of the camera that renders the viewport's view when a source (see IMovieGraphQuickRenderSource) is rendered with a viewport camera mode. */
+	static UE_API FName GetSourceViewportCameraTag();
+
+	/**
 	 * Plays the last render that Quick Render generated, using the settings specified in Editor Preferences. If no render has been
 	 * generated in this editor session yet, this does nothing.
 	 */
@@ -50,6 +63,19 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Quick Render")
 	UE_API void OpenOutputDirectory(const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings);
+
+	/**
+	 * Opens the output directory as OpenOutputDirectory() does, for a render in the given mode: of InSource when it is given, as
+	 * BeginQuickRenderFromSource() renders it, else of the active source (see IMovieGraphQuickRenderSource). A source names the directory only
+	 * for a mode that renders it.
+	 */
+	UE_API void OpenOutputDirectoryForMode(const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings, const EMovieGraphQuickRenderMode InQuickRenderMode, const IMovieGraphQuickRenderSource* InSource = nullptr);
+
+	/**
+	 * The output directory a render with these settings writes to, which OpenOutputDirectoryForMode() opens: for a render in InQuickRenderMode
+	 * when it is set, and of InSource when it is given. Empty when the settings don't give one.
+	 */
+	UE_API FString ResolveOutputDirectory(const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings, const TOptional<EMovieGraphQuickRenderMode> InQuickRenderMode, const IMovieGraphQuickRenderSource* InSource);
 
 private:
 	/** Data that was cached prior to PIE starting. */
@@ -112,8 +138,24 @@ private:
 	 */
 	UE_API UMovieGraphConfig* GetQuickRenderGraph(UMovieGraphConfig* InUserSpecifiedGraph, TMap<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& OutOriginalToDupeMap);
 
-	/** Generates a new queue for use with Quick Render. Adds a job to the queue, specifies the graph, and all other setup required to get the queue operational. */
-	UE_API bool GenerateAndPopulateQueue(TObjectPtr<UMoviePipelineQueue>& OutQueue, TObjectPtr<UMoviePipelineExecutorJob>& OutJob, TObjectPtr<const UMovieGraphQuickRenderModeSettings> InQuickRenderSettings);
+	/** Begins a quick render, of InSource in place of the current level sequence when it is set. */
+	UE_API void BeginQuickRenderImpl(const EMovieGraphQuickRenderMode InQuickRenderMode, const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings, const IMovieGraphQuickRenderSource* InSource);
+
+	/** Opens the output directory, for a render in InQuickRenderMode when it is set, of InSource when it is given. */
+	UE_API void OpenOutputDirectoryImpl(const UMovieGraphQuickRenderModeSettings* InQuickRenderSettings, const TOptional<EMovieGraphQuickRenderMode> InQuickRenderMode, const IMovieGraphQuickRenderSource* InSource);
+
+	/** The first registered source that is active and has a job to render, or null while a level sequence is open in Sequencer. */
+	static UE_API const IMovieGraphQuickRenderSource* FindActiveSource();
+
+	/** Whether the mode renders the current sequence, which a source can stand in for. */
+	static UE_API bool DoesModeRenderCurrentSequence(const EMovieGraphQuickRenderMode InQuickRenderMode);
+
+	/**
+	 * Generates a new queue for use with Quick Render. Adds a job to the queue, specifies the graph, and all other setup required to get the queue operational.
+	 * When the source rendered in place of the level sequence has no job to give, it fails with the source's reason, or with bFallBackWithoutSource makes
+	 * a job without a sequence instead.
+	 */
+	UE_API bool GenerateAndPopulateQueue(TObjectPtr<UMoviePipelineQueue>& OutQueue, TObjectPtr<UMoviePipelineExecutorJob>& OutJob, TObjectPtr<const UMovieGraphQuickRenderModeSettings> InQuickRenderSettings, const bool bFallBackWithoutSource = false);
 
 	/** Performs the required post-render clean-up, mostly clearing out temporary data members. */
 	UE_API void PerformPostRenderCleanup();
@@ -132,6 +174,12 @@ private:
 
 	/** Helper for ApplyQuickRenderUpdatesToDuplicateGraph() that applies viewport scalability if the graph didn't specify an explicit scalability setting. */
 	UE_API void ApplyQuickRenderUpdatesToDuplicateGraph_Scalability();
+
+	/** Helper for ApplyQuickRenderUpdatesToDuplicateGraph() that renders the camera tagged GetSourceViewportCameraTag(), for a source rendered with a viewport camera mode. */
+	UE_API void ApplyQuickRenderUpdatesToDuplicateGraph_SourceViewportCamera();
+
+	/** Shows and hides the play world's streaming levels as the editor world shows them, for a source, which has no utility sequence to do it. */
+	UE_API void ApplyEditorLevelVisibilityToPIE(const UWorld* InEditorWorld, UWorld* InPIEWorld) const;
 
 	/**
 	 * Adds a new collection + visibility modifier to the graph used for Quick Render. The operation name should be unique. The modifier can be
@@ -256,6 +304,12 @@ private:
 
 	/** Any data that needed to be cached prior to starting PIE. */
 	FCachedPrePieData CachedPrePieData;
+
+	/** The source rendered in place of the current level sequence, while a render is being set up (BeginQuickRender() or OpenOutputDirectory()). */
+	const IMovieGraphQuickRenderSource* RenderSource = nullptr;
+
+	/** Whether the render in progress renders a source rather than a level sequence. */
+	bool bIsRenderingSource = false;
 
 	/** The PIE world used by Quick Render. */
 	TWeakObjectPtr<UWorld> QuickRenderPIEWorld;

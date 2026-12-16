@@ -12,7 +12,6 @@
 FMovieGraphInitConfig::FMovieGraphInitConfig()
 {
 	RendererClass = UMovieGraphDefaultRenderer::StaticClass();
-	DataSourceClass = UMovieGraphSequenceDataSource::StaticClass();
 	AudioRendererClass = UMovieGraphDefaultAudioRenderer::StaticClass();
 	bRenderViewport = false;
 }

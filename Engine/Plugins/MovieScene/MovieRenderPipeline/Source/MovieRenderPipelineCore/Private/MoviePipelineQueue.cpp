@@ -6,6 +6,7 @@
 #include "MoviePipelineOutputSetting.h"
 #include "MoviePipelineSetting.h"
 #include "LevelSequence.h"
+#include "Graph/MovieGraphDataSourceConfig.h"
 #include "MoviePipelineBlueprintLibrary.h"
 #include "MoviePipelineUtils.h"
 #include "MovieRenderPipelineCoreModule.h"
@@ -246,6 +247,11 @@ void UMoviePipelineExecutorJob::PostEditChangeProperty(FPropertyChangedEvent& Pr
 		// Call our Set function so that we rebuild the shot mask.
 		SetSequence(Sequence);
 	}
+	else if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UMoviePipelineExecutorJob, DataSource) && !GIsTransacting)
+	{
+		// A script that sets the property directly can give the job a configuration it doesn't hold.
+		SetDataSource(DataSource);
+	}
 
 	// We save the config on this object after each property change. This makes the variables flagged as config
 	// save even though we're editing them through a normal details panel. This is a nicer user experience for
@@ -394,8 +400,34 @@ void UMoviePipelineExecutorJob::SetGraphPreset(const UMovieGraphConfig* InGraphP
 	}
 }
 
+void UMoviePipelineExecutorJob::SetDataSource(UMovieGraphDataSourceConfig* InDataSource)
+{
+	if (InDataSource && InDataSource->GetOuter() != this)
+	{
+		if (InDataSource->GetOuter() == GetTransientPackage())
+		{
+			InDataSource->Rename(nullptr, this, REN_DontCreateRedirectors);
+		}
+		else
+		{
+			InDataSource = DuplicateObject<UMovieGraphDataSourceConfig>(InDataSource, this);
+		}
+	}
+	DataSource = InDataSource;
+}
+
 void UMoviePipelineExecutorJob::SetSequence(FSoftObjectPath InSequence)
 {
+	if (DataSource && InSequence.IsNull())
+	{
+		// Clearing the sequence of a job that renders a data source leaves its data source and shots alone.
+		Sequence = InSequence;
+		return;
+	}
+	if (!InSequence.IsNull())
+	{
+		DataSource = nullptr;
+	}
 	Sequence = InSequence;
 
 	// Rebuild our shot mask.
@@ -565,6 +597,11 @@ UMoviePipelineBasicConfig* UMoviePipelineExecutorJob::SetupBasicConfiguration()
 	}
 
 	return BasicConfig;
+}
+
+FString UMoviePipelineExecutorJob::GetSourceName() const
+{
+	return DataSource ? DataSource->GetSourceName() : Sequence.GetAssetName();
 }
 
 bool UMoviePipelineExecutorJob::SetConfigMode(EMoviePipelineConfigMode InConfigMode)

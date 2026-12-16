@@ -31,6 +31,7 @@
 #include "MessageLogModule.h"
 #include "Logging/MessageLog.h"
 #include "Graph/MovieGraphBlueprintLibrary.h"
+#include "Graph/MovieGraphDataSourceConfig.h"
 #include "Graph/MovieGraphPipeline.h"
 #include "Graph/MovieRenderGraphEditorSettings.h"
 #include "Graph/Nodes/MovieGraphGlobalGameOverrides.h"
@@ -238,8 +239,29 @@ void UMoviePipelinePIEExecutor::Start(const UMoviePipelineExecutorJob* InJob)
 		return;
 	}
 
-	ULevelSequence* LevelSequence = Cast<ULevelSequence>(InJob->Sequence.TryLoad());
-	if (!LevelSequence)
+	if (!InJob->RendersLevelSequence())
+	{
+		// A job with another data source has no level sequence to check, and the legacy pipeline can only render level sequences.
+		if (!InJob->IsUsingGraphConfiguration() && !InJob->IsUsingBasicConfiguration())
+		{
+			const FText FailureReason = FText::Format(LOCTEXT("NonSequenceJobNeedsGraphFailure", "Job '{0}' renders '{1}', which needs a Movie Render Graph configuration. Choose a graph for the job and render again."),
+				FText::FromString(InJob->JobName), FText::FromString(InJob->GetSourceName()));
+			PrePIEFailureReasons.Add(FailureReason);
+			FailCurrentJob(FailureReason);
+			return;
+		}
+
+		// Checked before play starts, as a level sequence is: starting play would end a play session already running.
+		FText SourceReason;
+		if (!InJob->DataSource->Validate(SourceReason))
+		{
+			const FText FailureReason = FText::Format(LOCTEXT("NonSequenceJobSourceFailure", "Job '{0}' can't render: {1}"), FText::FromString(InJob->JobName), SourceReason);
+			PrePIEFailureReasons.Add(FailureReason);
+			FailCurrentJob(FailureReason);
+			return;
+		}
+	}
+	else if (!Cast<ULevelSequence>(InJob->Sequence.TryLoad()))
 	{
 		const FText FailureReason = FText::Format(LOCTEXT("InvalidSequenceFailure", "Job '{0}' has an invalid/null sequence ('{1}')."),
 			FText::FromString(InJob->JobName), FText::FromString(InJob->Sequence.ToString()));
@@ -494,7 +516,8 @@ void UMoviePipelinePIEExecutor::StartPlaySession(const UMoviePipelineExecutorJob
 	// and everything controlled by Sequencer will use the correct timestep for renders but non-controlled things (such
 	// as pawns) use an uncontrolled DT on the first frame which lowers determinism.
 	FApp::SetUseFixedTimeStep(true);
-	FApp::SetFixedDeltaTime(InJob->GetConfiguration()->GetEffectiveFrameRate(LevelSequence).AsInterval());
+	const FFrameRate StartupFrameRate = InJob->RendersLevelSequence() ? InJob->GetConfiguration()->GetEffectiveFrameRate(LevelSequence) : InJob->DataSource->GetDisplayRate();
+	FApp::SetFixedDeltaTime(StartupFrameRate.AsInterval());
 
 	// Listen for PIE startup and cancellation since there is no way to pass delegates through the request.
 	// OnPreEnd lets us distinguish cancellation of a pre-existing PIE session that is being replaced by this request.

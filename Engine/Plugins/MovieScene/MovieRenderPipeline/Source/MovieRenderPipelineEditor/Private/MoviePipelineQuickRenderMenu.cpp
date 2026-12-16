@@ -5,12 +5,15 @@
 
 #include "Customizations/Graph/MovieGraphQuickRenderSettingsCustomization.h"
 #include "Editor.h"
+#include "Features/IModularFeatures.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Graph/MovieGraphQuickRenderSource.h"
 #include "Framework/Commands/UIAction.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Graph/MovieRenderGraphEditorSettings.h"
 #include "Graph/MovieGraphQuickRender.h"
+#include "Graph/MovieGraphQuickRenderMenu.h"
 #include "IDetailsView.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/MessageDialog.h"
@@ -118,16 +121,7 @@ void FMoviePipelineQuickRenderMenu::QuickRenderButtonPressed()
 
 	if (FMoviePipelineQuickRenderUIState::GetQuickRenderButtonMode() == EMovieGraphQuickRenderButtonMode::QuickRender)
 	{
-		// The settings window will have its own Render button, so don't perform the render if showing the settings first
-		if (FMoviePipelineQuickRenderUIState::GetShouldShowSettingsBeforeRender())
-		{
-			OpenQuickRenderSettingsWindow(FToolMenuContext());
-		}
-		else
-		{
-			UMovieGraphQuickRenderSubsystem* QuickRenderSubsystem = GEditor->GetEditorSubsystem<UMovieGraphQuickRenderSubsystem>();
-			QuickRenderSubsystem->BeginQuickRender(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get());
-		}
+		BeginQuickRenderFromUI();
 	}
 	else
 	{
@@ -148,6 +142,63 @@ void FMoviePipelineQuickRenderMenu::QuickRenderButtonPressed()
 	}
 }
 
+void FMoviePipelineQuickRenderMenu::BeginQuickRenderFromUI(const IMovieGraphQuickRenderSource* InSource)
+{
+	LoadQuickRenderSettings();
+
+	// The settings window will have its own Render button, so don't perform the render if showing the settings first. It renders InSource too.
+	if (FMoviePipelineQuickRenderUIState::GetShouldShowSettingsBeforeRender())
+	{
+		WindowSource = InSource;
+		OpenQuickRenderSettingsWindow(FToolMenuContext());
+	}
+	else
+	{
+		UMovieGraphQuickRenderSubsystem* QuickRenderSubsystem = GEditor->GetEditorSubsystem<UMovieGraphQuickRenderSubsystem>();
+		if (InSource)
+		{
+			QuickRenderSubsystem->BeginQuickRenderFromSource(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get(), *InSource);
+		}
+		else
+		{
+			QuickRenderSubsystem->BeginQuickRender(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get());
+		}
+	}
+}
+
+void FMoviePipelineQuickRenderMenu::AddQuickRenderOptionsSections(UToolMenu* InMenu, const bool bOutputOnlyInQuickRenderButtonMode, const IMovieGraphQuickRenderSource* InSource)
+{
+	GenerateQuickRenderMenuSection(InMenu, InSource);
+	GenerateQuickRenderConfigurationMenuSection(InMenu);
+	GenerateOutputMenuSection(InMenu, bOutputOnlyInQuickRenderButtonMode, InSource);
+	GenerateSettingsMenuSection(InMenu, InSource);
+}
+
+const IMovieGraphQuickRenderSource* FMoviePipelineQuickRenderMenu::GetRegisteredSource(const IMovieGraphQuickRenderSource* InSource)
+{
+	// A source that has since been unregistered (its module shut down) is gone.
+	if (!InSource)
+	{
+		return nullptr;
+	}
+	IModularFeatures::FScopedLockModularFeatureList ScopedLock;
+	const TArray<IMovieGraphQuickRenderSource*> Sources = IModularFeatures::Get().GetModularFeatureImplementations<IMovieGraphQuickRenderSource>(IMovieGraphQuickRenderSource::GetModularFeatureName());
+	return Sources.Contains(InSource) ? InSource : nullptr;
+}
+
+void FMoviePipelineQuickRenderMenu::GetQuickRenderModeText(EMovieGraphQuickRenderMode InMode, const IMovieGraphQuickRenderSource* InSource, FText& OutLabel, FText& OutToolTip)
+{
+	const IMovieGraphQuickRenderSource* Source = GetRegisteredSource(InSource);
+	if (Source && Source->GetModeText(InMode, OutLabel, OutToolTip))
+	{
+		return;
+	}
+	const UEnum* ModeEnum = StaticEnum<EMovieGraphQuickRenderMode>();
+	const int32 ValueIndex = ModeEnum->GetIndexByValue(static_cast<int64>(InMode));
+	OutLabel = ModeEnum->GetDisplayNameTextByIndex(ValueIndex);
+	OutToolTip = ModeEnum->GetToolTipTextByIndex(ValueIndex);
+}
+
 TSharedRef<SWidget> FMoviePipelineQuickRenderMenu::GenerateQuickRenderOptionsMenu()
 {
 	static const FName MenuName("MoviePipeline.QuickRenderOptionsMenu");
@@ -159,10 +210,8 @@ TSharedRef<SWidget> FMoviePipelineQuickRenderMenu::GenerateQuickRenderOptionsMen
 		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
 
 		GenerateModesMenuSection(Menu);
-		GenerateQuickRenderMenuSection(Menu);
-		GenerateQuickRenderConfigurationMenuSection(Menu);
-		GenerateOutputMenuSection(Menu);
-		GenerateSettingsMenuSection(Menu);
+		constexpr bool bOutputOnlyInQuickRenderButtonMode = true;
+		AddQuickRenderOptionsSections(Menu, bOutputOnlyInQuickRenderButtonMode, nullptr);
 	}
 	
 	return UToolMenus::Get()->GenerateWidget(MenuName, FToolMenuContext());
@@ -269,13 +318,17 @@ TSharedRef<SWidget> FMoviePipelineQuickRenderMenu::GenerateQuickRenderSettingsWi
 				SNew(STextBlock)
 				.Text_Lambda([GetQuickRenderMode]()
 				{
-					return StaticEnum<EMovieGraphQuickRenderMode>()->GetDisplayNameTextByValue(static_cast<int64>(GetQuickRenderMode()));
+					FText Label;
+					FText ToolTip;
+					GetQuickRenderModeText(GetQuickRenderMode(), WindowSource, Label, ToolTip);
+					return Label;
 				})
 				.ToolTipText_Lambda([GetQuickRenderMode]()
 				{
-					const UEnum* ModeEnum = StaticEnum<EMovieGraphQuickRenderMode>();
-					
-					return ModeEnum->GetToolTipTextByIndex(ModeEnum->GetIndexByValue(static_cast<int64>(GetQuickRenderMode())));
+					FText Label;
+					FText ToolTip;
+					GetQuickRenderModeText(GetQuickRenderMode(), WindowSource, Label, ToolTip);
+					return ToolTip;
 				})
 			];
 		};
@@ -394,8 +447,16 @@ TSharedRef<SWidget> FMoviePipelineQuickRenderMenu::GenerateQuickRenderSettingsWi
 			// Sync the Setting window's mode to the toolbar mode. This is only done when a render is performed, not when the window is closed.
 			FMoviePipelineQuickRenderUIState::SetQuickRenderMode(FMoviePipelineQuickRenderUIState::GetWindowQuickRenderMode());
 			
+			// The source of the editor whose button or menu opened the window, which renders in place of the current sequence.
 			UMovieGraphQuickRenderSubsystem* QuickRenderSubsystem = GEditor->GetEditorSubsystem<UMovieGraphQuickRenderSubsystem>();
-			QuickRenderSubsystem->BeginQuickRender(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get());
+			if (const IMovieGraphQuickRenderSource* Source = GetRegisteredSource(WindowSource))
+			{
+				QuickRenderSubsystem->BeginQuickRenderFromSource(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get(), *Source);
+			}
+			else
+			{
+				QuickRenderSubsystem->BeginQuickRender(FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), QuickRenderModeSettings.Get());
+			}
 			
 			return FReply::Handled();
 		}),
@@ -465,18 +526,16 @@ void FMoviePipelineQuickRenderMenu::GenerateModesMenuSection(UToolMenu* InMenu)
 		EMovieGraphQuickRenderButtonMode::QuickRender);
 }
 
-void FMoviePipelineQuickRenderMenu::GenerateQuickRenderMenuSection(UToolMenu* InMenu)
+void FMoviePipelineQuickRenderMenu::GenerateQuickRenderMenuSection(UToolMenu* InMenu, const IMovieGraphQuickRenderSource* InSource)
 {
 	FToolMenuSection& Section = InMenu->AddSection("MoviePipelineQuickRenderType", LOCTEXT("QuickRenderType", "Quick Render"));
 
-	auto AddQuickRenderModeAction = [&Section](const FName& InName, EMovieGraphQuickRenderMode CheckedValue)
+	auto AddQuickRenderModeAction = [&Section, InSource](const FName& InName, EMovieGraphQuickRenderMode CheckedValue)
 	{
-		const UEnum* ModeEnum = StaticEnum<EMovieGraphQuickRenderMode>();
-		const int32 ValueIndex = ModeEnum->GetIndexByValue(static_cast<int64>(CheckedValue));
-		
-		const FText ActionTooltip = ModeEnum->GetToolTipTextByIndex(ValueIndex);
-		const FText ActionLabel = ModeEnum->GetDisplayNameTextByIndex(ValueIndex);
-		
+		FText ActionLabel;
+		FText ActionTooltip;
+		GetQuickRenderModeText(CheckedValue, InSource, ActionLabel, ActionTooltip);
+
 		FToolUIAction NewAction;
 		NewAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda([CheckedValue](const FToolMenuContext&)
 		{
@@ -566,17 +625,17 @@ void FMoviePipelineQuickRenderMenu::GenerateQuickRenderConfigurationMenuSection(
 					ViewportFlags.Add(LOCTEXT("QuickRenderConfigMenu_DontApply", "Don't Apply"));
 				}
 				
-				// Generate "Sequencer Frame Range" text
-				const FText SequencerFrameRange = StaticEnum<EMovieGraphQuickRenderFrameRangeType>()->GetDisplayNameTextByValue(static_cast<int64>(QuickRenderModeSettings->FrameRangeType));
+				// Generate "Frame Range" text
+				const FText FrameRange = StaticEnum<EMovieGraphQuickRenderFrameRangeType>()->GetDisplayNameTextByValue(static_cast<int64>(QuickRenderModeSettings->FrameRangeType));
 
 				// TODO: Add in graph variables summary as well (although this might make a summary that's too long in some cases)
 				FText ConfigurationSummaryText = FText::Format(
-					LOCTEXT("QuickRenderConfigurationSummary", "Configuration: <RichTextBlock.BoldHighlight>{0}</>\nAfter Render: {1}\nApply Viewport Look: {2}\nSequencer Frame Range: {3}"),
+					LOCTEXT("QuickRenderConfigurationSummaryFrameRange", "Configuration: <RichTextBlock.BoldHighlight>{0}</>\nAfter Render: {1}\nApply Viewport Look: {2}\nFrame Range: {3}"),
 					{
 						ConfigurationName,
 						AfterRender,
 						FText::Join(LOCTEXT("CommaDelim", ", "), ViewportFlags),
-						SequencerFrameRange,
+						FrameRange,
 					});
 
 				return ConfigurationSummaryText;
@@ -587,16 +646,19 @@ void FMoviePipelineQuickRenderMenu::GenerateQuickRenderConfigurationMenuSection(
 	));
 }
 
-void FMoviePipelineQuickRenderMenu::GenerateOutputMenuSection(UToolMenu* InMenu)
+void FMoviePipelineQuickRenderMenu::GenerateOutputMenuSection(UToolMenu* InMenu, const bool bOnlyInQuickRenderButtonMode, const IMovieGraphQuickRenderSource* InSource)
 {
 	// Only show the section if Quick Render mode is active
 	FToolMenuSection& Section = InMenu->AddSection("MoviePipelineQuickRenderOutput", LOCTEXT("QuickRenderOutput", "Output"));
-	Section.Visibility = TAttribute<EVisibility>::CreateLambda([]() -> EVisibility
+	if (bOnlyInQuickRenderButtonMode)
 	{
-		return (FMoviePipelineQuickRenderUIState::GetQuickRenderButtonMode() == EMovieGraphQuickRenderButtonMode::QuickRender)
-			? EVisibility::Visible
-			: EVisibility::Collapsed;
-	});
+		Section.Visibility = TAttribute<EVisibility>::CreateLambda([]() -> EVisibility
+		{
+			return (FMoviePipelineQuickRenderUIState::GetQuickRenderButtonMode() == EMovieGraphQuickRenderButtonMode::QuickRender)
+				? EVisibility::Visible
+				: EVisibility::Collapsed;
+		});
+	}
 
 	// Menu entry for "Play Last Render"
 	// ---------------------------------
@@ -621,10 +683,10 @@ void FMoviePipelineQuickRenderMenu::GenerateOutputMenuSection(UToolMenu* InMenu)
 	// Menu entry for "Open Output Directory"
 	// --------------------------------------
 	FToolUIAction OpenOutputDirectoryAction;
-	OpenOutputDirectoryAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda([](const FToolMenuContext&)
+	OpenOutputDirectoryAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda([InSource](const FToolMenuContext&)
 	{
 		UMovieGraphQuickRenderSubsystem* QuickRenderSubsystem = GEditor->GetEditorSubsystem<UMovieGraphQuickRenderSubsystem>();
-		QuickRenderSubsystem->OpenOutputDirectory(QuickRenderModeSettings.Get());
+		QuickRenderSubsystem->OpenOutputDirectoryForMode(QuickRenderModeSettings.Get(), FMoviePipelineQuickRenderUIState::GetQuickRenderMode(), GetRegisteredSource(InSource));
 	});
 	OpenOutputDirectoryAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda([](const FToolMenuContext&) { return true; });
 	Section.AddMenuEntry(
@@ -635,7 +697,7 @@ void FMoviePipelineQuickRenderMenu::GenerateOutputMenuSection(UToolMenu* InMenu)
 		OpenOutputDirectoryAction);
 }
 
-void FMoviePipelineQuickRenderMenu::GenerateSettingsMenuSection(UToolMenu* InMenu)
+void FMoviePipelineQuickRenderMenu::GenerateSettingsMenuSection(UToolMenu* InMenu, const IMovieGraphQuickRenderSource* InSource)
 {
 	FToolMenuSection& Section = InMenu->AddSection("MoviePipelineQuickRenderSettings");
 
@@ -663,7 +725,11 @@ void FMoviePipelineQuickRenderMenu::GenerateSettingsMenuSection(UToolMenu* InMen
             EUserInterfaceActionType::ToggleButton);
 
 	FToolUIAction OpenSettingsAction;
-	OpenSettingsAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&FMoviePipelineQuickRenderMenu::OpenQuickRenderSettingsWindow);
+	OpenSettingsAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda([InSource](const FToolMenuContext& InContext)
+	{
+		WindowSource = InSource;
+		OpenQuickRenderSettingsWindow(InContext);
+	});
 	OpenSettingsAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda([](const FToolMenuContext&) { return true; });
 	Section.AddMenuEntry(
 		"QuickRender_OpenSettings",
@@ -700,6 +766,34 @@ void FMoviePipelineQuickRenderMenu::UpdateVariableAssignmentsForCurrentGraph()
 	if (QuickRenderModeSettings->GetConfigurationType() == EMovieGraphQuickRenderConfigurationType::Graph)
 	{
 		MoviePipeline::RefreshVariableAssignments(QuickRenderModeSettings->GraphPreset.LoadSynchronous(), QuickRenderModeSettings->GraphVariableAssignments, QuickRenderModeSettings.Get());
+	}
+}
+
+namespace UE::MovieGraph::QuickRenderMenu
+{
+	void AddOptionsSections(UToolMenu* InMenu, const IMovieGraphQuickRenderSource* InSource)
+	{
+		if (InMenu)
+		{
+			// Another editor's button always Quick Renders, whichever mode the level editor's button is in.
+			constexpr bool bOutputOnlyInQuickRenderButtonMode = false;
+			FMoviePipelineQuickRenderMenu::AddQuickRenderOptionsSections(InMenu, bOutputOnlyInQuickRenderButtonMode, InSource);
+		}
+	}
+
+	void LoadSettings()
+	{
+		FMoviePipelineQuickRenderMenu::LoadQuickRenderSettings();
+	}
+
+	void BeginQuickRender(const IMovieGraphQuickRenderSource* InSource)
+	{
+		FMoviePipelineQuickRenderMenu::BeginQuickRenderFromUI(InSource);
+	}
+
+	FSlateIcon GetQuickRenderModeIcon()
+	{
+		return FMoviePipelineQuickRenderMenu::GetIconForQuickRenderMode(FMoviePipelineQuickRenderUIState::GetQuickRenderMode());
 	}
 }
 

@@ -17,6 +17,7 @@
 #define UE_API MOVIERENDERPIPELINECORE_API
 
 class UMoviePipelinePrimaryConfig;
+class UMovieGraphDataSourceConfig;
 class ULevel;
 class ULevelSequence;
 
@@ -591,6 +592,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Movie Render Pipeline")
 	bool IsUsingBasicConfiguration() const { return ConfigMode == EMoviePipelineConfigMode::Basic; }
 
+	/** Whether this job renders its level sequence (Sequence): true unless DataSource is set, which takes precedence. */
+	bool RendersLevelSequence() const { return DataSource == nullptr; }
+
+	/** The name of what this job renders, for output file names and burn-ins ({sequence_name}): DataSource's source name, or Sequence's asset name. */
+	UE_API FString GetSourceName() const;
+
 	/**
 	 * Gets the basic configuration object, or nullptr if basic configuration has not been set up.
 	 * A non-null Basic config does not imply the Basic config is the config that's in use;
@@ -647,8 +654,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Movie Render Pipeline")
 	UE_API void SetGraphPreset(const UMovieGraphConfig* InGraphPreset, const bool bUpdateVariableAssignments = true);
 
+	/** Sets the level sequence this job renders. A level sequence also clears DataSource, so the job renders the sequence. */
 	UFUNCTION(BlueprintSetter, Category = "Movie Render Pipeline")
 	UE_API void SetSequence(FSoftObjectPath InSequence);
+
+	/**
+	 * Sets what this job renders when it isn't a level sequence. The job keeps the configuration with it, so it is saved and copied with the
+	 * job: a configuration made outside any package moves into the job, and one held elsewhere (by another job, say) is copied.
+	 */
+	UFUNCTION(BlueprintSetter, Category = "Movie Render Pipeline")
+	UE_API void SetDataSource(UMovieGraphDataSourceConfig* InDataSource);
 
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnSequenceSet, UMoviePipelineExecutorJob* Job, ULevelSequence* Sequence);
 
@@ -731,6 +746,13 @@ public:
 	/** Which sequence should this job render? */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, BlueprintSetter = "SetSequence", Category = "Movie Render Pipeline", meta = (AllowedClasses = "/Script/LevelSequence.LevelSequence", DisplayThumbnail = false))
 	FSoftObjectPath Sequence;
+
+	/**
+	 * (Optional) What this job renders when it isn't a level sequence, such as a timeline. When set, it takes precedence over Sequence:
+	 * the graph pipeline renders it with the data source it names, and it renders with a graph or basic configuration only.
+	 */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Instanced, BlueprintSetter = "SetDataSource", Category = "Movie Render Pipeline")
+	TObjectPtr<UMovieGraphDataSourceConfig> DataSource;
 
 	/** Which map should this job render on */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movie Render Pipeline", meta = (AllowedClasses = "/Script/Engine.World", DisplayThumbnail = false))

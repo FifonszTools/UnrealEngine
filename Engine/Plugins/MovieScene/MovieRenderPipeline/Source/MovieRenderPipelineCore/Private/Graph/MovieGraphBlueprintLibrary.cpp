@@ -344,7 +344,7 @@ namespace
 			if (InParams.Job)
 			{
 				LevelName = InParams.Job->Map.GetAssetName();
-				SequenceName = InParams.Job->Sequence.GetAssetName();
+				SequenceName = InParams.Job->GetSourceName();
 			}
 			
 			GeneratedResolveArgs.FilenameArguments.Add(TEXT("level_name"), LevelName);

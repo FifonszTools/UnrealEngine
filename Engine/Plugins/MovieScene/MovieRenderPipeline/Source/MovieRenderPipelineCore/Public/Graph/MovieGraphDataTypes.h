@@ -103,7 +103,8 @@ struct FMovieGraphInitConfig
 	/**
 	* Which class should the UMovieGraphPipeline use to build time ranges from, and
 	* during evaluation, send callbacks about the time actually evaluated so you
-	* can sync with an external source. Defaults to UMovieGraphSequenceDataSource.
+	* can sync with an external source. When unset, the pipeline uses the class the
+	* job's DataSource names, or UMovieGraphSequenceDataSource for a job without one.
 	*/
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movie Graph")
 	TSubclassOf<UMovieGraphDataSourceBase> DataSourceClass;

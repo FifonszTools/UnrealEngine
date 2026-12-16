@@ -311,7 +311,8 @@ namespace UE::MovieRenderPipelineEditor::Private
 			return FText::FromString(InJob->JobName);
 		}
 
-		return InJob->Sequence.IsNull() ? LOCTEXT("NoJobSequence", "None") : FText::FromString(InJob->Sequence.GetAssetName());
+		const FString SourceName = InJob->GetSourceName();
+		return SourceName.IsEmpty() ? LOCTEXT("NoJobSequence", "None") : FText::FromString(SourceName);
 	}
 
 	bool VerifyJobName(const FText& InName, FText& OutErrorMessage)

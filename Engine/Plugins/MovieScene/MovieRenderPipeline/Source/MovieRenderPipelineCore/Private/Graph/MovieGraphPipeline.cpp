@@ -11,6 +11,7 @@
 #include "MovieScene.h"
 #include "Graph/MovieGraphBlueprintLibrary.h"
 #include "Graph/MovieGraphCVarManager.h"
+#include "Graph/MovieGraphDataSourceConfig.h"
 #include "Graph/MovieGraphDataTypes.h"
 #include "Graph/MovieGraphDefaultRenderer.h"
 #include "Graph/MovieGraphFilenameResolveParams.h"
@@ -19,6 +20,7 @@
 #include "Graph/MovieGraphOutputMerger.h"
 #include "Graph/MovieGraphRHIResourceSnapshot.h"
 #include "Graph/MovieGraphRenderLayerSubsystem.h"
+#include "Graph/MovieGraphSequenceDataSource.h"
 #include "Graph/MovieGraphUtils.h"
 #include "Graph/Nodes/MovieGraphCollectionNode.h"
 #include "Graph/Nodes/MovieGraphDebugNode.h"
@@ -142,9 +144,30 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 	InitializationTimeOffset = FDateTime::Now() - FDateTime::UtcNow();
 	CVarManager = MakeShared<UE::MovieGraph::Private::FMovieGraphCVarManager>();
 
-	GraphDataSourceInstance = InitConfig.DataSourceInstance
-		? InitConfig.DataSourceInstance.Get()
-		: NewObject<UMovieGraphDataSourceBase>(this, InitConfig.DataSourceClass);
+	if (InitConfig.DataSourceInstance)
+	{
+		GraphDataSourceInstance = InitConfig.DataSourceInstance.Get();
+	}
+	else
+	{
+		TSubclassOf<UMovieGraphDataSourceBase> DataSourceClass = InitConfig.DataSourceClass;
+		if (!DataSourceClass && CurrentJob->DataSource)
+		{
+			DataSourceClass = CurrentJob->DataSource->GetDataSourceClass();
+		}
+		if (!DataSourceClass && !CurrentJob->DataSource)
+		{
+			DataSourceClass = UMovieGraphSequenceDataSource::StaticClass();
+		}
+		// A job whose DataSource names no class it can create has nothing to render; the sequence data source would render its Sequence instead.
+		if (!DataSourceClass || DataSourceClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			UE_LOGF(LogMovieRenderPipeline, Error, "Job '%ls' has no data source class that can render (%ls).", *CurrentJob->JobName, *GetNameSafe(DataSourceClass.Get()));
+			Shutdown(true);
+			return;
+		}
+		GraphDataSourceInstance = NewObject<UMovieGraphDataSourceBase>(this, DataSourceClass);
+	}
 	check(GraphDataSourceInstance->GetOuter() == this);
 
 	DuplicateJobAndConfiguration();

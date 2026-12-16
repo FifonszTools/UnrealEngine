@@ -63,9 +63,14 @@ bool UMoviePipelineQueueSubsystem::LoadQueue(UMoviePipelineQueue* QueueToLoad, c
 	Queue->SetQueueOrigin(QueueToLoad);
 	Queue->SetIsDirty(false);
 
-	// Update the shot list in case the stored queue being copied is out of date with the sequence
+	// Update the shot list in case the stored queue being copied is out of date with the sequence. A job with a data
+	// source renders that instead, so its shots aren't the sequence's.
 	for (UMoviePipelineExecutorJob* Job : Queue->GetJobs())
 	{
+		if (!Job->RendersLevelSequence())
+		{
+			continue;
+		}
 		if (ULevelSequence* LoadedSequence = Cast<ULevelSequence>(Job->Sequence.TryLoad()))
 		{
 			bool bShotsChanged = false;

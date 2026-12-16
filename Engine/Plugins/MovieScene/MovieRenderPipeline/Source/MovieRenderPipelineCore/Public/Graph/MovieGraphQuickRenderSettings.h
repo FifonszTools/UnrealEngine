@@ -41,7 +41,7 @@ enum class EMovieGraphQuickRenderMode : uint8
 	CurrentSequence,
 
 	/** Renders the level sequence active in Sequencer, but uses the viewport's camera instead (for the entire duration of the render). */
-	UseViewportCameraInSequence,
+	UseViewportCameraInSequence UMETA(DisplayName="Use Viewport Camera"),
 
 	/** Renders a single frame using the current viewport's camera. */
 	CurrentViewport UMETA(DisplayName="Current Viewport (Still)"),
@@ -220,14 +220,14 @@ public:
 	int32 ViewportLookFlags = static_cast<int32>(EMovieGraphQuickRenderViewportLookFlags::None);
 
 	/** The frame range that should be used to render from. Not applicable to modes that only render stills. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", DisplayName="Sequencer Frame Range")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", DisplayName="Frame Range")
 	EMovieGraphQuickRenderFrameRangeType FrameRangeType = EMovieGraphQuickRenderFrameRangeType::PlaybackRange;
 
 	/** Enables/disables the CustomStartFrame property from taking effect. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", meta=(InlineEditConditionToggle))
 	bool bOverride_CustomStartFrame = false;
 
-	/** The frame in the level sequence that the render will begin on. This frame number is inclusive, meaning that this frame will be included in the rendered frames. */
+	/** The frame in the sequence that the render will begin on. This frame number is inclusive, meaning that this frame will be included in the rendered frames. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", meta=(EditCondition="bOverride_CustomStartFrame"))
 	int32 CustomStartFrame = 0;
 
@@ -235,7 +235,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", meta=(InlineEditConditionToggle))
 	bool bOverride_CustomEndFrame = false;
 
-	/** The frame in the level sequence that the render will end on. This frame number is exclusive, meaning that the rendered frames will include the frames up until (but excluding) this frame. */
+	/** The frame in the sequence that the render will end on. This frame number is exclusive, meaning that the rendered frames will include the frames up until (but excluding) this frame. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Quick Render", meta=(EditCondition="bOverride_CustomEndFrame"))
 	int32 CustomEndFrame = 0;
 
