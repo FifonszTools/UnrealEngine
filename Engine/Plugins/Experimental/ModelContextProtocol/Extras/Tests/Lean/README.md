@@ -1,21 +1,51 @@
 # HTTP and MCP verification
 
-Use Lean 4.19.0 and Python 3.9 or later. Run these examples from the directory that contains the runner.
+Use Lean 4.19.0 and Python 3.10 or later. Run these examples from the Lean directory.
 
 ```bash
-uv run --no-project python ./VerifyHttpAndMcp.py
+python3 ./VerifyHttpAndMcp.py
 ```
 
-Use `--lean` to supply a different executable path.
-The runner prints its output directory and uses a new system temporary directory for each run by default.
-Use `--output-directory` to choose the location for compiled modules and generated captures.
-HTTP modules use RFC numbers. MCP modules use protocol revision dates and share the initialization selection model.
+`VerifyHttpAndMcp.py` is the public verification entry point.
+After parsing the command line, a verification run compiles 113 inputs
+sequentially with Lean 4.19.0 and `--trust=0`. The inputs are 92 modules,
+`Checks.lean`, and 20 executable checkers from the current source tree.
+Proofs, 12 inline regression groups, and capture replay share this compilation.
+The five migrated groups cover the original Python regressions.
+
+- `adapter_correspondence_regression` checks agreement between the Python adapters and Lean checkers.
+- `adapter_defect_repair_regression` exercises fixes for adapter and replay defects.
+- `expect_capture_regression` checks Expect capture registration and replay.
+- `native_capture_registration_regression` checks native HTTP capture registration.
+- `rejection_closure_regression` checks rejection evidence and its registration.
+
+The seven additional groups cover runtime replay, CLI behavior, and review findings.
+
+- `complete_runtime_regression` checks complete runtime replay and missing coverage.
+- `live_response_regression` checks live-response handling with controlled fixtures.
+- `list_option_regression` checks repeatable CLI list options and their validation.
+- `partial_mcp_replay_regression` checks partial MCP replay and explicit case selection.
+- `w12_regression` checks trailer grammar, Wave 3 rejection selection, and blank evidence options.
+- `w13_regression` checks that live endpoint targets preserve escapes and explicit empty queries.
+- `w14_regression` checks RFC 9112/3986 origin-form endpoint validation. Both live endpoint flags
+  and direct POST reject malformed URLs before connecting.
+
+The runner defaults to `lean` on PATH. Use `--lean` to choose the executable and
+`--output-directory` (also `--output-dir`) to choose where generated captures go.
+The default generated output directory is retained in system temporary storage.
+The runner removes its separate compilation directory when it exits.
+`--help` prints usage and exits 0. A command-line parse error, including an
+unrecognized `--skip-build`, exits 1 before compilation. Verification exits 0 when the
+requested checks pass and 1 when compilation, an inline regression, or a
+requested verification check fails.
 
 ### Repeatable checks
 
-Run the command above from a clean checkout to compile the proofs and run the synthetic regression checks.
-This run requires Lean and the Python standard library. It does not require a running Unreal instance.
-A failed proof or regression check makes the runner exit with a failure.
+The default command requires Python's standard library and Lean. It checks the
+proofs and runs the inline controls using synthetic inputs and embedded recorded
+HTTP regression fixtures. It reports runtime-dependent coverage that requires
+supplied captures. A failed proof or regression check makes the runner exit
+with a failure.
 
 For runtime checks, capture the exchange from the Unreal build under test and pass the original wire bytes to this runner.
 Record the source changelist, engine build, platform, test filters, and runner arguments with the test results.
@@ -41,15 +71,38 @@ Join filters with `+` to run them in one editor process.
 In a modular editor with engine plugins disabled, use `-ExecCmds="Module Load HTTPServer,Automation RunTests ^System.Online.HttpServer.Wire."` for the HTTPServer suite.
 Check the exported report for the requested tests and their results before replaying the captures.
 Each wire fixture writes the original bytes to `<name>.request.bin` and `<name>.response.bin`.
-Put `task-admission.json` in the MCP capture directory.
+Rejection fixtures whose closure RFC 9112 requires also need `<name>.result.json` with observed `closed`, `eof`, `socket_error`, `request_sha256`, and `response_sha256` values. The lowercase SHA-256 values use the same capture digest as Expect phase evidence and bind the sidecar to its byte files. RFC 9112 requires closure, not a particular observation of it; this adapter accepts a clean EOF (`closed: true`, `eof: true`, and `socket_error: 0`) as sufficient closure evidence. A terminal socket error leaves closure unknown, including when a later read reports EOF, so the adapter rejects it. Regenerate older byte-only or SHA-1 captures.
 
-Replay the fixture checks in one Lean run:
+Supply both capture directories for complete runtime verification. If the
+task admission capture is separate from the MCP capture directory, pass its
+path with `--task-admission-failure-capture`.
 
 ```bash
-uv run --no-project python ./VerifyHttpAndMcp.py --http-fixture-capture-directory ./captures/http --mcp-fixture-capture-directory ./captures/mcp
+python3 ./VerifyHttpAndMcp.py --require-complete-runtime \
+  --http-fixture-capture-directory ./captures/http \
+  --mcp-fixture-capture-directory ./captures/mcp \
+  --task-admission-failure-capture ./Saved/Logs/task-admission.json
 ```
 
-You can supply either directory on its own.
+The explicit path takes precedence over `task-admission.json` in the MCP
+capture directory. If the explicit file is missing, strict replay reports
+`task-admission` as missing. If it is malformed, replay reports the case as
+failed. Both outcomes make strict replay exit nonzero. If the capture is in
+the MCP capture directory, omit the option to use that directory's
+`task-admission.json`.
+
+Complete runtime verification requires the exact registered HTTP and MCP case
+set, including registered families absent from the supplied directories. It
+reports the expected and executed case names and exits nonzero when a case or
+required file is missing, a selection is unknown, or evidence fails validation.
+Each invocation that reaches replay emits one JSON record starting with
+`Runtime case sets` for the requested capture set.
+
+For partial replay, omit `--require-complete-runtime`. Supply either directory
+on its own or repeat `--fixture-case` to select specific cases. Keep each
+selected case's required companion captures and sidecars in its directory.
+Partial replay reports registered coverage that was unavailable or unexecuted.
+
 MCP replay checks the resource, progress, subscription, tool input, Origin rejection, and task captures.
 Tool input replay gets the advertised schema from the captured tools/list exchange.
 Task replay checks the expected result type, poll status, or error for each exchange.
@@ -58,14 +111,64 @@ The rejected duplicate ETag fixture requires an HTTP 500 response.
 For earlier captures, the duplicate ETag fixture checks that Lean detects the repeated field.
 The invalid status fixtures require an HTTP 500 response for unset and out-of-range handler statuses.
 The read error fixtures check invalid `Content-Length` on HEAD and GET. Lean checks HTTP 400, response framing, and the model's closure decision. The Unreal report records connection destruction and zero handler calls.
+The `http-chunk-size-large` fixture separately checks the implementation's decoded chunk-body bound: its oversized declaration receives HTTP 413, which is implementation policy for the supplied bound, and a clean observed close. The closure requirement comes from the request's `close` connection option (RFC 9112 section 9.6), because RFC 9110 section 15.5.14 permits but does not require closure after HTTP 413. It does not assign HTTP 413 to malformed chunk-size lines or trailers, which remain RFC framing cases.
 The header dispatch and HTTP/1.0 Expect fixtures check the complete response and expected body. The Unreal report records the dispatch timing for the split header.
 The response fields fixture checks that `Connection` names `Keep-Alive` when the response sends it.
 The upgrade fixtures check HTTP 426 with a valid protocol list and HTTP 500 when a handler supplies missing or malformed upgrade metadata.
 Review the Unreal automation report for fixture execution and the Lean output for protocol conformance.
 
-To replay a capture directory from one automation test, repeat `--fixture-case` for each case to check.
-Use the capture filename without `.request.bin` or `.response.bin` as the case name.
-Keep any reference captures used by the selected cases in the same directory.
+To replay a capture directory from one automation test, repeat `--fixture-case`
+for each case to check. Start with the capture filename without `.request.bin`
+or `.response.bin`. Add each separately registered Wave 3 check listed below
+for the full replay of that exchange. Keep reference captures and required
+evidence in the same directory.
+
+### Native HTTP capture replay
+
+Keep the original request, response, and `result.json` files in the same capture directory.
+The runner checks each selected sidecar's SHA-256 values before it passes the observed connection state to Lean.
+```bash
+uv run --no-project python ./VerifyHttpAndMcp.py --http-fixture-capture-directory ../native-replay/captures
+```
+
+The native adapters check chunk extensions, transfer coding, exact request fields, field octets, request-line length, and pipeline response order.
+The noncanonical sender-field capture records invalid authentication whitespace.
+Its replay passes when Lean detects that violation.
+
+### Wave 3 MCP capture replay
+
+For an explicit MCP18 selection, select the basename `mcp18-<revision>-<case>`
+for the HTTP exchange and add `--fixture-case` again for each suffix in its
+table cell. Append each suffix to the same basename. A cell marked `base only`
+has no additional registered checks. MCP25 and MCP32 cases use their basenames.
+Keep the captured tool descriptor JSON alongside MCP25 tools/call captures.
+
+| MCP18 case | 2024-11-05 | 2025-06-18 | 2025-11-25 | 2026-07-28 |
+| --- | --- | --- | --- | --- |
+| `array-body` | `-rejection` | `-protocol`, `-rejection` | `-protocol`, `-rejection` | `-protocol`, `-rejection` |
+| `boolean-id` | `-rejection` | `-rejection` | `-rejection` | `-rejection` |
+| `ctrl-array-params` | base only | base only | base only | base only |
+| `ctrl-posted-response` | `-protocol`, `-rejection` | `-protocol` | `-protocol` | `-protocol`, `-rejection` |
+| `invalid-json` | `-rejection` | `-rejection` | `-rejection` | `-rejection` |
+| `missing-method-string-id` | `-rejection` | `-rejection` | `-rejection` | `-rejection` |
+| `wrong-jsonrpc-int-id` | `-rejection` | `-rejection` | `-rejection` | `-rejection` |
+
+The `-protocol` check runs the MCP HTTP reply checker. The `-rejection` check
+requires `<basename>.rejection.json`, matches its contents to the wire bodies,
+and binds its version to the registered fixture revision and the recorded
+`Mcp-Protocol-Version` header. For explicit replay, the sidecar check runs when
+you select the `-rejection` case. With no explicit selection, replay includes the
+registered companions of recorded exchanges. Complete runtime replay requires
+every registered case.
+
+```bash
+python3 ./VerifyHttpAndMcp.py --mcp-fixture-capture-directory ./captures/wave3 \
+  --fixture-case mcp18-2025-06-18-array-body \
+  --fixture-case mcp18-2025-06-18-array-body-protocol \
+  --fixture-case mcp18-2025-06-18-array-body-rejection
+```
+
+### Other MCP fixture replay
 
 The MCP method fixtures use `mcp-get` and `mcp-options` as the control capture names.
 The `-precondition` captures add `If-None-Match: *` to the same requests.
@@ -121,12 +224,19 @@ This mode assumes the server has no other immediate final status.
 
 Add `--http-expect-reply-capture` to check the response bytes received before the client sent content.
 Supply a complete request head with `Expect: 100-continue` and pending content.
+The phase check validates server reply timing from received request prefixes. Use the complete-request sender checker to enforce the client's content obligation.
 The request capture can include a chunk-size line or an incomplete chunk extension.
 The response capture must include a complete HTTP 100 or final response head.
 The checker validates every informational and final response head.
 The capture can end after that head, including when Content-Length declares pending content.
 The capture tool must record that the response arrived before the client sent content.
 The Lean checker validates response bytes using that recorded order.
+
+Use `--http-expect-reply-capture` only with `--http-expect-phase-evidence`; a response byte file alone is not evidence that it arrived before content.
+The evidence is ASCII `expect-phase-v1`: its first two records are lowercase SHA-256 values for the supplied request and response bytes, followed by ordered `send request-head`, `send request-framing`, `send request-content`, and `receive response-head` ranges. The public CLI computes and compares those hashes before it invokes Lean; Lean validates the ordered events and HTTP heads, and does not claim to bind digests itself.
+The checker rejects missing, gapped, late, malformed, mixed content/framing, or unobserved response phases; the ranges cover both complete byte files. Chunk framing does not count as decoded content. An Expect capture holds one request: bytes after a complete chunked request, bytes beyond the declared `Content-Length`, and undeterminable framing are rejected. Use the exchange checker for pipelined requests. Phase evidence keeps the byte-only adapter's request-target, Host, and Expect grammar checks.
+The HTTPServer `System.Online.HttpServer.Wire` test `captures ordered Expect replies before decoded request content` records a positive chunk-size line, split chunk metadata, and an empty final chunk using the existing `HttpWireCaptureDirectory` control. For split metadata, it checks that the server socket holds the first fragment and that the connection reads it all, without dispatch, before the client sends the second fragment.
+Fixture replay registers any present Expect capture. A selected old capture without its phase file fails with a regeneration diagnostic, while an unselected old capture does not block another selected replay.
 
 The capture starts at the request line and keeps the wire bytes, including CRLF.
 The checker requires one complete request. It rejects bytes that follow the request body.
@@ -198,7 +308,7 @@ Response checks require unquoted decimal seconds for `max-age` and `s-maxage` in
 Use `--http-response-check-cache-recommendations` with `--http-response-capture` to check RFC 9111 sender recommendations.
 This option checks for `no-store` with `must-understand` and quoted field lists for qualified `no-cache` and `private`.
 The request, response, and exchange checkers validate the `Trailer` field as a list of field names.
-Complete sender captures permit `ETag` and `Accept-Ranges` trailers under RFC 9110, and digest trailers under RFC 9530.
+Complete sender captures permit `ETag`, `Accept-Ranges`, `Content-Digest`, and `Repr-Digest` trailers. The three list-based fields can repeat.
 ETag trailer values must use entity-tag syntax. Accept-Ranges header and trailer values must use nonempty token lists.
 The complete header and trailer sections must contain at most one ETag field.
 Open MCP captures validate complete chunk-size lines and validate trailers when the captured message ends.
@@ -308,6 +418,11 @@ uv run --no-project python ./VerifyHttpAndMcp.py --discovery-endpoint http://127
 ```
 
 The endpoint must support `2026-07-28`. The check sends a read-only `server/discover` request.
+Both live endpoint options require an absolute HTTP or HTTPS URL with a host and no userinfo or fragment.
+Use a registered name, IPv4 address, or bracketed IPv6 address. An omitted or empty port uses the scheme default. A numeric port must be in 1..65535.
+The runner validates the RFC 9112 origin-form path and query before connecting. Each percent escape needs two hexadecimal digits.
+Accepted targets preserve escapes and the query delimiter byte for byte.
+For example, `http://example.test/mcp?` sends `/mcp?`, `http://example.test?` sends `/?`, and `/mcp%25` keeps its percent escape.
 Lean validates the response envelope, request ID, result fields, and presence of the request version in the advertised list.
 The runner saves the response bytes as `DiscoveryResponse.body` in the output directory.
 Add `--discovery-expect-no-logging` to require discovery to omit the deprecated `logging` capability.
@@ -504,9 +619,9 @@ The check requires both the status and the correlated error code.
 Use `--mcp-http-check-origin` to check the Origin policy and CORS response fields for that exchange.
 List the permitted Origin values for the capture with `--mcp-http-allowed-origin`. Omit the list for a policy that permits no Origin values.
 Use `--mcp-http-compare-origin-tuples` to compare bare HTTP and HTTPS origins by scheme, host, and effective port.
+For Origin checks, supply a complete response from an endpoint that echoes permitted Origin values.
+For the two MCP 2025 revisions, the Origin check requires a reply to a permitted Origin to expose any issued `Mcp-Session-Id`.
 Use `--mcp-local-listener-log` with an isolated Unreal log for a locally run server. Lean checks every recorded HttpServer listener creation for a numeric loopback address and a bound port.
-Use this mode with a complete response from an endpoint that echoes permitted Origin values.
-For the two MCP 2025 revisions, this mode checks that a reply to a permitted Origin exposes any issued `Mcp-Session-Id`.
 Add `--mcp-http-expect-preflight-approval` for an OPTIONS exchange that must permit the requested method and headers.
 The checker uses CORS-safelisted methods and explicit method and header permissions.
 Use `--mcp-http-check-task-advertisement` for a `server/discover` capture from a server that supports Tasks.
@@ -592,7 +707,7 @@ This option checks the recommended name syntax and case-sensitive uniqueness wit
 Set `--mcp-list-check-icon-sizes` in MCP `2025-11-25` or `2026-07-28` to check that each supplied icon size uses `WxH` or `any`.
 Use `--mcp-tool-catalogue-capture` or `--mcp-resource-catalogue-capture` to check cursor continuation across all pages in any of the four modeled revisions.
 For MCP 2026-07-28, add `--mcp-tool-catalogue-repeat-capture` to compare tool names and order across two complete reads.
-Use `--mcp-tool-catalogue-independence-directory` to compare the tool sets in `first-before.json`, `second.json`, and `first-after.json`.
+For MCP `2026-07-28`, use `--mcp-tool-catalogue-independence-directory` to compare the tool sets in `first-before.json`, `second.json`, and `first-after.json`.
 Read the first and last catalogues on one connection with another request between them.
 Read the second catalogue on a different connection.
 Use the same authorization for all three reads and record the connection and request sequence separately.
