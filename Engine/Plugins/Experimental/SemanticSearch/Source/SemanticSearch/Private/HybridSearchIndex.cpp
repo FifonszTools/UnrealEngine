@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "HybridSearchIndex.h"
+#include "AssetSearchCache.h"
 #include "SearchCacheCollection.h"
 #include "UObject/SoftObjectPath.h"
 
@@ -68,6 +69,7 @@ struct FMutationAddQuantized
 	FIoHash PackageHash;
 	uint32 IndexId;
 	FSearchCacheSessionPtr Session;
+	int64 AssetID = INDEX_NONE;
 };
 
 struct FMutationAddQuantizedBatch
@@ -1035,18 +1037,28 @@ void FHybridSearchIndex::AddQuantized(FAssetData Asset, TArray<uint8> Codes, FSt
 
 void FHybridSearchIndex::AddQuantizedBatch(TArray<FQuantizedAssetRecord> Records, uint32 InIndexId)
 {
+	AddQuantizedBatchWithIDs(MoveTemp(Records), InIndexId, {});
+}
+
+void FHybridSearchIndex::AddQuantizedBatchWithIDs(
+	TArray<FQuantizedAssetRecord> Records,
+	uint32 InIndexId,
+	TConstArrayView<int64> AssetIDs)
+{
 	if (InIndexId != GetIndexId() || Records.IsEmpty())
 	{
 		return;
 	}
 
+	check(AssetIDs.IsEmpty() || AssetIDs.Num() == Records.Num());
 	FMutationAddQuantizedBatch Batch;
 	Batch.Records.Reserve(Records.Num());
-	for (FQuantizedAssetRecord& Record : Records)
+	for (int32 Slot = 0; Slot < Records.Num(); ++Slot)
 	{
+		FQuantizedAssetRecord& Record = Records[Slot];
 		AppendUserAssetTags(Record.Asset, Record.Keywords);
 		Batch.Records.Add(FMutationAddQuantized{MoveTemp(Record.Asset), MoveTemp(Record.Codes), MoveTemp(Record.Caption),
-			MoveTemp(Record.Keywords), Record.PackageHash, InIndexId, nullptr});
+			MoveTemp(Record.Keywords), Record.PackageHash, InIndexId, nullptr, AssetIDs.IsEmpty() ? INDEX_NONE : AssetIDs[Slot]});
 	}
 	QueueData->QueuedBatches.fetch_add(1, std::memory_order_relaxed);
 	QueueData->PendingMutations.Enqueue(FPendingMutation(TInPlaceType<FMutationAddQuantizedBatch>{}, MoveTemp(Batch)));
@@ -3255,14 +3267,24 @@ void FHybridSearchIndex::InitializeDiskCache()
 	}
 }
 
-void FHybridSearchIndex::CacheRecord(const FAssetData& Asset, TConstArrayView<float> Embedding, TConstArrayView<uint8> Codes,
-	FStringView Caption, TConstArrayView<FString> Keywords, const FIoHash& PackageHash, TOptional<TArray<uint8>> Text)
+[[nodiscard]] static FAssetSearchCacheRecord PrepareCacheRecord(const FAssetData& Asset, const FIoHash& PackageHash, int64 AssetID = INDEX_NONE)
 {
-	const int64 ID = GetAssetIndexID(Asset);
 	FAssetSearchCacheRecord Record;
-	Record.ID = ID;
 	Record.AssetPath = Asset.GetObjectPathString();
+	Record.ID = AssetID == INDEX_NONE ? GetAssetIndexID(Record.AssetPath) : AssetID;
 	Record.PackageHash = PackageHash;
+	return Record;
+}
+
+void FHybridSearchIndex::CacheRecord(
+	const FAssetData& Asset,
+	FAssetSearchCacheRecord Record,
+	TConstArrayView<float> Embedding,
+	TConstArrayView<uint8> Codes,
+	FStringView Caption,
+	TConstArrayView<FString> Keywords)
+{
+	const int64 ID = Record.ID;
 	if (!Codes.IsEmpty())
 	{
 		Record.Vector.Append(Codes);
@@ -3276,17 +3298,14 @@ void FHybridSearchIndex::CacheRecord(const FAssetData& Asset, TConstArrayView<fl
 		Record.Vector.Append(reinterpret_cast<const uint8*>(Embedding.GetData()), Embedding.Num() * sizeof(float));
 	}
 
-	if (IsHybridEnabled())
+	// Hybrid search may have been toggled since this batch prepared its documents.
+	if (!IsHybridEnabled())
 	{
-		// A caller that built its document while hybrid search was off passes an empty one.
-		if (Text && !Text->IsEmpty())
-		{
-			Record.Text = MoveTemp(*Text);
-		}
-		else
-		{
-			Record.Text = FBM25Index::BuildDocument(Record.AssetPath, Caption, Keywords);
-		}
+		Record.Text.Reset();
+	}
+	else if (Record.Text.IsEmpty())
+	{
+		Record.Text = FBM25Index::BuildDocument(Record.AssetPath, Caption, Keywords);
 	}
 
 	if (AssetCache && !AssetCache->Put(Record))
@@ -3305,7 +3324,7 @@ void FHybridSearchIndex::CacheRecord(const FAssetData& Asset, TConstArrayView<fl
 	if (ActiveVisibilityFilter)
 	{
 		// Registry snapshots include metadata updates without querying live UObjects on the worker.
-		const FAssetData CurrentAsset = IAssetRegistry::GetChecked().GetAssetByObjectPath(GetCachedAssetPath(Record.AssetPath), true);
+		const FAssetData CurrentAsset = IAssetRegistry::GetChecked().GetAssetByObjectPath(Asset.GetSoftObjectPath(), true);
 		bVisible = CurrentAsset.IsValid() && ActiveVisibilityFilter->IsVisible(CurrentAsset);
 		PendingVisibilityUpdates.Add(ID, bVisible);
 	}
@@ -3360,14 +3379,14 @@ void FHybridSearchIndex::AddDirect(const FAssetData& Asset, TConstArrayView<floa
 		EnsureInitialized(Embedding.Num());
 	}
 
-	CacheRecord(Asset, Embedding, {}, Caption, Keywords, PackageHash);
+	CacheRecord(Asset, PrepareCacheRecord(Asset, PackageHash), Embedding, {}, Caption, Keywords);
 }
 
 void FHybridSearchIndex::AddQuantizedDirect(const FAssetData& Asset, TConstArrayView<uint8> QuantizedCodes,
 	FStringView Caption, TConstArrayView<FString> Keywords, const FIoHash& PackageHash)
 {
 	check(VectorIndex && VectorIndex->SupportsQuantization() && VectorIndex->IsTrained());
-	CacheRecord(Asset, {}, QuantizedCodes, Caption, Keywords, PackageHash);
+	CacheRecord(Asset, PrepareCacheRecord(Asset, PackageHash), {}, QuantizedCodes, Caption, Keywords);
 }
 
 void FHybridSearchIndex::AddQuantizedBatchDirect(TArrayView<FMutationAddQuantized> Records)
@@ -3401,17 +3420,19 @@ void FHybridSearchIndex::AddQuantizedBatchDirect(TArrayView<FMutationAddQuantize
 
 	const bool bHybridEnabled = IsHybridEnabled();
 	TArray<int64> IDs;
-	TArray<TArray<uint8>> Texts;
+	TArray<FAssetSearchCacheRecord> Prepared;
 	IDs.SetNumUninitialized(Current.Num());
-	Texts.SetNum(Current.Num());
+	Prepared.SetNum(Current.Num());
 	ParallelFor(TEXT("SemanticSearch.BuildQuantizedBatch"), Current.Num(), 64,
-		[&Current, &IDs, &Texts, bHybridEnabled](int32 Slot)
+		[&Current, &IDs, &Prepared, bHybridEnabled](int32 Slot)
 		{
 			const FMutationAddQuantized& Record = *Current[Slot];
-			IDs[Slot] = GetAssetIndexID(Record.Asset);
+			FAssetSearchCacheRecord& Entry = Prepared[Slot];
+			Entry = PrepareCacheRecord(Record.Asset, Record.PackageHash, Record.AssetID);
+			IDs[Slot] = Entry.ID;
 			if (bHybridEnabled)
 			{
-				Texts[Slot] = FBM25Index::BuildDocument(Record.Asset.GetObjectPathString(), Record.Caption, Record.Keywords);
+				Entry.Text = FBM25Index::BuildDocument(Entry.AssetPath, Record.Caption, Record.Keywords);
 			}
 		}, EParallelForFlags::BackgroundPriority);
 
@@ -3436,7 +3457,7 @@ void FHybridSearchIndex::AddQuantizedBatchDirect(TArrayView<FMutationAddQuantize
 		}
 
 		ReadCachedRecords(*AssetCache, IDs,
-			[&SlotByID, &Current, &Texts, &Unchanged](TArray<FAssetSearchCacheRecord>& CachedRecords)
+			[&SlotByID, &Current, &Prepared, &Unchanged](TArray<FAssetSearchCacheRecord>& CachedRecords)
 			{
 				for (const FAssetSearchCacheRecord& Cached : CachedRecords)
 				{
@@ -3447,7 +3468,7 @@ void FHybridSearchIndex::AddQuantizedBatchDirect(TArrayView<FMutationAddQuantize
 						Unchanged[*Slot] = !Cached.bPermanentFailure
 							&& Cached.PackageHash == Record.PackageHash
 							&& Cached.Vector == Record.QuantizedCodes
-							&& Cached.Text == Texts[*Slot];
+							&& Cached.Text == Prepared[*Slot].Text;
 					}
 				}
 			}, QueueData->bShutdownRequested);
@@ -3509,7 +3530,7 @@ void FHybridSearchIndex::AddQuantizedBatchDirect(TArrayView<FMutationAddQuantize
 			&& IAssetRegistry::GetChecked().GetAssetByObjectPath(Record.Asset.GetSoftObjectPath(), true).IsValid())
 		{
 			// A record for an asset removed while it waited in a batch must not restore the asset's cache entry.
-			CacheRecord(Record.Asset, {}, Record.QuantizedCodes, Record.Caption, Record.Keywords, Record.PackageHash, MoveTemp(Texts[Slot]));
+			CacheRecord(Record.Asset, MoveTemp(Prepared[Slot]), {}, Record.QuantizedCodes, Record.Caption, Record.Keywords);
 		}
 	}
 }

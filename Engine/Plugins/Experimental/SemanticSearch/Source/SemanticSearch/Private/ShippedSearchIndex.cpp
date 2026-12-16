@@ -983,6 +983,8 @@ static void AddShippedIndex(int32 ExpectedDimension)
 	constexpr int32 MaxBatchRecords = 1024;
 	TArray<FQuantizedAssetRecord> Batch;
 	Batch.Reserve(MaxBatchRecords);
+	TArray<int64> BatchIDs;
+	BatchIDs.Reserve(MaxBatchRecords);
 	int32 CorruptRecord = INDEX_NONE;
 	for (int32 RecordIndex = 0; RecordIndex < NumRecords; ++RecordIndex)
 	{
@@ -1020,19 +1022,21 @@ static void AddShippedIndex(int32 ExpectedDimension)
 
 		const int64 AssetID = GetAssetIndexID(Asset);
 		AddedRecords.Emplace(AssetID, RecordIndex);
+		BatchIDs.Add(AssetID);
 		Added.PackageHash = GetPackageSavedHash(Asset.PackageName);
 		Added.Asset = MoveTemp(Asset);
 		if (Batch.Num() == MaxBatchRecords)
 		{
-			Index.AddQuantizedBatch(MoveTemp(Batch), IndexId);
+			Index.AddQuantizedBatchWithIDs(MoveTemp(Batch), IndexId, BatchIDs);
 			Batch.Reset(MaxBatchRecords);
+			BatchIDs.Reset();
 		}
 	}
 	if (CorruptRecord != INDEX_NONE)
 	{
 		UE_LOGF(LogSemanticSearch, Warning, "Shipped index %ls is corrupt from record %d on; only the records before it are added", *Path, CorruptRecord);
 	}
-	Index.AddQuantizedBatch(MoveTemp(Batch), IndexId);
+	Index.AddQuantizedBatchWithIDs(MoveTemp(Batch), IndexId, BatchIDs);
 	Index.ShrinkAfterBulkAdd();
 
 	CaptionLookup->TextBlocks = Reader->GetTextBlocks();

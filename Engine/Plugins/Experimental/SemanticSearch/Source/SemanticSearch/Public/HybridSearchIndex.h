@@ -88,6 +88,7 @@ struct FQuantizedAssetRecord
 class FAssetVisibilityFilter;
 class FSearchCacheCollection;
 struct FAssetSearchCacheMetadata;
+struct FAssetSearchCacheRecord;
 struct FSearchCacheSession;
 namespace Private { class FSemanticSearchModule; }
 class FBM25Index;
@@ -141,6 +142,8 @@ public:
 	 * callback never wait for queue space.
 	 */
 	SEMANTICSEARCH_API void AddQuantizedBatch(TArray<FQuantizedAssetRecord> Records, uint32 IndexId);
+
+	UE_INTERNAL void AddQuantizedBatchWithIDs(TArray<FQuantizedAssetRecord> Records, uint32 IndexId, TConstArrayView<int64> AssetIDs);
 
 	/**
 	 * Queue after the last batch of a bulk add to compact the text postings it staged and trim vector capacity.
@@ -361,9 +364,13 @@ private:
 	void LoadResidentBatch();
 	void LoadCachedAssets(TConstArrayView<int64> IDs);
 	void RemoveResidentAssets(TConstArrayView<int64> IDs);
-	/** Text is the BM25 document when the caller already built it from Caption and Keywords; used only while hybrid search is on. */
-	void CacheRecord(const FAssetData& Asset, TConstArrayView<float> Embedding, TConstArrayView<uint8> Codes,
-		FStringView Caption, TConstArrayView<FString> Keywords, const FIoHash& PackageHash, TOptional<TArray<uint8>> Text = {});
+	void CacheRecord(
+		const FAssetData& Asset,
+		FAssetSearchCacheRecord Record,
+		TConstArrayView<float> Embedding,
+		TConstArrayView<uint8> Codes,
+		FStringView Caption,
+		TConstArrayView<FString> Keywords);
 	bool IsCached(int64 ID) const;
 	/** A visibility refresh or cache load is underway or about to start; it loads visible cached records and then shrinks. */
 	bool IsResidentLoadPending() const;
