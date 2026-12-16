@@ -94,6 +94,7 @@ export class FileServer {
       tooLarge,
       pageStopped: this.deps.clients.isStopped(page),
       lateRange: read.entry.late === true && read.ask.kind === "range" && !this.deps.clients.release(page).released,
+      heldRange: read.ask.kind === "range" && this.deps.clients.loadsHeld(page),
     });
   }
 

@@ -97,6 +97,8 @@ export interface SourceFacts {
   readonly pageStopped: boolean;
   /** A range of a late file before this page released its late files: the whole file loads later. */
   readonly lateRange: boolean;
+  /** A range from a page that holds its prefetch (`hold-loads`): the whole file loads once the page says so. */
+  readonly heldRange: boolean;
 }
 
 export type Source = "refuse" | "load" | "network" | "new-load";
@@ -109,6 +111,7 @@ const SOURCE_RULES: readonly (readonly [string, (f: SourceFacts) => boolean, Sou
   ["the worker does not store files this large", (f) => f.tooLarge, "network"],
   ["a stopped page starts no load", (f) => f.pageStopped, "network"],
   ["a late file's early range", (f) => f.lateRange, "network"],
+  ["a range while the page holds its prefetch", (f) => f.heldRange, "network"],
   ["otherwise its one whole-file load starts", () => true, "new-load"],
 ];
 

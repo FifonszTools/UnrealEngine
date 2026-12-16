@@ -6,7 +6,12 @@ export type PageToWorker =
   | { readonly type: "bind"; readonly files: readonly CacheEntry[] }
   /** Take control of this tab now instead of on the next load. */
   | { readonly type: "claim" }
-  /** Start downloading the files every tier needs. */
+  /**
+   * This page holds its `prefetch` for now (it has more urgent files of its own on the link): until that `prefetch`
+   * arrives, a ranged read of a file with no load yet goes to the network and starts no whole-file load.
+   */
+  | { readonly type: "hold-loads" }
+  /** Start downloading the files every tier needs. Ends a `hold-loads`. */
   | { readonly type: "prefetch" }
   /** Start downloading the files of the tier the page picked; a second one means the renderer fell back. */
   | { readonly type: "prefetch-tier"; readonly tier: Tier }

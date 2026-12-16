@@ -61,6 +61,7 @@ export const inScopeFolder = (pageUrl: string, scope: string): boolean => new UR
 const MESSAGE_TYPES: ReadonlySet<string> = new Set<PageToWorker["type"]>([
   "bind",
   "claim",
+  "hold-loads",
   "prefetch",
   "prefetch-tier",
   "prefetch-late",
@@ -82,6 +83,8 @@ export class Clients {
   private readonly windows = new Set<string>();
   private readonly stopped = new Set<string>();
   private readonly releases = new Map<string, Release>();
+  /** Pages that sent `hold-loads` and no `prefetch` yet. Not saved: a restarted worker starts loads as usual. */
+  private readonly holding = new Set<string>();
 
   private readonly scope: string;
 
@@ -154,12 +157,26 @@ export class Clients {
     this.releases.set(page, release);
   }
 
+  /** The page's `hold-loads` (true) and the `prefetch` that ends it (false). */
+  holdLoads(page: string, held: boolean): void {
+    if (held) {
+      this.holding.add(page);
+    } else {
+      this.holding.delete(page);
+    }
+  }
+
+  loadsHeld(page: string): boolean {
+    return this.holding.has(page);
+  }
+
   /** Drops the bindings of pages that are gone. Returns their ids, so their saved bindings can go too. */
   dropGone(live: ReadonlySet<string>): string[] {
     const gone = [...this.bound.keys()].filter((id) => !live.has(id));
     for (const id of gone) {
       this.bound.delete(id);
       this.releases.delete(id);
+      this.holding.delete(id);
     }
     return gone;
   }

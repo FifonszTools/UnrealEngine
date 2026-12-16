@@ -79,16 +79,21 @@ export class DataCache {
       return Promise.resolve();
     }
     this.clients.sawWindow(sender.id);
+    if (message.type === "hold-loads") {
+      this.clients.holdLoads(sender.id, true); // until this page's `prefetch`
+      return Promise.resolve();
+    }
     return this.handle(sender, message);
   }
 
-  private handle(sender: PageClient, message: PageToWorker): Promise<void> {
+  private handle(sender: PageClient, message: Exclude<PageToWorker, { type: "hold-loads" }>): Promise<void> {
     switch (message.type) {
       case "bind":
         return this.bind(sender.id, message.files);
       case "claim":
         return this.claim(sender.id);
       case "prefetch":
+        this.clients.holdLoads(sender.id, false);
         return this.prefetcher.startup(sender.id);
       case "prefetch-tier":
         return this.prefetcher.tier(sender.id, message.tier);

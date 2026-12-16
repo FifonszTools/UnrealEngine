@@ -123,6 +123,7 @@ const fresh: SourceFacts = {
   tooLarge: false,
   pageStopped: false,
   lateRange: false,
+  heldRange: false,
 };
 
 const SOURCES: [string, Partial<SourceFacts>, string][] = [
@@ -150,6 +151,8 @@ const SOURCES: [string, Partial<SourceFacts>, string][] = [
   ],
   ["a stopped page starts no load", { pageStopped: true }, "network"],
   ["a late file's range before the release", { lateRange: true }, "network"],
+  ["a range while the page holds its prefetch", { heldRange: true }, "network"],
+  ["a held page's range still joins a load that is running", { heldRange: true, load: "downloading" }, "load"],
   ["anything else starts its whole-file load", {}, "new-load"],
 ];
 

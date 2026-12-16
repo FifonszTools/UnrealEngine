@@ -305,6 +305,24 @@ test("a late file's range before the release is a network range; after it, the w
   );
 });
 
+test("a page that holds its prefetch: ranges are network ranges and start no load until its prefetch", async () => {
+  const s = await stage([[PAK, bytesOf(100)]]);
+  await s.worker.onMessage(PAGE, { type: "bind", files: s.list });
+  await s.worker.onMessage(PAGE, { type: "hold-loads" });
+  await s.get(PAK, { headers: { Range: "bytes=0-9" } });
+  await s.get(PAK, { headers: { Range: "bytes=20-29" } });
+  assert.deepEqual(
+    gets(s, PAK).map((sent) => sent.range),
+    ["bytes=0-9", "bytes=20-29"],
+  );
+  await s.worker.onMessage(PAGE, { type: "prefetch" });
+  await s.get(PAK, { headers: { Range: "bytes=40-49" } });
+  assert.deepEqual(
+    gets(s, PAK).map((sent) => sent.range),
+    ["bytes=0-9", "bytes=20-29", null],
+  );
+});
+
 test("a stopped page's reads go to the network and store nothing", async () => {
   const s = await stage([[PAK, bytesOf(100)]]);
   await s.worker.onMessage(PAGE, { type: "bind", files: s.list });
