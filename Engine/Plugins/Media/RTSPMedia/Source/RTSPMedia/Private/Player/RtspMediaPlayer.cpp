@@ -16,6 +16,7 @@
 // Media Framework
 #include "IMediaEventSink.h"
 #include "IMediaOptions.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "Async/Async.h"
 
@@ -53,6 +54,18 @@ FTimespan FRtspMediaPlayer::GetTime() const
 {
 	// When using V2 timing the media framework uses the timestamp within the media samples
 	return FTimespan::Zero();
+}
+
+void FRtspMediaPlayer::ReportClientError()
+{
+	if (RtspClient.IsValid() && !bClientErrorReported)
+	{
+		if (const TOptional<FMediaErrorInfo> ClientError = RtspClient->GetError())
+		{
+			bClientErrorReported = true;
+			EventSink.ReceiveMediaError(*ClientError);
+		}
+	}
 }
 
 bool FRtspMediaPlayer::Open(const FString& InUrl, const IMediaOptions* InOptions)
@@ -181,6 +194,7 @@ void FRtspMediaPlayer::HandleOnClientStateChanged(ERtspClientState InNewState, E
 			if (!RtpDecoder.IsValid() || !RtpDecoder->Start())
 			{
 				UE_LOGF(LogRtspMedia, Error, "Failed to start RTP decoder");
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The RTP video decoder could not be started.")));
 				SetState(EMediaState::Error);
 				EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 				// If the decoder fails to start we intentionally close the media source rather than trigger a retry.
@@ -253,6 +267,7 @@ void FRtspMediaPlayer::HandleOnSdpSessionReceived(const FSdpSession& Session)
 		bProvideCpuBufferOption))
 	{
 		UE_LOGF(LogRtspMedia, Error, "Failed to initialise decoder");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The RTP video decoder could not be initialized.")));
 		SetState(EMediaState::Error);
 		EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 		Close();
@@ -290,6 +305,12 @@ void FRtspMediaPlayer::HandleOnDecoderError()
 		const TSharedPtr<FRtspMediaPlayer> Player = WeakSelf.Pin();
 		if (Player.IsValid())
 		{
+			// An error from the decoder of media already closed is not the next open's.
+			if (Player->CurrentState != EMediaState::Closed)
+			{
+				UE_LOGF(LogRtspMedia, Error, "The RTP video decoder reported an error.");
+				Player->EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The RTP video decoder reported an error.")));
+			}
 			Player->HandlePlayerError();
 		}
 	});
@@ -330,6 +351,7 @@ void FRtspMediaPlayer::InitializeClient()
 	UE_LOGF(LogRtspMedia, Verbose, "Initialising RTSP Client");
 
 	RtspClient = MakeUnique<FRtspClient>();
+	bClientErrorReported = false;
 
 	RtspClient->OnSdpSessionReceived.BindSP(this, &FRtspMediaPlayer::HandleOnSdpSessionReceived);
 	RtspClient->OnStateChanged.BindSP(this, &FRtspMediaPlayer::HandleOnClientStateChanged);
@@ -343,6 +365,7 @@ void FRtspMediaPlayer::InitializeClient()
 	}
 	else
 	{
+		ReportClientError();
 		CurrentStatus = EMediaStatus::None;
 		CurrentState = EMediaState::Error;
 		EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
@@ -355,7 +378,8 @@ void FRtspMediaPlayer::HandlePlayerError()
 	{
 		return;
 	}
-	
+
+	ReportClientError();
 	ResetClient();
 	
 	if (bAutoRestart && (MaxRestartAttempts == 0 || RestartAttempts < MaxRestartAttempts))

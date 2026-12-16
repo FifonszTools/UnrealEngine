@@ -29,6 +29,11 @@ FRtspClient::~FRtspClient()
 
 bool FRtspClient::Initialize(const FRtspClientConfiguration& InConfiguration)
 {
+	{
+		FScopeLock Lock(&StateLock);
+		Error.Reset();
+	}
+
 	if (GetState() != ERtspClientState::Disconnected)
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Can only initialize when disconnected");
@@ -40,6 +45,7 @@ bool FRtspClient::Initialize(const FRtspClientConfiguration& InConfiguration)
 	if (!ParseUrl(Url, Host, Port, Path))
 	{
 		UE_LOGF(LogRtspMedia, Error, "Invalid RTSP URL: %ls", *Url);
+		SetError(EMediaErrorCode::InvalidSettings, TEXT("The RTSP URL is not valid."));
 		return false;
 	}
 
@@ -60,6 +66,7 @@ bool FRtspClient::Initialize(const FRtspClientConfiguration& InConfiguration)
 	if (!Thread.IsValid())
 	{
 		UE_LOGF(LogRtspMedia, Error, "Failed to create network thread");
+		SetError(EMediaErrorCode::Unknown, TEXT("The RTSP client thread could not be created."));
 		SetState(ERtspClientState::Error);
 		return false;
 	}
@@ -137,6 +144,7 @@ uint32 FRtspClient::Run()
 	if (!Socket.IsValid())
 	{
 		UE_LOGF(LogRtspMedia, Error, "Failed to create socket");
+		SetError(EMediaErrorCode::Unknown, TEXT("The network socket for the RTSP connection could not be created."));
 		return HandleRunError();
 	}
 
@@ -148,6 +156,7 @@ uint32 FRtspClient::Run()
 	if (SocketSubsystem == nullptr)
 	{
 		UE_LOGF(LogRtspMedia, Error, "Failed to get socket subsystem");
+		SetError(EMediaErrorCode::Unknown, TEXT("No socket subsystem is available for the RTSP connection."));
 		return HandleRunError();
 	}
 
@@ -155,6 +164,7 @@ uint32 FRtspClient::Run()
 	if (AddressInfoResult.ReturnCode != SE_NO_ERROR || AddressInfoResult.Results.IsEmpty())
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Failed to resolve host: %ls", *Host);
+		SetError(EMediaErrorCode::SourceNotFound, TEXT("The host name of the RTSP server could not be resolved."));
 		return HandleRunError();
 	}
 	TSharedRef<FInternetAddr> ServerAddress = AddressInfoResult.Results[0].Address;
@@ -171,6 +181,7 @@ uint32 FRtspClient::Run()
 	if (!bConnected)
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Failed to connect socket for host: %ls", *Host);
+		SetError(EMediaErrorCode::SourceNotFound, TEXT("Could not connect to the RTSP server."));
 		return HandleRunError();
 	}
 
@@ -178,12 +189,14 @@ uint32 FRtspClient::Run()
 	if (!Socket->Wait(ESocketWaitConditions::WaitForWrite, FTimespan::FromSeconds(5.0)))
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Connection timed out for host: %ls", *Host);
+		SetError(EMediaErrorCode::Timeout, TEXT("No connection to the RTSP server within 5 s: check that a server is listening at that address and port."));
 		return HandleRunError();
 	}
 
 	if (Socket->GetConnectionState() != SCS_Connected)
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Connection failed for host: %ls", *Host);
+		SetError(EMediaErrorCode::SourceNotFound, TEXT("The connection to the RTSP server failed: check that a server is listening at that address and port."));
 		return HandleRunError();
 	}
 
@@ -236,6 +249,7 @@ uint32 FRtspClient::Run()
 			const ERtspRequestMethod Method = ExpiredRequest.Request.GetRequestMethod().Get(ERtspRequestMethod::Unknown);
 			FString MethodString = FRtspMessage::RequestMethodToString(Method);
 			UE_LOGF(LogRtspMedia, Error, "%ls request timed out", *MethodString);
+			SetError(EMediaErrorCode::Timeout, FString::Printf(TEXT("The RTSP %s request timed out."), *MethodString));
 			SetState(ERtspClientState::Error);
 		}
 
@@ -284,6 +298,22 @@ const TCHAR* FRtspClient::StateToString(ERtspClientState InState)
 		case ERtspClientState::Playing: return TEXT("Playing");
 		case ERtspClientState::Error: return TEXT("Error");
 		default: return TEXT("Unknown");
+	}
+}
+
+TOptional<FMediaErrorInfo> FRtspClient::GetError() const
+{
+	FScopeLock Lock(&StateLock);
+	return Error;
+}
+
+void FRtspClient::SetError(EMediaErrorCode InCode, const FString& InMessage)
+{
+	FScopeLock Lock(&StateLock);
+	// The first error is the one that stopped the client; later ones come from tearing the connection down.
+	if (!Error.IsSet())
+	{
+		Error.Emplace(InCode, InMessage);
 	}
 }
 
@@ -350,6 +380,7 @@ void FRtspClient::ProcessState()
 			else 
 			{
 				UE_LOGF(LogRtspMedia, Error, "No video tracks in session description");
+				SetError(EMediaErrorCode::UnsupportedMedia, TEXT("The stream has no video track."));
 				SetState(ERtspClientState::Error);
 			}
 			break;
@@ -377,12 +408,14 @@ bool FRtspClient::ProcessIncomingData()
 	if (!bSuccess)
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Failed to receive data from socket");
+		SetError(EMediaErrorCode::Unknown, TEXT("The connection to the RTSP server was lost."));
 		return false;
 	}
 
 	if (BytesRead == 0)
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Connection closed by server");
+		SetError(EMediaErrorCode::Unknown, TEXT("The RTSP server closed the connection."));
 		return false;
 	}
 
@@ -391,6 +424,7 @@ bool FRtspClient::ProcessIncomingData()
 	if (ProcessBuffer.Num() + BytesRead > MaxProcessBufferSize)
 	{
 		UE_LOGF(LogRtspMedia, Error, "Max RTSP process buffer size (%d) exceeded.", MaxProcessBufferSize);
+		SetError(EMediaErrorCode::CorruptMedia, TEXT("The RTSP server sent more than the 64 KB the client can buffer."));
 		ProcessBuffer.Reset();
 		return false;
 	}
@@ -509,6 +543,7 @@ bool FRtspClient::ProcessRtspMessage()
 			return true;
 		// An error occurred during parsing, abort.
 		case ERtspMessageParseResult::Error:
+			SetError(EMediaErrorCode::CorruptMedia, TEXT("A message from the RTSP server could not be read."));
 			return false;
 		// Message was successfully parsed, continue.
 		case ERtspMessageParseResult::Complete:
@@ -521,6 +556,7 @@ bool FRtspClient::ProcessRtspMessage()
 	{
 		case ERtspMessageType::Unknown:
 			UE_LOGF(LogRtspMedia, Error, "Received RTSP message of an unknown type");
+			SetError(EMediaErrorCode::CorruptMedia, TEXT("A message from the RTSP server could not be read."));
 			return false;
 		case ERtspMessageType::Request:
 			return HandleRequest(Message);
@@ -545,7 +581,8 @@ bool FRtspClient::HandleResponse(const FRtspMessage& InResponse)
 
 	if (!ResponseCommandId.IsSet())
 	{
-		UE_LOGF(LogRtspMedia, Warning, "Failed to process RTSP response with missing command ID")
+		UE_LOGF(LogRtspMedia, Warning, "Failed to process RTSP response with missing command ID");
+		SetError(EMediaErrorCode::CorruptMedia, TEXT("A response from the RTSP server has no valid CSeq header."));
 		return false;
 	}
 
@@ -587,6 +624,8 @@ bool FRtspClient::HandleResponse(const FRtspMessage& InResponse)
 	{
 		FString MethodString = FRtspMessage::RequestMethodToString(Method.GetValue());
 		UE_LOGF(LogRtspMedia, Warning, "%ls request failed: %d %ls", *MethodString, StatusCodeValue, *ReasonString);
+		SetError(StatusCodeValue == 404 ? EMediaErrorCode::SourceNotFound : EMediaErrorCode::Unknown,
+			FString::Printf(TEXT("The RTSP %s request failed: %d %s"), *MethodString, StatusCodeValue, *ReasonString));
 	}
 
 	switch (Method.GetValue())
@@ -668,6 +707,7 @@ bool FRtspClient::HandleDescribeResponse(const bool bInSuccess, const FRtspMessa
 	if (!SdpSession.IsValid())
 	{
 		UE_LOGF(LogRtspMedia, Error, "Failed to parse SDP session");
+		SetError(EMediaErrorCode::CorruptMedia, TEXT("The session description from the RTSP server could not be read."));
 		return false;
 	}
 
@@ -675,12 +715,14 @@ bool FRtspClient::HandleDescribeResponse(const bool bInSuccess, const FRtspMessa
 	if (VideoTrack == nullptr)
 	{
 		UE_LOGF(LogRtspMedia, Error, "No video track found within SDP session");
+		SetError(EMediaErrorCode::UnsupportedMedia, TEXT("The stream has no video track."));
 		return false;
 	}
 	
 	// Initialise jitter buffer in the RTSP client
 	if (!InitializeJitterBuffer(VideoTrack->ClockRate))
 	{
+		SetError(EMediaErrorCode::CorruptMedia, TEXT("The video track in the session description from the RTSP server has no clock rate."));
 		return false;
 	}
 
@@ -706,6 +748,7 @@ bool FRtspClient::HandleSetupResponse(const bool bInSuccess, const FRtspMessage&
     	if (!ResponseSessionId.IsSet())
     	{
     		UE_LOGF(LogRtspMedia, Error, "No session ID in SETUP response");
+    		SetError(EMediaErrorCode::CorruptMedia, TEXT("The SETUP response from the RTSP server has no Session header."));
     		return false;
     	}
 
@@ -745,6 +788,7 @@ bool FRtspClient::HandleRequest(const FRtspMessage& InRequest)
 	if (!RequestCommandId.IsSet())
 	{
 		UE_LOGF(LogRtspMedia, Warning, "Cannot process RTSP request with missing command ID");
+		SetError(EMediaErrorCode::CorruptMedia, TEXT("A request from the RTSP server has no valid CSeq header."));
 		return false;
 	}
 
@@ -914,6 +958,7 @@ bool FRtspClient::SendMessage(const FRtspMessage& InMessage)
 		if (bReadyToWrite == false) 
 		{
 			UE_LOGF(LogRtspMedia, Warning, "Write timeout when sending RTSP message: %ls", *MessageString);
+			SetError(EMediaErrorCode::Unknown, TEXT("A message could not be sent to the RTSP server."));
 			return false;
 		}
 
@@ -922,6 +967,7 @@ bool FRtspClient::SendMessage(const FRtspMessage& InMessage)
 		if (!bSuccess || BytesSent <= 0)
 		{
 			UE_LOGF(LogRtspMedia, Warning, "Failed to send RTSP message: %ls", *MessageString);
+			SetError(EMediaErrorCode::Unknown, TEXT("The connection to the RTSP server was lost."));
 			return false;
 		}
 

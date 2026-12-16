@@ -13,6 +13,8 @@
 #include "CoreMinimal.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
+#include "MediaErrorInfo.h"
+#include "Misc/Optional.h"
 #include "Sockets.h"
 
 class FSocket;
@@ -74,6 +76,9 @@ public:
 	bool Initialize(const FRtspClientConfiguration& InConfiguration);
 	void Disconnect();
 
+	/** Why the client last failed, if it has failed since it was initialized. */
+	TOptional<FMediaErrorInfo> GetError() const;
+
 	FOnRtspClientStateChanged OnStateChanged;
 	FOnSdpSessionReceived OnSdpSessionReceived;
 
@@ -88,6 +93,9 @@ private:
 
 	ERtspClientState GetState() const;
 	void SetState(ERtspClientState InNewState);
+
+	/** Records why the client failed, for GetError. Thread-safe. */
+	void SetError(EMediaErrorCode InCode, const FString& InMessage);
 
 	void ProcessState();
 	bool ProcessIncomingData();
@@ -131,6 +139,9 @@ private:
 
 	ERtspClientState State = ERtspClientState::Disconnected;
 	mutable FCriticalSection StateLock;
+
+	/** Written by the network thread, read by the player; guarded by StateLock. */
+	TOptional<FMediaErrorInfo> Error;
 
 	// CSeq (Command Sequence) number incremented per request
 	int32 CommandId = 0;

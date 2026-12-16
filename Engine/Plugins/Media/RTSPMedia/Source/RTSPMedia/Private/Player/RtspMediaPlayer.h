@@ -52,11 +52,15 @@ private:
 
 	void InitializeClient();
 	void HandlePlayerError();
+
+	/** Sends the client's error, if it has one, to the event sink, once per client. */
+	void ReportClientError();
 	void ScheduleRestart();
 	
 	// RTSP Networking
 	TUniquePtr<FRtspClientConfiguration> RtspClientConfiguration;
 	TUniquePtr<FRtspClient> RtspClient;
+	bool bClientErrorReported = false;
 
 	// Decoding
 	int64 MaxFragmentBufferSizeMbOption = RtspMedia::Default::MaxFragmentBufferSizeMb;
