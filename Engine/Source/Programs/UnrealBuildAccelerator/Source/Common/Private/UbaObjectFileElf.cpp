@@ -208,7 +208,7 @@ namespace uba
 						{
 							std::string tmp = symbolName;
 							StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), alignment});
+							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), 0, alignment});
 						}
 						else
 							m_imports.emplace(symbolName);
@@ -219,7 +219,7 @@ namespace uba
 						{
 							std::string tmp = symbolName;
 							StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), alignment});
+							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), 0, alignment});
 						}
 					}
 					else if (symbolBinding == STB_LOCAL)
@@ -228,7 +228,7 @@ namespace uba
 							continue;
 						std::string tmp = symbolName;
 						StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-						m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), alignment});
+						m_exports.emplace(key, ExportInfo{std::move(tmp), u8(isData), 0, symbol.st_size, u8(isHidden), 0, alignment});
 					}
 				}
 			}

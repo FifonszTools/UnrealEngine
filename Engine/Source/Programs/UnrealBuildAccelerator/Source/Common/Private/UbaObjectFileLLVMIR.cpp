@@ -918,7 +918,7 @@ namespace uba
 					// GLOBALVAR alignment field is encoded as log2(align)+1 (0 = use the type's natural alignment).
 					u32 explicitAlign = (recSize > 6 && recIt[6] > 0) ? (1u << u32(recIt[6] - 1)) : 0;
 					u32 dataAlign = explicitAlign > typeAlign ? explicitAlign : typeAlign;
-					m_exports.emplace(ToStringKeyRaw(name.data(), name.size()), ExportInfo{name, true /*isData*/, index++, dataSize, 0 /*isHidden*/, dataAlign});
+					m_exports.emplace(ToStringKeyRaw(name.data(), name.size()), ExportInfo{name, true /*isData*/, index++, dataSize, 0 /*isHidden*/, 0, dataAlign});
 				}
 				else if (name.find(".str") == -1)
 				{

@@ -4,6 +4,7 @@
 #include "UbaTest.h"
 #include "UbaTestObjectFile.h"
 #include "UbaElf.h"
+#include "UbaFileAccessor.h"
 #include "UbaHash.h"
 #include "UbaObjectFile.h"
 
@@ -45,7 +46,7 @@ namespace uba
 			return findIt != exports.end() ? &findIt->second : nullptr;
 		}
 
-		struct ExpectedExport { const char* name; bool isData; };
+		struct ExpectedExport { const char* name; bool isData; u16 arm64ecMangle = 0; };
 
 		bool CheckExports(LoggerWithWriter& logger, const UnorderedExports& exports, const ExpectedExport* expected, u32 expectedCount)
 		{
@@ -56,8 +57,148 @@ namespace uba
 				CHECK_TRUEF(info != nullptr, TC("Export %S missing"), expected[i].name);
 				CHECK_TRUEF(info->symbol == expected[i].name, TC("Export %S name mismatch: %S"), expected[i].name, info->symbol.c_str());
 				CHECK_TRUEF((info->isData != 0) == expected[i].isData, TC("Export %S isData mismatch: %u"), expected[i].name, u32(info->isData));
+				CHECK_TRUEF(info->arm64ecMangle == expected[i].arm64ecMangle, TC("Export %S arm64ecMangle %u, expected %u"), expected[i].name, u32(info->arm64ecMangle), u32(expected[i].arm64ecMangle));
 			}
 			return true;
+		}
+
+		#pragma pack(push, 1)
+		struct TestCoffSymbol
+		{
+			u32 zeroes = 0;
+			u32 nameOffset = 0;
+			u32 value = 0;
+			u16 section = 0;
+			u16 type = 0;
+			u8 storageClass = 0;
+			u8 auxCount = 0;
+		};
+		#pragma pack(pop)
+		static_assert(sizeof(TestCoffSymbol) == 18);
+
+		// Symbols and an export directive as Clang writes them for the same source in an x64 and an Arm64EC object
+		Vector<u8> MakeArm64ECSymbolObj(u16 machine)
+		{
+			constexpr u8 External = 2; // IMAGE_SYM_CLASS_EXTERNAL
+			constexpr u8 WeakExternal = 105; // IMAGE_SYM_CLASS_WEAK_EXTERNAL
+			struct Symbol { const char* name; u16 section; u8 storageClass; u8 auxCount; };
+			const Symbol symbols[] =
+			{
+				{ "#CFunc", 1, External, 0 },
+				{ "?Foo@@$$hYAXH@Z", 1, External, 0 },
+				{ "?Bar@@3HA", 2, External, 0 },
+				{ "#__local", 1, External, 0 },
+				{ "#Callee", 0, External, 0 },
+				{ "__imp_?Ext@@YAXXZ", 0, External, 0 },
+				{ "CFunc", 0, WeakExternal, 1 },
+			};
+			const char directives[] = "   /EXPORT:#CFunc,EXPORTAS,CFunc";
+
+			constexpr u32 SectionCount = 3;
+			u32 directivesOffset = sizeof(TestCoffHeader) + SectionCount * sizeof(TestCoffSection);
+			u32 symbolTableOffset = directivesOffset + sizeof(directives);
+			u32 symbolCount = 0;
+			for (const Symbol& symbol : symbols)
+				symbolCount += 1 + symbol.auxCount;
+			u32 stringTableOffset = symbolTableOffset + symbolCount * sizeof(TestCoffSymbol);
+			u32 stringTableSize = 4;
+			for (const Symbol& symbol : symbols)
+				stringTableSize += u32(strlen(symbol.name)) + 1;
+
+			Vector<u8> data;
+			data.resize(stringTableOffset + stringTableSize);
+
+			TestCoffHeader header;
+			header.machine = machine;
+			header.sectionCount = SectionCount;
+			header.symbolTableOffset = symbolTableOffset;
+			header.symbolCount = symbolCount;
+			WriteTest(data, 0, header);
+
+			const char* sectionNames[] = { ".text", ".data", ".drectve" };
+			for (u32 i = 0; i != SectionCount; ++i)
+			{
+				TestCoffSection section;
+				memcpy(section.name, sectionNames[i], strlen(sectionNames[i]));
+				if (i == 2)
+				{
+					section.rawOffset = directivesOffset;
+					section.rawSize = sizeof(directives) - 1;
+					section.flags = 0x00100A00; // IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_ALIGN_1BYTES
+				}
+				WriteTest(data, sizeof(TestCoffHeader) + i * sizeof(TestCoffSection), section);
+			}
+			memcpy(data.data() + directivesOffset, directives, sizeof(directives));
+
+			u32 symbolOffset = symbolTableOffset;
+			u32 nameOffset = 4;
+			for (const Symbol& symbol : symbols)
+			{
+				TestCoffSymbol coffSymbol;
+				coffSymbol.nameOffset = nameOffset;
+				coffSymbol.section = symbol.section;
+				coffSymbol.storageClass = symbol.storageClass;
+				coffSymbol.auxCount = symbol.auxCount;
+				WriteTest(data, symbolOffset, coffSymbol);
+				symbolOffset += (1 + symbol.auxCount) * sizeof(TestCoffSymbol); // Weak external aux record stays zeroed
+				u32 nameLen = u32(strlen(symbol.name)) + 1;
+				memcpy(data.data() + stringTableOffset + nameOffset, symbol.name, nameLen);
+				nameOffset += nameLen;
+			}
+			WriteTest(data, stringTableOffset, stringTableSize);
+			return data;
+		}
+
+		// The members of an import lib that the parser reads, as link.exe writes them for a C function, a C++ function, a function named "aux_Func" and a data export
+		Vector<u8> MakeImportLib(bool arm64ec)
+		{
+			Vector<u8> data;
+			auto appendNames = [](Vector<u8>& member, const char* const* names, u32 count)
+				{
+					for (u32 i = 0; i != count; ++i)
+						member.insert(member.end(), names[i], names[i] + strlen(names[i]) + 1);
+				};
+			auto appendMember = [&](const char* name, const Vector<u8>& member)
+				{
+					char header[60];
+					memset(header, ' ', sizeof(header));
+					memcpy(header, name, strlen(name));
+					char size[11];
+					snprintf(size, sizeof(size), "%u", u32(member.size()));
+					memcpy(header + 48, size, strlen(size));
+					memcpy(header + 58, "`\n", 2);
+					data.insert(data.end(), (const u8*)header, (const u8*)header + sizeof(header));
+					data.insert(data.end(), member.begin(), member.end());
+					if (member.size() & 1)
+						data.push_back('\n');
+				};
+
+			const char archiveStart[] = "!<arch>\n";
+			data.insert(data.end(), archiveStart, archiveStart + 8);
+
+			// Arm64EC linker members hold only the import descriptors, and the /<ECSYMBOLS>/ member holds all symbols
+			const char* x64Symbols[] = { "__IMPORT_DESCRIPTOR_t", "__NULL_IMPORT_DESCRIPTOR", "\x7ft_NULL_THUNK_DATA", "?Foo@@YAXH@Z", "__imp_?Foo@@YAXH@Z", "CFunc", "__imp_CFunc", "aux_Func", "__imp_aux_Func", "__imp_?Bar@@3HA" };
+			// Sorted by name, with the 1-based index of the member that defines each symbol: descriptors, CFunc, ?Foo, aux_Func, ?Bar
+			const char* ecSymbols[] = { "#CFunc", "#aux_Func", "?Foo@@$$hYAXH@Z", "?Foo@@YAXH@Z", "CFunc", "__IMPORT_DESCRIPTOR_t", "__NULL_IMPORT_DESCRIPTOR", "__imp_?Bar@@3HA", "__imp_?Foo@@YAXH@Z", "__imp_CFunc", "__imp_aux_?Foo@@YAXH@Z", "__imp_aux_CFunc", "__imp_aux_Func", "__imp_aux_aux_Func", "aux_Func", "\x7ft_NULL_THUNK_DATA" };
+			const u16 ecSymbolMembers[] = { 4, 6, 5, 5, 4, 1, 2, 7, 5, 4, 5, 4, 6, 6, 6, 3 };
+			u8 linkerSymbolCount = arm64ec ? 3 : u8(sizeof(x64Symbols) / sizeof(x64Symbols[0]));
+			Vector<u8> firstLinkerMember = { 0, 0, 0, linkerSymbolCount }; // Big endian symbol count
+			firstLinkerMember.resize(4 + linkerSymbolCount * sizeof(u32)); // Offsets are not read
+			appendNames(firstLinkerMember, x64Symbols, linkerSymbolCount);
+			appendMember("/", firstLinkerMember);
+			appendMember("/", Vector<u8>(8)); // Second linker member, not read
+
+			if (arm64ec)
+			{
+				constexpr u32 EcSymbolCount = sizeof(ecSymbols) / sizeof(ecSymbols[0]);
+				static_assert(sizeof(ecSymbolMembers) / sizeof(ecSymbolMembers[0]) == EcSymbolCount);
+				Vector<u8> ecSymbolsMember(sizeof(u32) + EcSymbolCount * sizeof(u16));
+				WriteTest(ecSymbolsMember, 0, EcSymbolCount);
+				memcpy(ecSymbolsMember.data() + sizeof(u32), ecSymbolMembers, sizeof(ecSymbolMembers));
+				appendNames(ecSymbolsMember, ecSymbols, EcSymbolCount);
+				appendMember("/<ECSYMBOLS>/", ecSymbolsMember);
+			}
+			return data;
 		}
 	}
 
@@ -105,7 +246,7 @@ namespace uba
 
 		StringBuffer<> path;
 		path.Append(testRootDir).Append(TCV("exports.obj"));
-		CHECK_TRUE(ObjectFile::CreateExtraFile(logger, path, TCV("TestModule"), TCV("Win64"), externalImports, internalImports, allExports, explicitExports, extraExports, true));
+		CHECK_TRUE(ObjectFile::CreateExtraFile(logger, path, TCV("TestModule"), TCV("Win64"), ImageFileMachineAmd64, externalImports, internalImports, allExports, explicitExports, extraExports, true));
 
 		ObjectFile* objectFile = ObjectFile::OpenAndParse(logger, ObjectFileParseMode_All, path.data);
 		CHECK_TRUE(objectFile != nullptr);
@@ -117,6 +258,283 @@ namespace uba
 			{ "?func@@YAXXZ", false },
 		};
 		return CheckExports(logger, objectFile->GetExplicitExports(), expected, sizeof(expected) / sizeof(expected[0]));
+	}
+
+	UBA_TEST(ObjectFile, CoffArm64ECExportDirectives)
+	{
+		(void)subCtx;
+
+		Vector<u8> obj = MakeDirectiveObj("   /EXPORT:#CFunc,EXPORTAS,CFunc /EXPORT:\"?Foo@@$$hYAXH@Z,EXPORTAS,?Foo@@YAXH@Z\" /EXPORT:\"?Bar@@3HA\",DATA /EXPORT:#data,EXPORTAS,data");
+		WriteTest(obj, 0, ImageFileMachineArm64EC);
+
+		const ExpectedExport expected[] =
+		{
+			{ "CFunc", false, 1 },
+			{ "?Foo@@YAXH@Z", false, 6 },
+			{ "?Bar@@3HA", true },
+			{ "data", false, 1 },
+		};
+		for (ObjectFileParseMode parseMode : { ObjectFileParseMode_Exports, ObjectFileParseMode_All })
+		{
+			ObjectFile* objectFile = ObjectFile::Parse(logger, parseMode, obj.data(), obj.size(), TC("arm64ec.obj"));
+			CHECK_TRUE(objectFile != nullptr);
+			auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+			const UnorderedExports& exports = parseMode == ObjectFileParseMode_Exports ? objectFile->GetExports() : objectFile->GetExplicitExports();
+			if (!CheckExports(logger, exports, expected, sizeof(expected) / sizeof(expected[0])))
+				return false;
+		}
+		return true;
+	}
+
+	UBA_TEST(ObjectFile, CoffArm64ECSymbolsDemangled)
+	{
+		(void)subCtx;
+
+		Vector<u8> obj = MakeArm64ECSymbolObj(ImageFileMachineArm64EC);
+		ObjectFile* objectFile = ObjectFile::Parse(logger, ObjectFileParseMode_All, obj.data(), obj.size(), TC("arm64ec.obj"));
+		CHECK_TRUE(objectFile != nullptr);
+		auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+
+		const ExpectedExport expected[] =
+		{
+			{ "CFunc", false, 1 },
+			{ "?Foo@@YAXH@Z", false, 6 },
+			{ "?Bar@@3HA", true },
+		};
+		if (!CheckExports(logger, objectFile->GetExports(), expected, sizeof(expected) / sizeof(expected[0])))
+			return false;
+
+		const UnorderedSymbols& imports = objectFile->GetImports();
+		CHECK_TRUE(imports.size() == 2);
+		CHECK_TRUE(imports.find("Callee") != imports.end());
+		CHECK_TRUE(imports.find("__imp_?Ext@@YAXXZ") != imports.end());
+		return true;
+	}
+
+	UBA_TEST(ObjectFile, CoffX64SymbolsVerbatim)
+	{
+		(void)subCtx;
+
+		Vector<u8> obj = MakeArm64ECSymbolObj(ImageFileMachineAmd64);
+		ObjectFile* objectFile = ObjectFile::Parse(logger, ObjectFileParseMode_All, obj.data(), obj.size(), TC("x64.obj"));
+		CHECK_TRUE(objectFile != nullptr);
+		auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+
+		const ExpectedExport expected[] =
+		{
+			{ "#CFunc", false },
+			{ "?Foo@@$$hYAXH@Z", false },
+			{ "?Bar@@3HA", true },
+			{ "#__local", false },
+		};
+		if (!CheckExports(logger, objectFile->GetExports(), expected, sizeof(expected) / sizeof(expected[0])))
+			return false;
+
+		const ExpectedExport expectedExplicit[] = { { "#CFunc", false } };
+		if (!CheckExports(logger, objectFile->GetExplicitExports(), expectedExplicit, 1))
+			return false;
+
+		const UnorderedSymbols& imports = objectFile->GetImports();
+		CHECK_TRUE(imports.size() == 2);
+		CHECK_TRUE(imports.find("#Callee") != imports.end());
+		CHECK_TRUE(imports.find("__imp_?Ext@@YAXXZ") != imports.end());
+		return true;
+	}
+
+	UBA_TEST(ObjectFile, SymbolFileArm64ECMangle)
+	{
+		(void)subCtx;
+
+		Vector<u8> obj = MakeArm64ECSymbolObj(ImageFileMachineArm64EC);
+		ObjectFile* objectFile = ObjectFile::Parse(logger, ObjectFileParseMode_All, obj.data(), obj.size(), TC("arm64ec.obj"));
+		CHECK_TRUE(objectFile != nullptr);
+		auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+
+		StringBuffer<> path;
+		path.Append(testRootDir).Append(TCV("arm64ec.exi"));
+		const tchar* exiFile = path.data;
+
+		// v4 readers do not know the mangle, so a v4 file must not carry it
+		for (bool verbose : { false, true })
+		{
+			const tchar* format = verbose ? TC("verbose") : TC("binary");
+			for (u8 version : { u8(4), u8(5) })
+			{
+				CHECK_TRUE(objectFile->WriteImportsAndExports(logger, exiFile, verbose, version));
+				SymbolFile symbolFile;
+				CHECK_TRUE(symbolFile.ParseFile(logger, exiFile));
+
+				u16 cMangle = version >= 5 ? 1 : 0;
+				u16 cppMangle = version >= 5 ? 6 : 0;
+				const ExpectedExport expected[] =
+				{
+					{ "CFunc", false, cMangle },
+					{ "?Foo@@YAXH@Z", false, cppMangle },
+					{ "?Bar@@3HA", true },
+				};
+				CHECK_TRUE(symbolFile.exports.size() == 3);
+				for (const ExpectedExport& e : expected)
+				{
+					const ExportInfo* info = FindExport(symbolFile.exports, e.name);
+					CHECK_TRUEF(info != nullptr, TC("%s v%u export %S missing"), format, u32(version), e.name);
+					CHECK_TRUEF((info->isData != 0) == e.isData, TC("%s v%u export %S isData mismatch"), format, u32(version), e.name);
+					CHECK_TRUEF(info->arm64ecMangle == e.arm64ecMangle, TC("%s v%u export %S arm64ecMangle %u, expected %u"), format, u32(version), e.name, u32(info->arm64ecMangle), u32(e.arm64ecMangle));
+				}
+
+				const ExpectedExport expectedExplicit[] = { { "CFunc", false, cMangle } };
+				if (!CheckExports(logger, symbolFile.explicitExports, expectedExplicit, 1))
+					return false;
+			}
+		}
+		return true;
+	}
+
+	UBA_TEST(ObjectFile, CoffExportsObjMachine)
+	{
+		(void)subCtx;
+
+		std::string symbol = "foo";
+		AllExports allExports;
+		allExports.try_emplace(ToStringKeyRaw(symbol.data(), symbol.size()), ExportInfo{ symbol, 0, 0 });
+		AllInternalImports internalImports;
+		internalImports.insert("__imp_foo");
+		AllExternalImports externalImports;
+		AllExports explicitExports;
+		ExtraExports extraExports;
+
+		StringBuffer<> path;
+		path.Append(testRootDir).Append(TCV("exports.obj"));
+
+		struct ExpectedMachine { u16 machine; u16 relocationType; };
+		const ExpectedMachine expected[] =
+		{
+			{ ImageFileMachineAmd64, 0x0001 }, // IMAGE_REL_AMD64_ADDR64
+			{ ImageFileMachineArm64, 0x000E }, // IMAGE_REL_ARM64_ADDR64
+			{ ImageFileMachineArm64EC, 0x000E },
+		};
+		for (const ExpectedMachine& e : expected)
+		{
+			CHECK_TRUE(ObjectFile::CreateExtraFile(logger, path, TCV("TestModule"), TCV("Win64"), e.machine, externalImports, internalImports, allExports, explicitExports, extraExports, false));
+
+			FileAccessor file(logger, path.data);
+			CHECK_TRUE(file.OpenMemoryRead());
+			const u8* data = file.GetData();
+			TestCoffHeader header = ReadTest<TestCoffHeader>(data);
+			CHECK_TRUEF(header.machine == e.machine, TC("Machine %x, expected %x"), u32(header.machine), u32(e.machine));
+			TestCoffSection loopbacks = ReadTest<TestCoffSection>(data + sizeof(TestCoffHeader));
+			CHECK_TRUE(loopbacks.relocationCount == 1);
+			TestCoffRelocation relocation = ReadTest<TestCoffRelocation>(data + loopbacks.relocationsOffset);
+			CHECK_TRUEF(relocation.type == e.relocationType, TC("Machine %x relocation type %x, expected %x"), u32(e.machine), u32(relocation.type), u32(e.relocationType));
+		}
+		return true;
+	}
+
+	UBA_TEST(ObjectFile, CoffExportsObjAuxImports)
+	{
+		(void)subCtx;
+
+		AllExports allExports;
+		for (const char* name : { "?Foo@@YAXH@Z", "CFunc", "aux_Name" })
+			allExports.try_emplace(ToStringKeyRaw(name, strlen(name)), ExportInfo{ name, 0, 0 });
+		AllExternalImports externalImports;
+		externalImports.insert("__imp_aux_?Foo@@YAXH@Z");
+		externalImports.insert("__imp_aux_Name");
+		AllInternalImports internalImports;
+		internalImports.insert("__imp_aux_CFunc");
+		AllExports explicitExports;
+		ExtraExports extraExports;
+
+		StringBuffer<> path;
+		path.Append(testRootDir).Append(TCV("exports.obj"));
+
+		// Arm64EC code that takes the address of a dllimport function imports "__imp_aux_<name>". On other machines it is an import of "aux_<name>".
+		const ExpectedExport arm64ecExports[] = { { "?Foo@@YAXH@Z", false }, { "aux_Name", false } };
+		const ExpectedExport x64Exports[] = { { "aux_Name", false } };
+		struct ExpectedMachine { u16 machine; const ExpectedExport* exports; u32 exportCount; const char* loopback; const char* loopbackTarget; };
+		const ExpectedMachine expected[] =
+		{
+			{ ImageFileMachineArm64EC, arm64ecExports, 2, "__imp_aux_CFunc", "CFunc" },
+			{ ImageFileMachineAmd64, x64Exports, 1, nullptr, nullptr },
+		};
+		for (const ExpectedMachine& e : expected)
+		{
+			CHECK_TRUE(ObjectFile::CreateExtraFile(logger, path, TCV("TestModule"), TCV("Win64"), e.machine, externalImports, internalImports, allExports, explicitExports, extraExports, true));
+
+			{
+				ObjectFile* objectFile = ObjectFile::OpenAndParse(logger, ObjectFileParseMode_All, path.data);
+				CHECK_TRUE(objectFile != nullptr);
+				auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+				if (!CheckExports(logger, objectFile->GetExplicitExports(), e.exports, e.exportCount))
+					return false;
+			}
+
+			// The parser skips "__" symbols, so read the loopback symbols directly: the undefined target, then the defined slot
+			FileAccessor file(logger, path.data);
+			CHECK_TRUE(file.OpenMemoryRead());
+			const u8* data = file.GetData();
+			TestCoffHeader header = ReadTest<TestCoffHeader>(data);
+			u32 expectedSymbolCount = e.loopback ? 2 : 0;
+			CHECK_TRUEF(header.symbolCount == expectedSymbolCount, TC("Machine %x symbol count %u, expected %u"), u32(e.machine), header.symbolCount, expectedSymbolCount);
+			if (!e.loopback)
+				continue;
+			const char* strings = (const char*)data + header.symbolTableOffset + header.symbolCount * sizeof(TestCoffSymbol);
+			TestCoffSymbol target = ReadTest<TestCoffSymbol>(data + header.symbolTableOffset);
+			TestCoffSymbol slot = ReadTest<TestCoffSymbol>(data + header.symbolTableOffset + sizeof(TestCoffSymbol));
+			CHECK_TRUEF(target.section == 0 && strcmp(strings + target.nameOffset, e.loopbackTarget) == 0, TC("Loopback target %S, expected %S"), strings + target.nameOffset, e.loopbackTarget);
+			CHECK_TRUEF(slot.section == 1 && strcmp(strings + slot.nameOffset, e.loopback) == 0, TC("Loopback slot %S, expected %S"), strings + slot.nameOffset, e.loopback);
+		}
+		return true;
+	}
+
+	UBA_TEST_IF(ObjectFile, ImportLibX64Symbols, IsWindows)
+	{
+		(void)subCtx;
+
+		Vector<u8> lib = MakeImportLib(false);
+		ObjectFile* objectFile = ObjectFile::Parse(logger, ObjectFileParseMode_Exports, lib.data(), lib.size(), TC("t.lib"));
+		CHECK_TRUE(objectFile != nullptr);
+		auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+
+		CHECK_TRUE(strcmp(objectFile->GetLibName(), "t") == 0);
+		const ExpectedExport expected[] =
+		{
+			{ "CFunc", false },
+			{ "?Foo@@YAXH@Z", false },
+			{ "aux_Func", false },
+			{ "?Bar@@3HA", true },
+		};
+		return CheckExports(logger, objectFile->GetExports(), expected, sizeof(expected) / sizeof(expected[0]));
+	}
+
+	UBA_TEST_IF(ObjectFile, ImportLibArm64ECSymbols, IsWindows)
+	{
+		(void)subCtx;
+
+		Vector<u8> lib = MakeImportLib(true);
+		ObjectFile* objectFile = ObjectFile::Parse(logger, ObjectFileParseMode_Exports, lib.data(), lib.size(), TC("t.lib"));
+		CHECK_TRUE(objectFile != nullptr);
+		auto deleteObjectFile = MakeGuard([&]() { delete objectFile; });
+
+		CHECK_TRUE(strcmp(objectFile->GetLibName(), "t") == 0);
+		const ExpectedExport expected[] =
+		{
+			{ "CFunc", false, 1 },
+			{ "?Foo@@YAXH@Z", false, 6 },
+			{ "aux_Func", false, 1 },
+			{ "?Bar@@3HA", true },
+		};
+		if (!CheckExports(logger, objectFile->GetExports(), expected, sizeof(expected) / sizeof(expected[0])))
+			return false;
+
+		// The import lib writer orders exports by index, so the index must keep the member order
+		const char* memberOrder[] = { "CFunc", "?Foo@@YAXH@Z", "aux_Func", "?Bar@@3HA" };
+		for (u32 i = 1; i != sizeof(memberOrder) / sizeof(memberOrder[0]); ++i)
+		{
+			u32 previousIndex = FindExport(objectFile->GetExports(), memberOrder[i - 1])->index;
+			u32 index = FindExport(objectFile->GetExports(), memberOrder[i])->index;
+			CHECK_TRUEF(previousIndex < index, TC("Export %S index %u is not after %S index %u"), memberOrder[i], index, memberOrder[i - 1], previousIndex);
+		}
+		return true;
 	}
 
 	UBA_TEST(ObjectFile, ElfDataExportAlignment)

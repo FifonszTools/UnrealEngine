@@ -23,6 +23,7 @@ namespace uba
 	constexpr u32 ImageScnMemRead = 0x40000000; // IMAGE_SCN_MEM_READ
 
 	const u16 ImageRelAmd64Addr64 = 0x0001; // IMAGE_REL_AMD64_ADDR64
+	const u16 ImageRelArm64Addr64 = 0x000E; // IMAGE_REL_ARM64_ADDR64
 
 
 	#pragma pack(push)
@@ -155,7 +156,7 @@ namespace uba
 
 		// TODO: This is not a solid way to identify a coff file.. don't know how this should be done
 		auto header = *(ImageFileHeader*)data;
-		if (header.Machine != 0x8664) // TODO: Add whatever other machines supported (ARM)
+		if (header.Machine != ImageFileMachineAmd64 && header.Machine != ImageFileMachineArm64 && header.Machine != ImageFileMachineArm64EC)
 			return false;
 		if (header.SizeOfOptionalHeader != 0) // Should always be 0
 			return false;
@@ -195,6 +196,7 @@ namespace uba
 			m_info.stringTableMemPos = header.PointerToSymbolTable + header.NumberOfSymbols * sizeof(ImageSymbolEx);
 			m_info.sectionsMemOffset = sizeof(AnonObjectHeaderBigobj);
 			m_info.sectionCount = header.NumberOfSections;
+			m_info.machine = header.Machine;
 		}
 		else
 		{
@@ -204,6 +206,7 @@ namespace uba
 			m_info.stringTableMemPos = header.PointerToSymbolTable + header.NumberOfSymbols * sizeof(ImageSymbol);
 			m_info.sectionsMemOffset = sizeof(ImageFileHeader);
 			m_info.sectionCount = header.NumberOfSections;
+			m_info.machine = header.Machine;
 		}
 
 		if (parseMode == ObjectFileParseMode_Exports)
@@ -251,6 +254,16 @@ namespace uba
 
 		u32 index = 0;
 
+		auto isOption = [](const char* opt, const char* end, const char* option, u32 optionLen)
+			{
+				if (end - opt < optionLen)
+					return false;
+				for (u32 i=0; i!=optionLen; ++i)
+					if ((opt[i] | 0x20) != option[i])
+						return false;
+				return true;
+			};
+
 		auto str = (char*)directiveData;
 		auto strEnd = (char*)directiveEnd;
 		while (str)
@@ -261,16 +274,20 @@ namespace uba
 			exportStr += 8;
 
 			// Clang puts options outside the quoted symbol name: /EXPORT:"?x@@3HA",DATA.
+			// Arm64EC C++ exports quote them too: /EXPORT:"?x@@$$hYAXXZ,EXPORTAS,?x@@YAXXZ".
 			char* nameBegin = exportStr;
 			char* nameEnd = nullptr;
 			char* optionsBegin = exportStr;
 			if (*nameBegin == '\"')
 			{
 				++nameBegin;
-				nameEnd = (char*)memchr(nameBegin, '\"', strEnd - nameBegin);
-				if (!nameEnd)
+				char* quoteEnd = (char*)memchr(nameBegin, '\"', strEnd - nameBegin);
+				if (!quoteEnd)
 					break;
-				optionsBegin = nameEnd + 1;
+				optionsBegin = quoteEnd + 1;
+				nameEnd = (char*)memchr(nameBegin, ',', quoteEnd - nameBegin);
+				if (!nameEnd)
+					nameEnd = quoteEnd;
 			}
 			char* exportEnd = (char*)memchr(optionsBegin, ' ', strEnd - optionsBegin);
 			if (!exportEnd)
@@ -287,7 +304,9 @@ namespace uba
 			for (char* opt = (char*)memchr(nameEnd, ',', exportEnd - nameEnd); opt; opt = (char*)memchr(opt, ',', exportEnd - opt))
 			{
 				++opt;
-				if (exportEnd - opt >= 4 && (opt[0] | 0x20) == 'd' && (opt[1] | 0x20) == 'a' && (opt[2] | 0x20) == 't' && (opt[3] | 0x20) == 'a')
+				if (isOption(opt, exportEnd, "exportas", 8)) // The export name follows, which can start with "data"
+					break;
+				if (isOption(opt, exportEnd, "data", 4))
 				{
 					isData = true;
 					break;
@@ -295,8 +314,9 @@ namespace uba
 			}
 
 			tmp.assign(nameBegin, nameEnd);
+			u16 arm64ecMangle = m_info.machine == ImageFileMachineArm64EC ? DemangleArm64EC(tmp) : 0;
 			StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-			outExports.emplace(key, ExportInfo{tmp, isData, index++});
+			outExports.emplace(key, ExportInfo{tmp, isData, index++, 0, 0, arm64ecMangle});
 		}
 		return true;
 	}
@@ -306,6 +326,7 @@ namespace uba
 	{
 		u32 index = 0;
 		std::string symbolString;
+		bool isArm64EC = m_info.machine == ImageFileMachineArm64EC;
 
 		auto symbols = (SymbolType*)(m_data + m_info.symbolsMemPos);
 		auto sections = (ImageSectionHeader*)(m_data + m_info.sectionsMemOffset);
@@ -330,7 +351,7 @@ namespace uba
 
 			if (symbol.SectionNumber != ImageSymUndefined)
 			{
-				if (symbolName.StartsWith("__", 2)) // compiler-generated internal symbols
+				if (symbolName.StartsWith("__", 2) || (isArm64EC && symbolName.StartsWith("#__", 3))) // compiler-generated internal symbols
 					continue;
 				if (symbolName[0] == '.') // sections
 					continue;
@@ -344,8 +365,9 @@ namespace uba
 						isData = 1;
 				}
 				symbolName.ToString(symbolString);
+				u16 arm64ecMangle = isArm64EC ? DemangleArm64EC(symbolString) : 0;
 				StringKey symbolKey = ToStringKeyRaw(symbolString.data(), symbolString.size());
-				auto res = m_exports.emplace(symbolKey, ExportInfo{symbolString, isData, index});
+				auto res = m_exports.emplace(symbolKey, ExportInfo{symbolString, isData, index, 0, 0, arm64ecMangle});
 				UBA_ASSERT(res.second || (res.first->second.isData == isData && res.first->second.symbol == symbolString));
 				if (res.second)
 					++index;
@@ -354,27 +376,25 @@ namespace uba
 			{
 				UBA_ASSERT(symbol.StorageClass == ImageSymClassExternal);
 				symbolName.ToString(symbolString);
+				if (isArm64EC)
+					DemangleArm64EC(symbolString);
 				m_imports.emplace(symbolString);
 			}
 		}
 	}
 
-	bool ObjectFileCoff::CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, bool includeExportsInFile)
+	bool ObjectFileCoff::CreateExtraFile(Logger& logger, const StringView& platform, u16 machine, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, bool includeExportsInFile)
 	{
 		std::string tmp;
+		bool isArm64EC = machine == ImageFileMachineArm64EC;
 
-		u32 totalStringSize = 0;
-		UnorderedSymbols neededLoopbacks;
+		struct Loopback { const std::string* symbol; u32 prefixLength; };
+		Vector<Loopback> neededLoopbacks;
 		for (auto& symbol : allInternalImports)
 		{
-			if (strncmp(symbol.data(), "__imp_", 6) != 0)
-				continue;
-			tmp = symbol.substr(6);
-			StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-			if (allExports.find(key) == allExports.end())
-				continue;
-			if (neededLoopbacks.insert(symbol).second)
-				totalStringSize += u32(symbol.size()) + 1;
+			u32 prefixLength;
+			if (FindImportedExport(allExports, symbol, isArm64EC, prefixLength) && prefixLength)
+				neededLoopbacks.push_back({ &symbol, prefixLength });
 		}
 		u32 loopbackCount = u32(neededLoopbacks.size());
 
@@ -383,7 +403,7 @@ namespace uba
 
 		// File header (allocator returns zeroed memory)
 		auto& header = *(ImageFileHeader*)allocate(sizeof(ImageFileHeader));
-		header.Machine = 0x8664;
+		header.Machine = machine;
 
 		// Section for loopback data
 		auto& rdataSection = *(ImageSectionHeader*)allocate(sizeof(ImageSectionHeader));
@@ -418,16 +438,14 @@ namespace uba
 
 			for (auto& imp : allExternalImports)
 			{
-				AnsiStringView impSym(imp);
-				if (impSym.StartsWith("__imp_", 6))
-					impSym = impSym.Skip(6);
-				StringKey impKey = ToStringKeyRaw(impSym.strBegin, impSym.Length());
-				auto findIt = allExports.find(impKey);
-				if (findIt == allExports.end())
+				u32 prefixLength;
+				const ExportInfo* info = FindImportedExport(allExports, imp, isArm64EC, prefixLength);
+				if (!info)
 					continue;
-				if (!writtenExports.insert(impKey).second)
+				AnsiStringView impSym = AnsiStringView(imp).Skip(prefixLength);
+				if (!writtenExports.insert(ToStringKeyRaw(impSym.strBegin, impSym.Length())).second)
 					continue;
-				writeExport(impSym, findIt->second.isData != 0);
+				writeExport(impSym, info->isData != 0);
 			}
 
 			tmp = "ThisIsAnUnrealEngineModule";
@@ -480,12 +498,13 @@ namespace uba
 			++relocations;
 		}
 
+		u16 relocationType = machine == ImageFileMachineAmd64 ? ImageRelAmd64Addr64 : ImageRelArm64Addr64;
 		for (u32 i = 0; i != loopbackCount; ++i)
 		{
 			auto& relocation = relocations[i];
 			relocation.VirtualAddress   = 8 * i;   // offset in section
 			relocation.SymbolTableIndex = i;       // refers to first half of symbols (undefined "foo")
-			relocation.Type             = ImageRelAmd64Addr64;
+			relocation.Type             = relocationType;
 		}
 
 		// Symbol table
@@ -499,13 +518,12 @@ namespace uba
 		Vector<u32> offBase;    offBase.reserve(loopbackCount);    // "foo"
 		Vector<u32> offImpBase; offImpBase.reserve(loopbackCount); // "__imp_foo"
 
-		for (auto& s : neededLoopbacks)
+		for (auto& loopback : neededLoopbacks)
 		{
-			// s == "__imp_foo"
-			std::string base = s.substr(6); // "foo"
+			const std::string& s = *loopback.symbol; // "__imp_foo"
 
 			offBase.push_back(u32(memoryBlock.writtenSize - stringStart));
-			write(base.data(), base.size() + 1);
+			write(s.data() + loopback.prefixLength, s.size() - loopback.prefixLength + 1); // "foo"
 
 			offImpBase.push_back(u32(memoryBlock.writtenSize - stringStart));
 			write(s.data(), s.size() + 1);

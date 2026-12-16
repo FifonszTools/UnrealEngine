@@ -52,6 +52,7 @@ namespace uba
 		logger.Info(TC("    /O:<objfile>             Obj file to output containing exports and loopbacks"));
 		logger.Info(TC("    /L:<libfile>             Import lib to write directly from the computed export set (Windows)"));
 		logger.Info(TC("    /T:<platform>            Target platform"));
+		logger.Info(TC("    /MACHINE:<machine>       COFF machine: x64 (default), arm64 or arm64ec"));
 		logger.Info(TC("    /M:<module>              Name of module. Needed in emd files"));
 		logger.Info(TC("    /E:<symbol>              Additional symbol to be exported. To solve combination of dynlist files"));
 		logger.Info(TC("    /COMPRESS                Write '/O' file compressed"));
@@ -91,6 +92,24 @@ namespace uba
 		u16 elfMachineOverride = 0; // e_machine from /ELF:<machine> (0 = derive from platform string)
 
 		auto elfMachine = [&]() -> u16 { return elfMachineOverride ? elfMachineOverride : (platform.Contains(TC("arm64")) || platform.Contains(TC("aarch64"))) ? ElfMachine_Aarch64 : ElfMachine_X86_64; };
+
+		u16 coffMachine = ImageFileMachineAmd64;
+		auto parseCoffMachine = [&](const StringBufferBase& value)
+			{
+				if (value.Equals(TCV("x64")))
+					coffMachine = ImageFileMachineAmd64;
+				else if (value.Equals(TCV("arm64")))
+					coffMachine = ImageFileMachineArm64;
+				else if (value.Equals(TCV("arm64ec")))
+					coffMachine = ImageFileMachineArm64EC;
+				else
+				{
+					StringBuffer<> msg;
+					msg.Appendf(TC("Unsupported machine '%s'"), value.data);
+					return PrintHelp(msg.data);
+				}
+				return 0;
+			};
 
 		auto parseArg = [&](const tchar* arg, bool isRsp)
 			{
@@ -149,11 +168,7 @@ namespace uba
 					}
 					else if (name.Equals(TCV("/MACHINE")))
 					{
-						//if (!value.Equals(TCV("x64")))
-						//{
-						//	logger.Error(TC("only x64 supported"));
-						//	return 0;
-						//}
+						return parseCoffMachine(value);
 					}
 					else if (name.Equals(TCV("/SUBSYSTEM")))
 					{
@@ -232,6 +247,10 @@ namespace uba
 					if (!checkHasValue())
 						return -1;
 					platform = value;
+				}
+				else if (name.Equals(TCV("/MACHINE")))
+				{
+					return parseCoffMachine(value);
 				}
 				else if (name.Equals(TCV("/M")))
 				{
@@ -422,7 +441,7 @@ namespace uba
 				return -1;
 
 			if (!extraObjFile.empty())
-				if (!ObjectFile::CreateExtraFile(logger, extraObjFile, moduleName, platform, allExternalImports, allInternalImports, allExports, allExplicitExports, extraExports, true))
+				if (!ObjectFile::CreateExtraFile(logger, extraObjFile, moduleName, platform, coffMachine, allExternalImports, allInternalImports, allExports, allExplicitExports, extraExports, true))
 					return -1;
 			//logger.Info(TC("Reduced export count from %llu to %llu"), totalExportCount.load(), totalKeptExportCount.size());
 
@@ -434,34 +453,33 @@ namespace uba
 			if (!exportsImpLibFile.empty())
 			{
 				UnorderedExports libExports;
-				auto addExport = [&](const char* name, u32 len, u8 isData, u64 size)
+				auto addExport = [&](const char* name, u32 len, u8 isData, u64 size, u16 arm64ecMangle)
 					{
 						StringKey key = ToStringKeyRaw(name, len);
-						libExports.try_emplace(key, ExportInfo{ std::string(name, len), isData, 0, size });
+						libExports.try_emplace(key, ExportInfo{ std::string(name, len), isData, 0, size, 0, arm64ecMangle });
 					};
 
 				for (auto& imp : allExternalImports)
 				{
-					const char* name = imp.c_str();
-					u32 len = u32(imp.size());
-					if (len > 6 && memcmp(name, "__imp_", 6) == 0) { name += 6; len -= 6; }
-					auto findIt = allExports.find(ToStringKeyRaw(name, len));
-					if (findIt == allExports.end())
+					u32 prefixLength;
+					const ExportInfo* info = FindImportedExport(allExports, imp, coffMachine == ImageFileMachineArm64EC, prefixLength);
+					if (!info)
 						continue;
-					addExport(name, len, findIt->second.isData, findIt->second.size);
+					addExport(imp.c_str() + prefixLength, u32(imp.size()) - prefixLength, info->isData, info->size, info->arm64ecMangle);
 				}
 
 				const char* unrealMarker = "ThisIsAnUnrealEngineModule";
-				if (allExports.find(ToStringKeyRaw(unrealMarker, u32(strlen(unrealMarker)))) != allExports.end())
-					addExport(unrealMarker, u32(strlen(unrealMarker)), 0, 0);
+				auto unrealMarkerIt = allExports.find(ToStringKeyRaw(unrealMarker, u32(strlen(unrealMarker))));
+				if (unrealMarkerIt != allExports.end())
+					addExport(unrealMarker, u32(strlen(unrealMarker)), 0, 0, unrealMarkerIt->second.arm64ecMangle);
 
 				// Explicit exports — exported regardless of whether any dependent imports them (addExport dedups).
 				for (auto& kv : allExplicitExports)
-					addExport(kv.second.symbol.c_str(), u32(kv.second.symbol.size()), kv.second.isData, kv.second.size);
+					addExport(kv.second.symbol.c_str(), u32(kv.second.symbol.size()), kv.second.isData, kv.second.size, kv.second.arm64ecMangle);
 
 				for (auto& sym : extraExports)
 					if (!strchr(sym.c_str(), '*'))
-						addExport(sym.c_str(), u32(sym.size()), 0, 0);
+						addExport(sym.c_str(), u32(sym.size()), 0, 0, 0);
 
 				// Lib name drives the DLL name / SONAME baked into the import lib. Use /M; fall back to the output filename.
 				StringBuffer<> libNameBuf;
@@ -504,7 +522,7 @@ namespace uba
 					libNameBuf.Parse(libNameNarrow, sizeof(libNameNarrow));
 
 					ImportLibWriter writer;
-					if (!writer.Write(logger, libExports, libNameNarrow, exportsImpLibFile.c_str()))
+					if (!writer.Write(logger, libExports, libNameNarrow, exportsImpLibFile.c_str(), coffMachine))
 						return -1;
 					logger.Debug(TC("Wrote import lib %s (%u exports)"), exportsImpLibFile.c_str(), (u32)libExports.size());
 					#else
@@ -578,7 +596,7 @@ namespace uba
 			else
 			{
 				ImportLibWriter writer;
-				writer.Write(logger, objFiles, impLibName.c_str(), impLibFile.c_str());
+				writer.Write(logger, objFiles, impLibName.c_str(), impLibFile.c_str(), coffMachine);
 			}
 		}
 		else

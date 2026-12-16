@@ -14,7 +14,7 @@ namespace uba
 		ObjectFileCoff();
 		virtual bool Parse(Logger& logger, ObjectFileParseMode parseMode, const tchar* hint) override;
 
-		static bool CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const UnorderedExports& allSharedExports, const UnorderedExports& allExplicitExports, bool includeExportsInFile);
+		static bool CreateExtraFile(Logger& logger, const StringView& platform, u16 machine, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const UnorderedExports& allSharedExports, const UnorderedExports& allExplicitExports, bool includeExportsInFile);
 
 	private:
 		struct Info;
@@ -30,6 +30,7 @@ namespace uba
 			u32 stringTableMemPos = 0;
 			u32 symbolsMemPos = 0;
 			u32 symbolCount = 0;
+			u16 machine = 0;
 		};
 
 		bool m_isBigObj = false;

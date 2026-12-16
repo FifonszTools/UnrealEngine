@@ -72,22 +72,28 @@ namespace uba
 		Vector<SymbolInfo*> m_symbols;
 		u32 m_extraSymbolCount = 0;
 		u32 m_dataCount;
-		u16 m_machine = IMAGE_FILE_MACHINE_AMD64;
+		u16 m_machine;
 		u64 m_date;
 		std::string m_moduleName;
 		std::string m_headerName;
 		bool m_noHeaderName;
 
 		template<typename Func>
-		void TraverseSortedSymbols(const Func& func)
+		void TraverseSortedSymbols(u32 count, const Func& func)
 		{
-			auto sortedVec(m_symbols);
+			Vector<SymbolInfo*> sortedVec(m_symbols.begin(), m_symbols.begin() + count);
 			std::sort(sortedVec.begin(), sortedVec.end(), [](SymbolInfo* a, SymbolInfo* b) { return a->name < b->name; });
 			for (auto& s : sortedVec)
 				func(*s);
 		}
 
-		void AddSymbol(const char* name, bool isData, u32 value)
+		// Arm64EC libs list only the descriptor symbols in the linker members, all symbols go in /<ECSYMBOLS>/
+		u32 GetLinkerMemberSymbolCount()
+		{
+			return m_machine == ImageFileMachineArm64EC ? PredefinedSymbolsCount : u32(m_symbols.size());
+		}
+
+		void AddSymbol(const char* name, bool isData, u32 value, u16 arm64ecMangle)
 		{
 			u32 offsetIndex = u32(m_symbols.size()) - m_extraSymbolCount;
 			SymbolInfo& s0 = *m_symbols.emplace_back(new SymbolInfo());
@@ -108,14 +114,28 @@ namespace uba
 			s0.hint = value;
 			s0.type = 4;
 
-			auto& s1 = *m_symbols.emplace_back(new SymbolInfo());
-			s1.name = "__imp_" + s0.name;
-			s1.offsetIndex = offsetIndex;
-			s1.value = 0;
-			s1.type = 0;
-			s1.extra = 1;
+			auto addExtraSymbol = [&](std::string&& extraName)
+				{
+					auto& s1 = *m_symbols.emplace_back(new SymbolInfo());
+					s1.name = std::move(extraName);
+					s1.offsetIndex = offsetIndex;
+					s1.value = 0;
+					s1.type = 0;
+					s1.extra = 1;
 
-			++m_extraSymbolCount;
+					++m_extraSymbolCount;
+				};
+
+			addExtraSymbol("__imp_" + s0.name);
+
+			if (m_machine != ImageFileMachineArm64EC)
+				return;
+			addExtraSymbol("__imp_aux_" + s0.name);
+			if (!arm64ecMangle)
+				return;
+			addExtraSymbol(std::string(s0.name));
+			s0.name = MangleArm64EC(s0.name, arm64ecMangle);
+			s0.type = IMPORT_OBJECT_NAME_EXPORTAS << 2;
 		}
 
 		void InitSymbolList(const char* name)
@@ -230,7 +250,7 @@ namespace uba
 		void WriteDataDescriptor(u16 a, u32 sizeOfData, u32 b)
 		{
 			DATA_DESCRIPTOR desc;
-			desc.machine = m_machine;
+			desc.machine = m_machine == ImageFileMachineArm64EC ? ImageFileMachineArm64 : m_machine;
 			desc.a = a;
 			desc.date = u32(m_date);
 			desc.sizeOfData = sizeOfData;
@@ -246,16 +266,18 @@ namespace uba
 			Vector<u32> symbolOffsets;
 			symbolOffsets.resize(2 + m_symbols.size() - m_extraSymbolCount);
 
+			u32 linkerMemberSymbolCount = GetLinkerMemberSymbolCount();
+
 			{
 				// File 1
 				u32 offset = GetWritePosition();
 				symbolOffsets[0] = offset;
 
 				SkipWrite(IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR);
-				WriteU32(ByteSwap(u32(m_symbols.size())));
-				SkipWrite(u32(m_symbols.size()) * sizeof(u32));
-				for (auto symbol : m_symbols)
-					Write(symbol->name.data(), symbol->name.size() + 1);
+				WriteU32(ByteSwap(linkerMemberSymbolCount));
+				SkipWrite(linkerMemberSymbolCount * sizeof(u32));
+				for (u32 i = 0; i != linkerMemberSymbolCount; ++i)
+					Write(m_symbols[i]->name.data(), m_symbols[i]->name.size() + 1);
 
 				u32 offset2 = GetWritePosition();
 
@@ -270,13 +292,12 @@ namespace uba
 				symbolOffsets[1] = offset;
 
 				SkipWrite(IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR);
-				u32 symbolCount = u32(m_symbols.size()) - m_extraSymbolCount;
-				WriteU32(symbolCount);
-				SkipWrite(symbolCount * sizeof(u32));
-				symbolCount = u32(m_symbols.size());
-				WriteU32(symbolCount);
-				SkipWrite(symbolCount * sizeof(u16));
-				TraverseSortedSymbols([&](SymbolInfo& symbol) { Write(symbol.name.data(), symbol.name.size() + 1); });
+				u32 memberCount = u32(m_symbols.size()) - m_extraSymbolCount;
+				WriteU32(memberCount);
+				SkipWrite(memberCount * sizeof(u32));
+				WriteU32(linkerMemberSymbolCount);
+				SkipWrite(linkerMemberSymbolCount * sizeof(u16));
+				TraverseSortedSymbols(linkerMemberSymbolCount, [&](SymbolInfo& symbol) { Write(symbol.name.data(), symbol.name.size() + 1); });
 
 				offset2 = GetWritePosition();
 
@@ -292,6 +313,25 @@ namespace uba
 					WriteFileHeader("/", false, 0, len);
 					Write(m_moduleName.data(), len);
 					if (len & 1)
+						Write("\n", 1);
+				}
+
+				if (m_machine == ImageFileMachineArm64EC)
+				{
+					offset = GetWritePosition();
+
+					SkipWrite(IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR);
+					u32 symbolCount = u32(m_symbols.size());
+					WriteU32(symbolCount);
+					TraverseSortedSymbols(symbolCount, [&](SymbolInfo& symbol) { WriteU16(u16(symbol.offsetIndex + 1)); });
+					TraverseSortedSymbols(symbolCount, [&](SymbolInfo& symbol) { Write(symbol.name.data(), symbol.name.size() + 1); });
+
+					offset2 = GetWritePosition();
+
+					SetWritePosition(offset);
+					WriteFileHeader("/<ECSYMBOLS>", false, 0, offset2 - (offset + IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR));
+					SetWritePosition(offset2);
+					if (offset2 & 1)
 						Write("\n", 1);
 				}
 			}
@@ -515,6 +555,15 @@ namespace uba
 					}
 
 					u32 sizeOfData = u32(m_moduleName.size()) + symbolNameLen + 2;
+
+					std::string exportName;
+					if ((symbol.type >> 2) == IMPORT_OBJECT_NAME_EXPORTAS)
+					{
+						exportName = symbol.name;
+						DemangleArm64EC(exportName);
+						sizeOfData += u32(exportName.size()) + 1;
+					}
+
 					WriteFileHeader(m_headerName.data(), m_noHeaderName, 0, sizeOfData + sizeof(IMPORT_OBJECT_HEADER));
 
 					IMPORT_OBJECT_HEADER header;
@@ -525,7 +574,7 @@ namespace uba
 					header.Machine = m_machine;
 					header.TimeDateStamp = u32(m_date);
 					header.SizeOfData = sizeOfData;
-					header.Ordinal = u16(i);
+					header.Ordinal = m_machine == ImageFileMachineArm64EC ? 0 : u16(i); // Arm64EC sorts by mangled name, which is not the dll's export order. link.exe writes 0
 					header.Type = symbol.type & 3;
 					header.NameType = WORD(symbol.type >> 2);
 					header.Reserved = 0;
@@ -533,6 +582,8 @@ namespace uba
 					Write(&header, sizeof(header));
 					Write(symbolName, symbolNameLen + 1);
 					Write(m_moduleName.data(), m_moduleName.size() + 1);
+					if (!exportName.empty())
+						Write(exportName.data(), exportName.size() + 1);
 					if (GetWritePosition() & 1)
 						Write("\n", 1);
 				}
@@ -541,8 +592,8 @@ namespace uba
 
 				// Offsets
 				SetWritePosition(symbolOffsets[0] + IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR + sizeof(u32));
-				for (auto& symbol : m_symbols)
-					WriteU32(ByteSwap(symbolOffsets[2 + symbol->offsetIndex]));
+				for (u32 i = 0; i != linkerMemberSymbolCount; ++i)
+					WriteU32(ByteSwap(symbolOffsets[2 + m_symbols[i]->offsetIndex]));
 
 				// Offset table
 				SetWritePosition(symbolOffsets[1] + IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR + sizeof(u32));
@@ -551,15 +602,18 @@ namespace uba
 
 				// Offset indices
 				SkipWrite(sizeof(u32));
-				TraverseSortedSymbols([&](SymbolInfo& symbol) { WriteU16(u16(symbol.offsetIndex + 1)); });
+				TraverseSortedSymbols(linkerMemberSymbolCount, [&](SymbolInfo& symbol) { WriteU16(u16(symbol.offsetIndex + 1)); });
 				SetWritePosition(Offset);
 			}
 		}
 
 	public:
 
-		ImportLib() : m_memory(TC("ImportLib"), 128*1024*1024) // 512mb should be more than enough reserved memory for the biggest import libs
+		ImportLib(u16 machine) : m_memory(TC("ImportLib"), 128*1024*1024) // 512mb should be more than enough reserved memory for the biggest import libs
 		{
+			m_machine = machine;
+			m_unknownData1[8] = machine == ImageFileMachineAmd64 ? 0xD0 : machine == ImageFileMachineArm64 ? 0xF6 : 0xF8; // CodeView machine
+			m_unknownData3[8] = m_unknownData3[18] = m_unknownData3[28] = machine == ImageFileMachineAmd64 ? 3 : 2; // IMAGE_REL_AMD64_ADDR32NB or IMAGE_REL_ARM64_ADDR32NB
 		}
 
 		~ImportLib()
@@ -604,7 +658,7 @@ namespace uba
 					if (handled.insert(kv.first).second)
 						sortedSymbols.try_emplace(kv.second.index, &kv);
 				for (auto& outerKv : sortedSymbols)
-					AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0);
+					AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0, outerKv.second->second.arm64ecMangle);
 			}
 
 			return Finalize(logger, moduleName, libFile);
@@ -619,7 +673,7 @@ namespace uba
 			for (auto& kv : exports)
 				sortedSymbols.try_emplace(kv.second.index, &kv);
 			for (auto& outerKv : sortedSymbols)
-				AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0);
+				AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0, outerKv.second->second.arm64ecMangle);
 
 			return Finalize(logger, moduleName, libFile);
 		}
@@ -673,20 +727,20 @@ namespace uba
 	};
 #endif // PLATFORM_WINDOWS
 
-	bool ImportLibWriter::Write(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile)
+	bool ImportLibWriter::Write(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile, u16 machine)
 	{
 #if PLATFORM_WINDOWS
-		ImportLib lib;
+		ImportLib lib(machine);
 		return lib.WriteFile(logger, objFiles, libName, libFile);
 #else
 		return false;
 #endif
 	}
 
-	bool ImportLibWriter::Write(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile)
+	bool ImportLibWriter::Write(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile, u16 machine)
 	{
 #if PLATFORM_WINDOWS
-		ImportLib lib;
+		ImportLib lib(machine);
 		return lib.WriteFile(logger, exports, libName, libFile);
 #else
 		return false;

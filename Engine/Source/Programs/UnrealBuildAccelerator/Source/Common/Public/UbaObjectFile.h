@@ -21,10 +21,23 @@ namespace uba
 	using AllInternalImports = UnorderedSymbols;
 	using ExtraExports = Vector<std::string>;
 
-	struct ExportInfo { std::string symbol; u8 isData = 0; u32 index = 0; u64 size = 0; u8 isHidden = 0; u32 alignment = 0; };
+	constexpr u16 ImageFileMachineAmd64 = 0x8664; // IMAGE_FILE_MACHINE_AMD64
+	constexpr u16 ImageFileMachineArm64 = 0xAA64; // IMAGE_FILE_MACHINE_ARM64
+	constexpr u16 ImageFileMachineArm64EC = 0xA641; // IMAGE_FILE_MACHINE_ARM64EC
+
+	// Arm64EC defines functions as "#name" (C) or with "$$h" after the qualified name (C++), and importers use the plain name, which symbol holds.
+	// arm64ecMangle is the "$$h" offset for C++ names, 1 for C names and 0 for names that are not mangled.
+	struct ExportInfo { std::string symbol; u8 isData = 0; u32 index = 0; u64 size = 0; u8 isHidden = 0; u16 arm64ecMangle = 0; u32 alignment = 0; };
 	using UnorderedExports = UnorderedMap<StringKey, ExportInfo>;
 
+	u16 DemangleArm64EC(std::string& inOutSymbol);
+	std::string MangleArm64EC(const std::string& symbol, u16 arm64ecMangle);
+
 	using AllExports = UnorderedExports;
+
+	// Returns the export an import refers to, and the length of the import's "__imp_" prefix (0 if it has none).
+	// Arm64EC code that takes the address of a dllimport function imports "__imp_aux_<name>".
+	const ExportInfo* FindImportedExport(const AllExports& allExports, const std::string& import, bool isArm64EC, u32& outPrefixLength);
 
 	enum ObjectFileType : u8
 	{
@@ -60,7 +73,7 @@ namespace uba
 		const UnorderedExports& GetExplicitExports() const; // Symbols this file explicitly exports (COFF /EXPORT: directives). Verbatim names.
 		const UnorderedSymbols& GetPotentialDuplicates() const;
 
-		static bool CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, const ExtraExports& extraExports, bool includeExportsInFile);
+		static bool CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, u16 machine, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, const ExtraExports& extraExports, bool includeExportsInFile);
 
 		virtual ~ObjectFile();
 

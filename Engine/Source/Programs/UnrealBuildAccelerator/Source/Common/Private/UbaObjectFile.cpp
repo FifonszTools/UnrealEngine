@@ -188,7 +188,78 @@ namespace uba
 		}
 	}
 
-	u8 SymbolFileVersion = 4; // v4: data exports carry st_size + alignment (ELF copy relocations need both)
+	u8 SymbolFileVersion = 5; // v4: data exports carry st_size + alignment (ELF copy relocations need both). v5: exports carry arm64ecMangle
+
+	constexpr u8 SymbolFileExportData = 1;
+	constexpr u8 SymbolFileExportArm64ECMangle = 2;
+
+	u16 DemangleArm64EC(std::string& inOutSymbol)
+	{
+		if (inOutSymbol[0] == '#')
+		{
+			inOutSymbol.erase(0, 1);
+			return 1;
+		}
+		if (inOutSymbol[0] != '?')
+			return 0;
+		u64 pos = inOutSymbol.find("$$h");
+		if (pos == std::string::npos)
+			return 0;
+		inOutSymbol.erase(pos, 3);
+		return u16(pos);
+	}
+
+	std::string MangleArm64EC(const std::string& symbol, u16 arm64ecMangle)
+	{
+		if (symbol[0] != '?')
+			return "#" + symbol;
+		std::string mangled(symbol);
+		mangled.insert(arm64ecMangle, "$$h");
+		return mangled;
+	}
+
+	const ExportInfo* FindImportedExport(const AllExports& allExports, const std::string& import, bool isArm64EC, u32& outPrefixLength)
+	{
+		auto find = [&](u32 prefixLength) -> const ExportInfo*
+			{
+				auto findIt = allExports.find(ToStringKeyRaw(import.data() + prefixLength, import.size() - prefixLength));
+				if (findIt == allExports.end())
+					return nullptr;
+				outPrefixLength = prefixLength;
+				return &findIt->second;
+			};
+
+		// An "__imp_" import of a function named "aux_<name>" looks the same, so fall back to that
+		if (isArm64EC && import.size() > 10 && memcmp(import.data(), "__imp_aux_", 10) == 0)
+			if (const ExportInfo* info = find(10))
+				return info;
+		if (import.size() > 6 && memcmp(import.data(), "__imp_", 6) == 0)
+			return find(6);
+		return find(0);
+	}
+
+	template<typename WriteFunc>
+	void WriteExportFlags(const WriteFunc& write, u8 isData, u16 arm64ecMangle, u8 version)
+	{
+		if (version < 5)
+			arm64ecMangle = 0;
+		u8 flags = (isData ? SymbolFileExportData : 0) | (arm64ecMangle ? SymbolFileExportArm64ECMangle : 0);
+		write(&flags, 1);
+		if (arm64ecMangle)
+			write(&arm64ecMangle, sizeof(arm64ecMangle));
+	}
+
+	const char* ReadExportFlags(const char* readPos, ExportInfo& info)
+	{
+		u8 flags = u8(*readPos++);
+		info.isData = (flags & SymbolFileExportData) != 0;
+		if (flags & SymbolFileExportArm64ECMangle)
+		{
+			memcpy(&info.arm64ecMangle, readPos, sizeof(u16));
+			readPos += sizeof(u16);
+		}
+		return readPos;
+	}
 
 	ObjectFile* ObjectFile::OpenAndParse(Logger& logger, ObjectFileParseMode parseMode, const tchar* filename)
 	{
@@ -420,9 +491,16 @@ namespace uba
 			// No size/alignment here even at v4: the reader keys this list on the last comma in the line, so extra
 			// comma-separated fields would land inside the key. Verbose is a UBA_DEBUG-only dump that already drops
 			// the symbol name, and merged-modules links resolve names from the import side regardless.
+			// From v5 the Arm64EC mangled name is written so the reader can recover arm64ecMangle the same way.
 			for (auto& kv : m_exports)
 			{
-				write(kv.second.symbol.c_str(), kv.second.symbol.size());
+				if (version >= 5 && kv.second.arm64ecMangle)
+				{
+					std::string mangled = MangleArm64EC(kv.second.symbol, kv.second.arm64ecMangle);
+					write(mangled.c_str(), mangled.size());
+				}
+				else
+					write(kv.second.symbol.c_str(), kv.second.symbol.size());
 				if (kv.second.isData)
 					write(",DATA", 5);
 				write("\n", 1);
@@ -432,12 +510,12 @@ namespace uba
 		else
 		{
 			// Sort exports based on stringkey
-			struct SortedExport { const StringKey* key; u8 isData; u64 size; u32 alignment; };
+			struct SortedExport { const StringKey* key; u8 isData; u16 arm64ecMangle; u64 size; u32 alignment; };
 			Vector<SortedExport> sortedExports;
 			sortedExports.resize(m_exports.size());
 			u32 i = 0;
 			for (auto& kv : m_exports)
-				sortedExports[i++] = { &kv.first, kv.second.isData, kv.second.size, kv.second.alignment };
+				sortedExports[i++] = { &kv.first, kv.second.isData, kv.second.arm64ecMangle, kv.second.size, kv.second.alignment };
 			std::sort(sortedExports.begin(), sortedExports.end(), [](const SortedExport& a, const SortedExport& b) { return *a.key < *b.key; });
 
 			// Write all exports
@@ -446,7 +524,7 @@ namespace uba
 			for (auto& e : sortedExports)
 			{
 				write(e.key, sizeof(StringKey));
-				write(&e.isData, 1);
+				WriteExportFlags(write, e.isData, e.arm64ecMangle, version);
 
 				// Data only - functions resolve through the PLT and are never copy-relocated, so paying 12 bytes on
 				// the (far more numerous) function exports would bloat every .exi for nothing.
@@ -477,7 +555,7 @@ namespace uba
 				u32 len = u32(name.size());
 				write(&len, sizeof(len));
 				write(name.data(), len);
-				write(&kv->second.isData, 1);
+				WriteExportFlags(write, kv->second.isData, kv->second.arm64ecMangle, version);
 				if (version >= 4 && kv->second.isData)
 				{
 					write(&kv->second.size, sizeof(kv->second.size));
@@ -531,7 +609,7 @@ namespace uba
 		return m_potentialDuplicates;
 	}
 
-	bool ObjectFile::CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, const AllExternalImports& allExternalImports, const UnorderedSymbols& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, const ExtraExports& extraExports, bool includeExportsInFile)
+	bool ObjectFile::CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, u16 machine, const AllExternalImports& allExternalImports, const UnorderedSymbols& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, const ExtraExports& extraExports, bool includeExportsInFile)
 	{
 		ObjectFileCoff objectFileCoff;
 		ObjectFileElf objectFileElf;
@@ -540,7 +618,7 @@ namespace uba
 
 		bool res;
 		if (extraObjFilename.EndsWith(TCV(".obj")))
-			res = ObjectFileCoff::CreateExtraFile(logger, platform, memoryBlock, allExternalImports, allInternalImports, allExports, allExplicitExports, includeExportsInFile);
+			res = ObjectFileCoff::CreateExtraFile(logger, platform, machine, memoryBlock, allExternalImports, allInternalImports, allExports, allExplicitExports, includeExportsInFile);
 		else if (extraObjFilename.EndsWith(TCV(".dynlist")))
 			res = CreateVersionScript(logger, memoryBlock, allExternalImports, allInternalImports, allExports, extraExports, includeExportsInFile, true);
 		else if (extraObjFilename.EndsWith(TCV(".ldscript")))
@@ -615,7 +693,14 @@ namespace uba
 					info.isData = true;
 				}
 				//info.symbol.assign(start, end - start);
-				exports.emplace(ToStringKeyRaw(start, end - start), std::move(info));
+				if (version >= 5)
+				{
+					std::string symbol(start, end - start);
+					info.arm64ecMangle = DemangleArm64EC(symbol);
+					exports.emplace(ToStringKeyRaw(symbol.data(), symbol.size()), std::move(info));
+				}
+				else
+					exports.emplace(ToStringKeyRaw(start, end - start), std::move(info));
 				++readPos;
 			}
 			++readPos; // consume the empty-line terminator written after the verbose export list
@@ -628,11 +713,9 @@ namespace uba
 			{
 				StringKey key = *(StringKey*)readPos;
 				readPos += sizeof(StringKey);
-				u8 isData = *readPos != 0;
-				++readPos;
 				ExportInfo info;
-				info.isData = isData;
-				if (version >= 4 && isData)
+				readPos = ReadExportFlags(readPos, info);
+				if (version >= 4 && info.isData)
 				{
 					info.size = *(u64*)readPos;
 					readPos += sizeof(u64);
@@ -655,12 +738,10 @@ namespace uba
 				readPos += sizeof(u32);
 				const char* name = readPos;
 				readPos += len;
-				u8 isData = *readPos != 0;
-				++readPos;
 				ExportInfo info;
 				info.symbol.assign(name, len);
-				info.isData = isData;
-				if (version >= 4 && isData)
+				readPos = ReadExportFlags(readPos, info);
+				if (version >= 4 && info.isData)
 				{
 					info.size = *(u64*)readPos;
 					readPos += sizeof(u64);

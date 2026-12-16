@@ -14,7 +14,7 @@ namespace uba
 	class ImportLibWriter
 	{
 	public:
-		bool Write(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile);
-		bool Write(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile);
+		bool Write(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile, u16 machine);
+		bool Write(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile, u16 machine);
 	};
 }
