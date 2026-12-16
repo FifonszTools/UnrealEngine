@@ -28,9 +28,12 @@
 
 #include "NiagaraSystem.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraRibbonRendererProperties.h"
+#include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystemFactoryNew.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 
+#include "Materials/MaterialInterface.h"
 #include "Particles/Location/ParticleModuleLocationEmitter.h"
 #include "Particles/ParticleEmitter.h"
 #include "Particles/ParticleLODLevel.h"
@@ -40,6 +43,27 @@
 #include "Particles/Spawn/ParticleModuleSpawn.h"
 #include "Particles/TypeData/ParticleModuleTypeDataBase.h"
 #include "Particles/TypeData/ParticleModuleTypeDataGpu.h"
+
+namespace CascadeToNiagaraConverterV2Private
+{
+	void WarnIfRendererHasNoMaterial(const UNiagaraRendererProperties* Renderer, const UMaterialInterface* CascadeMaterial, const TFunction<void(const FString&, ENiagaraMessageSeverity)>& Log)
+	{
+		bool bHasMaterial = true;
+		if (const UNiagaraSpriteRendererProperties* Sprite = Cast<UNiagaraSpriteRendererProperties>(Renderer))
+		{
+			bHasMaterial = Sprite->Material != nullptr || Sprite->MaterialUserParamBinding.Parameter.IsValid();
+		}
+		else if (const UNiagaraRibbonRendererProperties* Ribbon = Cast<UNiagaraRibbonRendererProperties>(Renderer))
+		{
+			bHasMaterial = Ribbon->Material != nullptr || Ribbon->MaterialUserParamBinding.Parameter.IsValid();
+		}
+		if (!bHasMaterial)
+		{
+			const FString Message = CascadeMaterial != nullptr ? FString::Printf(TEXT("Renderer has no material, but the Cascade emitter draws %s."), *CascadeMaterial->GetPathName()) : FString(TEXT("Renderer has no material: the Cascade emitter's material is unset or did not load."));
+			Log(Message, ENiagaraMessageSeverity::Warning);
+		}
+	}
+}
 
 namespace
 {
@@ -328,6 +352,7 @@ UNiagaraSystem* FCascadeToNiagaraConverterV2::ConvertSystem(UParticleSystem* Cas
 	bool bKillEmittersOnDeactivate = false;
 	bool bCompleteEmittersOnDeactivate = false;
 	TMap<FName, int32> ReportIndexByHandleName;
+	TMap<FName, const UMaterialInterface*> CascadeMaterialByHandleName;
 	// Iterate by array index so the SortOrderHint reflects the raw Cascade emitter position (draw order); a skipped or
 	// null emitter then leaves a harmless gap rather than shifting every later emitter's hint.
 	for (int32 EmitterIndex = 0; EmitterIndex < CascadeSystem->Emitters.Num(); ++EmitterIndex)
@@ -348,6 +373,10 @@ UNiagaraSystem* FCascadeToNiagaraConverterV2::ConvertSystem(UParticleSystem* Cas
 		}
 
 		UParticleLODLevel* Lod = CascadeEmitter->GetLODLevel(0);
+		if (NewSystem->GetEmitterHandles().Num() == PreviousHandleCount + 1 && Lod && Lod->RequiredModule)
+		{
+			CascadeMaterialByHandleName.Add(NewSystem->GetEmitterHandles().Last().GetName(), Lod->RequiredModule->Material);
+		}
 		if (Lod && Lod->RequiredModule)
 		{
 			bKillEmittersOnDeactivate |= Lod->RequiredModule->bKillOnDeactivate;
@@ -372,7 +401,14 @@ UNiagaraSystem* FCascadeToNiagaraConverterV2::ConvertSystem(UParticleSystem* Cas
 	{
 		return [OutReport, SystemCtx, EmitterName, EmitterCtx, StatelessEmitter, ReportIndex](const FString& Message, ENiagaraMessageSeverity Severity)
 		{
-			UE_LOGF(LogFXConverterV2, Error, "Material policy in emitter '%ls': %ls", *EmitterName, *Message);
+			if (Severity == ENiagaraMessageSeverity::Error)
+			{
+				UE_LOGF(LogFXConverterV2, Error, "Material in emitter '%ls': %ls", *EmitterName, *Message);
+			}
+			else
+			{
+				UE_LOGF(LogFXConverterV2, Warning, "Material in emitter '%ls': %ls", *EmitterName, *Message);
+			}
 			if (EmitterCtx != nullptr)
 			{
 				EmitterCtx->Log(Message, Severity);
@@ -396,6 +432,7 @@ UNiagaraSystem* FCascadeToNiagaraConverterV2::ConvertSystem(UParticleSystem* Cas
 		for (UNiagaraRendererProperties* Renderer : Pair.Value->GetAllRenderers())
 		{
 			MaterialRenderers.Add({ Renderer, MakeMaterialLog(Pair.Key.ToString(), Pair.Value, nullptr, GetReportIndex(Pair.Key)) });
+			CascadeToNiagaraConverterV2Private::WarnIfRendererHasNoMaterial(Renderer, CascadeMaterialByHandleName.FindRef(Pair.Key), MaterialRenderers.Last().Log);
 		}
 	}
 	for (const FNiagaraEmitterHandle& Handle : NewSystem->GetEmitterHandles())
@@ -409,6 +446,7 @@ UNiagaraSystem* FCascadeToNiagaraConverterV2::ConvertSystem(UParticleSystem* Cas
 			for (UNiagaraRendererProperties* Renderer : Stateless->GetRenderers())
 			{
 				MaterialRenderers.Add({ Renderer, MakeMaterialLog(Handle.GetName().ToString(), nullptr, Stateless, GetReportIndex(Handle.GetName())) });
+				CascadeToNiagaraConverterV2Private::WarnIfRendererHasNoMaterial(Renderer, CascadeMaterialByHandleName.FindRef(Handle.GetName()), MaterialRenderers.Last().Log);
 			}
 		}
 	}

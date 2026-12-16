@@ -79,6 +79,11 @@ namespace
 		}
 		return nullptr;
 	}
+
+	bool HasMissingMaterialWarning(const FCascadeConvEmitterReport& Emitter)
+	{
+		return Emitter.Messages.ContainsByPredicate([](const FCascadeConvMessage& Message) { return Message.MessageSeverity == ENiagaraMessageSeverity::Warning && Message.Message.Contains(TEXT("Renderer has no material")); });
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCascadeConvMaterialBothEmitterPathsTest, "CascadeConvV2.MaterialPolicy.StatefulAndLightweight",
@@ -418,6 +423,51 @@ bool FCascadeConvMaterialDuplicateEmitterNamesTest::RunTest(const FString& Param
 	}
 	TArray<UObject*> Assets = { Source, Missing, Compatible };
 	if (Converted != nullptr) { Assets.Insert(Converted, 0); }
+	ObjectTools::DeleteObjectsUnchecked(Assets);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCascadeConvMaterialMissingWarningTest, "CascadeConvV2.MaterialPolicy.MissingMaterialWarns",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCascadeConvMaterialMissingWarningTest::RunTest(const FString& Parameters)
+{
+	const FString Folder = TEXT("/Game/__CascadeConvMaterialTests/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UMaterial* Compatible = NewObject<UMaterial>(CreatePackage(*(Folder / TEXT("Compatible"))), TEXT("Compatible"), RF_Public | RF_Standalone);
+	Compatible->SetUsageByFlag(MATUSAGE_NiagaraSprites, true);
+	UParticleSystem* Source = NewObject<UParticleSystem>(CreatePackage(*(Folder / TEXT("Source"))), TEXT("Source"), RF_Public | RF_Standalone);
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		UParticleSpriteEmitter* Emitter = NewObject<UParticleSpriteEmitter>(Source);
+		Emitter->SetEmitterName(Index == 0 ? TEXT("WithMaterial") : TEXT("WithoutMaterial"));
+		Emitter->CreateLODLevel(0);
+		Emitter->GetLODLevel(0)->RequiredModule->Material = Index == 0 ? Compatible : nullptr;
+		Emitter->GetLODLevel(0)->RequiredModule->bUseLocalSpace = true;
+		// Lightweight eligibility needs a finite lifetime
+		Emitter->GetLODLevel(0)->Modules.Add(MakeFiniteLifetime(Source));
+		Source->Emitters.Add(Emitter);
+	}
+	TArray<UObject*> Assets = { Source, Compatible };
+	AddExpectedMessagePlain(TEXT("Renderer has no material"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+	for (bool bLightweight : { false, true })
+	{
+		FCascadeConvOptions Options;
+		Options.bConvertToLightweightEmitters = bLightweight;
+		Options.MaterialUsagePolicy = ECascadeConvMaterialUsagePolicy::Preserve;
+		FCascadeConvConversionReport Report;
+		UNiagaraSystem* Converted = FCascadeToNiagaraConverterV2::ConvertSystem(Source, bLightweight ? TEXT("_MissingLightweight") : TEXT("_MissingStateful"), &Report, Options);
+		if (Converted != nullptr)
+		{
+			Assets.Add(Converted);
+		}
+		if (!TestEqual(TEXT("One report row per Cascade emitter"), Report.Emitters.Num(), 2))
+		{
+			continue;
+		}
+		TestTrue(TEXT("Missing material keeps the conversion successful"), Report.bSuccess);
+		TestFalse(TEXT("Emitter with a material has no warning"), HasMissingMaterialWarning(Report.Emitters[0]));
+		TestTrue(TEXT("Emitter without a material warns"), HasMissingMaterialWarning(Report.Emitters[1]));
+	}
 	ObjectTools::DeleteObjectsUnchecked(Assets);
 	return true;
 }
