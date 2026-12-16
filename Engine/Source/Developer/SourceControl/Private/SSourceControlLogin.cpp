@@ -327,19 +327,19 @@ bool SSourceControlLogin::AreControlsEnabled() const
 bool SSourceControlLogin::AreLoginControlsEnabled() const
 {
 	FSourceControlModule& SourceControlModule = FSourceControlModule::Get();
-	return AreControlsEnabled() && SourceControlModule.GetProvider().GetName() != SourceControlProviders::GetDefaultProviderName();
+	return AreControlsEnabled() && SourceControlModule.GetChosenSourceControlProviderName() != SourceControlProviders::GetDefaultProviderName();
 }
 
 EVisibility SSourceControlLogin::GetSettingsVisibility() const
 {
 	FSourceControlModule& SourceControlModule = FSourceControlModule::Get();
-	return SourceControlModule.GetProvider().GetName() == SourceControlProviders::GetDefaultProviderName() ? EVisibility::Collapsed : EVisibility::Visible;
+	return SourceControlModule.GetChosenSourceControlProviderName() == SourceControlProviders::GetDefaultProviderName() ? EVisibility::Collapsed : EVisibility::Visible;
 }
 
 EVisibility SSourceControlLogin::GetDisabledTextVisibility() const
 {
 	FSourceControlModule& SourceControlModule = FSourceControlModule::Get();
-	return SourceControlModule.GetProvider().GetName() == SourceControlProviders::GetDefaultProviderName() ? EVisibility::Visible : EVisibility::Collapsed;
+	return SourceControlModule.GetChosenSourceControlProviderName() == SourceControlProviders::GetDefaultProviderName() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 void SSourceControlLogin::SaveSettingsToDisk() const

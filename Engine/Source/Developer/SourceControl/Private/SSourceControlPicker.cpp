@@ -54,15 +54,15 @@ void SSourceControlPicker::ChangeSourceControlProvider(int32 ProviderIndex) cons
 {
 	FSourceControlModule& SourceControlModule = FSourceControlModule::Get();
 
-	if (CurrentProviderIndex != ProviderIndex)
+	if (SourceControlModule.GetSourceControlProviderName(ProviderIndex) != SourceControlModule.GetChosenSourceControlProviderName())
 	{
 		if (ConfirmProviderChanging() == false) // The user has decided to abort the operation
 		{
 			return;
 		}
-	}
 
-	SourceControlModule.SetCurrentSourceControlProvider(ProviderIndex);
+		SourceControlModule.SetCurrentSourceControlProvider(ProviderIndex);
+	}
 
 	if(SourceControlModule.GetLoginWidget().IsValid())
 	{
@@ -95,11 +95,6 @@ TSharedRef<SWidget> SSourceControlPicker::OnGetMenuContent()
 		const FName ProviderName = SourceControlModule.GetSourceControlProviderName(ProviderIndex);
 		int32 ProviderSortKey = ProviderName == FName("None") ? -1 * ProviderIndex : ProviderIndex;
 		SortedProviderNames.Emplace(ProviderName, ProviderSortKey);
-
-		if (ProviderName == FSourceControlModule::Get().GetProvider().GetName())
-		{
-			CurrentProviderIndex = ProviderIndex;
-		}
 	}
 
 	// Sort based on the provider index
@@ -131,7 +126,7 @@ TSharedRef<SWidget> SSourceControlPicker::OnGetMenuContent()
 
 FText SSourceControlPicker::OnGetButtonText() const
 {
-	return GetProviderText( ISourceControlModule::Get().GetProvider().GetName() );
+	return GetProviderText( FSourceControlModule::Get().GetChosenSourceControlProviderName() );
 }
 
 FText SSourceControlPicker::GetProviderText(const FName& InName) const

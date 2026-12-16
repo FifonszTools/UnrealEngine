@@ -43,9 +43,6 @@ private:
 
 	/** Requests confirmation for the change of provider */
 	bool ConfirmProviderChanging() const;
-
-	/** The index of the currently active provider */
-	int CurrentProviderIndex = -1;
 };
 
 #endif // SOURCE_CONTROL_WITH_SLATE

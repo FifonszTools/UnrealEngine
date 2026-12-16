@@ -111,6 +111,12 @@ public:
 	FName GetSourceControlProviderName(int32 ProviderIndex);
 
 	/**
+	 * Get the name of the provider a caller last chose through SetProvider or the provider picker, while the provider that a provider changed listener
+	 * installed in its place in response is still current, as a proxy that forwards to the chosen provider does. Otherwise GetProvider().GetName().
+	 */
+	FName GetChosenSourceControlProviderName() const;
+
+	/**
 	 * Get the one and only login widget, if any.
 	 */
 	TSharedPtr<class SSourceControlLogin> GetLoginWidget() const;
@@ -157,6 +163,14 @@ private:
 
 	/** Current source control provider */
 	ISourceControlProvider* CurrentSourceControlProvider;
+
+	/** Tells a caller's choice from a provider a provider changed listener installs in response */
+	bool bSettingSourceControlProvider = false;
+
+	FName ReplacedSourceControlProviderName;
+
+	/** The provider the listener installed in place of the chosen one. Only compared with CurrentSourceControlProvider, never dereferenced. */
+	const ISourceControlProvider* ReplacingSourceControlProvider = nullptr;
 
 	/** Source control provider we use if there are none registered */
 	FDefaultSourceControlProvider DefaultSourceControlProvider;

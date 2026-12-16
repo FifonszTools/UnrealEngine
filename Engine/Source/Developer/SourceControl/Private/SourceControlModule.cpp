@@ -487,9 +487,17 @@ void FSourceControlModule::SetCurrentSourceControlProvider(int32 ProviderIndex)
 
 void FSourceControlModule::SetCurrentSourceControlProvider(ISourceControlProvider& InProvider)
 {
+	const bool bIsCallerChoice = !bSettingSourceControlProvider;
+	TGuardValue<bool> SettingProviderGuard(bSettingSourceControlProvider, true);
+
 	// see if we are switching or not
 	if(&InProvider == CurrentSourceControlProvider)
 	{
+		if (bIsCallerChoice)
+		{
+			ReplacedSourceControlProviderName = NAME_None;
+			ReplacingSourceControlProvider = nullptr;
+		}
 		return;
 	}
 
@@ -508,6 +516,22 @@ void FSourceControlModule::SetCurrentSourceControlProvider(ISourceControlProvide
 	{
 		OnSourceControlProviderChanged.Broadcast(*OldSourceControlProvider, *CurrentSourceControlProvider);
 	}
+
+	if (bIsCallerChoice)
+	{
+		const bool bWasReplaced = CurrentSourceControlProvider != &InProvider;
+		ReplacedSourceControlProviderName = bWasReplaced ? InProvider.GetName() : NAME_None;
+		ReplacingSourceControlProvider = bWasReplaced ? CurrentSourceControlProvider : nullptr;
+	}
+}
+
+FName FSourceControlModule::GetChosenSourceControlProviderName() const
+{
+	if (ReplacingSourceControlProvider != nullptr && ReplacingSourceControlProvider == CurrentSourceControlProvider)
+	{
+		return ReplacedSourceControlProviderName;
+	}
+	return GetProvider().GetName();
 }
 
 FName FSourceControlModule::GetSourceControlProviderName(int32 ProviderIndex)
