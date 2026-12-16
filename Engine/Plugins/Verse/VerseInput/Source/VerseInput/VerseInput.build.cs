@@ -30,6 +30,7 @@ public class VerseInput : ModuleRules
 			new string[]
 			{
 				"ApplicationCore",
+				"AutoRTFM",
 				"CommonInput",
 				"CoreUObject",
 				"DeveloperSettings",

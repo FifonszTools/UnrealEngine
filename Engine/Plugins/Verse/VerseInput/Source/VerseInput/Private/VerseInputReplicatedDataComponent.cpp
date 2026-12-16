@@ -7,6 +7,7 @@
 #include "Algo/Accumulate.h"
 #include "Application/SlateApplicationBase.h"
 #include "Assets/AssetTypes.h"
+#include "AutoRTFM.h"
 #include "CadencePlayerInput.h"
 #include "CommonInputBaseTypes.h"
 #include "CommonInputSubsystem.h"
@@ -17,6 +18,7 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystemInterface.h"
 #include "EnhancedInputSubsystems.h"
+#include "EnhancedPlayerInput.h"
 #include "ExecutionEngine.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/InputDeviceSubsystem.h"
@@ -37,17 +39,22 @@
 #include "Net/UnrealNetwork.h"
 #include "Player/VersePlayer.h"
 #include "SpatialMath/Vector3.h"
+#include "TimerManager.h"
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPath.h"
 #include "VerseEvent.h"
+#include "VerseInputClientMappingState.h"
 #include "VerseInputEvents.h"
 #include "VerseInputLogging.h"
+#include "VerseStm.h"
 #include "VerseValue.h"
 #include "WorldTickDriver.h"
 
 namespace VerseInputCVars
 {
 	TAutoConsoleVariable<int32> CVar_InputMappingDefaultPriority(TEXT("VerseInput.InputMappingDefaultPriority"), 10000, TEXT("Default priority for Verse input mapping assets."));
+	TAutoConsoleVariable<int32> CVar_MappingStackPriorityRange(TEXT("VerseInput.MappingStackPriorityRange"), 1024,
+		TEXT("How many Enhanced Input priorities directly above VerseInput.InputMappingDefaultPriority the AddMapping registration stack uses. Each registration takes the next one up and the live registrations are renumbered from the bottom when the band is used up, so every priority in the band is used over a session. The band must stay clear of non-Verse mapping contexts, so that Verse contexts keep their order against them."));
 	TAutoConsoleVariable<int32> CVar_InputComponentDefaultPriority(TEXT("VerseInput.InputComponentDefaultPriority"), 100, TEXT("Default priority for Verse input mapping assets."));
 	TAutoConsoleVariable<float> CVar_ReplicationFrequency(TEXT("VerseInput.ReplicationFrequency"), 0.0f, TEXT("Maximum time until client Verse input batches are replicated to the server. A value of 0 or lower will send every frame."));
 	TAutoConsoleVariable<bool> CVar_RemoveMappingsOnShutdownComp(TEXT("VerseInput.RemoveMappingsOnShutdownComp"), true, TEXT("If true, when the UVerseReplicatedInputDataComponent component is unregistered it will remove any verse-added IMCs"));
@@ -60,6 +67,8 @@ namespace VerseInputCVars
 		TEXT("Consoles and mobile only. How often to re-check keyboard/mouse attachment, since platforms raise no event when one connects or disconnects. A keyboard or mouse in use is picked up immediately through the input method change; the poll catches removal and attached but unused devices. 0 or less disables polling."));
 	TAutoConsoleVariable<bool> CVar_RemoveInputMappingRemovesUnheldMappings(TEXT("VerseInput.Rollback.RemoveInputMappingRemovesUnheldMappings"), true,
 		TEXT("If true, RemoveInputMapping also removes a mapping Verse did not add, such as one the game applies by default."));
+	TAutoConsoleVariable<bool> CVar_AddMappingUsesRegistrationOrder(TEXT("VerseInput.Rollback.AddMappingUsesRegistrationOrder"), true,
+		TEXT("If true, each AddMapping registration takes a place in the registration stack, so the most recently registered mapping wins a key it shares with another. If false, AddMapping takes no place and sends no stack priority, as AddInputMapping does: the mapping keeps the priority it is applied at, else the one it had when Verse last removed it, else VerseInput.InputMappingDefaultPriority."));
 }
 
 namespace VerseInputReplicatedDataComponent_Internal
@@ -67,6 +76,16 @@ namespace VerseInputReplicatedDataComponent_Internal
 	// How often a client polls for the owning controller of a component that has none yet. Another player's component
 	// never gets one there; the local player's own component gets it once the controller reference replicates.
 	static constexpr float OwningControllerPollSeconds = 0.25f;
+
+	// The registration stack priorities lie in (OutBottom, OutTop]: above a Verse mapping with no place in the stack, which
+	// sits at the default priority, and below the non-Verse contexts that win over every Verse one.
+	static void GetMappingStackBand(int32& OutBottom, int32& OutTop)
+	{
+		const int32 Range = FMath::Max(1, VerseInputCVars::CVar_MappingStackPriorityRange.GetValueOnAnyThread());
+		// Every priority in the band is above INDEX_NONE, which tells the client an IMC has no stack priority.
+		OutBottom = FMath::Clamp(VerseInputCVars::CVar_InputMappingDefaultPriority.GetValueOnAnyThread(), INDEX_NONE, MAX_int32 - Range);
+		OutTop = OutBottom + Range;
+	}
 
 	static FTickFunction* GetVersePrePhysicsTickFunction(UWorld* World)
 	{
@@ -158,6 +177,8 @@ UVerseReplicatedInputDataComponent::UVerseReplicatedInputDataComponent()
 	PrimaryComponentTick.TickGroup = TG_PostPhysics;
 
 	PrimaryComponentTick.TickInterval = VerseInputCVars::CVar_ReplicationFrequency.GetValueOnAnyThread();
+
+	ClientMappingState = MakePimpl<FVerseInputClientMappingState>(*this);
 }
 
 FOnVersePlayerInputCreated UVerseReplicatedInputDataComponent::OnVersePlayerInputCreated;
@@ -224,37 +245,243 @@ verse::player* UVerseReplicatedInputDataComponent::ResolveVersePlayer() const
 
 void UVerseReplicatedInputDataComponent::AddMappingContextFromVerse_Implementation(UInputMappingContext* InputMapping, const int32 Priority/* = -1 */)
 {
+	if (!InputMapping || ClientMappingState->ReleasedMappings.Contains(FObjectKey(InputMapping)))
+	{
+		return;
+	}
+
+	const bool bHadStackPriority = ClientMappingStackPriorities.Contains(InputMapping);
+	if (Priority != INDEX_NONE)
+	{
+		ClientMappingStackPriorities.Add(InputMapping, Priority);
+	}
+	else
+	{
+		ClientMappingStackPriorities.Remove(InputMapping);
+	}
+
+	if (InputMappings.Contains(InputMapping))
+	{
+		// Already added for Verse, so only its place in the registration stack changed.
+		if (Priority != INDEX_NONE)
+		{
+			ClientMappingState->RepositionInputMapping(InputMapping, Priority);
+		}
+		else if (bHadStackPriority)
+		{
+			ClientMappingState->RepositionInputMapping(InputMapping, ClientMappingState->GetUnstackedPriority(InputMapping));
+		}
+		return;
+	}
+
 	ClientOnInputMappingAdded(InputMapping);
 }
 
-void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextAdd(UInputMappingContext* InputMapping, EMappingHold Hold)
+int32 UVerseReplicatedInputDataComponent::Server_GetMappingStackPriority(const UInputMappingContext* InputMapping) const
 {
+	const TObjectKey<UInputMappingContext> MappingKey(InputMapping);
+	for (int32 Index = ServerMappingStack.Num() - 1; Index >= 0; --Index)
+	{
+		if (ServerMappingStack[Index].Mapping == MappingKey)
+		{
+			return ServerMappingStack[Index].Priority;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void UVerseReplicatedInputDataComponent::Server_PushMappingStackEntry(const UObject* Registration, const UInputMappingContext* InputMapping)
+{
+	// Ties left from a smaller band would stay under the new registration.
+	Server_ResolveMappingStackTies();
+
+	int32 BandBottom = 0;
+	int32 BandTop = 0;
+	VerseInputReplicatedDataComponent_Internal::GetMappingStackBand(BandBottom, BandTop);
+
+	const int32 TopPriority = ServerMappingStack.IsEmpty() ? BandBottom : ServerMappingStack.Last().Priority;
+	const bool bFits = TopPriority >= BandBottom && TopPriority < BandTop;
+	ServerMappingStack.Add({ FObjectKey(Registration), TObjectKey<UInputMappingContext>(InputMapping), bFits ? TopPriority + 1 : BandTop });
+	if (bFits)
+	{
+		return;
+	}
+
+	// The band is used up, or moved since the stack was numbered.
+	Server_RenumberMappingStack(BandBottom, BandTop);
+
+	const int32 Range = BandTop - BandBottom;
+	if (ServerMappingStack.Num() > Range)
+	{
+		UE_LOGF(LogVerseInput, Warning, "[%ls] %d live AddMapping registrations exceed VerseInput.MappingStackPriorityRange (%d); the newest ones share a priority",
+			*GetNameSafe(GetOwner()), ServerMappingStack.Num(), Range);
+	}
+}
+
+void UVerseReplicatedInputDataComponent::Server_RenumberMappingStack(int32 BandBottom, int32 BandTop)
+{
+	// Renumbering keeps the order; registrations that outnumber the band share its top. The flush sends only the mappings
+	// whose newest registration got a different priority.
+	const int32 Range = BandTop - BandBottom;
+	for (int32 Index = 0; Index < ServerMappingStack.Num(); ++Index)
+	{
+		ServerMappingStack[Index].Priority = BandBottom + 1 + FMath::Min(Index, Range - 1);
+	}
+	for (const FMappingStackEntry& Entry : ServerMappingStack)
+	{
+		const UInputMappingContext* Mapping = Entry.Mapping.ResolveObjectPtr();
+		if (Mapping && ServerActiveMappings.Contains(Mapping))
+		{
+			Server_MarkMappingStackDirty(Mapping);
+		}
+	}
+}
+
+void UVerseReplicatedInputDataComponent::Server_ResolveMappingStackTies()
+{
+	// Ties come only from registrations clamped to the top of the band, so they are at the top of the stack, and the
+	// common case costs one comparison.
+	const int32 Num = ServerMappingStack.Num();
+	if (Num < 2 || ServerMappingStack[Num - 1].Priority != ServerMappingStack[Num - 2].Priority)
+	{
+		return;
+	}
+
+	int32 BandBottom = 0;
+	int32 BandTop = 0;
+	VerseInputReplicatedDataComponent_Internal::GetMappingStackBand(BandBottom, BandTop);
+	if (Num <= BandTop - BandBottom)
+	{
+		Server_RenumberMappingStack(BandBottom, BandTop);
+	}
+}
+
+void UVerseReplicatedInputDataComponent::Server_MarkMappingStackDirty(const UInputMappingContext* InputMapping)
+{
+	ServerMappingSendStates.FindOrAdd(InputMapping).bDirty = true;
+	if (bMappingStackFlushPending)
+	{
+		return;
+	}
+
+	// The flag and the timer follow the transaction: under the AutoRTFM runtime an aborted AddMapping or Cancel schedules
+	// nothing. Outside a transaction OnCommit runs the work immediately. The timer, unlike the component tick, runs every frame whatever
+	// VerseInput.ReplicationFrequency or the tick interval is, except while the world is paused, when TickComponent flushes.
+	bMappingStackFlushPending = true;
+	AutoRTFM::OnCommit([WeakThis = TWeakObjectPtr<UVerseReplicatedInputDataComponent>(this)]
+	{
+		UVerseReplicatedInputDataComponent* This = WeakThis.Get();
+		if (!This)
+		{
+			return;
+		}
+		if (UWorld* World = This->GetWorld())
+		{
+			This->MappingStackFlushTimer = World->GetTimerManager().SetTimerForNextTick(This, &UVerseReplicatedInputDataComponent::Server_FlushMappingStack);
+		}
+		else
+		{
+			This->bMappingStackFlushPending = false;
+		}
+	});
+}
+
+void UVerseReplicatedInputDataComponent::Server_FlushMappingStack()
+{
+	bMappingStackFlushPending = false;
+	if (UWorld* World = GetWorld())
+	{
+		// The tick flushes while the world is paused, before the timer can run.
+		World->GetTimerManager().ClearTimer(MappingStackFlushTimer);
+	}
+	TArray<UInputMappingContext*, TInlineAllocator<8>> Sends;
+	for (TPair<TObjectKey<UInputMappingContext>, FMappingStackSendState>& SendState : ServerMappingSendStates)
+	{
+		if (!SendState.Value.bDirty)
+		{
+			continue;
+		}
+		SendState.Value.bDirty = false;
+
+		UInputMappingContext* Mapping = SendState.Key.ResolveObjectPtr();
+		if (Mapping && ServerActiveMappings.Contains(Mapping) && Server_GetMappingStackPriority(Mapping) != SendState.Value.SentPriority)
+		{
+			Sends.Add(Mapping);
+		}
+	}
+
+	// After the loop: where the client is local, the RPC runs its listeners at once, and they may change the map and the
+	// stack. So each mapping's priority is read when it is sent. A listener can also remove a mapping still to be sent,
+	// or have it sent at once by adding it back.
+	for (UInputMappingContext* Mapping : Sends)
+	{
+		FMappingStackSendState* SendState = ServerMappingSendStates.Find(Mapping);
+		const int32 Priority = Server_GetMappingStackPriority(Mapping);
+		if (!SendState || SendState->SentPriority == Priority || !ServerActiveMappings.Contains(Mapping))
+		{
+			continue;
+		}
+		SendState->SentPriority = Priority;
+#if WITH_DEV_AUTOMATION_TESTS
+		++TestMappingContextAddSendCount;
+#endif
+		AddMappingContextFromVerse(Mapping, Priority);
+	}
+}
+
+void UVerseReplicatedInputDataComponent::Server_SendMappingContextAdd(const UInputMappingContext* InputMapping, int32 Priority)
+{
+	FMappingStackSendState& SendState = ServerMappingSendStates.FindOrAdd(InputMapping);
+	SendState.SentPriority = Priority;
+	SendState.bDirty = false;
+#if WITH_DEV_AUTOMATION_TESTS
+	++TestMappingContextAddSendCount;
+#endif
+	// The RPC only sends a reference to the asset.
+	AddMappingContextFromVerse(const_cast<UInputMappingContext*>(InputMapping), Priority);
+}
+
+void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextAdd(UInputMappingContext* InputMapping, EMappingHold Hold, const UObject* Registration)
+{
+	check(Hold != EMappingHold::Handle || Registration);
 	if (!InputMapping)
 	{
 		return;
 	}
 
+	const bool bTakesStackPlace = Hold == EMappingHold::Handle && VerseInputCVars::CVar_AddMappingUsesRegistrationOrder.GetValueOnAnyThread();
 	int32& HolderCount = ServerActiveMappings.FindOrAdd(InputMapping);
 	++HolderCount;
 	if (Hold == EMappingHold::Legacy)
 	{
 		++ServerLegacyMappingHolds.FindOrAdd(InputMapping);
 	}
+	else if (bTakesStackPlace)
+	{
+		// After the holder count, so that a renumbering marks this mapping too when it is already active.
+		Server_PushMappingStackEntry(Registration, InputMapping);
+	}
 	if (HolderCount != 1)
 	{
-		// Already active, so the client has it and listeners have heard it added.
+		// Already active, so the client has it and listeners have heard it added. A new registration makes it the most
+		// recent mapping.
+		if (bTakesStackPlace)
+		{
+			Server_MarkMappingStackDirty(InputMapping);
+		}
 		return;
 	}
 
 	// The client is told before listeners hear it, so anything a listener changes in response
-	// reaches the client after this. Verse cannot set the priority: the IMC keeps the one it was
-	// applied or last removed at, otherwise CVar_InputMappingDefaultPriority.
-	AddMappingContextFromVerse(InputMapping);
+	// reaches the client after this. A hold with no stack place, as AddInputMapping's, sends no stack priority: the IMC
+	// keeps the one it was applied or last removed at, otherwise CVar_InputMappingDefaultPriority.
+	Server_SendMappingContextAdd(InputMapping, Server_GetMappingStackPriority(InputMapping));
 	OnServerMappingContextAdded.Broadcast(InputMapping);
 }
 
-void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextRemove(UInputMappingContext* InputMapping, EMappingHold Hold)
+void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextRemove(UInputMappingContext* InputMapping, EMappingHold Hold, const UObject* Registration)
 {
+	check(Hold != EMappingHold::Handle || Registration);
 	int32* HolderCount = InputMapping ? ServerActiveMappings.Find(InputMapping) : nullptr;
 	if (!HolderCount)
 	{
@@ -265,6 +492,21 @@ void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextRemove(UInp
 			RemoveMappingContextFromVerse(InputMapping);
 		}
 		return;
+	}
+
+	const int32 PreviousStackPriority = Server_GetMappingStackPriority(InputMapping);
+	if (Hold == EMappingHold::Handle)
+	{
+		const FObjectKey RegistrationKey(Registration);
+		const int32 EntryIndex = ServerMappingStack.IndexOfByPredicate([&RegistrationKey](const FMappingStackEntry& Entry)
+		{
+			return Entry.Registration == RegistrationKey;
+		});
+		if (EntryIndex != INDEX_NONE)
+		{
+			ServerMappingStack.RemoveAt(EntryIndex);
+			Server_ResolveMappingStackTies();
+		}
 	}
 
 	switch (Hold)
@@ -279,15 +521,85 @@ void UVerseReplicatedInputDataComponent::NotifyServerOfMappingContextRemove(UInp
 	}
 	if (*HolderCount > 0)
 	{
-		// Still held, so the client keeps it and listeners must not hear it removed.
+		// Still held, so the client keeps it and listeners must not hear it removed. It moves back to its newest
+		// remaining registration, or loses its place when only AddInputMapping holds it.
+		if (Server_GetMappingStackPriority(InputMapping) != PreviousStackPriority)
+		{
+			Server_MarkMappingStackDirty(InputMapping);
+		}
 		return;
 	}
 
 	ServerActiveMappings.Remove(InputMapping);
 	ServerLegacyMappingHolds.Remove(InputMapping);
+	const TObjectKey<UInputMappingContext> MappingKey(InputMapping);
+	ServerMappingStack.RemoveAll([&MappingKey](const FMappingStackEntry& Entry)
+	{
+		return Entry.Mapping == MappingKey;
+	});
+	ServerMappingSendStates.Remove(MappingKey);
 	// Client first, then listeners, for the same reason as in NotifyServerOfMappingContextAdd.
 	RemoveMappingContextFromVerse(InputMapping);
 	OnServerMappingContextRemoved.Broadcast(InputMapping);
+}
+
+void UVerseReplicatedInputDataComponent::Server_RestoreMappingHoldOnRollback(UInputMappingContext* InputMapping, const UObject* Registration)
+{
+	if (!InputMapping || !ServerActiveMappings.Contains(InputMapping))
+	{
+		return;
+	}
+
+	const FObjectKey RegistrationKey(Registration);
+	const int32 StackIndex = ServerMappingStack.IndexOfByPredicate([&RegistrationKey](const FMappingStackEntry& Entry)
+	{
+		return Entry.Registration == RegistrationKey;
+	});
+	const int32 StackPriority = StackIndex != INDEX_NONE ? ServerMappingStack[StackIndex].Priority : INDEX_NONE;
+	::Verse::Stm::OnRollback([WeakThis = TWeakObjectPtr<UVerseReplicatedInputDataComponent>(this), WeakMapping = TWeakObjectPtr<UInputMappingContext>(InputMapping), RegistrationKey, StackIndex, StackPriority]()
+	{
+		UVerseReplicatedInputDataComponent* This = WeakThis.Get();
+		UInputMappingContext* Mapping = WeakMapping.Get();
+		if (This && Mapping)
+		{
+			This->Server_RestoreMappingHold(Mapping, RegistrationKey, StackIndex, StackPriority);
+		}
+	});
+}
+
+void UVerseReplicatedInputDataComponent::Server_RestoreMappingHold(UInputMappingContext* InputMapping, FObjectKey Registration, int32 StackIndex, int32 StackPriority)
+{
+	// The failed transaction's later changes rolled back first, so the stack is as the release left it, and the registration
+	// goes back where it was. The release may have renumbered the stack since.
+	const int32 PreviousStackPriority = Server_GetMappingStackPriority(InputMapping);
+	int32& HolderCount = ServerActiveMappings.FindOrAdd(InputMapping);
+	++HolderCount;
+	if (StackIndex != INDEX_NONE)
+	{
+		const int32 Index = FMath::Min(StackIndex, ServerMappingStack.Num());
+		ServerMappingStack.Insert({ Registration, TObjectKey<UInputMappingContext>(InputMapping), StackPriority }, Index);
+		const bool bAboveOlder = Index == 0 || ServerMappingStack[Index - 1].Priority < StackPriority;
+		const bool bBelowNewer = Index == ServerMappingStack.Num() - 1 || StackPriority < ServerMappingStack[Index + 1].Priority;
+		if (!bAboveOlder || !bBelowNewer)
+		{
+			int32 BandBottom = 0;
+			int32 BandTop = 0;
+			VerseInputReplicatedDataComponent_Internal::GetMappingStackBand(BandBottom, BandTop);
+			Server_RenumberMappingStack(BandBottom, BandTop);
+		}
+	}
+	if (HolderCount != 1)
+	{
+		if (Server_GetMappingStackPriority(InputMapping) != PreviousStackPriority)
+		{
+			Server_MarkMappingStackDirty(InputMapping);
+		}
+		return;
+	}
+
+	// The release made it inactive, and the client and listeners heard so; they hear it added back the same way.
+	Server_SendMappingContextAdd(InputMapping, Server_GetMappingStackPriority(InputMapping));
+	OnServerMappingContextAdded.Broadcast(InputMapping);
 }
 
 void UVerseReplicatedInputDataComponent::ClientOnInputMappingAdded(const UInputMappingContext* InputMapping)
@@ -306,30 +618,587 @@ void UVerseReplicatedInputDataComponent::ClientOnInputMappingAdded(const UInputM
 		return;
 	}
 
-	IEnhancedInputSubsystemInterface* Subsystem = ULocalPlayer::GetSubsystemFromController<UEnhancedInputLocalPlayerSubsystem>(GetOwningPlayerController());
+	FVerseInputClientMappingState& State = *ClientMappingState;
+
+	if (State.FindChangingMapping(InputMapping))
+	{
+		// A listener added it back while Verse changes it in Enhanced Input; that change applies the hold when it ends. The
+		// hold can have lost its stack place, as when the listener swapped the last AddMapping handle for AddInputMapping.
+		const int32* StackPriority = ClientMappingStackPriorities.Find(InputMapping);
+		State.DeferredRepositions.Add(InputMapping, StackPriority ? *StackPriority : State.GetUnstackedPriority(InputMapping));
+		return;
+	}
+
+	UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystemFromController<UEnhancedInputLocalPlayerSubsystem>(GetOwningPlayerController());
 	if (!Subsystem)
 	{
 		UE_LOGF(LogVerseInput, Warning, "[%ls] Cannot apply Verse mapping %ls: the player controller has no Enhanced Input subsystem", *GetNameSafe(GetOwner()), *GetNameSafe(InputMapping));
 		return;
 	}
+	State.ObserveInputSubsystem(*Subsystem);
 
-	// Keep the priority of an IMC that is already applied or that Verse removed; anything else gets the default.
 	int32 Priority = INDEX_NONE;
-	if (!Subsystem->HasMappingContext(InputMapping, Priority))
+	const bool bApplied = Subsystem->HasMappingContext(InputMapping, Priority);
+	if (bApplied && State.AppliedMappings.Contains(InputMapping))
 	{
-		const int32* RemovedPriority = RemovedInputMappingPriorities.Find(InputMapping);
-		Priority = RemovedPriority ? *RemovedPriority : VerseInputCVars::CVar_InputMappingDefaultPriority.GetValueOnAnyThread();
+		// Still applied for Verse, as when InitializeInputComponent runs again for the same local player: adding it again
+		// would add a second registration, and its priority is not native code's.
+		if (const int32* StackPriority = ClientMappingStackPriorities.Find(InputMapping))
+		{
+			State.RepositionInputMapping(InputMapping, *StackPriority);
+		}
+		OnVerseMappingContextAdded.Broadcast(InputMapping);
+		return;
 	}
-	RemovedInputMappingPriorities.Remove(InputMapping);
+	State.AppliedMappings.Remove(InputMapping);
 
-	Subsystem->AddMappingContext(InputMapping, Priority);
+	{
+		FVerseInputClientMappingState::FChangingMappingScope ChangingScope(State, InputMapping, Priority);
+
+		// A registration stack priority wins. Otherwise keep the priority of an IMC that is already applied or that Verse
+		// removed; anything else gets the default.
+		// Native code applied it before Verse did, unless another component's Verse code did.
+		if (bApplied && !State.FindOtherVerseHolder(InputMapping))
+		{
+			State.NativeMappings.Add(InputMapping, { Priority });
+		}
+		if (const int32* FoundStackPriority = ClientMappingStackPriorities.Find(InputMapping))
+		{
+			// A copy: the move broadcasts to listeners.
+			const int32 StackPriority = *FoundStackPriority;
+			if (bApplied)
+			{
+				State.MoveMappingContext(*Subsystem, InputMapping, StackPriority);
+			}
+			Priority = StackPriority;
+		}
+		else if (!bApplied)
+		{
+			const int32* RemovedPriority = RemovedInputMappingPriorities.Find(InputMapping);
+			Priority = RemovedPriority ? *RemovedPriority : VerseInputCVars::CVar_InputMappingDefaultPriority.GetValueOnAnyThread();
+			State.UnstackedPriorities.Add(InputMapping, Priority);
+		}
+		RemovedInputMappingPriorities.Remove(InputMapping);
+
+		// An applied untracked context has its one registration already, so adding it again would only broadcast an Added
+		// that no Removed matches.
+		if (!bApplied || InputMapping->GetRegistrationTrackingMode() != EMappingContextRegistrationTrackingMode::Untracked)
+		{
+			ChangingScope.SetVersePriority(Priority);
+			State.AddVerseMappingContext(*Subsystem, InputMapping, Priority);
+		}
+		State.AppliedMappings.Add(InputMapping);
+	}
 	UE_LOGF(LogVerseInput, Verbose, "[%ls] Applied Verse mapping %ls at priority %d", *GetNameSafe(GetOwner()), *GetNameSafe(InputMapping), Priority);
+	const bool bHeldBeforeBroadcast = InputMappings.Contains(InputMapping);
+	const bool bAppliedBeforeBroadcast = State.AppliedMappings.Contains(InputMapping);
 	OnVerseMappingContextAdded.Broadcast(InputMapping);
+	// A listener's add or removal from here on was applied at once, and already applied what came before it.
+	if (InputMappings.Contains(InputMapping) == bHeldBeforeBroadcast && State.AppliedMappings.Contains(InputMapping) == bAppliedBeforeBroadcast)
+	{
+		State.ApplyListenerChanges(InputMapping, /*bVerseHeldBefore*/ true);
+	}
+}
+
+FVerseInputClientMappingState::FVerseInputClientMappingState(UVerseReplicatedInputDataComponent& InComponent)
+	: Component(InComponent)
+{
+}
+
+FVerseInputClientMappingState::FChangingMappingScope::FChangingMappingScope(FVerseInputClientMappingState& InState, const UInputMappingContext* InputMapping, int32 VersePriority)
+	: State(InState)
+	, Index(State.ChangingMappings.Add({ InputMapping, VersePriority }))
+{
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = State.InputSubsystem.Get();
+	State.ChangingMappings[Index].bUnapplied = !Subsystem || !Subsystem->HasMappingContext(InputMapping);
+}
+
+FVerseInputClientMappingState::FChangingMappingScope::~FChangingMappingScope()
+{
+	const UInputMappingContext* InputMapping = State.ChangingMappings[Index].Mapping;
+	State.ChangingMappings.Pop(EAllowShrinking::No);
+	// Once Verse's calls on the IMC end, and before anything Verse broadcasts about them, whose listeners can change it
+	// natively again.
+	if (!State.FindChangingMapping(InputMapping))
+	{
+		State.ApplyNativeChanges(InputMapping);
+	}
+}
+
+void FVerseInputClientMappingState::FChangingMappingScope::SetVersePriority(int32 VersePriority)
+{
+	State.ChangingMappings[Index].VersePriority = VersePriority;
+}
+
+void FVerseInputClientMappingState::FChangingMappingScope::TakeOutRegistration()
+{
+	++State.ChangingMappings[Index].TakenOutRegistrations;
+}
+
+void FVerseInputClientMappingState::RepositionInputMapping(const UInputMappingContext* InputMapping, int32 Priority)
+{
+	if (FindChangingMapping(InputMapping))
+	{
+		// A listener moved it while Verse changes it in Enhanced Input; that change moves it when it ends.
+		DeferredRepositions.Add(InputMapping, Priority);
+		return;
+	}
+
+	// Before the owning controller is known, InitializeInputComponent applies the mapping at its stack priority.
+	if (IEnhancedInputSubsystemInterface* Subsystem = Component.HasInputLocallyAvailable() ? Component.GetLocalInputSubsystem() : nullptr)
+	{
+		const bool bVerseHeldBefore = Component.InputMappings.Contains(InputMapping);
+		MoveMappingContext(*Subsystem, InputMapping, Priority);
+		ApplyListenerChanges(InputMapping, bVerseHeldBefore);
+	}
+}
+
+void FVerseInputClientMappingState::MoveMappingContext(IEnhancedInputSubsystemInterface& Subsystem, const UInputMappingContext* InputMapping, int32 Priority)
+{
+	int32 AppliedPriority = INDEX_NONE;
+	if (!Subsystem.HasMappingContext(InputMapping, AppliedPriority) || AppliedPriority == Priority)
+	{
+		return;
+	}
+
+	FChangingMappingScope ChangingScope(*this, InputMapping, AppliedPriority);
+
+	// The rebuild these calls request runs once, later, and sees the context present at both ends, so key mappings
+	// that keep their winner keep their trigger state.
+	// Enhanced Input keeps the priority of a counted context that is added again, so every registration is removed and
+	// added back; the count is how many removals it takes to unapply it, one for an untracked context. Enhanced Input
+	// broadcasts Removed and Added for each call, so listeners that count them stay balanced.
+	// The cap bounds the loop against a listener that adds the context back on every removal.
+	constexpr int32 MaxRegistrations = 1024;
+	const FNativeMappingChange* NativeChangeBefore = DeferredNativeChanges.Find(InputMapping);
+	const int32 NativeNoOpRemovalsBefore = NativeChangeBefore ? NativeChangeBefore->NoOpRemovals : 0;
+	int32 RegistrationCount = 0;
+	while (RegistrationCount < MaxRegistrations && Subsystem.HasMappingContext(InputMapping))
+	{
+		ChangingScope.TakeOutRegistration();
+		RemoveVerseMappingContext(Subsystem, InputMapping);
+		++RegistrationCount;
+	}
+	// Past the cap, the registrations added back join the ones left, which keep their priority.
+	const bool bAllRemoved = !Subsystem.HasMappingContext(InputMapping);
+	UE_CLOGF(!bAllRemoved, LogVerseInput, Warning, "[%ls] Verse mapping %ls has more than %d Enhanced Input registrations; the ones left keep their priority instead of moving to %d",
+		*GetNameSafe(Component.GetOwner()), *GetNameSafe(InputMapping), MaxRegistrations, Priority);
+
+	// Native code's changes so far are in the count; DeferredNativeChanges applies the later ones.
+	const FNativeMappingChange* NativeChangeSoFar = DeferredNativeChanges.Find(InputMapping);
+	const int32 NativeRegistrationsSoFar = NativeChangeSoFar ? NativeChangeSoFar->Registrations : 0;
+	const int32 NativeNoOpRemovals = (NativeChangeSoFar ? NativeChangeSoFar->NoOpRemovals : 0) - NativeNoOpRemovalsBefore;
+	const bool bCounted = InputMapping->GetRegistrationTrackingMode() == EMappingContextRegistrationTrackingMode::CountRegistrations;
+	const int32 VerseRegistrations = AppliedMappings.Contains(InputMapping) ? 1 : 0;
+	const int32 OtherVerseRegistrations = bCounted ? CountOtherVerseHolders(InputMapping) : 0;
+
+	// A native removal while the loop had the context unapplied found nothing to remove, yet gave back one of native
+	// code's registrations, which the loop took out; those stay out. Verse's and other components' go back.
+	const int32 ReAddCount = bCounted && bAllRemoved
+		? RegistrationCount - FMath::Clamp(NativeNoOpRemovals, 0, RegistrationCount - VerseRegistrations - OtherVerseRegistrations)
+		: RegistrationCount;
+	ChangingScope.SetVersePriority(bAllRemoved ? Priority : AppliedPriority);
+	for (int32 Index = 0; Index < ReAddCount; ++Index)
+	{
+		AddVerseMappingContext(Subsystem, InputMapping, Priority);
+	}
+
+	// The move counted the registrations, so native code's are known from here on: all but this component's and the other
+	// components' own.
+	FNativeMappingState* Native = NativeMappings.Find(InputMapping);
+	if (Native && bCounted)
+	{
+		Native->Registrations = bAllRemoved ? ReAddCount - VerseRegistrations - OtherVerseRegistrations - NativeRegistrationsSoFar : INDEX_NONE;
+		if (bAllRemoved && Native->Registrations <= 0)
+		{
+			NativeMappings.Remove(InputMapping);
+		}
+	}
+	UE_LOGF(LogVerseInput, Verbose, "[%ls] Moved Verse mapping %ls from priority %d to %d", *GetNameSafe(Component.GetOwner()), *GetNameSafe(InputMapping), AppliedPriority, Priority);
+}
+
+void FVerseInputClientMappingState::ApplyListenerChanges(const UInputMappingContext* InputMapping, bool bVerseHeldBefore)
+{
+	// Listeners ran during Verse's Enhanced Input calls on InputMapping. What they changed about Verse's hold on it reached
+	// the component's InputMappings and DeferredRepositions only, and is applied now.
+	int32 DeferredPriority = INDEX_NONE;
+	const bool bDeferredReposition = DeferredRepositions.RemoveAndCopyValue(InputMapping, DeferredPriority);
+	const bool bVerseHolds = Component.InputMappings.Contains(InputMapping);
+	if (bVerseHeldBefore && !bVerseHolds)
+	{
+		Component.ClientOnInputMappingRemoved(InputMapping);
+	}
+	else if (!bVerseHeldBefore && bVerseHolds)
+	{
+		Component.ClientOnInputMappingAdded(InputMapping);
+	}
+	else if (bVerseHolds && bDeferredReposition)
+	{
+		RepositionInputMapping(InputMapping, DeferredPriority);
+	}
+}
+
+void FVerseInputClientMappingState::AddVerseMappingContext(IEnhancedInputSubsystemInterface& Subsystem, const UInputMappingContext* InputMapping, int32 Priority)
+{
+	TGuardValue<FVerseMappingCall> VerseCall(VerseMappingCall, { InputMapping, /*bAdd*/ true });
+	Subsystem.AddMappingContext(InputMapping, Priority);
+}
+
+void FVerseInputClientMappingState::RemoveVerseMappingContext(IEnhancedInputSubsystemInterface& Subsystem, const UInputMappingContext* InputMapping)
+{
+	TGuardValue<FVerseMappingCall> VerseCall(VerseMappingCall, { InputMapping, /*bAdd*/ false });
+	Subsystem.RemoveMappingContext(InputMapping);
+}
+
+bool FVerseInputClientMappingState::IsVerseBroadcast(const UInputMappingContext* MappingContext, bool bAdded)
+{
+	// A listener bound before this component makes its call of the same kind inside Verse's, and that broadcast reaches
+	// this first; both carry only the IMC, so they can't be told apart. Either way one of the two is taken as native
+	// code's, and RecordNativeChange records the same for either.
+	FVerseMappingCall& Call = VerseMappingCall;
+	if (Call.Mapping != MappingContext || Call.bAdd != bAdded || Call.bBroadcastSeen)
+	{
+		return false;
+	}
+	Call.bBroadcastSeen = true;
+	return true;
+}
+
+FVerseInputClientMappingState::FChangingMapping* FVerseInputClientMappingState::FindChangingMapping(const UInputMappingContext* InputMapping)
+{
+	return const_cast<FChangingMapping*>(static_cast<const FVerseInputClientMappingState*>(this)->FindChangingMapping(InputMapping));
+}
+
+const FVerseInputClientMappingState::FChangingMapping* FVerseInputClientMappingState::FindChangingMapping(const UInputMappingContext* InputMapping) const
+{
+	for (int32 Index = ChangingMappings.Num() - 1; Index >= 0; --Index)
+	{
+		if (ChangingMappings[Index].Mapping == InputMapping)
+		{
+			return &ChangingMappings[Index];
+		}
+	}
+	return nullptr;
+}
+
+void FVerseInputClientMappingState::RecordNativeChange(const UInputMappingContext* MappingContext, bool bAdded, int32 VersePriority, int32 TakenOutRegistrations,
+	bool bWasUnapplied)
+{
+	const bool bUntracked = MappingContext->GetRegistrationTrackingMode() == EMappingContextRegistrationTrackingMode::Untracked;
+	FNativeMappingChange& Change = DeferredNativeChanges.FindOrAdd(MappingContext);
+	Change.Registrations += bAdded ? 1 : -1;
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+	int32 Priority = INDEX_NONE;
+	const bool bApplied = Subsystem && Subsystem->HasMappingContext(MappingContext, Priority);
+	if (bUntracked)
+	{
+		// The state, not the call's kind: when the broadcast taken for Verse's was a listener's, this is Verse's own, and
+		// the state is still what native code's latest call left.
+		Change.bRemoved = !bApplied;
+		Change.Priority = bApplied ? TOptional<int32>(Priority) : TOptional<int32>();
+		return;
+	}
+
+	if (!bAdded && !bApplied && bWasUnapplied)
+	{
+		++Change.NoOpRemovals;
+	}
+
+	// A counted add sets the priority only when it applies the context, which Verse's change can leave unapplied for a
+	// moment, and native code held none before it; one that joins registrations already applied takes their priority,
+	// which is Verse's. Until a move counts native code's registrations, they are the ones it took out so far, but for
+	// this component's and the other components' own.
+	const FNativeMappingState* Native = NativeMappings.Find(MappingContext);
+	const int32 NativeRegistrations = !Native ? 0 : Native->Registrations != INDEX_NONE ? Native->Registrations
+		: TakenOutRegistrations - (AppliedMappings.Contains(MappingContext) ? 1 : 0) - CountOtherVerseHolders(MappingContext);
+	const bool bNativeHeldNone = !Native || NativeRegistrations + Change.Registrations - 1 <= 0;
+	if (bAdded && bApplied && Priority != VersePriority && bNativeHeldNone)
+	{
+		Change.Priority = Priority;
+	}
+}
+
+void FVerseInputClientMappingState::ApplyNativeChanges(const UInputMappingContext* InputMapping)
+{
+	FNativeMappingChange Change;
+	if (!DeferredNativeChanges.RemoveAndCopyValue(InputMapping, Change))
+	{
+		return;
+	}
+	ApplyNativeChange(InputMapping, Change);
+
+	// The other components took native code's calls during this change for this one's Verse calls, so they would keep a
+	// native priority native code has replaced. One that is changing the IMC itself, from a listener, is left as it was.
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+	TArray<UVerseReplicatedInputDataComponent*> PlayerComponents;
+	UVerseReplicatedInputDataComponent::GetComponentsForController(Component.GetOwningPlayerController(), PlayerComponents);
+	for (UVerseReplicatedInputDataComponent* Other : PlayerComponents)
+	{
+		if (Other != &Component && Subsystem && Other->ClientMappingState->InputSubsystem.Get() == Subsystem
+			&& !Other->ClientMappingState->FindChangingMapping(InputMapping))
+		{
+			Other->ClientMappingState->ApplyNativeChange(InputMapping, Change);
+		}
+	}
+}
+
+void FVerseInputClientMappingState::ApplyNativeChange(const UInputMappingContext* InputMapping, const FNativeMappingChange& Change)
+{
+	// Native priorities are kept only for the IMCs Verse applied.
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+	if (!Subsystem || !AppliedMappings.Contains(InputMapping))
+	{
+		return;
+	}
+	if (!Subsystem->HasMappingContext(InputMapping))
+	{
+		// Native code removed every registration, Verse's own too.
+		NativeMappings.Remove(InputMapping);
+		return;
+	}
+
+	if (InputMapping->GetRegistrationTrackingMode() == EMappingContextRegistrationTrackingMode::Untracked)
+	{
+		// Native code's latest call decides: an add replaced the priority, a removal unapplied it for everyone.
+		if (Change.Priority.IsSet())
+		{
+			NativeMappings.FindOrAdd(InputMapping).Priority = Change.Priority.GetValue();
+		}
+		else if (Change.bRemoved)
+		{
+			NativeMappings.Remove(InputMapping);
+		}
+	}
+	else if (FNativeMappingState* Native = NativeMappings.Find(InputMapping))
+	{
+		if (Change.Priority.IsSet())
+		{
+			Native->Priority = Change.Priority.GetValue();
+		}
+		if (Native->Registrations != INDEX_NONE)
+		{
+			Native->Registrations += Change.Registrations;
+			if (Native->Registrations <= 0)
+			{
+				NativeMappings.Remove(InputMapping);
+			}
+		}
+	}
+	else if (Change.Priority.IsSet() && Change.Registrations > 0)
+	{
+		// Native code held none, and its add applied the context while Verse's change had it unapplied.
+		NativeMappings.Add(InputMapping, { Change.Priority.GetValue(), Change.Registrations });
+	}
+}
+
+void FVerseInputClientMappingState::ObserveInputSubsystem(UEnhancedInputLocalPlayerSubsystem& Subsystem)
+{
+	UEnhancedPlayerInput* SubsystemPlayerInput = Subsystem.GetPlayerInput();
+	if (InputSubsystem.Get() != &Subsystem || PlayerInput.Get() != SubsystemPlayerInput)
+	{
+		// What Verse applied, and what native code applies, was in the previous local player's subsystem or controller's
+		// PlayerInput. A new PlayerInput starts with nothing applied, so an IMC applied there is not Verse's.
+		StopObservingInputSubsystem();
+		AppliedMappings.Reset();
+		NativeMappings.Reset();
+		DeferredNativeChanges.Reset();
+		InputSubsystem = &Subsystem;
+		PlayerInput = SubsystemPlayerInput;
+	}
+	Subsystem.OnMappingContextAdded.AddUniqueDynamic(&Component, &UVerseReplicatedInputDataComponent::Client_OnSubsystemMappingContextAdded);
+	Subsystem.OnMappingContextRemoved.AddUniqueDynamic(&Component, &UVerseReplicatedInputDataComponent::Client_OnSubsystemMappingContextRemoved);
+}
+
+void FVerseInputClientMappingState::StopObservingInputSubsystem()
+{
+	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get())
+	{
+		Subsystem->OnMappingContextAdded.RemoveAll(&Component);
+		Subsystem->OnMappingContextRemoved.RemoveAll(&Component);
+	}
+}
+
+UVerseReplicatedInputDataComponent* FVerseInputClientMappingState::FindOtherVerseHolder(const UInputMappingContext* InputMapping) const
+{
+	// The components of one player share its local player's subsystem, and each knows only its own Verse code's holds.
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = Component.GetLocalInputSubsystem();
+	TArray<UVerseReplicatedInputDataComponent*> PlayerComponents;
+	UVerseReplicatedInputDataComponent::GetComponentsForController(Component.GetOwningPlayerController(), PlayerComponents);
+	for (UVerseReplicatedInputDataComponent* Other : PlayerComponents)
+	{
+		if (Other != &Component && Subsystem && Other->ClientMappingState->InputSubsystem.Get() == Subsystem && Other->ClientMappingState->AppliedMappings.Contains(InputMapping))
+		{
+			return Other;
+		}
+	}
+	return nullptr;
+}
+
+int32 FVerseInputClientMappingState::GetUnstackedPriority(const UInputMappingContext* InputMapping) const
+{
+	// Another component's Verse hold is applied over this one's, as this component's AddInputMapping kept the priority
+	// that hold applied it at; native code's priority comes next, as for AddInputMapping.
+	if (const UVerseReplicatedInputDataComponent* OtherHolder = FindOtherVerseHolder(InputMapping))
+	{
+		if (const int32* OtherStackPriority = OtherHolder->ClientMappingStackPriorities.Find(InputMapping))
+		{
+			return *OtherStackPriority;
+		}
+		if (const int32* OtherUnstackedPriority = OtherHolder->ClientMappingState->UnstackedPriorities.Find(InputMapping))
+		{
+			return *OtherUnstackedPriority;
+		}
+		if (const FNativeMappingState* OtherNative = OtherHolder->ClientMappingState->NativeMappings.Find(InputMapping))
+		{
+			return OtherNative->Priority;
+		}
+	}
+	if (const FNativeMappingState* Native = NativeMappings.Find(InputMapping))
+	{
+		return Native->Priority;
+	}
+	if (const int32* UnstackedPriority = UnstackedPriorities.Find(InputMapping))
+	{
+		return *UnstackedPriority;
+	}
+	return VerseInputCVars::CVar_InputMappingDefaultPriority.GetValueOnAnyThread();
+}
+
+int32 FVerseInputClientMappingState::CountOtherVerseHolders(const UInputMappingContext* InputMapping) const
+{
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = Component.GetLocalInputSubsystem();
+	TArray<UVerseReplicatedInputDataComponent*> PlayerComponents;
+	UVerseReplicatedInputDataComponent::GetComponentsForController(Component.GetOwningPlayerController(), PlayerComponents);
+	int32 Count = 0;
+	for (const UVerseReplicatedInputDataComponent* Other : PlayerComponents)
+	{
+		if (Other != &Component && Subsystem && Other->ClientMappingState->InputSubsystem.Get() == Subsystem && Other->ClientMappingState->AppliedMappings.Contains(InputMapping))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+bool FVerseInputClientMappingState::IsOtherComponentChanging(const UInputMappingContext* MappingContext) const
+{
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = Component.GetLocalInputSubsystem();
+	TArray<UVerseReplicatedInputDataComponent*> PlayerComponents;
+	UVerseReplicatedInputDataComponent::GetComponentsForController(Component.GetOwningPlayerController(), PlayerComponents);
+	for (const UVerseReplicatedInputDataComponent* Other : PlayerComponents)
+	{
+		if (Other != &Component && Subsystem && Other->ClientMappingState->InputSubsystem.Get() == Subsystem && Other->ClientMappingState->FindChangingMapping(MappingContext))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FVerseInputClientMappingState::OnChangingMappingBroadcast(FChangingMapping& Changing, bool bAdded, bool bNativeCall)
+{
+	if (bNativeCall)
+	{
+		RecordNativeChange(Changing.Mapping, bAdded, Changing.VersePriority, Changing.TakenOutRegistrations, Changing.bUnapplied);
+	}
+	// Whoever made the call, the next native removal is one that found nothing to remove if the context is unapplied now.
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+	Changing.bUnapplied = !Subsystem || !Subsystem->HasMappingContext(Changing.Mapping);
+}
+
+void FVerseInputClientMappingState::OnSubsystemMappingContextAdded(const UInputMappingContext* MappingContext)
+{
+	if (!MappingContext)
+	{
+		return;
+	}
+	// Every IMC add and removal is broadcast, so the ones Verse neither holds nor is changing return before the scan of the
+	// player's components. Verse's own calls are made inside a change.
+	FChangingMapping* Changing = FindChangingMapping(MappingContext);
+	if (!Changing && !AppliedMappings.Contains(MappingContext))
+	{
+		return;
+	}
+	// Only native code's calls on a context Verse holds; another component's Verse calls are not native code's.
+	const bool bNativeCall = !IsVerseBroadcast(MappingContext, /*bAdded*/ true) && !IsOtherComponentChanging(MappingContext);
+	if (Changing)
+	{
+		OnChangingMappingBroadcast(*Changing, /*bAdded*/ true, bNativeCall);
+		return;
+	}
+	if (!bNativeCall)
+	{
+		return;
+	}
+
+	// An untracked add replaces the priority in place. Enhanced Input keeps the priority of a counted context that is
+	// added again, so a counted add only adds a registration.
+	if (MappingContext->GetRegistrationTrackingMode() == EMappingContextRegistrationTrackingMode::Untracked)
+	{
+		const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+		int32 Priority = INDEX_NONE;
+		if (Subsystem && Subsystem->HasMappingContext(MappingContext, Priority))
+		{
+			NativeMappings.FindOrAdd(MappingContext).Priority = Priority;
+		}
+	}
+	else if (FNativeMappingState* Native = NativeMappings.Find(MappingContext); Native && Native->Registrations != INDEX_NONE)
+	{
+		++Native->Registrations;
+	}
+}
+
+void FVerseInputClientMappingState::OnSubsystemMappingContextRemoved(const UInputMappingContext* MappingContext)
+{
+	if (!MappingContext)
+	{
+		return;
+	}
+	// As for an add: native priorities are kept only for the IMCs Verse applied.
+	FChangingMapping* Changing = FindChangingMapping(MappingContext);
+	if (!Changing && !AppliedMappings.Contains(MappingContext))
+	{
+		return;
+	}
+	const bool bNativeCall = !IsVerseBroadcast(MappingContext, /*bAdded*/ false) && !IsOtherComponentChanging(MappingContext);
+	if (Changing)
+	{
+		OnChangingMappingBroadcast(*Changing, /*bAdded*/ false, bNativeCall);
+		return;
+	}
+	if (!bNativeCall)
+	{
+		return;
+	}
+	FNativeMappingState* Native = NativeMappings.Find(MappingContext);
+	if (!Native)
+	{
+		return;
+	}
+
+	// Any removal unapplies an untracked context. A counted one stays applied for Verse's own registration, so native code
+	// holds none once its count runs out; until a move counts them, its registrations are not known.
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = InputSubsystem.Get();
+	if (!Subsystem || !Subsystem->HasMappingContext(MappingContext) || (Native->Registrations != INDEX_NONE && --Native->Registrations <= 0))
+	{
+		NativeMappings.Remove(MappingContext);
+	}
+}
+
+void UVerseReplicatedInputDataComponent::Client_OnSubsystemMappingContextAdded(const UInputMappingContext* MappingContext)
+{
+	ClientMappingState->OnSubsystemMappingContextAdded(MappingContext);
+}
+
+void UVerseReplicatedInputDataComponent::Client_OnSubsystemMappingContextRemoved(const UInputMappingContext* MappingContext)
+{
+	ClientMappingState->OnSubsystemMappingContextRemoved(MappingContext);
 }
 
 void UVerseReplicatedInputDataComponent::RemoveMappingContextFromVerse_Implementation(UInputMappingContext* InputMapping)
 {
-	if (!InputMapping)
+	// A released IMC was removed when it was released.
+	if (!InputMapping || ClientMappingState->ReleasedMappings.Contains(FObjectKey(InputMapping)))
 	{
 		return;
 	}
@@ -345,7 +1214,22 @@ void UVerseReplicatedInputDataComponent::ClientOnInputMappingRemoved(const UInpu
 	}
 
 	// Keep track of which mappings have been removed via Verse
-	InputMappings.Remove(InputMapping);
+	const bool bVerseHeld = InputMappings.Remove(InputMapping) > 0;
+
+	FVerseInputClientMappingState& State = *ClientMappingState;
+
+	if (State.FindChangingMapping(InputMapping))
+	{
+		// A listener released it while Verse changes it in Enhanced Input; that change releases it when it ends.
+		return;
+	}
+
+	const bool bHadStackPriority = ClientMappingStackPriorities.Remove(InputMapping) > 0;
+	State.UnstackedPriorities.Remove(InputMapping);
+	State.DeferredRepositions.Remove(InputMapping);
+	FVerseInputClientMappingState::FNativeMappingState Native;
+	const bool bNativeApplied = State.NativeMappings.RemoveAndCopyValue(InputMapping, Native);
+	const bool bVerseApplied = State.AppliedMappings.Remove(InputMapping) > 0;
 
 	IEnhancedInputSubsystemInterface* Subsystem = GetLocalInputSubsystem();
 	if (!Subsystem)
@@ -353,14 +1237,62 @@ void UVerseReplicatedInputDataComponent::ClientOnInputMappingRemoved(const UInpu
 		return;
 	}
 
+	// Not applied when native code removed an untracked context Verse held: removing it again would broadcast a Removed
+	// that no Added matches.
 	int32 Priority = INDEX_NONE;
 	if (Subsystem->HasMappingContext(InputMapping, Priority))
 	{
-		RemovedInputMappingPriorities.Add(InputMapping, Priority);
-	}
+		if (!bHadStackPriority)
+		{
+			RemovedInputMappingPriorities.Add(InputMapping, Priority);
+		}
 
-	Subsystem->RemoveMappingContext(InputMapping);
+		FVerseInputClientMappingState::FChangingMappingScope ChangingScope(State, InputMapping, Priority);
+
+		// Another component's Verse code or native code still applies it, so it goes back to their priority. An untracked
+		// context's one registration is theirs too, so it is moved, not removed. RemoveInputMapping still turns off a
+		// mapping no Verse code holds, such as one the game applies by default.
+		UVerseReplicatedInputDataComponent* OtherHolder = State.FindOtherVerseHolder(InputMapping);
+		const bool bCounted = InputMapping->GetRegistrationTrackingMode() == EMappingContextRegistrationTrackingMode::CountRegistrations;
+		const bool bUnheld = !bVerseHeld && !bVerseApplied && !OtherHolder;
+		if ((bVerseApplied && (bCounted || (!bNativeApplied && !OtherHolder))) || bUnheld)
+		{
+			State.RemoveVerseMappingContext(*Subsystem, InputMapping);
+		}
+		if (OtherHolder)
+		{
+			// The other component returns it to native code's priority once it releases it.
+			if (bNativeApplied && !OtherHolder->ClientMappingState->NativeMappings.Contains(InputMapping))
+			{
+				OtherHolder->ClientMappingState->NativeMappings.Add(InputMapping, Native);
+			}
+			State.MoveMappingContext(*Subsystem, InputMapping, State.GetUnstackedPriority(InputMapping));
+		}
+		else if (bNativeApplied)
+		{
+			State.MoveMappingContext(*Subsystem, InputMapping, Native.Priority);
+
+			// A listener's native add that set the priority during the release, or its removal of an untracked context, is
+			// native code's latest call, which the move undid.
+			const FVerseInputClientMappingState::FNativeMappingChange* NativeChange = State.DeferredNativeChanges.Find(InputMapping);
+			if (NativeChange && NativeChange->Priority.IsSet())
+			{
+				State.MoveMappingContext(*Subsystem, InputMapping, NativeChange->Priority.GetValue());
+			}
+			else if (!bCounted && NativeChange && NativeChange->bRemoved)
+			{
+				State.RemoveVerseMappingContext(*Subsystem, InputMapping);
+			}
+		}
+	}
+	const bool bHeldBeforeBroadcast = InputMappings.Contains(InputMapping);
+	const bool bAppliedBeforeBroadcast = State.AppliedMappings.Contains(InputMapping);
 	OnVerseMappingContextRemoved.Broadcast(InputMapping);
+	// A listener's add or removal from here on was applied at once, and already applied what came before it.
+	if (InputMappings.Contains(InputMapping) == bHeldBeforeBroadcast && State.AppliedMappings.Contains(InputMapping) == bAppliedBeforeBroadcast)
+	{
+		State.ApplyListenerChanges(InputMapping, /*bVerseHeldBefore*/ false);
+	}
 }
 
 UVerseInputEventsBase* UVerseReplicatedInputDataComponent::FindCurrentInputEvents(const UInputAction* InputAction)
@@ -1196,6 +2128,10 @@ void UVerseReplicatedInputDataComponent::InitializeComponent()
 	{
 		VersePluginDismountedHandle = ISolarisModule::Get().OnVersePluginDismounted().AddUObject(this, &UVerseReplicatedInputDataComponent::OnVersePluginDismounted);
 	}
+	if (!VersePluginMountedHandle.IsValid() && ISolarisModule::IsAvailable())
+	{
+		VersePluginMountedHandle = ISolarisModule::Get().OnVersePluginMounted().AddUObject(this, &UVerseReplicatedInputDataComponent::OnVersePluginMounted);
+	}
 }
 
 void UVerseReplicatedInputDataComponent::UninitializeComponent()
@@ -1207,6 +2143,14 @@ void UVerseReplicatedInputDataComponent::UninitializeComponent()
 			ISolarisModule::Get().OnVersePluginDismounted().Remove(VersePluginDismountedHandle);
 		}
 		VersePluginDismountedHandle.Reset();
+	}
+	if (VersePluginMountedHandle.IsValid())
+	{
+		if (ISolarisModule::IsAvailable())
+		{
+			ISolarisModule::Get().OnVersePluginMounted().Remove(VersePluginMountedHandle);
+		}
+		VersePluginMountedHandle.Reset();
 	}
 
 	ShutdownInputComponent();
@@ -1277,8 +2221,8 @@ void UVerseReplicatedInputDataComponent::Server_ResetForNewOwningController()
 	{
 		if (const UInputMappingContext* Mapping = ActiveMapping.Key)
 		{
-			// The RPC only sends a reference to the asset.
-			AddMappingContextFromVerse(const_cast<UInputMappingContext*>(Mapping));
+			// Also settles any pending reposition: the new client gets the current priority.
+			Server_SendMappingContextAdd(Mapping, Server_GetMappingStackPriority(Mapping));
 
 			// Server-side listeners for the new controller react to active mappings, such as a touch mapping, as if added now.
 			OnServerMappingContextAdded.Broadcast(Mapping);
@@ -1414,6 +2358,11 @@ void UVerseReplicatedInputDataComponent::TickComponent(float DeltaTime, enum ELe
 	// On the server, we need to process those new pending changes and bindings in verse code
 	if (GetOwner()->HasAuthority())
 	{
+		// The world's timers don't run while it is paused, but this component still ticks.
+		if (bMappingStackFlushPending && GetWorld()->IsPaused())
+		{
+			Server_FlushMappingStack();
+		}
 		Server_ProcessPendingInputActionBindingChanges();
 		Server_ProcessSupportsPortraitRequest();
 		// After the frame's inputs were raised: on arrival, and by the input frame tick, which this tick follows.
@@ -1613,6 +2562,8 @@ void UVerseReplicatedInputDataComponent::Server_RequestResetVerseInputState()
 	ServerActiveMappings.GetKeys(ReleasedMappings);
 	ServerActiveMappings.Empty();
 	ServerLegacyMappingHolds.Empty();
+	ServerMappingStack.Empty();
+	ServerMappingSendStates.Empty();
 	ResetSceneGraphInputState();
 
 	// This is a replicated property and should notify the client appropriately
@@ -1660,6 +2611,25 @@ void UVerseReplicatedInputDataComponent::OnVersePluginDismounted(const IPlugin& 
 	}
 }
 
+void UVerseReplicatedInputDataComponent::OnVersePluginMounted(const IPlugin& Plugin)
+{
+	Client_ForgetReleasedMappingsUnder(Plugin.GetMountedAssetPath());
+}
+
+void UVerseReplicatedInputDataComponent::Client_ForgetReleasedMappingsUnder(FStringView MountedAssetPath)
+{
+	// An IMC under the path that outlived the unmount is the mounted asset again, so a server's send of it is current. One
+	// that a remount replaced was moved out of the path, and stays ignored.
+	for (TSet<FObjectKey>::TIterator It = ClientMappingState->ReleasedMappings.CreateIterator(); It; ++It)
+	{
+		const UObject* Mapping = It->ResolveObjectPtr();
+		if (!Mapping || IsAssetUnderMountedPath(Mapping, MountedAssetPath))
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
 void UVerseReplicatedInputDataComponent::ReleaseAssetsUnder(FStringView MountedAssetPath)
 {
 	if (MountedAssetPath.IsEmpty())
@@ -1667,7 +2637,7 @@ void UVerseReplicatedInputDataComponent::ReleaseAssetsUnder(FStringView MountedA
 		return;
 	}
 
-	// Server: mapping holds. The client is not told; it releases its own copy when it sees the same unmount.
+	// Server: mapping holds. The client releases its own copy when it sees the same unmount; it is told as well, below.
 	TArray<const UInputMappingContext*> ReleasedActiveMappings;
 	for (TMap<TObjectPtr<const UInputMappingContext>, int32>::TIterator It = ServerActiveMappings.CreateIterator(); It; ++It)
 	{
@@ -1684,6 +2654,20 @@ void UVerseReplicatedInputDataComponent::ReleaseAssetsUnder(FStringView MountedA
 			It.RemoveCurrent();
 		}
 	}
+	ServerMappingStack.RemoveAll([MountedAssetPath](const FMappingStackEntry& Entry)
+	{
+		const UInputMappingContext* Mapping = Entry.Mapping.ResolveObjectPtrEvenIfGarbage();
+		return !Mapping || IsAssetUnderMountedPath(Mapping, MountedAssetPath);
+	});
+	for (TMap<TObjectKey<UInputMappingContext>, FMappingStackSendState>::TIterator It = ServerMappingSendStates.CreateIterator(); It; ++It)
+	{
+		const UInputMappingContext* Mapping = It.Key().ResolveObjectPtrEvenIfGarbage();
+		if (!Mapping || IsAssetUnderMountedPath(Mapping, MountedAssetPath))
+		{
+			It.RemoveCurrent();
+		}
+	}
+	Server_ResolveMappingStackTies();
 	ReleaseSceneGraphAssetsUnder(MountedAssetPath);
 
 	AActor* Owner = GetOwner();
@@ -1781,12 +2765,24 @@ void UVerseReplicatedInputDataComponent::ReleaseAssetsUnder(FStringView MountedA
 		return IsAssetUnderMountedPath(Pending.Key.ResolveObjectPtr(), MountedAssetPath);
 	});
 
+	// A key whose object is gone matches nothing a server can send.
+	for (TSet<FObjectKey>::TIterator It = ClientMappingState->ReleasedMappings.CreateIterator(); It; ++It)
+	{
+		if (!It->ResolveObjectPtr())
+		{
+			It.RemoveCurrent();
+		}
+	}
+
 	// Iterate a copy since ClientOnInputMappingRemoved modifies InputMappings.
 	const TArray<TObjectPtr<const UInputMappingContext>> AppliedMappings = InputMappings;
 	for (const TObjectPtr<const UInputMappingContext>& Mapping : AppliedMappings)
 	{
 		if (IsAssetUnderMountedPath(Mapping, MountedAssetPath))
 		{
+			// Not applied again for native code: the asset is going away.
+			ClientMappingState->NativeMappings.Remove(Mapping);
+			ClientMappingState->ReleasedMappings.Add(FObjectKey(Mapping));
 			ClientOnInputMappingRemoved(Mapping);
 		}
 	}
@@ -1797,6 +2793,13 @@ void UVerseReplicatedInputDataComponent::ReleaseAssetsUnder(FStringView MountedA
 		{
 			It.RemoveCurrent();
 		}
+	}
+
+	// An add sent before this can reach a client after it mounted the plugin again, which forgets the IMC it released;
+	// the removal follows that add on the reliable channel. Sent after the client release above, which it then finds done.
+	for (const UInputMappingContext* ReleasedMapping : ReleasedActiveMappings)
+	{
+		RemoveMappingContextFromVerse(const_cast<UInputMappingContext*>(ReleasedMapping));
 	}
 
 	// Last, once nothing here holds the released mappings, as Server_RequestResetVerseInputState does.
@@ -1883,6 +2886,10 @@ void UVerseReplicatedInputDataComponent::ShutdownInputComponent()
 	}
 
 	Client_ReleaseLocalInput();
+
+	// Last: Verse mappings stay in the local player's subsystem after its controller goes, and native changes to them
+	// are followed until here.
+	ClientMappingState->StopObservingInputSubsystem();
 }
 
 void UVerseReplicatedInputDataComponent::Client_ReleaseLocalInput()

@@ -13,11 +13,13 @@
 #include "IVersePredictsModule.h"
 #include "Misc/PackageName.h"
 #include "SpatialMath/Vector3.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectIterator.h"
 #include "Utils/ContentScopeRepository.h"
 #include "VerseInputEvents.h"
 #include "VerseInputLogging.h"
 #include "VerseInputSceneEvents.h"
+#include "VerseStm.h"
 #include "VerseString.h"
 #include "VerseVM/VVMRuntimeError.h"
 
@@ -395,12 +397,30 @@ namespace verse
 		{
 			InEntries.Add(Entry);
 		});
-		NotifyServerOfMappingContextAdd(InputMapping->Get<UInputMappingContext>(), EMappingHold::Handle);
+		// Without the AutoRTFM runtime, a failed Verse expression rolls back no native state, so an aborted AddMapping is
+		// cancelled here: its entry, hold and any stack place go, whatever VerseInput.Rollback.AddMappingUsesRegistrationOrder
+		// is. A cancel later in the same transaction rolls back first and gives the hold back for this to release; an entry
+		// reset later has nothing left to give back.
+		::Verse::Stm::OnRollback([WeakThis = TWeakObjectPtr<player_input>(this), WeakEntry = TWeakObjectPtr<input_mapping_entry>(Entry)]()
+		{
+			player_input* This = WeakThis.Get();
+			input_mapping_entry* AbortedEntry = WeakEntry.Get();
+			if (This && AbortedEntry)
+			{
+				This->ReleaseMappingEntry(AbortedEntry, /*bRestoreOnRollback*/ false);
+			}
+		});
+		NotifyServerOfMappingContextAdd(InputMapping->Get<UInputMappingContext>(), EMappingHold::Handle, Entry);
 
 		return TInterfaceInstance<verse::cancelable>{ Entry };
 	}
 
 	void player_input::RemoveMappingEntryInternal(TNonNullPtr<verse::input_mapping_entry> Entry)
+	{
+		ReleaseMappingEntry(Entry, /*bRestoreOnRollback*/ true);
+	}
+
+	void player_input::ReleaseMappingEntry(TNonNullPtr<verse::input_mapping_entry> Entry, bool bRestoreOnRollback)
 	{
 		int32 RemovedIndex = INDEX_NONE;
 		MappingEntries.Mutate(this, [Entry, &RemovedIndex](TArray<TNonNullPtr<verse::input_mapping_entry>>& InEntries)
@@ -412,10 +432,35 @@ namespace verse
 			}
 		});
 
-		// Releases this handle's hold only. The client hears about it when the last hold goes.
+		// Releases this handle's hold only. The client hears about it when the last hold goes, or when the mapping moves
+		// back to an older registration.
 		if (RemovedIndex != INDEX_NONE)
 		{
-			NotifyServerOfMappingContextRemove(Entry->Mapping.Get()->Get<UInputMappingContext>(), EMappingHold::Handle);
+			UInputMappingContext* Context = Entry->Mapping.Get()->Get<UInputMappingContext>();
+			if (bRestoreOnRollback)
+			{
+				// Registered here, not in the rollback of an aborted AddMapping: a rollback callback registered while the
+				// STM rolls back runs in the same rollback.
+				Server_RestoreMappingHoldOnRollback(Context, Entry.Get());
+				// STM does not journal MappingEntries, so the entry goes back with the hold. This runs before the rollback of
+				// an AddMapping earlier in the transaction, which then finds the entry and releases it with its hold.
+				::Verse::Stm::OnRollback([WeakThis = TWeakObjectPtr<player_input>(this), WeakEntry = TWeakObjectPtr<input_mapping_entry>(Entry.Get()), RemovedIndex]()
+				{
+					player_input* This = WeakThis.Get();
+					input_mapping_entry* RestoredEntry = WeakEntry.Get();
+					if (This && RestoredEntry)
+					{
+						This->MappingEntries.Mutate(This, [RestoredEntry, RemovedIndex](TArray<TNonNullPtr<verse::input_mapping_entry>>& InEntries)
+						{
+							if (!InEntries.Contains(RestoredEntry))
+							{
+								InEntries.Insert(RestoredEntry, FMath::Min(RemovedIndex, InEntries.Num()));
+							}
+						});
+					}
+				});
+			}
+			NotifyServerOfMappingContextRemove(Context, EMappingHold::Handle, Entry.Get());
 		}
 	}
 
@@ -447,7 +492,9 @@ namespace verse
 		// As a reset does, scoped to the released mappings: cancelling one of these handles afterwards does nothing.
 		// ReleaseAssetsUnder already dropped the holds on released contexts; a handle released only for its
 		// input_mapping gives its hold back here, since nothing can cancel it any more.
-		TArray<UInputMappingContext*, TInlineAllocator<8>> OrphanedHolds;
+		// The entries are kept alive: once out of MappingEntries nothing else may hold them, and a listener of a removal
+		// below can run a garbage collection before the next one is released.
+		TArray<TPair<UInputMappingContext*, TStrongObjectPtr<const verse::input_mapping_entry>>, TInlineAllocator<8>> OrphanedHolds;
 		MappingEntries.Mutate(this, [MountedAssetPath, &OrphanedHolds](TArray<TNonNullPtr<verse::input_mapping_entry>>& InEntries)
 		{
 			InEntries.RemoveAll([MountedAssetPath, &OrphanedHolds](const TNonNullPtr<verse::input_mapping_entry>& Entry)
@@ -460,15 +507,15 @@ namespace verse
 				}
 				if (UVerseReplicatedInputDataComponent::IsAssetUnderMountedPath(Mapping, MountedAssetPath))
 				{
-					OrphanedHolds.Add(Context);
+					OrphanedHolds.Emplace(Context, TStrongObjectPtr<const verse::input_mapping_entry>(Entry.Get()));
 					return true;
 				}
 				return false;
 			});
 		});
-		for (UInputMappingContext* Context : OrphanedHolds)
+		for (const TPair<UInputMappingContext*, TStrongObjectPtr<const verse::input_mapping_entry>>& Orphaned : OrphanedHolds)
 		{
-			NotifyServerOfMappingContextRemove(Context, EMappingHold::Handle);
+			NotifyServerOfMappingContextRemove(Orphaned.Key, EMappingHold::Handle, Orphaned.Value.Get());
 		}
 	}
 

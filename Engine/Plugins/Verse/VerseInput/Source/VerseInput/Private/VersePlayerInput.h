@@ -155,6 +155,10 @@ namespace verse
 		// Finds the Verse input_action asset for a native UInputAction; it becomes the event's Action.
 		verse::input_action* ResolveVerseInputAction(const UInputAction* NativeAction);
 
+		// Takes Entry out of MappingEntries and releases its hold. With bRestoreOnRollback, a failure of the Verse transaction
+		// gives the entry and its hold back: a cancel's does. An aborted AddMapping's rollback has nothing to give back.
+		void ReleaseMappingEntry(TNonNullPtr<verse::input_mapping_entry> Entry, bool bRestoreOnRollback);
+
 		// Cache for ResolveVerseInputAction. GetInputEvents fills it too, since it holds both objects.
 		// Weak: the garbage collector does not see this map, so a collected asset must read as empty.
 		TMap<TObjectKey<const UInputAction>, TWeakObjectPtr<verse::input_action>> VerseActionCache;

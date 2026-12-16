@@ -5,10 +5,12 @@
 
 #include "CadenceInputReplicationComponent.h"
 #include "Containers/Map.h"
+#include "Engine/TimerHandle.h"
 #include "EnhancedInputComponent.h"
 #include "Input.available_input_devices.gen.h"
 #include "Input.screen_orientation.gen.h"
 #include "UObject/ObjectKey.h"
+#include "Templates/PimplPtr.h"
 #include "UObject/SoftObjectPath.h"
 #include "VerseInputReplicatedBindingData.h"
 #include "VerseInputEventsBase.h"
@@ -22,6 +24,7 @@
 struct FInputActionInstance;
 struct FInputDeviceId;
 struct FPlatformUserId;
+struct FVerseInputClientMappingState;
 class APlayerController;
 class IPlugin;
 class UEnhancedInputLocalPlayerSubsystem;
@@ -190,7 +193,9 @@ protected:
 	* An RPC which is called from the Verse Code (on the server) and ran on the client when we want to add a mapping context
 	* 
 	* @param InputMapping	The IMC to add to the player.
-	* @param Priority		The priority of which to add this IMC at. If -1, then the default value set in the CVar "VerseInput.InputMappingDefaultPriority" will be used.
+	* @param Priority		The IMC's registration stack priority. If -1, the IMC has no stack position: it keeps the priority it is applied at,
+	*						else the one it had when Verse last removed it, else the CVar "VerseInput.InputMappingDefaultPriority". Sent again, at most
+	*						once per frame, for an IMC the client already has when its stack position changed.
 	*/
 	UFUNCTION(Reliable, Client)
 	UE_API void AddMappingContextFromVerse(UInputMappingContext* InputMapping, const int32 Priority = -1);
@@ -217,14 +222,64 @@ protected:
 	/**
 	 * Counts one more hold of the given kind on InputMapping. When this makes the mapping active,
 	 * tells the client to add it and then broadcasts OnServerMappingContextAdded.
+	 * A Handle hold pushes its Registration onto the top of the registration stack, which makes
+	 * InputMapping the most recent mapping; an already active mapping's new priority reaches the client
+	 * with the next frame's flush.
 	 */
-	void NotifyServerOfMappingContextAdd(UInputMappingContext* InputMapping, EMappingHold Hold);
+	UE_API void NotifyServerOfMappingContextAdd(UInputMappingContext* InputMapping, EMappingHold Hold, const UObject* Registration = nullptr);
 
 	/**
 	 * Releases one Handle hold, or every Legacy hold, on InputMapping. When this makes the mapping
 	 * inactive, tells the client to remove it and then broadcasts OnServerMappingContextRemoved.
+	 * A Handle hold's Registration leaves the registration stack; if InputMapping stays active, it moves
+	 * back to its newest remaining registration, which reaches the client with the next frame's flush.
 	 */
-	void NotifyServerOfMappingContextRemove(UInputMappingContext* InputMapping, EMappingHold Hold);
+	UE_API void NotifyServerOfMappingContextRemove(UInputMappingContext* InputMapping, EMappingHold Hold, const UObject* Registration = nullptr);
+
+	/**
+	 * Server: if the Verse transaction that is about to release Registration's Handle hold on InputMapping fails, gives the
+	 * hold back with its place in the registration stack. Call just before NotifyServerOfMappingContextRemove. Without the
+	 * AutoRTFM runtime a failed Verse expression rolls back no native state, so nothing else gives it back.
+	 */
+	UE_API void Server_RestoreMappingHoldOnRollback(UInputMappingContext* InputMapping, const UObject* Registration);
+
+	/**
+	 * Server: the registration stack priority the client applies InputMapping at, which is the priority of its newest live
+	 * registration, or INDEX_NONE when it has none.
+	 */
+	UE_API int32 Server_GetMappingStackPriority(const UInputMappingContext* InputMapping) const;
+
+	/**
+	 * Server: pushes Registration onto the top of the stack with the next priority in the band. When the band is used up,
+	 * renumbers the live registrations from its bottom, which marks every active mapping in the stack dirty.
+	 */
+	void Server_PushMappingStackEntry(const UObject* Registration, const UInputMappingContext* InputMapping);
+
+	/** Server: gives every registration in the stack its place from the bottom of the band, and marks every active mapping in it dirty. */
+	void Server_RenumberMappingStack(int32 BandBottom, int32 BandTop);
+
+	/** Server: Server_RestoreMappingHoldOnRollback's rollback, with Registration's stack place before the release, if it had one. */
+	void Server_RestoreMappingHold(UInputMappingContext* InputMapping, FObjectKey Registration, int32 StackIndex, int32 StackPriority);
+
+	/** Server: gives tied registrations distinct priorities once the stack fits the band, after a registration leaves it or the band grows. */
+	void Server_ResolveMappingStackTies();
+
+	/** Server: queues InputMapping's stack priority for the next flush, scheduling the flush once per batch. */
+	void Server_MarkMappingStackDirty(const UInputMappingContext* InputMapping);
+
+	/** Server: sends each dirty mapping's stack priority at send time, when it differs from the one the client last got. */
+	void Server_FlushMappingStack();
+
+	/** Server: sends InputMapping to the client at Priority and records it as the last priority sent. */
+	void Server_SendMappingContextAdd(const UInputMappingContext* InputMapping, int32 Priority);
+
+	/** Client: native code added MappingContext. Bound to the local player's subsystem by FVerseInputClientMappingState. */
+	UFUNCTION()
+	void Client_OnSubsystemMappingContextAdded(const UInputMappingContext* MappingContext);
+
+	/** Client: native code removed MappingContext. Bound to the local player's subsystem by FVerseInputClientMappingState. */
+	UFUNCTION()
+	void Client_OnSubsystemMappingContextRemoved(const UInputMappingContext* MappingContext);
 
 	virtual UVerseInputEventsBase* GetInputEvents_Internal(const UInputAction* NativeInputAction) PURE_VIRTUAL(UVerseReplicatedInputDataComponent::GetInputEvents_Internal, return nullptr;);
 
@@ -272,6 +327,9 @@ protected:
 	/** Bound to ISolarisModule::OnVersePluginDismounted. */
 	void OnVersePluginDismounted(const IPlugin& Plugin);
 
+	/** Bound to ISolarisModule::OnVersePluginMounted. */
+	void OnVersePluginMounted(const IPlugin& Plugin);
+
 	/**
 	 * Follows the owning player controller, called every tick. When it changes, releases what was set up for the previous
 	 * controller and sets up the new one: tick dependencies, OnVersePlayerInputCreated, and the local input component.
@@ -281,16 +339,16 @@ protected:
 	void RefreshOwningController();
 
 	/** Readies the server for the new client connection behind a replacement owning controller. */
-	void Server_ResetForNewOwningController();
+	UE_API void Server_ResetForNewOwningController();
 
 	/** Slows the tick while a client has no owning controller for this component; see OwningControllerPollSeconds. */
 	UE_API virtual void UpdateTickInterval() override;
 
-	void InitializeInputComponent();
+	UE_API void InitializeInputComponent();
 	UE_API virtual void ShutdownInputComponent();
 
 	/** Pops the local input component and drops the local input delegates, leaving the Verse mappings applied. */
-	void Client_ReleaseLocalInput();
+	UE_API void Client_ReleaseLocalInput();
 
 	/**
 	 * Orders ticks around the owning player controller's tick: this component ticks after it, the server's InputFrameTick
@@ -403,6 +461,9 @@ protected:
 	/** Handle for ISolarisModule::OnVersePluginDismounted, bound while the component is initialized. */
 	FDelegateHandle VersePluginDismountedHandle;
 
+	/** Handle for ISolarisModule::OnVersePluginMounted, bound while the component is initialized. */
+	FDelegateHandle VersePluginMountedHandle;
+
 	/**
 	* This is the callback which we will bind any input action events to on the client to our UInputComponent.
 	*/
@@ -458,15 +519,23 @@ public:
 
 	/**
 	 * Drops every reference this component keeps to input assets under MountedAssetPath (such as "/SiegeWorks/"),
-	 * so a Verse plugin that unmounts can be garbage collected. Each machine releases its own state and the client
-	 * is sent nothing. Server listeners hear each released mapping that was active removed, once. Verse code keeps
-	 * its handles to released mappings; cancelling one afterwards does nothing.
+	 * so a Verse plugin that unmounts can be garbage collected. Each machine releases its own state, and the server
+	 * also sends the client a removal of each released mapping that was active. Server listeners hear each of those
+	 * removed, once. Verse code keeps its handles to released mappings; cancelling one afterwards does nothing.
 	 */
 	UE_API void ReleaseAssetsUnder(FStringView MountedAssetPath);
+
+	/** Client: forgets the IMCs under MountedAssetPath that ReleaseAssetsUnder released, once their plugin is mounted again. */
+	UE_API void Client_ForgetReleasedMappingsUnder(FStringView MountedAssetPath);
 
 #if WITH_DEV_AUTOMATION_TESTS
 	// Defined by the VerseInputTests plugin; gives its specs access to the Verse binding and mapping state.
 	friend struct FVerseInputTestAccess;
+	// Defined in VerseUISceneGraphTestSuite (VerseInputMappingStackTest.cpp); gives its spec access to the registration stack.
+	friend struct FVerseInputMappingStackTestAccess;
+
+	// Calls to AddMappingContextFromVerse made on the server.
+	int32 TestMappingContextAddSendCount = 0;
 #endif
 
 	/** Overridden by verse::player_input to report whether it currently has any Scene Graph input subscribers. */
@@ -504,9 +573,10 @@ protected:
 	* NotifyServerOfMappingContextAdd/Remove choke points. Each AddMapping handle and each
 	* AddInputMapping call is one holder, and the mapping stays active until the last one is
 	* released. RemoveInputMapping releases the AddInputMapping holders only; an AddMapping hold goes
-	* only when its handle is cancelled. The client is only told on the inactive-to-active and
-	* active-to-inactive edges. Also used to derive the binding mask for Scene Graph input subscribers,
-	* which covers every action in every active mapping.
+	* only when its handle is cancelled. The client is told on the inactive-to-active and
+	* active-to-inactive edges, and once per frame when the mapping's place in ServerMappingStack
+	* changed. Also used to derive the binding mask for Scene Graph input subscribers, which covers
+	* every action in every active mapping.
 	*/
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<const UInputMappingContext>, int32> ServerActiveMappings;
@@ -518,9 +588,57 @@ protected:
 	/**
 	* Client only. The priority each IMC was applied at when Verse removed it, so "AddInputMapping" restores it
 	* instead of moving it to the Verse default and reordering it against contexts that share its keys.
+	* An IMC removed while it had a registration stack priority is not recorded: that priority belongs to the stack.
 	*/
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<const UInputMappingContext>, int32> RemovedInputMappingPriorities;
+
+	struct FMappingStackEntry
+	{
+		FObjectKey Registration;
+		TObjectKey<UInputMappingContext> Mapping;
+		int32 Priority = 0;
+	};
+
+	/**
+	* Server only. Every live AddMapping registration, oldest first, with ascending priorities in the band above
+	* VerseInput.InputMappingDefaultPriority. A mapping's priority is that of its newest live registration, so the most
+	* recently registered mapping wins a key it shares with another, and cancelling a re-registration moves the mapping
+	* back to its previous place. AddInputMapping holds take no place.
+	*/
+	TArray<FMappingStackEntry> ServerMappingStack;
+
+	struct FMappingStackSendState
+	{
+		int32 SentPriority = INDEX_NONE;
+		bool bDirty = false;
+	};
+
+	/**
+	* Server only, one entry per active mapping. Repositions are coalesced: a change marks the mapping dirty, and one flush
+	* on the next frame sends its final priority unless the client already has it. Written inside Verse transactions, so
+	* where the AutoRTFM runtime is on, an aborted AddMapping or Cancel drops its own mark.
+	*/
+	TMap<TObjectKey<UInputMappingContext>, FMappingStackSendState> ServerMappingSendStates;
+
+	/** Server only. A flush is scheduled; set inside the transaction that marks the first dirty mapping of a batch. */
+	bool bMappingStackFlushPending = false;
+
+	/** Server only. The scheduled flush, which TickComponent runs instead while the world is paused. */
+	FTimerHandle MappingStackFlushTimer;
+
+	/**
+	* Client only. The registration stack priority the server last sent for each Verse-added IMC that has a place in the
+	* stack. It overrides the priority the IMC would otherwise be applied at.
+	*/
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<const UInputMappingContext>, int32> ClientMappingStackPriorities;
+
+	friend struct FVerseInputClientMappingState;
+
+	/** Client only. Where native code and Verse apply the Verse-held IMCs, and the changes Verse is making to them in Enhanced Input. */
+	TPimplPtr<FVerseInputClientMappingState> ClientMappingState;
+
 
 	/**
 	 * The actual input component that will get pushed to the owning Player Controller's input stack.
