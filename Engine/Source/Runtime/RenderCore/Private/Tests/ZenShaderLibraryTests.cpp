@@ -862,6 +862,163 @@ static bool TestZenRuntimeLibrary(FAutomationTestBase& Test)
 	Test.TestTrue(TEXT("Unknown tag is rejected by packed decoder"), CreateDirectZenShaderCodeArchive(Platform, UnknownName, FIoDispatcher::Get()) == nullptr);
 	Test.TestEqual(TEXT("Unknown tag is dispatched from one read"), Backend.GetReadCount(UnknownHeaderId), 1);
 
+	{
+		// A library published as package libraries: its chunk lists them and they open as one library.
+		const FString BaseName = TEXT("ZenIndexFixture-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString NameA = BaseName / TEXT("PluginA");
+		const FString NameB = BaseName / TEXT("PluginB");
+		TArray<uint8> OtherBody = MakeResourceBody();
+		OtherBody.Last() = 0x65;
+		const FIoHash OtherRawHash = FIoHash::HashBuffer(OtherBody.GetData(), OtherBody.Num());
+		const FIoChunkId IndexId = ShaderCodeArchive::GetShaderCodeArchiveChunkId(BaseName, FormatName);
+		const FIoChunkId HeaderIdA = ShaderCodeArchive::GetShaderCodeArchiveChunkId(NameA, FormatName);
+		const FIoChunkId HeaderIdB = ShaderCodeArchive::GetShaderCodeArchiveChunkId(NameB, FormatName);
+		FFixtureWriter Index;
+		Index.U32(UE::ShaderLibrary::Zen::LibraryIndexTag);
+		Index.U32(3);
+		Index.Identity(NameA);
+		Index.Identity(NameB);
+		Index.Identity(BaseName / TEXT("NotPublished"));
+		Fixture.AddChunk(IndexId, MoveTemp(Index.Bytes));
+		// A has shader maps 11 and 22 with one stored form; B has shader map 11 and another stored form of shader 7.
+		Fixture.AddChunk(HeaderIdA, MakeRuntimeHeader(NameA, Format, RawHash));
+		Fixture.AddChunk(HeaderIdB, MakeRuntimeHeader(NameB, Format, RawHash, false, SF_Vertex, OtherRawHash));
+		TRefCountPtr<FRHIShaderLibrary> Merged = CreateDirectZenShaderCodeArchive(Platform, BaseName, FIoDispatcher::Get());
+		Test.TestTrue(TEXT("An index chunk opens its package libraries as one library"), Merged != nullptr);
+		if (Merged)
+		{
+			Test.TestEqual(TEXT("The first listed header is read once"), Backend.GetReadCount(HeaderIdA), 1);
+			Test.TestEqual(TEXT("The second listed header is read once"), Backend.GetReadCount(HeaderIdB), 1);
+			Test.TestEqual(TEXT("Shader maps of both libraries, the shared one once"), Merged->GetNumShaderMaps(), 2);
+			Test.TestEqual(TEXT("Shaders of both libraries, once each"), Merged->GetNumShaders(), 2);
+			Test.TestEqual(TEXT("A shader map of one library is found"), Merged->FindShaderMapIndex(MapHash22), 1);
+			Test.TestEqual(TEXT("Slot order survives the merge"), Merged->GetShaderIndex(0, 0), 1);
+			// Of two stored forms the smaller raw hash is read, through the library whose header selects it.
+			const bool bOtherSmaller = OtherRawHash < RawHash;
+			const FIoChunkId Expected = UE::ShaderLibrary::Zen::GetRawResourceChunkId(bOtherSmaller ? HeaderIdB : HeaderIdA, bOtherSmaller ? OtherRawHash : RawHash);
+			TArray<FIoChunkId> Resolved;
+			Merged->ResolveShaderMap(0, [&Resolved](const FIoChunkId& ChunkId) { Resolved.Add(ChunkId); });
+			Test.TestTrue(TEXT("The smaller stored form is addressed through its library"), Resolved.Contains(Expected));
+			Merged->OnCloseShaderCode();
+			Merged->Teardown();
+		}
+		// Libraries whose shaders and shader maps interleave: the merged library has them by hash, and each slot its shader.
+		{
+			using FMapSpec = TPair<uint64, TArray<uint64>>;
+			auto MakeHeader = [&](const FString& Name, TConstArrayView<FMapSpec> MapSpecs)
+			{
+				TArray<uint64> ShaderHashes;
+				for (const FMapSpec& Map : MapSpecs)
+				{
+					for (uint64 ShaderHash : Map.Value) { ShaderHashes.AddUnique(ShaderHash); }
+				}
+				ShaderHashes.Sort();
+				FFixtureWriter Writer;
+				Writer.U32(UE::ShaderLibrary::Zen::RuntimeHeaderTag);
+				Writer.Identity(Name);
+				Writer.Identity(Format);
+				Writer.U32(12);
+				Writer.U32(MapSpecs.Num());
+				uint32 First = 0;
+				for (const FMapSpec& Map : MapSpecs)
+				{
+					Writer.U64(Map.Key);
+					Writer.U32(First);
+					Writer.U32(Map.Value.Num());
+					First += Map.Value.Num();
+				}
+				Writer.U32(ShaderHashes.Num());
+				for (uint64 ShaderHash : ShaderHashes) { Writer.Descriptor(ShaderHash, RawHash, 4); }
+				Writer.U32(First);
+				for (const FMapSpec& Map : MapSpecs)
+				{
+					for (uint64 ShaderHash : Map.Value) { Writer.U32(ShaderHashes.IndexOfByKey(ShaderHash)); }
+				}
+				return MoveTemp(Writer.Bytes);
+			};
+			auto AddIndexed = [&](const FString& Base, TConstArrayView<TArray<FMapSpec>> Libraries)
+			{
+				FFixtureWriter IndexWriter;
+				IndexWriter.U32(UE::ShaderLibrary::Zen::LibraryIndexTag);
+				IndexWriter.U32(Libraries.Num());
+				for (int32 LibraryIndex = 0; LibraryIndex < Libraries.Num(); ++LibraryIndex)
+				{
+					const FString Name = Base / FString::Printf(TEXT("Library%d"), LibraryIndex);
+					IndexWriter.Identity(Name);
+					Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(Name, FormatName), MakeHeader(Name, Libraries[LibraryIndex]));
+				}
+				Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(Base, FormatName), MoveTemp(IndexWriter.Bytes));
+			};
+			// The first library's shaders sort after and between those of the second, which has a shader map of its own.
+			const TArray<FMapSpec> First = { FMapSpec(100, { 60, 50 }) };
+			const TArray<FMapSpec> Second = { FMapSpec(100, { 60, 50 }), FMapSpec(200, { 55, 10 }) };
+			const FString InterleavedBase = TEXT("ZenIndexInterleaved-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+			AddIndexed(InterleavedBase, { First, Second });
+			TRefCountPtr<FRHIShaderLibrary> Interleaved = CreateDirectZenShaderCodeArchive(Platform, InterleavedBase, FIoDispatcher::Get());
+			if (Test.TestTrue(TEXT("Libraries with interleaved shaders open as one library"), Interleaved != nullptr))
+			{
+				Test.TestEqual(TEXT("Interleaved shader maps, the shared one once"), Interleaved->GetNumShaderMaps(), 2);
+				Test.TestEqual(TEXT("Interleaved shaders, once each"), Interleaved->GetNumShaders(), 4);
+				// Shaders by hash: 10, 50, 55, 60.
+				FShaderHash SharedMapHash;
+				SharedMapHash.Hash = 100;
+				FShaderHash OwnMapHash;
+				OwnMapHash.Hash = 200;
+				const int32 SharedMap = Interleaved->FindShaderMapIndex(SharedMapHash);
+				const int32 OwnMap = Interleaved->FindShaderMapIndex(OwnMapHash);
+				Test.TestTrue(TEXT("Shader maps are in hash order"), SharedMap == 0 && OwnMap == 1);
+				Test.TestTrue(TEXT("The slots of the shared shader map keep their shaders"),
+					Interleaved->GetShaderIndex(SharedMap, 0) == 3 && Interleaved->GetShaderIndex(SharedMap, 1) == 1);
+				Test.TestTrue(TEXT("The slots of the second library's own shader map keep their shaders"),
+					Interleaved->GetShaderIndex(OwnMap, 0) == 2 && Interleaved->GetShaderIndex(OwnMap, 1) == 0);
+				Interleaved->OnCloseShaderCode();
+				Interleaved->Teardown();
+			}
+			// The same number of shaders in a shader map, but another shader in a slot.
+			const TArray<FMapSpec> OtherSlot = { FMapSpec(100, { 61, 50 }) };
+			const FString OtherSlotBase = TEXT("ZenIndexOtherSlot-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+			AddIndexed(OtherSlotBase, { First, OtherSlot });
+			Test.TestTrue(TEXT("Libraries that give a slot of one shader map different shaders do not open"),
+				CreateDirectZenShaderCodeArchive(Platform, OtherSlotBase, FIoDispatcher::Get()) == nullptr);
+		}
+		// An index without names, or cut short, does not open.
+		for (int32 Case = 0; Case < 2; ++Case)
+		{
+			const FString BrokenName = TEXT("ZenIndexBroken-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+			FFixtureWriter Broken;
+			Broken.U32(UE::ShaderLibrary::Zen::LibraryIndexTag);
+			Broken.U32(Case);
+			if (Case == 1)
+			{
+				Broken.U32(100); // A name longer than the chunk.
+			}
+			Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(BrokenName, FormatName), MoveTemp(Broken.Bytes));
+			Test.TestTrue(TEXT("A malformed index does not open"), CreateDirectZenShaderCodeArchive(Platform, BrokenName, FIoDispatcher::Get()) == nullptr);
+		}
+		// Two libraries that give one shader map different shaders do not open.
+		const FString BadBase = TEXT("ZenIndexConflict-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		FFixtureWriter BadIndex;
+		BadIndex.U32(UE::ShaderLibrary::Zen::LibraryIndexTag);
+		BadIndex.U32(2);
+		BadIndex.Identity(BadBase / TEXT("A"));
+		BadIndex.Identity(BadBase / TEXT("B"));
+		Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(BadBase, FormatName), MoveTemp(BadIndex.Bytes));
+		Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(BadBase / TEXT("A"), FormatName), MakeRuntimeHeader(BadBase / TEXT("A"), Format, RawHash));
+		FFixtureWriter Conflicting;
+		Conflicting.U32(UE::ShaderLibrary::Zen::RuntimeHeaderTag);
+		Conflicting.Identity(BadBase / TEXT("B"));
+		Conflicting.Identity(Format);
+		Conflicting.U32(12);
+		Conflicting.U32(1);
+		Conflicting.U64(11); Conflicting.U32(0); Conflicting.U32(1);
+		Conflicting.U32(1);
+		Conflicting.Descriptor(3, RawHash, 4, SF_Vertex);
+		Conflicting.U32(1);
+		Conflicting.U32(0);
+		Fixture.AddChunk(ShaderCodeArchive::GetShaderCodeArchiveChunkId(BadBase / TEXT("B"), FormatName), MoveTemp(Conflicting.Bytes));
+		Test.TestTrue(TEXT("Libraries that disagree on a shader map do not open"),
+			CreateDirectZenShaderCodeArchive(Platform, BadBase, FIoDispatcher::Get()) == nullptr);
+	}
 	return true;
 }
 
@@ -1187,3 +1344,6 @@ bool FZenShaderLibraryExternalReadLifetimeTest::RunTest(const FString& Parameter
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS
+#include "Algo/BinarySearch.h"
+#include "Algo/Reverse.h"
+#include "Math/RandomStream.h"

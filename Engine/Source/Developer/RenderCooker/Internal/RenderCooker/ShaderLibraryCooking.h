@@ -151,6 +151,12 @@ public:
 
 	/** The name of the project's global shader library. */
 	UE_API FString GetProjectShaderLibraryName() const;
+	/**
+	 * Builds, once per cook, the state of a Zen shader target's project library from the shader descriptions that its
+	 * packages committed. The cook must have reported its packages. Returns false when the state could not be built,
+	 * which the cook reported; true also for a target without Zen shader output, which has no such state.
+	 */
+	[[nodiscard]] bool PrepareZenShaderLibraryState(const ITargetPlatform* TargetPlatform);
 	/** Calculates the code and metadata directories of the shader libraries. */
 	UE_API void GetShaderLibraryPaths(const ITargetPlatform* TargetPlatform, FString& OutShaderCodeDir,
 		FString& OutMetaDataPath, bool bUseProjectDirForDLC = false);

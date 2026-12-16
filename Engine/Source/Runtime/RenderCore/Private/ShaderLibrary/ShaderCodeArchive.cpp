@@ -32,6 +32,7 @@
 #include "ShaderRuntimeCommon.h"
 #include "ShaderLibrary/ShaderCodeLibraryUtilities.h"
 #include "ShaderLibrary/ShaderCodeArchiveInternal.h"
+#include "ShaderLibrary/ShaderLibraryMetadata.h"
 #include "ShaderLibrary/ShaderLibraryInstance.h"
 #include "ShaderLibrary/ZenShaderCodeArchive.h"
 #include "ShaderLibrary/ZenShaderLibraryFormat.h"
@@ -897,6 +898,216 @@ void FSerializedShaderArchive::SortByHashes(TArray<FSharedBuffer>& InOutShaderCo
 		SortedCode[NewIndex] = MoveTemp(InOutShaderCodeForShaderIndex[NewToOld[NewIndex]]);
 	}
 	InOutShaderCodeForShaderIndex = MoveTemp(SortedCode);
+}
+
+void SortShaderLibraryMetadata(FShaderLibraryMetadataState& State,
+	ShaderCodeArchive::ESaveToDiskSortOrder SortOrder)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ShaderLibrary::SortMetadata);
+	if (SortOrder == ShaderCodeArchive::ESaveToDiskSortOrder::ShaderHash)
+	{
+		TArray<int32> NewToOld;
+		SortShaderArchiveMetadata(State.Metadata, NewToOld);
+		TArray<FShaderLibraryResourceDescriptor> Sorted;
+		Sorted.Reserve(NewToOld.Num());
+		for (int32 OldIndex : NewToOld)
+		{
+			Sorted.Add(State.SelectedResources[OldIndex]);
+		}
+		State.SelectedResources = MoveTemp(Sorted);
+		if (!State.PlatformHashes.IsEmpty())
+		{
+			TArray<FShaderLibraryPlatformHash> SortedHashes;
+			SortedHashes.Reserve(NewToOld.Num());
+			for (int32 OldIndex : NewToOld)
+			{
+				SortedHashes.Add(State.PlatformHashes[OldIndex]);
+			}
+			State.PlatformHashes = MoveTemp(SortedHashes);
+		}
+	}
+}
+
+void SortAndFinalizeShaderLibraryMetadata(FShaderLibraryMetadataState& State,
+	ShaderCodeArchive::ESaveToDiskSortOrder SortOrder)
+{
+	SortShaderLibraryMetadata(State, SortOrder);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ShaderLibrary::FinalizeMetadata);
+	State.Metadata.Finalize();
+}
+
+/** Adds one shader map, with fresh entries, to a piece or Stage under construction; SlotShaders is in slot order. */
+bool AddShaderMapWithCombinedShaders(FShaderLibraryMetadataState& State, const FShaderHash& MapHash,
+	TConstArrayView<FShaderHash> SlotShaders, const FShaderMapAssetPaths* AssociatedAssets,
+	const TMap<FShaderHash, FShaderLibraryCombinedShader>& CombinedShaders, FString& OutError)
+{
+	FSerializedShaderArchive& Target = State.Metadata;
+	int32 MapIndex = INDEX_NONE;
+	if (!Target.FindOrAddShaderMapEditor(MapHash, MapIndex, AssociatedAssets, ShaderCodeArchive::ECookShaderLibrarySource::CurrentCook))
+	{
+		const FShaderMapEntry& Existing = Target.ShaderMapEntries[MapIndex];
+		bool bSame = Existing.NumShaders == static_cast<uint32>(SlotShaders.Num());
+		for (int32 Slot = 0; bSame && Slot < SlotShaders.Num(); ++Slot)
+		{
+			bSame = Target.ShaderHashes[Target.ShaderIndices[Existing.ShaderIndicesOffset + Slot]] == SlotShaders[Slot];
+		}
+		if (!bSame)
+		{
+			OutError = FString::Printf(TEXT("Shader map %s is described with two different lists of shaders"), *MapHash.ToString());
+		}
+		return bSame;
+	}
+	const uint32 Offset = Target.ShaderIndices.AddZeroed(SlotShaders.Num());
+	Target.ShaderMapEntries[MapIndex].NumShaders = SlotShaders.Num();
+	Target.ShaderMapEntries[MapIndex].ShaderIndicesOffset = Offset;
+	for (int32 Slot = 0; Slot < SlotShaders.Num(); ++Slot)
+	{
+		const FShaderHash& ShaderHash = SlotShaders[Slot];
+		int32 ShaderIndex = INDEX_NONE;
+		if (Target.FindOrAddShader(ShaderHash, ShaderIndex))
+		{
+			const FShaderLibraryCombinedShader* Combined = CombinedShaders.Find(ShaderHash);
+			if (!Combined || Combined->Selected.ShaderHash != ShaderHash)
+			{
+				OutError = FString::Printf(TEXT("Shader %s of shader map %s has no combined record"),
+					*ShaderHash.ToString(), *MapHash.ToString());
+				return false;
+			}
+			FShaderCodeEntry& Entry = Target.ShaderEntries[ShaderIndex];
+			Entry.Size = Combined->Selected.CompressedSize;
+			Entry.SetUncompressedSize(Combined->Selected.UncompressedSize);
+			Entry.SetFrequency(static_cast<EShaderFrequency>(Combined->Selected.Frequency));
+			Target.AddShaderPipelineUsage(ShaderIndex, Combined->PipelineUsage);
+			Target.ShaderTypes[ShaderIndex].Data = Combined->Types;
+			// The state is only ever added to, so its per-shader arrays follow the archive's shaders.
+			check(State.SelectedResources.Num() == ShaderIndex && State.PlatformHashes.Num() == ShaderIndex);
+			State.SelectedResources.Add(Combined->Selected);
+			State.PlatformHashes.Add(Combined->PlatformHash);
+		}
+		Target.ShaderIndices[Offset + Slot] = ShaderIndex;
+	}
+	return true;
+}
+
+/** Drops the platform hashes when none is known, then sorts and finalizes. */
+void FinishCombinedShaderLibraryState(FShaderLibraryMetadataState& State)
+{
+	if (!State.PlatformHashes.ContainsByPredicate([](const FShaderLibraryPlatformHash& Hash) { return Hash.IsKnown(); }))
+	{
+		State.PlatformHashes.Empty();
+	}
+	SortAndFinalizeShaderLibraryMetadata(State, ShaderCodeArchive::ESaveToDiskSortOrder::ShaderHash);
+}
+
+bool MergeShaderLibraryStagePieces(TConstArrayView<const FShaderLibraryMetadataState*> Pieces,
+	const TMap<FShaderHash, FShaderLibraryCombinedShader>& CombinedShaders, FShaderLibraryMetadataState& OutStage, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ShaderLibrary::MergeStagePieces);
+	OutStage = FShaderLibraryMetadataState();
+	TArray<FShaderHash> SlotShaders;
+	for (const FShaderLibraryMetadataState* Piece : Pieces)
+	{
+		const FSerializedShaderArchive& Source = Piece->Metadata;
+		for (int32 SourceMapIndex = 0; SourceMapIndex < Source.ShaderMapHashes.Num(); ++SourceMapIndex)
+		{
+			const FShaderHash& MapHash = Source.ShaderMapHashes[SourceMapIndex];
+			// A piece can come from a store: nothing is assumed about its tables.
+			const FShaderMapEntry* SourceMap = Source.ShaderMapEntries.IsValidIndex(SourceMapIndex) ? &Source.ShaderMapEntries[SourceMapIndex] : nullptr;
+			bool bValid = SourceMap && SourceMap->NumShaders > 0 && Source.GetShaderMapAssetAssociations().FindShaderMap(MapHash)
+				&& SourceMap->ShaderIndicesOffset <= static_cast<uint32>(Source.ShaderIndices.Num())
+				&& SourceMap->NumShaders <= static_cast<uint32>(Source.ShaderIndices.Num()) - SourceMap->ShaderIndicesOffset;
+			// Entries are built, not copied: a finalized piece carries the offsets and preload counts of its own layout.
+			SlotShaders.Reset();
+			for (uint32 Slot = 0; bValid && Slot < SourceMap->NumShaders; ++Slot)
+			{
+				const uint32 ShaderIndex = Source.ShaderIndices[SourceMap->ShaderIndicesOffset + Slot];
+				bValid = Source.ShaderHashes.IsValidIndex(ShaderIndex);
+				if (bValid)
+				{
+					SlotShaders.Add(Source.ShaderHashes[ShaderIndex]);
+				}
+			}
+			if (!bValid)
+			{
+				OutError = FString::Printf(TEXT("Shader map %s of a piece has no assets or invalid shaders"), *MapHash.ToString());
+				return false;
+			}
+			if (!AddShaderMapWithCombinedShaders(OutStage, MapHash, SlotShaders,
+				Source.GetShaderMapAssetAssociations().FindShaderMap(MapHash), CombinedShaders, OutError))
+			{
+				return false;
+			}
+		}
+	}
+	FinishCombinedShaderLibraryState(OutStage);
+	return true;
+}
+
+bool MergeShaderLibraryStage(TConstArrayView<const FShaderLibraryStageMetadata*> Pieces,
+	const TMap<FShaderHash, FShaderLibraryCombinedShader>& CombinedShaders, FShaderLibraryStageMetadata& OutStage, FString& OutError)
+{
+	if (Pieces.IsEmpty())
+	{
+		OutError = TEXT("A Stage has no piece");
+		return false;
+	}
+	const FShaderLibraryStageMetadata& First = *Pieces[0];
+	TArray<const FShaderLibraryMetadataState*> States;
+	States.Reserve(Pieces.Num());
+	for (const FShaderLibraryStageMetadata* Piece : Pieces)
+	{
+		if (Piece->Name != First.Name || Piece->FormatName != First.FormatName || Piece->Destination != First.Destination || Piece->ChunkId != First.ChunkId)
+		{
+			OutError = FString::Printf(TEXT("Libraries disagree on the format, destination or chunk of Stage %s"), *First.Name);
+			return false;
+		}
+		States.Add(&Piece->State);
+	}
+	OutStage.Name = First.Name;
+	OutStage.FormatName = First.FormatName;
+	OutStage.Destination = First.Destination;
+	OutStage.ChunkId = First.ChunkId;
+	return MergeShaderLibraryStagePieces(States, CombinedShaders, OutStage.State, OutError);
+}
+
+void CombineShaderUse(TMap<FShaderHash, FShaderLibraryCombinedShader>& InOutCombinedShaders,
+	const FShaderLibraryResourceDescriptor& Descriptor, const FShaderLibraryPlatformHash& PlatformHash,
+	EShaderPipelineUsageFlags PipelineUsage, TConstArrayView<uint64> Types)
+{
+	FShaderLibraryCombinedShader* Combined = InOutCombinedShaders.Find(Descriptor.ShaderHash);
+	if (!Combined)
+	{
+		Combined = &InOutCombinedShaders.Add(Descriptor.ShaderHash);
+		Combined->Selected = Descriptor;
+		Combined->PlatformHash = PlatformHash;
+	}
+	else if (Descriptor.RawHash < Combined->Selected.RawHash)
+	{
+		Combined->Selected = Descriptor;
+		Combined->PlatformHash = PlatformHash;
+	}
+	else if (Descriptor.RawHash == Combined->Selected.RawHash)
+	{
+		MergeShaderLibraryPlatformHash(Combined->PlatformHash, PlatformHash);
+	}
+	Combined->PipelineUsage |= PipelineUsage;
+	AddShaderTypeHashes(Combined->Types, Types);
+}
+
+void CombineShaderLibraryPieces(TConstArrayView<const FShaderLibraryMetadataState*> Pieces,
+	TMap<FShaderHash, FShaderLibraryCombinedShader>& InOutCombinedShaders)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ShaderLibrary::CombinePieces);
+	for (const FShaderLibraryMetadataState* Piece : Pieces)
+	{
+		const FSerializedShaderArchive& Metadata = Piece->Metadata;
+		checkf(Piece->SelectedResources.Num() == Metadata.GetNumShaders(), TEXT("A piece selects one stored form per shader"));
+		for (int32 Index = 0; Index < Metadata.GetNumShaders(); ++Index)
+		{
+			CombineShaderUse(InOutCombinedShaders, Piece->SelectedResources[Index], Piece->GetPlatformHash(Index),
+				Metadata.GetShaderPipelineUsage(Index), Metadata.ShaderTypes[Index].Data);
+		}
+	}
 }
 
 #endif // WITH_EDITORONLY_DATA
@@ -2991,6 +3202,10 @@ FRHIShaderLibrary* CreateShaderCodeArchiveFromChunk(
 	const uint32 Tag = static_cast<uint32>(Data[0]) | static_cast<uint32>(Data[1]) << 8
 		| static_cast<uint32>(Data[2]) << 16 | static_cast<uint32>(Data[3]) << 24;
 	FMemoryView Bytes(Data, Header->DataSize());
+	if (bAllowZen && Tag == UE::ShaderLibrary::Zen::LibraryIndexTag)
+	{
+		return CreateZenShaderCodeArchiveFromIndex(Platform, LibraryName, Dispatcher, Bytes);
+	}
 	if (bAllowZen && Tag == UE::ShaderLibrary::Zen::RuntimeHeaderTag)
 	{
 		return CreateZenShaderCodeArchiveFromHeader(Platform, LibraryName, ArchiveName, Dispatcher, Bytes);

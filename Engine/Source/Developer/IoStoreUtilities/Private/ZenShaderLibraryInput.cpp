@@ -12,6 +12,7 @@
 #include "Misc/ScopeLock.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "ShaderLibrary/ShaderLibraryInput.h"
+#include "ShaderLibrary/ShaderLibraryMetadata.h"
 #include "Tasks/Task.h"
 #include "Templates/SharedPointer.h"
 #include "ZenStoreHttpClient.h"
@@ -160,6 +161,18 @@ bool PrepareSelectedInputs(FCbObject&& LoadedOplog, UE::FZenStoreHttpClient& Cli
 {
 	OutOrdered.Reset();
 	OutError.Reset();
+	// The package libraries of a project publish their pieces of a Stage under the Stage's name.
+	struct FStage
+	{
+		FString Name;
+		uint32 ResourceHeaderSize = 0;
+		bool bGlobal = false;
+		TArray<FShaderLibraryStageMetadata> Pieces;
+	};
+	TArray<FStage> Stages;
+	TMap<FString, int32> StageByName;
+	// What a shader is in a Stage comes from every package library of its format: a library records its own packages' use.
+	TMap<FName, TMap<FShaderHash, FShaderLibraryCombinedShader>> CombinedByFormat;
 	// A successful empty native GetOplog response may omit "entries".
 	FCbFieldView EntriesField = LoadedOplog["entries"];
 	if (EntriesField && !EntriesField.IsArray())
@@ -167,53 +180,52 @@ bool PrepareSelectedInputs(FCbObject&& LoadedOplog, UE::FZenStoreHttpClient& Cli
 		OutError = TEXT("Selected Zen oplog has a non-array entries field");
 		return false;
 	}
-	for (FCbFieldView EntryField : EntriesField.AsArrayView())
+	TArray<FZenShaderLibraryOpSelection> LibraryOps;
+	if (!SelectZenShaderLibraryOps(EntriesField, LibraryOps, OutError))
 	{
-		FCbObjectView EntryView = EntryField.AsObjectView();
-		const FUtf8StringView KeyView = EntryView["key"].AsString();
-		if (!KeyView.StartsWith(UTF8TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase))
+		return false;
+	}
+	// The metadata is read a batch at a time and consumed in the order of the ops, which is the order of the Stages.
+	constexpr int32 BatchSize = 64;
+	TMap<FIoHash, FIoBuffer> Batch;
+	for (int32 OpIndex = 0; OpIndex < LibraryOps.Num(); ++OpIndex)
+	{
+		if (OpIndex % BatchSize == 0)
 		{
-			continue;
+			Batch.Reset();
+			TArray<FIoHash> Hashes;
+			for (const FZenShaderLibraryOpSelection& Op : MakeArrayView(LibraryOps).Mid(OpIndex, BatchSize))
+			{
+				Hashes.AddUnique(Op.MetadataHash);
+			}
+			Client.ReadChunks(Hashes, [&Batch](const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)
+				{
+					if (Result.IsOk())
+					{
+						Batch.Add(RawHash, Result.ConsumeValueOrDie());
+					}
+				});
 		}
-		const FString Key(KeyView);
-		// Only the genuine key-only tombstone retires this library. Any other prefixed
-		// record is live and must have a compatible ShaderLibrary envelope.
-		int32 FieldCount = 0;
-		for (FCbFieldView Field : EntryView) { ++FieldCount; }
-		if (FieldCount == 1)
-		{
-			continue;
-		}
-		if (!FString(EntryView["type"].AsString()).Equals(TEXT("ShaderLibrary"), ESearchCase::CaseSensitive) ||
-			EntryView["version"].AsUInt32() != 1)
-		{
-			OutError = FString::Printf(TEXT("Incompatible ShaderLibrary op %ls"), *Key);
-			return false;
-		}
-		const FIoHash MetadataHash = EntryView["metadata"].AsAttachment();
-		if (MetadataHash.IsZero())
-		{
-			OutError = FString::Printf(TEXT("ShaderLibrary op %ls has no metadata attachment"), *Key);
-			return false;
-		}
-		TIoStatusOr<FIoBuffer> MetadataResult = Client.ReadChunk(MetadataHash);
-		if (!MetadataResult.IsOk())
+		const FZenShaderLibraryOpSelection& Op = LibraryOps[OpIndex];
+		const FString& Key = Op.Key;
+		const FIoBuffer* RawMetadata = Batch.Find(Op.MetadataHash);
+		if (!RawMetadata)
 		{
 			OutError = FString::Printf(TEXT("Cannot read ShaderLibrary metadata for %ls"), *Key);
 			return false;
 		}
-		FIoBuffer RawMetadata = MetadataResult.ConsumeValueOrDie();
-		if (FIoHash::HashBuffer(RawMetadata.GetView()) != MetadataHash)
+		if (FIoHash::HashBuffer(RawMetadata->GetView()) != Op.MetadataHash)
 		{
 			OutError = FString::Printf(TEXT("ShaderLibrary metadata hash mismatch for %ls"), *Key);
 			return false;
 		}
 		FZenShaderLibraryOutput Metadata;
-		if (!LoadZenShaderLibraryStageMetadata(RawMetadata.GetView(), Metadata, OutError))
+		if (!LoadZenShaderLibraryMetadata(RawMetadata->GetView(), Metadata, OutError))
 		{
 			return false;
 		}
-		if (!Key.Equals(MakeZenShaderLibraryOpKey(Metadata.LibraryName, Metadata.FormatName), ESearchCase::IgnoreCase))
+		if (!Key.Equals(MakeZenShaderLibraryOpKey(Metadata.LibraryName, Metadata.FormatName), ESearchCase::IgnoreCase)
+			|| Op.bGlobal != (Metadata.LibraryName == TEXT("Global")))
 		{
 			OutError = FString::Printf(TEXT("ShaderLibrary metadata identity mismatch for %ls"), *Key);
 			return false;
@@ -225,12 +237,171 @@ bool PrepareSelectedInputs(FCbObject&& LoadedOplog, UE::FZenStoreHttpClient& Cli
 				OutError = FString::Printf(TEXT("ShaderLibrary op %ls has an unnamed Stage view"), *Key);
 				return false;
 			}
+			const int32* Known = StageByName.Find(Stage.Name);
+			if (!Known)
+			{
+				Known = &StageByName.Add(Stage.Name, Stages.AddDefaulted());
+				Stages[*Known].Name = Stage.Name;
+				Stages[*Known].ResourceHeaderSize = Metadata.ResourceHeaderSize;
+				Stages[*Known].bGlobal = Op.bGlobal;
+			}
+			FStage& Listed = Stages[*Known];
+			if (Listed.bGlobal != Op.bGlobal || (Op.bGlobal && !Listed.Pieces.IsEmpty()))
+			{
+				OutError = FString::Printf(TEXT("ShaderLibrary op %ls publishes Stage %ls, which is not its own"), *Key, *Stage.Name);
+				return false;
+			}
+			if (Listed.ResourceHeaderSize != Metadata.ResourceHeaderSize)
+			{
+				OutError = FString::Printf(TEXT("ShaderLibrary op %ls disagrees with another library on the resource header size"), *Key);
+				return false;
+			}
+			Listed.Pieces.Add(MoveTemp(Stage));
+		}
+		if (!Op.bGlobal)
+		{
+			const FShaderLibraryMetadataState* Reusable = &Metadata.Reusable;
+			CombineShaderLibraryPieces(MakeArrayView(&Reusable, 1), CombinedByFormat.FindOrAdd(Metadata.FormatName));
+		}
+	}
+	for (FStage& Stage : Stages)
+	{
+		if (Stage.bGlobal)
+		{
 			OutOrdered.Emplace(Stage.Name, MakeUnique<FZenShaderLibraryInput>(
-				MoveTemp(Stage.State), Metadata.ResourceHeaderSize, Client, OwnedClient));
+				MoveTemp(Stage.Pieces[0].State), Stage.ResourceHeaderSize, Client, OwnedClient));
+			continue;
+		}
+		TArray<const FShaderLibraryStageMetadata*> Pieces;
+		for (const FShaderLibraryStageMetadata& Piece : Stage.Pieces)
+		{
+			Pieces.Add(&Piece);
+		}
+		const TMap<FShaderHash, FShaderLibraryCombinedShader>* CombinedShaders = CombinedByFormat.Find(Stage.Pieces[0].FormatName);
+		if (!CombinedShaders)
+		{
+			OutError = FString::Printf(TEXT("Stage %ls is of a format that none of the package libraries is of"), *Stage.Name);
+			return false;
+		}
+		FShaderLibraryStageMetadata Merged;
+		if (!MergeShaderLibraryStage(Pieces, *CombinedShaders, Merged, OutError))
+		{
+			OutError = FString::Printf(TEXT("Cannot merge the pieces of Stage %ls: %ls"), *Stage.Name, *OutError);
+			return false;
+		}
+		Stage.Pieces.Empty();
+		OutOrdered.Emplace(Stage.Name, MakeUnique<FZenShaderLibraryInput>(MoveTemp(Merged.State), Stage.ResourceHeaderSize, Client, OwnedClient));
+	}
+	return true;
+}
+}
+
+/**
+ * The fields of an op that SelectZenShaderLibraryOps reads. A live op keeps at least one of them besides its key, which
+ * is what tells it from a retired one.
+ */
+static constexpr FStringView ShaderLibraryOpSelectionFields = TEXTVIEW("key,type,version,library,format,metadata,keys,build");
+
+static bool IsRetiredShaderLibraryOp(FCbObjectView Op)
+{
+	// Only a key-only op retires a library or an index. Any other is live and has to be understood.
+	int32 FieldCount = 0;
+	for (FCbFieldView Field : Op) { ++FieldCount; }
+	return FieldCount == 1;
+}
+
+/** SelectZenShaderLibraryOps without its promise about OutOps after a failure. */
+static bool SelectShaderLibraryOps(FCbFieldView Entries, TArray<FZenShaderLibraryOpSelection>& OutOps, FString& OutError)
+{
+	TSet<FString> ListedKeys;
+	TSet<FString> IndexedFormats;
+	for (FCbFieldView EntryField : Entries.AsArrayView())
+	{
+		FCbObjectView EntryView = EntryField.AsObjectView();
+		const FString Key(EntryView["key"].AsString());
+		if (!Key.StartsWith(TEXT("ShaderLibraryIndex-"), ESearchCase::IgnoreCase) || IsRetiredShaderLibraryOp(EntryView))
+		{
+			continue;
+		}
+		const FString Format(EntryView["format"].AsString());
+		if (!EntryView["type"].AsString().Equals(ZenShaderLibraryIndexOpType) || EntryView["version"].AsUInt32() != ZenShaderLibraryIndexOpVersion
+			|| !EntryView["keys"].IsArray() || Format.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("Incompatible ShaderLibraryIndex op %ls"), *Key);
+			return false;
+		}
+		if (EntryView["build"]["inputs"].AsHash().IsZero())
+		{
+			OutError = FString::Printf(TEXT("The shader libraries of the selected cook were not completely published (%ls)"), *Key);
+			return false;
+		}
+		IndexedFormats.Add(Format);
+		for (FCbFieldView ListedKey : EntryView["keys"])
+		{
+			ListedKeys.Add(FString(ListedKey.AsString()));
+		}
+	}
+	TSet<FString> LiveListedKeys;
+	for (FCbFieldView EntryField : Entries.AsArrayView())
+	{
+		FCbObjectView EntryView = EntryField.AsObjectView();
+		FString Key(EntryView["key"].AsString());
+		if (!Key.StartsWith(TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase) || IsRetiredShaderLibraryOp(EntryView))
+		{
+			continue;
+		}
+		const bool bGlobal = EntryView["library"].AsString().Equals(UTF8TEXTVIEW("Global"));
+		if (!bGlobal)
+		{
+			if (ListedKeys.Contains(Key))
+			{
+				LiveListedKeys.Add(Key);
+			}
+			else if (IndexedFormats.Contains(FString(EntryView["format"].AsString())))
+			{
+				continue; // Left over from an earlier publication: not judged, and its metadata is not read.
+			}
+			else
+			{
+				OutError = FString::Printf(TEXT("ShaderLibrary op %ls is of a format without a shader library index"), *Key);
+				return false;
+			}
+		}
+		if (!EntryView["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || EntryView["version"].AsUInt32() != 1)
+		{
+			OutError = FString::Printf(TEXT("Incompatible ShaderLibrary op %ls"), *Key);
+			return false;
+		}
+		const FIoHash MetadataHash = EntryView["metadata"].AsAttachment();
+		if (MetadataHash.IsZero())
+		{
+			OutError = FString::Printf(TEXT("ShaderLibrary op %ls has no metadata attachment"), *Key);
+			return false;
+		}
+		OutOps.Add({ MoveTemp(Key), MetadataHash, bGlobal });
+	}
+	// An index with inputs was published after every library it lists.
+	for (const FString& ListedKey : ListedKeys)
+	{
+		if (!LiveListedKeys.Contains(ListedKey))
+		{
+			OutError = FString::Printf(TEXT("The shader library index of the selected cook lists ShaderLibrary op %ls, which the cook does not have"), *ListedKey);
+			return false;
 		}
 	}
 	return true;
 }
+
+bool SelectZenShaderLibraryOps(FCbFieldView Entries, TArray<FZenShaderLibraryOpSelection>& OutOps, FString& OutError)
+{
+	OutOps.Reset();
+	OutError.Reset();
+	if (!SelectShaderLibraryOps(Entries, OutOps, OutError))
+	{
+		OutOps.Reset();
+		return false;
+	}
+	return true;
 }
 
 bool OpenZenShaderLibraryInputs(const FString& ProjectStorePath,
@@ -251,7 +422,7 @@ bool OpenZenShaderLibraryInputs(const FString& ProjectStorePath,
 		OutError = FString::Printf(TEXT("Cannot open selected ProjectStore %ls: %ls"), *ProjectStorePath, *Status.ToString());
 		return false;
 	}
-	TIoStatusOr<FCbObject> Inventory = UniqueClient->GetOplog(true, TEXTVIEW("key,type,version,metadata")).Get();
+	TIoStatusOr<FCbObject> Inventory = UniqueClient->GetOplog(true, ShaderLibraryOpSelectionFields).Get();
 	if (!Inventory.IsOk())
 	{
 		OutError = FString::Printf(TEXT("Cannot fetch selected ProjectStore oplog for %ls"), *ProjectStorePath);
@@ -273,11 +444,9 @@ bool OpenZenShaderLibraryInputs(const FString& ProjectStorePath,
 	{
 		FCbObjectView Op = Field.AsObjectView();
 		FUtf8StringView Key = Op["key"].AsString();
-		if (!Key.StartsWith(UTF8TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase)) { continue; }
+		if (!Key.StartsWith(UTF8TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase) && !Key.StartsWith(UTF8TEXT("ShaderLibraryIndex-"), ESearchCase::IgnoreCase)) { continue; }
 		const int32 Index = ShaderOps.Add(FCbObject::Clone(Op));
-		int32 FieldCount = 0;
-		for (FCbFieldView OpField : Op) { ++FieldCount; }
-		if (FieldCount == 1)
+		if (IsRetiredShaderLibraryOp(Op))
 		{
 			AmbiguousIndices.Add(Index);
 			AmbiguousKeys.Emplace(Key);
@@ -313,6 +482,22 @@ bool OpenZenShaderLibraryInputs(const FString& ProjectStorePath,
 	return true;
 }
 
+bool SelectsZenShaderLibraryInputs(const FCbObject& LoadedOplog)
+{
+	for (FCbFieldView EntryField : LoadedOplog["entries"].AsArrayView())
+	{
+		const FUtf8StringView Key = EntryField["key"].AsString();
+		if (Key.StartsWith(UTF8TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase) || Key.StartsWith(UTF8TEXT("ShaderLibraryIndex-"), ESearchCase::IgnoreCase))
+		{
+			if (!IsRetiredShaderLibraryOp(EntryField.AsObjectView()))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 bool PrepareZenShaderLibraryInputs(FCbObject&& LoadedOplog,
 	UE::FZenStoreHttpClient& Client, TMap<FString, TUniquePtr<IShaderLibraryInput>>& OutInputs, FString& OutError)
 {
@@ -324,12 +509,7 @@ bool PrepareZenShaderLibraryInputs(FCbObject&& LoadedOplog,
 	}
 	for (auto& Pair : Ordered)
 	{
-		if (OutInputs.Contains(Pair.Key))
-		{
-			OutError = FString::Printf(TEXT("Duplicate logical shader input %ls in selected cook"), *Pair.Key);
-			OutInputs.Reset();
-			return false;
-		}
+		checkf(!OutInputs.Contains(Pair.Key), TEXT("The pieces of a Stage are merged by its name"));
 		OutInputs.Add(MoveTemp(Pair.Key), MoveTemp(Pair.Value));
 	}
 	return true;

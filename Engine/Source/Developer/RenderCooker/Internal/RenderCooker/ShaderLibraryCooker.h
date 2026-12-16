@@ -151,7 +151,7 @@ struct FShaderLibraryCooker
 	 * @param bOutHasData Reports whether any files were written to OutChunkFilenames
 	 * @return true if successful
 	 */
-	static bool SaveShaderLibraryChunk(int32 ChunkId, const TSet<FName>& InPackagesInChunk,
+	static UE_API bool SaveShaderLibraryChunk(int32 ChunkId, const TSet<FName>& InPackagesInChunk,
 		const ITargetPlatform* TargetPlatform, const FString& SandboxDestinationPath,
 		const FString& SandboxMetadataPath, UE::Cook::EPackagingSystem PackagingSystem,
 		TArray<FString>& OutChunkFilenames, bool& bOutHasData);

@@ -10979,21 +10979,10 @@ int32 CreateIoStoreContainerFiles(const TCHAR* CmdLine)
 	// The already-loaded inventory is the single authority for logical shader inputs.
 	auto PrepareSelectedLibraryInputs = [&Arguments](FCbObject&& LoadedOplog, FCookedPackageStore& Store) -> bool
 	{
-		for (FCbFieldView Entry : LoadedOplog["entries"].AsArrayView())
-		{
-			const FUtf8StringView Key = Entry["key"].AsString();
-			if (Key.StartsWith(UTF8TEXT("ShaderLibrary-"), ESearchCase::IgnoreCase))
-			{
-				int32 FieldCount = 0;
-				for (FCbFieldView Field : Entry.AsObjectView()) { ++FieldCount; }
-				if (FieldCount == 1) { continue; } // A retired library does not select Zen shader output.
-				Arguments.bHasSelectedShaderLibraryInputs = true;
-				break;
-			}
-		}
+		Arguments.bHasSelectedShaderLibraryInputs = SelectsZenShaderLibraryInputs(LoadedOplog);
 		if (!Arguments.bHasSelectedShaderLibraryInputs)
 		{
-			// No live ShaderLibrary op means ordinary shader output. A Zen shader cook that produced no library leaves no
+			// No live ShaderLibrary or index op means ordinary shader output. A Zen shader cook that produced no library leaves no
 			// shader archives, so it converts the same.
 			return true;
 		}

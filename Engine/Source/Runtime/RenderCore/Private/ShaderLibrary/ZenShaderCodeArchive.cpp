@@ -173,7 +173,17 @@ namespace
 			Teardown();
 		}
 
-		bool Initialize(FMemoryView HeaderBytes, const FString& AddressLibraryName)
+		/** One header, checked: its shader maps in hash order, its shaders in hash order and the shaders of each map. */
+		struct FHeader
+		{
+			FIoChunkId LibraryChunkId;
+			TArray<FMapRow> Maps;
+			TArray<FShaderLibraryResourceDescriptor> Shaders;
+			TArray<EShaderPipelineUsageFlags> PipelineUsages;
+			TArray<uint32> Membership;
+		};
+
+		bool ReadHeader(FMemoryView HeaderBytes, const FString& AddressLibraryName, FName FormatName, FHeader& Out)
 		{
 			FWireReader Reader(HeaderBytes);
 			uint32 Tag = 0;
@@ -182,29 +192,29 @@ namespace
 			uint32 MapCount = 0;
 			uint32 ShaderCount = 0;
 			uint32 IndexCount = 0;
+			uint32 StoredResourceHeaderBytes = 0;
 			if (!Reader.ReadU32(Tag) || Tag != RuntimeHeaderTag
 				|| !Reader.ReadIdentity(StoredLibrary) || !Reader.ReadIdentity(StoredFormat)
-				|| !Reader.ReadU32(ResourceHeaderBytes) || !Reader.ReadU32(MapCount)
-				|| ResourceHeaderBytes != sizeof(FStoredResourceHeader)
+				|| !Reader.ReadU32(StoredResourceHeaderBytes) || !Reader.ReadU32(MapCount)
+				|| StoredResourceHeaderBytes != sizeof(FStoredResourceHeader)
 				|| MapCount > MAX_int32 || MapCount > Reader.GetRemaining() / MapRowWireSize)
 			{
 				return false;
 			}
 
-			const FName FormatName(FDataDrivenShaderPlatformInfo::GetShaderFormat(Platform).ToString()
-				+ TEXT("-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString());
 			if (!StoredLibrary.Equals(AddressLibraryName, ESearchCase::IgnoreCase)
 				|| !StoredFormat.Equals(FormatName.ToString(), ESearchCase::IgnoreCase))
 			{
 				return false;
 			}
+			Out.LibraryChunkId = ShaderCodeArchive::GetShaderCodeArchiveChunkId(StoredLibrary, FormatName);
 
-			Maps.SetNum(MapCount);
+			Out.Maps.SetNum(MapCount);
 			for (uint32 Index = 0; Index < MapCount; ++Index)
 			{
-				if (!Reader.ReadMapRow(Maps[Index])
-					|| Maps[Index].ShaderCount == 0
-					|| (Index && Maps[Index - 1].ResourceHash.Hash >= Maps[Index].ResourceHash.Hash))
+				if (!Reader.ReadMapRow(Out.Maps[Index])
+					|| Out.Maps[Index].ShaderCount == 0
+					|| (Index && Out.Maps[Index - 1].ResourceHash.Hash >= Out.Maps[Index].ResourceHash.Hash))
 				{
 					return false;
 				}
@@ -215,31 +225,222 @@ namespace
 			{
 				return false;
 			}
-			Shaders.SetNum(ShaderCount);
-			ShaderPipelineUsages.SetNum(ShaderCount);
-			ShaderToResource.SetNum(ShaderCount);
-			TMap<FIoHash, int32> ResourceLookup;
-			TArray<int32> ResourceFirstShader;
-			ResourceLookup.Reserve(ShaderCount);
-			ResourceFirstShader.Reserve(ShaderCount);
-			const FIoChunkId LibraryChunkId = ShaderCodeArchive::GetShaderCodeArchiveChunkId(StoredLibrary, FormatName);
+			Out.Shaders.SetNum(ShaderCount);
+			Out.PipelineUsages.SetNum(ShaderCount);
 			for (uint32 Index = 0; Index < ShaderCount; ++Index)
 			{
-				FShaderLibraryResourceDescriptor& Shader = Shaders[Index];
+				FShaderLibraryResourceDescriptor& Shader = Out.Shaders[Index];
 				uint8 PipelineUsage = 0;
 				if (!Reader.ReadDescriptor(Shader)
 					|| !Reader.ReadU8(PipelineUsage)
 					|| (PipelineUsage & ~static_cast<uint8>(EShaderPipelineUsageFlags::All)) != 0
-					|| (Index && Shaders[Index - 1].ShaderHash.Hash >= Shader.ShaderHash.Hash)
+					|| (Index && Out.Shaders[Index - 1].ShaderHash.Hash >= Shader.ShaderHash.Hash)
 					|| Shader.RawHash.IsZero() || Shader.CompressedSize == 0 || Shader.UncompressedSize == 0
 					|| Shader.Frequency >= SF_NumFrequencies
 					|| Shader.CompressedSize > MAX_int32 || Shader.UncompressedSize > MAX_int32)
 				{
 					return false;
 				}
-				ShaderPipelineUsages[Index] = static_cast<EShaderPipelineUsageFlags>(PipelineUsage);
-				int32* Existing = ResourceLookup.Find(Shader.RawHash);
-				if (Existing)
+				Out.PipelineUsages[Index] = static_cast<EShaderPipelineUsageFlags>(PipelineUsage);
+			}
+
+			if (!Reader.ReadU32(IndexCount)
+				|| IndexCount > MAX_int32 || IndexCount > Reader.GetRemaining() / sizeof(uint32)
+				|| (MapCount == 0 && (ShaderCount != 0 || IndexCount != 0)))
+			{
+				return false;
+			}
+			Out.Membership.SetNum(IndexCount);
+			for (uint32 Index = 0; Index < IndexCount; ++Index)
+			{
+				if (!Reader.ReadU32(Out.Membership[Index]) || Out.Membership[Index] >= ShaderCount)
+				{
+					return false;
+				}
+			}
+			uint32 Next = 0;
+			for (const FMapRow& Map : Out.Maps)
+			{
+				if (Map.FirstMembershipIndex != Next || Map.ShaderCount > IndexCount - Next)
+				{
+					return false;
+				}
+				Next += Map.ShaderCount;
+			}
+			return Next == IndexCount && Reader.GetRemaining() == 0;
+		}
+
+		/**
+		 * Several headers become one library: a shader map is the same in every header that has it, a shader takes
+		 * the stored form with the smallest raw hash from a header that selects it, and its pipeline usage is the
+		 * union over the headers. A header is not needed after it was added.
+		 */
+		class FHeaderMerge
+		{
+		public:
+			bool Add(const FHeader& Header)
+			{
+				// The shaders of this header as indices into Shaders.
+				TArray<uint32> HeaderToMerged;
+				HeaderToMerged.Reserve(Header.Shaders.Num());
+				for (int32 Index = 0; Index < Header.Shaders.Num(); ++Index)
+				{
+					const FShaderLibraryResourceDescriptor& Descriptor = Header.Shaders[Index];
+					int32 Known = ShaderByHash.FindRef(Descriptor.ShaderHash, INDEX_NONE);
+					if (Known == INDEX_NONE)
+					{
+						Known = Shaders.AddDefaulted();
+						ShaderByHash.Add(Descriptor.ShaderHash, Known);
+						Shaders[Known].Descriptor = Descriptor;
+						Shaders[Known].LibraryChunkId = Header.LibraryChunkId;
+					}
+					FShader& Shader = Shaders[Known];
+					if (Descriptor.RawHash < Shader.Descriptor.RawHash)
+					{
+						Shader.Descriptor = Descriptor;
+						Shader.LibraryChunkId = Header.LibraryChunkId;
+					}
+					else if (Descriptor.RawHash == Shader.Descriptor.RawHash && (Descriptor.CompressedSize != Shader.Descriptor.CompressedSize
+						|| Descriptor.UncompressedSize != Shader.Descriptor.UncompressedSize || Descriptor.Frequency != Shader.Descriptor.Frequency))
+					{
+						return false;
+					}
+					Shader.PipelineUsage |= Header.PipelineUsages[Index];
+					HeaderToMerged.Add(Known);
+				}
+				for (const FMapRow& Row : Header.Maps)
+				{
+					if (const int32* Known = MapByHash.Find(Row.ResourceHash))
+					{
+						const FMapRow& Other = Maps[*Known];
+						bool bSame = Other.ShaderCount == Row.ShaderCount;
+						for (uint32 Slot = 0; bSame && Slot < Row.ShaderCount; ++Slot)
+						{
+							bSame = Membership[Other.FirstMembershipIndex + Slot] == HeaderToMerged[Header.Membership[Row.FirstMembershipIndex + Slot]];
+						}
+						if (!bSame)
+						{
+							return false;
+						}
+						continue;
+					}
+					FMapRow& Merged = Maps[MapByHash.Add(Row.ResourceHash, Maps.AddDefaulted())];
+					Merged.ResourceHash = Row.ResourceHash;
+					Merged.FirstMembershipIndex = Membership.Num();
+					Merged.ShaderCount = Row.ShaderCount;
+					for (uint32 Slot = 0; Slot < Row.ShaderCount; ++Slot)
+					{
+						Membership.Add(HeaderToMerged[Header.Membership[Row.FirstMembershipIndex + Slot]]);
+					}
+				}
+				return true;
+			}
+
+			/** The merged library with its shader maps and shaders sorted by hash, as ReadHeader requires of a header. No Add after it. */
+			void Finish(FHeader& Out, TArray<FIoChunkId>& OutShaderLibraryChunkIds)
+			{
+				TArray<int32> Order;
+				Order.Reserve(Shaders.Num());
+				for (int32 Index = 0; Index < Shaders.Num(); ++Index)
+				{
+					Order.Add(Index);
+				}
+				Order.Sort([this](int32 A, int32 B) { return Shaders[A].Descriptor.ShaderHash < Shaders[B].Descriptor.ShaderHash; });
+				TArray<uint32> MergedToSorted;
+				MergedToSorted.SetNumUninitialized(Shaders.Num());
+				Out.Shaders.Reserve(Shaders.Num());
+				Out.PipelineUsages.Reserve(Shaders.Num());
+				OutShaderLibraryChunkIds.Reserve(Shaders.Num());
+				for (int32 Sorted = 0; Sorted < Order.Num(); ++Sorted)
+				{
+					const FShader& Shader = Shaders[Order[Sorted]];
+					MergedToSorted[Order[Sorted]] = Sorted;
+					Out.Shaders.Add(Shader.Descriptor);
+					Out.PipelineUsages.Add(Shader.PipelineUsage);
+					OutShaderLibraryChunkIds.Add(Shader.LibraryChunkId);
+				}
+				Maps.Sort([](const FMapRow& A, const FMapRow& B) { return A.ResourceHash < B.ResourceHash; });
+				Out.Maps.Reserve(Maps.Num());
+				Out.Membership.Reserve(Membership.Num());
+				for (const FMapRow& Map : Maps)
+				{
+					FMapRow& Row = Out.Maps.AddDefaulted_GetRef();
+					Row.ResourceHash = Map.ResourceHash;
+					Row.FirstMembershipIndex = Out.Membership.Num();
+					Row.ShaderCount = Map.ShaderCount;
+					for (uint32 Slot = 0; Slot < Map.ShaderCount; ++Slot)
+					{
+						Out.Membership.Add(MergedToSorted[Membership[Map.FirstMembershipIndex + Slot]]);
+					}
+				}
+			}
+
+		private:
+			struct FShader
+			{
+				FShaderLibraryResourceDescriptor Descriptor;
+				EShaderPipelineUsageFlags PipelineUsage = EShaderPipelineUsageFlags::None;
+				FIoChunkId LibraryChunkId;
+			};
+			/** In the order they were first added. */
+			TArray<FShader> Shaders;
+			TMap<FShaderHash, int32> ShaderByHash;
+			/** The shader maps in the order they were first added; their membership is indices into Shaders. */
+			TArray<FMapRow> Maps;
+			TMap<FShaderHash, int32> MapByHash;
+			TArray<uint32> Membership;
+		};
+
+		/** HeaderBytes and AddressLibraryNames are parallel; with more than one header the library is all of them together. */
+		bool Initialize(TConstArrayView<FMemoryView> HeaderBytes, TConstArrayView<FString> AddressLibraryNames)
+		{
+			check(HeaderBytes.Num() == AddressLibraryNames.Num());
+			ResourceHeaderBytes = sizeof(FStoredResourceHeader);
+			const FName FormatName(FDataDrivenShaderPlatformInfo::GetShaderFormat(Platform).ToString()
+				+ TEXT("-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString());
+			FHeader Merged;
+			TArray<FIoChunkId> ShaderLibraryChunkIds;
+			const bool bOneHeader = HeaderBytes.Num() == 1;
+			{
+				FHeaderMerge Merge;
+				for (int32 Index = 0; Index < HeaderBytes.Num(); ++Index)
+				{
+					FHeader Header;
+					if (!ReadHeader(HeaderBytes[Index], AddressLibraryNames[Index], FormatName, Header))
+					{
+						UE_LOGF(LogShaderLibrary, Warning, "Invalid ZLH5 shader library header of '%ls'", *AddressLibraryNames[Index]);
+						return false;
+					}
+					if (bOneHeader)
+					{
+						Merged = MoveTemp(Header);
+					}
+					else if (!Merge.Add(Header))
+					{
+						UE_LOGF(LogShaderLibrary, Warning, "Shader library '%ls' disagrees with the libraries before it on a shader map or a stored shader",
+							*AddressLibraryNames[Index]);
+						return false;
+					}
+				}
+				if (!bOneHeader)
+				{
+					Merge.Finish(Merged, ShaderLibraryChunkIds);
+				}
+			}
+			Maps = MoveTemp(Merged.Maps);
+			Shaders = MoveTemp(Merged.Shaders);
+			ShaderPipelineUsages = MoveTemp(Merged.PipelineUsages);
+			Membership = MoveTemp(Merged.Membership);
+
+			ShaderToResource.SetNum(Shaders.Num());
+			TMap<FIoHash, int32> ResourceLookup;
+			TArray<int32> ResourceFirstShader;
+			ResourceLookup.Reserve(Shaders.Num());
+			ResourceFirstShader.Reserve(Shaders.Num());
+			for (int32 Index = 0; Index < Shaders.Num(); ++Index)
+			{
+				const FShaderLibraryResourceDescriptor& Shader = Shaders[Index];
+				if (const int32* Existing = ResourceLookup.Find(Shader.RawHash))
 				{
 					ShaderToResource[Index] = *Existing;
 					const FShaderLibraryResourceDescriptor& Prior = Shaders[ResourceFirstShader[*Existing]];
@@ -255,40 +456,13 @@ namespace
 					const int32 ResourceIndex = Resources.Num();
 					FResourceRecord& Resource = Resources.AddDefaulted_GetRef();
 					Resource.RawHash = Shader.RawHash;
-					Resource.ChunkId = GetRawResourceChunkId(LibraryChunkId, Shader.RawHash);
+					// A stored form is addressed through the library whose header selects it.
+					Resource.ChunkId = GetRawResourceChunkId(bOneHeader ? Merged.LibraryChunkId : ShaderLibraryChunkIds[Index], Shader.RawHash);
 					Resource.StoredSize = ResourceHeaderBytes + Shader.CompressedSize;
 					ResourceFirstShader.Add(Index);
 					ResourceLookup.Add(Shader.RawHash, ResourceIndex);
 					ShaderToResource[Index] = ResourceIndex;
 				}
-			}
-
-			if (!Reader.ReadU32(IndexCount)
-				|| IndexCount > MAX_int32 || IndexCount > Reader.GetRemaining() / sizeof(uint32)
-				|| (MapCount == 0 && (ShaderCount != 0 || IndexCount != 0)))
-			{
-				return false;
-			}
-			Membership.SetNum(IndexCount);
-			for (uint32 Index = 0; Index < IndexCount; ++Index)
-			{
-				if (!Reader.ReadU32(Membership[Index]) || Membership[Index] >= ShaderCount)
-				{
-					return false;
-				}
-			}
-			uint32 Next = 0;
-			for (const FMapRow& Map : Maps)
-			{
-				if (Map.FirstMembershipIndex != Next || Map.ShaderCount > IndexCount - Next)
-				{
-					return false;
-				}
-				Next += Map.ShaderCount;
-			}
-			if (Next != IndexCount || Reader.GetRemaining() != 0)
-			{
-				return false;
 			}
 			MapHashTable.Clear(FMath::Min<uint32>(0x10000, 1u << FMath::CeilLogTwo(Maps.Num())), Maps.Num());
 			for (int32 Index = 0; Index < Maps.Num(); ++Index)
@@ -679,14 +853,14 @@ namespace
 	}
 }
 
-FRHIShaderLibrary* CreateZenShaderCodeArchiveFromHeader(
-	EShaderPlatform Platform, const FString& LibraryName, const FString& AddressLibraryName,
-	FIoDispatcher& Dispatcher, FMemoryView HeaderBytes)
+static FRHIShaderLibrary* CreateZenShaderCodeArchiveFromHeaders(
+	EShaderPlatform Platform, const FString& LibraryName, TConstArrayView<FString> AddressLibraryNames,
+	FIoDispatcher& Dispatcher, TConstArrayView<FMemoryView> HeaderBytes)
 {
 	LLM_SCOPE(ELLMTag::Shaders);
 	TRACE_CPUPROFILER_EVENT_SCOPE(CreateZenShaderCodeArchiveFromHeader);
 	FZenShaderCodeArchive* Library = new FZenShaderCodeArchive(Platform, LibraryName, Dispatcher);
-	if (!Library->Initialize(HeaderBytes, AddressLibraryName))
+	if (!Library->Initialize(HeaderBytes, AddressLibraryNames))
 	{
 		TRefCountPtr<FZenShaderCodeArchive> FailedLibrary(Library);
 		UE_LOGF(LogShaderLibrary, Warning, "Invalid ZLH5 shader library header for '%ls'", *LibraryName);
@@ -695,6 +869,87 @@ FRHIShaderLibrary* CreateZenShaderCodeArchiveFromHeader(
 	UE_LOGF(LogShaderLibrary, Display, "Using Zen shader code library '%ls' with %d maps and %d selected shaders.",
 		*LibraryName, Library->GetNumShaderMaps(), Library->GetNumShaders());
 	return Library;
+}
+
+FRHIShaderLibrary* CreateZenShaderCodeArchiveFromHeader(
+	EShaderPlatform Platform, const FString& LibraryName, const FString& AddressLibraryName,
+	FIoDispatcher& Dispatcher, FMemoryView HeaderBytes)
+{
+	return CreateZenShaderCodeArchiveFromHeaders(Platform, LibraryName, MakeArrayView(&AddressLibraryName, 1), Dispatcher, MakeArrayView(&HeaderBytes, 1));
+}
+
+FRHIShaderLibrary* CreateZenShaderCodeArchiveFromIndex(
+	EShaderPlatform Platform, const FString& LibraryName, FIoDispatcher& Dispatcher, FMemoryView IndexBytes)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(CreateZenShaderCodeArchiveFromIndex);
+	FWireReader Reader(IndexBytes);
+	uint32 Tag = 0;
+	uint32 Count = 0;
+	if (!Reader.ReadU32(Tag) || Tag != LibraryIndexTag || !Reader.ReadU32(Count) || Count == 0 || Count > Reader.GetRemaining() / sizeof(uint32))
+	{
+		UE_LOGF(LogShaderLibrary, Warning, "Invalid shader library index for '%ls'", *LibraryName);
+		return nullptr;
+	}
+	const FName FormatName(FDataDrivenShaderPlatformInfo::GetShaderFormat(Platform).ToString()
+		+ TEXT("-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString());
+	TArray<FString> Names;
+	Names.SetNum(Count);
+	for (FString& Name : Names)
+	{
+		if (!Reader.ReadIdentity(Name) || Name.IsEmpty())
+		{
+			UE_LOGF(LogShaderLibrary, Warning, "Invalid shader library index for '%ls'", *LibraryName);
+			return nullptr;
+		}
+	}
+	if (Reader.GetRemaining() != 0)
+	{
+		UE_LOGF(LogShaderLibrary, Warning, "Invalid shader library index for '%ls'", *LibraryName);
+		return nullptr;
+	}
+	TArray<FIoRequest> Requests;
+	Requests.Reserve(Count);
+	{
+		FIoBatch Batch = Dispatcher.NewBatch();
+		for (const FString& Name : Names)
+		{
+			Requests.Add(Batch.Read(ShaderCodeArchive::GetShaderCodeArchiveChunkId(Name, FormatName), FIoReadOptions(), IoDispatcherPriority_Max));
+		}
+		FEvent* Event = FPlatformProcess::GetSynchEventFromPool();
+		Batch.IssueAndTriggerEvent(Event);
+		Event->Wait();
+		FPlatformProcess::ReturnSynchEventToPool(Event);
+	}
+	// A listed library that does not exist is left out: its cook stopped before publishing it. Any other failure fails the open.
+	// Not every backend fails the read of a chunk that does not exist with NotFound, so any other failed read asks the
+	// dispatcher whether the chunk exists.
+	TArray<FString> PresentNames;
+	TArray<FMemoryView> Headers;
+	for (int32 Index = 0; Index < Requests.Num(); ++Index)
+	{
+		if (const FIoBuffer* Header = Requests[Index].GetResult())
+		{
+			PresentNames.Add(Names[Index]);
+			Headers.Add(FMemoryView(Header->Data(), Header->DataSize()));
+		}
+		else if (Requests[Index].Status().GetErrorCode() != EIoErrorCode::NotFound
+			&& Dispatcher.DoesChunkExist(ShaderCodeArchive::GetShaderCodeArchiveChunkId(Names[Index], FormatName)))
+		{
+			UE_LOGF(LogShaderLibrary, Warning, "Cannot read the shader library header of '%ls': %ls", *Names[Index], *Requests[Index].Status().ToString());
+			return nullptr;
+		}
+	}
+	if (Headers.IsEmpty())
+	{
+		UE_LOGF(LogShaderLibrary, Warning, "None of the %d package libraries of '%ls' exists", Names.Num(), *LibraryName);
+		return nullptr;
+	}
+	if (Headers.Num() != Names.Num())
+	{
+		UE_LOGF(LogShaderLibrary, Display, "%d of the %d package libraries of '%ls' do not exist and are left out",
+			Names.Num() - Headers.Num(), Names.Num(), *LibraryName);
+	}
+	return CreateZenShaderCodeArchiveFromHeaders(Platform, LibraryName, PresentNames, Dispatcher, Headers);
 }
 namespace
 {

@@ -17,7 +17,11 @@ FRHIShaderLibrary* CreateZenShaderCodeArchiveFromHeader(
 	EShaderPlatform Platform, const FString& LibraryName, const FString& AddressLibraryName,
 	FIoDispatcher& Dispatcher, FMemoryView HeaderBytes);
 
-// Selected direct-Zen factory. It performs one header lookup/read and dispatches the ready bytes
-// to either this decoder or the existing packed decoder.
+// Opens the package libraries that an index chunk lists as one library. IndexBytes is borrowed for this call only.
+FRHIShaderLibrary* CreateZenShaderCodeArchiveFromIndex(
+	EShaderPlatform Platform, const FString& LibraryName, FIoDispatcher& Dispatcher, FMemoryView IndexBytes);
+
+// Selected direct-Zen factory. It reads the library's chunk and dispatches the ready bytes to the header decoder,
+// the index reader or the existing packed decoder.
 FRHIShaderLibrary* CreateDirectZenShaderCodeArchive(
 	EShaderPlatform Platform, const FString& LibraryName, FIoDispatcher& Dispatcher);

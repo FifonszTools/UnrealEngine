@@ -10,6 +10,7 @@
 #include "Compression/CompressedBuffer.h"
 #include "Logging/LogMacros.h"
 #include "Memory/CompositeBuffer.h"
+#include "Misc/Paths.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Serialization/CompactBinaryPackage.h"
@@ -237,11 +238,19 @@ bool LoadArchiveState(FCbFieldView Field, FShaderLibraryMetadataState& Out)
 	return true;
 }
 
+/**
+ * The layout that SerializeMetadata writes. The package records are an attachment of the op, not part of it.
+ * ShaderLibraryOplogEntry.cs has the same value.
+ */
+constexpr uint32 MetadataVersion = 2;
+/** The layout of the records attachment. */
+constexpr uint32 RecordsVersion = 1;
+
 FCbObject SerializeMetadata(const FZenShaderLibraryOutput& Output)
 {
 	FCbWriter Writer;
 	Writer.BeginObject();
-	Writer << "version" << uint32(1);
+	Writer << "version" << MetadataVersion;
 	Writer << "library" << Output.LibraryName;
 	Writer << "format" << Output.FormatName.ToString();
 	Writer << "resourceheadersize" << Output.ResourceHeaderSize;
@@ -260,15 +269,24 @@ FCbObject SerializeMetadata(const FZenShaderLibraryOutput& Output)
 		Writer.EndObject();
 	}
 	Writer.EndArray();
-	Writer.BeginArray("consumed");
+	Writer.EndObject();
+	return Writer.Save().AsObject();
+}
+
+FCbObject SerializeRecords(const TMap<FName, FIoHash>& Records)
+{
+	FCbWriter Writer;
+	Writer.BeginObject();
+	Writer << "version" << RecordsVersion;
+	Writer.BeginArray("packages");
 	TArray<FName> Packages;
-	Output.ConsumedPackageRecords.GetKeys(Packages);
+	Records.GetKeys(Packages);
 	Packages.Sort(FNameLexicalLess());
 	for (FName Package : Packages)
 	{
 		Writer.BeginObject();
 		Writer << "package" << Package.ToString();
-		Writer << "hash" << Output.ConsumedPackageRecords.FindChecked(Package);
+		Writer << "hash" << Records.FindChecked(Package);
 		Writer.EndObject();
 	}
 	Writer.EndArray();
@@ -383,7 +401,7 @@ FString MakeZenShaderLibraryOpKey(const FString& LibraryName, FName FormatName)
 	return TEXT("ShaderLibrary-") + HashHex;
 }
 
-static bool LoadShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOutput& OutOutput, FString& OutError, bool bIncludeCookState)
+static bool LoadShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOutput& OutOutput, FString& OutError, bool bIncludeReusable)
 {
 	OutOutput = FZenShaderLibraryOutput();
 	OutError.Reset();
@@ -399,7 +417,7 @@ static bool LoadShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOut
 		return false;
 	}
 	const FCbObjectView Metadata = Root.AsObjectView();
-	if (Metadata["version"].AsUInt32() != 1)
+	if (Metadata["version"].AsUInt32() != MetadataVersion)
 	{
 		OutError = TEXT("Incompatible Zen shader library metadata version");
 		return false;
@@ -407,16 +425,15 @@ static bool LoadShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOut
 	OutOutput.LibraryName = FString(Metadata["library"].AsString());
 	OutOutput.FormatName = FName(FString(Metadata["format"].AsString()));
 	OutOutput.ResourceHeaderSize = Metadata["resourceheadersize"].AsUInt32();
-	if (!Metadata["reusable"].IsObject() || (bIncludeCookState && !LoadArchiveState(Metadata["reusable"], OutOutput.Reusable)))
+	if (!Metadata["reusable"].IsObject() || (bIncludeReusable && !LoadArchiveState(Metadata["reusable"], OutOutput.Reusable)))
 	{
 		OutError = TEXT("Invalid reusable Zen shader library metadata");
 		return false;
 	}
 	const FCbArrayView Stages = Metadata["stages"].AsArrayView();
-	const FCbArrayView Consumed = Metadata["consumed"].AsArrayView();
-	if (!Metadata["stages"].IsArray() || !Metadata["consumed"].IsArray())
+	if (!Metadata["stages"].IsArray())
 	{
-		OutError = TEXT("Invalid Zen shader library Stage or consumed array");
+		OutError = TEXT("Invalid Zen shader library Stage array");
 		return false;
 	}
 	OutOutput.StageViews.Reserve(IntCastChecked<int32>(Stages.Num()));
@@ -433,26 +450,55 @@ static bool LoadShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOut
 			return false;
 		}
 	}
-	if (bIncludeCookState)
-	{
-		OutOutput.ConsumedPackageRecords.Reserve(IntCastChecked<int32>(Consumed.Num()));
-		for (FCbFieldView ConsumedField : Consumed)
-		{
-			OutOutput.ConsumedPackageRecords.Add(FName(FString(ConsumedField["package"].AsString())),
-				ConsumedField["hash"].AsHash());
-		}
-	}
 	return true;
 }
 
 bool LoadZenShaderLibraryMetadata(FMemoryView RawBytes, FZenShaderLibraryOutput& OutOutput, FString& OutError)
 {
-	return LoadShaderLibraryMetadata(RawBytes, OutOutput, OutError, true /* bIncludeCookState */);
+	return LoadShaderLibraryMetadata(RawBytes, OutOutput, OutError, true /* bIncludeReusable */);
 }
 
 bool LoadZenShaderLibraryStageMetadata(FMemoryView RawBytes, FZenShaderLibraryOutput& OutOutput, FString& OutError)
 {
-	return LoadShaderLibraryMetadata(RawBytes, OutOutput, OutError, false /* bIncludeCookState */);
+	return LoadShaderLibraryMetadata(RawBytes, OutOutput, OutError, false /* bIncludeReusable */);
+}
+
+bool LoadZenShaderLibraryRecords(FMemoryView RawBytes, TMap<FName, FIoHash>& OutRecords, FString& OutError)
+{
+	OutRecords.Reset();
+	OutError.Reset();
+	if (ValidateCompactBinary(RawBytes, ECbValidateMode::Default) != ECbValidateError::None)
+	{
+		OutError = TEXT("Invalid Compact Binary Zen shader library package records");
+		return false;
+	}
+	FCbFieldView Root(RawBytes.GetData());
+	if (!Root.IsObject())
+	{
+		OutError = TEXT("Zen shader library package records must be a Compact Binary object");
+		return false;
+	}
+	const FCbObjectView Records = Root.AsObjectView();
+	if (Records["version"].AsUInt32() != RecordsVersion || !Records["packages"].IsArray())
+	{
+		OutError = TEXT("Incompatible Zen shader library package records");
+		return false;
+	}
+	const FCbArrayView Packages = Records["packages"].AsArrayView();
+	OutRecords.Reserve(IntCastChecked<int32>(Packages.Num()));
+	for (FCbFieldView Package : Packages)
+	{
+		const FString Name(Package["package"].AsString());
+		const FIoHash Hash = Package["hash"].AsHash();
+		if (Name.IsEmpty() || Name.Len() >= NAME_SIZE || Hash.IsZero())
+		{
+			OutError = TEXT("Invalid Zen shader library package record");
+			OutRecords.Reset();
+			return false;
+		}
+		OutRecords.Add(FName(Name), Hash);
+	}
+	return true;
 }
 
 bool BuildZenShaderLibraryOp(const FZenShaderLibraryOutput& Output,
@@ -463,6 +509,11 @@ bool BuildZenShaderLibraryOp(const FZenShaderLibraryOutput& Output,
 	OutOp = FCbPackage();
 	bOutUnchanged = false;
 	OutError.Reset();
+	if (Output.ChunkDirectory.IsEmpty())
+	{
+		OutError = TEXT("A Zen shader library has no directory to name its chunks in");
+		return false;
+	}
 	TArray<uint8> HeaderBytes;
 	TArray<FShaderLibraryResourceDescriptor> RuntimeResources;
 	if (!BuildRuntimeHeader(Output, HeaderBytes, RuntimeResources, OutError))
@@ -470,12 +521,15 @@ bool BuildZenShaderLibraryOp(const FZenShaderLibraryOutput& Output,
 		return false;
 	}
 	const FCbObject Metadata = SerializeMetadata(Output);
+	// A library without package records, such as Global, has no records attachment.
+	const FCbObject Records = Output.ConsumedPackageRecords.IsEmpty() ? FCbObject() : SerializeRecords(Output.ConsumedPackageRecords);
 	const FIoHash HeaderHash = FIoHash::HashBuffer(HeaderBytes.GetData(), HeaderBytes.Num());
 	const FIoHash MetadataHash = Metadata.GetHash();
 	TSet<FIoHash> RuntimeHashes;
 	RuntimeHashes.Reserve(RuntimeResources.Num());
 	for (const FShaderLibraryResourceDescriptor& Resource : RuntimeResources) { RuntimeHashes.Add(Resource.RawHash); }
 	TSet<FIoHash> Retained = RuntimeHashes;
+	Retained.Append(Output.RetainedResources);
 	for (const FShaderLibraryResourceDescriptor& Resource : Output.Reusable.SelectedResources) { Retained.Add(Resource.RawHash); }
 	for (const FShaderLibraryStageMetadata& View : Output.StageViews)
 	{
@@ -521,18 +575,30 @@ bool BuildZenShaderLibraryOp(const FZenShaderLibraryOutput& Output,
 	Writer << "format" << Output.FormatName.ToString();
 	Writer.AddBinaryAttachment("header", HeaderHash);
 	Writer.AddBinaryAttachment("metadata", MetadataHash);
+	if (Records)
+	{
+		Writer.AddBinaryAttachment("records", Records.GetHash());
+	}
+	// See FZenShaderLibraryOutput::ChunkDirectory. .ushaderbytecode is the format of a shader archive, not of a chunk.
+	FString ArchiveName = Output.LibraryName;
+	ArchiveName.RemoveFromEnd(TEXT("/"));
+	const FString ChunkName = FString::Printf(TEXT("%s/ShaderArchive-%s-%s"), *Output.ChunkDirectory,
+		*FPaths::GetCleanFilename(ArchiveName), *Output.FormatName.ToString());
 	Writer.BeginArray("bulkdata");
 	Writer.BeginObject();
 	Writer << "id" << LibraryChunkId;
 	Writer << "rawsize" << uint64(HeaderBytes.Num());
 	Writer.AddBinaryAttachment("data", HeaderHash);
+	Writer << "filename" << ChunkName + TEXT(".ushaderheader");
 	Writer.EndObject();
 	for (const FIoHash& Hash : Runtime)
 	{
+		const FIoChunkId ResourceChunkId = GetRawResourceChunkId(LibraryChunkId, Hash);
 		Writer.BeginObject();
-		Writer << "id" << GetRawResourceChunkId(LibraryChunkId, Hash);
+		Writer << "id" << ResourceChunkId;
 		Writer << "rawsize" << RuntimeSizes.FindChecked(Hash);
 		Writer.AddBinaryAttachment("data", Hash);
+		Writer << "filename" << FString::Printf(TEXT("%s/%s.ushaderresource"), *ChunkName, *LexToString(ResourceChunkId));
 		Writer.EndObject();
 	}
 	Writer.EndArray();
@@ -584,6 +650,17 @@ bool BuildZenShaderLibraryOp(const FZenShaderLibraryOutput& Output,
 	OutOp.SetObject(MoveTemp(Candidate));
 	OutOp.AddAttachment(FCbAttachment(HeaderBody));
 	OutOp.AddAttachment(FCbAttachment(MetadataBody));
+	if (Records)
+	{
+		const FCompressedBuffer RecordsBody = CompressDerived(Records.GetBuffer());
+		if (!RecordsBody || RecordsBody.GetRawHash() != Records.GetHash())
+		{
+			OutError = TEXT("Failed to compress Zen shader library package records");
+			OutOp = FCbPackage();
+			return false;
+		}
+		OutOp.AddAttachment(FCbAttachment(RecordsBody));
+	}
 	TArray<FIoHash> ReadyHashes;
 	ReadyHashes.Reserve(Output.ReadyResources.Num());
 	for (const auto& Pair : Output.ReadyResources)

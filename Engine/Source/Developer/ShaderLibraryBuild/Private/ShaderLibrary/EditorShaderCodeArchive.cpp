@@ -287,7 +287,8 @@ void FEditorShaderCodeArchive::CopyToCompactBinary(FCbWriter& Writer, FSerialize
 	Writer.EndObject();
 }
 
-bool FEditorShaderCodeArchive::AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats)
+bool FEditorShaderCodeArchive::AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats,
+	TMap<FShaderHash, FMemoryView>* OutExistingShaderCode)
 {
 	FSerializedShaderArchive TransferArchive;
 	if (!LoadFromCompactBinary(Field["SerializedShaders"], TransferArchive))
@@ -296,6 +297,18 @@ bool FEditorShaderCodeArchive::AppendFromCompactBinary(FCbFieldView Field, ECook
 	}
 
 	FMemoryView FlatShaderCodeView = Field["ShaderCode"].AsBinaryView();
+	if (OutExistingShaderCode)
+	{
+		for (int32 Index = 0; Index < TransferArchive.ShaderHashes.Num(); ++Index)
+		{
+			const FShaderCodeEntry& Entry = TransferArchive.ShaderEntries[Index];
+			if (Entry.Offset != INDEX_NONE && Entry.Size <= FlatShaderCodeView.GetSize() && Entry.Offset <= FlatShaderCodeView.GetSize() - Entry.Size
+				&& SerializedShaders.FindShader(TransferArchive.ShaderHashes[Index]) != INDEX_NONE)
+			{
+				OutExistingShaderCode->Add(TransferArchive.ShaderHashes[Index], FlatShaderCodeView.Mid(Entry.Offset, Entry.Size));
+			}
+		}
+	}
 	TConstArrayView64<uint8> TransferCode(reinterpret_cast<const uint8*>(FlatShaderCodeView.GetData()), FlatShaderCodeView.GetSize());
 	return AppendFromArchive(TransferArchive, TransferCode, CookSource, OutCodeStats);
 }

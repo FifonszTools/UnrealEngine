@@ -56,6 +56,11 @@ void FShaderLibraryChunkDataGenerator::BeginGenerateChunkDataFiles(FBeginGenerat
 {
 	AdditionalGeneratedBytes.Reset();
 	const ITargetPlatform* TargetPlatform = Context.GetTargetPlatform();
+	// The previous cook's Stages, whose chunk files are deleted below, are part of the library state.
+	if (!UE::Cook::FShaderCooker::Get(Cooker).PrepareZenShaderLibraryState(TargetPlatform))
+	{
+		return; // The cook reported why there is no state.
+	}
 	FString ShaderCodeDir;
 	FString MetaDataPath;
 	UE::Cook::FShaderCooker::Get(Cooker).GetShaderLibraryPaths(TargetPlatform, ShaderCodeDir, MetaDataPath, true /* bUseProjectDirForDLC */);
@@ -82,6 +87,10 @@ void FShaderLibraryChunkDataGenerator::GenerateChunkDataFiles(const int32 InChun
 		FString MetaDataPath;
 		UE::Cook::FShaderCooker::Get(Cooker).GetShaderLibraryPaths(TargetPlatform, ShaderCodeDir, MetaDataPath, true /* bUseProjectDirForDLC */);
 
+		if (!UE::Cook::FShaderCooker::Get(Cooker).PrepareZenShaderLibraryState(TargetPlatform))
+		{
+			return; // The cook reported why there is no state to save chunks from.
+		}
 		bool bHasData;
 		UE::Cook::EPackagingSystem PackagingSystem = Cooker.IsUsingIoStore() ? UE::Cook::EPackagingSystem::IoStore
 			: UE::Cook::EPackagingSystem::Loose;

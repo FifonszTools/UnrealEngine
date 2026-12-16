@@ -15,6 +15,11 @@
 namespace UE::ShaderLibrary::Zen
 {
 	static constexpr uint32 RuntimeHeaderTag = 0x5A4C4835; // ZLH5: per-shader pipeline usage
+	/**
+	 * ZLIX: the chunk of a library that is published as package libraries. After the tag a count, then for each
+	 * package library the length and the UTF-8 bytes of its name. The headers of those libraries together are the library.
+	 */
+	static constexpr uint32 LibraryIndexTag = 0x5A4C4958;
 	static constexpr ANSICHAR RawResourceAddressDomain[] = "ShaderLibraryRawResourceV1";
 	static constexpr uint32 ShaderDescriptorWireSize = 38;
 	static constexpr uint32 MapRowWireSize = 16;

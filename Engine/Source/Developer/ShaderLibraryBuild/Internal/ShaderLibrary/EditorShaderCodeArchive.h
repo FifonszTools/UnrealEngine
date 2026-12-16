@@ -127,8 +127,13 @@ public:
 	 * This is only a member function for consistency with FEditorShaderStableInfo. */
 	UE_API void CopyToCompactBinary(FCbWriter& Writer, FSerializedShaderArchive& TransferArchive, TConstArrayView64<uint8> TransferCode);
 
-	/** Loads (LoadFromCompactBinary) and appends (AppendFromArchive) all serialized shaders from the specified compact binary field to this archive. */
-	UE_API bool AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
+	/**
+	 * Loads (LoadFromCompactBinary) and appends (AppendFromArchive) all serialized shaders from the specified compact binary field to this archive.
+	 * OutExistingShaderCode receives the code the field carries for shaders this archive already has, which the append
+	 * does not keep. The views point into Field.
+	 */
+	UE_API bool AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr,
+		TMap<FShaderHash, FMemoryView>* OutExistingShaderCode = nullptr);
 
 	/** Copies all serialized shaders to the target archive and its flat shader code array.
 	 * This also flushes the shared buffer of all serialized shaders in this archive to release potentially large amounts of memory.

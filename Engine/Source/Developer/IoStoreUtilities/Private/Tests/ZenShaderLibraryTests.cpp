@@ -76,6 +76,7 @@ static FZenShaderLibraryOutput MakePublicationFixture(const FCompositeBuffer& Ru
 	FZenShaderLibraryOutput Output;
 	Output.LibraryName = TEXT("ZenPublicationFixture");
 	Output.FormatName = FName(TEXT("PCD3D_SM6-PCD3D_SM6"));
+	Output.ChunkDirectory = TEXT("Fixture/Content");
 	Output.ResourceHeaderSize = static_cast<uint32>(RuntimeResource.GetSegments()[0].GetSize());
 	FShaderHash MapHash;
 	AddSelectedShader(Output.Reusable, 11, FIoHash::HashBuffer(RuntimeResource),
@@ -134,6 +135,136 @@ static bool TestZenInputInventory(FAutomationTestBase& Test)
 	return true;
 }
 
+static bool TestZenLibraryOpSelection(FAutomationTestBase& Test)
+{
+	const FIoHash Metadata = FIoHash::HashBuffer("metadata", 8);
+	const FIoHash Inputs = FIoHash::HashBuffer("inputs", 6);
+	const FUtf8StringView FormatA = UTF8TEXTVIEW("FormatA-PlatformA");
+	const FUtf8StringView FormatB = UTF8TEXTVIEW("FormatB-PlatformB");
+	const FUtf8StringView IndexA = UTF8TEXTVIEW("ShaderLibraryIndex-formata-platforma");
+	const FUtf8StringView KeyGlobal = UTF8TEXTVIEW("ShaderLibrary-global");
+	const FUtf8StringView KeyListed = UTF8TEXTVIEW("ShaderLibrary-listed");
+	const FUtf8StringView KeyLeftOver = UTF8TEXTVIEW("ShaderLibrary-leftover");
+	auto AddLibrary = [&Metadata](FCbWriter& Writer, FUtf8StringView Key, FUtf8StringView Library, FUtf8StringView Format, uint32 Version = 1)
+	{
+		Writer.BeginObject();
+		Writer << "key" << Key << "type" << UTF8TEXTVIEW("ShaderLibrary") << "version" << Version << "library" << Library << "format" << Format;
+		Writer.AddBinaryAttachment("metadata", Metadata);
+		Writer.EndObject();
+	};
+	auto AddIndex = [](FCbWriter& Writer, FUtf8StringView Key, FUtf8StringView Format, TConstArrayView<FUtf8StringView> Keys,
+		const FIoHash& InputHash, uint32 Version = ZenShaderLibraryIndexOpVersion)
+	{
+		Writer.BeginObject();
+		Writer << "key" << Key << "type" << ZenShaderLibraryIndexOpType << "version" << Version << "format" << Format;
+		Writer.BeginArray("keys");
+		for (FUtf8StringView ListedKey : Keys) { Writer << ListedKey; }
+		Writer.EndArray();
+		Writer.BeginObject("build");
+		Writer << "inputs" << InputHash;
+		Writer.EndObject();
+		Writer.EndObject();
+	};
+	auto AddRetired = [](FCbWriter& Writer, FUtf8StringView Key)
+	{
+		Writer.BeginObject();
+		Writer << "key" << Key;
+		Writer.EndObject();
+	};
+	auto MakeOplog = [](TFunctionRef<void(FCbWriter&)> Fill)
+	{
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer.BeginArray("entries");
+		Fill(Writer);
+		Writer.EndArray();
+		Writer.EndObject();
+		return Writer.Save().AsObject();
+	};
+	TArray<FZenShaderLibraryOpSelection> Ops;
+	FString Error;
+	auto Select = [&](TFunctionRef<void(FCbWriter&)> Fill)
+	{
+		const FCbObject Oplog = MakeOplog(Fill);
+		return SelectZenShaderLibraryOps(Oplog["entries"], Ops, Error);
+	};
+
+	Test.TestTrue(TEXT("Global and the listed library are selected"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+			AddLibrary(Writer, KeyGlobal, UTF8TEXTVIEW("Global"), FormatA);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+			// Left over from an earlier publication: not judged, though its envelope is of another version.
+			AddLibrary(Writer, KeyLeftOver, UTF8TEXTVIEW("Base/Gone"), FormatA, 99);
+		}));
+	Test.TestTrue(TEXT("The op that the index does not list is skipped"), Ops.Num() == 2
+		&& Ops[0].Key == FString(KeyGlobal) && Ops[0].bGlobal && Ops[0].MetadataHash == Metadata
+		&& Ops[1].Key == FString(KeyListed) && !Ops[1].bGlobal);
+
+	Test.TestTrue(TEXT("Global alone needs no index"), Select([&](FCbWriter& Writer)
+		{
+			AddRetired(Writer, IndexA);
+			AddLibrary(Writer, KeyGlobal, UTF8TEXTVIEW("Global"), FormatA);
+		}) && Ops.Num() == 1);
+
+	Test.TestFalse(TEXT("An index of a publication that did not finish is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), FIoHash::Zero);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+		}));
+	Test.TestFalse(TEXT("A listed library that the oplog does not have is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+		}));
+	Test.TestFalse(TEXT("A listed library that is retired is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+			AddRetired(Writer, KeyListed);
+		}));
+	Test.TestTrue(TEXT("A failed selection selects nothing"), Ops.IsEmpty() && !Error.IsEmpty());
+	Test.TestFalse(TEXT("An op without metadata after a good one is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddLibrary(Writer, KeyGlobal, UTF8TEXTVIEW("Global"), FormatA);
+			Writer.BeginObject();
+			Writer << "key" << UTF8TEXTVIEW("ShaderLibrary-global2") << "type" << UTF8TEXTVIEW("ShaderLibrary") << "version" << uint32(1)
+				<< "library" << UTF8TEXTVIEW("Global") << "format" << FormatB;
+			Writer.EndObject();
+		}));
+	Test.TestTrue(TEXT("A selection that fails after it selected an op selects nothing"), Ops.IsEmpty());
+	Test.TestFalse(TEXT("A package library of a format without an index is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+			AddLibrary(Writer, KeyLeftOver, UTF8TEXTVIEW("Base/Plugin"), FormatB);
+		}));
+	Test.TestFalse(TEXT("A package library whose index is retired is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddRetired(Writer, IndexA);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+		}));
+	Test.TestFalse(TEXT("An index of another version is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs, ZenShaderLibraryIndexOpVersion + 1);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+		}));
+	Test.TestFalse(TEXT("A listed library with an envelope of another version is refused"), Select([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA, 99);
+		}));
+
+	Test.TestTrue(TEXT("A live index alone selects Zen shader output"), SelectsZenShaderLibraryInputs(MakeOplog([&](FCbWriter& Writer)
+		{
+			AddIndex(Writer, IndexA, FormatA, TConstArrayView<FUtf8StringView>(), FIoHash::Zero);
+		})));
+	Test.TestFalse(TEXT("Retired ops alone do not select Zen shader output"), SelectsZenShaderLibraryInputs(MakeOplog([&](FCbWriter& Writer)
+		{
+			AddRetired(Writer, IndexA);
+			AddRetired(Writer, KeyListed);
+		})));
+	return true;
+}
+
 static bool TestZenLibraryOperation(FAutomationTestBase& Test)
 {
 	const FCompositeBuffer RuntimeResource = MakeOriginalResource(0x31, 11);
@@ -154,6 +285,84 @@ static bool TestZenLibraryOperation(FAutomationTestBase& Test)
 	Output.StageViews[0].State.Metadata.AddShaderPipelineUsage(0, EShaderPipelineUsageFlags::SupportsNullPixelShader);
 	Output.Reusable.Metadata.GetShaderMapAssetAssociations().FindOrAddAsset(FName(TEXT("/Game/Example")), MapHash);
 
+	{
+		// A stored form that only a member's description names is kept and attached though no state selects it.
+		FZenShaderLibraryOutput WithOtherForm = Output;
+		const FCompositeBuffer OtherForm = MakeOriginalResource(0x72, 22);
+		const FIoHash OtherFormHash = FIoHash::HashBuffer(OtherForm);
+		WithOtherForm.RetainedResources.Add(OtherFormHash);
+		WithOtherForm.ReadyResources.Add(OtherFormHash, OtherForm);
+		FCbPackage OtherFormOp;
+		bool bOtherFormUnchanged = true;
+		FString OtherFormError;
+		Test.TestTrue(TEXT("An op with a further stored form builds"),
+			BuildZenShaderLibraryOp(WithOtherForm, nullptr, OtherFormOp, bOtherFormUnchanged, OtherFormError));
+		bool bListed = false;
+		for (FCbFieldView Field : OtherFormOp.GetObject()["resources"].AsArrayView())
+		{
+			bListed |= Field.AsBinaryAttachment() == OtherFormHash;
+		}
+		Test.TestTrue(TEXT("The further stored form is retained by the op"), bListed);
+		Test.TestNotNull(TEXT("The further stored form is attached"), OtherFormOp.FindAttachment(OtherFormHash));
+
+		// A library without package records has no records attachment.
+		FZenShaderLibraryOutput WithoutRecords = Output;
+		WithoutRecords.ConsumedPackageRecords.Reset();
+		FCbPackage WithoutRecordsOp;
+		Test.TestTrue(TEXT("An op without package records builds"),
+			BuildZenShaderLibraryOp(WithoutRecords, nullptr, WithoutRecordsOp, bOtherFormUnchanged, OtherFormError));
+		Test.TestFalse(TEXT("It has no records field"), WithoutRecordsOp.GetObject()["records"].HasValue());
+
+		// A package library is named by its plugin, the library of no plugin by the base library.
+		FZenShaderLibraryOutput PackageLibrary = Output;
+		PackageLibrary.LibraryName = TEXT("Fixture/Plugin");
+		FCbPackage PackageLibraryOp;
+		Test.TestTrue(TEXT("An op of a package library builds"),
+			BuildZenShaderLibraryOp(PackageLibrary, nullptr, PackageLibraryOp, bOtherFormUnchanged, OtherFormError));
+		auto FirstChunkName = [&PackageLibraryOp]()
+		{
+			return FString(PackageLibraryOp.GetObject()["bulkdata"].AsArrayView().CreateViewIterator().AsObjectView()["filename"].AsString());
+		};
+		Test.TestEqual(TEXT("Its header is named by the plugin"), FirstChunkName(),
+			FString(TEXT("Fixture/Content/ShaderArchive-Plugin-PCD3D_SM6-PCD3D_SM6.ushaderheader")));
+		PackageLibrary.LibraryName = TEXT("Fixture/");
+		Test.TestTrue(TEXT("An op of the library of no plugin builds"),
+			BuildZenShaderLibraryOp(PackageLibrary, nullptr, PackageLibraryOp, bOtherFormUnchanged, OtherFormError));
+		Test.TestEqual(TEXT("Its header is named by the base library"), FirstChunkName(),
+			FString(TEXT("Fixture/Content/ShaderArchive-Fixture-PCD3D_SM6-PCD3D_SM6.ushaderheader")));
+
+		FZenShaderLibraryOutput WithoutDirectory = Output;
+		WithoutDirectory.ChunkDirectory.Reset();
+		FCbPackage WithoutDirectoryOp;
+		Test.TestFalse(TEXT("An op without a directory for its chunks does not build"),
+			BuildZenShaderLibraryOp(WithoutDirectory, nullptr, WithoutDirectoryOp, bOtherFormUnchanged, OtherFormError));
+
+		TMap<FName, FIoHash> Loaded;
+		auto MakeRecords = [](uint32 Version, FUtf8StringView Package, const FIoHash& Hash)
+		{
+			FCbWriter Writer;
+			Writer.BeginObject();
+			Writer << "version" << Version;
+			Writer.BeginArray("packages");
+			Writer.BeginObject();
+			Writer << "package" << Package;
+			Writer << "hash" << Hash;
+			Writer.EndObject();
+			Writer.EndArray();
+			Writer.EndObject();
+			return Writer.Save().AsObject().GetBuffer().ToShared();
+		};
+		Test.TestTrue(TEXT("Well formed package records load"),
+			LoadZenShaderLibraryRecords(MakeRecords(1, UTF8TEXTVIEW("/Game/Example"), RuntimeHash).GetView(), Loaded, OtherFormError) && Loaded.Num() == 1);
+		Test.TestFalse(TEXT("Package records of another version are rejected"),
+			LoadZenShaderLibraryRecords(MakeRecords(2, UTF8TEXTVIEW("/Game/Example"), RuntimeHash).GetView(), Loaded, OtherFormError));
+		Test.TestFalse(TEXT("A package record without a name is rejected"),
+			LoadZenShaderLibraryRecords(MakeRecords(1, UTF8TEXTVIEW(""), RuntimeHash).GetView(), Loaded, OtherFormError));
+		Test.TestFalse(TEXT("A package record without a hash is rejected"),
+			LoadZenShaderLibraryRecords(MakeRecords(1, UTF8TEXTVIEW("/Game/Example"), FIoHash()).GetView(), Loaded, OtherFormError));
+		Test.TestTrue(TEXT("A rejected load leaves no records"), Loaded.IsEmpty());
+	}
+
 	FCbPackage Operation;
 	bool bUnchanged = true;
 	FString Error;
@@ -168,6 +377,17 @@ static bool TestZenLibraryOperation(FAutomationTestBase& Test)
 	Test.TestEqual(TEXT("Operation uses canonical logical key"), FString(Op["key"].AsString()),
 		MakeZenShaderLibraryOpKey(Output.LibraryName, Output.FormatName));
 	Test.TestEqual(TEXT("Header plus only direct runtime resource receive chunk IDs"), Op["bulkdata"].AsArrayView().Num(), uint64(2));
+	{
+		// The header is named as the library's archive is, a resource by its chunk in a directory of that name.
+		const FString ChunkName(TEXT("Fixture/Content/ShaderArchive-ZenPublicationFixture-PCD3D_SM6-PCD3D_SM6"));
+		FCbFieldViewIterator Chunk = Op["bulkdata"].AsArrayView().CreateViewIterator();
+		Test.TestEqual(TEXT("The header chunk is named"), FString(Chunk.AsObjectView()["filename"].AsString()), ChunkName + TEXT(".ushaderheader"));
+		++Chunk;
+		FIoChunkId ResourceChunkId;
+		ResourceChunkId.Set(Chunk.AsObjectView()["id"].AsObjectId().GetView());
+		Test.TestEqual(TEXT("The resource chunk is named"), FString(Chunk.AsObjectView()["filename"].AsString()),
+			ChunkName / LexToString(ResourceChunkId) + TEXT(".ushaderresource"));
+	}
 	Test.TestEqual(TEXT("Stage-only original resource is retained without a runtime chunk"), Op["resources"].AsArrayView().Num(), uint64(1));
 	for (FCbFieldView Field : Op["resources"].AsArrayView())
 	{
@@ -178,6 +398,21 @@ static bool TestZenLibraryOperation(FAutomationTestBase& Test)
 	const FCbAttachment* HeaderAttachment = Operation.FindAttachment(Op["header"].AsBinaryAttachment());
 	const FCbAttachment* MetadataAttachment = Operation.FindAttachment(Op["metadata"].AsBinaryAttachment());
 	Test.TestTrue(TEXT("Derived header and metadata attachments are present"), HeaderAttachment && MetadataAttachment);
+	if (const FCbAttachment* RecordsAttachment = Operation.FindAttachment(Op["records"].AsBinaryAttachment());
+		Test.TestNotNull(TEXT("Package records attachment is present"), RecordsAttachment))
+	{
+		FUniqueBuffer Records = FUniqueBuffer::Clone(RecordsAttachment->AsCompressedBinary().Decompress().GetView());
+		TMap<FName, FIoHash> Loaded;
+		FString RecordsError;
+		Test.TestFalse(TEXT("Empty package records are rejected"), LoadZenShaderLibraryRecords(FMemoryView(), Loaded, RecordsError));
+		Test.TestFalse(TEXT("Truncated package records are rejected"), LoadZenShaderLibraryRecords(Records.GetView().Left(1), Loaded, RecordsError));
+		const bool bRecordsLoaded = LoadZenShaderLibraryRecords(Records.GetView(), Loaded, RecordsError);
+		FMemory::Memset(Records.GetData(), 0, Records.GetSize());
+		Records.Reset();
+		Test.TestTrue(TEXT("Package records load"), bRecordsLoaded);
+		Test.TestEqual(TEXT("One package record"), Loaded.Num(), 1);
+		Test.TestTrue(TEXT("Package records survive release of input"), Loaded.FindRef(FName(TEXT("/Game/Example"))) == RuntimeHash);
+	}
 	if (HeaderAttachment && MetadataAttachment)
 	{
 		const FSharedBuffer Header = HeaderAttachment->AsCompressedBinary().Decompress();
@@ -210,8 +445,6 @@ static bool TestZenLibraryOperation(FAutomationTestBase& Test)
 			Test.TestTrue(TEXT("Reusable shader types survive release of input"), Loaded.Reusable.Metadata.ShaderTypes[0].Data.Contains(uint64(123)));
 			Test.TestTrue(TEXT("Reusable associations survive release of input"),
 				Loaded.Reusable.Metadata.GetShaderMapAssetAssociations().ViewAssets().Contains(FName(TEXT("/Game/Example"))));
-			Test.TestTrue(TEXT("Consumed identities survive release of input"),
-				Loaded.ConsumedPackageRecords.FindRef(FName(TEXT("/Game/Example"))) == RuntimeHash);
 			Test.TestEqual(TEXT("Stage view survives metadata roundtrip"), Loaded.StageViews.Num(), 1);
 			if (Loaded.StageViews.Num() == 1 && Loaded.StageViews[0].State.SelectedResources.Num() == 1)
 			{
@@ -800,6 +1033,9 @@ bool FZenShaderPublicationPreparationTest::RunTest(const FString& Parameters)
 	bool bOk = true;
 	PushContext(TEXT("ZenInputInventory"));
 	bOk &= TestZenInputInventory(*this);
+	PopContext();
+	PushContext(TEXT("ZenLibraryOpSelection"));
+	bOk &= TestZenLibraryOpSelection(*this);
 	PopContext();
 	PushContext(TEXT("ZenLibraryOperation"));
 	bOk &= TestZenLibraryOperation(*this);

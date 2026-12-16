@@ -103,6 +103,10 @@ namespace AutomationScripts.Oplog
 			{
 				_startsWithOplogEntries.Add((new ShaderLibraryOplogEntry().StartsWithKey(), nameof(ShaderLibraryOplogEntry)));
 			}
+			if (!_startsWithOplogEntries.Exists(Entry => string.Equals(Entry.TypeName, nameof(ShaderLibraryIndexOplogEntry), StringComparison.OrdinalIgnoreCase)))
+			{
+				_startsWithOplogEntries.Add((new ShaderLibraryIndexOplogEntry().StartsWithKey(), nameof(ShaderLibraryIndexOplogEntry)));
+			}
 
 			// Two StartsWith prefixes where one is a prefix of the other are ambiguous: an op key
 			// starting with the longer prefix also starts with the shorter, so ParseEntries' first-match

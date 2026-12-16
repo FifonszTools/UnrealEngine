@@ -1144,20 +1144,62 @@ namespace AutomationScripts
 			// Select only the current completed cook's logical Stage views. They are selectors,
 			// not cooked files and must never enter ZenCookedFiles/materialization.
 			List<ShaderLibraryOplogEntry> ShaderOps = entries.OfType<ShaderLibraryOplogEntry>().ToList();
-			// No live ShaderLibrary op means ordinary shader output. A Zen shader cook that produced no library leaves no
+			// A project's shaders are the package libraries its index ops list. A library op that the index of its format
+			// does not list is left over from an earlier publication. ZenShaderLibraryInput.cpp has the same rules.
+			List<ShaderLibraryIndexOplogEntry> ShaderIndexOps = entries.OfType<ShaderLibraryIndexOplogEntry>().ToList();
+			// No live ShaderLibrary or index op means ordinary shader output. A Zen shader cook that produced no library leaves no
 			// shader archives, so it stages the same.
-			bool bSelectedShaderOutput = ShaderOps.Count > 0;
+			bool bSelectedShaderOutput = ShaderOps.Count > 0 || ShaderIndexOps.Count > 0;
 			SC.ShaderLibraryInputs = bSelectedShaderOutput ? new List<ShaderLibraryInputSelector>() : null;
+			// The package libraries of a project each publish their piece of a Stage under the Stage's name: one selector per name.
+			Dictionary<string, ShaderLibraryInputSelector> ShaderSelectorsByName = new Dictionary<string, ShaderLibraryInputSelector>(StringComparer.OrdinalIgnoreCase);
+			ShaderLibraryIndexOplogEntry IncompleteShaderIndex = ShaderIndexOps.FirstOrDefault(Index => !Index.IsComplete);
+			if (IncompleteShaderIndex != null)
+			{
+				throw new AutomationException("The shader libraries of the selected cook were not completely published ({0}).", IncompleteShaderIndex.GetKey());
+			}
+			HashSet<string> ListedShaderOpKeys = new HashSet<string>(ShaderIndexOps.SelectMany(Index => Index.LibraryKeys), StringComparer.OrdinalIgnoreCase);
+			HashSet<string> IndexedShaderFormats = new HashSet<string>(ShaderIndexOps.Select(Index => Index.Format), StringComparer.OrdinalIgnoreCase);
+			// An index with inputs was published after every library it lists.
+			HashSet<string> LiveShaderOpKeys = new HashSet<string>(ShaderOps.Select(ShaderOp => ShaderOp.GetKey()), StringComparer.OrdinalIgnoreCase);
+			string MissingShaderOpKey = ListedShaderOpKeys.FirstOrDefault(Key => !LiveShaderOpKeys.Contains(Key));
+			if (MissingShaderOpKey != null)
+			{
+				throw new AutomationException("The shader library index of the selected cook lists ShaderLibrary op {0}, which the cook does not have.", MissingShaderOpKey);
+			}
 			foreach (ShaderLibraryOplogEntry ShaderOp in ShaderOps)
 			{
+				if (!String.Equals(ShaderOp.Library, "Global", StringComparison.Ordinal) && !ListedShaderOpKeys.Contains(ShaderOp.GetKey()))
+				{
+					if (!IndexedShaderFormats.Contains(ShaderOp.Format))
+					{
+						throw new AutomationException("ShaderLibrary op {0} is of a format without a shader library index.", ShaderOp.GetKey());
+					}
+					continue;
+				}
+				ShaderOp.ReadMetadata();
+				if (ShaderOp.MetadataError != null)
+				{
+					throw new AutomationException(ShaderOp.MetadataError);
+				}
 				foreach (ShaderLibraryStageView Stage in ShaderOp.StageViews)
 				{
-					SC.ShaderLibraryInputs.Add(new ShaderLibraryInputSelector
+					if (ShaderSelectorsByName.TryGetValue(Stage.Name, out ShaderLibraryInputSelector Known))
+					{
+						if (!String.Equals(Known.Destination, Stage.Destination, StringComparison.Ordinal) || Known.ChunkId != Stage.ChunkId)
+						{
+							throw new AutomationException("ShaderLibrary ops disagree on the destination or chunk of Stage '{0}'.", Stage.Name);
+						}
+						continue;
+					}
+					ShaderLibraryInputSelector Selector = new ShaderLibraryInputSelector
 					{
 						Name = Stage.Name,
 						Destination = Stage.Destination,
 						ChunkId = Stage.ChunkId,
-					});
+					};
+					ShaderSelectorsByName.Add(Stage.Name, Selector);
+					SC.ShaderLibraryInputs.Add(Selector);
 				}
 			}
 

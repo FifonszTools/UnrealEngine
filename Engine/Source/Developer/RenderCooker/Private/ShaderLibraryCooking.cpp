@@ -4,10 +4,12 @@
 #include "RenderCooker/ShaderLibraryCooking.h"
 
 #include "Algo/AnyOf.h"
+#include "Algo/BinarySearch.h"
 #include "Algo/Find.h"
 #include "Algo/Unique.h"
 #include "Commandlets/AssetRegistryGenerator.h"
 #include "CompactBinaryTCP.h"
+#include "Compression/CompressedBuffer.h"
 #include "Containers/Utf8String.h"
 #include "Cooker/CookDirector.h"
 #include "Cooker/CookOnTheFlyServerInterface.h"
@@ -30,6 +32,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformTime.h"
+#include "Interfaces/IPluginManager.h"
 #include "Interfaces/IShaderFormat.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -50,6 +53,8 @@
 #include "RenderCooker/ShaderLibraryCooker.h"
 #include "RenderingThread.h"
 #include "Serialization/CompactBinary.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Serialization/CompactBinaryPackage.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/PackageStore.h"
@@ -58,6 +63,8 @@
 #include "ShaderCompileJobManager.h"
 #include "ShaderCompilerCore.h"
 #include "ShaderGenerationUtil.h"
+#include "ShaderLibrary/ShaderCodeArchiveInternal.h"
+#include "ShaderLibrary/ZenShaderLibraryFormat.h"
 #include "ShaderLibraryChunkDataGenerator.h"
 #include "ZenShaderLibrary.h"
 #include "ZenStoreHttpClient.h"
@@ -78,10 +85,7 @@ TRACE_DECLARE_INT_COUNTER(ZenShaderBuildFailed, TEXT("Cook/ZenShaders/BuildFaile
 TRACE_DECLARE_INT_COUNTER(ZenShaderRetireAttempts, TEXT("Cook/ZenShaders/RetireAttempts"));
 TRACE_DECLARE_INT_COUNTER(ZenShaderRetireSucceeded, TEXT("Cook/ZenShaders/RetireSucceeded"));
 TRACE_DECLARE_INT_COUNTER(ZenShaderRetireFailed, TEXT("Cook/ZenShaders/RetireFailed"));
-TRACE_DECLARE_INT_COUNTER(ZenShaderPackagesWithoutDescription, TEXT("Cook/ZenShaders/PackagesWithoutDescription"));
 TRACE_DECLARE_INT_COUNTER(ZenShaderDescriptionsReused, TEXT("Cook/ZenShaders/DescriptionsReused"));
-TRACE_DECLARE_INT_COUNTER(ZenShaderAvailableDescriptionHashMismatches, TEXT("Cook/ZenShaders/AvailableDescriptionHashMismatches"));
-TRACE_DECLARE_INT_COUNTER(ZenShaderSelectionEntries, TEXT("Cook/ZenShaders/SelectionEntries"));
 TRACE_DECLARE_INT_COUNTER(ZenShaderDescriptionsQueuedForFetch, TEXT("Cook/ZenShaders/DescriptionsQueuedForFetch"));
 }
 
@@ -195,10 +199,86 @@ namespace UE::Cook
 /** What the package writer committed for one package op. */
 struct FCommittedPackageRecord
 {
-	/** Lowercase, as the op key is: selection passes the name on into the consumed records that a library publishes. */
 	FName PackageName;
 	/** The hash of the package's shader description, or the no-description identity. */
 	FIoHash DescriptionHash;
+};
+
+/** A member of a package library, decided from what the writer committed: no description is read for it. */
+struct FShaderLibraryMember
+{
+	FName PackageName;
+	FIoHash DescriptionHash;
+	/** Unreferenced for a package that is not in this cook and stays in the library that already holds its shaders. */
+	EPackageReferenceType Type = EPackageReferenceType::Unreferenced;
+};
+
+/** The oplog of one target, as shader libraries are read from it and published to it. */
+class IShaderLibraryOplog
+{
+public:
+	virtual ~IShaderLibraryOplog() = default;
+	/**
+	 * The ops with Keys, in their order: an empty object for a key that the oplog has no op for. Fields are the
+	 * comma-separated names of the fields that the caller reads; an op may hold more. False when the read failed.
+	 */
+	virtual bool GetOps(TConstArrayView<FString> Keys, FStringView Fields, TArray<FCbObject>& OutOps) = 0;
+	/** Passes the raw bytes of each attachment of RawHashes to Callback, in any order. */
+	virtual void ReadAttachments(TConstArrayView<FIoHash> RawHashes,
+		TFunctionRef<void(const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)> Callback) = 0;
+	/** Appends Op, which replaces the op that has its key. An op that holds its key alone retires the key. */
+	virtual FIoStatus AppendOp(FCbPackage&& Op) = 0;
+};
+
+/** A Stage of the project's shaders as an index op lists it. */
+struct FShaderLibraryIndexStage
+{
+	FString Name;
+	/** INDEX_NONE for the Stage of a cook without chunks. */
+	int32 ChunkId = INDEX_NONE;
+};
+
+/** What the index op of one shader format says about the package libraries of the base library. */
+struct FShaderLibraryIndex
+{
+	FString BaseLibraryName;
+	/** Sorted and distinct. */
+	TArray<FString> Libraries;
+	/** In the order that the inputs of the libraries hash. */
+	TArray<FShaderLibraryIndexStage> Stages;
+	uint32 ResourceHeaderSize = 0;
+	/** What the listed libraries were published from. Zero while they are being published. */
+	FIoHash InputHash;
+};
+
+/** A package whose shaders a published package library holds. */
+struct FPublishedPackage
+{
+	FIoHash DescriptionHash;
+	FString Library;
+
+	/** Whether Library holds the stored shaders that the description with DescriptionHash names. */
+	bool Holds(const FIoHash& InDescriptionHash, const FString& InLibrary) const
+	{
+		return DescriptionHash == InDescriptionHash && Library == InLibrary;
+	}
+};
+
+/**
+ * How far the project's package libraries have come in a cook. A later value implies the earlier ones, except
+ * Primed, which only a cook that makes reuse decisions passes through. A read that fails returns to NotRead.
+ */
+enum class EPackageLibrariesPhase : uint8
+{
+	NotRead,
+	/** What they published was read at the start of the cook, for the reuse decisions. */
+	Primed,
+	/** What they published is the input of the end of the cook. */
+	Read,
+	/** The cook reported which packages it references: PackageReferences is that of this cook. */
+	PackagesCollected,
+	/** The library state was built from the members' descriptions, unless bPopulationFailed. */
+	StateBuilt,
 };
 
 /** Current selected cook's shader publication state; owned by FShaderLibraryCookArtifact. */
@@ -206,9 +286,14 @@ struct FZenShaderCookState
 {
 	struct FTarget
 	{
-		TUniquePtr<UE::FZenStoreHttpClient> Client;
-		// Published ops by key. One read from the store holds only PublishedShaderLibraryOpFields.
+		/** Opened by the first read, so set from EPackageLibrariesPhase::Primed on and when bGlobalPopulated. */
+		TUniquePtr<IShaderLibraryOplog> Oplog;
+		// Published library ops by key. One read from the store holds only the fields the cook asked for; one appended by this cook is whole.
 		TMap<FString, FCbObject> PublishedOps;
+		/** The published index op of the project's package libraries, by format. */
+		TMap<FName, FShaderLibraryIndex> PublishedIndexes;
+		/** What the package libraries of the project's base library hold, by format. */
+		TMap<FName, TMap<FName, FPublishedPackage>> PublishedPackages;
 		TMap<FName, FIoHash> AcceptedPackageDescriptions;
 		// Successful diagnostic saves retain the committed output, not the captured description.
 		TSet<FName> PackagesRetainedByWriter;
@@ -219,9 +304,10 @@ struct FZenShaderCookState
 		};
 		TMap<FName, FPackageReference> PackageReferences;
 		TSet<FName> FailedCurrentPackages;
-		TMap<FString, TMap<FName, FIoHash>> PublishedConsumed;
 		TSet<FName> PackagesWithShaderMaps;
-		TMap<FString, TArray<FShaderLibraryPublishedInput>> PrimedInputs;
+		EPackageLibrariesPhase PackageLibrariesPhase = EPackageLibrariesPhase::NotRead;
+		/** The members of the project's package libraries by format and library, selected when the library state is built. */
+		TMap<FName, TMap<FString, TArray<FShaderLibraryMember>>> MembersByFormat;
 		struct FAvailableDescription
 		{
 			FIoHash Hash;
@@ -229,11 +315,8 @@ struct FZenShaderCookState
 		};
 		TMap<FName, FAvailableDescription> AvailableDescriptions;
 		TMap<FName, FShaderLibraryCaptureOutput> CommittedDescriptions;
-		TMap<FName, FIoHash> CommittedDescriptionHashes;
-		bool bCommittedDescriptionsLoaded = false;
-		bool bEarlyInputValid = false;
+		bool bGlobalPopulated = false;
 		bool bPopulationFailed = false;
-		TSet<FString> PopulatedLibraries;
 	};
 	TMap<const ITargetPlatform*, FTarget> Targets;
 };
@@ -303,6 +386,33 @@ static void RemoveShaderLibraryDescription(TArray<IPackageWriter::FCommitAttachm
 	Attachments.RemoveAll([Key](const IPackageWriter::FCommitAttachmentInfo& Entry) { return Entry.Key == Key; });
 }
 
+/** The layout WriteShaderLibraryDescription writes. The Schema cook setting names it and changes with it. */
+static constexpr uint32 ShaderLibraryDescriptionVersion = 2;
+
+/** One property of the shaders of a shader map, packed in slot order. */
+struct FShaderDescriptionColumn
+{
+	TArray<uint8> Bytes;
+	FMemoryWriter Ar{Bytes};
+};
+
+/**
+ * A package that saves one shader map more than once describes it once, with the union of how its saves use each
+ * shader. The result, and with it the description's hash, does not depend on the order of the saves.
+ */
+static void MergeShaderDescriptionUses(FShaderLibraryCapturedMap& Target, const FShaderLibraryCapturedMap& Other)
+{
+	checkf(Target.Uses.Num() == Other.Uses.Num(), TEXT("Two saves of one shader map describe the same shaders"));
+	for (int32 Index = 0; Index < Target.Uses.Num(); ++Index)
+	{
+		FShaderLibraryShaderUse& Use = Target.Uses[Index];
+		const FShaderLibraryShaderUse& OtherUse = Other.Uses[Index];
+		Use.PipelineUsage |= OtherUse.PipelineUsage;
+		AddShaderTypeHashes(Use.Types, OtherUse.Types);
+		MergeShaderLibraryPlatformHash(Use.PlatformHash, OtherUse.PlatformHash);
+	}
+}
+
 static void WriteShaderLibraryDescription(FCbWriter& Writer, FShaderLibraryCaptureOutput& Capture)
 {
 	TArray<FShaderLibraryCapturedMap>& Maps = Capture.Maps;
@@ -327,36 +437,64 @@ static void WriteShaderLibraryDescription(FCbWriter& Writer, FShaderLibraryCaptu
 		return A.Shaders.Num() < B.Shaders.Num();
 	};
 	Maps.Sort(LessMap);
+	TArray<FShaderLibraryCapturedMap*> Rows;
+	for (FShaderLibraryCapturedMap& Map : Maps)
+	{
+		if (!Rows.IsEmpty() && !LessMap(*Rows.Last(), Map) && !LessMap(Map, *Rows.Last()))
+		{
+			MergeShaderDescriptionUses(*Rows.Last(), Map);
+			continue;
+		}
+		Rows.Add(&Map);
+	}
 	Writer.BeginObject();
-	Writer << "version" << uint32(1);
+	Writer << "version" << ShaderLibraryDescriptionVersion;
 	TStringBuilder<256> PackageName;
 	Capture.PackageName.AppendString(PackageName);
 	Writer << "package" << PackageName.ToView();
 	Writer.BeginArray("maps");
-	const FShaderLibraryCapturedMap* Previous = nullptr;
-	for (const FShaderLibraryCapturedMap& Map : Maps)
+	for (FShaderLibraryCapturedMap* Map : Rows)
 	{
-		if (Previous && !LessMap(*Previous, Map) && !LessMap(Map, *Previous))
+		checkf(Map->Uses.Num() == Map->Shaders.Num(), TEXT("A captured shader map has one use per shader"));
+		FShaderDescriptionColumn Hashes, RawHashes, UncompressedSizes, CompressedSizes, Frequencies, Usages, Types, PlatformHashes;
+		bool bAnyPlatformHash = false;
+		for (int32 Index = 0; Index < Map->Shaders.Num(); ++Index)
 		{
-			continue; // Repeated identical contributions have one canonical map row.
+			FShaderLibraryResourceDescriptor& Shader = Map->Shaders[Index];
+			FShaderLibraryShaderUse& Use = Map->Uses[Index];
+			Hashes.Ar << Shader.ShaderHash.Hash;
+			RawHashes.Ar << Shader.RawHash;
+			UncompressedSizes.Ar << Shader.UncompressedSize;
+			CompressedSizes.Ar << Shader.CompressedSize;
+			Frequencies.Ar << Shader.Frequency;
+			Usages.Ar << Use.PipelineUsage;
+			uint16 NumTypes = IntCastChecked<uint16>(Use.Types.Num());
+			Types.Ar << NumTypes;
+			for (uint64& Type : Use.Types)
+			{
+				Types.Ar << Type;
+			}
+			PlatformHashes.Ar << Use.PlatformHash.Size;
+			PlatformHashes.Ar.Serialize(Use.PlatformHash.Bytes, Use.PlatformHash.Size);
+			bAnyPlatformHash |= Use.PlatformHash.IsKnown();
 		}
-		Previous = &Map;
 		Writer.BeginObject();
-		Writer << "library" << Map.LibraryName;
-		Writer << "format" << Map.FormatName.ToString();
-		Writer << "maphash" << Map.ResourceHash.Hash;
-		Writer.BeginArray("shaders");
-		for (const FShaderLibraryResourceDescriptor& Shader : Map.Shaders)
+		Writer << "library" << Map->LibraryName;
+		Writer << "format" << Map->FormatName.ToString();
+		Writer << "maphash" << Map->ResourceHash.Hash;
+		Writer.AddBinary("hashes", MakeMemoryView(Hashes.Bytes));
+		Writer.AddBinary("rawhashes", MakeMemoryView(RawHashes.Bytes));
+		Writer.AddBinary("usizes", MakeMemoryView(UncompressedSizes.Bytes));
+		Writer.AddBinary("csizes", MakeMemoryView(CompressedSizes.Bytes));
+		Writer.AddBinary("frequencies", MakeMemoryView(Frequencies.Bytes));
+		Writer.AddBinary("usages", MakeMemoryView(Usages.Bytes));
+		// Per shader a count, then that many shader type hashes.
+		Writer.AddBinary("types", MakeMemoryView(Types.Bytes));
+		if (bAnyPlatformHash)
 		{
-			Writer.BeginObject();
-			Writer << "hash" << Shader.ShaderHash.Hash;
-			Writer << "rawhash" << Shader.RawHash;
-			Writer << "usize" << Shader.UncompressedSize;
-			Writer << "csize" << Shader.CompressedSize;
-			Writer << "frequency" << Shader.Frequency;
-			Writer.EndObject();
+			// Per shader a size, then that many bytes.
+			Writer.AddBinary("platformhashes", MakeMemoryView(PlatformHashes.Bytes));
 		}
-		Writer.EndArray();
 		Writer.EndObject();
 	}
 	Writer.EndArray();
@@ -385,60 +523,90 @@ static const FIoHash& GetNoShaderLibraryDescriptionHash()
 static bool ParseShaderLibraryDescription(FCbObjectView Description, FShaderLibraryCaptureOutput& OutCapture)
 {
 	OutCapture = FShaderLibraryCaptureOutput();
-	if (Description["version"].AsUInt32() != 1)
+	if (Description["version"].AsUInt32() != ShaderLibraryDescriptionVersion)
 	{
 		return false;
 	}
-	OutCapture.PackageName = FName(FString(Description["package"].AsString()));
+	FShaderLibraryCaptureOutput Capture;
+	Capture.PackageName = FName(FString(Description["package"].AsString()));
 	FCbFieldView MapsField = Description["maps"];
 	if (!MapsField.IsArray())
 	{
 		return false;
 	}
-	FCbArrayView Maps = MapsField.AsArrayView();
-	for (FCbFieldView MapField : Maps)
+	for (FCbFieldView MapField : MapsField.AsArrayView())
 	{
 		if (!MapField.IsObject())
 		{
 			return false;
 		}
 		FCbObjectView MapObject = MapField.AsObjectView();
-		FShaderLibraryCapturedMap& Map = OutCapture.Maps.AddDefaulted_GetRef();
+		FShaderLibraryCapturedMap Map;
 		Map.LibraryName = FString(MapObject["library"].AsString());
 		Map.FormatName = FName(FString(MapObject["format"].AsString()));
 		Map.ResourceHash.Hash = MapObject["maphash"].AsUInt64();
-		FCbFieldView ShadersField = MapObject["shaders"];
-		if (Map.LibraryName.IsEmpty() || Map.FormatName.IsNone() || !ShadersField.IsArray())
+		FMemoryReaderView Hashes(MapObject["hashes"].AsBinaryView());
+		FMemoryReaderView RawHashes(MapObject["rawhashes"].AsBinaryView());
+		FMemoryReaderView UncompressedSizes(MapObject["usizes"].AsBinaryView());
+		FMemoryReaderView CompressedSizes(MapObject["csizes"].AsBinaryView());
+		FMemoryReaderView Frequencies(MapObject["frequencies"].AsBinaryView());
+		FMemoryReaderView Usages(MapObject["usages"].AsBinaryView());
+		FMemoryReaderView Types(MapObject["types"].AsBinaryView());
+		FCbFieldView PlatformHashesField = MapObject["platformhashes"];
+		FMemoryReaderView PlatformHashes(PlatformHashesField.AsBinaryView());
+		const int64 NumShaders = Hashes.TotalSize() / sizeof(uint64);
+		if (Map.LibraryName.IsEmpty() || Map.FormatName.IsNone() || NumShaders == 0 || NumShaders > MAX_int32)
 		{
-			OutCapture = FShaderLibraryCaptureOutput();
 			return false;
 		}
-		FCbArrayView Shaders = ShadersField.AsArrayView();
-		for (FCbFieldView ShaderField : Shaders)
+		Map.Shaders.SetNum(static_cast<int32>(NumShaders));
+		Map.Uses.SetNum(static_cast<int32>(NumShaders));
+		for (int32 Index = 0; Index < Map.Shaders.Num(); ++Index)
 		{
-			if (!ShaderField.IsObject())
+			FShaderLibraryResourceDescriptor& Shader = Map.Shaders[Index];
+			FShaderLibraryShaderUse& Use = Map.Uses[Index];
+			Hashes << Shader.ShaderHash.Hash;
+			RawHashes << Shader.RawHash;
+			UncompressedSizes << Shader.UncompressedSize;
+			CompressedSizes << Shader.CompressedSize;
+			Frequencies << Shader.Frequency;
+			Usages << Use.PipelineUsage;
+			uint16 NumTypes = 0;
+			Types << NumTypes;
+			for (int32 TypeIndex = 0; TypeIndex < NumTypes && !Types.IsError(); ++TypeIndex)
+			{
+				uint64 Type = 0;
+				Types << Type;
+				if (!Use.Types.IsEmpty() && Type <= Use.Types.Last())
+				{
+					return false;
+				}
+				Use.Types.Add(Type);
+			}
+			if (PlatformHashesField.HasValue())
+			{
+				PlatformHashes << Use.PlatformHash.Size;
+				if (Use.PlatformHash.Size > FShaderLibraryPlatformHash::MaxSize)
+				{
+					return false;
+				}
+				PlatformHashes.Serialize(Use.PlatformHash.Bytes, Use.PlatformHash.Size);
+			}
+			if (Shader.RawHash.IsZero() || Shader.CompressedSize == 0 || Shader.Frequency >= SF_NumFrequencies)
 			{
 				return false;
 			}
-			FCbObjectView ShaderObject = ShaderField.AsObjectView();
-			FShaderLibraryResourceDescriptor& Shader = Map.Shaders.AddDefaulted_GetRef();
-			Shader.ShaderHash.Hash = ShaderObject["hash"].AsUInt64();
-			Shader.RawHash = ShaderObject["rawhash"].AsHash();
-			Shader.UncompressedSize = ShaderObject["usize"].AsUInt32();
-			Shader.CompressedSize = ShaderObject["csize"].AsUInt32();
-			Shader.Frequency = ShaderObject["frequency"].AsUInt8();
-			if (Shader.RawHash.IsZero() || Shader.CompressedSize == 0)
+		}
+		for (FMemoryReaderView* Column : { &Hashes, &RawHashes, &UncompressedSizes, &CompressedSizes, &Frequencies, &Usages, &Types, &PlatformHashes })
+		{
+			if (Column->IsError() || !Column->AtEnd())
 			{
-				OutCapture = FShaderLibraryCaptureOutput();
 				return false;
 			}
 		}
-		if (Map.Shaders.IsEmpty())
-		{
-			OutCapture = FShaderLibraryCaptureOutput();
-			return false;
-		}
+		Capture.Maps.Add(MoveTemp(Map));
 	}
+	OutCapture = MoveTemp(Capture);
 	return true;
 }
 
@@ -453,10 +621,10 @@ static TArray<FShaderHash> GetShaderLibraryDescriptionMapHashes(const FShaderLib
 	return Hashes;
 }
 
-// Views remain owned by Responses. A library the store does not hold answers not found and leaves its slot empty.
-// Any other failure cannot prove absence and fails the read.
+// A library the store does not hold answers not found and leaves its slot empty. Any other failure cannot prove
+// absence and fails the read.
 static bool TryGetPublishedShaderLibraryOps(TConstArrayView<TIoStatusOr<FCbObject>> Responses,
-	TConstArrayView<FUtf8String> Keys, TArray<FCbObjectView>& OutOps)
+	TConstArrayView<FString> Keys, TArray<FCbObject>& OutOps)
 {
 	OutOps.Reset();
 	if (Responses.Num() != Keys.Num()) { return false; }
@@ -468,7 +636,7 @@ static bool TryGetPublishedShaderLibraryOps(TConstArrayView<TIoStatusOr<FCbObjec
 			continue;
 		}
 		const FCbFieldView Entry = Responses[Index].ValueOrDie()["entry"];
-		if (!Entry.IsObject() || !Entry["key"].AsString().Equals(Keys[Index], ESearchCase::CaseSensitive))
+		if (!Entry.IsObject() || !FString(Entry["key"].AsString()).Equals(Keys[Index], ESearchCase::CaseSensitive))
 		{
 			return false;
 		}
@@ -476,7 +644,7 @@ static bool TryGetPublishedShaderLibraryOps(TConstArrayView<TIoStatusOr<FCbObjec
 	OutOps.Reserve(Keys.Num());
 	for (const TIoStatusOr<FCbObject>& Response : Responses)
 	{
-		OutOps.Add(Response.IsOk() ? Response.ValueOrDie()["entry"].AsObjectView() : FCbObjectView());
+		OutOps.Add(Response.IsOk() ? Response.ValueOrDie()["entry"].AsObject() : FCbObject());
 	}
 	return true;
 }
@@ -504,124 +672,570 @@ static void CollectPublishedShaderPackagePresence(FZenShaderCookState::FTarget& 
 // The fields of a published library op that the cook reads back. type and version tell a live op from a key-only
 // retirement, which is recognized by its field count.
 static constexpr FStringView PublishedShaderLibraryOpFields = TEXTVIEW("key,type,version,metadata,build");
+/** A package library is read back by its package records alone. */
+static constexpr FStringView PublishedPackageLibraryOpFields = TEXTVIEW("key,type,version,records,build");
 
-static bool ReadPublishedShaderLibraryInputs(FZenShaderCookState::FTarget& State,
-	const ICookedPackageWriter& Writer, const FString& LibraryName, const ITargetPlatform* TargetPlatform,
-	TArray<FShaderLibraryPublishedInput>& OutInputs, FString& OutError)
+/**
+ * How the project's shaders are divided into library ops: one package library per enabled content plugin, named
+ * <base library>/<plugin>, and <base library>/ for every other package. The Schema cook setting changes with it.
+ */
+static constexpr uint32 ShaderLibraryPublicationVersion = ZenShaderLibraryIndexOpVersion;
+
+/** The op that lists, for one shader format, the package libraries and the order of their Stages. */
+static constexpr FUtf8StringView ShaderLibraryIndexOpType = ZenShaderLibraryIndexOpType;
+static constexpr FStringView PublishedShaderLibraryIndexOpFields = TEXTVIEW("key,type,version,base,libraries,stages,stagechunks,resourceheadersize,build");
+
+static FString MakeShaderLibraryIndexOpKey(FName FormatName)
+{
+	return TEXT("ShaderLibraryIndex-") + FormatName.ToString().ToLower();
+}
+
+/**
+ * The package library of a package: <base>/<plugin> when the first segment of its name is an enabled content plugin,
+ * else <base>/. Every package library has a slash in its name, so none has the name, and with it the chunk, of the
+ * base library: that chunk is the index. bSplitByPlugin is false for a cook that publishes one package library.
+ */
+static FString MakePackageShaderLibraryName(const FString& BaseLibraryName, FName PackageName, bool bSplitByPlugin)
+{
+	if (bSplitByPlugin)
+	{
+		TStringBuilder<256> Path;
+		PackageName.AppendString(Path);
+		const FStringView Name = Path.ToView();
+		int32 SegmentEnd = INDEX_NONE;
+		if (Name.StartsWith(TEXT('/')) && Name.RightChop(1).FindChar(TEXT('/'), SegmentEnd))
+		{
+			const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindEnabledPlugin(Name.Mid(1, SegmentEnd));
+			if (Plugin && Plugin->CanContainContent())
+			{
+				return BaseLibraryName + TEXT("/") + Plugin->GetName();
+			}
+		}
+	}
+	return BaseLibraryName + TEXT("/");
+}
+
+/** The plugin of a package library that MakePackageShaderLibraryName named; empty for <base>/. */
+static FString GetPackageShaderLibraryPlugin(const FString& BaseLibraryName, const FString& PackageLibrary)
+{
+	return PackageLibrary.RightChop(BaseLibraryName.Len() + 1);
+}
+
+/** A DLC cook and a cook with an override name publish one package library. */
+static bool SplitsShaderLibrariesByPlugin(const FCookDirector& Cooker)
+{
+	static const bool bNameOverridden = []()
+		{
+			FString OverrideName;
+			return FParse::Value(FCommandLine::Get(), TEXT("OverrideShaderLibraryName="), OverrideName);
+		}();
+	return !Cooker.IsCookingDLC() && !bNameOverridden;
+}
+
+static bool IsLiveShaderLibraryOp(FCbObjectView Op)
+{
+	int32 FieldCount = 0;
+	for (FCbFieldView Field : Op) { ++FieldCount; }
+	return FieldCount > 1; // A retirement holds the key alone.
+}
+
+static FCbPackage MakeShaderLibraryRetirementOp(const FString& Key)
+{
+	FCbWriter Object;
+	Object.BeginObject();
+	Object << "key" << Key;
+	Object.EndObject();
+	FCbPackage Op;
+	Op.SetObject(Object.Save().AsObject());
+	return Op;
+}
+
+/**
+ * The index op of FormatName. The runtime opens the base library by name: the op's chunk lists the package libraries.
+ * The chunk is named in ChunkDirectory: see FZenShaderLibraryOutput::ChunkDirectory.
+ */
+static FCbPackage BuildShaderLibraryIndexOp(const FShaderLibraryIndex& Index, FName FormatName, const FString& ChunkDirectory)
+{
+	FCbWriter Writer;
+	Writer.BeginObject();
+	Writer << "key" << MakeShaderLibraryIndexOpKey(FormatName);
+	Writer << "type" << ShaderLibraryIndexOpType;
+	Writer << "version" << ShaderLibraryPublicationVersion;
+	Writer << "base" << Index.BaseLibraryName;
+	Writer << "format" << FormatName.ToString();
+	Writer.BeginArray("libraries");
+	for (const FString& Library : Index.Libraries) { Writer << Library; }
+	Writer.EndArray();
+	// The op keys of the libraries, for readers that select ops by key.
+	Writer.BeginArray("keys");
+	for (const FString& Library : Index.Libraries) { Writer << MakeZenShaderLibraryOpKey(Library, FormatName); }
+	Writer.EndArray();
+	Writer.BeginArray("stages");
+	for (const FShaderLibraryIndexStage& Stage : Index.Stages) { Writer << Stage.Name; }
+	Writer.EndArray();
+	// Parallel to stages. The next cook removes the files of the Stages it no longer makes.
+	Writer.BeginArray("stagechunks");
+	for (const FShaderLibraryIndexStage& Stage : Index.Stages) { Writer << Stage.ChunkId; }
+	Writer.EndArray();
+	Writer << "resourceheadersize" << Index.ResourceHeaderSize;
+	TArray<uint8> ChunkBytes;
+	{
+		FMemoryWriter ChunkAr(ChunkBytes);
+		uint32 Tag = UE::ShaderLibrary::Zen::LibraryIndexTag;
+		uint32 Count = Index.Libraries.Num();
+		ChunkAr << Tag << Count;
+		for (const FString& Library : Index.Libraries)
+		{
+			FTCHARToUTF8 Utf8(*Library);
+			uint32 Length = Utf8.Length();
+			ChunkAr << Length;
+			ChunkAr.Serialize(const_cast<ANSICHAR*>(Utf8.Get()), Length);
+		}
+	}
+	const FCompressedBuffer Chunk = FCompressedBuffer::Compress(FSharedBuffer::Clone(ChunkBytes.GetData(), ChunkBytes.Num()));
+	Writer.BeginArray("bulkdata");
+	Writer.BeginObject();
+	Writer << "id" << ShaderCodeArchive::GetShaderCodeArchiveChunkId(Index.BaseLibraryName, FormatName);
+	Writer << "rawsize" << uint64(ChunkBytes.Num());
+	Writer.AddBinaryAttachment("data", Chunk.GetRawHash());
+	Writer << "filename" << FString::Printf(TEXT("%s/ShaderLibraryIndex-%s.ushaderindex"), *ChunkDirectory, *FormatName.ToString());
+	Writer.EndObject();
+	Writer.EndArray();
+	Writer.BeginObject("build");
+	Writer << "recipe" << ZenShaderLibraryInputRecipe;
+	Writer << "inputs" << Index.InputHash;
+	Writer.EndObject();
+	Writer.EndObject();
+	FCbPackage Op;
+	Op.SetObject(Writer.Save().AsObject());
+	Op.AddAttachment(FCbAttachment(Chunk));
+	return Op;
+}
+
+/** Loads what BuildShaderLibraryIndexOp wrote. False for an op of another type or version. */
+static bool LoadShaderLibraryIndexOp(FCbObjectView Op, FShaderLibraryIndex& OutIndex)
+{
+	OutIndex = {};
+	if (!Op["type"].AsString().Equals(ShaderLibraryIndexOpType) || Op["version"].AsUInt32() != ShaderLibraryPublicationVersion
+		|| Op["stages"].AsArrayView().Num() != Op["stagechunks"].AsArrayView().Num())
+	{
+		return false;
+	}
+	OutIndex.BaseLibraryName = FString(Op["base"].AsString());
+	for (FCbFieldView Library : Op["libraries"])
+	{
+		OutIndex.Libraries.Emplace(Library.AsString());
+	}
+	FCbFieldViewIterator ChunkId = Op["stagechunks"].CreateViewIterator();
+	for (FCbFieldView Name : Op["stages"])
+	{
+		OutIndex.Stages.Add({ FString(Name.AsString()), ChunkId.AsInt32(INDEX_NONE) });
+		++ChunkId;
+	}
+	OutIndex.ResourceHeaderSize = Op["resourceheadersize"].AsUInt32();
+	if (Op["build"]["recipe"].AsUInt32() == ZenShaderLibraryInputRecipe)
+	{
+		OutIndex.InputHash = Op["build"]["inputs"].AsHash();
+	}
+	return true;
+}
+
+/** The selected oplog of a cook's target: read through a client of its own, appended to through the target's package writer. */
+class FCookShaderLibraryOplog final : public IShaderLibraryOplog
+{
+public:
+	/** Null with OutError set when the target's package writer has no store or the store cannot be reached. */
+	static TUniquePtr<FCookShaderLibraryOplog> TryOpen(FCookDirector& Cooker, const ITargetPlatform* TargetPlatform, FString& OutError)
+	{
+		ICookedPackageWriter::FCookStoreInfo Host;
+		if (!FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform).GetCookStoreInfo(Host))
+		{
+			OutError = TEXT("Selected package writer has no external cook store");
+			return nullptr;
+		}
+		TUniquePtr<FCookShaderLibraryOplog> Oplog(new FCookShaderLibraryOplog(Cooker, TargetPlatform, Host));
+		if (!Oplog->Client.TryInitializeReadOnly(Host.ProjectId, Host.OplogId).IsOk())
+		{
+			OutError = TEXT("Cannot connect to selected shader ProjectStore");
+			return nullptr;
+		}
+		return Oplog;
+	}
+
+	virtual bool GetOps(TConstArrayView<FString> Keys, FStringView Fields, TArray<FCbObject>& OutOps) override
+	{
+		return TryGetPublishedShaderLibraryOps(Client.GetOplogEntries({}, {}, TArray<FString>(Keys), Fields).Get(), Keys, OutOps);
+	}
+
+	virtual void ReadAttachments(TConstArrayView<FIoHash> RawHashes,
+		TFunctionRef<void(const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)> Callback) override
+	{
+		constexpr int32 BatchSize = 128;
+		for (int32 StartIndex = 0; StartIndex < RawHashes.Num(); StartIndex += BatchSize)
+		{
+			Client.ReadChunks(RawHashes.Mid(StartIndex, BatchSize),
+				[&Callback](const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result) { Callback(RawHash, MoveTemp(Result)); });
+		}
+	}
+
+	virtual FIoStatus AppendOp(FCbPackage&& Op) override
+	{
+		return FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform).AppendCookArtifact(MoveTemp(Op)).Status();
+	}
+
+private:
+	FCookShaderLibraryOplog(FCookDirector& InCooker, const ITargetPlatform* InTargetPlatform, const ICookedPackageWriter::FCookStoreInfo& Host)
+		: Cooker(InCooker)
+		, TargetPlatform(InTargetPlatform)
+		, Client(Host.HostName, Host.HostPort)
+	{
+	}
+
+	/** Owns the cook state that owns this. */
+	FCookDirector& Cooker;
+	const ITargetPlatform* TargetPlatform;
+	UE::FZenStoreHttpClient Client;
+};
+
+/** The oplog of TargetPlatform, whose state State is, opened on first use. Null with OutError set when it cannot be opened. */
+static IShaderLibraryOplog* FindOrOpenShaderLibraryOplog(FZenShaderCookState::FTarget& State, FCookDirector& Cooker,
+	const ITargetPlatform* TargetPlatform, FString& OutError)
+{
+	if (!State.Oplog)
+	{
+		State.Oplog = FCookShaderLibraryOplog::TryOpen(Cooker, TargetPlatform, OutError);
+	}
+	return State.Oplog.Get();
+}
+
+/** The ops with Keys, in their order: an empty object for a key that the oplog has no op for. */
+static bool ReadPublishedShaderLibraryOps(IShaderLibraryOplog& Oplog, TConstArrayView<FString> Keys, FStringView Fields, TArray<FCbObject>& OutOps)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadLibraryOps);
+	TRACE_COUNTER_ADD(ZenShaderLibraryOpQueries, Keys.Num());
+	if (!Oplog.GetOps(Keys, Fields, OutOps))
+	{
+		TRACE_COUNTER_INCREMENT(ZenShaderLibraryOpReadFailures);
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Passes the raw bytes of each attachment of RawHashes, which are distinct, to Consume. Consume fails by setting its
+ * error. OutFailures holds why, for each of RawHashes that failed: it was not answered, could not be read, does not
+ * have its hash, or Consume failed; Describe names the attachment in the reason. The attachments after a failure are
+ * still passed to Consume. OutError is the first failure, or that the oplog answered for a hash that is not in
+ * RawHashes, which neither Describe nor Consume is given.
+ */
+static bool ReadShaderLibraryAttachments(IShaderLibraryOplog& Oplog, TConstArrayView<FIoHash> RawHashes,
+	TFunctionRef<FString(const FIoHash& RawHash)> Describe,
+	TFunctionRef<void(const FIoHash& RawHash, FMemoryView Bytes, FString& OutConsumeError)> Consume,
+	TMap<FIoHash, FString>& OutFailures, FString& OutError)
+{
+	OutFailures.Reset();
+	OutError.Reset();
+	TSet<FIoHash> Unanswered(RawHashes);
+	Oplog.ReadAttachments(RawHashes, [&](const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)
+		{
+			if (Unanswered.Remove(RawHash) == 0)
+			{
+				if (OutError.IsEmpty())
+				{
+					OutError = FString::Printf(TEXT("The selected shader ProjectStore answered with attachment %s, which was not asked for"), *LexToString(RawHash));
+				}
+				return;
+			}
+			FString Failure;
+			if (!Result.IsOk())
+			{
+				Failure = FString::Printf(TEXT("Cannot read %s"), *Describe(RawHash));
+			}
+			else
+			{
+				const FIoBuffer Bytes = Result.ConsumeValueOrDie();
+				if (FIoHash::HashBuffer(Bytes.GetView()) != RawHash)
+				{
+					Failure = FString::Printf(TEXT("Hash mismatch for %s"), *Describe(RawHash));
+				}
+				else
+				{
+					Consume(RawHash, Bytes.GetView(), Failure);
+				}
+			}
+			if (!Failure.IsEmpty())
+			{
+				OutFailures.Add(RawHash, MoveTemp(Failure));
+			}
+		});
+	for (const FIoHash& RawHash : RawHashes)
+	{
+		if (Unanswered.Contains(RawHash))
+		{
+			OutFailures.Add(RawHash, FString::Printf(TEXT("The selected shader ProjectStore did not answer the read of %s"), *Describe(RawHash)));
+		}
+	}
+	if (OutError.IsEmpty() && !OutFailures.IsEmpty())
+	{
+		for (const FIoHash& RawHash : RawHashes)
+		{
+			if (const FString* Failure = OutFailures.Find(RawHash))
+			{
+				OutError = *Failure;
+				break;
+			}
+		}
+	}
+	return OutError.IsEmpty();
+}
+
+/** A published index or library op that is unreadable: it is incompatible, or its attachment is missing, damaged or unparsable. */
+struct FUnreadableShaderLibraryInput
+{
+	FString Key;
+	FString Reason;
+};
+
+/**
+ * Reads which packages the package libraries that the index ops of Formats list hold, and with which description.
+ * What an earlier read found for Formats is dropped first; what this read finds is installed only if the read
+ * succeeds.
+ * A library that the oplog holds but that is unreadable is not installed, an unreadable index is installed with
+ * its library names only, and both are named in OutUnreadable; the read still succeeds. OutUnreadable of a failed
+ * read means nothing. A store that fails to hand out an attachment is not told from one that does not have it.
+ */
+static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, const FString& BaseLibraryName,
+	TConstArrayView<FName> Formats, TArray<FUnreadableShaderLibraryInput>& OutUnreadable, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadPackageLibraries);
+	OutUnreadable.Reset();
+	OutError.Reset();
+	for (FName Format : Formats)
+	{
+		if (const FShaderLibraryIndex* Known = State.PublishedIndexes.Find(Format))
+		{
+			for (const FString& Library : Known->Libraries)
+			{
+				State.PublishedOps.Remove(MakeZenShaderLibraryOpKey(Library, Format));
+			}
+		}
+		State.PublishedIndexes.Remove(Format);
+		State.PublishedPackages.Remove(Format);
+	}
+	TArray<FString> IndexKeys;
+	IndexKeys.Reserve(Formats.Num());
+	for (FName Format : Formats) { IndexKeys.Add(MakeShaderLibraryIndexOpKey(Format)); }
+	TArray<FCbObject> IndexOps;
+	if (!ReadPublishedShaderLibraryOps(Oplog, IndexKeys, PublishedShaderLibraryIndexOpFields, IndexOps))
+	{
+		OutError = FString::Printf(TEXT("Cannot read published shader library indexes of %ls from selected shader ProjectStore"), *BaseLibraryName);
+		return false;
+	}
+	struct FLibrary
+	{
+		FName Format;
+		FString Name;
+		FString Key;
+		FCbObject Op;
+	};
+	TArray<FLibrary> Libraries;
+	TArray<FString> Keys;
+	TMap<FName, FShaderLibraryIndex> Indexes;
+	for (int32 FormatIndex = 0; FormatIndex < Formats.Num(); ++FormatIndex)
+	{
+		if (!IndexOps[FormatIndex] || !IsLiveShaderLibraryOp(IndexOps[FormatIndex]))
+		{
+			continue;
+		}
+		FShaderLibraryIndex Index;
+		if (!LoadShaderLibraryIndexOp(IndexOps[FormatIndex], Index))
+		{
+			OutUnreadable.Add({ IndexKeys[FormatIndex], TEXT("Incompatible published shader library index") });
+			// Installed with the library names it has and nothing else: its libraries are not read, and publication
+			// replaces them and it, or retires them when the cook no longer has them.
+			FShaderLibraryIndex& Listed = Indexes.Add(Formats[FormatIndex]);
+			for (FCbFieldView Library : IndexOps[FormatIndex]["libraries"])
+			{
+				Listed.Libraries.Emplace(Library.AsString());
+			}
+			Listed.Libraries.Sort();
+			Listed.Libraries.SetNum(Algo::Unique(Listed.Libraries));
+			continue;
+		}
+		// Libraries of another base name are not this cook's input; publication retires them.
+		if (Index.BaseLibraryName == BaseLibraryName)
+		{
+			for (const FString& Library : Index.Libraries)
+			{
+				Keys.Add(MakeZenShaderLibraryOpKey(Library, Formats[FormatIndex]));
+				Libraries.Add({ Formats[FormatIndex], Library, Keys.Last() });
+			}
+		}
+		Indexes.Add(Formats[FormatIndex], MoveTemp(Index));
+	}
+	TArray<FCbObject> Ops;
+	if (!Keys.IsEmpty() && !ReadPublishedShaderLibraryOps(Oplog, Keys, PublishedPackageLibraryOpFields, Ops))
+	{
+		OutError = FString::Printf(TEXT("Cannot read published package libraries of %ls from selected shader ProjectStore"), *BaseLibraryName);
+		return false;
+	}
+	// A library holds the same packages in every format, so the formats share its records.
+	TMultiMap<FIoHash, int32> LibrariesByRecords;
+	TArray<FIoHash> RecordsHashes;
+	for (int32 Index = 0; Index < Libraries.Num(); ++Index)
+	{
+		// A listed library that is absent was not published before its cook stopped.
+		if (!Ops[Index] || !IsLiveShaderLibraryOp(Ops[Index]))
+		{
+			continue;
+		}
+		FLibrary& Library = Libraries[Index];
+		Library.Op = MoveTemp(Ops[Index]);
+		const FIoHash RecordsHash = Library.Op["records"].AsAttachment();
+		if (!Library.Op["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || Library.Op["version"].AsUInt32() != 1 || RecordsHash.IsZero())
+		{
+			OutUnreadable.Add({ Library.Key, TEXT("Incompatible published ShaderLibrary op") });
+			continue;
+		}
+		if (!LibrariesByRecords.Contains(RecordsHash))
+		{
+			RecordsHashes.Add(RecordsHash);
+		}
+		LibrariesByRecords.Add(RecordsHash, Index);
+	}
+	TMap<FString, FCbObject> LibraryOps;
+	TMap<FName, TMap<FName, FPublishedPackage>> Packages;
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadAndParsePublishedLibraryRecords);
+		TMap<FIoHash, FString> RecordsFailures;
+		FString RecordsError;
+		if (!ReadShaderLibraryAttachments(Oplog, RecordsHashes,
+			[&](const FIoHash& RecordsHash)
+			{
+				return FString::Printf(TEXT("published ShaderLibrary package records of %s"), *Libraries[*LibrariesByRecords.Find(RecordsHash)].Key);
+			},
+			[&](const FIoHash& RecordsHash, FMemoryView Bytes, FString& OutConsumeError)
+			{
+				TMap<FName, FIoHash> Records;
+				if (!LoadZenShaderLibraryRecords(Bytes, Records, OutConsumeError))
+				{
+					return;
+				}
+				for (auto It = LibrariesByRecords.CreateConstKeyIterator(RecordsHash); It; ++It)
+				{
+					FLibrary& Library = Libraries[It.Value()];
+					TMap<FName, FPublishedPackage>& FormatPackages = Packages.FindOrAdd(Library.Format);
+					for (const TPair<FName, FIoHash>& Record : Records)
+					{
+						FormatPackages.Add(Record.Key, { Record.Value, Library.Name });
+					}
+					LibraryOps.Add(Library.Key, MoveTemp(Library.Op));
+				}
+			}, RecordsFailures, RecordsError))
+		{
+			if (RecordsFailures.IsEmpty())
+			{
+				OutError = MoveTemp(RecordsError);
+				return false;
+			}
+			for (const TPair<FIoHash, FString>& Failure : RecordsFailures)
+			{
+				for (auto It = LibrariesByRecords.CreateConstKeyIterator(Failure.Key); It; ++It)
+				{
+					OutUnreadable.Add({ Libraries[It.Value()].Key, Failure.Value });
+				}
+			}
+		}
+	}
+	State.PublishedIndexes.Append(MoveTemp(Indexes));
+	State.PublishedOps.Append(MoveTemp(LibraryOps));
+	State.PublishedPackages.Append(MoveTemp(Packages));
+	return true;
+}
+
+/** The names the shader libraries know the targeted shader formats by: format and shader platform. */
+static TArray<FName> GetShaderFormatAndPlatformNames(const ITargetPlatform* TargetPlatform)
+{
+	TArray<FName> Formats;
+	TargetPlatform->GetAllTargetedShaderFormats(Formats);
+	for (FName& Format : Formats)
+	{
+		const EShaderPlatform Platform = ShaderFormatToLegacyShaderPlatform(Format);
+		Format = FName(FDataDrivenShaderPlatformInfo::GetShaderFormat(Platform).ToString() + TEXT("-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString());
+	}
+	return Formats;
+}
+
+/**
+ * Reads what the Global library published: one input for each of Formats, empty for a format without a live op.
+ * It is also empty for an unreadable op, which is named in OutUnreadable.
+ */
+static bool ReadPublishedGlobalLibrary(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, TConstArrayView<FName> Formats,
+	TArray<FShaderLibraryPublishedInput>& OutInputs, TArray<FUnreadableShaderLibraryInput>& OutUnreadable, FString& OutError)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadPublishedInputs);
 	OutInputs.Reset();
+	OutUnreadable.Reset();
 	OutError.Reset();
-	if (!State.Client)
-	{
-		// Publication reads must use the same destination as the active package writer.
-		ICookedPackageWriter::FCookStoreInfo Host;
-		if (!Writer.GetCookStoreInfo(Host))
-		{
-			OutError = TEXT("Selected package writer has no external cook store");
-			return false;
-		}
-		State.Client = MakeUnique<UE::FZenStoreHttpClient>(Host.HostName, Host.HostPort);
-		if (!State.Client->TryInitializeReadOnly(Host.ProjectId, Host.OplogId).IsOk())
-		{
-			State.Client.Reset();
-			OutError = TEXT("Cannot connect to selected shader ProjectStore");
-			return false;
-		}
-	}
-	State.bCommittedDescriptionsLoaded = false;
-	State.CommittedDescriptions.Reset();
-	State.CommittedDescriptionHashes.Reset();
-	TArray<FName> Formats;
-	TargetPlatform->GetAllTargetedShaderFormats(Formats);
-	OutInputs.Reserve(Formats.Num());
-	TArray<FUtf8String> Keys;
+	const FString LibraryName(TEXT("Global"));
+	TArray<FString> Keys;
 	Keys.Reserve(Formats.Num());
-	for (FName ShaderFormat : Formats)
+	for (FName Format : Formats) { Keys.Add(MakeZenShaderLibraryOpKey(LibraryName, Format)); }
+	TArray<FCbObject> Ops;
+	if (!ReadPublishedShaderLibraryOps(Oplog, Keys, PublishedShaderLibraryOpFields, Ops))
 	{
-		const EShaderPlatform Platform = ShaderFormatToLegacyShaderPlatform(ShaderFormat);
-		const FName FormatAndPlatform(FDataDrivenShaderPlatformInfo::GetShaderFormat(Platform).ToString() +
-			TEXT("-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString());
-		FShaderLibraryPublishedInput& Input = OutInputs.AddDefaulted_GetRef();
-		Input.FormatName = FormatAndPlatform;
-		Keys.Emplace(MakeZenShaderLibraryOpKey(LibraryName, FormatAndPlatform));
-	}
-	// Publication and lookup use MakeZenShaderLibraryOpKey: fixed prefix and
-	// lowercase hash of lowercased library/format names.
-	TArray<FString> EntryKeys;
-	EntryKeys.Reserve(Keys.Num());
-	for (const FUtf8String& Key : Keys) { EntryKeys.Emplace(Key); }
-	TArray<TIoStatusOr<FCbObject>> Responses;
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadLibraryOps);
-		TRACE_COUNTER_ADD(ZenShaderLibraryOpQueries, EntryKeys.Num());
-		Responses = State.Client->GetOplogEntries({}, {}, MoveTemp(EntryKeys), PublishedShaderLibraryOpFields).Get();
-	}
-	TArray<FCbObjectView> PublishedOps;
-	if (!TryGetPublishedShaderLibraryOps(Responses, Keys, PublishedOps))
-	{
-		TRACE_COUNTER_INCREMENT(ZenShaderLibraryOpReadFailures);
-		OutError = FString::Printf(TEXT("Cannot read published ShaderLibrary ops of %ls from selected shader ProjectStore"),
-			*LibraryName);
+		OutError = TEXT("Cannot read published ShaderLibrary ops of Global from selected shader ProjectStore");
 		return false;
 	}
-	for (int32 Index = 0; Index < OutInputs.Num(); ++Index)
+	OutInputs.Reserve(Formats.Num());
+	for (int32 Index = 0; Index < Formats.Num(); ++Index)
 	{
-		FShaderLibraryPublishedInput& Input = OutInputs[Index];
-		const FName FormatAndPlatform = Input.FormatName;
-		const FString Key(Keys[Index]);
-		FCbObject PublishedOp = PublishedOps[Index] ? FCbObject::Clone(PublishedOps[Index]) : FCbObject();
-		if (!PublishedOp)
+		FShaderLibraryPublishedInput& Input = OutInputs.AddDefaulted_GetRef();
+		Input.FormatName = Formats[Index];
+		const FString& Key = Keys[Index];
+		State.PublishedOps.Remove(Key);
+		// Without an op the library is new; a key-only op is its retirement. The input stays empty for both.
+		if (!Ops[Index] || !IsLiveShaderLibraryOp(Ops[Index]))
 		{
-			State.PublishedOps.Remove(Key);
-			State.PublishedConsumed.Remove(Key);
-			continue; // New library: the input remains explicitly empty.
+			continue;
 		}
-		int32 FieldCount = 0;
-		for (FCbFieldView Field : PublishedOp) { ++FieldCount; }
-		if (FieldCount == 1)
+		if (!Ops[Index]["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || Ops[Index]["version"].AsUInt32() != 1)
 		{
-			State.PublishedOps.Remove(Key);
-			State.PublishedConsumed.Remove(Key);
-			continue; // Genuine key-only retirement, not a live publication.
+			OutUnreadable.Add({ Key, TEXT("Incompatible published ShaderLibrary op") });
+			continue;
 		}
-		if (!FString(PublishedOp["type"].AsString()).Equals(TEXT("ShaderLibrary"), ESearchCase::CaseSensitive) ||
-			PublishedOp["version"].AsUInt32() != 1)
-		{
-			OutError = FString::Printf(TEXT("Incompatible published ShaderLibrary op %s"), *Key);
-			return false;
-		}
-		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadAndParsePublishedLibraryMetadata);
-		const FIoHash MetadataHash = PublishedOp["metadata"].AsAttachment();
+		const FIoHash MetadataHash = Ops[Index]["metadata"].AsAttachment();
 		if (MetadataHash.IsZero())
 		{
-			OutError = FString::Printf(TEXT("Published ShaderLibrary %s has no metadata"), *Key);
-			return false;
+			OutUnreadable.Add({ Key, TEXT("Published ShaderLibrary op has no metadata") });
+			continue;
 		}
-		TIoStatusOr<FIoBuffer> MetadataResult = State.Client->ReadChunk(MetadataHash);
-		if (!MetadataResult.IsOk())
+		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadAndParsePublishedLibraryMetadata);
+		TMap<FIoHash, FString> MetadataFailures;
+		FString MetadataError;
+		if (!ReadShaderLibraryAttachments(Oplog, MakeArrayView(&MetadataHash, 1),
+			[&Key](const FIoHash& /*RawHash*/) { return FString::Printf(TEXT("published ShaderLibrary metadata %s"), *Key); },
+			[&](const FIoHash& /*RawHash*/, FMemoryView Bytes, FString& OutConsumeError)
+			{
+				FZenShaderLibraryOutput Metadata;
+				if (!LoadZenShaderLibraryMetadata(Bytes, Metadata, OutConsumeError))
+				{
+					return;
+				}
+				if (Metadata.LibraryName != LibraryName || Metadata.FormatName != Formats[Index])
+				{
+					OutConsumeError = TEXT("Published ShaderLibrary metadata identity mismatch");
+					return;
+				}
+				Input.ResourceHeaderSize = Metadata.ResourceHeaderSize;
+				Input.Reusable = MoveTemp(Metadata.Reusable);
+				Input.StageViews = MoveTemp(Metadata.StageViews);
+			}, MetadataFailures, MetadataError))
 		{
-			OutError = FString::Printf(TEXT("Cannot read published ShaderLibrary metadata %s"), *Key);
-			return false;
+			OutUnreadable.Add({ Key, MoveTemp(MetadataError) });
+			continue;
 		}
-		FIoBuffer RawMetadata = MetadataResult.ConsumeValueOrDie();
-		if (FIoHash::HashBuffer(RawMetadata.GetView()) != MetadataHash)
-		{
-			OutError = FString::Printf(TEXT("Published ShaderLibrary metadata hash mismatch for %ls"), *Key);
-			return false;
-		}
-		FZenShaderLibraryOutput Metadata;
-		if (!LoadZenShaderLibraryMetadata(RawMetadata.GetView(), Metadata, OutError) ||
-			Metadata.LibraryName != LibraryName || Metadata.FormatName != FormatAndPlatform)
-		{
-			if (OutError.IsEmpty()) { OutError = TEXT("Published ShaderLibrary metadata identity mismatch"); }
-			return false;
-		}
-		State.PublishedOps.Add(Key, MoveTemp(PublishedOp));
-		State.PublishedConsumed.Add(Key, MoveTemp(Metadata.ConsumedPackageRecords));
-		Input.ResourceHeaderSize = Metadata.ResourceHeaderSize;
-		Input.Reusable = MoveTemp(Metadata.Reusable);
-		Input.StageViews = MoveTemp(Metadata.StageViews);
+		State.PublishedOps.Add(Key, MoveTemp(Ops[Index]));
 	}
 	return true;
 }
@@ -656,328 +1270,575 @@ static TArray<FCommittedPackageRecord> CollectCommittedPackageRecords(
 	for (const IPackageStoreWriter::FOplogCookInfo& CookInfo : CookInfos)
 	{
 		const FAttachment* Description = Algo::FindBy(CookInfo.Attachments, DescriptionId, &FAttachment::Key);
-		Records.Add({FName(CookInfo.PackageName.ToString().ToLower()),
-			Description ? Description->Hash : GetNoShaderLibraryDescriptionHash()});
+		Records.Add({ CookInfo.PackageName, Description ? Description->Hash : GetNoShaderLibraryDescriptionHash() });
 	}
 	return Records;
 }
 
-static bool LoadCommittedShaderDescriptions(FZenShaderCookState::FTarget& State,
-	TConstArrayView<FCommittedPackageRecord> Records, FString& OutError)
+static bool IsShaderLibraryMemberInStage(const FShaderLibraryMember& Member, const FShaderLibraryStageMetadata& Stage)
 {
-	if (State.bCommittedDescriptionsLoaded)
-	{
-		return true;
-	}
-	if (!State.Client)
-	{
-		OutError = TEXT("No selected shader ProjectStore client");
-		return false;
-	}
-	State.CommittedDescriptions.Reset();
-	State.CommittedDescriptions.Reserve(State.AvailableDescriptions.Num());
-	State.CommittedDescriptionHashes.Reset();
-	State.CommittedDescriptionHashes.Reserve(State.PackageReferences.Num());
-	TMap<FIoHash, FName> PackagesByHash;
+	return Stage.ChunkId == INDEX_NONE ? Member.Type == EPackageReferenceType::Stage : Stage.Packages.Contains(Member.PackageName);
+}
+
+/**
+ * The members of the base library's package libraries, by library and sorted by name: every package of the cook that
+ * committed a shader description, and every package outside the cook whose description its library already holds.
+ */
+static bool SelectShaderLibraryMembers(const FZenShaderCookState::FTarget& State, TConstArrayView<FCommittedPackageRecord> Records,
+	const FString& BaseLibraryName, FName FormatName, bool bSplitByPlugin,
+	TMap<FString, TArray<FShaderLibraryMember>>& OutMembersByLibrary, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::SelectCommittedDescriptions);
+	OutMembersByLibrary.Reset();
+	const TMap<FName, FPublishedPackage>* PublishedPackages = State.PublishedPackages.Find(FormatName);
 	const FIoHash& NoDescriptionHash = GetNoShaderLibraryDescriptionHash();
-	[[maybe_unused]] int64 PackagesWithoutDescription = 0;
-	[[maybe_unused]] int64 DescriptionsReused = 0;
-	[[maybe_unused]] int64 AvailableDescriptionHashMismatches = 0;
-	[[maybe_unused]] int64 SelectionEntries = 0;
+	TSet<FName> Committed;
+	TMap<FIoHash, FName> PackagesByHash;
+	for (const FCommittedPackageRecord& Record : Records)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::SelectCommittedDescriptions);
-		for (const FCommittedPackageRecord& Record : Records)
+		const FName PackageName = Record.PackageName;
+		const FZenShaderCookState::FTarget::FPackageReference* Reference = State.PackageReferences.Find(PackageName);
+		if (!Reference || State.FailedCurrentPackages.Contains(PackageName))
 		{
-			const FName PackageName = Record.PackageName;
-			// Only known package references participate.
-			const FSetElementId ReferenceId = State.PackageReferences.FindId(PackageName);
-			++SelectionEntries;
-			if (!ReferenceId.IsValidId())
+			continue;
+		}
+		const FIoHash& Hash = Record.DescriptionHash;
+		const bool bReferenced = Reference->Type != EPackageReferenceType::Unreferenced;
+		if (bReferenced)
+		{
+			const FIoHash* Expected = State.AcceptedPackageDescriptions.Find(PackageName);
+			if (Expected && *Expected != Hash)
 			{
-				continue;
-			}
-			const auto& ReferencePair = State.PackageReferences.Get(ReferenceId);
-			const FZenShaderCookState::FTarget::FPackageReference* Reference = &ReferencePair.Value;
-			if (State.FailedCurrentPackages.Contains(PackageName))
-			{
-				continue;
-			}
-			const FIoHash& Hash = Record.DescriptionHash;
-			if (Reference->Type == EPackageReferenceType::Unreferenced)
-			{
-				// Retained inputs need only their committed identity, not another description read.
-				if (!Reference->bCurrent && !Hash.IsZero())
-				{
-					State.CommittedDescriptionHashes.Add(PackageName, Hash);
-				}
-				continue;
-			}
-			if (const FIoHash* Expected = State.AcceptedPackageDescriptions.Find(PackageName))
-			{
-				if (*Expected != Hash)
-				{
-					OutError = FString::Printf(TEXT("Committed shader description for %ls differs from accepted save"),
-						*PackageName.ToString());
-					return false;
-				}
+				OutError = FString::Printf(TEXT("Committed shader description for %ls differs from accepted save"), *PackageName.ToString());
+				return false;
 			}
 			if (Hash.IsZero())
 			{
 				if (Reference->bCurrent)
 				{
-					OutError = FString::Printf(TEXT("Current package %ls has an invalid committed shader description"),
-						*PackageName.ToString());
+					OutError = FString::Printf(TEXT("Current package %ls has an invalid committed shader description"), *PackageName.ToString());
 					return false;
 				}
 				continue;
 			}
+			Committed.Add(PackageName);
 			if (Hash == NoDescriptionHash)
 			{
-				// The package committed no shader maps, so there is no description to read.
-				// Retain only its identity; previous contributors are handled without a capture below.
-				State.CommittedDescriptionHashes.Add(PackageName, Hash);
-				++PackagesWithoutDescription;
-				continue;
+				continue; // The package committed no shader maps.
 			}
-			if (FZenShaderCookState::FTarget::FAvailableDescription* Available = State.AvailableDescriptions.Find(PackageName))
-			{
-				if (Available->Hash == Hash && Available->Capture.PackageName == PackageName)
-				{
-					// The original description hash includes package identity. Membership is still verified below.
-					State.CommittedDescriptionHashes.Add(PackageName, Hash);
-					State.CommittedDescriptions.Add(PackageName, MoveTemp(Available->Capture));
-					State.AvailableDescriptions.Remove(PackageName);
-					++DescriptionsReused;
-					continue;
-				}
-				AvailableDescriptionHashMismatches += Available->Hash != Hash;
-			}
-			if (const FName* Existing = PackagesByHash.Find(Hash))
-			{
-				if (*Existing != PackageName)
-				{
-					OutError = TEXT("Distinct packages share one package-specific shader description");
-					return false;
-				}
-			}
-			else
-			{
-				PackagesByHash.Add(Hash, PackageName);
-			}
-			State.CommittedDescriptionHashes.Add(PackageName, Hash);
 		}
-		for (const auto& Pair : State.PackageReferences)
+		const FString Library = MakePackageShaderLibraryName(BaseLibraryName, PackageName, bSplitByPlugin);
+		if (!bReferenced)
 		{
-			if (Pair.Value.Type == EPackageReferenceType::Unreferenced || !Pair.Value.bCurrent ||
-				State.FailedCurrentPackages.Contains(Pair.Key))
+			// A package outside the cook stays in the library that holds its description. In any other library its
+			// stored shaders would have no op that keeps them.
+			const FPublishedPackage* Published = PublishedPackages ? PublishedPackages->Find(PackageName) : nullptr;
+			if (Reference->bCurrent || Hash.IsZero() || Hash == NoDescriptionHash || !Published || !Published->Holds(Hash, Library))
 			{
 				continue;
 			}
-			if (!State.AcceptedPackageDescriptions.Contains(Pair.Key) ||
-				!State.CommittedDescriptionHashes.Contains(Pair.Key))
+		}
+		const FName* Other = PackagesByHash.Find(Hash);
+		if (Other && *Other != PackageName)
+		{
+			OutError = TEXT("Distinct packages share one package-specific shader description");
+			return false;
+		}
+		PackagesByHash.Add(Hash, PackageName);
+		// A member's name is hashed and published: lowercase, as the op key is, whatever spelling the name table holds.
+		OutMembersByLibrary.FindOrAdd(Library).Add({ FName(PackageName.ToString().ToLower()), Hash, Reference->Type });
+	}
+	for (const TPair<FName, FZenShaderCookState::FTarget::FPackageReference>& Pair : State.PackageReferences)
+	{
+		if (Pair.Value.Type == EPackageReferenceType::Unreferenced || State.FailedCurrentPackages.Contains(Pair.Key))
+		{
+			continue;
+		}
+		if (Pair.Value.bCurrent && (!State.AcceptedPackageDescriptions.Contains(Pair.Key) || !Committed.Contains(Pair.Key)))
+		{
+			OutError = FString::Printf(TEXT("Current package %ls has no matching accepted shader record"), *Pair.Key.ToString());
+			return false;
+		}
+	}
+	if (PublishedPackages)
+	{
+		for (const TPair<FName, FPublishedPackage>& Pair : *PublishedPackages)
+		{
+			const FZenShaderCookState::FTarget::FPackageReference* Reference = State.PackageReferences.Find(Pair.Key);
+			if (Reference && Reference->Type != EPackageReferenceType::Unreferenced
+				&& (State.FailedCurrentPackages.Contains(Pair.Key) || !Committed.Contains(Pair.Key)))
 			{
-				OutError = FString::Printf(TEXT("Current package %ls has no matching accepted shader record"),
-					*Pair.Key.ToString());
+				OutError = FString::Printf(TEXT("Required committed shader input %ls is missing or failed"), *Pair.Key.ToString());
 				return false;
 			}
 		}
 	}
+	for (TPair<FString, TArray<FShaderLibraryMember>>& Pair : OutMembersByLibrary)
+	{
+		Pair.Value.Sort([](const FShaderLibraryMember& A, const FShaderLibraryMember& B) { return A.PackageName.LexicalLess(B.PackageName); });
+	}
+	return true;
+}
+
+/**
+ * Makes the descriptions of Members available in State.CommittedDescriptions: from the reuse decisions of this cook
+ * where one holds the committed hash, else from Oplog.
+ */
+static bool LoadMemberShaderDescriptions(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog,
+	TConstArrayView<FShaderLibraryMember> Members, FString& OutError)
+{
 	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::FetchAndParseDescriptions);
-	State.CommittedDescriptions.Reserve(State.CommittedDescriptions.Num() + PackagesByHash.Num());
+	OutError.Reset();
+	TMap<FIoHash, FName> PackagesByHash;
+	[[maybe_unused]] int64 DescriptionsReused = 0;
+	for (const FShaderLibraryMember& Member : Members)
+	{
+		if (State.CommittedDescriptions.Contains(Member.PackageName))
+		{
+			continue; // A package commits one description, and a member of several formats is listed once for each.
+		}
+		FZenShaderCookState::FTarget::FAvailableDescription* Available = State.AvailableDescriptions.Find(Member.PackageName);
+		if (Available && Available->Hash == Member.DescriptionHash && Available->Capture.PackageName == Member.PackageName)
+		{
+			State.CommittedDescriptions.Add(Member.PackageName, MoveTemp(Available->Capture));
+			State.AvailableDescriptions.Remove(Member.PackageName);
+			++DescriptionsReused;
+			continue;
+		}
+		PackagesByHash.Add(Member.DescriptionHash, Member.PackageName);
+	}
+	TRACE_COUNTER_ADD(ZenShaderDescriptionsReused, DescriptionsReused);
+	TRACE_COUNTER_ADD(ZenShaderDescriptionsQueuedForFetch, PackagesByHash.Num());
 	TArray<FIoHash> Hashes;
 	PackagesByHash.GetKeys(Hashes);
-	TRACE_COUNTER_ADD(ZenShaderDescriptionsReused, DescriptionsReused);
-	TRACE_COUNTER_ADD(ZenShaderAvailableDescriptionHashMismatches, AvailableDescriptionHashMismatches);
-	TRACE_COUNTER_ADD(ZenShaderSelectionEntries, SelectionEntries);
-	TRACE_COUNTER_ADD(ZenShaderPackagesWithoutDescription, PackagesWithoutDescription);
-	TRACE_COUNTER_ADD(ZenShaderDescriptionsQueuedForFetch, Hashes.Num());
-	constexpr int32 BatchSize = 128;
-	for (int32 StartIndex = 0; StartIndex < Hashes.Num(); StartIndex += BatchSize)
-	{
-		const int32 Count = FMath::Min(BatchSize, Hashes.Num() - StartIndex);
-		State.Client->ReadChunks(TConstArrayView<FIoHash>(Hashes.GetData() + StartIndex, Count),
-			[&](const FIoHash& Hash, TIoStatusOr<FIoBuffer> Result)
+	TMap<FIoHash, FString> Failures;
+	return ReadShaderLibraryAttachments(Oplog, Hashes,
+		[&PackagesByHash](const FIoHash& Hash)
+		{
+			return FString::Printf(TEXT("committed shader description for %s"), *PackagesByHash.FindChecked(Hash).ToString());
+		},
+		[&](const FIoHash& Hash, FMemoryView Bytes, FString& OutConsumeError)
+		{
+			const FName PackageName = PackagesByHash.FindChecked(Hash);
+			FShaderLibraryCaptureOutput Description;
+			if (!ParseShaderLibraryDescription(FCbObjectView(Bytes.GetData()), Description) || Description.PackageName != PackageName)
 			{
-				if (!OutError.IsEmpty()) { return; }
-				const FName PackageName = PackagesByHash.FindChecked(Hash);
-				if (!Result.IsOk())
+				OutConsumeError = FString::Printf(TEXT("Invalid committed shader description for %ls"), *PackageName.ToString());
+				return;
+			}
+			State.CommittedDescriptions.Add(PackageName, MoveTemp(Description));
+		}, Failures, OutError);
+}
+
+/** Hashes the inputs of a publication. Every value has a fixed width or is preceded by its length. */
+class FShaderLibraryInputHasher
+{
+public:
+	void AddScalar(uint64 Value)
+	{
+		uint8 Bytes[8];
+		for (uint32 Index = 0; Index != 8; ++Index) { Bytes[Index] = uint8(Value >> (Index * 8)); }
+		Builder.Update(Bytes, sizeof(Bytes));
+	}
+
+	void AddString(const FString& Value)
+	{
+		FTCHARToUTF8 Utf8(*Value);
+		AddScalar(Utf8.Length());
+		Builder.Update(Utf8.Get(), Utf8.Length());
+	}
+
+	void AddHash(const FIoHash& Value)
+	{
+		Builder.Update(Value.GetBytes(), sizeof(FIoHash));
+	}
+
+	FIoHash Finalize()
+	{
+		return Builder.Finalize();
+	}
+
+private:
+	FIoHashBuilder Builder;
+};
+
+/**
+ * What decides one package library's op: its members with their description hashes and how they are referenced, the
+ * Stages they are in, and the directory its chunks are named in. Members is sorted; Stages and Destinations are parallel.
+ */
+static FIoHash HashPackageLibraryInputs(const FString& LibraryName, FName FormatName, uint32 ResourceHeaderSize,
+	TConstArrayView<FShaderLibraryMember> Members, TConstArrayView<FShaderLibraryStageMetadata> Stages, TConstArrayView<FString> Destinations,
+	const FString& ChunkDirectory)
+{
+	FShaderLibraryInputHasher Hasher;
+	Hasher.AddString(TEXT("ZenPackageShaderLibraryInputs"));
+	Hasher.AddScalar(ZenShaderLibraryInputRecipe);
+	Hasher.AddString(LibraryName);
+	Hasher.AddString(FormatName.ToString());
+	Hasher.AddString(ChunkDirectory);
+	Hasher.AddScalar(ResourceHeaderSize);
+	Hasher.AddScalar(Members.Num());
+	for (const FShaderLibraryMember& Member : Members)
+	{
+		Hasher.AddString(Member.PackageName.ToString());
+		Hasher.AddHash(Member.DescriptionHash);
+		Hasher.AddScalar(static_cast<uint64>(Member.Type));
+	}
+	for (int32 StageIndex = 0; StageIndex < Stages.Num(); ++StageIndex)
+	{
+		bool bAnyMember = false;
+		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		{
+			if (IsShaderLibraryMemberInStage(Members[MemberIndex], Stages[StageIndex]))
+			{
+				if (!bAnyMember)
 				{
-					OutError = FString::Printf(TEXT("Cannot read committed shader description for %ls"),
-						*PackageName.ToString());
-					return;
+					Hasher.AddString(Stages[StageIndex].Name);
+					Hasher.AddString(Destinations[StageIndex]);
+					Hasher.AddScalar(static_cast<uint64>(static_cast<int64>(Stages[StageIndex].ChunkId)));
+					bAnyMember = true;
 				}
-				FIoBuffer Body = Result.ConsumeValueOrDie();
-				if (FIoHash::HashBuffer(Body.GetView()) != Hash)
-				{
-					OutError = FString::Printf(TEXT("Committed shader description hash mismatch for %ls"),
-						*PackageName.ToString());
-					return;
-				}
-				FShaderLibraryCaptureOutput Description;
-				if (!ParseShaderLibraryDescription(FCbObjectView(Body.Data()), Description)
-					|| Description.PackageName != PackageName)
-				{
-					OutError = FString::Printf(TEXT("Invalid committed shader description for %ls"),
-						*PackageName.ToString());
-					return;
-				}
-				State.CommittedDescriptions.Add(PackageName, MoveTemp(Description));
-			});
-		if (!OutError.IsEmpty())
+				Hasher.AddScalar(MemberIndex);
+			}
+		}
+	}
+	return Hasher.Finalize();
+}
+
+/** What decides the op of a library without packages, which Global is. MetadataHash identifies its metadata. */
+static FIoHash HashShaderPublicationInputs(const FIoHash& MetadataHash,
+	TArray<FShaderHash>& RuntimeMaps, TConstArrayView<FString> Destinations, const FString& ChunkDirectory)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::HashPublicationInputs);
+	FShaderLibraryInputHasher Hasher;
+	Hasher.AddString(TEXT("ZenShaderLibraryPublicationInputs"));
+	Hasher.AddScalar(ZenShaderLibraryInputRecipe);
+	Hasher.AddHash(MetadataHash);
+	Hasher.AddString(ChunkDirectory);
+	RuntimeMaps.Sort();
+	RuntimeMaps.SetNum(Algo::Unique(RuntimeMaps));
+	Hasher.AddScalar(RuntimeMaps.Num());
+	for (FShaderHash Map : RuntimeMaps) { Hasher.AddScalar(Map.Hash); }
+	Hasher.AddScalar(Destinations.Num());
+	for (const FString& Destination : Destinations) { Hasher.AddString(Destination); }
+	return Hasher.Finalize();
+}
+
+static bool IsShaderLibraryOpBuiltFrom(const FCbObject* PublishedOp, const FIoHash& Inputs)
+{
+	return PublishedOp && (*PublishedOp)["build"]["recipe"].AsUInt32() == ZenShaderLibraryInputRecipe
+		&& (*PublishedOp)["build"]["inputs"].AsHash() == Inputs;
+}
+
+static bool AppendShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, const FString& Key, FCbPackage&& Op, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::AppendLibraryOp);
+	TRACE_COUNTER_INCREMENT(ZenShaderAppendAttempts);
+	FCbObject Body = Op.GetObject();
+	const FIoStatus Status = Oplog.AppendOp(MoveTemp(Op));
+	if (!Status.IsOk())
+	{
+		TRACE_COUNTER_INCREMENT(ZenShaderAppendFailed);
+		OutError = FString::Printf(TEXT("Cannot append shader library %s: %s"), *Key, *Status.ToString());
+		return false;
+	}
+	TRACE_COUNTER_INCREMENT(ZenShaderAppendSucceeded);
+	State.PublishedOps.Add(Key, MoveTemp(Body));
+	return true;
+}
+
+static bool RetireShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, const FString& Key, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::RetireLibrary);
+	TRACE_COUNTER_INCREMENT(ZenShaderRetireAttempts);
+	const FIoStatus Status = Oplog.AppendOp(MakeShaderLibraryRetirementOp(Key));
+	if (!Status.IsOk())
+	{
+		TRACE_COUNTER_INCREMENT(ZenShaderRetireFailed);
+		OutError = FString::Printf(TEXT("Cannot retire shader library %s: %s"), *Key, *Status.ToString());
+		return false;
+	}
+	TRACE_COUNTER_INCREMENT(ZenShaderRetireSucceeded);
+	State.PublishedOps.Remove(Key);
+	return true;
+}
+
+static bool AppendShaderLibraryIndexOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, FName FormatName,
+	const FShaderLibraryIndex& Index, const FString& ChunkDirectory, FString& OutError)
+{
+	const FIoStatus Status = Oplog.AppendOp(BuildShaderLibraryIndexOp(Index, FormatName, ChunkDirectory));
+	if (!Status.IsOk())
+	{
+		OutError = FString::Printf(TEXT("Cannot append shader library index %s: %s"), *MakeShaderLibraryIndexOpKey(FormatName), *Status.ToString());
+		return false;
+	}
+	State.PublishedIndexes.Add(FormatName, Index);
+	return true;
+}
+
+static bool RetireShaderLibraryIndexOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, FName FormatName, FString& OutError)
+{
+	const FIoStatus Status = Oplog.AppendOp(MakeShaderLibraryRetirementOp(MakeShaderLibraryIndexOpKey(FormatName)));
+	if (!Status.IsOk())
+	{
+		OutError = FString::Printf(TEXT("Cannot retire shader library index %s: %s"), *MakeShaderLibraryIndexOpKey(FormatName), *Status.ToString());
+		return false;
+	}
+	State.PublishedIndexes.Remove(FormatName);
+	return true;
+}
+
+/** What publishing the package libraries of one format has to do. */
+struct FPackageLibraryPlan
+{
+	/** The libraries that have members, sorted. */
+	TArray<FString> Live;
+	TMap<FString, FIoHash> LibraryInputs;
+	FIoHash IndexInputs;
+	/** The libraries of Live whose published op was not built from their inputs. */
+	TArray<FString> Dirty;
+	bool bIndexPublished = false;
+
+	/** A listed library whose op is gone is published again though the index was published from these inputs. */
+	bool IsPublished() const { return bIndexPublished && Dirty.IsEmpty(); }
+	/** Building a library needs the stored shaders that this cook holds. */
+	bool NeedsStoredResources() const { return !Dirty.IsEmpty(); }
+};
+
+static FPackageLibraryPlan PlanPackageShaderLibraries(const FZenShaderCookState::FTarget& State, const FShaderLibraryPublicationSource& Source,
+	TConstArrayView<FString> Destinations, const FString& IndexChunkDirectory, const TMap<FString, FString>& ChunkDirectories,
+	const TMap<FString, TArray<FShaderLibraryMember>>& MembersByLibrary)
+{
+	FPackageLibraryPlan Plan;
+	MembersByLibrary.GetKeys(Plan.Live);
+	Plan.Live.Sort();
+	FShaderLibraryInputHasher IndexInputs;
+	IndexInputs.AddString(IndexChunkDirectory);
+	for (const FString& Library : Plan.Live)
+	{
+		const FIoHash Inputs = HashPackageLibraryInputs(Library, Source.FormatName, Source.ResourceHeaderSize,
+			MembersByLibrary.FindChecked(Library), Source.StageViews, Destinations, ChunkDirectories.FindChecked(Library));
+		Plan.LibraryInputs.Add(Library, Inputs);
+		IndexInputs.AddString(Library);
+		IndexInputs.AddHash(Inputs);
+		if (!IsShaderLibraryOpBuiltFrom(State.PublishedOps.Find(MakeZenShaderLibraryOpKey(Library, Source.FormatName)), Inputs))
+		{
+			Plan.Dirty.Add(Library);
+		}
+	}
+	// The index lists every Stage by name and chunk, also one that no library has a member in. Where a Stage is staged
+	// to is in the libraries that have a member in it.
+	IndexInputs.AddScalar(Source.StageViews.Num());
+	for (const FShaderLibraryStageMetadata& Stage : Source.StageViews)
+	{
+		IndexInputs.AddString(Stage.Name);
+		IndexInputs.AddScalar(static_cast<uint64>(static_cast<int64>(Stage.ChunkId)));
+	}
+	Plan.IndexInputs = IndexInputs.Finalize();
+	const FShaderLibraryIndex* Published = State.PublishedIndexes.Find(Source.FormatName);
+	Plan.bIndexPublished = Published && Published->InputHash == Plan.IndexInputs;
+	return Plan;
+}
+
+/**
+ * What one package library publishes from its members, whose descriptions are in State.CommittedDescriptions.
+ * InputHash identifies what it is built from. StoredResources are the stored shaders that this cook holds.
+ */
+static bool BuildPackageLibraryOutput(const FZenShaderCookState::FTarget& State, const FString& Library, TConstArrayView<FShaderLibraryMember> Members,
+	const FIoHash& InputHash, const FShaderLibraryPublicationSource& Source, TConstArrayView<FString> Destinations,
+	const FString& ChunkDirectory, const TMap<FIoHash, FCompositeBuffer>& StoredResources, FZenShaderLibraryOutput& Output, FString& OutError)
+{
+	const FName FormatName = Source.FormatName;
+	Output = FZenShaderLibraryOutput();
+	Output.InputHash = InputHash;
+	Output.LibraryName = Library;
+	Output.FormatName = FormatName;
+	Output.ChunkDirectory = ChunkDirectory;
+	Output.ResourceHeaderSize = Source.ResourceHeaderSize;
+	TArray<const FShaderLibraryCaptureOutput*> Descriptions;
+	Descriptions.Reserve(Members.Num());
+	for (const FShaderLibraryMember& Member : Members)
+	{
+		const FShaderLibraryCaptureOutput& Description = State.CommittedDescriptions.FindChecked(Member.PackageName);
+		Descriptions.Add(&Description);
+		Output.ConsumedPackageRecords.Add(Member.PackageName, Member.DescriptionHash);
+		for (const FShaderLibraryCapturedMap& Map : Description.Maps)
+		{
+			if (Map.FormatName != FormatName)
+			{
+				continue;
+			}
+			// The runtime reads the shader maps of the packages that are staged.
+			if (Member.Type == EPackageReferenceType::Stage)
+			{
+				Output.RequiredRuntimeMaps.Add(Map.ResourceHash);
+			}
+			// The op keeps every stored form that a member names: a member that is not saved again still names
+			// its form when another member no longer names the form that is selected now.
+			for (const FShaderLibraryResourceDescriptor& Shader : Map.Shaders)
+			{
+				Output.RetainedResources.Add(Shader.RawHash);
+			}
+		}
+	}
+	TMap<FShaderHash, FShaderLibraryCombinedShader> CombinedShaders;
+	CombineShaderLibraryDescriptions(Descriptions, FormatName, CombinedShaders);
+	if (!BuildShaderLibraryPiece(Descriptions, FormatName, CombinedShaders, Output.Reusable, OutError))
+	{
+		return false;
+	}
+	// The stored shaders of members that were not saved in this cook are kept by the library's published op.
+	for (const FIoHash& RawHash : Output.RetainedResources)
+	{
+		if (const FCompositeBuffer* Ready = StoredResources.Find(RawHash))
+		{
+			Output.ReadyResources.Add(RawHash, *Ready);
+		}
+	}
+	// A library's piece of a Stage holds the shader maps of its members that the Stage is made for.
+	TArray<const FShaderLibraryCaptureOutput*> StageDescriptions;
+	for (int32 StageIndex = 0; StageIndex < Source.StageViews.Num(); ++StageIndex)
+	{
+		const FShaderLibraryStageMetadata& Stage = Source.StageViews[StageIndex];
+		StageDescriptions.Reset();
+		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		{
+			if (IsShaderLibraryMemberInStage(Members[MemberIndex], Stage))
+			{
+				StageDescriptions.Add(Descriptions[MemberIndex]);
+			}
+		}
+		FShaderLibraryMetadataState Piece;
+		if (!BuildShaderLibraryPiece(StageDescriptions, FormatName, CombinedShaders, Piece, OutError))
+		{
+			return false;
+		}
+		if (Piece.Metadata.GetNumShaderMaps() > 0)
+		{
+			FShaderLibraryStageMetadata& Published = Output.StageViews.AddDefaulted_GetRef();
+			Published.Name = Stage.Name;
+			Published.FormatName = Stage.FormatName;
+			Published.Destination = Destinations[StageIndex];
+			Published.ChunkId = Stage.ChunkId;
+			Published.State = MoveTemp(Piece);
+		}
+	}
+	return true;
+}
+
+/**
+ * Publishes the project's shaders as one library op per package library and an index op that lists them. A library
+ * of Plan that is not dirty is not built. The index is written before the libraries, listing the previous ones too
+ * and without the inputs, and again after them: a library that exists is always listed, and a cook that stops in
+ * between publishes again. Plan is what PlanPackageShaderLibraries made from the same State, Source, Destinations,
+ * IndexChunkDirectory, ChunkDirectories and MembersByLibrary. ChunkDirectories has the
+ * FZenShaderLibraryOutput::ChunkDirectory of every library of MembersByLibrary, IndexChunkDirectory is that of the
+ * index. StoredResources are the stored shaders that this cook holds.
+ */
+static bool PublishPackageShaderLibraries(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog,
+	const FShaderLibraryPublicationSource& Source, TConstArrayView<FString> Destinations,
+	const FString& IndexChunkDirectory, const TMap<FString, FString>& ChunkDirectories,
+	const TMap<FString, TArray<FShaderLibraryMember>>& MembersByLibrary, const FPackageLibraryPlan& Plan,
+	const TMap<FIoHash, FCompositeBuffer>& StoredResources, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::PublishPackageLibraries);
+	if (Plan.IsPublished())
+	{
+		TRACE_COUNTER_INCREMENT(ZenShaderPublicationInputHits);
+		return true;
+	}
+	TRACE_COUNTER_INCREMENT(ZenShaderPublicationInputMisses);
+	const FName FormatName = Source.FormatName;
+	const FShaderLibraryIndex* Published = State.PublishedIndexes.Find(FormatName);
+	const FShaderLibraryIndex Previous = Published ? *Published : FShaderLibraryIndex();
+
+	FShaderLibraryIndex Index;
+	Index.BaseLibraryName = Source.LibraryName;
+	Index.Libraries = Plan.Live;
+	Index.ResourceHeaderSize = Source.ResourceHeaderSize;
+	for (const FShaderLibraryStageMetadata& Stage : Source.StageViews)
+	{
+		Index.Stages.Add({ Stage.Name, Stage.ChunkId });
+	}
+	if (!Index.Libraries.IsEmpty() || !Previous.Libraries.IsEmpty())
+	{
+		FShaderLibraryIndex Union = Index;
+		Union.Libraries.Append(Previous.Libraries);
+		Union.Libraries.Sort();
+		Union.Libraries.SetNum(Algo::Unique(Union.Libraries));
+		for (const FShaderLibraryIndexStage& Stage : Previous.Stages)
+		{
+			if (!Union.Stages.ContainsByPredicate([&Stage](const FShaderLibraryIndexStage& Listed) { return Listed.Name == Stage.Name; }))
+			{
+				Union.Stages.Add(Stage);
+			}
+		}
+		if (!AppendShaderLibraryIndexOp(State, Oplog, FormatName, Union, IndexChunkDirectory, OutError))
 		{
 			return false;
 		}
 	}
-	State.bCommittedDescriptionsLoaded = true;
-	return true;
-}
 
-static bool ResolveShaderLibraryMembership(FZenShaderCookState::FTarget& State,
-	TConstArrayView<FCommittedPackageRecord> CommittedRecords,
-	const FString& LibraryName, FName FormatName, const FShaderLibraryMetadataState& Reusable,
-	TArray<FShaderHash>& RequiredRuntimeMaps, TMap<FName, FIoHash>& ConsumedPackageRecords, FString& OutError)
-{
-	if (LibraryName == TEXT("Global"))
+	TArray<FShaderLibraryMember> DirtyMembers;
+	for (const FString& Library : Plan.Dirty)
 	{
-		return true; // Current Global membership is already in the prepared output.
+		DirtyMembers.Append(MembersByLibrary.FindChecked(Library));
 	}
-	if (!LoadCommittedShaderDescriptions(State, CommittedRecords, OutError))
+	if (!LoadMemberShaderDescriptions(State, Oplog, DirtyMembers, OutError))
 	{
 		return false;
 	}
-	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::VerifyMembership);
-	const FString Key = MakeZenShaderLibraryOpKey(LibraryName, FormatName);
-	const TMap<FName, FIoHash>* PreviousConsumed = State.PublishedConsumed.Find(Key);
-	ConsumedPackageRecords.Reserve(FMath::Max(State.CommittedDescriptions.Num(), PreviousConsumed ? PreviousConsumed->Num() : 0));
-	for (const auto& Pair : State.CommittedDescriptions)
+	for (const FString& Library : Plan.Dirty)
 	{
-		const FName PackageName = Pair.Key;
-		const FZenShaderCookState::FTarget::FPackageReference* Reference = State.PackageReferences.Find(PackageName);
-		check(Reference);
-		bool bContributes = false;
-		for (const FShaderLibraryCapturedMap& Map : Pair.Value.Maps)
+		const FString Key = MakeZenShaderLibraryOpKey(Library, FormatName);
+		FZenShaderLibraryOutput Output;
+		FCbPackage Operation;
+		bool bUnchanged = false;
+		if (!BuildPackageLibraryOutput(State, Library, MembersByLibrary.FindChecked(Library), Plan.LibraryInputs.FindChecked(Library),
+				Source, Destinations, ChunkDirectories.FindChecked(Library), StoredResources, Output, OutError)
+			|| !BuildZenShaderLibraryOp(Output, State.PublishedOps.Find(Key), Operation, bUnchanged, OutError))
 		{
-			if (Map.LibraryName != LibraryName || Map.FormatName != FormatName)
-			{
-				continue;
-			}
-			bContributes = true;
-			const FSerializedShaderArchive& Archive = Reusable.Metadata;
-			const int32 EffectiveMapIndex = Archive.FindShaderMap(Map.ResourceHash);
-			if (EffectiveMapIndex == INDEX_NONE ||
-				!Archive.GetShaderMapAssetAssociations().FindShaderMap(Map.ResourceHash))
-			{
-				OutError = FString::Printf(TEXT("Committed shader map %ls is missing from effective library"),
-					*Map.ResourceHash.ToString());
-				return false;
-			}
-			const FShaderMapEntry& EffectiveMap = Archive.ShaderMapEntries[EffectiveMapIndex];
-			if (EffectiveMap.NumShaders != Map.Shaders.Num() ||
-				EffectiveMap.ShaderIndicesOffset > static_cast<uint32>(Archive.ShaderIndices.Num()) ||
-				EffectiveMap.NumShaders > static_cast<uint32>(Archive.ShaderIndices.Num()) - EffectiveMap.ShaderIndicesOffset)
-			{
-				OutError = FString::Printf(TEXT("Committed shader map %ls has incompatible effective membership"),
-					*Map.ResourceHash.ToString());
-				return false;
-			}
-			for (uint32 Slot = 0; Slot < EffectiveMap.NumShaders; ++Slot)
-			{
-				const uint32 ShaderIndex = Archive.ShaderIndices[EffectiveMap.ShaderIndicesOffset + Slot];
-				if (!Archive.ShaderHashes.IsValidIndex(ShaderIndex) ||
-					Archive.ShaderHashes[ShaderIndex] != Map.Shaders[Slot].ShaderHash)
-				{
-					OutError = FString::Printf(TEXT("Committed shader map %ls has different ordered shader members"),
-						*Map.ResourceHash.ToString());
-					return false;
-				}
-			}
-			if (Reference->Type == EPackageReferenceType::Stage)
-			{
-				RequiredRuntimeMaps.Add(Map.ResourceHash);
-			}
+			TRACE_COUNTER_INCREMENT(ZenShaderBuildFailed);
+			OutError = FString::Printf(TEXT("Cannot build shader library %s: %s"), *Key, *OutError);
+			return false;
 		}
-		if (bContributes)
+		if (!bUnchanged && !AppendShaderLibraryOp(State, Oplog, Key, MoveTemp(Operation), OutError))
 		{
-			ConsumedPackageRecords.Add(PackageName,
-				State.CommittedDescriptionHashes.FindChecked(PackageName));
+			return false;
 		}
 	}
-	if (PreviousConsumed)
+	for (const FString& Library : Previous.Libraries)
 	{
-		for (const auto& Pair : *PreviousConsumed)
+		if (Algo::BinarySearch(Plan.Live, Library) == INDEX_NONE && !RetireShaderLibraryOp(State, Oplog, MakeZenShaderLibraryOpKey(Library, FormatName), OutError))
 		{
-			const FZenShaderCookState::FTarget::FPackageReference* Reference = State.PackageReferences.Find(Pair.Key);
-			if (Reference && Reference->Type == EPackageReferenceType::Unreferenced)
-			{
-				const FIoHash* CommittedHash = State.CommittedDescriptionHashes.Find(Pair.Key);
-				if (!Reference->bCurrent && !State.FailedCurrentPackages.Contains(Pair.Key) &&
-					CommittedHash && *CommittedHash == Pair.Value &&
-					Reusable.Metadata.GetShaderMapAssetAssociations().FindAsset(Pair.Key))
-				{
-					ConsumedPackageRecords.Add(Pair.Key, Pair.Value);
-				}
-			}
-			else if (Reference)
-			{
-				const auto CommittedId = State.CommittedDescriptionHashes.FindId(Pair.Key);
-				if (State.FailedCurrentPackages.Contains(Pair.Key) ||
-					!CommittedId.IsValidId())
-				{
-					OutError = FString::Printf(TEXT("Required committed shader input %ls is missing or failed"),
-						*Pair.Key.ToString());
-					return false;
-				}
-				// Include other-library replacements using the committed op's spelling. A package that no longer
-				// has shader maps has no description to consume, and leaves the records.
-				const auto& Committed = State.CommittedDescriptionHashes.Get(CommittedId);
-				if (Committed.Value != GetNoShaderLibraryDescriptionHash())
-				{
-					ConsumedPackageRecords.Add(Committed.Key, Committed.Value);
-				}
-			}
+			return false;
 		}
 	}
+	if (Index.Libraries.IsEmpty())
+	{
+		if (State.PublishedIndexes.Contains(FormatName) && !RetireShaderLibraryIndexOp(State, Oplog, FormatName, OutError))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		Index.InputHash = Plan.IndexInputs;
+		if (!AppendShaderLibraryIndexOp(State, Oplog, FormatName, Index, IndexChunkDirectory, OutError))
+		{
+			return false;
+		}
+	}
+	TMap<FName, FPublishedPackage> Packages;
+	for (const TPair<FString, TArray<FShaderLibraryMember>>& Pair : MembersByLibrary)
+	{
+		for (const FShaderLibraryMember& Member : Pair.Value)
+		{
+			Packages.Add(Member.PackageName, { Member.DescriptionHash, Pair.Key });
+		}
+	}
+	State.PublishedPackages.Add(FormatName, MoveTemp(Packages));
 	return true;
-}
-
-static FIoHash HashShaderPublicationInputs(const FShaderLibraryPublicationSource& Source,
-	TArray<FShaderHash>& RuntimeMaps, const TMap<FName, FIoHash>& Consumed,
-	TConstArrayView<FString> Destinations)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::HashPublicationInputs);
-	FIoHashBuilder Hash;
-	auto Scalar = [&](uint64 Value)
-	{
-		uint8 Bytes[8];
-		for (uint32 Index = 0; Index != 8; ++Index) { Bytes[Index] = uint8(Value >> (Index * 8)); }
-		Hash.Update(Bytes, sizeof(Bytes));
-	};
-	auto String = [&](const FString& Value)
-	{
-		FTCHARToUTF8 Utf8(*Value);
-		Scalar(Utf8.Length());
-		Hash.Update(Utf8.Get(), Utf8.Length());
-	};
-	String(TEXT("ZenShaderLibraryPublicationInputs"));
-	Scalar(ZenShaderLibraryInputRecipe);
-	Hash.Update(Source.MetadataInputHash.GetBytes(), sizeof(FIoHash));
-	RuntimeMaps.Sort();
-	RuntimeMaps.SetNum(Algo::Unique(RuntimeMaps));
-	Scalar(RuntimeMaps.Num());
-	for (FShaderHash Map : RuntimeMaps) { Scalar(Map.Hash); }
-	TArray<const TPair<FName, FIoHash>*> Packages;
-	Packages.Reserve(Consumed.Num());
-	for (const auto& Pair : Consumed) { Packages.Add(&Pair); }
-	Packages.Sort([](const auto& A, const auto& B) { return A.Key.LexicalLess(B.Key); });
-	Scalar(Packages.Num());
-	for (const auto* Package : Packages)
-	{
-		String(Package->Key.ToString());
-		Hash.Update(Package->Value.GetBytes(), sizeof(FIoHash));
-	}
-	Scalar(Destinations.Num());
-	for (const FString& Destination : Destinations) { String(Destination); }
-	return Hash.Finalize();
 }
 
 static void TickShaderCompilingManager(FCookDirector& Cooker, FTickStackData& StackData)
@@ -1148,9 +2009,10 @@ FConfigFile FShaderLibraryCookArtifact::CalculateCurrentSettings(ICookInfo& Cook
 	const bool bZen = bEnabled && FShaderCooker::Get(Cooker).IsZenShaderTarget(TargetPlatform);
 	Settings.SetString(TEXT("ShaderLibraryOutput"), TEXT("Mode"),
 		bEnabled ? (bZen ? TEXT("ZenChunks") : TEXT("Ordinary")) : TEXT("Disabled"));
-	// The runtime header format, then the revision of what package ops commit for it. A cook of another schema
-	// is recooked in full, so one store never mixes the two. Revision 1: no description without shader maps.
-	Settings.SetString(TEXT("ShaderLibraryOutput"), TEXT("Schema"), bZen ? TEXT("ZLH5.1") : TEXT(""));
+	// The runtime header format, then what package ops commit for it and how the library ops are divided. A cook of
+	// another schema is recooked in full, so one store never mixes two.
+	Settings.SetString(TEXT("ShaderLibraryOutput"), TEXT("Schema"), bZen
+		? *FString::Printf(TEXT("ZLH5.%u.%u"), ShaderLibraryDescriptionVersion, ShaderLibraryPublicationVersion) : TEXT(""));
 	TArray<FName> Formats;
 	if (bEnabled)
 	{
@@ -1215,17 +2077,6 @@ void FShaderLibraryCookArtifact::CompareSettings(Artifact::FCompareSettingsConte
 	{
 		Context.RequestFullRecook(true);
 	}
-}
-
-static TIoStatusOr<uint64> RetireCookOp(ICookedPackageWriter& Writer, const FString& Key)
-{
-	FCbWriter Object;
-	Object.BeginObject();
-	Object << "key" << Key;
-	Object.EndObject();
-	FCbPackage Op;
-	Op.SetObject(Object.Save().AsObject());
-	return Writer.AppendCookArtifact(MoveTemp(Op));
 }
 
 void FShaderLibraryCookArtifact::OnInvalidate(const ITargetPlatform* TargetPlatform)
@@ -1297,7 +2148,7 @@ void FShaderLibraryCookArtifact::OnInvalidate(const ITargetPlatform* TargetPlatf
 	// A stopped cook then retries through normal missing-output handling, with no transition journal.
 	for (FName PackageName : Packages)
 	{
-		const TIoStatusOr<uint64> Result = RetireCookOp(*Writer, PackageName.ToString().ToLower());
+		const TIoStatusOr<uint64> Result = Writer->AppendCookArtifact(MakeShaderLibraryRetirementOp(PackageName.ToString().ToLower()));
 		UE_CLOGF(!Result.IsOk(), LogCook, Fatal, "Cannot invalidate shader-producing package %ls: %ls",
 			*PackageName.ToString(), *Result.Status().ToString());
 	}
@@ -1312,10 +2163,10 @@ void FShaderLibraryCookArtifact::OnInvalidate(const ITargetPlatform* TargetPlatf
 	}
 	for (FCbFieldView Entry : Snapshot.ValueOrDie()["entries"].AsArrayView())
 	{
-		if (Entry["type"].AsString() == UTF8TEXTVIEW("ShaderLibrary"))
+		if (Entry["type"].AsString() == UTF8TEXTVIEW("ShaderLibrary") || Entry["type"].AsString() == ShaderLibraryIndexOpType)
 		{
 			const FString Key(Entry["key"].AsString());
-			const TIoStatusOr<uint64> Result = RetireCookOp(*Writer, Key);
+			const TIoStatusOr<uint64> Result = Writer->AppendCookArtifact(MakeShaderLibraryRetirementOp(Key));
 			UE_CLOGF(!Result.IsOk(), LogCook, Fatal, "Cannot invalidate shader library %ls: %ls", *Key, *Result.Status().ToString());
 		}
 	}
@@ -1354,13 +2205,18 @@ void FShaderLibraryCookArtifact::UpdateOplogPackages(Artifact::FUpdateOplogPacka
 		// for dependent reference tracking, pruning, or publication on this target.
 		return;
 	}
-	if (FShaderLibraryCooker::IsShaderLibraryEnabled())
+	// A Zen shader target builds its library state from the descriptions of the packages recorded below.
+	if (!bZenShaderTarget && FShaderLibraryCooker::IsShaderLibraryEnabled())
 	{
 		FShaderLibraryCooker::UpdateOplogPackages(Context);
 	}
 	if (bZenShaderTarget && ZenShaderCookState)
 	{
 		FZenShaderCookState::FTarget& State = ZenShaderCookState->Targets.FindOrAdd(Context.GetTargetPlatform());
+		if (State.PackageLibrariesPhase == EPackageLibrariesPhase::Read)
+		{
+			State.PackageLibrariesPhase = EPackageLibrariesPhase::PackagesCollected;
+		}
 		State.PackageReferences.Reset();
 		State.PackageReferences.Reserve(Context.GetOplogPackages().Num());
 		for (const auto& Pair : Context.GetOplogPackages())
@@ -1624,6 +2480,25 @@ FString UE::Cook::FShaderCooker::GetProjectShaderLibraryName() const
 	return ShaderLibraryName;
 }
 
+/**
+ * Names each published input that a read reported as unreadable, and warns once for the target. The cook takes those
+ * inputs as not published: it saves their packages again and publishes over them.
+ */
+static void LogUnreadableShaderLibraryInputs(const ITargetPlatform* TargetPlatform, TConstArrayView<UE::Cook::FUnreadableShaderLibraryInput> Unreadable)
+{
+	if (Unreadable.IsEmpty())
+	{
+		return;
+	}
+	for (const UE::Cook::FUnreadableShaderLibraryInput& Input : Unreadable)
+	{
+		UE_LOGF(LogCook, Display, "Published Zen shader library input %ls of %ls is unreadable: %ls",
+			*Input.Key, *TargetPlatform->PlatformName(), *Input.Reason);
+	}
+	UE::Cook::LogCookerMessage(FString::Printf(TEXT("%d published Zen shader library inputs of %ls are unreadable and are published again; the first is %ls"),
+		Unreadable.Num(), *TargetPlatform->PlatformName(), *Unreadable[0].Key), EMessageSeverity::Warning);
+}
+
 void UE::Cook::FShaderCooker::PrimeZenShaderIncrementalState(FBeginCookContext& BeginContext)
 {
 	FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
@@ -1642,30 +2517,63 @@ void UE::Cook::FShaderCooker::PrimeZenShaderIncrementalState(FBeginCookContext& 
 			continue;
 		}
 		FZenShaderCookState::FTarget& State = ZenShaderCookState->Targets.FindOrAdd(TargetPlatform);
-		ICookedPackageWriter* Writer = &FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform);
+		ICookedPackageWriter& Writer = FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform);
 		FString Error;
-		TArray<FShaderLibraryPublishedInput> Inputs;
-		// Query only the project library; the writer already loaded package records before Global
-		// population and priming.
-		State.bEarlyInputValid = ReadPublishedShaderLibraryInputs(State,
-			*Writer, LibraryName, TargetPlatform, Inputs, Error);
-		if (!State.bEarlyInputValid)
+		// Only the project's libraries are read; the writer already loaded the package records.
+		IShaderLibraryOplog* Oplog = FindOrOpenShaderLibraryOplog(State, Cooker, TargetPlatform, Error);
+		TArray<FUnreadableShaderLibraryInput> Unreadable;
+		if (!Oplog || !ReadPublishedPackageLibraries(State, *Oplog, LibraryName, GetShaderFormatAndPlatformNames(TargetPlatform), Unreadable, Error))
 		{
 			LogCookerMessage(FString::Printf(TEXT("Cannot load prior Zen shader input for %ls: %ls"),
 				*TargetPlatform->PlatformName(), *Error), EMessageSeverity::Error);
+			continue;
 		}
-		else
+		LogUnreadableShaderLibraryInputs(TargetPlatform, Unreadable);
+		Writer.GetEntries([&](TArrayView<const FPackageStoreEntryResource> Entries,
+			TArrayView<const IPackageStoreWriter::FOplogCookInfo> /*CookInfos*/)
 		{
-			Writer->GetEntries([&](TArrayView<const FPackageStoreEntryResource> Entries,
-				TArrayView<const IPackageStoreWriter::FOplogCookInfo> /*CookInfos*/)
-			{
-				CollectPublishedShaderPackagePresence(State, Entries);
-			});
-			State.PrimedInputs.Add(LibraryName, MoveTemp(Inputs));
-			// A capacity hint only; early validation still proves package identity.
-			State.AvailableDescriptions.Reserve(State.PackagesWithShaderMaps.Num());
+			CollectPublishedShaderPackagePresence(State, Entries);
+		});
+		State.PackageLibrariesPhase = EPackageLibrariesPhase::Primed;
+		// A capacity hint only; early validation still proves package identity.
+		State.AvailableDescriptions.Reserve(State.PackagesWithShaderMaps.Num());
+	}
+}
+
+/**
+ * Whether the package libraries published a package as it is committed now, so that its save can be skipped.
+ * Description is what the package committed, with its hash; null for a package that committed none.
+ * PackageLibrary is the library that the package belongs to now: the stored shaders are kept by the library that
+ * published them, so a package that belonged to another one is saved again.
+ */
+static bool IsPackagePublishedAsCommitted(const UE::Cook::FZenShaderCookState::FTarget& State, FName PackageName,
+	const FShaderLibraryCaptureOutput* Description, const FIoHash& DescriptionHash, const FString& BaseLibraryName, const FString& PackageLibrary)
+{
+	using namespace UE::Cook;
+	// A package has one description: a format that published it with another one is out of date.
+	for (const TPair<FName, TMap<FName, FPublishedPackage>>& Format : State.PublishedPackages)
+	{
+		const FPublishedPackage* Published = Format.Value.Find(PackageName);
+		if (Published && Published->DescriptionHash != DescriptionHash)
+		{
+			return false;
 		}
 	}
+	if (!Description)
+	{
+		// A package that saved no shader maps commits no description.
+		return !State.PackagesWithShaderMaps.Contains(PackageName);
+	}
+	for (const FShaderLibraryCapturedMap& Map : Description->Maps)
+	{
+		const TMap<FName, FPublishedPackage>* Packages = Map.LibraryName == BaseLibraryName ? State.PublishedPackages.Find(Map.FormatName) : nullptr;
+		const FPublishedPackage* Published = Packages ? Packages->Find(PackageName) : nullptr;
+		if (!Published || !Published->Holds(DescriptionHash, PackageLibrary))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 bool UE::Cook::FShaderCooker::IsZenShaderDescriptionReusable(const ITargetPlatform* TargetPlatform,
@@ -1678,19 +2586,16 @@ bool UE::Cook::FShaderCooker::IsZenShaderDescriptionReusable(const ITargetPlatfo
 	FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
 	FZenShaderCookState::FTarget* State = ZenShaderCookState
 		? ZenShaderCookState->Targets.Find(TargetPlatform) : nullptr;
-	if (!State || !State->bEarlyInputValid)
+	if (!State || State->PackageLibrariesPhase != EPackageLibrariesPhase::Primed)
 	{
 		return false;
 	}
 	const FCbObject* Description = FindShaderLibraryDescription(Attachments.AdditionalAttachments);
 	if (!Description)
 	{
-		if (State->PackagesWithShaderMaps.Contains(PackageName)) { return false; }
-		for (const auto& Pair : State->PublishedConsumed)
-		{
-			if (Pair.Value.Contains(PackageName)) { return false; }
-		}
-		return true; // A package that saved no shader maps commits no description.
+		// Without a description no library is asked for: most packages of a cook take this way.
+		return IsPackagePublishedAsCommitted(*State, PackageName, nullptr /* Description */, FIoHash() /* DescriptionHash */,
+			FString() /* BaseLibraryName */, FString() /* PackageLibrary */);
 	}
 	FShaderLibraryCaptureOutput Captured;
 	// A description always has shader maps: a save without any commits none.
@@ -1699,27 +2604,14 @@ bool UE::Cook::FShaderCooker::IsZenShaderDescriptionReusable(const ITargetPlatfo
 	{
 		return false;
 	}
-	const FIoHash RecordHash = Description->GetHash();
-	for (const FShaderLibraryCapturedMap& Map : Captured.Maps)
+	const FIoHash DescriptionHash = Description->GetHash();
+	const FString LibraryName = GetProjectShaderLibraryName();
+	const FString PackageLibrary = MakePackageShaderLibraryName(LibraryName, PackageName, SplitsShaderLibrariesByPlugin(Cooker));
+	if (!IsPackagePublishedAsCommitted(*State, PackageName, &Captured, DescriptionHash, LibraryName, PackageLibrary))
 	{
-		const FString Key = MakeZenShaderLibraryOpKey(Map.LibraryName, Map.FormatName);
-		const TMap<FName, FIoHash>* Consumed = State->PublishedConsumed.Find(Key);
-		if (!Consumed || Consumed->FindRef(PackageName) != RecordHash)
-		{
-			return false;
-		}
+		return false;
 	}
-	for (const auto& Pair : State->PublishedConsumed)
-	{
-		if (const FIoHash* PriorHash = Pair.Value.Find(PackageName))
-		{
-			if (*PriorHash != RecordHash)
-			{
-				return false; // Another library consumed a different description of this package.
-			}
-		}
-	}
-	State->AvailableDescriptions.Add(PackageName, {RecordHash, MoveTemp(Captured)});
+	State->AvailableDescriptions.Add(PackageName, {DescriptionHash, MoveTemp(Captured)});
 	return true;
 }
 
@@ -1921,56 +2813,56 @@ void UE::Cook::FShaderCooker::FinishPopulateShaderLibrary(const ITargetPlatform*
 
 	if (IsUsingZenShaderOutput())
 	{
+		// bInitializeReferenceTracking does not apply: the Zen state takes its references from how the cook references each package.
 		if (!IsZenShaderTarget(TargetPlatform))
 		{
 			return; // Without shader formats the target has no library to populate.
 		}
-		ICookedPackageWriter* Writer = &FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform);
 		FString Error;
-		TArray<FShaderLibraryPublishedInput> Inputs;
 		FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
-		if (ZenShaderCookState)
-		{
-			ZenShaderCookState->Targets.FindOrAdd(TargetPlatform).PopulatedLibraries.Remove(Name);
-		}
-		bool bLoaded = !!ZenShaderCookState;
-		if (bLoaded)
-		{
-			FZenShaderCookState::FTarget& State = ZenShaderCookState->Targets.FindOrAdd(TargetPlatform);
-			if (TArray<FShaderLibraryPublishedInput>* Primed = State.PrimedInputs.Find(Name))
-			{
-				// Consume the one prior library metadata read from early reuse. Membership is resolved at save
-				// from what the writer committed, so nothing selected before this cook's commits is kept.
-				State.bCommittedDescriptionsLoaded = false;
-				State.CommittedDescriptions.Reset();
-				State.CommittedDescriptionHashes.Reset();
-				Inputs = MoveTemp(*Primed);
-				State.PrimedInputs.Remove(Name);
-			}
-			else
-			{
-				bLoaded = ReadPublishedShaderLibraryInputs(State, *Writer, Name, TargetPlatform, Inputs, Error);
-			}
-		}
+		FZenShaderCookState::FTarget* State = ZenShaderCookState ? &ZenShaderCookState->Targets.FindOrAdd(TargetPlatform) : nullptr;
+		IShaderLibraryOplog* Oplog = State ? FindOrOpenShaderLibraryOplog(*State, Cooker, TargetPlatform, Error) : nullptr;
 		bool bPopulated = false;
-		if (bLoaded)
+		if (Oplog && Name == TEXT("Global"))
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::PopulateRetainedMetadata);
-			bPopulated = FinishPopulateShaderLibraryFromMetadata(TargetPlatform, Name, MetaDataPath,
-				bInitializeReferenceTracking, MoveTemp(Inputs));
+			TArray<FShaderLibraryPublishedInput> Inputs;
+			TArray<FUnreadableShaderLibraryInput> Unreadable;
+			if (ReadPublishedGlobalLibrary(*State, *Oplog, GetShaderFormatAndPlatformNames(TargetPlatform), Inputs, Unreadable, Error))
+			{
+				LogUnreadableShaderLibraryInputs(TargetPlatform, Unreadable);
+				TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::PopulateRetainedMetadata);
+				bPopulated = FinishPopulateShaderLibraryFromMetadata(TargetPlatform, Name, MetaDataPath, MoveTemp(Inputs));
+				if (!bPopulated)
+				{
+					Error = TEXT("The published metadata does not fit the library that the cook has open");
+				}
+			}
+			State->bGlobalPopulated = bPopulated;
+		}
+		else if (Oplog)
+		{
+			// Only what the package libraries published is read here. A cook that read it for its reuse decisions does
+			// not read it again.
+			bPopulated = true;
+			if (State->PackageLibrariesPhase != EPackageLibrariesPhase::Primed)
+			{
+				TArray<FUnreadableShaderLibraryInput> Unreadable;
+				bPopulated = ReadPublishedPackageLibraries(*State, *Oplog, Name, GetShaderFormatAndPlatformNames(TargetPlatform), Unreadable, Error);
+				if (bPopulated)
+				{
+					LogUnreadableShaderLibraryInputs(TargetPlatform, Unreadable);
+				}
+			}
+			State->PackageLibrariesPhase = bPopulated ? EPackageLibrariesPhase::Read : EPackageLibrariesPhase::NotRead;
 		}
 		if (!bPopulated)
 		{
-			if (ZenShaderCookState)
+			if (State)
 			{
-				ZenShaderCookState->Targets.FindOrAdd(TargetPlatform).bPopulationFailed = true;
+				State->bPopulationFailed = true;
 			}
 			LogCookerMessage(FString::Printf(TEXT("Cannot populate Zen shader library %s: %s"), *Name, *Error),
 				EMessageSeverity::Error);
-		}
-		else
-		{
-			ZenShaderCookState->Targets.FindChecked(TargetPlatform).PopulatedLibraries.Add(Name);
 		}
 	}
 	else
@@ -1984,13 +2876,136 @@ void UE::Cook::FShaderCooker::FinishPopulateShaderLibrary(const ITargetPlatform*
 
 void UE::Cook::FShaderCooker::PruneShaderLibrary(const ITargetPlatform* TargetPlatform, const FString& Name)
 {
-	FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
-	if (IsZenShaderTarget(TargetPlatform) && ZenShaderCookState
-		&& ZenShaderCookState->Targets.FindOrAdd(TargetPlatform).bPopulationFailed)
+	if (IsZenShaderTarget(TargetPlatform))
 	{
-		return;
+		return; // The library state is built from the packages that the cook references: there is nothing to prune.
 	}
 	FShaderLibraryCooker::PruneShaderLibrary(TargetPlatform, Name);
+}
+
+bool UE::Cook::FShaderCooker::PrepareZenShaderLibraryState(const ITargetPlatform* TargetPlatform)
+{
+	if (!IsZenShaderTarget(TargetPlatform))
+	{
+		return true;
+	}
+	FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
+	FZenShaderCookState::FTarget* State = ZenShaderCookState ? ZenShaderCookState->Targets.Find(TargetPlatform) : nullptr;
+	if (!State || State->bPopulationFailed)
+	{
+		return false; // Without a state the cook does not publish for the target; a failed population was reported.
+	}
+	if (State->PackageLibrariesPhase == EPackageLibrariesPhase::StateBuilt)
+	{
+		return true;
+	}
+	const FString LibraryName = GetProjectShaderLibraryName();
+	if (State->PackageLibrariesPhase != EPackageLibrariesPhase::Read && State->PackageLibrariesPhase != EPackageLibrariesPhase::PackagesCollected)
+	{
+		LogCookerMessage(FString::Printf(TEXT("Cannot populate Zen shader library %s: what it published was not read"), *LibraryName), EMessageSeverity::Error);
+		return false;
+	}
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::BuildLibraryStateFromDescriptions);
+	const bool bPackagesCollected = State->PackageLibrariesPhase == EPackageLibrariesPhase::PackagesCollected;
+	State->PackageLibrariesPhase = EPackageLibrariesPhase::StateBuilt;
+	FString Error;
+	auto Build = [&]()
+	{
+		if (!bPackagesCollected)
+		{
+			Error = TEXT("The cook has not reported its packages");
+			return false;
+		}
+		// The members of the package libraries are decided from what the writer committed.
+		TArray<FCommittedPackageRecord> CommittedRecords;
+		FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform).GetEntries(
+			[&CommittedRecords](TArrayView<const FPackageStoreEntryResource> /*Entries*/, TArrayView<const IPackageStoreWriter::FOplogCookInfo> CookInfos)
+			{
+				CommittedRecords = CollectCommittedPackageRecords(CookInfos);
+			});
+		const TArray<FName> Formats = GetShaderFormatAndPlatformNames(TargetPlatform);
+		TArray<FShaderLibraryMember> AllMembers;
+		for (FName Format : Formats)
+		{
+			TMap<FString, TArray<FShaderLibraryMember>>& MembersByLibrary = State->MembersByFormat.Add(Format);
+			if (!SelectShaderLibraryMembers(*State, CommittedRecords, LibraryName, Format, SplitsShaderLibrariesByPlugin(Cooker), MembersByLibrary, Error))
+			{
+				return false;
+			}
+			for (const TPair<FString, TArray<FShaderLibraryMember>>& Pair : MembersByLibrary)
+			{
+				AllMembers.Append(Pair.Value);
+			}
+		}
+		check(State->Oplog); // The read of what the libraries published opened it.
+		if (!LoadMemberShaderDescriptions(*State, *State->Oplog, AllMembers, Error))
+		{
+			return false;
+		}
+		FString ShaderCodeDir;
+		FString MetaDataPath;
+		GetShaderLibraryPaths(TargetPlatform, ShaderCodeDir, MetaDataPath);
+		for (FName Format : Formats)
+		{
+			TArray<FShaderLibraryDescribedPackage> Packages;
+			for (const TPair<FString, TArray<FShaderLibraryMember>>& Pair : State->MembersByFormat.FindChecked(Format))
+			{
+				for (const FShaderLibraryMember& Member : Pair.Value)
+				{
+					const FShaderLibraryCaptureOutput& Description = State->CommittedDescriptions.FindChecked(Member.PackageName);
+					for (const FShaderLibraryCapturedMap& Map : Description.Maps)
+					{
+						if (Map.FormatName == Format && Map.LibraryName != LibraryName)
+						{
+							Error = FString::Printf(TEXT("Package %s describes a shader map of library %s"), *Member.PackageName.ToString(), *Map.LibraryName);
+							return false;
+						}
+					}
+					Packages.Add({ &Description, Member.Type });
+				}
+			}
+			uint32 PublishedResourceHeaderSize = 0;
+			TArray<FShaderLibraryStageMetadata> PublishedStages;
+			const FShaderLibraryIndex* PublishedIndex = State->PublishedIndexes.Find(Format);
+			if (PublishedIndex && PublishedIndex->BaseLibraryName == LibraryName)
+			{
+				PublishedResourceHeaderSize = PublishedIndex->ResourceHeaderSize;
+				for (const FShaderLibraryIndexStage& Listed : PublishedIndex->Stages)
+				{
+					FShaderLibraryStageMetadata& Stage = PublishedStages.AddDefaulted_GetRef();
+					Stage.Name = Listed.Name;
+					Stage.FormatName = Format;
+					Stage.ChunkId = Listed.ChunkId;
+				}
+			}
+			else if (PublishedIndex)
+			{
+				// The libraries of another base name are no cook's input under this name, and this cook's publication retires
+				// them. Their Stages are not in the state, so nothing after this names their sidecars.
+				for (const FShaderLibraryIndexStage& Listed : PublishedIndex->Stages)
+				{
+					if (!TryDeleteShaderLibraryStageSidecars(PublishedIndex->BaseLibraryName, Listed.ChunkId, Format, ShaderCodeDir, MetaDataPath))
+					{
+						Error = FString::Printf(TEXT("Cannot delete the sidecars of Stage %s"), *Listed.Name);
+						return false;
+					}
+				}
+			}
+			if (!PopulateShaderLibraryFromDescriptions(TargetPlatform, LibraryName, Format, MetaDataPath, PublishedResourceHeaderSize,
+				Packages, MoveTemp(PublishedStages), Error))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!Build())
+	{
+		State->bPopulationFailed = true;
+		LogCookerMessage(FString::Printf(TEXT("Cannot populate Zen shader library %s: %s"), *LibraryName, *Error), EMessageSeverity::Error);
+		return false;
+	}
+	return true;
 }
 
 void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPlatform, const FString& Name)
@@ -2007,16 +3022,20 @@ void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPla
 		}
 		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::SaveLibrary);
 		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*Name);
-		ICookedPackageWriter* Writer = &FCookInternalsAccess::FindOrCreatePackageWriter(Cooker, TargetPlatform);
+		const bool bGlobal = Name == TEXT("Global");
 		FZenShaderCookState* ZenShaderCookState = FShaderLibraryCookArtifact::GetZenShaderCookState(Cooker);
 		FZenShaderCookState::FTarget* State = ZenShaderCookState
 			? ZenShaderCookState->Targets.Find(TargetPlatform) : nullptr;
-		if (!State || State->bPopulationFailed || !State->PopulatedLibraries.Contains(Name))
+		const bool bPopulated = bGlobal ? State && !State->bPopulationFailed && State->bGlobalPopulated
+			: PrepareZenShaderLibraryState(TargetPlatform);
+		if (!bPopulated)
 		{
 			LogCookerMessage(TEXT("Zen shader publication has no successfully populated library"),
 				EMessageSeverity::Error);
 			return;
 		}
+		check(State->Oplog); // The read that populated the library opened it.
+		IShaderLibraryOplog& Oplog = *State->Oplog;
 		TArray<FString>& PlatformSCLCSVPaths = OutSCLCSVPaths.FindOrAdd(FName(TargetPlatform->PlatformName()));
 		FString ErrorString;
 		TArray<FShaderLibraryPublicationSource> Sources;
@@ -2038,55 +3057,43 @@ void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPla
 			LogCookerMessage(TEXT("Missing effective shader publication metadata for a targeted format"), EMessageSeverity::Error);
 			return;
 		}
-		// Membership is resolved from what the writer committed. Skipped when the records would not be read.
-		TArray<FCommittedPackageRecord> CommittedRecords;
-		if (!State->bCommittedDescriptionsLoaded && Name != TEXT("Global"))
+		const FString CookRoot = FPaths::ConvertRelativePathToFull(
+			FCookInternalsAccess::GetSandboxDirectory(Cooker, TargetPlatform->PlatformName()));
+		// A path of the sandbox relative to the cooked platform directory, with forward slashes and no trailing slash.
+		auto TryMakeCookRootRelativePath = [&CookRoot](const FString& SandboxPath, FString& OutPath)
 		{
-			Writer->GetEntries([&CommittedRecords](TArrayView<const FPackageStoreEntryResource> /*Entries*/,
-				TArrayView<const IPackageStoreWriter::FOplogCookInfo> CookInfos)
-			{
-				CommittedRecords = CollectCommittedPackageRecords(CookInfos);
-			});
+			OutPath = FPaths::ConvertRelativePathToFull(SandboxPath);
+			const bool bInCookRoot = FPaths::MakePathRelativeTo(OutPath, *CookRoot) && !OutPath.StartsWith(TEXT(".."));
+			OutPath.ReplaceInline(TEXT("\\"), TEXT("/"));
+			OutPath.RemoveFromEnd(TEXT("/"));
+			return bInCookRoot && !OutPath.IsEmpty();
+		};
+		FString ProjectChunkDirectory;
+		if (!TryMakeCookRootRelativePath(ShaderCodeDir, ProjectChunkDirectory))
+		{
+			LogCookerMessage(FString::Printf(TEXT("Invalid cooked shader directory for %ls"), *Name), EMessageSeverity::Error);
+			return;
 		}
 		for (const FShaderLibraryPublicationSource& Source : Sources)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*Source.FormatName.ToString());
-			const FString Key = MakeZenShaderLibraryOpKey(Source.LibraryName, Source.FormatName);
-			TArray<FShaderHash> RuntimeMaps;
-			RuntimeMaps.Append(Source.CurrentGlobalMaps);
-			TMap<FName, FIoHash> Consumed;
-			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ResolveMembership);
-				if (!ResolveShaderLibraryMembership(*State, CommittedRecords, Source.LibraryName, Source.FormatName,
-					*Source.Reusable, RuntimeMaps, Consumed, ErrorString))
-				{
-					LogCookerMessage(FString::Printf(TEXT("Cannot publish shader library %ls: %ls"),
-						*Key, *ErrorString), EMessageSeverity::Error);
-					continue;
-				}
-			}
 			// Stage names are selectors. Derive their pak-relative destinations from the
 			// actual cooked content directories, including the DLC Plugins subpath.
 			FString ChunkCodeDir, ChunkMetaDataPath;
 			GetShaderLibraryPaths(TargetPlatform, ChunkCodeDir, ChunkMetaDataPath,
 				true /* bUseProjectDirForDLC */);
-			const FString CookRoot = FPaths::ConvertRelativePathToFull(
-				FCookInternalsAccess::GetSandboxDirectory(Cooker, TargetPlatform->PlatformName()));
 			bool bValidDestinations = true;
 			TArray<FString> Destinations;
 			Destinations.Reserve(Source.StageViews.Num());
 			for (const FShaderLibraryStageMetadata& Stage : Source.StageViews)
 			{
-				FString RelativePath = FPaths::ConvertRelativePathToFull(
-					(Stage.ChunkId == INDEX_NONE ? ShaderCodeDir : ChunkCodeDir) / Stage.Name);
+				FString RelativePath;
 				if (Stage.Name.IsEmpty() || FPaths::GetCleanFilename(Stage.Name) != Stage.Name ||
-					!FPaths::MakePathRelativeTo(RelativePath, *CookRoot) ||
-					RelativePath.StartsWith(TEXT("..")))
+					!TryMakeCookRootRelativePath((Stage.ChunkId == INDEX_NONE ? ShaderCodeDir : ChunkCodeDir) / Stage.Name, RelativePath))
 				{
 					bValidDestinations = false;
 					break;
 				}
-				RelativePath.ReplaceInline(TEXT("\\"), TEXT("/"));
 				Destinations.Add(TEXT("../../../") + RelativePath);
 			}
 			if (!bValidDestinations)
@@ -2095,10 +3102,60 @@ void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPla
 					*Name, *Source.FormatName.ToString()), EMessageSeverity::Error);
 				continue;
 			}
-			const FIoHash InputHash = HashShaderPublicationInputs(Source, RuntimeMaps, Consumed, Destinations);
+			// Global is one library op; the project's shaders are package libraries, and their index op holds the inputs.
+			if (!bGlobal)
+			{
+				const TMap<FString, TArray<FShaderLibraryMember>>& MembersByLibrary = State->MembersByFormat.FindChecked(Source.FormatName);
+				TMap<FString, FString> ChunkDirectories;
+				FString DirectoryError;
+				for (const TPair<FString, TArray<FShaderLibraryMember>>& Pair : MembersByLibrary)
+				{
+					const FString PluginName = GetPackageShaderLibraryPlugin(Source.LibraryName, Pair.Key);
+					FString Directory = ProjectChunkDirectory;
+					if (!PluginName.IsEmpty())
+					{
+						const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindEnabledPlugin(PluginName);
+						if (!Plugin)
+						{
+							DirectoryError = FString::Printf(TEXT("Shader library %ls is of plugin %ls, which is not enabled"), *Pair.Key, *PluginName);
+							break;
+						}
+						if (!TryMakeCookRootRelativePath(FCookInternalsAccess::ConvertToFullSandboxPath(Cooker, *Plugin->GetContentDir(),
+								true, TargetPlatform->PlatformName()), Directory))
+						{
+							DirectoryError = FString::Printf(TEXT("The content of plugin %ls of shader library %ls is not cooked into the cook directory"),
+								*PluginName, *Pair.Key);
+							break;
+						}
+					}
+					ChunkDirectories.Add(Pair.Key, MoveTemp(Directory));
+				}
+				if (!DirectoryError.IsEmpty())
+				{
+					LogCookerMessage(DirectoryError, EMessageSeverity::Error);
+					continue;
+				}
+				const FPackageLibraryPlan Plan = PlanPackageShaderLibraries(*State, Source, Destinations, ProjectChunkDirectory, ChunkDirectories, MembersByLibrary);
+				TMap<FIoHash, FCompositeBuffer> StoredResources;
+				if (Plan.NeedsStoredResources() && !GetShaderLibraryStoredResources(Name, Source.FormatName, StoredResources))
+				{
+					LogCookerMessage(FString::Printf(TEXT("No stored shaders for %s/%s"), *Name, *Source.FormatName.ToString()), EMessageSeverity::Error);
+					continue;
+				}
+				if (!PublishPackageShaderLibraries(*State, Oplog, Source, Destinations, ProjectChunkDirectory, ChunkDirectories, MembersByLibrary, Plan, StoredResources, ErrorString))
+				{
+					LogCookerMessage(FString::Printf(TEXT("Cannot publish shader libraries of %ls: %ls"), *Name, *ErrorString), EMessageSeverity::Error);
+					continue;
+				}
+				UE_LOGF(LogCook, Display, "Package libraries of %ls %ls: %d, built %d", *Name, *Source.FormatName.ToString(), Plan.Live.Num(), Plan.Dirty.Num());
+				continue;
+			}
+			const FString Key = MakeZenShaderLibraryOpKey(Name, Source.FormatName);
+			TArray<FShaderHash> RuntimeMaps;
+			RuntimeMaps.Append(Source.CurrentGlobalMaps);
+			const FIoHash InputHash = HashShaderPublicationInputs(HashShaderLibraryPublicationMetadata(Source), RuntimeMaps, Destinations, ProjectChunkDirectory);
 			const FCbObject* PublishedOp = State->PublishedOps.Find(Key);
-			if (PublishedOp && (*PublishedOp)["build"]["recipe"].AsUInt32() == ZenShaderLibraryInputRecipe &&
-				(*PublishedOp)["build"]["inputs"].AsHash() == InputHash)
+			if (IsShaderLibraryOpBuiltFrom(PublishedOp, InputHash))
 			{
 				TRACE_COUNTER_INCREMENT(ZenShaderPublicationInputHits);
 				continue;
@@ -2116,30 +3173,16 @@ void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPla
 			}
 			FZenShaderLibraryOutput Output = MovePreparedToZen(MoveTemp(Prepared));
 			Output.InputHash = InputHash;
+			Output.ChunkDirectory = ProjectChunkDirectory;
 			Output.RequiredRuntimeMaps = MoveTemp(RuntimeMaps);
-			Output.ConsumedPackageRecords = MoveTemp(Consumed);
 			const bool bRetire = Output.RequiredRuntimeMaps.IsEmpty() &&
 				Output.Reusable.Metadata.GetNumShaderMaps() == 0 &&
 				Output.Reusable.Metadata.GetNumShaders() == 0 && Output.StageViews.IsEmpty();
 			if (bRetire)
 			{
-				if (State->PublishedOps.Contains(Key))
+				if (PublishedOp && !RetireShaderLibraryOp(*State, Oplog, Key, ErrorString))
 				{
-					TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::RetireLibrary);
-					TRACE_COUNTER_INCREMENT(ZenShaderRetireAttempts);
-					const TIoStatusOr<uint64> Result = RetireCookOp(*Writer, Key);
-					if (Result.IsOk())
-					{
-						TRACE_COUNTER_INCREMENT(ZenShaderRetireSucceeded);
-						State->PublishedOps.Remove(Key);
-						State->PublishedConsumed.Remove(Key);
-					}
-					else { TRACE_COUNTER_INCREMENT(ZenShaderRetireFailed); }
-					if (!Result.IsOk())
-					{
-						LogCookerMessage(FString::Printf(TEXT("Cannot retire shader library %ls: %ls"), *Key, *Result.Status().ToString()),
-							EMessageSeverity::Error);
-					}
+					LogCookerMessage(ErrorString, EMessageSeverity::Error);
 				}
 				continue;
 			}
@@ -2152,24 +3195,9 @@ void UE::Cook::FShaderCooker::SaveShaderLibrary(const ITargetPlatform* TargetPla
 					*Key, *ErrorString), EMessageSeverity::Error);
 				continue;
 			}
-			if (!bUnchanged)
+			if (!bUnchanged && !AppendShaderLibraryOp(*State, Oplog, Key, MoveTemp(Operation), ErrorString))
 			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::AppendLibraryOp);
-				TRACE_COUNTER_INCREMENT(ZenShaderAppendAttempts);
-				const FCbObject PublishedBody = Operation.GetObject();
-				const TIoStatusOr<uint64> Result = Writer->AppendCookArtifact(MoveTemp(Operation));
-				if (Result.IsOk())
-				{
-					TRACE_COUNTER_INCREMENT(ZenShaderAppendSucceeded);
-					State->PublishedOps.Add(Key, PublishedBody);
-					State->PublishedConsumed.Add(Key, MoveTemp(Output.ConsumedPackageRecords));
-				}
-				else { TRACE_COUNTER_INCREMENT(ZenShaderAppendFailed); }
-				if (!Result.IsOk())
-				{
-					LogCookerMessage(FString::Printf(TEXT("Cannot append shader library %ls: %ls"), *Key, *Result.Status().ToString()),
-						EMessageSeverity::Error);
-				}
+				LogCookerMessage(ErrorString, EMessageSeverity::Error);
 			}
 		}
 		for (const FString& Item : PlatformSCLCSVPaths)
@@ -2677,17 +3705,30 @@ static bool TestShaderCookDescription(FAutomationTestBase& Test)
 		Result.FormatName = FName(TEXT("PCD3D_SM6-PCD3D_SM6"));
 		Result.ResourceHash.Hash = MapHash;
 		Result.Shaders = MoveTemp(Shaders);
+		Result.Uses.SetNum(Result.Shaders.Num());
 		return Result;
 	};
 	FShaderLibraryCaptureOutput Captured;
 	Captured.PackageName = FName(TEXT("/Game/ZenCookDescriptionFixture"));
 	Captured.Maps.Add(Map(TEXT("Lyra"), 200, {Descriptor(30, 0x31), Descriptor(10, 0x11)}));
 	Captured.Maps.Add(Map(TEXT("Global"), 100, {Descriptor(20, 0x21)}));
-	const FShaderLibraryCapturedMap DuplicateContribution = Captured.Maps[0];
-	Captured.Maps.Add(DuplicateContribution); // Repeated identical contribution is one published row.
+	Captured.Maps[0].Uses.SetNum(2);
+	Captured.Maps[0].Uses[0].Types = {5};
+	Captured.Maps[0].Uses[1].Types = {7};
+	Captured.Maps[0].Uses[1].PipelineUsage = EShaderPipelineUsageFlags::SupportsNullPixelShader;
+	Captured.Maps[0].Uses[1].PlatformHash.Size = 2;
+	Captured.Maps[0].Uses[1].PlatformHash.Bytes[0] = 0xAB;
+	FShaderLibraryCapturedMap DuplicateContribution = Captured.Maps[0];
+	DuplicateContribution.Uses[0].Types = {3};
+	DuplicateContribution.Uses[0].PipelineUsage = EShaderPipelineUsageFlags::SupportsNullPixelShader;
+	DuplicateContribution.Uses[0].PlatformHash.Size = 1; // Known where the other contribution does not know it.
+	DuplicateContribution.Uses[0].PlatformHash.Bytes[0] = 0x05;
+	DuplicateContribution.Uses[1].PlatformHash.Bytes[0] = 0x01; // Smaller than the other contribution's.
+	Captured.Maps.Add(DuplicateContribution); // A repeated contribution is one published row with the union of its uses.
 	const FCbObject Encoded = UE::Cook::SerializeShaderLibraryDescription(FShaderLibraryCaptureOutput(Captured));
 	FShaderLibraryCaptureOutput Reordered = Captured;
 	Reordered.Maps.Swap(0, 1);
+	Reordered.Maps.Swap(0, 2);
 	Test.TestTrue(TEXT("Description hash is canonical across map arrival order"),
 		Encoded.GetHash() == UE::Cook::SerializeShaderLibraryDescription(MoveTemp(Reordered)).GetHash());
 	FShaderLibraryCaptureOutput Parsed;
@@ -2706,6 +3747,18 @@ static bool TestShaderCookDescription(FAutomationTestBase& Test)
 		Test.TestEqual(TEXT("Second semantic shader slot follows first"), Parsed.Maps[1].Shaders[1].ShaderHash.Hash, uint64(10));
 		Test.TestTrue(TEXT("Selected original resource identity roundtrips"),
 			Parsed.Maps[1].Shaders[0].RawHash == Captured.Maps[0].Shaders[0].RawHash);
+		Test.TestEqual(TEXT("A map without recorded uses reads as one default use per shader"), Parsed.Maps[0].Uses.Num(), 1);
+		if (Test.TestEqual(TEXT("Uses follow the shaders"), Parsed.Maps[1].Uses.Num(), 2))
+		{
+			Test.TestTrue(TEXT("Repeated contributions union their shader types"), Parsed.Maps[1].Uses[0].Types == TArray<uint64>({3, 5}));
+			Test.TestTrue(TEXT("Repeated contributions combine their pipeline usage"),
+				Parsed.Maps[1].Uses[0].PipelineUsage == EShaderPipelineUsageFlags::SupportsNullPixelShader);
+			Test.TestTrue(TEXT("Shader types roundtrip"), Parsed.Maps[1].Uses[1].Types == TArray<uint64>({7}));
+			Test.TestTrue(TEXT("Of two known platform hashes the smaller is kept"), Parsed.Maps[1].Uses[1].PlatformHash.Size == 2
+				&& Parsed.Maps[1].Uses[1].PlatformHash.Bytes[0] == 0x01);
+			Test.TestTrue(TEXT("A known platform hash wins over an unknown one"), Parsed.Maps[1].Uses[0].PlatformHash.Size == 1
+				&& Parsed.Maps[1].Uses[0].PlatformHash.Bytes[0] == 0x05);
+		}
 	}
 	Test.TestEqual(TEXT("Map hash projection uses canonical unique rows"),
 		UE::Cook::GetShaderLibraryDescriptionMapHashes(Parsed).Num(), 2);
@@ -2735,6 +3788,80 @@ static bool TestShaderCookDescription(FAutomationTestBase& Test)
 	Test.TestFalse(TEXT("Unsupported description schema is rejected"),
 		UE::Cook::ParseShaderLibraryDescription(InvalidVersion.Save().AsObject(), Parsed));
 
+	// One shader map with one shader, column by column, so that each column can be damaged on its own.
+	struct FColumns
+	{
+		TArray<uint8> Hashes, RawHashes, UncompressedSizes, CompressedSizes, Frequencies, Usages, Types, PlatformHashes;
+		bool bPlatformHashes = true;
+	};
+	FColumns Valid;
+	Valid.Hashes.Init(1, 8);
+	Valid.RawHashes.Init(2, 20);
+	Valid.UncompressedSizes.Init(3, 4);
+	Valid.CompressedSizes.Init(4, 4);
+	Valid.Frequencies = {uint8(SF_Vertex)};
+	Valid.Usages = {0};
+	Valid.Types = {2, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0};
+	Valid.PlatformHashes = {2, 0xAA, 0xBB};
+	auto ParsesColumns = [&Test, &Captured](const FColumns& Columns)
+	{
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer << "version" << UE::Cook::ShaderLibraryDescriptionVersion;
+		Writer << "package" << Captured.PackageName.ToString();
+		Writer.BeginArray("maps");
+		Writer.BeginObject();
+		Writer << "library" << FString(TEXT("Lyra"));
+		Writer << "format" << FString(TEXT("PCD3D_SM6-PCD3D_SM6"));
+		Writer << "maphash" << uint64(1);
+		Writer.AddBinary("hashes", MakeMemoryView(Columns.Hashes));
+		Writer.AddBinary("rawhashes", MakeMemoryView(Columns.RawHashes));
+		Writer.AddBinary("usizes", MakeMemoryView(Columns.UncompressedSizes));
+		Writer.AddBinary("csizes", MakeMemoryView(Columns.CompressedSizes));
+		Writer.AddBinary("frequencies", MakeMemoryView(Columns.Frequencies));
+		Writer.AddBinary("usages", MakeMemoryView(Columns.Usages));
+		Writer.AddBinary("types", MakeMemoryView(Columns.Types));
+		if (Columns.bPlatformHashes)
+		{
+			Writer.AddBinary("platformhashes", MakeMemoryView(Columns.PlatformHashes));
+		}
+		Writer.EndObject();
+		Writer.EndArray();
+		Writer.EndObject();
+		FShaderLibraryCaptureOutput Result;
+		Result.PackageName = FName(TEXT("/Game/NotReset"));
+		const bool bParsed = UE::Cook::ParseShaderLibraryDescription(Writer.Save().AsObject(), Result);
+		Test.TestTrue(TEXT("A rejected description leaves the output empty"), bParsed || (Result.Maps.IsEmpty() && Result.PackageName.IsNone()));
+		return bParsed;
+	};
+	Test.TestTrue(TEXT("Hand-packed columns parse"), ParsesColumns(Valid));
+	FColumns Damaged = Valid;
+	Damaged.bPlatformHashes = false;
+	Test.TestTrue(TEXT("Platform hashes are optional"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.Hashes.Pop();
+	Test.TestFalse(TEXT("A truncated shader hash is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.RawHashes.Pop();
+	Test.TestFalse(TEXT("A short column is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.UncompressedSizes.Add(0);
+	Test.TestFalse(TEXT("A long column is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.RawHashes.Init(0, 20);
+	Test.TestFalse(TEXT("A zero raw hash is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.CompressedSizes.Init(0, 4);
+	Test.TestFalse(TEXT("A zero compressed size is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.Frequencies = {uint8(SF_NumFrequencies)};
+	Test.TestFalse(TEXT("An unknown frequency is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.Types[0] = 3;
+	Test.TestFalse(TEXT("A shader type count past the end is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.Types[2] = 7;
+	Test.TestFalse(TEXT("Unsorted shader types are rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.Types[2] = 6;
+	Test.TestFalse(TEXT("Repeated shader types are rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.PlatformHashes = {17};
+	Damaged.PlatformHashes.AddZeroed(17);
+	Test.TestFalse(TEXT("An oversized platform hash is rejected"), ParsesColumns(Damaged));
+	Damaged = Valid; Damaged.PlatformHashes.Pop();
+	Test.TestFalse(TEXT("A truncated platform hash is rejected"), ParsesColumns(Damaged));
+
 	// The begin/take handoff is keyed by the actual cook context and clears on take.
 	ITargetPlatform* Platform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 	if (!Test.TestTrue(TEXT("Running target platform is required for capture lifecycle checks"), Platform != nullptr))
@@ -2754,384 +3881,700 @@ static bool TestShaderCookDescription(FAutomationTestBase& Test)
 }
 
 
-static bool TestRetainedShaderConsumption(FAutomationTestBase& Test)
+static bool TestShaderDescriptionReuse(FAutomationTestBase& Test)
 {
 	using namespace UE::Cook;
-	const FName PackageName(TEXT("/Game/RetainedShaderProducer"));
-	FShaderHash MapHash;
-	MapHash.Hash = 123;
-	const uint8 OldByte = 1, NewByte = 2;
-	const FIoHash PublishedHash = FIoHash::HashBuffer(&OldByte, sizeof(OldByte));
-	const FIoHash ChangedHash = FIoHash::HashBuffer(&NewByte, sizeof(NewByte));
-	FZenShaderCookState::FTarget State;
-	TArray<UE::Cook::FCommittedPackageRecord> Records;
-	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), true);
-	Test.TestTrue(TEXT("Diagnostic save explicitly retains the committed output"),
-		State.PackagesRetainedByWriter.Contains(PackageName));
-	Test.TestFalse(TEXT("Diagnostic capture is not accepted as written"),
-		State.AcceptedPackageDescriptions.Contains(PackageName));
-	RecordShaderLibrarySaveResult(State, PackageName, PublishedHash, false);
-	Test.TestFalse(TEXT("Writing retry clears the retained-output state"),
-		State.PackagesRetainedByWriter.Contains(PackageName));
-	Test.TestTrue(TEXT("Writing retry records its accepted description"),
-		State.AcceptedPackageDescriptions.FindRef(PackageName) == PublishedHash);
-	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), true);
-	Test.TestFalse(TEXT("Later diagnostic save clears the prior accepted description"),
-		State.AcceptedPackageDescriptions.Contains(PackageName));
-	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), false);
-	Test.TestFalse(TEXT("Failure or missing capture clears the retained-output state"),
-		State.PackagesRetainedByWriter.Contains(PackageName));
-	Test.TestFalse(TEXT("Missing capture is not an accepted save"),
-		State.AcceptedPackageDescriptions.Contains(PackageName));
-	// No description/body requests should be issued for an unreferenced package.
-	State.Client = MakeUnique<UE::FZenStoreHttpClient>(TEXT("127.0.0.1"), 1);
-	FZenShaderLibraryOutput Output;
-	Output.LibraryName = TEXT("RetainedLibrary");
-	Output.FormatName = FName(TEXT("PCD3D_SM6-PCD3D_SM6"));
-	const FString Key = MakeZenShaderLibraryOpKey(Output.LibraryName, Output.FormatName);
-	State.PublishedConsumed.FindOrAdd(Key).Add(PackageName, PublishedHash);
-	State.PackageReferences.Add(PackageName, {});
-	Output.Reusable.Metadata.GetShaderMapAssetAssociations().FindOrAddAsset(PackageName, MapHash);
-
-	const FIoHash NoDescriptionHash = GetNoShaderLibraryDescriptionHash();
-	const auto Resolve = [&](const FIoHash& CommittedHash, bool bExpectNoDescription = false)
+	const FString Base(TEXT("ReuseFixture"));
+	const FString Library = Base + TEXT("/PluginA");
+	const FString OtherLibrary = Base + TEXT("/PluginB");
+	const FName FormatA(TEXT("FormatA-PlatformA"));
+	const FName FormatB(TEXT("FormatB-PlatformB"));
+	const FName PackageName(TEXT("/PluginA/Material"));
+	const FIoHash Hash = FIoHash::HashBuffer("description", 11);
+	const FIoHash OtherHash = FIoHash::HashBuffer("other", 5);
+	FShaderLibraryCaptureOutput Description;
+	Description.PackageName = PackageName;
+	for (FName Format : { FormatA, FormatB })
 	{
-		// A package that committed no shader maps has no description. A record without a package reference is ignored.
-		Records = {
-			{FName(PackageName.ToString().ToLower()), CommittedHash.IsZero() ? NoDescriptionHash : CommittedHash},
-			{FName(TEXT("/game/unreferenced")), CommittedHash}};
-		State.bCommittedDescriptionsLoaded = false;
-		Output.ConsumedPackageRecords.Reset();
-		FString Error;
-		Test.TestTrue(TEXT("Retained publication resolves"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-		if (!Error.IsEmpty()) { Test.AddError(Error); }
-		if (bExpectNoDescription)
-		{
-			Test.TestTrue(TEXT("Package without shader maps has no stored capture"), State.CommittedDescriptions.IsEmpty());
-			Test.TestTrue(TEXT("Op without a description commits the no-description identity"),
-				State.CommittedDescriptionHashes.FindRef(PackageName) == CommittedHash);
-			Test.TestTrue(TEXT("Package without shader maps is not a consumed input"), Output.ConsumedPackageRecords.IsEmpty());
-		}
-		else
-		{
-			Test.TestTrue(TEXT("No retained description was fetched"), State.CommittedDescriptions.IsEmpty());
-		}
+		FShaderLibraryCapturedMap& Map = Description.Maps.AddDefaulted_GetRef();
+		Map.LibraryName = Base;
+		Map.FormatName = Format;
+	}
+	FZenShaderCookState::FTarget State;
+	State.PackagesWithShaderMaps.Add(PackageName);
+	auto Reusable = [&](const FString& PackageLibrary)
+	{
+		return IsPackagePublishedAsCommitted(State, PackageName, &Description, Hash, Base, PackageLibrary);
 	};
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Partial cook preserves the consumed version needed by the next cook"),
-		Output.ConsumedPackageRecords.FindRef(PackageName) == PublishedHash);
-	Test.TestTrue(TEXT("Unreferenced package adds no runtime membership"), Output.RequiredRuntimeMaps.IsEmpty());
-	State.PublishedConsumed.FindChecked(Key) = Output.ConsumedPackageRecords;
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Repeated partial cooks preserve the same version"),
-		Output.ConsumedPackageRecords.FindRef(PackageName) == PublishedHash);
+	Test.TestFalse(TEXT("A package that no library published is saved again"), Reusable(Library));
+	State.PublishedPackages.Add(FormatA).Add(PackageName, { Hash, Library });
+	Test.TestFalse(TEXT("A package that one of its formats did not publish is saved again"), Reusable(Library));
+	State.PublishedPackages.Add(FormatB).Add(PackageName, { Hash, Library });
+	Test.TestTrue(TEXT("A package that every format published as committed is reused"), Reusable(Library));
+	Test.TestFalse(TEXT("A package that belongs to another library now is saved again"), Reusable(OtherLibrary));
+	State.PublishedPackages.FindChecked(FormatB).Add(PackageName, { OtherHash, Library });
+	Test.TestFalse(TEXT("A package that a format published with another description is saved again"), Reusable(Library));
 
-	State.PackageReferences.FindChecked(PackageName) = {EPackageReferenceType::Cook, true};
+	// A package that committed no description.
+	const FName ShaderFree(TEXT("/PluginA/Texture"));
+	Test.TestTrue(TEXT("A package without shader maps that nothing published is reused"),
+		IsPackagePublishedAsCommitted(State, ShaderFree, nullptr, FIoHash(), Base, Library));
+	State.PublishedPackages.FindChecked(FormatA).Add(ShaderFree, { OtherHash, Library });
+	Test.TestFalse(TEXT("A package without a description that a library still publishes is saved again"),
+		IsPackagePublishedAsCommitted(State, ShaderFree, nullptr, FIoHash(), Base, Library));
+	Test.TestFalse(TEXT("A package that the writer holds shader maps for and that committed no description is saved again"),
+		IsPackagePublishedAsCommitted(State, PackageName, nullptr, FIoHash(), Base, Library));
+	return true;
+}
+
+static bool TestShaderLibrarySaveAndCommitResults(FAutomationTestBase& Test)
+{
+	using namespace UE::Cook;
+	const FName PackageName(TEXT("/Game/SaveResultPackage"));
+	const uint8 Byte = 1;
+	const FIoHash DescriptionHash = FIoHash::HashBuffer(&Byte, sizeof(Byte));
+	FZenShaderCookState::FTarget State;
+	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), true /* bRetainedByWriter */);
+	Test.TestTrue(TEXT("Diagnostic save explicitly retains the committed output"), State.PackagesRetainedByWriter.Contains(PackageName));
+	Test.TestFalse(TEXT("Diagnostic capture is not accepted as written"), State.AcceptedPackageDescriptions.Contains(PackageName));
+	RecordShaderLibrarySaveResult(State, PackageName, DescriptionHash, false /* bRetainedByWriter */);
+	Test.TestFalse(TEXT("Writing retry clears the retained-output state"), State.PackagesRetainedByWriter.Contains(PackageName));
+	Test.TestTrue(TEXT("Writing retry records its accepted description"), State.AcceptedPackageDescriptions.FindRef(PackageName) == DescriptionHash);
+	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), true /* bRetainedByWriter */);
+	Test.TestFalse(TEXT("Later diagnostic save clears the prior accepted description"), State.AcceptedPackageDescriptions.Contains(PackageName));
+	RecordShaderLibrarySaveResult(State, PackageName, FIoHash(), false /* bRetainedByWriter */);
+	Test.TestFalse(TEXT("Failure or missing capture clears the retained-output state"), State.PackagesRetainedByWriter.Contains(PackageName));
+	Test.TestFalse(TEXT("Missing capture is not an accepted save"), State.AcceptedPackageDescriptions.Contains(PackageName));
+
+	State.PackageReferences.Add(PackageName, { EPackageReferenceType::Cook, true /* bCurrent */ });
+	ApplyShaderLibraryCommitResult(State, PackageName, ECookResult::Succeeded);
+	Test.TestTrue(TEXT("A succeeded commit keeps the reference"), State.PackageReferences.FindChecked(PackageName).Type == EPackageReferenceType::Cook
+		&& State.PackageReferences.FindChecked(PackageName).bCurrent && State.FailedCurrentPackages.IsEmpty());
 	ApplyShaderLibraryCommitResult(State, PackageName, ECookResult::NotAttempted);
 	Test.TestTrue(TEXT("Build-only commit is not a required shader reference"),
 		State.PackageReferences.FindChecked(PackageName).Type == EPackageReferenceType::Unreferenced);
-	Test.TestFalse(TEXT("Build-only commit has no current accepted shader save"),
-		State.PackageReferences.FindChecked(PackageName).bCurrent);
+	Test.TestFalse(TEXT("Build-only commit has no current accepted shader save"), State.PackageReferences.FindChecked(PackageName).bCurrent);
 	Test.TestFalse(TEXT("Build-only commit is not a failed shader save"), State.FailedCurrentPackages.Contains(PackageName));
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Skipped build-only input preserves a surviving committed shader identity"),
-		Output.ConsumedPackageRecords.FindRef(PackageName) == PublishedHash);
-	Resolve(FIoHash());
-	Test.TestTrue(TEXT("Build-only empty op replacement drops the previous consumed identity"), Output.ConsumedPackageRecords.IsEmpty());
-	State.PublishedConsumed.FindChecked(Key).Reset();
-	Resolve(FIoHash());
-	Test.TestTrue(TEXT("New build-only empty op is not required to provide a shader description"), Output.ConsumedPackageRecords.IsEmpty());
-	State.PublishedConsumed.FindChecked(Key).Add(PackageName, PublishedHash);
-
-	Resolve(ChangedHash);
-	Test.TestTrue(TEXT("Newer but unincorporated description is not certified"), Output.ConsumedPackageRecords.IsEmpty());
-	Resolve(FIoHash());
-	Test.TestTrue(TEXT("Missing description is not certified"), Output.ConsumedPackageRecords.IsEmpty());
 	ApplyShaderLibraryCommitResult(State, PackageName, ECookResult::Failed);
-	Test.TestTrue(TEXT("Actual failed shader save remains rejected"), State.FailedCurrentPackages.Contains(PackageName));
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Failed replacement does not retain consumption"), Output.ConsumedPackageRecords.IsEmpty());
-	State.FailedCurrentPackages.Reset();
-	State.PackageReferences.FindChecked(PackageName).bCurrent = true;
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Current replacement must use the accepted-save path"), Output.ConsumedPackageRecords.IsEmpty());
-	State.PackageReferences.FindChecked(PackageName).bCurrent = false;
-	State.PackageReferences.Remove(PackageName);
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Removed package does not retain consumption"), Output.ConsumedPackageRecords.IsEmpty());
-	State.PackageReferences.Add(PackageName, {});
-	Output.Reusable.Metadata.GetShaderMapAssetAssociations().RemoveAsset(PackageName);
-	Resolve(PublishedHash);
-	Test.TestTrue(TEXT("Pruned contribution does not retain consumption"), Output.ConsumedPackageRecords.IsEmpty());
-
-	State.PackageReferences.FindChecked(PackageName) = {EPackageReferenceType::Stage, false};
-	Resolve(NoDescriptionHash, true);
-	Test.TestTrue(TEXT("Retained package that lost its shader maps adds no runtime maps"), Output.RequiredRuntimeMaps.IsEmpty());
-	State.PackageReferences.FindChecked(PackageName).Type = EPackageReferenceType::Cook;
-	Resolve(NoDescriptionHash, true);
-	State.PublishedConsumed.FindChecked(Key).Reset();
-	Resolve(NoDescriptionHash, true);
-	Test.TestTrue(TEXT("New package without shader maps does not become a library contributor"), Output.ConsumedPackageRecords.IsEmpty());
-	State.PublishedConsumed.FindChecked(Key).Add(PackageName, PublishedHash);
-	State.PackageReferences.FindChecked(PackageName).Type = EPackageReferenceType::Stage;
-	State.PackageReferences.FindChecked(PackageName).bCurrent = true;
-	State.AcceptedPackageDescriptions.Add(PackageName, NoDescriptionHash);
-	Resolve(NoDescriptionHash, true);
-	State.PackageReferences.FindChecked(PackageName) = {EPackageReferenceType::Cook, true};
-	ApplyShaderLibraryCommitResult(State, PackageName, ECookResult::Succeeded);
-	Test.TestTrue(TEXT("Succeeded cook-only demotion remains a required shader reference"),
-		State.PackageReferences.FindChecked(PackageName).Type == EPackageReferenceType::Cook
-		&& State.PackageReferences.FindChecked(PackageName).bCurrent);
-	Resolve(NoDescriptionHash, true);
-	Test.TestTrue(TEXT("Succeeded cook-only demotion adds no runtime shader maps"), Output.RequiredRuntimeMaps.IsEmpty());
-	State.AcceptedPackageDescriptions.Remove(PackageName);
-	State.bCommittedDescriptionsLoaded = false;
-	FString MissingCookRecordError;
-	Test.TestFalse(TEXT("Succeeded cook-only demotion still requires an accepted shader record"),
-		LoadCommittedShaderDescriptions(State, Records, MissingCookRecordError));
-	State.AcceptedPackageDescriptions.Add(PackageName, NoDescriptionHash);
-	State.FailedCurrentPackages.Add(PackageName);
-	State.bCommittedDescriptionsLoaded = false;
-	Output.ConsumedPackageRecords.Reset();
-	FString FailedSaveError;
-	Test.TestFalse(TEXT("Failed save that lost its shader maps is rejected"),
-		ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, FailedSaveError));
-	Test.TestTrue(TEXT("Failed save has no stored capture"), State.CommittedDescriptions.IsEmpty());
-	Test.TestTrue(TEXT("Failed save does not retain consumption"), Output.ConsumedPackageRecords.IsEmpty());
-	State.FailedCurrentPackages.Reset();
-
-	// Committed records must still match the current accepted save.
-	State.PackageReferences.FindChecked(PackageName) = {EPackageReferenceType::Stage, true};
-	State.AcceptedPackageDescriptions.Add(PackageName, ChangedHash);
-	State.bCommittedDescriptionsLoaded = false;
-	FString Error;
-	Test.TestFalse(TEXT("Committed record rejects a mismatching accepted save"), LoadCommittedShaderDescriptions(State, Records, Error));
-	Test.TestTrue(TEXT("Mismatch identifies the accepted-save failure"), Error.Contains(TEXT("differs from accepted save")));
-	Records.Reset();
-	State.bCommittedDescriptionsLoaded = false;
-	Error.Reset();
-	Test.TestFalse(TEXT("Absent committed record rejects a current save"), LoadCommittedShaderDescriptions(State, Records, Error));
-	Test.TestTrue(TEXT("Absent record identifies missing commitment"), Error.Contains(TEXT("no matching accepted shader record")));
+	Test.TestTrue(TEXT("A failed save is recorded as failed"), State.FailedCurrentPackages.Contains(PackageName));
 	return true;
 }
 
-static bool TestAvailableShaderDescriptions(FAutomationTestBase& Test)
+/**
+ * An oplog in memory that keeps an attachment only while an op names it, as a store with garbage collection does.
+ * An op that names an attachment which the oplog does not hold and the op does not bring is refused.
+ */
+class FTestShaderLibraryOplog final : public UE::Cook::IShaderLibraryOplog
 {
-	using namespace UE::Cook;
-	const FName Package(TEXT("/Game/AvailableShaderProducer"));
-	FShaderLibraryCaptureOutput Capture;
-	Capture.PackageName = Package;
-	FShaderLibraryCapturedMap& Map = Capture.Maps.AddDefaulted_GetRef();
-	Map.LibraryName = TEXT("AvailableLibrary");
-	Map.FormatName = FName(TEXT("PCD3D_SM6-PCD3D_SM6"));
-	Map.ResourceHash.Hash = 123;
-	for (uint64 Hash : {uint64(30), uint64(10)})
+public:
+	TMap<FString, FCbObject> Ops;
+	TMap<FIoHash, FSharedBuffer> Attachments;
+	/** Attachments that ops outside the fixture name: the shader descriptions of package ops. */
+	TSet<FIoHash> Pinned;
+	/** The number of appends that succeed before every further one fails. Negative: none fails. */
+	int32 AppendsBeforeFailure = INDEX_NONE;
+	int32 NumAppends = 0;
+
+	virtual bool GetOps(TConstArrayView<FString> Keys, FStringView /*Fields*/, TArray<FCbObject>& OutOps) override
 	{
-		FShaderLibraryResourceDescriptor& Shader = Map.Shaders.AddDefaulted_GetRef();
-		Shader.ShaderHash.Hash = Hash;
-		Shader.RawHash = FIoHash::HashBuffer(&Hash, sizeof(Hash));
-		Shader.CompressedSize = Shader.UncompressedSize = 4;
-		Shader.Frequency = SF_Vertex;
-	}
-	const FCbObject Encoded = SerializeShaderLibraryDescription(FShaderLibraryCaptureOutput(Capture));
-	const FIoHash Hash = Encoded.GetHash();
-	FShaderLibraryCaptureOutput Parsed;
-	if (!Test.TestTrue(TEXT("Available: candidate is a valid parsed description"), ParseShaderLibraryDescription(Encoded, Parsed)))
-	{
-		return false;
-	}
-	const FIoHash NoDescriptionHash = GetNoShaderLibraryDescriptionHash();
-	Test.AddExpectedMessagePlain(TEXT("Zen project 'UnavailableShaderDescriptionFixture' creation FAILED:"),
-		ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
-	const auto MakeUnavailableClient = [&Test]()
-	{
-		auto Client = MakeUnique<UE::FZenStoreHttpClient>(TEXT("127.0.0.1"), 1);
-		// Establish the request paths even though the endpoint is unavailable. A bare client has no RPC route.
-		Test.TestFalse(TEXT("Available: fixture endpoint is unavailable"),
-			Client->TryCreateProject(TEXT("UnavailableShaderDescriptionFixture"), TEXT(""), TEXT("Fixture"),
-				TEXT(""), TEXT(""), TEXT(""), TEXT("")));
-		return Client;
-	};
-	FZenShaderCookState::FTarget State;
-	TArray<UE::Cook::FCommittedPackageRecord> Records;
-	State.Client = MakeUnavailableClient();
-	FZenShaderLibraryOutput Output;
-	Output.LibraryName = Map.LibraryName;
-	Output.FormatName = Map.FormatName;
-	const FString Key = MakeZenShaderLibraryOpKey(Output.LibraryName, Output.FormatName);
-	FSerializedShaderArchive& Archive = Output.Reusable.Metadata;
-	for (const FShaderLibraryResourceDescriptor& Shader : Map.Shaders)
-	{
-		int32 Index = INDEX_NONE;
-		Archive.FindOrAddShader(Shader.ShaderHash, Index);
-	}
-	Archive.ShaderMapHashes.Add(Map.ResourceHash);
-	Archive.ShaderMapHashTable.Add(GetTypeHash(Map.ResourceHash), 0);
-	FShaderMapEntry& Entry = Archive.ShaderMapEntries.AddDefaulted_GetRef();
-	Entry.ShaderIndicesOffset = 0;
-	Entry.NumShaders = 2;
-	Archive.ShaderIndices = {0, 1};
-	Archive.GetShaderMapAssetAssociations().FindOrAddAsset(Package, Map.ResourceHash);
-	Archive.Finalize();
-	State.PublishedConsumed.FindOrAdd(Key).Add(Package, Hash);
-	const auto Prepare = [&](EPackageReferenceType Type, bool bCurrent, const FIoHash& CommittedHash)
-	{
-		State.PackageReferences.Reset();
-		State.PackageReferences.Add(Package, {Type, bCurrent});
-		State.AcceptedPackageDescriptions.Reset();
-		if (bCurrent) { State.AcceptedPackageDescriptions.Add(Package, CommittedHash); }
-		State.FailedCurrentPackages.Reset();
-		State.AvailableDescriptions.Reset();
-		State.AvailableDescriptions.Add(Package, {Hash, FShaderLibraryCaptureOutput(Parsed)});
-		State.bCommittedDescriptionsLoaded = false;
-		Output.RequiredRuntimeMaps.Reset();
-		Output.ConsumedPackageRecords.Reset();
-		Records = {
-			{FName(Package.ToString().ToLower()), CommittedHash.IsZero() ? NoDescriptionHash : CommittedHash}};
-	};
-	// Both reference transitions and a same-description current save retain the full membership guard.
-	for (EPackageReferenceType Type : {EPackageReferenceType::Stage, EPackageReferenceType::Cook, EPackageReferenceType::Stage})
-	{
-		for (bool bCurrent : {false, true})
+		OutOps.Reset();
+		for (const FString& Key : Keys)
 		{
-			Prepare(Type, bCurrent, Hash);
-			const FShaderLibraryCapturedMap* OriginalMaps = State.AvailableDescriptions.FindChecked(Package).Capture.Maps.GetData();
-			FString Error;
-			Test.TestTrue(TEXT("Available: exact retained/current body resolves without HTTP"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-			Test.TestTrue(TEXT("Available: consumed candidate is removed"), State.AvailableDescriptions.IsEmpty());
-			Test.TestEqual(TEXT("Available: runtime requirement follows reference type"), Output.RequiredRuntimeMaps.Num(), Type == EPackageReferenceType::Stage ? 1 : 0);
-			Test.TestTrue(TEXT("Available: exact description is consumed"), Output.ConsumedPackageRecords.FindRef(Package) == Hash);
-			if (const FShaderLibraryCaptureOutput* Committed = State.CommittedDescriptions.Find(Package))
+			OutOps.Add(Ops.FindRef(Key));
+		}
+		return true;
+	}
+
+	virtual void ReadAttachments(TConstArrayView<FIoHash> RawHashes,
+		TFunctionRef<void(const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)> Callback) override
+	{
+		for (const FIoHash& RawHash : RawHashes)
+		{
+			if (const FSharedBuffer* Bytes = Attachments.Find(RawHash))
 			{
-				Test.TestTrue(TEXT("Available: parsed map storage is moved, not copied"), Committed->Maps.GetData() == OriginalMaps);
-				Test.TestEqual(TEXT("Available: capture preserves original spelling"), Committed->PackageName.ToString(), Package.ToString());
+				Callback(RawHash, FIoBuffer(FIoBuffer::Clone, Bytes->GetData(), Bytes->GetSize()));
 			}
-			else { Test.AddError(TEXT("Available: committed description missing")); }
-			for (const auto& Pair : Output.ConsumedPackageRecords)
+			else
 			{
-				Test.TestEqual(TEXT("Available: consumed key remains normalized"), Pair.Key.ToString(), Package.ToString().ToLower());
+				Callback(RawHash, FIoStatus(EIoErrorCode::NotFound));
 			}
 		}
 	}
-	const FName PeerPackage(TEXT("/Game/AvailableShaderPeer"));
-	FShaderLibraryCaptureOutput PeerCapture = Parsed;
-	PeerCapture.PackageName = PeerPackage;
-	const FIoHash PeerHash = SerializeShaderLibraryDescription(FShaderLibraryCaptureOutput(PeerCapture)).GetHash();
-	Archive.GetShaderMapAssetAssociations().FindOrAddAsset(PeerPackage, Map.ResourceHash);
-	for (bool bRemoveFirstOwner : {false, true})
+
+	virtual FIoStatus AppendOp(FCbPackage&& Op) override
 	{
-		Prepare(EPackageReferenceType::Stage, false, Hash);
-		State.PackageReferences.Add(PeerPackage, {EPackageReferenceType::Stage, false});
-		State.AvailableDescriptions.Add(PeerPackage, {PeerHash, FShaderLibraryCaptureOutput(PeerCapture)});
-		if (bRemoveFirstOwner) { State.PackageReferences.Remove(Package); }
-		Records = {
-			{FName(Package.ToString().ToLower()), Hash},
-			{FName(PeerPackage.ToString().ToLower()), PeerHash}};
-		FString Error;
-		Test.TestTrue(TEXT("Available: shared map survives removal of one owner"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-		Test.TestEqual(TEXT("Available: shared runtime membership retains each referenced contribution"),
-			Output.RequiredRuntimeMaps.Num(), bRemoveFirstOwner ? 1 : 2);
-		Test.TestTrue(TEXT("Available: remaining owner still requires the shared map"), Output.RequiredRuntimeMaps.Contains(Map.ResourceHash));
-		Test.TestEqual(TEXT("Available: only referenced owners are consumed"), Output.ConsumedPackageRecords.Num(), bRemoveFirstOwner ? 1 : 2);
+		if (AppendsBeforeFailure >= 0 && NumAppends >= AppendsBeforeFailure)
+		{
+			return FIoStatus(EIoErrorCode::WriteError, TEXT("The fixture stopped the cook"));
+		}
+		TMap<FIoHash, FSharedBuffer> Brought;
+		for (const FCbAttachment& Attachment : Op.GetAttachments())
+		{
+			if (!Attachment.IsCompressedBinary())
+			{
+				return FIoStatus(EIoErrorCode::WriteError, TEXT("The fixture takes compressed attachments only"));
+			}
+			Brought.Add(Attachment.GetHash(), Attachment.AsCompressedBinary().Decompress());
+		}
+		bool bMissing = false;
+		Op.GetObject().IterateAttachments([&](FCbFieldView Field)
+			{
+				bMissing |= !Brought.Contains(Field.AsAttachment()) && !Attachments.Contains(Field.AsAttachment());
+			});
+		if (bMissing)
+		{
+			return FIoStatus(EIoErrorCode::WriteError, TEXT("The op names an attachment that the oplog does not hold"));
+		}
+		Attachments.Append(MoveTemp(Brought));
+		Ops.Add(FString(Op.GetObject()["key"].AsString()), Op.GetObject());
+		++NumAppends;
+		return FIoStatus::Ok;
 	}
-	Prepare(EPackageReferenceType::Stage, false, Hash);
-	Archive.ShaderIndices.Swap(0, 1);
-	FString Error;
-	Test.TestFalse(TEXT("Available: reuse does not bypass ordered membership"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-	Test.TestTrue(TEXT("Available: ordered membership reports the failure"), Error.Contains(TEXT("different ordered shader members")));
-	Archive.ShaderIndices.Swap(0, 1);
-	for (bool bRemove : {false, true})
+
+	/** Drops every attachment that no op names. */
+	void CollectGarbage()
 	{
-		Prepare(EPackageReferenceType::Unreferenced, false, Hash);
-		if (bRemove) { State.PackageReferences.Reset(); }
-		Error.Reset();
-		Test.TestTrue(TEXT("Available: removed/unreferenced package resolves"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-		Test.TestTrue(TEXT("Available: no resurrected description or runtime maps"), State.CommittedDescriptions.IsEmpty() && Output.RequiredRuntimeMaps.IsEmpty());
-		Test.TestEqual(TEXT("Available: unneeded candidate remains provisional"), State.AvailableDescriptions.Num(), 1);
+		const TSet<FIoHash> Named = GetNamedAttachments();
+		for (auto It = Attachments.CreateIterator(); It; ++It)
+		{
+			if (!Named.Contains(It.Key()))
+			{
+				It.RemoveCurrent();
+			}
+		}
 	}
-	Prepare(EPackageReferenceType::Stage, true, NoDescriptionHash);
-	Error.Reset();
-	Test.TestTrue(TEXT("Available: package that lost its shader maps resolves without a description"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-	Test.TestTrue(TEXT("Available: package that lost its shader maps leaves the consumed records"), Output.ConsumedPackageRecords.IsEmpty() && Output.RequiredRuntimeMaps.IsEmpty());
-	for (int32 Failure = 0; Failure < 5; ++Failure)
+
+	TSet<FIoHash> GetNamedAttachments() const
 	{
-		Prepare(EPackageReferenceType::Stage, true, Failure == 1 ? FIoHash() : Hash);
-		if (Failure == 0) { State.AcceptedPackageDescriptions[Package] = NoDescriptionHash; }
-		if (Failure == 2) { State.FailedCurrentPackages.Add(Package); }
-		if (Failure == 3) { State.AcceptedPackageDescriptions.Reset(); }
-		if (Failure == 4) { Records.Reset(); }
-		Error.Reset();
-		Test.TestFalse(TEXT("Available: candidate cannot rescue failed or mismatching commitment"), ResolveShaderLibraryMembership(State, Records, Output.LibraryName, Output.FormatName, Output.Reusable,
-			Output.RequiredRuntimeMaps, Output.ConsumedPackageRecords, Error));
-		Test.TestEqual(TEXT("Available: only final accepted-record check can fail after moving candidate"),
-			State.AvailableDescriptions.Num(), Failure == 3 ? 0 : 1);
+		TSet<FIoHash> Named = Pinned;
+		for (const TPair<FString, FCbObject>& Op : Ops)
+		{
+			Op.Value.IterateAttachments([&Named](FCbFieldView Field) { Named.Add(Field.AsAttachment()); });
+		}
+		return Named;
 	}
-	// A candidate mismatch, wrong package identity or absent candidate must take the real fallback.
-	for (int32 Fallback = 0; Fallback < 3; ++Fallback)
+
+	/** The hashes of the live ops by key: a retired op and an absent one are the same. */
+	TMap<FString, FIoHash> GetLiveOps() const
 	{
-		FShaderLibraryCaptureOutput Changed = Parsed;
-		Changed.Maps[0].Shaders[0].RawHash = NoDescriptionHash;
-		const FIoHash ChangedHash = SerializeShaderLibraryDescription(MoveTemp(Changed)).GetHash();
-		Prepare(EPackageReferenceType::Stage, false, Fallback == 0 ? ChangedHash : Hash);
-		if (Fallback == 1) { State.AvailableDescriptions[Package].Capture.PackageName = FName(TEXT("/Game/OtherProducer")); }
-		if (Fallback == 2) { State.AvailableDescriptions.Reset(); }
-		Error.Reset();
-		Test.TestFalse(TEXT("Available: nonmatching candidate falls back to unreachable server"), LoadCommittedShaderDescriptions(State, Records, Error));
-		Test.TestTrue(TEXT("Available: fallback reports read failure"), Error.Contains(TEXT("Cannot read committed shader description")));
-		Test.TestTrue(TEXT("Available: fallback did not install stale capture"), State.CommittedDescriptions.IsEmpty());
+		TMap<FString, FIoHash> Live;
+		for (const TPair<FString, FCbObject>& Op : Ops)
+		{
+			if (UE::Cook::IsLiveShaderLibraryOp(Op.Value))
+			{
+				Live.Add(Op.Key, Op.Value.GetHash());
+			}
+		}
+		return Live;
 	}
-	Prepare(EPackageReferenceType::Stage, false, Hash);
-	FZenShaderCookState::FTarget OtherTarget;
-	OtherTarget.Client = MakeUnavailableClient();
-	OtherTarget.PackageReferences = State.PackageReferences;
-	Error.Reset();
-	Test.TestFalse(TEXT("Available: another target cannot consume this target's candidate"), LoadCommittedShaderDescriptions(OtherTarget, Records, Error));
-	Test.TestTrue(TEXT("Available: another target uses its own fallback"), Error.Contains(TEXT("Cannot read committed shader description")));
-	Test.TestEqual(TEXT("Available: peer read leaves original candidate untouched"), State.AvailableDescriptions.Num(), 1);
+};
+
+static bool TestPackageShaderLibraryNames(FAutomationTestBase& Test)
+{
+	using namespace UE::Cook;
+	const FString Base(TEXT("LibraryNameFixture"));
+	const FString Rest = Base + TEXT("/");
+	Test.TestTrue(TEXT("A package outside every plugin is in the library of the rest"),
+		MakePackageShaderLibraryName(Base, FName(TEXT("/Game/Any")), true /* bSplitByPlugin */) == Rest);
+	const TArray<TSharedRef<IPlugin>> ContentPlugins = IPluginManager::Get().GetEnabledPluginsWithContent();
+	if (ContentPlugins.IsEmpty())
+	{
+		Test.AddInfo(TEXT("Skipping the plugin library names: the editor that runs the test has no content plugin enabled."));
+		return true;
+	}
+	const FString PluginName = ContentPlugins[0]->GetName();
+	const FName PluginPackage(*(TEXT("/") + PluginName + TEXT("/Any")));
+	Test.TestTrue(TEXT("A package of an enabled content plugin is in that plugin's library"),
+		MakePackageShaderLibraryName(Base, PluginPackage, true /* bSplitByPlugin */) == Base + TEXT("/") + PluginName);
+	Test.TestTrue(TEXT("Without the split it is in the library of the rest"),
+		MakePackageShaderLibraryName(Base, PluginPackage, false /* bSplitByPlugin */) == Rest);
 	return true;
 }
 
+/** Publishes package libraries to an oplog in memory, cook after cook. */
+static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
+{
+	using namespace UE::Cook;
+	const FString Base(TEXT("PublicationFixture"));
+	const FName Format(TEXT("PCD3D_SM6-PCD3D_SM6"));
+	const FString LibraryRest = Base + TEXT("/");
+	const FString LibraryPlugin = Base + TEXT("/Plugin");
+	const FString IndexKey = MakeShaderLibraryIndexOpKey(Format);
+	const FString RestKey = MakeZenShaderLibraryOpKey(LibraryRest, Format);
+	const FString PluginKey = MakeZenShaderLibraryOpKey(LibraryPlugin, Format);
+	TArray<FShaderLibraryStageMetadata> Stages;
+	Stages.AddDefaulted();
+	Stages[0].Name = TEXT("ShaderArchive-PublicationFixture-PCD3D_SM6-PCD3D_SM6.ushaderbytecode");
+	Stages[0].FormatName = Format;
+	const TArray<FString> Destinations = { TEXT("../../../PublicationFixture/Content/") + Stages[0].Name };
+	const FString ProjectChunkDirectory(TEXT("PublicationFixture/Content"));
+
+	// Every stored form of a shader that a description of the fixture names, and every description, by hash.
+	TMap<FIoHash, FCompositeBuffer> Forms;
+	TMap<FIoHash, FShaderLibraryCaptureOutput> Descriptions;
+	FTestShaderLibraryOplog Seed;
+	auto Shader = [&Forms](uint64 ShaderHash, uint8 Byte)
+	{
+		TArray<uint8> Bytes;
+		Bytes.Init(Byte, 16);
+		FShaderLibraryResourceDescriptor Result;
+		Result.ShaderHash.Hash = ShaderHash;
+		Result.RawHash = FIoHash::HashBuffer(Bytes.GetData(), Bytes.Num());
+		Result.UncompressedSize = 16;
+		Result.CompressedSize = 4;
+		Result.Frequency = SF_Vertex;
+		Forms.Add(Result.RawHash, FCompositeBuffer(FSharedBuffer::Clone(Bytes.GetData(), Bytes.Num())));
+		return Result;
+	};
+	// The member that a package with one shader map is, with its description committed to the seed oplog.
+	auto Package = [&](const TCHAR* Name, uint64 MapHash, TArray<FShaderLibraryResourceDescriptor> Shaders)
+	{
+		FShaderLibraryCaptureOutput Description;
+		Description.PackageName = FName(Name);
+		FShaderLibraryCapturedMap& Map = Description.Maps.AddDefaulted_GetRef();
+		Map.LibraryName = Base;
+		Map.FormatName = Format;
+		Map.ResourceHash.Hash = MapHash;
+		Map.Shaders = MoveTemp(Shaders);
+		Map.Uses.SetNum(Map.Shaders.Num());
+		const FCbObject Committed = SerializeShaderLibraryDescription(FShaderLibraryCaptureOutput(Description));
+		Seed.Attachments.Add(Committed.GetHash(), Committed.GetBuffer().ToShared());
+		Seed.Pinned.Add(Committed.GetHash());
+		Descriptions.Add(Committed.GetHash(), MoveTemp(Description));
+		return FShaderLibraryMember{ FName(Name), Committed.GetHash(), EPackageReferenceType::Stage };
+	};
+	const FShaderLibraryResourceDescriptor SharedShader = Shader(12, 0x02);
+	const FShaderLibraryResourceDescriptor SharedShaderOtherForm = Shader(12, 0x22);
+	const FShaderLibraryMember RestA = Package(TEXT("/game/a"), 201, { Shader(11, 0x01), SharedShader });
+	const FShaderLibraryMember RestB = Package(TEXT("/game/b"), 202, { SharedShader, Shader(13, 0x03) });
+	const FShaderLibraryMember PluginA = Package(TEXT("/plugin/a"), 203, { SharedShader, Shader(14, 0x04) });
+	const FShaderLibraryMember RestAChanged = Package(TEXT("/game/a"), 201, { Shader(11, 0x09), SharedShader });
+	const FShaderLibraryMember RestOtherForm = Package(TEXT("/game/c"), 204, { SharedShaderOtherForm, Shader(15, 0x05) });
+
+	using FMembers = TMap<FString, TArray<FShaderLibraryMember>>;
+	FString Error;
+	// One cook of the packages in Members. The cook saves a package again, and so holds its stored shaders, unless
+	// the library that the package belongs to published it with the description it has now.
+	auto CookAs = [&](FTestShaderLibraryOplog& Oplog, const FString& BaseName, const FMembers& Members)
+	{
+		FZenShaderCookState::FTarget State;
+		TArray<FUnreadableShaderLibraryInput> Unreadable;
+		if (!ReadPublishedPackageLibraries(State, Oplog, BaseName, MakeArrayView(&Format, 1), Unreadable, Error))
+		{
+			return false;
+		}
+		const TMap<FName, FPublishedPackage>* PublishedPackages = State.PublishedPackages.Find(Format);
+		TMap<FIoHash, FCompositeBuffer> StoredResources;
+		for (const TPair<FString, TArray<FShaderLibraryMember>>& Library : Members)
+		{
+			for (const FShaderLibraryMember& Member : Library.Value)
+			{
+				const FPublishedPackage* Published = PublishedPackages ? PublishedPackages->Find(Member.PackageName) : nullptr;
+				if (Published && Published->Holds(Member.DescriptionHash, Library.Key))
+				{
+					continue;
+				}
+				for (const FShaderLibraryResourceDescriptor& Stored : Descriptions.FindChecked(Member.DescriptionHash).Maps[0].Shaders)
+				{
+					StoredResources.Add(Stored.RawHash, Forms.FindChecked(Stored.RawHash));
+				}
+			}
+		}
+		FShaderLibraryPublicationSource Source;
+		Source.LibraryName = BaseName;
+		Source.FormatName = Format;
+		Source.ResourceHeaderSize = 12;
+		Source.StageViews = Stages;
+		// The chunks of a plugin's library are named in the directory of the plugin, the others in that of the project.
+		TMap<FString, FString> ChunkDirectories;
+		for (const TPair<FString, TArray<FShaderLibraryMember>>& Pair : Members)
+		{
+			const FString PluginName = GetPackageShaderLibraryPlugin(BaseName, Pair.Key);
+			ChunkDirectories.Add(Pair.Key, PluginName.IsEmpty() ? ProjectChunkDirectory : TEXT("PublicationFixture/Plugins") / PluginName / TEXT("Content"));
+		}
+		const FPackageLibraryPlan Plan = PlanPackageShaderLibraries(State, Source, Destinations, ProjectChunkDirectory, ChunkDirectories, Members);
+		const bool bPublished = PublishPackageShaderLibraries(State, Oplog, Source, Destinations, ProjectChunkDirectory, ChunkDirectories, Members, Plan, StoredResources, Error);
+		Oplog.CollectGarbage();
+		return bPublished;
+	};
+	auto Cook = [&](FTestShaderLibraryOplog& Oplog, const FMembers& Members) { return CookAs(Oplog, Base, Members); };
+	// The index that Oplog holds; an empty one when it holds none.
+	auto LoadIndex = [&](const FTestShaderLibraryOplog& Oplog)
+	{
+		FShaderLibraryIndex Index;
+		const FCbObject* Op = Oplog.Ops.Find(IndexKey);
+		if (Op && IsLiveShaderLibraryOp(*Op))
+		{
+			Test.TestTrue(TEXT("A published index loads"), LoadShaderLibraryIndexOp(*Op, Index));
+		}
+		return Index;
+	};
+	// Every cook that stops after some of the appends of a publication leaves an oplog from which the next cook
+	// publishes what the cook that was not stopped published.
+	auto TestStoppedCooks = [&](const TCHAR* What, const FTestShaderLibraryOplog& Start, const FMembers& Members, const FTestShaderLibraryOplog& Expected)
+	{
+		// A publication appends far fewer ops than this: a cook that still fails does so for another reason.
+		constexpr int32 MaxStops = 64;
+		for (int32 Stop = 0; ; ++Stop)
+		{
+			if (!Test.TestTrue(FString::Printf(TEXT("%s: the cook that is not stopped publishes: %s"), What, *Error), Stop <= MaxStops))
+			{
+				return;
+			}
+			FTestShaderLibraryOplog Oplog = Start;
+			Oplog.NumAppends = 0;
+			Oplog.AppendsBeforeFailure = Stop;
+			if (Cook(Oplog, Members))
+			{
+				Test.TestTrue(FString::Printf(TEXT("%s: the cook appends"), What), Stop > 0);
+				break;
+			}
+			Oplog.AppendsBeforeFailure = INDEX_NONE;
+			const bool bPublished = Cook(Oplog, Members);
+			Test.TestTrue(FString::Printf(TEXT("%s: the cook after one stopped at append %d publishes: %s"), What, Stop, *Error), bPublished);
+			Test.TestTrue(FString::Printf(TEXT("%s: the cook after one stopped at append %d leaves the ops of an unstopped cook"), What, Stop),
+				Oplog.GetLiveOps().OrderIndependentCompareEqual(Expected.GetLiveOps()));
+		}
+	};
+
+	Test.PushContext(TEXT("FirstCook"));
+	FMembers AllMembers;
+	AllMembers.Add(LibraryRest, { RestA, RestB });
+	AllMembers.Add(LibraryPlugin, { PluginA });
+	FTestShaderLibraryOplog Full = Seed;
+	if (!Test.TestTrue(TEXT("The first cook publishes"), Cook(Full, AllMembers)))
+	{
+		Test.AddError(Error);
+		Test.PopContext();
+		return false;
+	}
+	Test.TestEqual(TEXT("The first cook appends the index, each library and the index again"), Full.NumAppends, 4);
+	const FShaderLibraryIndex FullIndex = LoadIndex(Full);
+	Test.TestTrue(TEXT("The index lists the libraries of the base library"), FullIndex.BaseLibraryName == Base
+		&& FullIndex.Libraries == TArray<FString>({ LibraryRest, LibraryPlugin }) && !FullIndex.InputHash.IsZero());
+	Test.TestTrue(TEXT("The index lists the Stage"), FullIndex.Stages.Num() == 1 && FullIndex.Stages[0].Name == Stages[0].Name
+		&& FullIndex.Stages[0].ChunkId == INDEX_NONE && FullIndex.ResourceHeaderSize == 12);
+	auto FirstChunkName = [&Full](const FString& Key)
+	{
+		return FString(Full.Ops.FindChecked(Key)["bulkdata"].AsArrayView().CreateViewIterator().AsObjectView()["filename"].AsString());
+	};
+	Test.TestEqual(TEXT("The chunk of the index is named in the directory of the project"), FirstChunkName(IndexKey),
+		ProjectChunkDirectory / TEXT("ShaderLibraryIndex-") + Format.ToString() + TEXT(".ushaderindex"));
+	Test.TestEqual(TEXT("The library of no plugin is named by the base library in the directory of the project"), FirstChunkName(RestKey),
+		ProjectChunkDirectory / TEXT("ShaderArchive-") + Base + TEXT("-") + Format.ToString() + TEXT(".ushaderheader"));
+	Test.TestEqual(TEXT("The library of a plugin is named by the plugin in its directory"), FirstChunkName(PluginKey),
+		FString(TEXT("PublicationFixture/Plugins/Plugin/Content/ShaderArchive-Plugin-")) + Format.ToString() + TEXT(".ushaderheader"));
+	{
+		FZenShaderCookState::FTarget State;
+		TArray<FUnreadableShaderLibraryInput> Unreadable;
+		Test.TestTrue(TEXT("What was published reads back"), ReadPublishedPackageLibraries(State, Full, Base, MakeArrayView(&Format, 1), Unreadable, Error)
+			&& Unreadable.IsEmpty());
+		const TMap<FName, FPublishedPackage>* Published = State.PublishedPackages.Find(Format);
+		Test.TestTrue(TEXT("Every package reads back with its description and its library"), Published && Published->Num() == 3
+			&& Published->FindRef(RestA.PackageName).DescriptionHash == RestA.DescriptionHash
+			&& Published->FindRef(RestB.PackageName).Library == LibraryRest
+			&& Published->FindRef(PluginA.PackageName).Library == LibraryPlugin);
+		Test.TestTrue(TEXT("The library ops read back"), State.PublishedOps.Contains(RestKey) && State.PublishedOps.Contains(PluginKey));
+	}
+	FTestShaderLibraryOplog Again = Full;
+	Test.TestTrue(TEXT("A cook of the same packages publishes nothing"), Cook(Again, AllMembers) && Again.NumAppends == Full.NumAppends);
+	TestStoppedCooks(TEXT("First cook"), Seed, AllMembers, Full);
+
+	Test.PopContext();
+	Test.PushContext(TEXT("ChangedPackage"));
+	// A package whose shaders changed: its library alone is built again.
+	FMembers ChangedMembers = AllMembers;
+	ChangedMembers.FindChecked(LibraryRest)[0] = RestAChanged;
+	FTestShaderLibraryOplog Changed = Full;
+	Test.TestTrue(TEXT("A cook with a changed package publishes"), Cook(Changed, ChangedMembers));
+	Test.TestEqual(TEXT("It appends the index, the library of the package and the index again"), Changed.NumAppends - Full.NumAppends, 3);
+	Test.TestTrue(TEXT("The other library keeps its op"), Changed.Ops.FindChecked(PluginKey).GetHash() == Full.Ops.FindChecked(PluginKey).GetHash());
+	Test.TestTrue(TEXT("The library of the package has another op"), Changed.Ops.FindChecked(RestKey).GetHash() != Full.Ops.FindChecked(RestKey).GetHash());
+	Test.TestTrue(TEXT("The index is published from other inputs"), LoadIndex(Changed).InputHash != FullIndex.InputHash);
+	Test.TestTrue(TEXT("The stored shader that no package names any more is dropped, the new one is kept"),
+		!Changed.Attachments.Contains(Shader(11, 0x01).RawHash) && Changed.Attachments.Contains(Shader(11, 0x09).RawHash));
+	TestStoppedCooks(TEXT("Changed package"), Full, ChangedMembers, Changed);
+
+	Test.PopContext();
+	Test.PushContext(TEXT("SecondStoredForm"));
+	// A second stored form of a shader: the library keeps both, so either can be selected without a save.
+	FMembers TwoFormMembers = AllMembers;
+	TwoFormMembers.FindChecked(LibraryRest).Add(RestOtherForm);
+	FTestShaderLibraryOplog TwoForms = Full;
+	Test.TestTrue(TEXT("A cook with a package that stored another form of a shader publishes"), Cook(TwoForms, TwoFormMembers));
+	Test.TestTrue(TEXT("The library keeps both stored forms"), TwoForms.GetNamedAttachments().Contains(SharedShader.RawHash)
+		&& TwoForms.GetNamedAttachments().Contains(SharedShaderOtherForm.RawHash));
+	FTestShaderLibraryOplog FirstFormOnly = TwoForms;
+	Test.TestTrue(FString::Printf(TEXT("The packages of one form alone publish without a save: %s"), *Error), Cook(FirstFormOnly, AllMembers));
+	FMembers OtherFormMembers = AllMembers;
+	OtherFormMembers.FindChecked(LibraryRest) = { RestOtherForm };
+	FTestShaderLibraryOplog OtherFormOnly = TwoForms;
+	Test.TestTrue(FString::Printf(TEXT("The package of the other form alone publishes without a save: %s"), *Error), Cook(OtherFormOnly, OtherFormMembers));
+	Test.TestTrue(TEXT("The library of the other form alone keeps that form"), OtherFormOnly.Attachments.Contains(SharedShaderOtherForm.RawHash));
+
+	Test.PopContext();
+	Test.PushContext(TEXT("Retirement"));
+	// A library without members is retired, and without any library so is the index.
+	FMembers RestMembers = AllMembers;
+	RestMembers.Remove(LibraryPlugin);
+	FTestShaderLibraryOplog RestOnly = Full;
+	Test.TestTrue(TEXT("A cook without the packages of a library publishes"), Cook(RestOnly, RestMembers));
+	Test.TestTrue(TEXT("The library without members is retired"), !IsLiveShaderLibraryOp(RestOnly.Ops.FindChecked(PluginKey)));
+	Test.TestTrue(TEXT("The index lists the other library alone"), LoadIndex(RestOnly).Libraries == TArray<FString>({ LibraryRest }));
+	Test.TestTrue(TEXT("The other library keeps its op"), RestOnly.Ops.FindChecked(RestKey).GetHash() == Full.Ops.FindChecked(RestKey).GetHash());
+	TestStoppedCooks(TEXT("Dropped library"), Full, RestMembers, RestOnly);
+	FTestShaderLibraryOplog Nothing = RestOnly;
+	Test.TestTrue(TEXT("A cook without packages publishes"), Cook(Nothing, FMembers()));
+	Test.TestTrue(TEXT("Without libraries nothing is live"), Nothing.GetLiveOps().IsEmpty());
+	TestStoppedCooks(TEXT("No packages"), RestOnly, FMembers(), Nothing);
+	{
+		FZenShaderCookState::FTarget State;
+		TArray<FUnreadableShaderLibraryInput> Unreadable;
+		Test.TestTrue(TEXT("An oplog without libraries reads back as nothing published"),
+			ReadPublishedPackageLibraries(State, Nothing, Base, MakeArrayView(&Format, 1), Unreadable, Error) && Unreadable.IsEmpty()
+			&& State.PublishedIndexes.IsEmpty() && State.PublishedPackages.IsEmpty() && State.PublishedOps.IsEmpty());
+	}
+
+	Test.PopContext();
+	Test.PushContext(TEXT("OtherBaseName"));
+	// The libraries of another base name are not this cook's input, and its publication retires them.
+	const FString OtherBase(TEXT("OtherPublicationFixture"));
+	FMembers OtherMembers;
+	OtherMembers.Add(OtherBase + TEXT("/"), { RestA, RestB });
+	FTestShaderLibraryOplog Renamed = Full;
+	Test.TestTrue(FString::Printf(TEXT("A cook with another base name publishes: %s"), *Error), CookAs(Renamed, OtherBase, OtherMembers));
+	Test.TestTrue(TEXT("The libraries of the previous base name are retired"), !IsLiveShaderLibraryOp(Renamed.Ops.FindChecked(RestKey))
+		&& !IsLiveShaderLibraryOp(Renamed.Ops.FindChecked(PluginKey)));
+	Test.TestTrue(TEXT("The index is that of the new base name"), LoadIndex(Renamed).BaseLibraryName == OtherBase
+		&& LoadIndex(Renamed).Libraries == TArray<FString>({ OtherBase + TEXT("/") }));
+
+	Test.PopContext();
+	Test.PushContext(TEXT("UnreadableLibraries"));
+	// What the oplog holds but the read cannot understand is not installed, and the next cook publishes over it.
+	{
+		FTestShaderLibraryOplog Damaged = Full;
+		Damaged.Attachments.Remove(Full.Ops.FindChecked(RestKey)["records"].AsAttachment());
+		FZenShaderCookState::FTarget State;
+		TArray<FUnreadableShaderLibraryInput> Unreadable;
+		Test.TestTrue(TEXT("A read with a library whose records are gone succeeds"),
+			ReadPublishedPackageLibraries(State, Damaged, Base, MakeArrayView(&Format, 1), Unreadable, Error));
+		Test.TestTrue(TEXT("The library whose records are gone is named"), Unreadable.Num() == 1 && Unreadable[0].Key == RestKey);
+		Test.TestTrue(TEXT("The library whose records are gone is not installed"), !State.PublishedOps.Contains(RestKey)
+			&& !State.PublishedPackages.FindChecked(Format).Contains(RestA.PackageName));
+		Test.TestTrue(TEXT("The other library is installed"), State.PublishedOps.Contains(PluginKey)
+			&& State.PublishedPackages.FindChecked(Format).Contains(PluginA.PackageName) && State.PublishedIndexes.Contains(Format));
+		Test.TestTrue(FString::Printf(TEXT("The next cook publishes: %s"), *Error), Cook(Damaged, AllMembers));
+		Test.TestTrue(TEXT("The next cook publishes the library whose records were gone again"), Damaged.GetLiveOps().OrderIndependentCompareEqual(Full.GetLiveOps()));
+
+		FShaderLibraryIndex OtherVersion;
+		FCbWriter Writer;
+		Writer.BeginObject();
+		for (FCbFieldView Field : Full.Ops.FindChecked(IndexKey))
+		{
+			if (Field.GetName() == UTF8TEXTVIEW("version"))
+			{
+				Writer << "version" << uint32(ShaderLibraryPublicationVersion + 1);
+			}
+			else
+			{
+				Writer.AddField(Field.GetName(), Field);
+			}
+		}
+		Writer.EndObject();
+		Damaged = Full;
+		Damaged.Ops.Add(IndexKey, Writer.Save().AsObject());
+		Test.TestFalse(TEXT("An index of another version is refused"), LoadShaderLibraryIndexOp(Damaged.Ops.FindChecked(IndexKey), OtherVersion));
+		Test.TestTrue(TEXT("A read with an index of another version succeeds"),
+			ReadPublishedPackageLibraries(State, Damaged, Base, MakeArrayView(&Format, 1), Unreadable, Error));
+		Test.TestTrue(TEXT("An index of another version is named and installed with its library names only"), Unreadable.Num() == 1 && Unreadable[0].Key == IndexKey
+			&& State.PublishedIndexes.FindChecked(Format).Libraries == LoadIndex(Full).Libraries
+			&& State.PublishedIndexes.FindChecked(Format).Stages.IsEmpty() && State.PublishedPackages.IsEmpty() && State.PublishedOps.IsEmpty());
+		FTestShaderLibraryOplog WithoutLibraries = Damaged;
+		Test.TestTrue(FString::Printf(TEXT("A cook without libraries after an index of another version publishes: %s"), *Error), Cook(WithoutLibraries, FMembers()));
+		Test.TestTrue(TEXT("A cook without libraries retires an index of another version and the libraries it lists"), WithoutLibraries.GetLiveOps().IsEmpty());
+		Test.TestTrue(FString::Printf(TEXT("The cook after an index of another version publishes: %s"), *Error), Cook(Damaged, AllMembers));
+		Test.TestTrue(TEXT("The cook after an index of another version publishes every library again"), Damaged.GetLiveOps().OrderIndependentCompareEqual(Full.GetLiveOps()));
+	}
+	Test.PopContext();
+	return true;
+}
+
+static bool TestShaderLibraryMemberSelection(FAutomationTestBase& Test)
+{
+	using namespace UE::Cook;
+	const FString Base(TEXT("MemberSelectionLibrary"));
+	const FName Format(TEXT("PCD3D_SM6-PCD3D_SM6"));
+	const FString Library = MakePackageShaderLibraryName(Base, FName(TEXT("/Game/Any")), false /* bSplitByPlugin */);
+	auto Hash = [](uint8 Byte) { return FIoHash::HashBuffer(&Byte, 1); };
+	auto Reference = [](EPackageReferenceType Type, bool bCurrent)
+	{
+		FZenShaderCookState::FTarget::FPackageReference Result;
+		Result.Type = Type;
+		Result.bCurrent = bCurrent;
+		return Result;
+	};
+	const FName Saved(TEXT("/game/saved"));
+	const FName Reused(TEXT("/game/reused"));
+	const FName CookOnly(TEXT("/game/cookonly"));
+	const FName NoMaps(TEXT("/game/nomaps"));
+	const FName Carried(TEXT("/game/carried"));
+	const FName CarriedChanged(TEXT("/game/carriedchanged"));
+	const FName CarriedElsewhere(TEXT("/game/carriedelsewhere"));
+	const FName Failed(TEXT("/game/failed"));
+	const FName Unknown(TEXT("/game/unknown"));
+	FZenShaderCookState::FTarget State;
+	State.PackageReferences.Add(Saved, Reference(EPackageReferenceType::Stage, true));
+	State.PackageReferences.Add(Reused, Reference(EPackageReferenceType::Stage, false));
+	State.PackageReferences.Add(CookOnly, Reference(EPackageReferenceType::Cook, false));
+	State.PackageReferences.Add(NoMaps, Reference(EPackageReferenceType::Stage, true));
+	State.PackageReferences.Add(Carried, Reference(EPackageReferenceType::Unreferenced, false));
+	State.PackageReferences.Add(CarriedChanged, Reference(EPackageReferenceType::Unreferenced, false));
+	State.PackageReferences.Add(CarriedElsewhere, Reference(EPackageReferenceType::Unreferenced, false));
+	State.PackageReferences.Add(Failed, Reference(EPackageReferenceType::Stage, true));
+	State.FailedCurrentPackages.Add(Failed);
+	State.AcceptedPackageDescriptions.Add(Saved, Hash(1));
+	State.AcceptedPackageDescriptions.Add(NoMaps, GetNoShaderLibraryDescriptionHash());
+	TMap<FName, FPublishedPackage>& Published = State.PublishedPackages.Add(Format);
+	Published.Add(Carried, { Hash(5), Library });
+	Published.Add(CarriedChanged, { Hash(6), Library });
+	Published.Add(CarriedElsewhere, { Hash(7), Base + TEXT("/Elsewhere") });
+	TArray<FCommittedPackageRecord> Records;
+	Records.Add({ Saved, Hash(1) });
+	Records.Add({ Reused, Hash(2) });
+	Records.Add({ CookOnly, Hash(3) });
+	Records.Add({ NoMaps, GetNoShaderLibraryDescriptionHash() });
+	Records.Add({ Carried, Hash(5) });
+	Records.Add({ CarriedChanged, Hash(60) });
+	Records.Add({ CarriedElsewhere, Hash(7) });
+	Records.Add({ Failed, Hash(8) });
+	Records.Add({ Unknown, Hash(9) });
+	TMap<FString, TArray<FShaderLibraryMember>> Members;
+	FString Error;
+	if (!Test.TestTrue(TEXT("Members are selected from committed records"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error)))
+	{
+		Test.AddError(Error);
+		return false;
+	}
+	const TArray<FShaderLibraryMember>* Selected = Members.Find(Library);
+	if (!Test.TestTrue(TEXT("One package library without plugins"), Members.Num() == 1 && Selected != nullptr))
+	{
+		return false;
+	}
+	{
+		const FName MixedCase(TEXT("/Game/MemberSelectionMixedCase"));
+		FZenShaderCookState::FTarget SpellingState;
+		SpellingState.PackageReferences.Add(MixedCase, Reference(EPackageReferenceType::Stage, false));
+		const FCommittedPackageRecord Record{ MixedCase, Hash(11) };
+		TMap<FString, TArray<FShaderLibraryMember>> SpellingMembers;
+		Test.TestTrue(TEXT("Member names are spelled as the op keys are"),
+			SelectShaderLibraryMembers(SpellingState, MakeArrayView(&Record, 1), Base, Format, false, SpellingMembers, Error)
+			&& SpellingMembers.Contains(Library)
+			&& SpellingMembers.FindChecked(Library)[0].PackageName.ToString().Equals(TEXT("/game/memberselectionmixedcase"), ESearchCase::CaseSensitive));
+	}
+	TArray<FName> Names;
+	for (const FShaderLibraryMember& Member : *Selected) { Names.Add(Member.PackageName); }
+	Test.TestTrue(TEXT("Saved, reused, cook-only and carried packages are members, sorted by name; a package without shader maps, "
+		"a failed one, an unknown one, a carried one whose description changed and one held by another library are not"),
+		Names == TArray<FName>({ Carried, CookOnly, Reused, Saved }));
+	Test.TestTrue(TEXT("A carried member is unreferenced and keeps its hash"), (*Selected)[0].Type == EPackageReferenceType::Unreferenced
+		&& (*Selected)[0].DescriptionHash == Hash(5));
+
+	// The inputs of a library change with a member's description, its reference type, its Stages and the chunk directory,
+	// and with nothing else.
+	TArray<FShaderLibraryStageMetadata> Stages;
+	Stages.SetNum(2);
+	Stages[0].Name = TEXT("ShaderArchive-Unchunked.ushaderbytecode");
+	Stages[1].Name = TEXT("ShaderArchive-Chunk7.ushaderbytecode");
+	Stages[1].ChunkId = 7;
+	Stages[1].Packages.Add(CookOnly);
+	const TArray<FString> Destinations = { TEXT("../../../A"), TEXT("../../../B") };
+	const FString ChunkDirectory(TEXT("A"));
+	const FIoHash Inputs = HashPackageLibraryInputs(Library, Format, 12, *Selected, Stages, Destinations, ChunkDirectory);
+	Test.TestTrue(TEXT("Inputs are stable"), Inputs == HashPackageLibraryInputs(Library, Format, 12, *Selected, Stages, Destinations, ChunkDirectory));
+	Test.TestTrue(TEXT("A changed chunk directory changes the inputs"),
+		Inputs != HashPackageLibraryInputs(Library, Format, 12, *Selected, Stages, Destinations, TEXT("B")));
+	TArray<FShaderLibraryMember> Changed = *Selected;
+	Changed[1].DescriptionHash = Hash(33);
+	Test.TestTrue(TEXT("A changed description changes the inputs"), Inputs != HashPackageLibraryInputs(Library, Format, 12, Changed, Stages, Destinations, ChunkDirectory));
+	Changed = *Selected;
+	Changed[1].Type = EPackageReferenceType::Stage;
+	Test.TestTrue(TEXT("A changed reference type changes the inputs"), Inputs != HashPackageLibraryInputs(Library, Format, 12, Changed, Stages, Destinations, ChunkDirectory));
+	TArray<FShaderLibraryStageMetadata> OtherStages = Stages;
+	OtherStages[1].Packages.Add(Saved);
+	Test.TestTrue(TEXT("A member entering a chunk changes the inputs"), Inputs != HashPackageLibraryInputs(Library, Format, 12, *Selected, OtherStages, Destinations, ChunkDirectory));
+	OtherStages = Stages;
+	OtherStages[1].Packages.Add(Unknown);
+	Test.TestTrue(TEXT("A package of another library entering a chunk does not"), Inputs == HashPackageLibraryInputs(Library, Format, 12, *Selected, OtherStages, Destinations, ChunkDirectory));
+
+	// Descriptions come from this cook's reuse decisions where one holds the committed hash; nothing else is read.
+	for (const FShaderLibraryMember& Member : *Selected)
+	{
+		FZenShaderCookState::FTarget::FAvailableDescription& Available = State.AvailableDescriptions.Add(Member.PackageName);
+		Available.Hash = Member.DescriptionHash;
+		Available.Capture.PackageName = Member.PackageName;
+	}
+	FTestShaderLibraryOplog EmptyOplog;
+	Test.TestTrue(TEXT("Available descriptions load without a read"), LoadMemberShaderDescriptions(State, EmptyOplog, *Selected, Error)
+		&& State.CommittedDescriptions.Num() == Selected->Num() && State.AvailableDescriptions.IsEmpty());
+	TArray<FShaderLibraryMember> NotAtHand;
+	NotAtHand.Add({ Unknown, Hash(9), EPackageReferenceType::Stage });
+	Test.TestFalse(TEXT("A description that is not at hand is read from the oplog, which does not hold it"),
+		LoadMemberShaderDescriptions(State, EmptyOplog, NotAtHand, Error));
+	FZenShaderCookState::FTarget::FAvailableDescription& Stale = State.AvailableDescriptions.Add(Unknown);
+	Stale.Hash = Hash(90);
+	Stale.Capture.PackageName = Unknown;
+	Test.TestFalse(TEXT("An available description with another hash is not used"), LoadMemberShaderDescriptions(State, EmptyOplog, NotAtHand, Error));
+	Test.TestTrue(TEXT("A refused description is not installed"), !State.CommittedDescriptions.Contains(Unknown));
+
+	// What makes the selection fail.
+	State.AcceptedPackageDescriptions.FindChecked(Saved) = Hash(100);
+	Test.TestFalse(TEXT("A committed record that differs from the accepted save is refused"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error));
+	State.AcceptedPackageDescriptions.FindChecked(Saved) = Hash(1);
+	Records.RemoveAll([&Saved](const FCommittedPackageRecord& Record) { return Record.PackageName == Saved; });
+	Test.TestFalse(TEXT("A saved package without a committed record is refused"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error));
+	Records.Add({ Saved, Hash(1) });
+	Published.Add(Reused, { Hash(2), Library });
+	Records.RemoveAll([&Reused](const FCommittedPackageRecord& Record) { return Record.PackageName == Reused; });
+	Test.TestFalse(TEXT("A referenced package the library held and that has no record now is refused"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error));
+	Records.Add({ Reused, Hash(1) });
+	Test.TestFalse(TEXT("Two packages with one description are refused"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error));
+	Records.Last().DescriptionHash = Hash(2);
+	Test.TestTrue(TEXT("The repaired records select again"), SelectShaderLibraryMembers(State, Records, Base, Format, false, Members, Error));
+	return true;
+}
 
 static bool TestShaderPublicationInputs(FAutomationTestBase& Test)
 {
-	FShaderLibraryPublicationSource Source;
-	Source.MetadataInputHash = FIoHash::HashBuffer("metadata", 8);
+	const FIoHash Metadata = FIoHash::HashBuffer("metadata", 8);
 	FShaderHash A, B;
 	A.Hash = 10;
 	B.Hash = 20;
 	TArray<FShaderHash> Maps{A, B};
-	TMap<FName, FIoHash> Consumed;
-	Consumed.Add(FName(TEXT("/Game/Producer")), FIoHash::HashBuffer("description", 11));
 	TArray<FString> Destinations{TEXT("../../../Project/Content/ShaderArchive-Test")};
-	const FIoHash Baseline = UE::Cook::HashShaderPublicationInputs(Source, Maps, Consumed, Destinations);
+	const FString ChunkDirectory(TEXT("Project/Content"));
+	const FIoHash Baseline = UE::Cook::HashShaderPublicationInputs(Metadata, Maps, Destinations, ChunkDirectory);
 	Maps = {B, A, A};
 	Test.TestTrue(TEXT("Runtime map duplicates and order do not change publication inputs"),
-		UE::Cook::HashShaderPublicationInputs(Source, Maps, Consumed, Destinations) == Baseline);
+		UE::Cook::HashShaderPublicationInputs(Metadata, Maps, Destinations, ChunkDirectory) == Baseline);
 	Maps = {A};
 	Test.TestTrue(TEXT("Runtime membership changes publication inputs"),
-		UE::Cook::HashShaderPublicationInputs(Source, Maps, Consumed, Destinations) != Baseline);
+		UE::Cook::HashShaderPublicationInputs(Metadata, Maps, Destinations, ChunkDirectory) != Baseline);
 	Maps = {A, B};
 	Destinations[0] += TEXT("-moved");
 	Test.TestTrue(TEXT("Destination changes publication inputs"),
-		UE::Cook::HashShaderPublicationInputs(Source, Maps, Consumed, Destinations) != Baseline);
+		UE::Cook::HashShaderPublicationInputs(Metadata, Maps, Destinations, ChunkDirectory) != Baseline);
 	Destinations[0].LeftChopInline(6);
-	Consumed.Remove(FName(TEXT("/Game/Producer")));
-	Test.TestTrue(TEXT("Package leaving the consumed records changes publication inputs"),
-		UE::Cook::HashShaderPublicationInputs(Source, Maps, Consumed, Destinations) != Baseline);
+	Test.TestTrue(TEXT("Chunk directory changes publication inputs"),
+		UE::Cook::HashShaderPublicationInputs(Metadata, Maps, Destinations, TEXT("Other/Content")) != Baseline);
+	Test.TestTrue(TEXT("Metadata changes publication inputs"),
+		UE::Cook::HashShaderPublicationInputs(FIoHash::HashBuffer("other metadata", 14), Maps, Destinations, ChunkDirectory) != Baseline);
 	return true;
 }
 
 static bool TestPublishedShaderLibraryInputs(FAutomationTestBase& Test)
 {
-	const TArray<FUtf8String> Keys{FUtf8String(TEXT("ShaderLibrary-A")), FUtf8String(TEXT("ShaderLibrary-B"))};
-	auto MakeResponse = [](FUtf8StringView Key, bool bRetired)
+	const TArray<FString> Keys{TEXT("ShaderLibrary-A"), TEXT("ShaderLibrary-B")};
+	auto MakeResponse = [](const FString& Key, bool bRetired)
 	{
 		FCbWriter Writer;
 		Writer.BeginObject();
@@ -3154,7 +4597,7 @@ static bool TestPublishedShaderLibraryInputs(FAutomationTestBase& Test)
 	const FCbObject Live = MakeResponse(Keys[0], false);
 	const FCbObject Retired = MakeResponse(Keys[1], true);
 	TArray<TIoStatusOr<FCbObject>> Responses{Live, Retired};
-	TArray<FCbObjectView> Ops;
+	TArray<FCbObject> Ops;
 	Test.TestTrue(TEXT("Complete responses resolve every requested format"),
 		UE::Cook::TryGetPublishedShaderLibraryOps(Responses, Keys, Ops));
 	Test.TestEqual(TEXT("Responses retain all requested formats"), Ops.Num(), Keys.Num());
@@ -3192,9 +4635,9 @@ static bool TestPublishedShaderLibraryInputs(FAutomationTestBase& Test)
 				Responses[1] = Writer.Save().AsObject();
 				break;
 			}
-		case 5: Responses[1] = MakeResponse(UTF8TEXTVIEW("ShaderLibrary-Other"), false); break;
+		case 5: Responses[1] = MakeResponse(TEXT("ShaderLibrary-Other"), false); break;
 		}
-		Ops = {Live["entry"].AsObjectView()};
+		Ops = {Live};
 		Test.TestFalse(TEXT("A failed read does not resolve"),
 			UE::Cook::TryGetPublishedShaderLibraryOps(Responses, Keys, Ops));
 		Test.TestTrue(TEXT("No stale or partial response escapes a failed read"), Ops.IsEmpty());
@@ -3246,8 +4689,6 @@ static bool TestPublishedShaderLibraryInputs(FAutomationTestBase& Test)
 			Collected[0].DescriptionHash == DescriptionHash);
 		Test.TestTrue(TEXT("Package without the attachment commits the no-description identity"),
 			Collected[1].DescriptionHash == UE::Cook::GetNoShaderLibraryDescriptionHash());
-		Test.TestTrue(TEXT("Record names are spelled as the op keys are"),
-			Collected[0].PackageName.ToString().Equals(TEXT("/game/producer"), ESearchCase::CaseSensitive));
 	}
 	return true;
 }
@@ -3267,11 +4708,18 @@ bool FShaderLibraryZenCookStateTest::RunTest(const FString& Parameters)
 	PushContext(TEXT("ShaderCookDescription"));
 	bOk &= TestShaderCookDescription(*this);
 	PopContext();
-	PushContext(TEXT("RetainedShaderConsumption"));
-	bOk &= TestRetainedShaderConsumption(*this);
+	PushContext(TEXT("ShaderLibraryMemberSelection"));
+	bOk &= TestShaderLibrarySaveAndCommitResults(*this);
 	PopContext();
-	PushContext(TEXT("AvailableShaderDescriptions"));
-	bOk &= TestAvailableShaderDescriptions(*this);
+	PushContext(TEXT("ShaderDescriptionReuse"));
+	bOk &= TestShaderDescriptionReuse(*this);
+	PopContext();
+	PushContext(TEXT("ShaderLibraryMemberSelection"));
+	bOk &= TestShaderLibraryMemberSelection(*this);
+	bOk &= TestPackageShaderLibraryNames(*this);
+	PopContext();
+	PushContext(TEXT("PackageLibraryPublication"));
+	bOk &= TestPackageLibraryPublication(*this);
 	PopContext();
 	return bOk;
 }
