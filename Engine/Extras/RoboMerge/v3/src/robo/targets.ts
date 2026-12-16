@@ -1197,7 +1197,7 @@ function computeTargetsImpl(
 		return { computeResult: null, errors }
 	}
 
-	let {status, integrations, unreachable} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
+	let {status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
 
 	// a name written in the description that another node of this bot watching the same path
 	// reaches is that node's to merge, not an error here
@@ -1218,7 +1218,7 @@ function computeTargetsImpl(
 			for (const node of forOtherNode) {
 				requestedTargets.delete(node)
 			}
-			({status, integrations, unreachable} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname]))
+			({status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname]))
 		}
 	}
 
@@ -1235,8 +1235,16 @@ function computeTargetsImpl(
 			return node.debugName
 		}
 		const sourceDisplay = sourceBranch.displayName
-		const errors = unreachable ? unreachable.map((node: Node) =>
-					`Branch '${nodeDisplayName(node)}' is not reachable from '${sourceDisplay}'`) : ['need more info!']
+		const errors = unreachable ? unreachable.map((node: Node) => {
+			const name = nodeDisplayName(node)
+			if (!onDemandOnly || onDemandOnly.indexOf(node) < 0) {
+				return `Branch '${name}' is not reachable from '${sourceDisplay}'`
+			}
+			const command = (requestedTargets.get(node) === 'null' ? '!' : '~') + name
+			return `'${command}': ~ and ! only cross an on-demand merge into the branch they name, and a change in ` +
+				`'${sourceDisplay}' only reaches '${name}' through on-demand merges into other branches first. ` +
+				`Name the branch it should merge to on the way, e.g. '#robomerge <branch> ${command}'`
+		}) : ['need more info!']
 
 		return { computeResult: null, errors }
 	}

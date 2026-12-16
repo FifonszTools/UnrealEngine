@@ -302,24 +302,52 @@ export class Graph {
 		}
 	}
 
+	/**
+	 * Routes a change to its requested targets.
+	 * - Plain targets may take on-demand edges, but only once every route over automatic edges is used up.
+	 * - Null and manual targets only apply where the change goes anyway: they are reached over automatic
+	 *   edges from the source or from a branch on a plain target's route. The only on-demand edge they
+	 *   may cross is one that ends at the target itself.
+	 * - Skip targets are not routed to; they stop routes through them.
+	 * onDemandOnly: the unreachable null or manual targets that an on-demand edge would reach.
+	 */
 	computeImplicitTargets(source: Node, requestedTargets: Map<Node, MergeMode>, allowedBots?: string[])
-		: {status: Success, integrations?: ComputeResult, unreachable?: Node[]} {
+		: {status: Success, integrations?: ComputeResult, unreachable?: Node[], onDemandOnly?: Node[]} {
 
 		const targetsToFind = new Set<Node>()
 		const skipNodes = new Set<Node>()
+		const holdBackTargets: Node[] = []
 		for (const [target, mergeMode] of requestedTargets.entries()) {
 			if (mergeMode === 'skip') {
 				skipNodes.add(target)
+			}
+			else if (mergeMode === 'null' || mergeMode === 'manual') {
+				holdBackTargets.push(target)
 			}
 			else {
 				targetsToFind.add(target)
 			}
 		}
 
+		const holdBack = new Set(holdBackTargets)
+
+		const edgesFrom = (node: Node) => {
+			const edges = [...(this.edgesBySource.get(node) || [])]
+			return allowedBots ? edges.filter(e => allowedBots.indexOf(e.bot) >= 0) : edges
+		}
+
 		// initial edge to follow, then subsequent
 		const merges = new Map<Edge, Edge[]>()
+		const record = (path: Edge[]) => {
+			const indirectTargets = setDefault(merges, path[0], [])
+			for (let index = 1; index < path.length; ++index) {
+				if (indirectTargets.indexOf(path[index]) < 0) {
+					indirectTargets.push(path[index])
+				}
+			}
+		}
 
-		// parallel flood the flowsTo graph to find all specified targets
+		// parallel flood the flowsTo graph to find all plain targets
 
 		// branchPaths is an array of 3-tuples, representing the branches at the current boundary of the flood
 		//	- first entry is the branch
@@ -327,30 +355,71 @@ export class Graph {
 		//		- second entry, if non-empty, has the path up to the most recent explicit target
 		//		- third entry has any remaining implicit targets
 
-		const branchPaths: [Node, Edge[], Edge[]][] = [[source, [], []]]
+		let branchPaths: [Node, Edge[], Edge[]][] = [[source, [], []]]
+
+		// branches found over an on-demand edge, flooded from once the current boundary is exhausted
+		let onDemand: [Node, Edge[], Edge[]][] = []
 
 		const seen = new Set([source])
-		while (targetsToFind.size !== 0 && branchPaths.length !== 0) {
+		while (targetsToFind.size !== 0) {
+			if (branchPaths.length === 0) {
+				if (onDemand.length === 0)
+					break
+
+				// targets first, as the flood above orders them: each branch's latest found first
+				const targetPaths: [Node, Edge[], Edge[]][] = []
+				let fromBranchStart = 0
+				let fromBranch: Node | null = null
+				for (const [node, explicit, implicit] of onDemand) {
+					const via = implicit[implicit.length - 1].source
+					if (via !== fromBranch) {
+						fromBranch = via
+						fromBranchStart = targetPaths.length
+					}
+					if (seen.has(node))
+						continue
+
+					seen.add(node)
+					if (targetsToFind.has(node)) {
+						targetPaths.splice(fromBranchStart, 0, [node, [...explicit, ...implicit], []])
+					}
+					else if (holdBack.has(node)) {
+						targetPaths.splice(fromBranchStart, 0, [node, explicit, implicit])
+					}
+					else {
+						branchPaths.push([node, explicit, implicit])
+					}
+				}
+				branchPaths = [...targetPaths, ...branchPaths]
+				onDemand = []
+				continue
+			}
+
 			const [sourceNode, explicit, implicit] = branchPaths.shift()!
 
 			// flood the graph one step to include all unseen direct flowsTo nodes of one branch
 			let anyUnseen = false
 
-			let flowsTo: Set<Edge> | Edge[] | undefined = this.edgesBySource.get(sourceNode)
-			if (flowsTo && allowedBots) {
-				flowsTo = [...flowsTo].filter((e: Edge) => allowedBots.indexOf(e.bot) >= 0)
-			}
-			if (flowsTo && !skipNodes.has(sourceNode)) {
-				for (const edge of flowsTo) {
+			if (!skipNodes.has(sourceNode)) {
+				for (const edge of edgesFrom(sourceNode)) {
 					const node = edge.target
 					if (seen.has(node))
 						continue
+
+					if (!edge.flags.has('automatic')) {
+						onDemand.push([node, explicit, [...implicit, edge]])
+						continue
+					}
 
 					seen.add(node)
 					anyUnseen = true
 
 					if (targetsToFind.has(node)) {
 						branchPaths.unshift([node, [...explicit, ...implicit, edge], []])
+					}
+					else if (holdBack.has(node)) {
+						// flooded from first, so routes through null and manual targets win ties
+						branchPaths.unshift([node, explicit, [...implicit, edge]])
 					}
 					else {
 						branchPaths.push([node, explicit, [...implicit, edge]])
@@ -366,23 +435,105 @@ export class Graph {
 				if (skipNodes.has(directEdge.target))
 					continue
 
-				const indirectTargets = setDefault(merges, directEdge, [])
-
-				for (let index = 1; index < explicit.length; ++index) {
-					const indirectEdge = explicit[index]
-					if (indirectTargets.indexOf(indirectEdge) < 0) {
-						indirectTargets.push(indirectEdge)
-					}
-					targetsToFind.delete(indirectEdge.target)
+				record(explicit)
+				for (const edge of explicit) {
+					targetsToFind.delete(edge.target)
 				}
 			}
 		}
 
-		if (targetsToFind.size > 0) {
-			return {status: 'failed', unreachable: [...targetsToFind]}
+		const unreachable = [...targetsToFind]
+		const onDemandOnly: Node[] = []
+		if (holdBackTargets.length > 0) {
+			// the change lands on the source and every branch routed to so far, and flows on from them over automatic edges
+			const routedVia = new Map<Node, Edge>()
+			for (const [directEdge, indirectEdges] of merges) {
+				for (const edge of [directEdge, ...indirectEdges]) {
+					routedVia.set(edge.target, edge)
+				}
+			}
+			const flowsVia = new Map<Node, Edge>()
+			const reached = new Set([source, ...routedVia.keys()])
+			const flowOnFrom = (queue: Node[]) => {
+				while (queue.length > 0) {
+					const node = queue.shift()!
+					if (skipNodes.has(node))
+						continue
+
+					for (const edge of edgesFrom(node)) {
+						if (edge.flags.has('automatic') && !reached.has(edge.target)) {
+							reached.add(edge.target)
+							flowsVia.set(edge.target, edge)
+							queue.push(edge.target)
+						}
+					}
+				}
+			}
+			flowOnFrom([...reached])
+
+			// a null or manual target may also be the far end of an on-demand edge from a branch the change reaches
+			for (let found = true; found; ) {
+				found = false
+				for (const target of holdBackTargets) {
+					if (reached.has(target))
+						continue
+
+					const edge = [...reached].filter(node => !skipNodes.has(node))
+						.flatMap(edgesFrom).find(edge => edge.target === target)
+					if (edge) {
+						reached.add(target)
+						flowsVia.set(target, edge)
+						flowOnFrom([target])
+						found = true
+					}
+				}
+			}
+
+			for (const target of holdBackTargets) {
+				if (target === source) {
+					unreachable.push(target)
+					continue
+				}
+				if (!reached.has(target)) {
+					unreachable.push(target)
+					if (this.reachableAvoiding(source, target, skipNodes, edgesFrom)) {
+						onDemandOnly.push(target)
+					}
+					continue
+				}
+
+				const path: Edge[] = []
+				for (let node = target; node !== source; ) {
+					const edge = flowsVia.get(node) || routedVia.get(node)!
+					path.unshift(edge)
+					node = edge.source
+				}
+				record(path)
+			}
+		}
+
+		if (unreachable.length > 0) {
+			return {status: 'failed', unreachable, onDemandOnly}
 		}
 
 		return {status: 'succeeded', integrations: merges}
+	}
+
+	private reachableAvoiding(source: Node, target: Node, avoid: Set<Node>, edgesFrom: (node: Node) => Edge[]) {
+		const seen = new Set([source])
+		const queue = [source]
+		while (queue.length > 0) {
+			const node = queue.shift()!
+			for (const edge of edgesFrom(node)) {
+				if (edge.target === target)
+					return true
+				if (!seen.has(edge.target) && !avoid.has(edge.target)) {
+					seen.add(edge.target)
+					queue.push(edge.target)
+				}
+			}
+		}
+		return false
 	}
 
 }
@@ -651,12 +802,26 @@ Note first level is treated specially: for the purposes of these tests, force fl
 		[['de', 'h',		'bd', 'hc', 'hd', 'eFg', 'hbc', 'c', 'c', 'c'],		'C:DE'],
 		[['db', 'h',		'abd', 'hc', 'hd', 'deFg', 'hbc', 'c', 'c', 'c'],	'C:DEB'],
 		[['cg', 'a',		'be', 'acd', 'b', 'b', 'aFg', 'e', 'e'],			'B:C;E:G'],
-		[['cf', 'a', 		'bE', 'acd', 'b', 'b', 'aFg', 'e', 'e'],			'B:C;E:F'],
+		[['cf', 'a', 		'bE', 'acd', 'b', 'b', 'aFg', 'e', 'e'],			'E:F;B:C'],
 		[['c:e', 'a', 		'bE', 'acd', 'b', 'b', 'aFg', 'e', 'e'],			'B:C'],
 		[['cf:b', 'a', 		'bE', 'acd', 'b', 'b', 'aFg', 'e', 'e'],			null],
 		[['fg', 'h',		'abd', 'hC', 'hd', 'defg', 'hbc', 'c', 'c', 'c'],	'C:DGF'],
 		[['dge', 'h',		'abd', 'hC', 'hd', 'defg', 'hbc', 'c', 'c', 'c'],	'C:DGE'],
-		[['e', 'i',			'abcd', 'Ie', 'if', 'iG', 'ih', 'a', 'b', 'c', 'D'],'D:GBE']
+		[['e', 'i',			'abcd', 'Ie', 'if', 'iG', 'ih', 'a', 'b', 'c', 'D'],'D:GBE'],
+
+// on-demand route a->b->D->e is shorter than the automatic one a->C->H->I->E
+		[['g', 'a',			'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'C:HIEFG'],
+		[[':::g', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'C:HIEF~G'],
+		[['::g', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'C:HIEF!G'],
+		[[':::b', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'~B:'],
+		[['::d', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		null], // 30
+		[['b:::d', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'B:~D'],
+		[['b:::g', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'B:;C:HIEF~G'],
+		[[':::g', 'd',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		null],
+		[['e:::g', 'd',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		'E:F~G'],
+		[[':c::g', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		null], // 35
+		[[':g', 'a',		'bC', 'D', 'H', 'e', 'F', 'G', '', 'I', 'E'],		''],
+		[['c::b', 'a',		'DB', 'C', '', 'C'],								'!B:C']
 	]
 
 	let success = 0, fail = 0, ran = 0

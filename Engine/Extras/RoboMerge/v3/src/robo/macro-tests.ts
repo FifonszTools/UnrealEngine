@@ -775,6 +775,72 @@ export async function runTests(parentLogger: ContextualLogger) {
 			const autoNotDefault = await buildUbergraph(logger, [sameStreamBot({isDefaultBot: true}, {isDefaultBot: false})])
 			assertEq(targetsFrom(autoNotDefault, '__MainAuto__', '#robomerge[SAME] Dev').errors, [], 'no error')
 		})
+
+		// ---------------- on-demand edges ----------------
+
+		// R1 -> Old and OldBeta -> NewBeta are on demand; R1 -> Old -> OldBeta -> NewBeta -> Dev -> Main
+		// is shorter than the automatic R1 -> R2 -> R3 -> R4 -> NewBeta -> Dev -> Main; Main -> Side is on demand
+		const trainBot: BotText = {name: 'TRAIN', config: {
+			isDefaultBot: true,
+			branches: [
+				{name: 'Old', rootPath: '//Train/Old/...', flowsTo: ['OldBeta', 'R1'], forceFlowTo: ['OldBeta', 'R1']},
+				{name: 'OldBeta', rootPath: '//Train/OldBeta/...', flowsTo: ['Old', 'NewBeta']},
+				{name: 'R1', rootPath: '//Train/R1/...', flowsTo: ['Old', 'R2'], forceFlowTo: ['R2']},
+				{name: 'R2', rootPath: '//Train/R2/...', flowsTo: ['R1', 'R3'], forceFlowTo: ['R3']},
+				{name: 'R3', rootPath: '//Train/R3/...', flowsTo: ['R2', 'R4'], forceFlowTo: ['R4']},
+				{name: 'R4', rootPath: '//Train/R4/...', flowsTo: ['R3', 'NewBeta'], forceFlowTo: ['NewBeta']},
+				{name: 'NewBeta', rootPath: '//Train/NewBeta/...', flowsTo: ['R4', 'Dev'], forceFlowTo: ['Dev']},
+				{name: 'Dev', rootPath: '//Train/Dev/...', flowsTo: ['NewBeta', 'Main'], forceFlowTo: ['Main']},
+				{name: 'Main', rootPath: '//Train/Main/...', flowsTo: ['Dev', 'Side']},
+				{name: 'Side', rootPath: '//Train/Side/...'}
+			]
+		}}
+		const train = await buildUbergraph(logger, [trainBot])
+		const trainTargets = (node: string, description: string) => {
+			const branch = branchOf(train, 'TRAIN', node)
+			const parsed = parse(logger, train, 'TRAIN', description, node, true)
+			const info: any = {}
+			const result = computeTargets(branch, train.ubergraph, 1, info, parsed.arguments, branch.forceFlowTo, logger, null,
+				parsed.writtenArguments)
+			return {errors: info.errors || [], merges: (result ? result[0] : []).map(a =>
+				[a.branch.name, ...a.furtherMerges.map(fm => fm.branchName)].join('>'))}
+		}
+		const automaticToMain = 'R2>R3>R4>NewBeta>Dev>Main'
+
+		await check('a manual merge goes the way the change flows anyway, not over an on-demand edge', async () => {
+			assertEq(trainTargets('R1', '#robomerge ~Main'), {errors: [], merges: [automaticToMain]}, '~Main')
+			assertEq(trainTargets('R1', '#robomerge !Main'), {errors: [], merges: [automaticToMain]}, '!Main')
+		})
+
+		await check('a named target prefers automatic edges to a shorter on-demand route', async () => {
+			assertEq(trainTargets('R1', '#robomerge Main'), {errors: [], merges: [automaticToMain]}, 'Main')
+			assertEq(trainTargets('R1', '#robomerge Old'), {errors: [], merges: ['R2', 'Old']}, 'Old is still merged on demand')
+		})
+
+		await check('a manual or null merge may cross the on-demand edge into the branch it names', async () => {
+			assertEq(trainTargets('R1', '#robomerge ~Old'), {errors: [], merges: ['R2', 'Old']}, 'from the source')
+			assertEq(trainTargets('OldBeta', '#robomerge !Old'), {errors: [], merges: ['Old']}, 'with no automatic flow')
+			assertEq(trainTargets('R1', '#robomerge ~Side'), {errors: [], merges: [automaticToMain + '>Side']}, 'where the change flows to')
+		})
+
+		await check('a manual or null merge past an on-demand edge into another branch is a syntax error', async () => {
+			const onDemandError = (command: string, from: string, name: string) => [`'${command}': ~ and ! only cross ` +
+				`an on-demand merge into the branch they name, and a change in '${from}' only reaches '${name}' through ` +
+				`on-demand merges into other branches first. Name the branch it should merge to on the way, ` +
+				`e.g. '#robomerge <branch> ${command}'`]
+			assertEq(trainTargets('R1', '#robomerge !OldBeta').errors, onDemandError('!OldBeta', 'R1', 'OldBeta'), 'R1 -> Old -> OldBeta')
+			assertEq(trainTargets('OldBeta', '#robomerge ~Main').errors, onDemandError('~Main', 'OldBeta', 'Main'), 'no automatic flow')
+			assertEq(trainTargets('R1', '#robomerge -R2 ~Main').errors, onDemandError('~Main', 'R1', 'Main'), 'a skip blocks the automatic route')
+		})
+
+		await check('a manual merge past a named on-demand target is allowed', async () => {
+			assertEq(trainTargets('OldBeta', '#robomerge NewBeta ~Main'), {errors: [], merges: ['NewBeta>Dev>Main']}, 'named NewBeta')
+			assertEq(trainTargets('R1', '#robomerge Old ~OldBeta'), {errors: [], merges: ['R2', 'Old>OldBeta']}, 'named Old')
+		})
+
+		await check('a skip still does not route the change', async () => {
+			assertEq(trainTargets('R1', '#robomerge -OldBeta').errors, [], 'skip of a branch the change does not reach')
+		})
 	}
 	catch (err) {
 		assert(false, `suite threw: ${err instanceof Error ? err.stack : err}`)
