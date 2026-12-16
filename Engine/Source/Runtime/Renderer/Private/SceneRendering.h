@@ -62,6 +62,7 @@
 #include "PostProcess/PostProcessRenderInputs.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
 #include "PrimitiveSceneInfo.h"
+#include "IndirectLightingMethods.h"
 #include "RendererPipelineState.h"
 #include "RHICommandList.h"
 #include "RHIContext.h"
@@ -150,6 +151,9 @@ class FVirtualShadowMapClipmap;
 class FShadowProjectionPassParameters;
 class FSceneTextureShaderParameters;
 class FLumenSceneData;
+struct FLumenSceneFrameTemporaries;
+struct FLumenDirectLightingTaskData;
+struct FLumenViewMethods;
 class FShadowSceneRenderer;
 class FGlobalShaderMap;
 class FVirtualTextureUpdater;
@@ -2496,9 +2500,59 @@ public:
 	/** The access the shadow map atlases are left in for external use after rendering their depth. */
 	ERHIAccess GetShadowMapAtlasAccessFinal() const;
 
-	virtual bool IsLumenEnabled(const FViewInfo& View) const { return false; }
-	virtual bool IsLumenGIEnabled(const FViewInfo& View) const { return false; }
-	virtual bool AnyViewHasGIMethodSupportingDFAO() const { return true; }
+	/** Structure that contains the final state of the shading pipeline for a FViewInfo */
+	struct FPerViewPipelineState
+	{
+		EDiffuseIndirectMethod DiffuseIndirectMethod;
+
+		// Method to use for ambient occlusion.
+		EAmbientOcclusionMethod AmbientOcclusionMethod;
+
+		// Method to use for reflections.
+		EReflectionsMethod ReflectionsMethod;
+
+		// Method to use for reflections on water.
+		EReflectionsMethod ReflectionsMethodWater;
+
+		// Whether there is planar reflection to compose to the reflection.
+		bool bComposePlanarReflections;
+
+		// Whether need to generate HZB from the depth buffer.
+		bool bFurthestHZB;
+		bool bClosestHZB;
+	};
+
+	/** The committed pipeline state of a view. Valid once the renderer has committed it. */
+	FORCEINLINE const FPerViewPipelineState& GetViewPipelineState(const FViewInfo& View) const
+	{
+		return *ViewPipelineStates[View.SceneRendererPrimaryViewId];
+	}
+
+	bool IsLumenEnabled(const FViewInfo& View) const
+	{
+		return (GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen || GetViewPipelineState(View).ReflectionsMethod == EReflectionsMethod::Lumen);
+	}
+
+	bool IsLumenGIEnabled(const FViewInfo& View) const
+	{
+		return GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
+	}
+
+	bool AnyViewHasGIMethodSupportingDFAO() const
+	{
+		bool bAnyViewHasGIMethodSupportingDFAO = false;
+
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			if (GetViewPipelineState(Views[ViewIndex]).DiffuseIndirectMethod != EDiffuseIndirectMethod::Lumen
+				&& GetViewPipelineState(Views[ViewIndex]).DiffuseIndirectMethod != EDiffuseIndirectMethod::LumenPT)
+			{
+				bAnyViewHasGIMethodSupportingDFAO = true;
+			}
+		}
+
+		return bAnyViewHasGIMethodSupportingDFAO;
+	}
 
 	/** Gets a readable light name for use with a draw event. */
 	static void GetLightNameForDrawEvent(const FLightSceneProxy* LightProxy, FString& LightNameWithLevel);
@@ -2533,6 +2587,16 @@ public:
 	ERendererOutput GetRendererOutput() const;
 
 protected:
+
+	/** Per view in AllViews (SceneRendererPrimaryViewId); each renderer commits them before rendering. */
+	TArray<TPipelineState<FPerViewPipelineState>, TInlineAllocator<1>> ViewPipelineStates;
+
+	FORCEINLINE TPipelineState<FPerViewPipelineState>& GetViewPipelineStateWritable(const FViewInfo& View)
+	{
+		return ViewPipelineStates[View.SceneRendererPrimaryViewId];
+	}
+
+	TArray<FLumenViewMethods, TInlineAllocator<1>> GetLumenViewMethods() const;
 
 	/** Size of the family. */
 	FIntPoint FamilySize;
@@ -2932,6 +2996,8 @@ protected:
 
 		IVisibilityTaskData* VisibilityTaskData;
 		FDynamicShadowsTaskData* DynamicShadows = nullptr;
+		FLumenDirectLightingTaskData* LumenDirectLighting = nullptr;
+		FLumenSceneFrameTemporaries* LumenFrameTemporaries = nullptr;
 	};
 
 	void InitViews(
@@ -3013,7 +3079,7 @@ protected:
 	void RenderForwardMultiPass(FRDGBuilder& GraphBuilder, class FMobileRenderPassParameters* PassParameters, struct FRenderViewContext& ViewContext, FSceneTextures& SceneTextures, FInstanceCullingManager& InstanceCullingManager, struct FViewOcclusionQueries* ViewOcclusionQueries);
 	
 	void RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager);
-	void RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager);
+	void RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager, FLumenSceneFrameTemporaries* LumenFrameTemporaries);
 	void RenderDeferredMultiPassBasePass(
 		FRDGBuilder& GraphBuilder,
 		FSceneTextures& SceneTextures,

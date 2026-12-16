@@ -3113,6 +3113,12 @@ bool DoesProjectSupportAVBOIT(EShaderPlatform Platform)
 		&& !IsMobilePlatform(Platform);
 }
 
+static TAutoConsoleVariable<bool> CVarMobileLumen(
+	TEXT("r.Mobile.Lumen"),
+	false,
+	TEXT("Whether the mobile renderer supports Lumen GI. Also needs mobile deferred multipass, distance fields and mobile DFAO."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+
 bool DoesProjectSupportLumenGI(EShaderPlatform Platform)
 {
 	static FShaderPlatformCachedIniValue<int32> CVarLumenSupported(TEXT("r.Lumen.Supported"));
@@ -3122,6 +3128,21 @@ bool DoesProjectSupportLumenGI(EShaderPlatform Platform)
 bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck)
 {
 	bool bLumenSupported = DoesProjectSupportLumenGI(Platform);
+
+	// The mobile renderer runs Lumen where the project opts in with r.Mobile.Lumen, with mobile deferred multipass.
+	if (IsMobilePlatform(Platform))
+	{
+		static FShaderPlatformCachedIniValue<bool> MobileLumenIniValue(TEXT("r.Mobile.Lumen"));
+		return (bSkipProjectCheck || bLumenSupported)
+			&& MobileLumenIniValue.Get(Platform)
+			&& IsMobileDeferredShadingEnabled(Platform)
+			// The irradiance field gather samples the GBuffer, which is only stored without framebuffer fetch (multipass).
+			&& !MobileAllowFramebufferFetch(Platform)
+			&& IsMobileDistanceFieldEnabled(Platform)
+			// The global distance field shaders compile for mobile only with mobile DFAO.
+			&& IsMobileDistanceFieldAOEnabled(Platform)
+			&& FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderSRVs(Platform);
+	}
 
 	EShaderPlatform ParentPreviewPlatform = SP_NumPlatforms;
 	#if WITH_EDITOR

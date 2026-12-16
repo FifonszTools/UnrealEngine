@@ -19,6 +19,7 @@
 #include "ShaderPrintParameters.h"
 #include "SceneViewState.h"
 #include "../StochasticLighting/StochasticLighting.h"
+#include "TranslucentLighting.h"
 #include "Lumen/LumenSceneRenderer.h"
 #include "LogRenderer.h"
 #include "LumenDefinitions.h"
@@ -604,6 +605,12 @@ void LumenScreenProbeGather::SetupTileClassifyParameters(const FViewInfo& View, 
 	OutParameters.LumenHistoryNormalCosThreshold = FMath::Cos(GLumenScreenProbeTemporalHistoryNormalThreshold * (float)PI / 180.0f);
 }
 
+bool LumenScreenProbeGather::ShouldCompileShaders(EShaderPlatform Platform)
+{
+	return DoesPlatformSupportLumenGI(Platform)
+		&& StochasticLighting::ShouldCompileShaders(Platform);
+}
+
 bool LumenScreenProbeGather::UseRejectBasedOnNormal()
 {
 	return GLumenScreenProbeGather != 0
@@ -781,7 +788,7 @@ class FScreenProbeDownsampleDepthUniformCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize() 
@@ -818,7 +825,7 @@ class FScreenProbeAdaptivePlacementMarkCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize()
@@ -868,7 +875,7 @@ class FScreenProbeAdaptivePlacementSpawnCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize()
@@ -903,7 +910,7 @@ class FSetupAdaptiveProbeIndirectArgsCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 };
 
@@ -926,7 +933,7 @@ public:
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static uint32 GetGroupSize()
@@ -994,7 +1001,7 @@ class FInitScreenProbeTileIndirectArgsCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 };
 
@@ -1059,7 +1066,7 @@ class FScreenProbeTileClassificationBuildListsCS : public FGlobalShader
 			return false;
 		}
 
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -1119,7 +1126,7 @@ class FScreenProbeIntegrateClearUnusedTileDataCS : public FGlobalShader
 			return false;
 		}
 
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 };
 
@@ -1169,7 +1176,7 @@ class FScreenProbeIntegrateCS : public FGlobalShader
 		{
 			return false;
 		}
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -1342,7 +1349,7 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 			return false;
 		}
 
-		const bool bCompile = DoesPlatformSupportLumenGI(Parameters.Platform);
+		const bool bCompile = LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 
 #if WITH_EDITOR
 		if (bCompile)
@@ -1351,7 +1358,7 @@ class FScreenProbeTemporalReprojectionCS : public FGlobalShader
 		}
 #endif
 
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize() 
@@ -1404,7 +1411,7 @@ class FScreenProbeHistoryFixCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize()
@@ -1509,7 +1516,7 @@ class FLumenScreenProbeSubstrateDebugPass : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static int32 GetGroupSize()
@@ -1542,7 +1549,7 @@ class FScreenProbeGatherDebugCS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
+		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -2386,7 +2393,10 @@ FSSDSignalTextures FLumenSceneRenderer::RenderFinalGather(
 			ComputePassFlags);
 	}
 
-	ComputeTranslucencyGIVolume(GraphBuilder, View, ViewIndex, SceneTextures, FrameTemporaries, TranslucencyVolumeRadianceCacheParameters, ComputePassFlags);
+	if (RendererHasTranslucencyLightingVolume(View.GetShaderPlatform()))
+	{
+		ComputeTranslucencyGIVolume(GraphBuilder, View, ViewIndex, SceneTextures, FrameTemporaries, TranslucencyVolumeRadianceCacheParameters, ComputePassFlags);
+	}
 
 	return Outputs;
 }

@@ -12,6 +12,7 @@
 
 class UStaticMesh;
 #if WITH_EDITOR
+class ITargetPlatform;
 struct FStaticMeshRenderDataBuildData;
 #endif
 
@@ -53,6 +54,9 @@ namespace UE::StaticMesh
 
 		/** Update LOD-SECTION uv densities. */
 		static void ComputeUVDensities(FStaticMeshRenderData& RenderData, UStaticMesh* Mesh);
+
+		/** Whether the platform's cooked render data keeps the mesh card representation. UStaticMesh records it as a cook dependency. */
+		static bool KeepsCardRepresentationData(const ITargetPlatform* TargetPlatform);
 
 		/**
 		 * Replaces the render data's Nanite data and the Nanite build data in BuildData, the build data of this render data, with empty

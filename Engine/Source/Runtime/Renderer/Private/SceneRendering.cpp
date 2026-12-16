@@ -102,6 +102,7 @@
 #include "Logging/LogMacros.h"
 #include "LogRenderer.h"
 #include "Lumen/Lumen.h"
+#include "Lumen/LumenSceneData.h"
 #include "LumenPT/LumenPT.h"
 #include "MaterialCache/MaterialCacheFieldProvider.h"
 #include "MaterialCache/MaterialCacheTagProvider.h"
@@ -3654,6 +3655,19 @@ FIntPoint FSceneRenderer::GetDesiredInternalBufferSize(const FSceneViewFamily& V
 FSceneRenderer::ERendererOutput FSceneRenderer::GetRendererOutput() const
 {
 	return IsSceneCaptureDepthPrepassOnly(ViewFamily, Views[0]) ? ERendererOutput::DepthPrepassOnly : ERendererOutput::FinalSceneColor;
+}
+
+TArray<FLumenViewMethods, TInlineAllocator<1>> FSceneRenderer::GetLumenViewMethods() const
+{
+	TArray<FLumenViewMethods, TInlineAllocator<1>> LumenViewMethods;
+	LumenViewMethods.Reserve(ViewPipelineStates.Num());
+
+	for (const TPipelineState<FPerViewPipelineState>& ViewPipelineState : ViewPipelineStates)
+	{
+		LumenViewMethods.Add({ ViewPipelineState->DiffuseIndirectMethod, ViewPipelineState->ReflectionsMethod, ViewPipelineState->ReflectionsMethodWater });
+	}
+
+	return LumenViewMethods;
 }
 
 void FSceneRenderer::PrepareViewRectsForRendering()

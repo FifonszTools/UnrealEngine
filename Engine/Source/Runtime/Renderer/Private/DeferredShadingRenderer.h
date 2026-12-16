@@ -241,28 +241,6 @@ public:
 
 	virtual bool ShouldBuildWorldLightGrid(const FViewInfo& View) const override;
 
-	/** Structure that contains the final state of deferred shading pipeline for a FViewInfo */
-	struct FPerViewPipelineState
-	{
-		EDiffuseIndirectMethod DiffuseIndirectMethod;
-
-		// Method to use for ambient occlusion.
-		EAmbientOcclusionMethod AmbientOcclusionMethod;
-
-		// Method to use for reflections. 
-		EReflectionsMethod ReflectionsMethod;
-
-		// Method to use for reflections on water.
-		EReflectionsMethod ReflectionsMethodWater;
-
-		// Whether there is planar reflection to compose to the reflection.
-		bool bComposePlanarReflections;
-
-		// Whether need to generate HZB from the depth buffer.
-		bool bFurthestHZB;
-		bool bClosestHZB;
-	};
-
 	// Structure that contains the final state of deferred shading pipeline for the FSceneViewFamily
 	struct FFamilyPipelineState
 	{
@@ -274,12 +252,6 @@ public:
 		// Whether Nanite is enabled.
 		bool bNanite;
 	};
-
-	/** The committed pipeline state of a view. Valid after CommitFinalPipelineState(). */
-	FORCEINLINE const FPerViewPipelineState& GetViewPipelineState(const FViewInfo& View) const
-	{
-		return *ViewPipelineStates[View.SceneRendererPrimaryViewId];
-	}
 
 	/** The pipeline state of the view family. A member can be read once it is set; the whole state after CommitFinalPipelineState(). */
 	const TPipelineState<FFamilyPipelineState>& GetFamilyPipelineState() const
@@ -295,51 +267,11 @@ private:
 	/** Commit all the pipeline state for indirect lighting. */
 	void CommitIndirectLightingState();
 
-	TArray<FLumenViewMethods, TInlineAllocator<1>> GetLumenViewMethods() const;
-
 #if RHI_RAYTRACING
 	void InitializeRayTracingFlags_RenderThread() override;
 #endif
 
-	/** Pipeline states that describe the high level topology of the entire renderer.
-	 *
-	 * Once initialized by CommitFinalPipelineState(), it becomes immutable for the rest of the execution of the renderer.
-	 * The ViewPipelineStates array corresponds to Views in the FSceneRenderer.  Use "GetViewPipelineState" or
-	 * "GetViewPipelineStateWritable" to access the pipeline state for a specific View.
-	 */
-	TArray<TPipelineState<FPerViewPipelineState>, TInlineAllocator<1>> ViewPipelineStates;
 	TPipelineState<FFamilyPipelineState> FamilyPipelineState;
-
-	FORCEINLINE TPipelineState<FPerViewPipelineState>& GetViewPipelineStateWritable(const FViewInfo& View)
-	{
-		return ViewPipelineStates[View.SceneRendererPrimaryViewId];
-	}
-
-	virtual bool IsLumenEnabled(const FViewInfo& View) const override
-	{ 
-		return (GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen || GetViewPipelineState(View).ReflectionsMethod == EReflectionsMethod::Lumen);
-	}
-
-	virtual bool IsLumenGIEnabled(const FViewInfo& View) const override
-	{
-		return GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
-	}
-
-	virtual bool AnyViewHasGIMethodSupportingDFAO() const override
-	{
-		bool bAnyViewHasGIMethodSupportingDFAO = false;
-
-		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
-		{
-			if (GetViewPipelineState(Views[ViewIndex]).DiffuseIndirectMethod != EDiffuseIndirectMethod::Lumen
-				&& GetViewPipelineState(Views[ViewIndex]).DiffuseIndirectMethod != EDiffuseIndirectMethod::LumenPT)
-			{
-				bAnyViewHasGIMethodSupportingDFAO = true;
-			}
-		}
-
-		return bAnyViewHasGIMethodSupportingDFAO;
-	}
 
 	struct FInitViewTaskDatas
 	{

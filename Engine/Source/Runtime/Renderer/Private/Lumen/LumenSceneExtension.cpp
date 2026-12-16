@@ -204,7 +204,11 @@ void FLumenSceneExtension::InitExtension(FScene& InScene)
 ISceneExtensionRenderer* FLumenSceneExtension::CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags)
 {
 	FSceneRenderer* SceneRenderer = InSceneRenderer.AsSceneRenderer();
-	if (!SceneRenderer || GetFeatureLevelShadingPath(SceneRenderer->FeatureLevel) != EShadingPath::Deferred)
+	if (!SceneRenderer)
+	{
+		return nullptr;
+	}
+	if (GetFeatureLevelShadingPath(SceneRenderer->FeatureLevel) != EShadingPath::Deferred && !DoesPlatformSupportLumenGI(SceneRenderer->ShaderPlatform))
 	{
 		return nullptr;
 	}

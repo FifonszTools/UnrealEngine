@@ -2172,6 +2172,12 @@ void UStaticMesh::PostLoad()
 	}
 }
 
+namespace UE::StaticMesh::Private
+{
+// Bump when the rule for keeping card data changes. It's in the class schema, so incremental cooks recook every static mesh.
+constexpr int32 StaticMeshCardRepresentationForCookVersion = 1;
+}
+
 #if WITH_EDITORONLY_DATA
 void UStaticMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
@@ -2183,6 +2189,10 @@ void UStaticMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 {
 	Super::AppendToClassSchema(Context);
 	UE::CoreUObject::Partials::AppendToClassSchema(*StaticClass(), Context);
+
+	// Packages cooked before the card stripping rule changed don't record it as a cook dependency.
+	const int32 CardRepresentationForCookVersion = UE::StaticMesh::Private::StaticMeshCardRepresentationForCookVersion;
+	Context.Update(&CardRepresentationForCookVersion, sizeof(CardRepresentationForCookVersion));
 }
 #endif
 
@@ -2227,6 +2237,38 @@ void RecordStaticMeshRayTracingSupportForCook(UE::Cook::FCookEventContext& CookC
 		UE_COOK_DEPENDENCY_FUNCTION_CALL(HashStaticMeshRayTracingSupportForCook), Writer.Save()));
 }
 
+void HashStaticMeshCardRepresentationForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
+{
+	FCbFieldViewIterator ArgField(Args);
+	const int32 Version = (ArgField++).AsInt32();
+	if (Version != StaticMeshCardRepresentationForCookVersion)
+	{
+		Context.LogError(FString::Printf(TEXT("Unsupported version %d."), Version));
+		return;
+	}
+	const FString PlatformName((ArgField++).AsString());
+	const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().FindTargetPlatform(PlatformName);
+	if (!TargetPlatform)
+	{
+		Context.LogError(FString::Printf(TEXT("Target platform %s is not available."), *PlatformName));
+		return;
+	}
+	const bool bKeepsCards = FRenderDataEngine::KeepsCardRepresentationData(TargetPlatform);
+	Context.Update(&bKeepsCards, sizeof(bKeepsCards));
+}
+
+UE_COOK_DEPENDENCY_FUNCTION(HashStaticMeshCardRepresentationForCook, HashStaticMeshCardRepresentationForCook);
+
+void RecordStaticMeshCardRepresentationForCook(UE::Cook::FCookEventContext& CookContext)
+{
+	// Whether cooked meshes keep their cards, so incremental cooks recook them when that changes.
+	FCbWriter Writer;
+	Writer << StaticMeshCardRepresentationForCookVersion;
+	Writer << CookContext.GetTargetPlatform()->PlatformName();
+	CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Function(
+		UE_COOK_DEPENDENCY_FUNCTION_CALL(HashStaticMeshCardRepresentationForCook), Writer.Save()));
+}
+
 } // namespace UE::StaticMesh::Private
 
 void UStaticMesh::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
@@ -2235,6 +2277,7 @@ void UStaticMesh::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEve
 	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
 	{
 		UE::StaticMesh::Private::RecordStaticMeshRayTracingSupportForCook(CookContext);
+		UE::StaticMesh::Private::RecordStaticMeshCardRepresentationForCook(CookContext);
 	}
 }
 

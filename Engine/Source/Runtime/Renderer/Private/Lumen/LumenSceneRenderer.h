@@ -43,7 +43,7 @@ namespace LumenRadiosity
 	struct FFrameTemporaries;
 }
 
-/** Lumen rendering of one deferred scene renderer. Created for every deferred renderer: Lumen also does work while it is off for the views (surface cache release, hit proxy visualization). */
+/** Lumen rendering of one scene renderer. Created for every deferred renderer, since Lumen also does work while it is off for the views (surface cache release, hit proxy visualization), and for mobile renderers on platforms that support Lumen GI. */
 class FLumenSceneRenderer final : public ISceneExtensionRenderer
 {
 	DECLARE_SCENE_EXTENSION_RENDERER(FLumenSceneRenderer, FLumenSceneExtension);

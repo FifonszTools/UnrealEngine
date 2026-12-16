@@ -223,7 +223,7 @@ extern FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 namespace LumenIrradianceFieldGather
 {
 	LumenRadianceCache::FRadianceCacheInputs SetupRadianceCacheInputs(const FViewInfo& View);
-	bool IsUsingDownsampledDepthAndNormal();
+	bool IsUsingDownsampledDepthAndNormal(EShaderPlatform ShaderPlatform);
 	float GetProbeOcclusionBias();
 	float GetMaxRoughnessToEvaluateRoughSpecular();
 }

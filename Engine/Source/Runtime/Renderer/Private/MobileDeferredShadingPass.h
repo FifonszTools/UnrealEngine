@@ -19,6 +19,15 @@ class FMobileAmbientLightingVolumeBakedTintsParameters;
 
 extern int32 GMobileUseClusteredDeferredShading;
 
+/** Lumen GI of one view (irradiance field gather output, full resolution, pre-exposed), applied by the reflection and sky lighting pass. */
+struct FMobileLumenGI
+{
+	FRDGTextureRef DiffuseIndirect = nullptr;
+	FRDGTextureRef RoughSpecularIndirect = nullptr;
+
+	bool IsValid() const { return DiffuseIndirect != nullptr && RoughSpecularIndirect != nullptr; }
+};
+
 void MobileDeferredShadingPass(
 	FRHICommandList& RHICmdList,
 	int32 ViewIndex,
@@ -31,4 +40,5 @@ void MobileDeferredShadingPass(
 	bool bUsesShadowMask,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
-	FRDGTextureRef DynamicBentNormalAOTexture = nullptr);
+	FRDGTextureRef DynamicBentNormalAOTexture = nullptr,
+	const FMobileLumenGI& LumenGI = FMobileLumenGI());

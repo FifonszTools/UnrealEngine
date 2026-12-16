@@ -14,6 +14,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LumenSceneData.h"
 #include "LumenSceneExtension.h"
+#include "LumenScreenProbeGather.h"
 #include "RayTracedTranslucency.h"
 #include "RenderUtils.h"
 #include "Substrate/Substrate.h"
@@ -172,7 +173,7 @@ namespace Lumen
 
 	ELumenFinalGatherMethod GetFinalGatherMethod(const FSceneViewFamily& ViewFamily, EShaderPlatform ShaderPlatform)
 	{
-		if (UseIrradianceFieldGather())
+		if (UseIrradianceFieldGather() || !LumenScreenProbeGather::ShouldCompileShaders(ShaderPlatform))
 		{
 			return ELumenFinalGatherMethod::IrradianceFieldGather;
 		}
@@ -228,6 +229,7 @@ bool Lumen::IsLumenFeatureAllowedForView(const FScene* Scene, const FSceneView& 
 		// Don't update scene lighting for secondary views
 		&& !View.bIsPlanarReflection
 		&& !View.bIsReflectionCapture
+		&& !View.bIsMobileMultiViewEnabled
 		&& GetSceneViewState(View)
 		&& (bSkipTracingDataCheck || Lumen::UseHardwareRayTracing(*View.Family) || IsSoftwareRayTracingSupported(View.GetShaderPlatform()));
 }

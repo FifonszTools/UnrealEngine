@@ -27,6 +27,7 @@
 #include "ClearQuad.h"
 #include "AmbientLightingVolumeRendering.h"
 #include "StereoRenderUtils.h"
+#include "Lumen/LumenReflections.h"
 #include "ShadowRendering.h"
 
 static TAutoConsoleVariable<bool> CVarReflectionCaptureRuntimeSkyLightPixels(
@@ -459,6 +460,7 @@ public:
 	class FMobileSSRQuality				: SHADER_PERMUTATION_ENUM_CLASS("MOBILE_SSR_QUALITY", EMobileSSRQuality);
 	class FSkyShadowing					: SHADER_PERMUTATION_BOOL("APPLY_SKY_SHADOWING");
 	class FDiffuseFromCapture			: SHADER_PERMUTATION_BOOL("DIFFUSE_FROM_CAPTURE");
+	class FApplyLumenGI					: SHADER_PERMUTATION_BOOL("APPLY_LUMEN_DIFFUSE_INDIRECT");
 
 	using FPermutationDomain = TShaderPermutationDomain<
 		FEnableShadingModelSupport,
@@ -468,7 +470,8 @@ public:
 		FEnableDynamicSkyLight,
 		FMobileSSRQuality,
 		FSkyShadowing,
-		FDiffuseFromCapture
+		FDiffuseFromCapture,
+		FApplyLumenGI
 	>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
@@ -476,6 +479,10 @@ public:
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDFAOUpsampleParameters, DFAOUpsampleParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSkyDiffuseLightingParameters, SkyDiffuseLighting)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileAmbientLightingVolumeBakedTintsParameters, AmbientLightingVolumeBakedTints)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float3>, LumenDiffuseIndirectTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float3>, LumenRoughSpecularIndirectTexture)
+		SHADER_PARAMETER(float, LumenAmbientOcclusionIntensity)
+		SHADER_PARAMETER_STRUCT_INCLUDE(LumenReflections::FCompositeParameters, ReflectionsCompositeParameters)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -507,6 +514,12 @@ public:
 			return false;
 		}
 
+		// Lumen GI replaces the sky light diffuse, so it isn't combined with the DFAO sky shadowing.
+		if (PermutationVector.Get<FApplyLumenGI>() && (!DoesPlatformSupportLumenGI(Parameters.Platform) || PermutationVector.Get<FSkyShadowing>()))
+		{
+			return false;
+		}
+
 		return true;
 	}
 
@@ -522,6 +535,7 @@ public:
 		OutEnvironment.SetDefine(TEXT("ENABLE_AMBIENT_OCCLUSION"), MobileDeferredEnableAmbientOcclusion(Parameters.Platform) ? 1u : 0u);
 		OutEnvironment.SetDefine(TEXT("MOBILE_SSR_ENABLED"), PermutationVector.Get<FMobileSSRQuality>() != EMobileSSRQuality::Disabled ? 1u : 0u);
 		OutEnvironment.SetDefine(TEXT("MOBILE_REFLECTION_ENVIRONMENT_AND_SKY_PASS"), 1u);
+		OutEnvironment.SetDefine(TEXT("MOBILE_LUMEN_ROUGH_SPECULAR"), PermutationVector.Get<FApplyLumenGI>() ? 1u : 0u);
 	}
 };
 
@@ -715,7 +729,8 @@ void RenderReflectionEnvironmentSkyLighting(
 	const FViewInfo& View, 
 	const EMobileSSRQuality MobileSSRQuality,
 	FRDGTextureRef DynamicBentNormalAOTexture,
-	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints)
+	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
+	const FMobileLumenGI& LumenGI)
 {
 	const FReflectionEnvironmentSceneExtension& ReflectionExtension = Scene.GetExtension<FReflectionEnvironmentSceneExtension>();
 	// Skylights with static lighting already had their diffuse contribution baked into lightmaps
@@ -725,7 +740,8 @@ void RenderReflectionEnvironmentSkyLighting(
 	const bool bEnableDynamicSkyLight = bSkyLight && bDynamicSkyLight;
 	const bool bClustredReflection = (View.NumBoxReflectionCaptures + View.NumSphereReflectionCaptures) > 0;
 	const bool bPlanarReflection = ReflectionExtension.GetForwardPassGlobalPlanarReflection() != nullptr;
-	if (!(bSkyLight || bEnableDynamicSkyLight || bClustredReflection || bPlanarReflection || MobileSSRQuality != EMobileSSRQuality::Disabled))
+	const bool bLumenGI = LumenGI.IsValid();
+	if (!(bSkyLight || bEnableDynamicSkyLight || bClustredReflection || bPlanarReflection || MobileSSRQuality != EMobileSSRQuality::Disabled || bLumenGI))
 	{
 		return;
 	}
@@ -735,8 +751,8 @@ void RenderReflectionEnvironmentSkyLighting(
 
 	FGraphicsPipelineStateInitializer GraphicsPSOInit;
 	RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
-	// Add to emissive in SceneColor
-	if (!bDynamicSkyLight)
+	// Add to emissive in SceneColor; Lumen GI replaces the static sky light's AO premultiply.
+	if (!bDynamicSkyLight && !bLumenGI)
 	{
 		// pre-multiply SceneColor with AO. Only need it for a static skylights
 		GraphicsPSOInit.BlendState = TStaticBlendState<CW_RGB, BO_Add, BF_One, BF_SourceAlpha>::GetRHI();
@@ -757,6 +773,17 @@ void RenderReflectionEnvironmentSkyLighting(
 		PassParameters.DFAOUpsampleParameters = DistanceField::SetupAOUpsampleParameters(View, DynamicBentNormalAOTexture);
 		float DynamicBentNormalAO = 1.0f;
 		PassParameters.SkyDiffuseLighting = ReflectionExtension.GetSkyDiffuseLightingParameters(DynamicBentNormalAO);
+	}
+
+	if (bLumenGI)
+	{
+		PassParameters.LumenDiffuseIndirectTexture = LumenGI.DiffuseIndirect;
+		PassParameters.LumenRoughSpecularIndirectTexture = LumenGI.RoughSpecularIndirect;
+		PassParameters.LumenAmbientOcclusionIntensity = View.FinalPostProcessSettings.LumenAmbientOcclusionIntensity;
+		LumenReflections::SetupCompositeParameters(View, EReflectionsMethod::Disabled, PassParameters.ReflectionsCompositeParameters);
+		// No traced reflections on mobile: the Lumen rough specular is taken at every roughness.
+		PassParameters.ReflectionsCompositeParameters.MaxRoughnessToTrace = -1.0f;
+		PassParameters.ReflectionsCompositeParameters.MaxRoughnessToTraceForFoliage = -1.0f;
 	}
 
 	TShaderMapRef<FPostProcessVS> VertexShader(View.ShaderMap);
@@ -788,8 +815,9 @@ void RenderReflectionEnvironmentSkyLighting(
 	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FEnableSkyLight>(bSkyLight);
 	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FEnableDynamicSkyLight>(bEnableDynamicSkyLight);
 	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FMobileSSRQuality>(MobileSSRQuality);
-	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FSkyShadowing>(DynamicBentNormalAOTexture && UseDistanceFieldAO() && IsMobileDistanceFieldAOEnabled(View.GetShaderPlatform()));
+	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FSkyShadowing>(!bLumenGI && DynamicBentNormalAOTexture && UseDistanceFieldAO() && IsMobileDistanceFieldAOEnabled(View.GetShaderPlatform()));
 	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FDiffuseFromCapture>(PlatformSupportsDiffuseFromCapture(View.GetShaderPlatform()));
+	PermutationVector.Set<FMobileReflectionEnvironmentSkyLightingPS::FApplyLumenGI>(bLumenGI);
 
 	TShaderMapRef<FMobileReflectionEnvironmentSkyLightingPS> PixelShader(View.ShaderMap, PermutationVector);
 		
@@ -1006,7 +1034,8 @@ static int RenderDirectionalLights(
 	bool bUsesShadowMask,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
 	FRDGTextureRef DynamicBentNormalAOTexture,
-	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer)
+	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer,
+	const FMobileLumenGI& LumenGI)
 {
 	const FDirectionalLightSceneExtension& DirectionalLightExtension = Scene.GetExtension<FDirectionalLightSceneExtension>();
 	uint32 NumLights = 0;
@@ -1026,11 +1055,13 @@ static int RenderDirectionalLights(
 		&& !bPrimitivesUseLightingChannels 
 		&& (DirectionalLightExtension.GetMobileDirectionalLightForView(0, View) != nullptr) 
 		&& !(bPlanarReflection || bClusteredReflection || bSSR)
-		&& !(DynamicBentNormalAOTexture && UseDistanceFieldAO() && IsMobileDistanceFieldAOEnabled(View.GetShaderPlatform()));
+		&& !(DynamicBentNormalAOTexture && UseDistanceFieldAO() && IsMobileDistanceFieldAOEnabled(View.GetShaderPlatform()))
+		// Lumen GI is applied only by the separate reflection and sky lighting pass.
+		&& !LumenGI.IsValid();
 
 	if (!bInlineReflectionAndSky)
 	{
-		RenderReflectionEnvironmentSkyLighting(RHICmdList, Scene, View, MobileSSRQuality, DynamicBentNormalAOTexture, AmbientLightingVolumeBakedTints);
+		RenderReflectionEnvironmentSkyLighting(RHICmdList, Scene, View, MobileSSRQuality, DynamicBentNormalAOTexture, AmbientLightingVolumeBakedTints, LumenGI);
 	}
 
 	for (uint32 ChannelIdx = 0; ChannelIdx < NUM_LIGHTING_CHANNELS; ChannelIdx++)
@@ -1374,7 +1405,8 @@ void MobileDeferredShadingPass(
 	bool bUsesShadowMask,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
-	FRDGTextureRef DynamicBentNormalAOTexture)
+	FRDGTextureRef DynamicBentNormalAOTexture,
+	const FMobileLumenGI& LumenGI)
 {
 	RHI_BREADCRUMB_EVENT_STAT(RHICmdList, DeferredShading, "DeferredShading");
 	
@@ -1386,7 +1418,7 @@ void MobileDeferredShadingPass(
 	DefaultMaterial.Material = DefaultMaterial.MaterialProxy->GetMaterialNoFallback(ERHIFeatureLevel::ES3_1);
 	check(DefaultMaterial.Material);
 
-	int NumDirLights = RenderDirectionalLights(RHICmdList, Scene, View, DefaultMaterial, MobileSSRQuality, bUsesShadowMask, AmbientLightingVolumeBakedTints, DynamicBentNormalAOTexture, LightFunctionAtlasUniformBuffer);
+	int NumDirLights = RenderDirectionalLights(RHICmdList, Scene, View, DefaultMaterial, MobileSSRQuality, bUsesShadowMask, AmbientLightingVolumeBakedTints, DynamicBentNormalAOTexture, LightFunctionAtlasUniformBuffer, LumenGI);
 	
 	EShaderPlatform ShaderPlatform = View.GetShaderPlatform();
 	const bool bMobileUseClusteredDeferredShading = UseClusteredDeferredShading(ShaderPlatform) && NumDirLights > 0;

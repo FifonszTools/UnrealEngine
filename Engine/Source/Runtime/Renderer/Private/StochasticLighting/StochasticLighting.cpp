@@ -254,7 +254,7 @@ class FStochasticLightingTileClassificationMarkCS : public FGlobalShader
 			return false;
 		}
 
-		return DoesPlatformSupportLumenGI(Parameters.Platform) || MegaLights::ShouldCompileShaders(Parameters.Platform);
+		return StochasticLighting::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static FIntPoint GetGroupSize(const FPermutationDomain& PermutationVector, EShaderPlatform ShaderPlatform)
@@ -320,7 +320,7 @@ class FSubstrateBuildTileIndirectionDataCS : public FGlobalShader
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
 
-		return (DoesPlatformSupportLumenGI(Parameters.Platform) || MegaLights::ShouldCompileShaders(Parameters.Platform)) && Substrate::IsSubstrateEnabled();
+		return StochasticLighting::ShouldCompileShaders(Parameters.Platform) && Substrate::IsSubstrateEnabled();
 	}
 
 	static FIntPoint GetGroupSize(EShaderPlatform ShaderPlatform)
@@ -523,7 +523,7 @@ void StochasticLighting::FContext::Run(const FRunConfig& RunConfig)
 		LumenStochasticSampleMode = LumenScreenProbeGather::IsUsingDownsampledDepthAndNormal(View) ? (uint32)EStochasticSampleOffset::DownsampleFactor2x2 : (uint32)EStochasticSampleOffset::None;
 		break;
 	case ELumenFinalGatherMethod::IrradianceFieldGather:
-		LumenStochasticSampleMode = LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal() ? (uint32)EStochasticSampleOffset::DownsampleFactor2x2 : (uint32)EStochasticSampleOffset::None;
+		LumenStochasticSampleMode = LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal(View.GetShaderPlatform()) ? (uint32)EStochasticSampleOffset::DownsampleFactor2x2 : (uint32)EStochasticSampleOffset::None;
 		break;
 	default:
 		LumenStochasticSampleMode = (uint32)EStochasticSampleOffset::None;
@@ -950,17 +950,29 @@ StochasticLighting::FFrameTemporaries StochasticLighting::TileClassificationMark
 	return MoveTemp(FrameTemporaries);
 }
 
+bool StochasticLighting::ShouldCompileShaders(EShaderPlatform Platform, bool bSkipProjectCheck)
+{
+	// The mobile renderer has no stochastic lighting pass.
+	return !IsMobilePlatform(Platform) && (DoesPlatformSupportLumenGI(Platform, bSkipProjectCheck) || MegaLights::ShouldCompileShaders(Platform));
+}
+
 static bool InternalRequiresStochasticLightingPass(const FViewFamilyInfo& ViewFamily, EDiffuseIndirectMethod InDiffuseIndirectMethod, EReflectionsMethod InReflectionsMethod)
 {
-	const ELumenFinalGatherMethod LumenFinalGatherMethod = Lumen::GetFinalGatherMethod(ViewFamily, ViewFamily.GetShaderPlatform());
+	const EShaderPlatform ShaderPlatform = ViewFamily.GetShaderPlatform();
+	if (!StochasticLighting::ShouldCompileShaders(ShaderPlatform))
+	{
+		return false;
+	}
+
+	const ELumenFinalGatherMethod LumenFinalGatherMethod = Lumen::GetFinalGatherMethod(ViewFamily, ShaderPlatform);
 	const bool bLumenScreenProbeGather = InDiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && LumenFinalGatherMethod == ELumenFinalGatherMethod::ScreenProbeGather;
 	const bool bLumenIrradianceFieldGather = InDiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && LumenFinalGatherMethod == ELumenFinalGatherMethod::IrradianceFieldGather;
 
 	return bLumenScreenProbeGather
-		|| (bLumenIrradianceFieldGather && LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal())
+		|| (bLumenIrradianceFieldGather && LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal(ShaderPlatform))
 		|| InReflectionsMethod == EReflectionsMethod::Lumen
 		|| MegaLights::IsEnabled(ViewFamily)
-		|| Substrate::UsesStochasticLightingClassification(ViewFamily.GetShaderPlatform());
+		|| Substrate::UsesStochasticLightingClassification(ShaderPlatform);
 }
 
 bool StochasticLighting::RequiresPass(const FViewFamilyInfo& ViewFamily, TConstArrayView<EDiffuseIndirectMethod> DiffuseIndirectMethods, TConstArrayView<EReflectionsMethod> ReflectionsMethods)
@@ -1024,7 +1036,7 @@ void StochasticLighting::TileClassificationMarkGBuffer(
 			const bool bCopyDepthAndNormal = ((View.ViewState && !View.bStatePrevViewInfoIsReadOnly) && bTileClassifyLumen) || bTileClassifyMegaLights;
 			const bool bDownsampleDepthAndNormal2x1 = bTileClassifyMegaLights && MegaLightsDownsampleFactor == FIntPoint(2, 1);
 			const bool bDownsampleDepthAndNormal2x2 = (bLumenScreenProbeGather && LumenScreenProbeGather::IsUsingDownsampledDepthAndNormal(View))
-				|| (bLumenIrradianceFieldGather && LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal())
+				|| (bLumenIrradianceFieldGather && LumenIrradianceFieldGather::IsUsingDownsampledDepthAndNormal(ShaderPlatform))
 				|| (bTileClassifyMegaLights && MegaLightsDownsampleFactor == FIntPoint(2, 2));
 
 			StochasticLighting::FRunConfig& RunConfig = RunConfigs.Emplace_GetRef(View);

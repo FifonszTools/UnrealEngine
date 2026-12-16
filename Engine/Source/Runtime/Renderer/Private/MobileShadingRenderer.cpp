@@ -165,6 +165,12 @@
 #include "SceneViewState.h"
 #include "ShadowRendering.h"
 #include "HairStrands/HairStrandsSceneExtension.h"
+#include "Lumen/Lumen.h"
+#include "Lumen/LumenSceneData.h"
+#include "Lumen/LumenSceneRenderer.h"
+#include "Lumen/LumenRadianceCacheInterpolation.h"
+#include "Lumen/LumenTracingUtils.h"
+#include "ScreenSpaceDenoise.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "ShowFlags/EditorShowFlags.h"
 #include "ShowFlags/LightingShowFlags.h"
@@ -368,6 +374,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FMobileDeferredLightingPassParameters,)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FMobileAmbientLightingVolumeBakedTintsParameters, AmbientLightingVolumeBakedTints)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BentNormalAOTexture)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
+	RDG_TEXTURE_ACCESS(LumenDiffuseIndirect, ERHIAccess::SRVGraphics)
+	RDG_TEXTURE_ACCESS(LumenRoughSpecularIndirect, ERHIAccess::SRVGraphics)
 	RENDER_TARGET_BINDING_SLOTS()
 END_SHADER_PARAMETER_STRUCT()
 
@@ -424,6 +432,7 @@ struct FMobileDeferredPassSetup
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlas;
 	FMobileAmbientLightingVolumeBakedTintsParameters AmbientLightingVolumeBakedTints;
 	FRDGTextureRef BentNormalAOTexture = nullptr;
+	FMobileLumenGI LumenGI;
 	FRenderTargetBindingSlots RenderTargets;
 	const FMobileBasePassUniformParameters* BasePassUniformParameters = nullptr;
 	FInstanceCullingDrawParams TranslucencyInstanceCullingDrawParams;
@@ -555,6 +564,26 @@ FMobileSceneRenderer::FMobileSceneRenderer(const FViewFamilyRenderInputs& Inputs
 	bTonemapSubpass = IsMobileTonemapSubpassEnabled(ShaderPlatform, ViewFamily.bRequireMultiView) && ViewFamily.bResolveScene && GetRendererOutput() != FSceneRenderer::ERendererOutput::DepthPrepassOnly;
 	bTonemapSubpassInline = IsMobileTonemapSubpassEnabledInline(ShaderPlatform, ViewFamily.bRequireMultiView, NumMSAASamples) && bTonemapSubpass;
 	bRequiresSceneDepthAux = MobileRequiresSceneDepthAux(ShaderPlatform) && !bTonemapSubpass;
+
+	// Lumen GI reads the GBuffer from compute, so it needs deferred multipass where the GBuffer is stored.
+	const bool bLumenGIForFamily = DoesPlatformSupportLumenGI(ShaderPlatform)
+		&& bDeferredShading
+		&& RequiresMultiPass(NumMSAASamples, ShaderPlatform)
+		&& GetRendererOutput() == FSceneRenderer::ERendererOutput::FinalSceneColor
+		&& !IsShadowOnlyTimeslice_RT(&ViewFamily, Scene);
+	TBitArray<> LumenGIViews(false, AllViews.Num());
+	for (const FViewInfo& View : Views)
+	{
+		LumenGIViews[View.SceneRendererPrimaryViewId] = bLumenGIForFamily && ShouldRenderLumenDiffuseGI(Scene, View);
+	}
+	// The mobile renderer decides AO, reflections and HZB in its own passes, so only the diffuse indirect method is set; the rest stay disabled.
+	ViewPipelineStates.SetNum(AllViews.Num());
+	for (const FViewInfo* View : AllViews)
+	{
+		TPipelineState<FPerViewPipelineState>& ViewPipelineState = GetViewPipelineStateWritable(*View);
+		ViewPipelineState.Set(&FPerViewPipelineState::DiffuseIndirectMethod, LumenGIViews[View->SceneRendererPrimaryViewId] ? EDiffuseIndirectMethod::Lumen : EDiffuseIndirectMethod::Disabled);
+		ViewPipelineState.Commit();
+	}
 
 	// Initialize scene renderer extensions here, after the rest of the renderer has been initialized
 	InitSceneExtensionsRenderers(ViewFamily.EngineShowFlags, true);
@@ -1383,9 +1412,17 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 	{
 		static auto CVarDistanceFieldShadowQuality = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DFShadowQuality"));
 
+		bool bAnyRendererUsesLumen = false;
+		for (const FSceneRenderer* Renderer : SceneUpdateInputs->Renderers)
+		{
+			for (const FViewInfo& View : Renderer->Views)
+			{
+				bAnyRendererUsesLumen |= Renderer->IsLumenEnabled(View);
+			}
+		}
+
 		if (IsMobileDistanceFieldEnabled(ShaderPlatform)
-			&& CVarDistanceFieldShadowQuality != nullptr
-			&& CVarDistanceFieldShadowQuality->GetInt() > 0)
+			&& ((CVarDistanceFieldShadowQuality != nullptr && CVarDistanceFieldShadowQuality->GetInt() > 0) || bAnyRendererUsesLumen))
 		{
 			// It's necessary to check all scene renderers when deciding whether to update distance field scene data, as depth
 			// only scene captures and shadow only timeslices don't use distance fields, and would otherwise skip their update.
@@ -1470,9 +1507,37 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 		VirtualShadowMapArray.Initialize(GraphBuilder, Scene->GetVirtualShadowMapCache(), bEnableVirtualShadowMaps, ViewFamily.EngineShowFlags, {});
 	}
 
-	GetSceneExtensionsRenderers().PreInitViews(GraphBuilder);
-
 	FInitViewTaskDatas InitViewTaskDatas(VisibilityTaskData);
+
+	FLumenSceneRenderer* LumenRenderer = GetSceneExtensionRendererPtr<FLumenSceneRenderer>();
+	// The Lumen light gather reads light function atlas indices on a task, so the update runs as a task before it.
+	UE::Tasks::FTask UpdateLightFunctionAtlasTask;
+	if (LumenRenderer && bRendererOutputFinalSceneColor
+		&& Views.ContainsByPredicate([this](const FViewInfo& View) { return IsLumenGIEnabled(View); }))
+	{
+		if (LightFunctionAtlasRenderer.GetLightFunctionAtlas().IsLightFunctionAtlasEnabled())
+		{
+			auto Params = Scene->LightSceneData.MakeParameters()
+				.Read(Scene->LightSceneData.LightSceneInfoCompact);
+
+			UpdateLightFunctionAtlasTask = SceneData::AddProcessingTask(Params, [&LightFunctionAtlasRenderer]()
+			{
+				LightFunctionAtlasRenderer.UpdateLightFunctionAtlasTaskFunction();
+			});
+		}
+
+		// No Lumen reflections (ReflectionsMethod stays disabled): the reflection captures keep the specular, with the gather's rough specular.
+		InitViewTaskDatas.LumenFrameTemporaries = GraphBuilder.AllocObject<FLumenSceneFrameTemporaries>(Views, GetLumenViewMethods());
+		LumenRenderer->BeginUpdateSurfaceCacheTasks(GraphBuilder, *InitViewTaskDatas.LumenFrameTemporaries);
+		LumenRenderer->BeginGatherLights(*InitViewTaskDatas.LumenFrameTemporaries, InitViewTaskDatas.LumenDirectLighting, VisibilityTaskData, UpdateLightFunctionAtlasTask);
+	}
+	else if (LumenRenderer && !LumenDiffuseIndirect::IsAllowed())
+	{
+		// BeginUpdateSurfaceCacheTasks frees the surface cache when scalability disallows Lumen, but it doesn't run then.
+		Lumen::GetLumenSceneData(*Scene, Views[0]).ReleaseAtlas();
+	}
+
+	GetSceneExtensionsRenderers().PreInitViews(GraphBuilder);
 
 	FRendererViewDataManager& ViewDataManager = *GraphBuilder.AllocObject<FRendererViewDataManager>(GraphBuilder, *Scene, GetSceneUniforms(), AllViews);
 	FInstanceCullingManager& InstanceCullingManager = *GraphBuilder.AllocObject<FInstanceCullingManager>(GraphBuilder, *Scene, GetSceneUniforms(), ViewDataManager);
@@ -1553,7 +1618,14 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 			bool bShadowedLightsInClustered = FrameConfiguration->bRequiresShadowProjections && !bDeferredShading;
 
 			// This task needs to run before any other functions gathering lights for upload on GPU, for light function indices to be assigned to lights.
-			LightFunctionAtlasRenderer.UpdateLightFunctionAtlasTaskFunction();
+			if (UpdateLightFunctionAtlasTask.IsValid())
+			{
+				UpdateLightFunctionAtlasTask.Wait();
+			}
+			else
+			{
+				LightFunctionAtlasRenderer.UpdateLightFunctionAtlasTaskFunction();
+			}
 
 			GatherAndSortLights(SortedLightSet, bShadowedLightsInClustered);
 
@@ -1639,6 +1711,15 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 			GraphBuilder.AddDispatchHint();
 		}
 		ExternalAccessQueue.Submit(GraphBuilder);
+
+		// After the sky atmosphere LUTs and the sky capture, which the Lumen scene lighting reads.
+		if (InitViewTaskDatas.LumenFrameTemporaries)
+		{
+			LLM_SCOPE_BYTAG(Lumen);
+			LumenRenderer->UpdateSurfaceCache(GraphBuilder, *InitViewTaskDatas.LumenFrameTemporaries);
+			LumenRenderer->BeginGatheringSurfaceCacheFeedback(GraphBuilder, Views[0], *InitViewTaskDatas.LumenFrameTemporaries);
+			LumenRenderer->RenderSurfaceCacheLighting(GraphBuilder, *InitViewTaskDatas.LumenFrameTemporaries, InitViewTaskDatas.LumenDirectLighting);
+		}
 
 		// Custom depth
 		// bShouldRenderCustomDepth has been initialized in InitViews on mobile platform
@@ -1917,7 +1998,8 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 
 		if (HeightFogRenderer.ShouldRenderMobileVolumetricFog() && bRendererOutputFinalSceneColor)
 		{
-			HeightFogRenderer.ComputeVolumetricFog(GraphBuilder, SceneTextures, VisibleLightInfos, VirtualShadowMapArray, AnyViewHasGIMethodSupportingDFAO());
+			// Fog gets no Lumen GI on mobile, so it keeps distance field sky occlusion.
+			HeightFogRenderer.ComputeVolumetricFog(GraphBuilder, SceneTextures, VisibleLightInfos, VirtualShadowMapArray, /*bAnyViewHasGIMethodSupportingDFAO*/ true);
 		}
 
 		// When renderer is in ERendererOutput::DepthPrepassOnly mode, bRequiresAmbientOcclusionPass is set to false in InitViews()
@@ -1995,7 +2077,7 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 		{
 			if (FrameConfiguration->bRequiresMultiPass)
 			{
-				RenderDeferredMultiPass(GraphBuilder, SceneTextures, SortedLightSet, BasePassTextures, InstanceCullingManager);
+				RenderDeferredMultiPass(GraphBuilder, SceneTextures, SortedLightSet, BasePassTextures, InstanceCullingManager, InitViewTaskDatas.LumenFrameTemporaries);
 			}
 			else
 			{
@@ -2123,6 +2205,11 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 	if (bRendererOutputFinalSceneColor && FrameConfiguration->HZBDepthDecision.ShouldRenderHZB() && !FrameConfiguration->bRequiresMultiPass)
 	{
 		RenderHZB(GraphBuilder, SceneTextures.Depth.Resolve);
+	}
+
+	if (InitViewTaskDatas.LumenFrameTemporaries)
+	{
+		LumenRenderer->FinishGatheringSurfaceCacheFeedback(GraphBuilder, Views[0], *InitViewTaskDatas.LumenFrameTemporaries, SceneTextures);
 	}
 
 	OnRenderFinish(GraphBuilder, ViewFamilyTexture);
@@ -3200,7 +3287,7 @@ void FMobileSceneRenderer::RenderDeferredMultiPassBasePass(
 	RenderMobileDebugViewMode(GraphBuilder, View, SceneTextures, InstanceCullingManager, MakeMobileDebugViewPassInputs(PassParameters->View, PassParameters->RenderTargets));
 }
 
-void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager)
+void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager, FLumenSceneFrameTemporaries* LumenFrameTemporaries)
 {
 	FColorTargets ColorTargets = GetColorTargets_Deferred(SceneTextures);
 	FRenderTargetBindingSlots BasePassRenderTargets = InitRenderTargetBindings_Deferred(SceneTextures, ColorTargets);
@@ -3253,7 +3340,7 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 
 	if (HeightFogRenderer.ShouldRenderMobileVolumetricFog() && !bIsFullDepthPrepassEnabled)
 	{
-		HeightFogRenderer.ComputeVolumetricFog(GraphBuilder, SceneTextures, VisibleLightInfos, VirtualShadowMapArray, AnyViewHasGIMethodSupportingDFAO());
+		HeightFogRenderer.ComputeVolumetricFog(GraphBuilder, SceneTextures, VisibleLightInfos, VirtualShadowMapArray, /*bAnyViewHasGIMethodSupportingDFAO*/ true);
 	}
 
 	BasePassRenderTargets.Enumerate([](FRenderTargetBinding& RenderTarget) {
@@ -3287,6 +3374,32 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 		const FSkyLightSceneProxy* SkyLight = Scene->GetExtension<FReflectionEnvironmentSceneExtension>().GetSkyLight();
 		FDistanceFieldAOParameters Parameters(SkyLight->OcclusionMaxDistance, SkyLight->Contrast);
 		DistanceFieldRenderer.RenderDistanceFieldLighting(GraphBuilder, SceneTextures, Parameters, DynamicBentNormalAOTextures, false);
+	}
+
+	TArray<FMobileLumenGI, TInlineAllocator<1>> LumenGIPerView;
+	LumenGIPerView.SetNum(Views.Num());
+	if (LumenFrameTemporaries)
+	{
+		LLM_SCOPE_BYTAG(Lumen);
+		FLumenSceneRenderer& LumenRenderer = GetSceneExtensionRenderer<FLumenSceneRenderer>();
+		for (int32 LumenViewIndex = 0; LumenViewIndex < Views.Num(); ++LumenViewIndex)
+		{
+			FViewInfo& View = Views[LumenViewIndex];
+			if (!IsLumenGIEnabled(View))
+			{
+				continue;
+			}
+			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+
+			FLumenMeshSDFGridParameters MeshSDFGridParameters;
+			LumenRadianceCache::FRadianceCacheInterpolationParameters RadianceCacheParameters;
+			FLumenScreenSpaceBentNormalParameters ScreenBentNormalParameters;
+			FLumenUpsampleParameters UpsampleParameters;
+			const FSSDSignalTextures Signals = LumenRenderer.RenderFinalGather(GraphBuilder, SceneTextures, *LumenFrameTemporaries, /*LightingChannelsTexture*/ nullptr,
+				View, LumenViewIndex, &View.PrevViewInfo, MeshSDFGridParameters, RadianceCacheParameters, ScreenBentNormalParameters, UpsampleParameters, ERDGPassFlags::Compute);
+			// The irradiance field gather outputs diffuse in Textures[0] and rough specular in Textures[2].
+			LumenGIPerView[LumenViewIndex] = { Signals.Textures[0], Signals.Textures[2] };
+		}
 	}
 
 	if (FrameConfiguration->bRequiresShadowProjections)
@@ -3358,6 +3471,7 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 		MutablePassSetup->LightFunctionAtlas = LightFunctionAtlasRenderer.GetLightFunctionAtlas().GetLightFunctionAtlasGlobalParameters(GraphBuilder, View.LightFunctionAtlasViewData.GetViewIndex());
 		MutablePassSetup->AmbientLightingVolumeBakedTints = GetMobileAmbientLightingVolumeBakedTintsParameters(GraphBuilder, AmbientLightingVolumeBakedTintsTextures.IsEmpty() ? nullptr : AmbientLightingVolumeBakedTintsTextures[ViewContext.ViewIndex]);
 		MutablePassSetup->BentNormalAOTexture = DynamicBentNormalAOTexture;
+		MutablePassSetup->LumenGI = LumenGIPerView[ViewContext.ViewIndex];
 		MutablePassSetup->RenderTargets = MakeMobileDeferredShadingRenderTargets(BasePassRenderTargets);
 
 		BuildMeshRenderingCommands(GraphBuilder, StandardTranslucencyMeshPass, View, Scene->GPUScene, InstanceCullingManager, MutablePassSetup->TranslucencyInstanceCullingDrawParams);
@@ -3379,16 +3493,19 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 					PassParameters->AmbientLightingVolumeBakedTints = PassSetup.AmbientLightingVolumeBakedTints;
 					PassParameters->BentNormalAOTexture = PassSetup.BentNormalAOTexture;
 					PassParameters->LightFunctionAtlas = PassSetup.LightFunctionAtlas;
+					PassParameters->LumenDiffuseIndirect = PassSetup.LumenGI.DiffuseIndirect;
+					PassParameters->LumenRoughSpecularIndirect = PassSetup.LumenGI.RoughSpecularIndirect;
 					PassParameters->RenderTargets = PassSetup.RenderTargets;
 					const EMobileSSRQuality MobileSSRQuality = PassSetup.MobileSSRQuality;
+					const FMobileLumenGI LumenGI = PassSetup.LumenGI;
 					GraphBuilder.AddPass(
 						RDG_EVENT_NAME("Lighting"),
 						PassParameters,
 						ERDGPassFlags::Raster,
-						[this, PassParameters, ViewContext, MobileSSRQuality, &SortedLightSet](FRHICommandList& RHICmdList)
+						[this, PassParameters, ViewContext, MobileSSRQuality, LumenGI, &SortedLightSet](FRHICommandList& RHICmdList)
 						{
 							FViewInfo& View = *ViewContext.ViewInfo;
-							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints, PassParameters->BentNormalAOTexture);
+							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints, PassParameters->BentNormalAOTexture, LumenGI);
 						});
 				}
 			}

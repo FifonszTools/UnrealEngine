@@ -11,6 +11,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "MeshCardBuild.h"
 #include "MeshCardRepresentation.h"
+#include "Misc/ConfigAccessTracking.h"
 #include "NaniteVertexFactory.h"
 #include "PSOPrecache.h"
 #include "Rendering/NaniteResources.h"
@@ -455,6 +456,15 @@ void UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(FStaticMeshRayTracin
 	RayTracingProxy.LODVertexFactories = nullptr;
 }
 
+#if WITH_EDITOR
+bool UE::StaticMesh::FRenderDataEngine::KeepsCardRepresentationData(const ITargetPlatform* TargetPlatform)
+{
+	// The config reads behind this are cached, so UStaticMesh::OnCookEvent records the result as a cook dependency instead of the reads.
+	UE::ConfigAccessTracking::FIgnoreScope IgnoreConfigTrackingScope;
+	return TargetPlatform && TargetPlatform->SupportsFeature(ETargetPlatformFeatures::LumenGI);
+}
+#endif
+
 void UE::StaticMesh::FRenderDataEngine::SerializeInlineDataRepresentations(FStaticMeshRenderData& RenderData, FArchive& Ar, UStaticMesh* Owner)
 {
 	// Defined class flags for possible stripping
@@ -464,7 +474,7 @@ void UE::StaticMesh::FRenderDataEngine::SerializeInlineDataRepresentations(FStat
 	uint8 ClassDataStripFlags = 0;
 
 #if WITH_EDITOR
-	const bool bWantToStripCardRepresentationData = Ar.IsCooking() && (!DoesTargetPlatformUseDesktopRenderer(Ar.CookingTarget()) || !Ar.CookingTarget()->SupportsFeature(ETargetPlatformFeatures::LumenGI));
+	const bool bWantToStripCardRepresentationData = Ar.IsCooking() && !KeepsCardRepresentationData(Ar.CookingTarget());
 	ClassDataStripFlags |= (bWantToStripCardRepresentationData ? CardRepresentationDataStripFlag : 0);
 #endif
 

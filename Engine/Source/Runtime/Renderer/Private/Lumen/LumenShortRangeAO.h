@@ -8,11 +8,13 @@
 #include "RHIDefinitions.h"
 
 enum EPixelFormat : uint8;
+enum EShaderPlatform : uint16;
 class FRHIRayTracingShader;
 class FViewInfo;
 
 namespace LumenShortRangeAO
 {
+	bool ShouldCompileShaders(EShaderPlatform Platform);
 	bool ShouldApplyDuringIntegration();
 	bool UseBentNormal();
 	EPixelFormat GetTextureFormat();

@@ -775,18 +775,6 @@ static TAutoConsoleVariable<float> CVarStallInitViews(
 	0.0f,
 	TEXT("Sleep for the given time after InitViews. Time is given in ms. This is a debug option used for critical path analysis and forcing a change in the critical path."));
 
-TArray<FLumenViewMethods, TInlineAllocator<1>> FDeferredShadingSceneRenderer::GetLumenViewMethods() const
-{
-	TArray<FLumenViewMethods, TInlineAllocator<1>> LumenViewMethods;
-	LumenViewMethods.Reserve(ViewPipelineStates.Num());
-
-	for (const TPipelineState<FPerViewPipelineState>& ViewPipelineState : ViewPipelineStates)
-	{
-		LumenViewMethods.Add({ ViewPipelineState->DiffuseIndirectMethod, ViewPipelineState->ReflectionsMethod, ViewPipelineState->ReflectionsMethodWater });
-	}
-
-	return LumenViewMethods;
-}
 
 void FDeferredShadingSceneRenderer::CommitFinalPipelineState()
 {
