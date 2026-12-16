@@ -16,7 +16,6 @@ public class Solaris : ModuleRules
 				"CorePreciseFP",
 				"CoreUObject",
 				"Projects",
-				"VerseInterface",
 				"uLangCore",
 				// NOTE: We explicitly exclude the Engine module, to facilitate the tLangVPL program dependency
 				//"Engine",
