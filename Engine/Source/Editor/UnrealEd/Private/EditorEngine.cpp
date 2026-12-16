@@ -5573,7 +5573,7 @@ bool UEditorEngine::ShouldThrottleCPUUsage() const
 		// Check if we should throttle due to all windows being minimized
 		if (FSlateApplication::IsInitialized())
 		{
-			if (!bShouldThrottle)
+			if (!bShouldThrottle && Settings->bThrottleCPUWhenMinimized)
 			{
 				bShouldThrottle = AreAllWindowsHidden();
 			}

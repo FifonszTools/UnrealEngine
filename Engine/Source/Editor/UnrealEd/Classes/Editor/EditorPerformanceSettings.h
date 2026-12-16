@@ -74,6 +74,10 @@ class UEditorPerformanceSettings : public UDeveloperSettings
 	UPROPERTY(EditAnywhere, config, Category=EditorPerformance, meta=(DisplayName="Use Less CPU when in Background") )
 	uint32 bThrottleCPUWhenNotForeground:1;
 
+	/** Lowers CPU usage when every editor window is minimized. Only matters when Use Less CPU when in Background is off */
+	UPROPERTY(EditAnywhere, config, Category=EditorPerformance, meta=(DisplayName="Use Less CPU when Minimized") )
+	uint32 bThrottleCPUWhenMinimized:1;
+
 	/** When enabled, the editor throttles background processing (world ticking, viewport updates) during UI interactions to keep menus and panels responsive. Disable this to keep viewports and simulations running at full speed while interacting with the editor. */
 	UPROPERTY(EditAnywhere, config, Category=EditorPerformance, meta=(DisplayName="Allow Editor (Slate) Throttling", ConsoleVariable="Slate.bAllowThrottling"))
 	uint32 bAllowSlateThrottling:1;
