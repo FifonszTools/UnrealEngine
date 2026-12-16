@@ -378,6 +378,10 @@ html.dark .branch-graph .node polygon[fill="#FFE4B5"] {
 	fill: #3a3d44;
 	stroke: #e4e6eb;
 }
+/* Cell borders of a stream drawn as one box with a cell per node */
+html.dark .branch-graph .node polygon[fill="none"][stroke="black"] {
+	stroke: #e4e6eb;
+}
 /* Cluster (group) boxes */
 html.dark .branch-graph .cluster polygon {
 	fill: transparent;
