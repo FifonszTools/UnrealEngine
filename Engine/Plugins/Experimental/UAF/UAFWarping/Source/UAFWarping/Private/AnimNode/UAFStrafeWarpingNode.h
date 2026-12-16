@@ -77,7 +77,11 @@ struct FUAFStrafeWarpingPostAnimOp : public FUAFAnimOp
 	const FUAFStrafeWarpingNodeDesc* SharedData = nullptr;
 };
 
-USTRUCT(DisplayName = "Strafe Warping")
+/**
+ * Deprecated, use Locomotion Warping instead.
+ * Hidden from the node pickers, but still loads and runs so existing graphs keep working.
+ */
+USTRUCT(DisplayName = "Strafe Warping (Deprecated)", meta = (Hidden, Deprecated = "6.0", DeprecationMessage = "Strafe Warping is deprecated. Use Locomotion Warping instead."))
 struct FUAFStrafeWarpingNodeDesc : public FUAFModifierAnimNodeDesc
 {
 	GENERATED_BODY()
@@ -159,6 +163,11 @@ struct FUAFStrafeWarpingNodeDesc : public FUAFModifierAnimNodeDesc
 
 	// FUAFAnimNodeData impl
 	virtual FUAFAnimNodePtr CreateInstance(FUAFAnimGraphUpdateContext& Context) const override;
+
+#if WITH_EDITORONLY_DATA
+	// Warns on compile, because Hidden only keeps the node out of the pickers.
+	virtual void Validate(IUAFAnimNodeDescValidationSink& Sink) const override;
+#endif
 };
 
 // This node modifies an animation pose to orientate towards a desired move direction 

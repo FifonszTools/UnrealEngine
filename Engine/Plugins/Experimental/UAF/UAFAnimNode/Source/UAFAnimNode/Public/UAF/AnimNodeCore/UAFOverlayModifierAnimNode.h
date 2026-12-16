@@ -37,8 +37,9 @@ namespace UE::UAF
 	 * Shared data for a modifier that fades its own effect in and out.
 	 *
 	 * A node that applies the weight itself derives from this and holds a FUAFOverlayModifierWeight.
-	 * See FUAFSteeringNode for an example. A node that wants the weight applied as a pose blend derives from
-	 * FUAFOverlayModifierAnimNodeDesc instead, which adds the settings that only a blend can honor.
+	 * See FRotationWarpingNode for an example.
+	 * A node that wants the weight applied as a pose blend derives from FUAFOverlayModifierAnimNodeDesc instead.
+	 * That adds the settings that only a blend can honor.
 	 */
 	USTRUCT(meta = (Hidden))
 	struct FUAFOverlayModifierWeightDesc : public FUAFModifierAnimNodeDesc
@@ -63,9 +64,10 @@ namespace UE::UAF
 		UPROPERTY(EditAnywhere, Category = Properties, meta = (EditCondition = "AlphaInputType == EAnimAlphaInputType::Bool", EditConditionHides))
 		FInputAlphaBoolBlend BlendSettings;
 
-		// Float attribute that drives the weight. The attribute lives on the pose, so the value is only
-		// readable during evaluation. FUAFOverlayModifierAnimNode lets the blend read it. A node that
-		// applies the weight itself has to read it in its own AnimOp, as FUAFSteeringNode does.
+		// Float attribute that drives the weight.
+		// The attribute lives on the pose, so the value is only readable during evaluation.
+		// FUAFOverlayModifierAnimNode lets the blend read it.
+		// A node that applies the weight itself reads it in its own AnimOp, as FRotationWarpingNode does.
 		UPROPERTY(EditAnywhere, Category = Properties, meta = (HideSubPins, EditCondition = "AlphaInputType == EAnimAlphaInputType::Curve", EditConditionHides))
 		FUAFFloatLabelBinding AlphaAttribute;
 	};

@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Locomotion Warping: Stride, Strafe and Arc</title>
+<style>
+  :root{--bg:#0f1218;--panel:#171c25;--line:#2c3545;--text:#e6e9ef;--dim:#9aa4b5;--muted:#6b7488;
+        --left:#2fa765;--right:#4a96e8;--move:#ff9f43;--slide:#ff5d6c;--gold:#ffd27a;--arc:#b48cff;--clip:#8a93a6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Segoe UI",Roboto,sans-serif}
+  main{max-width:1260px;margin:0 auto;padding:0 36px 80px}
+  .hero{padding:38px 0 10px}
+  .hero h1{font-size:32px;margin:0 0 8px;letter-spacing:-0.3px}
+  .hero p{font-size:17px;color:var(--dim);margin:0 0 8px;max-width:960px}
+  .hero p b,.lead b,.cap b,li b{color:var(--text)}
+  section{margin-top:40px}
+  .kicker{font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:var(--arc);font-weight:600}
+  h2{font-size:24px;margin:4px 0 6px} h3{font-size:18px;margin:18px 0 6px}
+  .lead{color:var(--dim);max-width:960px;margin:0 0 12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  canvas{width:100%;background:#0b0e13;border:1px solid var(--line);border-radius:10px;display:block}
+  .play{display:grid;grid-template-columns:1fr 330px;gap:16px;align-items:start}
+  .controls label{display:block;font-size:13px;color:var(--dim);margin-top:9px}
+  .controls .v{float:right;color:var(--text);font-family:Consolas,monospace}
+  input[type=range]{width:100%}
+  button{background:#1e2531;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:5px 11px;cursor:pointer;margin:8px 6px 0 0;font:inherit;font-size:13.5px}
+  button.on{border-color:#3b8f62;color:#8fe6b5}
+  .readout{font-family:Consolas,monospace;font-size:13px;color:var(--dim);margin-top:10px;white-space:pre;line-height:1.5}
+  .readout b{color:var(--text);font-weight:600}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--dim);margin:8px 0 0}
+  .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+  .cap{font-size:14px;color:var(--dim);margin-top:6px}
+  .math{background:#0b0e13;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-family:Consolas,monospace;font-size:13.5px;color:#cfd6e4;white-space:pre-wrap;line-height:1.55;margin-top:10px}
+  .math .c{color:var(--muted)}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;margin-top:8px}
+  th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top}
+  th{background:#1e2531}
+  td.y{color:#8fe6b5} td.n{color:var(--muted)}
+  .tabs{display:flex;gap:4px;margin-top:34px;border-bottom:1px solid var(--line)}
+  .tab{padding:9px 20px;border:1px solid var(--line);border-bottom:none;border-radius:9px 9px 0 0;background:#141922;color:var(--dim);cursor:pointer;font-size:16px;font-weight:600;margin:0}
+  .tab.sel{background:var(--panel);color:var(--text);border-color:#4a5b80}
+  .tab .n{font-size:12px;color:var(--muted);margin-right:6px}
+  .pane{display:none;padding-top:8px} .pane.sel{display:block}
+  .pipe{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:14px 0 4px}
+  .pipe .s{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 11px;font-size:13.5px}
+  .pipe .s b{display:block;font-size:14px}
+  .pipe .s small{color:var(--muted)}
+  .pipe .a{color:var(--muted)}
+  .pipe .w{border-color:#4a5b80}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .note{color:var(--muted);font-size:13px}
+  .diff li{margin:3px 0;color:var(--dim)}
+  .tag{display:inline-block;font-size:11.5px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--dim);margin-left:6px;vertical-align:2px}
+  .tag.new{color:#8fe6b5;border-color:#2b5f43}
+  .tag.eng{color:#d9c2ff;border-color:#5a4683}
+</style>
+</head>
+<body>
+<main>
+
+<div class="hero">
+  <h1>Locomotion Warping: Stride, Strafe and Arc in one node</h1>
+  <p>Three warps reshape the legs so the feet stop sliding when the character's speed, direction or path doesn't match the clip. The Anim Blueprint warping plugin ships Stride and Orientation Warping as separate nodes, and has no Arc Warping node. The <b>Locomotion Warping</b> node in the UAF Warping plugin runs all three in one pass, driven by <b>one trajectory input</b>, with one shared leg reach pass and an optional built-in leg IK.</p>
+  <p class="note">Each tab shows the engine node's math, then what Locomotion Warping does differently. Sliders change the example. The panels are top down unless marked as a side view. Units are cm, seconds and degrees.</p>
+  <div class="pipe">
+    <div class="s"><b>Trajectory</b><small>one bound input</small></div><span class="a">&rarr;</span>
+    <div class="s"><b>Derive</b><small>speed, strafe direction, curvature</small></div><span class="a">&rarr;</span>
+    <div class="s w"><b>1. Stride</b><small>how far</small></div><span class="a">&rarr;</span>
+    <div class="s w"><b>2. Strafe</b><small>which way</small></div><span class="a">&rarr;</span>
+    <div class="s w"><b>3. Arc</b><small>does the way bend</small></div><span class="a">&rarr;</span>
+    <div class="s"><b>Leg reach</b><small>pelvis pull-down + soft limit</small></div><span class="a">&rarr;</span>
+    <div class="s"><b>IK</b><small>internal two-bone, or external</small></div>
+  </div>
+  <p class="cap">Every warp's strength is <b>Global Alpha &times; its own alpha</b>. The alpha scales the warp itself: the stride scale moves toward 1, and the strafe angle and arc curvature move toward 0. The pose and the root motion then get the same warp, so alpha 0 is a true pass-through. The one exception is Arc root motion, which has its own toggle.</p>
+</div>
+
+<!-- ============================== TRAJECTORY ============================== -->
+<section>
+  <div class="kicker">Shared input</div>
+  <h2>One trajectory in, three warp inputs out</h2>
+  <p class="lead">The engine nodes each want a different input: Stride wants a speed, Strafe wants an orientation, and Arc wants a velocity that it differentiates frame to frame. A <b>FTransformTrajectory</b> (world space; history samples have t &lt; 0, the current sample t = 0, predicted samples t &gt; 0) already holds all three. The node reads it once in PreUpdate.</p>
+  <div class="play">
+    <div><canvas id="cTraj" width="900" height="470"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:#5d6678"></i>History samples</span>
+        <span><i class="dot" style="background:var(--move)"></i>Predicted samples</span>
+        <span><i class="dot" style="background:var(--text)"></i>Velocity at t = 0 (Stride speed)</span>
+        <span><i class="dot" style="background:var(--gold)"></i>Velocity at Strafe Sample Time</span>
+        <span><i class="dot" style="background:var(--arc)"></i>A, B, C and the circle through them (Arc curvature)</span>
+      </div>
+    </div>
+    <div class="card controls">
+      <label>Speed <span class="v" id="tVv"></span><input id="tV" type="range" min="50" max="700" value="400"></label>
+      <label>Turn rate now (deg/s) <span class="v" id="tW0v"></span><input id="tW0" type="range" min="-180" max="180" value="40"></label>
+      <label>Turn rate in 1 s (deg/s) <span class="v" id="tW1v"></span><input id="tW1" type="range" min="-180" max="180" value="120"></label>
+      <label>Strafe Sample Time (s) <span class="v" id="tTsv"></span><input id="tTs" type="range" min="0" max="0.6" step="0.05" value="0.2"></label>
+      <label>Arc Sample Time h (s) <span class="v" id="tHv"></span><input id="tH" type="range" min="0.05" max="0.5" step="0.05" value="0.2"></label>
+      <div class="readout" id="tOut"></div>
+    </div>
+  </div>
+  <div class="math"><span class="c">// Velocity over a window, clamped to the samples that exist (no extrapolation)</span>
+V(t)        = ( P(t + 0.05) - P(t - 0.05) ) / 0.1          <span class="c">projected onto the warp plane</span>
+Speed       = |V(0)|                                         <span class="c">-> Stride (replaces LocomotionSpeed)</span>
+StrafeDir   = normalize( V(StrafeSampleTime) )               <span class="c">-> Strafe (replaces TargetOrientation). Held while |V| &lt; Min Speed</span>
+<span class="c">// Curvature from three points on the path (Menger curvature): exact on a circle</span>
+a = P(0) - P(-h),  b = P(h) - P(0)                           <span class="c">planar chords</span>
+Curvature   = 2 sin(turn between a and b) / |P(h) - P(-h)|    <span class="c">rad per cm, positive turns right -> Arc</span>
+<span class="c">// A reversal (turn near 180) gives sin = 0, so a pivot gets no arc. Zero below Min Speed.</span>
+<span class="c">// With no history, the window moves to [0, h, 2h]</span></div>
+  <ul class="diff">
+    <li><b>Strafe Sample Time 0</b> gives the GASP motion matching target (MakeRotFromX(LastNonZeroVelocity)). A small lead such as 0.1 to 0.2 s gives something close to the GASP state machine target, which leans toward the near-future velocity in a turn. You get it here without the angular velocity remap.</li>
+    <li><b>Arc curvature</b> no longer comes from how the velocity turned since the last frame. That estimate is noisy, lags a frame, and resets on hitches. The trajectory gives a centered, noise-free estimate, and it sees a turn as it starts.</li>
+  </ul>
+</section>
+
+<!-- ============================== TABS ============================== -->
+<div class="tabs">
+  <div class="tab sel" data-tab="pStride"><span class="n">1</span>Stride Warping</div>
+  <div class="tab" data-tab="pStrafe"><span class="n">2</span>Strafe Warping</div>
+  <div class="tab" data-tab="pArc"><span class="n">3</span>Arc Warping</div>
+</div>
+
+<!-- ============================== STRIDE ============================== -->
+<div class="pane sel" id="pStride">
+  <h2>Stride Warping: how far each step goes</h2>
+  <p class="lead">The clip moves its root at one speed, and the character moves at another. Stride Warping scales each IK foot's distance from a <b>scale origin</b> under the thigh by <b>s = character speed / root motion speed</b>, so a planted foot moves backward under the hips at exactly the character's speed. The root motion is scaled by the same s, so later nodes see motion that matches the feet.</p>
+  <div class="two">
+    <div><canvas id="cStrideTop" width="600" height="400"></canvas><div class="cap"><b>Top down, world.</b> Footprints in red slid while planted. Grey ghosts are where the clip would put the feet.</div></div>
+    <div><canvas id="cStrideSide" width="600" height="400"></canvas><div class="cap"><b>Side view, one foot.</b> The thigh drops along the warp plane normal to the plane through the foot (yellow). Then that point slides along the stride direction to sit under the thigh, which gives the scale origin. The foot scales away from it.</div></div>
+  </div>
+  <div class="play" style="margin-top:14px">
+    <div>
+      <div class="math"><span class="c">// Per frame (skipped below Min Speed: s snaps to 1 and Stride Scale Modifier interpolation blends it)</span>
+StrideDir   = normalize(RootMotion.Translation), in component space, flattened onto the warp plane
+RMSpeed     = |RootMotion.Translation| / DeltaTime
+s_raw       = Speed / RMSpeed                                   <span class="c">Speed from the trajectory</span>
+s           = StrideScaleModifier( s_raw )                      <span class="c">optional clamp + interpolation (stateful)</span>
+s_eff       = 1 + (s - 1) * GlobalAlpha * StrideAlpha           <span class="c">NEW: alpha scales the warp</span>
+<span class="c">// Per foot</span>
+O_plane     = PointPlaneProject(Thigh, IKFoot, WarpPlaneNormal)
+ScaleOrigin = PointPlaneProject(IKFoot, O_plane, StrideDir)
+IKFoot'     = ScaleOrigin + (IKFoot - ScaleOrigin) * s_eff
+RootMotion.Translation *= s_eff</div>
+      <h3>Engine node vs Locomotion Warping</h3>
+      <ul class="diff">
+        <li><span class="tag eng">engine</span> LocomotionSpeed bound separately. Manual mode (direction + scale pins). Alpha blends the bones after the warp, but the root motion always gets the full scale.</li>
+        <li><span class="tag new">LW</span> Speed comes from the trajectory. Graph mode only: no root motion means no stride warp. Alpha scales s itself, and root motion follows it.</li>
+        <li><span class="tag new">LW</span> The pelvis pull-down, thigh compensation and FK clamp move out of Stride into the <b>shared leg reach pass</b> below. That pass runs once, after Strafe and Arc, so it sees the final foot targets of all three warps.</li>
+        <li><span class="tag new">LW</span> One <b>Warp Plane Normal</b>, in component space, replaces the floor normal and gravity, and is shared with Strafe and Arc. The thigh drops along it rather than along gravity.</li>
+      </ul>
+    </div>
+    <div class="card controls">
+      <label>Character speed (trajectory) <span class="v" id="sVv"></span><input id="sV" type="range" min="0" max="700" value="525"></label>
+      <label>Clip root motion speed <span class="v" id="sVcv"></span><input id="sVc" type="range" min="50" max="700" value="350"></label>
+      <label>Stride Alpha <span class="v" id="sAv"></span><input id="sA" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label>Clamp min <span class="v" id="sMinv"></span><input id="sMin" type="range" min="0.2" max="1" step="0.05" value="0.5"></label>
+      <label>Clamp max <span class="v" id="sMaxv"></span><input id="sMax" type="range" min="1" max="3" step="0.05" value="2"></label>
+      <label>Foot phase (side view) <span class="v" id="sPv"></span><input id="sP" type="range" min="-1" max="1" step="0.01" value="0.8"></label>
+      <button id="sPause">Pause</button>
+      <div class="readout" id="sOut"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== STRAFE ============================== -->
+<div class="pane" id="pStrafe">
+  <h2>Strafe Warping: which way the steps point</h2>
+  <p class="lead">The clip's root moves in one direction, and the character moves in another. Strafe Warping finds the <b>signed angle &theta;</b> between them around the Warp Plane Normal. It turns the feet and the lower body by &theta; and turns the spine back, so the chest keeps facing where it did. The root motion is turned by the same angle.</p>
+  <div class="two">
+    <div><canvas id="cStrafeBody" width="600" height="420"></canvas><div class="cap"><b>Top down, hip space.</b> Grey dashed is the clip's direction. Orange is the strafe direction. The pelvis turns by D&middot;&theta;, carrying the hips (white rings) with it, and the spine turns back by D&middot;&theta; spread over its bones. Each stride turns the full &theta; about the root, as in the engine node, which keeps the clip's stance width across the travel direction. The hips turn less, so one leads the other along the travel direction and they draw together across it. Each stride then shifts forward or back along the travel direction so its center (green tick) lines up with its hip (dashed). Stride Shift Alpha scales the shift (0 is the engine node).</div></div>
+    <div><canvas id="cStrafeWorld" width="600" height="420"></canvas><div class="cap"><b>Top down, world.</b> The character moves along the strafe direction. Footprints in red slid while planted. The gold trail is the pelvis, which sways 3 cm side to side and bobs 1.5 cm forward and back in the clip; the white rings are the hips. Pelvis Sway Correction Alpha at 1 turns that motion with the strides, so the sway runs across the travel direction and the hips stay over their strides. At 0 it stays laid out for the clip's direction, as in the engine node. "Shift from: per-frame hip" measures the stride shift on the animated hip instead of the reference pose: the feet swim with any sway Pelvis Sway Correction Alpha leaves unturned. The view turns with the character's facing (gold arrow): a spin also turns planted feet about the root, which shows as slide.</div></div>
+  </div>
+  <div class="play" style="margin-top:14px">
+    <div>
+      <canvas id="cStrafeTime" width="600" height="200"></canvas><div class="cap" style="margin-bottom:12px"><b>Strafe angle over time.</b> Dashed: the target. White: the strafe angle. The character's own turn is always followed, so a spin of any speed never lags or jitters, even with Max Direction Follow Rate at 0. A change of the travel direction is followed while it is slower than Max Direction Follow Rate, so an arc does not lag either. A wall hit snaps the travel direction by 45&deg; in one update; that is faster than Max Direction Follow Rate, so it eases in at Strafe Interp Speed, spin or no spin. The clip here never changes, so a full spin sweeps past the Reverse Clip Above Angle and the target flips 180&deg; in one update, which eases like a wall hit. In game the chooser would switch clips first. Set the threshold to 0 to watch the follow alone.</div>
+      <div class="math"><span class="c">// Target angle (skipped below Min Speed: the target snaps to 0)</span>
+RMDir      = normalize(RootMotion.Translation)
+MoveDir    = RootBone.InverseTransformVector(StrafeDir), flattened on Z      <span class="c">StrafeDir from the trajectory</span>
+&theta;_target   = SignedAngle(RMDir, MoveDir, Z)
+if |&theta;_target| &gt; ReverseClipAboveAngle:  &theta;_target += 180, RMDir = -RMDir   <span class="c">e.g. a forward clip while moving backward</span>
+<span class="c">// Smoothing (stateful, kept unscaled by alpha)</span>
+<span class="c">// Split the target's change into the character's own turn and the rest</span>
+Turn       = TwistAngle(RootRotation&#8315;&sup1; * RootRotation of the last update, Z)   <span class="c">a spin or the clip's root motion turn, 0 unless both targets were measured</span>
+&Delta;          = Unwind(&theta;_target - &theta;_target of the last update)
+Rest       = Unwind(&Delta; - Turn)                              <span class="c">the travel direction turning in the world, the clip direction changing</span>
+if |Rest| &lt;= MaxDirectionFollowRate * dt
+   or |&Delta;| &lt;= MaxDirectionFollowRate * dt:  &theta; += &Delta;      <span class="c">gradual turns and arcs: no lag. A small &Delta; is the root and travel turning together, as on a teleport</span>
+else:                                         &theta; += Turn   <span class="c">the character's own turn, always followed, however fast</span>
+&theta;         += FInterpTo(0, Unwind(&theta;_target - &theta;), dt, StrafeInterpSpeed)   <span class="c">ease what is left, the short way</span>
+<span class="c">// a wall hit, a clip switch or a flip changes &Delta; faster than the rate in one update, so it eases in whole</span>
+&theta;_eff      = &theta; * GlobalAlpha * StrafeAlpha
+<span class="c">// Pose</span>
+root children (pelvis, ik_foot_root, ...)  rotate by D * &theta;_eff about their own pivots
+spine bone i                                rotates by -D * &theta;_eff * w_i   (w_i spreads 1 over the chain)
+Turn(x)  = Rotate(Z, &theta;_eff) * x about the root                    <span class="c">(1-D)&theta; about the origin, then D&theta; with ik_foot_root, as the engine</span>
+Pivot'   = Lerp(Pivot, Turn(Pivot), PelvisSwayCorrectionAlpha)        <span class="c">the pelvis's position: sway, bob and lean follow the travel direction</span>
+Hip'_ref = Pivot'_ref + Rotate(Z, D * &theta;_eff) * (Hip_ref - Pivot_ref)  <span class="c">reference pose; Pivot: the root child above the thigh</span>
+Shift    = ((Hip'_ref - Turn(Hip_ref)) . TravelDir) * TravelDir      <span class="c">along the travel direction only; fixed for a given angle, so planted feet do not slide</span>
+Foot'    = Turn(Foot) + StrideShiftAlpha * Shift
+<span class="c">// with hips w from the pelvis and phi = (1-D)&theta;: Shift = w sin(phi) along the travel direction.</span>
+<span class="c">// The part across it, w (1 - cos(phi)), is left out: the hips draw together across the travel direction</span>
+<span class="c">// (spacing 2w cos(phi)) as the pelvis lags, so following them would narrow the stance.</span>
+IK foot yaw                                 D * &theta;_eff
+RootMotion.Translation  = Rotate(Z, &theta;_target * GlobalAlpha * StrafeAlpha)</div>
+      <h3>Engine node vs Locomotion Warping</h3>
+      <ul class="diff">
+        <li><span class="tag eng">engine</span> Bug: <code>OrientationAngleForPoseWarpRad *= Alpha</code> writes into the interpolation state. At alpha 0.5 the angle settles well under half of the target, because each frame starts from the already-scaled value. <span class="tag new">LW</span> keeps &theta; unscaled and applies alpha when it is used. Toggle "Engine alpha bug" to see the difference.</li>
+        <li><span class="tag eng">engine</span> The target is a separate TargetOrientation pin. <span class="tag new">LW</span> uses the trajectory velocity at Strafe Sample Time.</li>
+        <li><span class="tag eng">engine</span> The root motion is turned by the full target angle whatever the alpha. <span class="tag new">LW</span> scales that turn by alpha too.</li>
+        <li><span class="tag eng">engine</span> Two foot modes, each with its own leg definition (LegRoot/LegMid/LegTip/IKTarget/JointSideVector). <span class="tag new">LW</span> uses the shared leg definition, the shared reach pass, and the shared Internal or External IK.</li>
+        <li><span class="tag eng">engine</span> The IK feet turn about the root, while the hips turn a smaller angle (D&middot;&theta;) about the pelvis. The stride centers drift off the hips, by about 7.7 cm per foot at 90&deg; with hips 10 cm off center, and the legs stretch by up to 4 to 6 cm. The pull-down measures from the pelvis center, so it barely sees it. <span class="tag new">LW</span> shifts each stride by the difference, measured on the reference pose. Measuring it on the animated hip instead makes planted feet swim as the hips sway (try "Shift from: per-frame hip"). The pull-down measures from each hip. Set Stride Shift Alpha to 0 for the engine behaviour.</li>
+        <li><span class="tag eng">engine</span> The pelvis only turns in place, so its sway, bob and lean stay laid out for the clip's direction: at 90&deg; the side to side sway becomes a surge along the travel direction, and the hips stop lining up with the strides. <span class="tag new">LW</span> carries the pelvis's position around the root with the strides (Pelvis Sway Correction Alpha). At D = 1 the whole lower body is then exactly the clip turned by &theta;; at D = 0.5 only the pelvis's own yaw twist is left, about 1 cm for an 8&deg; twist.</li>
+        <li><span class="tag eng">engine</span> The angle itself is interpolated, so a spin with an unchanged travel direction pulls it along the spin before it eases back. Three counter compensation settings cancel only the clip's own root motion turn. <span class="tag new">LW</span> always follows the character's own turn, measured from the root's world rotation, whatever its speed. It follows a change of the travel direction up to Max Direction Follow Rate per second, and eases only faster changes, whole. A spin or the clip's turn never reaches the interpolation, and gradual turns and arcs don't lag. The counter compensation settings are gone. A rotating platform currently counts as a travel direction change, which is followed while slower than the rate.</li>
+        <li><span class="tag new">LW</span> The rotation axis is the Warp Plane Normal, and the root bone itself is never turned (PreserveOriginalRootRotation is always on), so two settings are gone. The root motion turns about the same normal taken into the root's space.</li>
+      </ul>
+    </div>
+    <div class="card controls">
+      <label>Clip direction (deg) <span class="v" id="tCv"></span><input id="tC" type="range" min="-180" max="180" value="45"></label>
+      <label>Strafe direction (deg) <span class="v" id="tMv"></span><input id="tM" type="range" min="-180" max="180" value="75"></label>
+      <label>Strafe Alpha <span class="v" id="tAv"></span><input id="tA" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label>Pelvis Rotation Alpha (D) <span class="v" id="tDv"></span><input id="tD" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+      <label>Pelvis Sway Correction Alpha <span class="v" id="tPTv"></span><input id="tPT" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label>Stride Shift Alpha <span class="v" id="tHAv"></span><input id="tHA" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label>Reverse Clip Above Angle <span class="v" id="tThv"></span><input id="tTh" type="range" min="0" max="180" value="90"></label>
+      <label>Strafe Interp Speed <span class="v" id="tIv"></span><input id="tI" type="range" min="0" max="20" step="0.5" value="10"></label>
+      <label>Max Direction Follow Rate (deg/s) <span class="v" id="tFRv"></span><input id="tFR" type="range" min="0" max="1440" step="30" value="720"></label>
+      <label>Character spin (deg/s) <span class="v" id="tSpv"></span><input id="tSp" type="range" min="-720" max="720" step="15" value="0"></label>
+      <label>Arc turn rate (deg/s) <span class="v" id="tArcRv"></span><input id="tArcR" type="range" min="-180" max="180" step="5" value="0"></label>
+      <button id="tWall">Wall hit: snap travel 45&deg;</button>
+      <button id="tFace">Reset facing</button>
+      <button id="tBug">Engine alpha bug: OFF</button>
+      <button id="tSway">Shift from: reference pose</button>
+      <button id="tPause">Pause</button>
+      <div class="readout" id="tOut2"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== ARC ============================== -->
+<div class="pane" id="pArc">
+  <h2>Arc Warping: does the way bend</h2>
+  <p class="lead">In a turn, each foot runs in its own lane. The outside lane is longer, and both lanes curve. One scale (Stride) and one angle (Strafe) can't make two different lengths or a curve. Arc Warping centers the turn on <b>ik_foot_root</b>, puts the turn center <b>1/&kappa;</b> to the side, and moves each IK foot from its straight stride onto its own circle.</p>
+  <div class="two">
+    <div><canvas id="cArc" width="600" height="440"></canvas><div class="cap"><b>Top down, hip space, facing up.</b> Dashed: the straight stride after Stride and Strafe. Solid: the same stride on each foot's circle. The purple dot is the turn center.</div></div>
+    <div><canvas id="cArcRM" width="600" height="440"></canvas><div class="cap"><b>Top down, root motion over a few frames.</b> Grey: root motion after Stride and Strafe. Purple: with "Warp Arc Root Motion" on, each frame's delta is bent onto the arc and turned by &phi; = &kappa;&middot;|delta|, so the root follows the circle. Turn it off when Rotation Warping owns the root rotation.</div></div>
+  </div>
+  <div class="play" style="margin-top:14px">
+    <div>
+      <div class="math"><span class="c">// Curvature target (from the trajectory). Zero below Min Speed or with too little root motion</span>
+&kappa;_target   = TurnLimits( Curvature )        <span class="c">|&kappa;| &lt; MinTurnAnglePerMeter -&gt; 0;  |&kappa;| &gt; MaxTurnAnglePerMeter -&gt; clamp</span>
+&kappa;          = FInterpTo(&kappa;, &kappa;_target, dt, ArcInterpSpeed)     <span class="c">stateful</span>
+&kappa;_eff      = &kappa; * GlobalAlpha * ArcAlpha                               <span class="c">NEW: alpha scales the curvature</span>
+<span class="c">// Per IK foot, in the warp plane around Origin = ik_foot_root. Up is the Warp Plane Normal</span>
+Forward    = RootMotion direction after Stride and Strafe;   Right = Up x Forward
+R          = 1 / &kappa;_eff         (signed, positive: center on the right)
+along, side, height = foot offset from Origin
+r          = R - side                (this foot's circle; skipped if the foot is past the center)
+&phi;          = along / R
+IKFoot'    = Origin + Forward * r sin&phi;  +  Right * (R - r cos&phi;)  +  Up * height
+             <span class="c">R - r cos&phi; is computed as side cos&phi; + 2R sin&sup2;(&phi;/2), which stays exact in float for huge radii</span>
+IKFoot'.Rotation = Rotate(Up, &phi;) * IKFoot.Rotation          <span class="c">if Rotate Feet Along Arc</span>
+<span class="c">// Optional root motion (Warp Arc Root Motion)</span>
+&phi;_rm       = &kappa;_eff * |RM|;   RM.Translation = Forward * R sin&phi;_rm + Right * R(1 - cos&phi;_rm);   RM.Rotation = Rotate(Up, &phi;_rm) * RM.Rotation</div>
+      <h3>Reference design vs Locomotion Warping</h3>
+      <p class="cap">Arc Warping has no engine node, so this compares against a reference Arc Warping design rather than a node you can place.</p>
+      <ul class="diff">
+        <li><span class="tag eng">reference</span> Curvature from how LocomotionVelocity turned since the last update, so it lags a frame and is noisy. <span class="tag new">LW</span> uses the trajectory's three-point curvature (see the top of the page).</li>
+        <li><span class="tag eng">reference</span> Alpha blends the IK foot transforms. <span class="tag new">LW</span> scales the curvature, so a half-strength arc is still an arc (a gentler one), not a straight line and a curve averaged together.</li>
+        <li><span class="tag eng">reference</span> Leaves root motion alone. <span class="tag new">LW</span> adds the "Warp Arc Root Motion" toggle (default off), because Rotation Warping may already own the root's turning.</li>
+        <li><span class="tag eng">reference</span> No reach handling: a bent foot on the outside can over-extend its leg. <span class="tag new">LW</span> runs the shared leg reach pass after Arc.</li>
+      </ul>
+    </div>
+    <div class="card controls">
+      <label>Path turn (deg per meter) <span class="v" id="aKv"></span><input id="aK" type="range" min="-120" max="120" value="45"></label>
+      <label>Arc Alpha <span class="v" id="aAv"></span><input id="aA" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label>Max Turn Angle Per Meter <span class="v" id="aMaxv"></span><input id="aMax" type="range" min="10" max="120" value="60"></label>
+      <label>Min Turn Angle Per Meter <span class="v" id="aMinv"></span><input id="aMin" type="range" min="0" max="10" step="0.5" value="1"></label>
+      <label>Half stride (cm) <span class="v" id="aSv"></span><input id="aS" type="range" min="10" max="70" value="45"></label>
+      <label>Foot spacing from center (cm) <span class="v" id="aWv"></span><input id="aW" type="range" min="5" max="30" value="13"></label>
+      <label>Speed for root motion panel <span class="v" id="aVv"></span><input id="aV" type="range" min="100" max="700" value="400"></label>
+      <button id="aRot" class="on">Rotate Feet Along Arc: ON</button>
+      <button id="aRM">Warp Arc Root Motion: OFF</button>
+      <div class="readout" id="aOut"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== LEG REACH ============================== -->
+<section class="divider">
+  <div class="kicker">Shared, after all three warps</div>
+  <h2>Leg reach: pelvis pull-down, soft limit, then IK</h2>
+  <p class="lead">Each warp moves the IK foot targets. Longer strides (Stride), and the outside foot in a turn (Arc), can ask for more leg than there is. A straight leg looks locked, and a leg that suddenly runs out of reach makes the knee snap. The engine has this only inside Stride. Locomotion Warping runs it <b>once, on the final targets</b> of all three warps.</p>
+  <div class="play">
+    <div><canvas id="cReach" width="900" height="440"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--slide)"></i>Requested IK target</span>
+        <span><i class="dot" style="background:var(--left)"></i>Target after the soft limit</span>
+        <span><i class="dot" style="background:var(--gold)"></i>Pelvis before / after the pull-down</span>
+        <span><i class="dot" style="background:var(--right)"></i>Two-bone IK leg (Internal mode)</span>
+      </div>
+    </div>
+    <div class="card controls">
+      <label>Front foot reach (cm ahead) <span class="v" id="rFv"></span><input id="rF" type="range" min="0" max="90" value="62"></label>
+      <label>Back foot reach (cm behind) <span class="v" id="rBv"></span><input id="rB" type="range" min="0" max="90" value="40"></label>
+      <label>Animated hip-to-foot length (FK) <span class="v" id="rFKv"></span><input id="rFK" type="range" min="60" max="90" value="84"></label>
+      <label>Max Leg Extension (of chain length 90) <span class="v" id="rMv"></span><input id="rM" type="range" min="0.9" max="1" step="0.005" value="0.99"></label>
+      <label>Soft Limit Distance (cm) <span class="v" id="rSv"></span><input id="rS" type="range" min="0" max="15" step="0.5" value="5"></label>
+      <label>Pelvis Adjustment Interp Alpha <span class="v" id="rPAv"></span><input id="rPA" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+      <label>Pelvis Adjustment Max Distance <span class="v" id="rPMv"></span><input id="rPM" type="range" min="0" max="30" value="10"></label>
+      <button id="rPull" class="on">Pelvis pull-down: ON</button>
+      <button id="rIK" class="on">IK Mode: Internal</button>
+      <div class="readout" id="rOut"></div>
+    </div>
+  </div>
+  <div class="two">
+    <div class="math"><span class="c">// 1. Pelvis pull-down (FIKFootPelvisPullDownSolver settings, from Stride), along the Warp Plane Normal A only</span>
+T_i = IKTarget_i - (Hip_i - Pelvis)                  <span class="c">hips after the strafe turn; they move rigidly with the pelvis</span>
+repeat up to MaxIter:
+  a = ( mean over feet of ( T_i + normalize(Pelvis0 + A*a - T_i) * AnimatedDistance_i ) - Pelvis0 ) . A
+Offset = A * clamp( (spring(A*a) . A) * InterpAlpha, -MaxDistance, MaxDistance )
+<span class="c">// The engine solver moves the pelvis freely, so it leans toward stretched feet. Kept on the Warp Plane Normal</span>
+<span class="c">// the pelvis only drops toward the root, and the soft limit below takes up any reach it cannot give.</span>
+<span class="c">// AnimatedDistance_i is the incoming IK foot's distance to its hip, so the solver keeps each leg's length, not</span>
+<span class="c">// its distance to the pelvis center. The engine Stride node measures FK foot to pelvis, which misses the stretch</span>
+<span class="c">// Strafe adds by turning feet about the hips. An unwarped pose never moves the pelvis.</span>
+<span class="c">// The solver can push the pelvis up as well as pull it down: it keeps the animated distances</span>
+
+<span class="c">// 2. Soft reach limit, per leg, from the thigh after the pelvis offset</span>
+Lmax  = ChainLength * MaxLegExtension        <span class="c">ChainLength = |thigh-calf| + |calf-foot|</span>
+start = max(Lmax - SoftLimitDistance, AnimatedLength)
+d'    = d                                     if d &lt;= start
+      = start + (Lmax-start)(1 - e^(-(d-start)/(Lmax-start)))   otherwise
+<span class="c">// An unwarped pose passes through untouched, because the animated length is never compressed</span></div>
+    <div class="math"><span class="c">// 3. IK</span>
+IK Mode = Internal:
+  two-bone IK on thigh / calf / foot to the limited target
+  pole: the animated knee's offset from the hip-to-foot line (the last good one if the leg is straight)
+  FK foot rotation = IK target rotation * the animated IK-to-FK foot offset
+  the IK foot bones are written too, for later nodes
+IK Mode = External:
+  write pelvis + IK foot bones only, and pre-rotate each thigh toward its target
+  (Stride's thigh compensation), so a later leg IK starts close
+
+<span class="c">// The pass keeps running after the warps reach zero until the pelvis spring settles,</span>
+<span class="c">// so the pelvis eases back instead of snapping. While the node is off (alpha 0, LOD,</span>
+<span class="c">// cvar) the spring resets, so turning it back on never jumps by a stale offset.</span></div>
+  </div>
+</section>
+
+<!-- ============================== PARAMETERS ============================== -->
+<section>
+  <div class="kicker">Overlap analysis</div>
+  <h2>Where the three nodes overlap, and what is left on the combined node</h2>
+  <table>
+    <tr><th>Concept</th><th>Stride (engine)</th><th>Strafe (engine)</th><th>Arc (reference)</th><th>Locomotion Warping</th></tr>
+    <tr><td>Character motion</td><td>LocomotionSpeed (or Manual StrideDirection + StrideScale)</td><td>TargetOrientation</td><td>LocomotionVelocity, MinLocomotionSpeed</td><td class="y"><b>Trajectory</b> + Strafe Sample Time + Arc Sample Time</td></tr>
+    <tr><td>Animation motion</td><td>root motion attribute</td><td>root motion attribute</td><td>root motion attribute</td><td class="y">read once, written once</td></tr>
+    <tr><td>Min speed</td><td>MinRootMotionSpeedThreshold</td><td>MinRootMotionSpeedThreshold</td><td>MinRootMotionSpeedThreshold, MinLocomotionSpeed</td><td class="y"><b>Min Speed</b> (one)</td></tr>
+    <tr><td>Space</td><td>FloorNormalDirection, GravityDirection, bOrientStrideDirectionUsingFloorNormal</td><td>RotationAxis, RootBoneTransform, PreserveOriginalRootRotation</td><td>FloorNormalDirection</td><td class="y"><b>Warp Plane Normal</b> (one, component space). It is the floor normal, the gravity line and the strafe rotation axis. The pelvis moves along the Warp Plane Normal</td></tr>
+    <tr><td>Pelvis</td><td>PelvisBone</td><td>(root children)</td><td>-</td><td class="y"><b>Pelvis Bone</b></td></tr>
+    <tr><td>IK root</td><td>IKFootRootBone</td><td>-</td><td>IKFootRootBone</td><td class="y"><b>IK Foot Root Bone</b></td></tr>
+    <tr><td>Legs</td><td>{IKFoot, FKFoot, Thigh}[]</td><td>{LegRoot, LegMid, LegTip, IKTargetBone, JointSideVector}[]</td><td>IKFootBones[]</td><td class="y"><b>Legs</b> {Thigh, Calf, FKFoot, IKFoot}[]</td></tr>
+    <tr><td>Spine</td><td>-</td><td>SpineBones[]</td><td>-</td><td class="y">Spine Bones[] (Strafe only)</td></tr>
+    <tr><td>Alpha</td><td>AlphaInputType + 6 alpha settings</td><td>Alpha</td><td>AlphaInputType + 6 alpha settings</td><td class="y">Global (Float / Bool / Curve, the Rotation Warping node's pattern) + Stride / Strafe / Arc Alpha</td></tr>
+    <tr><td>Reach / IK</td><td>PelvisIKFootSolver, bCompensateIKUsingFKThighRotation, bClampIKUsingFKLimits</td><td>FootMode (DoBasicIK / SetIKBoneOnly)</td><td>-</td><td class="y"><b>Leg reach</b> (pull-down solver, Max Leg Extension, Soft Limit Distance) + <b>IK Mode</b></td></tr>
+    <tr><td>LOD, debug</td><td>LODThreshold, 7 debug flags</td><td>-</td><td>LODThreshold, 2 debug settings</td><td class="y">LOD Threshold, Enable Debug Draw, Debug Draw Scale</td></tr>
+    <tr><td>Per-warp tuning</td><td>StrideScaleModifier, bDisableIfMissingRootMotion</td><td>DistributedBoneOrientationAlpha, RotationInterpSpeed, MaxCorrectionDegrees, LocomotionAngleDeltaThreshold, counter compensation x3</td><td>Max/MinTurnAnglePerMeter, CurvatureInterpolationSpeed, bRotateFeetAlongArc</td><td>Kept as each warp's own settings, renamed: Pelvis Rotation Alpha, Strafe Interp Speed, Max Strafe Angle, Reverse Clip Above Angle, and Max Direction Follow Rate in place of counter compensation. Arc gains Warp Arc Root Motion</td></tr>
+  </table>
+  <p class="cap">Without root motion on the pose, nothing is warped, because every warp measures the clip from it. Without a usable trajectory (fewer than two samples), Stride relaxes to a scale of 1, Strafe holds its last direction and Arc straightens. The engine Stride node instead reads a speed of 0 and collapses the stride. The stride scale is clamped to 0.5 to 2 by default for the same reason.</p>
+</section>
+
+<section>
+  <div class="kicker">Consistency</div>
+  <h2>Fading the warps out while the clip changes course</h2>
+  <p class="lead">A pivot or a sharp start reverses or stretches the clip's own root motion over a few frames. Warping that motion toward a steady trajectory fights the clip, so the node can fade the warps out while the root motion changes quickly, and back in once it steadies. Clips then need no curve to turn warping off.</p>
+  <div class="math"><span class="c">// Three rates, each measured between consecutive root motion segments, in the root's space at each segment's start</span>
+DirectionRate = angle(V_prev, V) / interval              <span class="c">deg/s; only when both speeds are over Min Speed</span>
+SpeedRate     = |  |V| - |V_prev|  | / max(|V|, |V_prev|) / interval   <span class="c">fraction/s; a start or a stop counts</span>
+RootYawRate   = |TwistAngle(segment rotation, Z)| / interval  <span class="c">deg/s</span>
+w_rate        = 1 - SmoothStep(FullWeight, ZeroWeight, rate)    <span class="c">ZeroWeight 0 ignores that rate</span>
+w_target      = min(w_direction, w_speed, w_rootyaw)
+w             = towards w_target over Consistency Blend Out Time (falling) or Blend In Time (rising)
+StrideAlpha, StrafeAlpha, ArcAlpha  *= w     <span class="c">each only when its Affect toggle is on</span></div>
+  <table>
+    <tr><th>Source</th><th>Measures</th><th>Trade-off</th></tr>
+    <tr><td>Last Frame</td><td>this update's root motion against the last one's</td><td>Costs nothing, but reacts one update late. Includes any rotation a node before this one adds, such as Rotation Warping.</td></tr>
+    <tr><td>Predicted</td><td>Consistency Sample Count segments of the clip, from Look Behind Time before its current time to Look Ahead Time after it</td><td>Sees the change before it arrives, at one root motion extraction per segment after the first. Needs a node below that gives both root motion and a timeline from the same clip; a blend space or a blend that reports only a combined time falls back to full weight. A looping clip's window wraps; a non-looping one slides to stay inside the clip.</td></tr>
+    <tr><td>Both</td><td>the lower of the two</td><td>Predicted's warning, with Last Frame catching what it can't see.</td></tr>
+  </table>
+  <p class="cap">The rates are relative to the root, so the character turning, by Rotation Warping or a spin, never reads as a change of direction. Predicted is skipped, at no cost, when nothing would read it: Disabled or Last Frame, the node off by LOD or cvar, a zero global alpha, or every affected warp at zero alpha.</p>
+</section>
+
+<section>
+  <div class="kicker">Setup</div>
+  <h2>Moving from the separate warps to Locomotion Warping</h2>
+  <p class="cap">The UAF Strafe Warping node is deprecated in favor of this one. It still loads and runs, but it is no longer offered in the node pickers. The table maps a setup that ran Stride, Strafe and Arc as separate nodes on the UEFN Mannequin.</p>
+  <table>
+    <tr><th>Category</th><th>Locomotion Warping setting</th><th>Value for the UEFN Mannequin</th><th>Comes from</th></tr>
+    <tr><td>Properties</td><td>Trajectory</td><td>bind to the character's <code>Trajectory</code> variable</td><td>replaces LocomotionSpeed, TargetOrientation (StrafeWarpTarget) and LocomotionVelocity</td></tr>
+    <tr><td>Properties</td><td>Global alpha (Alpha Input Type and its settings)</td><td>Float (the old WarpAlpha), Curve (a float attribute on the clip, read during evaluation), or Bool with blend settings</td><td>the Rotation Warping node's alpha pattern</td></tr>
+    <tr><td>Properties &rsaquo; Bones</td><td>Pelvis Bone</td><td>pelvis</td><td>Stride PelvisBone</td></tr>
+    <tr><td>Properties &rsaquo; Bones</td><td>IK Foot Root Bone</td><td>ik_foot_root</td><td>Stride / Arc IKFootRootBone</td></tr>
+    <tr><td>Properties &rsaquo; Bones</td><td>Legs</td><td>{thigh_l, calf_l, foot_l, ik_foot_l}, {thigh_r, calf_r, foot_r, ik_foot_r}</td><td>Stride FootDefinitions + Strafe FootData + Arc IKFootBones</td></tr>
+    <tr><td>Properties &rsaquo; Leg Reach</td><td>IK Mode</td><td>Internal, unless a later node (Foot Placement, a leg IK Control Rig) solves the legs from the IK feet</td><td>Strafe FootMode = DoBasicIK</td></tr>
+    <tr><td>Stride</td><td>Stride Alpha</td><td>the old Stride node's alpha</td><td>Stride Alpha</td></tr>
+    <tr><td>Strafe</td><td>Strafe Alpha</td><td>the old Strafe node's alpha</td><td>Strafe Alpha</td></tr>
+    <tr><td>Strafe</td><td>Strafe Sample Time</td><td>0 for the motion matching target, about 0.1 to 0.2 for the state machine one</td><td>StrafeWarpTargetMM / SM</td></tr>
+    <tr><td>Strafe</td><td>Spine Bones</td><td>spine_01 .. spine_05</td><td>Strafe SpineBones</td></tr>
+    <tr><td>Arc</td><td>Arc Alpha</td><td>the old Arc node's alpha</td><td>Arc Alpha</td></tr>
+  </table>
+  <p class="cap">The node's Details panel shows its settings in collapsible groups. <b>Properties</b> holds what every warp shares: the trajectory, Min Speed, Warp Plane Normal and LOD Threshold, with <b>Bones</b> and <b>Leg Reach</b> subgroups. <b>Consistency</b> follows, with <b>Predicted</b> and <b>Warps</b> subgroups. Then come <b>Stride</b>, <b>Strafe</b> and <b>Arc</b> (with a <b>Foot Offsets</b> subgroup), in the order the warps run, and <b>Debug</b> last. Rarely tuned settings (Pelvis IK Foot Solver, Max Strafe Angle, Reverse Clip Above Angle) are in <b>Advanced</b> subgroups. The global alpha settings come from the engine base struct, which does not opt in to grouping, so they are listed ungrouped after the groups. The five pins on the node are Trajectory, Strafe Sample Time and the three warp alphas.</p>
+  <p class="cap">Place it after Rotation Warping and before Offset Root Bone, as with the engine warps. Those edit the root motion rotation, Locomotion Warping its translation (and, with Warp Arc Root Motion on, its rotation too). Offset Root Bone then shows the result.</p>
+</section>
+
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const rad=d=>d*Math.PI/180, deg=r=>r*180/Math.PI;
+const wrapPi=a=>{while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;};
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const C={left:'#2fa765',right:'#4a96e8',move:'#ff9f43',slide:'#ff5d6c',gold:'#ffd27a',arc:'#b48cff',clip:'#8a93a6',text:'#e6e9ef',dim:'#9aa4b5',muted:'#6b7488',grid:'#151b26'};
+function fInterpTo(cur,tgt,dt,speed){ if(speed<=0) return tgt; const d=tgt-cur; if(d*d<1e-10) return tgt; return cur+d*clamp(dt*speed,0,1); }
+// Directions use UE yaw: degrees clockwise from forward. Vector is {r: right, f: forward}
+const dirOf=a=>({r:Math.sin(a),f:Math.cos(a)});
+function ctx(id){ const c=$(id); const g=c.getContext('2d'); return {c,g,W:c.width,H:c.height}; }
+function bg(g,W,H,step){ g.fillStyle='#0b0e13'; g.fillRect(0,0,W,H); g.strokeStyle=C.grid; g.lineWidth=1; for(let x=0;x<W;x+=step){g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();} for(let y=0;y<H;y+=step){g.beginPath();g.moveTo(0,y);g.lineTo(W,y);g.stroke();} }
+function line(g,x0,y0,x1,y1,col,w,dash){ g.save(); g.strokeStyle=col; g.lineWidth=w||2; if(dash) g.setLineDash(dash); g.beginPath(); g.moveTo(x0,y0); g.lineTo(x1,y1); g.stroke(); g.restore(); }
+function arrow(g,x0,y0,x1,y1,col,w){ line(g,x0,y0,x1,y1,col,w); const a=Math.atan2(y1-y0,x1-x0), h=9; g.fillStyle=col; g.beginPath(); g.moveTo(x1,y1); g.lineTo(x1-h*Math.cos(a-0.4),y1-h*Math.sin(a-0.4)); g.lineTo(x1-h*Math.cos(a+0.4),y1-h*Math.sin(a+0.4)); g.closePath(); g.fill(); }
+function dot(g,x,y,r,col,stroke){ g.beginPath(); g.arc(x,y,r,0,7); if(stroke){g.strokeStyle=col;g.lineWidth=2;g.stroke();} else {g.fillStyle=col;g.fill();} }
+function text(g,s,x,y,col,size,align){ g.fillStyle=col||C.dim; g.font=(size||12.5)+'px Segoe UI'; g.textAlign=align||'left'; g.fillText(s,x,y); }
+// Foot outline in screen space at (x,y), pointing along screen angle yawScreen (0 = up)
+function foot(g,x,y,yawScreen,col,k,alpha,outline){ g.save(); g.translate(x,y); g.rotate(yawScreen); g.scale(k,k); g.globalAlpha=alpha==null?1:alpha; g.beginPath(); g.ellipse(0,-3,6.5,11,0,0,7); g.moveTo(5,9); g.ellipse(0,9,5,5,0,0,7); g.fillStyle=col; g.fill(); if(outline){ g.lineWidth=2.2/k; g.strokeStyle=C.slide; g.stroke(); } g.restore(); }
+function bindSliders(ids,fmt){ ids.forEach(id=>{ const el=$(id), out=$(id+'v'); const f=()=>{ if(out) out.textContent=fmt&&fmt[id]?fmt[id](+el.value):el.value; }; el.addEventListener('input',f); f(); }); }
+
+// Tabs
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{ document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('sel',x===t)); document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('sel',p.id===t.dataset.tab)); }));
+
+/* ============================== TRAJECTORY ============================== */
+bindSliders(['tV','tW0','tW1','tTs','tH']);
+function buildTrajectory(v,w0,w1){
+  // Heading rate changes linearly through t = 0; integrate positions from t = 0 both ways at a fine step
+  const dt=0.01, samples=[], rate=t=>rad(w0+(w1-w0)*t);
+  const fwd=[], back=[];
+  let p={r:0,f:0}, h=0; fwd.push({t:0,p:{...p},h});
+  for(let t=dt;t<=1.0001;t+=dt){ h+=rate(t-dt/2)*dt; const d=dirOf(h); p={r:p.r+d.r*v*dt,f:p.f+d.f*v*dt}; fwd.push({t,p:{...p},h}); }
+  p={r:0,f:0}; h=0;
+  for(let t=-dt;t>=-1.0001;t-=dt){ const d=dirOf(h); p={r:p.r-d.r*v*dt,f:p.f-d.f*v*dt}; h-=rate(t+dt/2)*dt; back.push({t,p:{...p},h}); }
+  return back.reverse().concat(fwd);
+}
+function trajAt(traj,t){ t=clamp(t,traj[0].t,traj[traj.length-1].t); let i=1; while(i<traj.length-1&&traj[i].t<t) i++; const a=traj[i-1],b=traj[i],u=(b.t-a.t)>1e-6?(t-a.t)/(b.t-a.t):0; return {r:a.p.r+(b.p.r-a.p.r)*u,f:a.p.f+(b.p.f-a.p.f)*u}; }
+function trajVel(traj,t){ const t0=clamp(t-0.05,traj[0].t,traj[traj.length-1].t), t1=clamp(t+0.05,traj[0].t,traj[traj.length-1].t); if(t1-t0<1e-4) return {r:0,f:0}; const a=trajAt(traj,t0),b=trajAt(traj,t1); return {r:(b.r-a.r)/(t1-t0),f:(b.f-a.f)/(t1-t0)}; }
+function threePointCurvature(A,B,Cc){ const a={r:B.r-A.r,f:B.f-A.f}, b={r:Cc.r-B.r,f:Cc.f-B.f}; const la=Math.hypot(a.r,a.f), lb=Math.hypot(b.r,b.f); if(la<1e-3||lb<1e-3) return 0;
+  // Cross around Up in UE's left-handed frame: positive when turning right (clockwise from above)
+  const sinTurn=(a.f*b.r-a.r*b.f)/(la*lb), ends=Math.hypot(Cc.r-A.r,Cc.f-A.f); if(ends<1e-3) return 0; return 2*sinTurn/ends; }
+function drawTraj(){
+  const {g,W,H}=ctx('cTraj'); bg(g,W,H,30);
+  const v=+$('tV').value,w0=+$('tW0').value,w1=+$('tW1').value,Ts=+$('tTs').value,h=+$('tH').value;
+  const traj=buildTrajectory(v,w0,w1);
+  let ext=0; traj.forEach(s=>{ext=Math.max(ext,Math.abs(s.p.r),Math.abs(s.p.f));});
+  const k=Math.min(W,H)*0.44/Math.max(ext,150), cx=W/2, cy=H/2;
+  const X=p=>cx+p.r*k, Y=p=>cy-p.f*k;
+  // Samples every 0.1 s
+  for(let i=0;i<traj.length;i++){ const s=traj[i]; if(Math.round(s.t*100)%10!==0) continue; dot(g,X(s.p),Y(s.p),s.t<0?3:3.5,s.t<0?'#5d6678':C.move); }
+  g.strokeStyle='#39414f'; g.lineWidth=1.2; g.beginPath(); traj.forEach((s,i)=>{ i?g.lineTo(X(s.p),Y(s.p)):g.moveTo(X(s.p),Y(s.p)); }); g.stroke();
+  // Curvature points
+  const first=traj[0].t; let tA=-h,tB=0,tC=h; if(first>-h*0.5){tA=0;tB=h;tC=2*h;}
+  const A=trajAt(traj,tA),B=trajAt(traj,tB),Cc=trajAt(traj,tC);
+  const kap=threePointCurvature(A,B,Cc);
+  if(Math.abs(kap)>1e-6){ const R=1/kap; const vB=trajVel(traj,tB), sp=Math.hypot(vB.r,vB.f)||1, fw={r:vB.r/sp,f:vB.f/sp}, rt={r:fw.f,f:-fw.r};
+    const cen={r:B.r+rt.r*R,f:B.f+rt.f*R}; g.save(); g.strokeStyle=C.arc; g.globalAlpha=0.55; g.setLineDash([5,5]); g.lineWidth=1.5; g.beginPath(); g.arc(X(cen),Y(cen),Math.abs(R)*k,0,7); g.stroke(); g.restore(); dot(g,X(cen),Y(cen),4,C.arc); }
+  [[A,'A'],[B,'B'],[Cc,'C']].forEach(([p,n])=>{ dot(g,X(p),Y(p),6,C.arc,true); text(g,n,X(p)+8,Y(p)-6,C.arc,13); });
+  // Velocities
+  const v0=trajVel(traj,0), vs=trajVel(traj,Ts), sc=0.18*k*2;
+  arrow(g,cx,cy,cx+v0.r*sc,cy-v0.f*sc,C.text,2.5);
+  arrow(g,cx,cy,cx+vs.r*sc,cy-vs.f*sc,C.gold,2.5);
+  dot(g,cx,cy,7,'#0b0e13'); dot(g,cx,cy,7,C.text,true);
+  text(g,'t = 0 (character)',cx+12,cy+18,C.dim);
+  const speed=Math.hypot(v0.r,v0.f), dpm=deg(kap)*100, trueK=rad(w0)/v;
+  $('tOut').innerHTML=
+`<b>Speed</b>             ${speed.toFixed(0)} cm/s
+<b>Strafe dir</b> @${Ts.toFixed(2)}s  ${deg(Math.atan2(vs.r,vs.f)).toFixed(1)} deg
+  (vs now           ${deg(Math.atan2(v0.r,v0.f)).toFixed(1)} deg)
+<b>Curvature</b>         ${dpm.toFixed(1)} deg/m
+<b>Turn radius</b>       ${Math.abs(kap)>1e-7?(1/Math.abs(kap)/100).toFixed(2)+' m':'straight'}
+  (true at t=0:     ${(deg(trueK)*100).toFixed(1)} deg/m)
+<span style="color:#6b7488">The three-point estimate is centered on
+t = 0, so with the turn rate changing it
+reads the average over [-h, h].</span>`;
+}
+
+/* ============================== STRIDE ============================== */
+bindSliders(['sV','sVc','sA','sMin','sMax','sP'],{sA:x=>x.toFixed(2),sMin:x=>x.toFixed(2),sMax:x=>x.toFixed(2),sP:x=>x.toFixed(2)});
+const STEP=80, HALF=STEP/2, FOOTW=13;
+const stride={t:0,paused:false,prints:[[],[]],worldF:0,lastPlant:[null,null]};
+$('sPause').onclick=()=>{stride.paused=!stride.paused; $('sPause').classList.toggle('on',stride.paused);};
+function strideScale(){ const v=+$('sV').value, vc=+$('sVc').value, a=+$('sA').value; const minS=10;
+  let s=vc>minS?v/vc:1; s=clamp(s,+$('sMin').value,+$('sMax').value); return {s,sEff:1+(s-1)*a}; }
+// Foot phase p in [0,1): planted half moves from +HALF to -HALF, swing half returns
+function gait(p){ p=((p%1)+1)%1; return p<0.5?{d:HALF-(p/0.5)*STEP,planted:true}:{d:-HALF+((p-0.5)/0.5)*STEP,planted:false,lift:Math.sin((p-0.5)/0.5*Math.PI)}; }
+function drawStrideTop(dt){
+  const {g,W,H}=ctx('cStrideTop'); bg(g,W,H,40);
+  const v=+$('sV').value, vc=+$('sVc').value, {sEff}=strideScale();
+  if(!stride.paused){ stride.t+=dt*vc/(2*STEP); stride.worldF+=v*dt; }
+  const k=1.4, cx=W/2, baseY=H*0.62, camF=stride.worldF;
+  const Y=f=>baseY-(f-camF)*k;
+  for(let i=0;i<2;i++){
+    const ph=gait(stride.t+i*0.5), side=i?FOOTW:-FOOTW;
+    const fWorld=stride.worldF+ph.d*sEff;
+    if(ph.planted){ if(!stride.lastPlant[i]){ stride.lastPlant[i]={start:fWorld,cur:fWorld}; stride.prints[i].push(stride.lastPlant[i]); if(stride.prints[i].length>6) stride.prints[i].shift(); } else stride.lastPlant[i].cur=fWorld; }
+    else stride.lastPlant[i]=null;
+    stride.prints[i].forEach(pr=>{ const slid=Math.abs(pr.cur-pr.start); if(slid>1.5){ line(g,cx+side*k,Y(pr.start),cx+side*k,Y(pr.cur),'rgba(255,93,108,0.5)',10); } foot(g,cx+side*k,Y(pr.cur),0,i?C.right:C.left,1.0,0.35,slid>1.5); });
+    // Ghost: clip placement (s = 1)
+    const ghostF=stride.worldF+ph.d; foot(g,cx+side*k,Y(ghostF),0,'#6b7488',1.0,0.35,false);
+    foot(g,cx+side*k,Y(fWorld),0,i?C.right:C.left,ph.planted?1.05:1.2,1,false);
+  }
+  dot(g,cx,Y(stride.worldF),6,C.gold); arrow(g,cx,Y(stride.worldF)-10,cx,Y(stride.worldF)-50,C.move,2);
+  const slidePerStep=Math.abs(v-sEff*vc)*(STEP/vc);
+  text(g,'slide per step: '+slidePerStep.toFixed(1)+' cm',14,22,slidePerStep>1.5?C.slide:C.left,14);
+}
+function drawStrideSide(){
+  const {g,W,H}=ctx('cStrideSide'); bg(g,W,H,40);
+  const {sEff}=strideScale(), phase=+$('sP').value;
+  const k=3.0, cx=W*0.45, floorY=H*0.82; const X=a=>cx+a*k, Y=z=>floorY-z*k;
+  line(g,0,Y(0),W,Y(0),'#3a4456',2); text(g,'floor plane',10,Y(0)-6,C.muted);
+  const thigh={a:-4,z:92}, footP={a:phase*HALF*1.3,z:4};
+  // Scale origin: thigh straight down (along the warp plane normal) to the plane at foot height, then onto the plane through it normal to the stride dir
+  const plane={a:thigh.a,z:footP.z}, origin={a:plane.a,z:footP.z};
+  const warped={a:origin.a+(footP.a-origin.a)*sEff,z:footP.z};
+  line(g,X(thigh.a),Y(thigh.z),X(plane.a),Y(plane.z),C.gold,1.5,[5,5]);
+  line(g,X(thigh.a),Y(thigh.z),X(footP.a),Y(footP.z),'#5d6678',3);
+  line(g,X(thigh.a),Y(thigh.z),X(warped.a),Y(warped.z),C.left,3);
+  dot(g,X(thigh.a),Y(thigh.z),7,C.text); text(g,'thigh',X(thigh.a)+10,Y(thigh.z)+4,C.dim);
+  dot(g,X(origin.a),Y(origin.z),6,C.gold); text(g,'scale origin',X(origin.a)+8,Y(origin.z)+22,C.gold);
+  dot(g,X(footP.a),Y(footP.z),7,C.slide); text(g,'IK foot (clip)',X(footP.a)-30,Y(footP.z)-14,C.slide);
+  dot(g,X(warped.a),Y(warped.z),7,C.left); text(g,'IK foot \u00d7 '+sEff.toFixed(2),X(warped.a)-30,Y(warped.z)+24,C.left);
+  arrow(g,X(0)+0,Y(0)+30,X(0)+90,Y(0)+30,C.move,2); text(g,'stride direction (root motion)',X(0)+96,Y(0)+34,C.move);
+  const L=Math.hypot(warped.a-thigh.a,warped.z-thigh.z);
+  text(g,'hip-to-foot: '+Math.hypot(footP.a-thigh.a,footP.z-thigh.z).toFixed(1)+' \u2192 '+L.toFixed(1)+' cm (chain 90)',14,22,L>89?C.slide:C.dim,13.5);
+}
+function strideReadout(){ const v=+$('sV').value, vc=+$('sVc').value, a=+$('sA').value, {s,sEff}=strideScale();
+  $('sOut').innerHTML=
+`<b>s_raw</b>   ${(vc>10?v/vc:1).toFixed(3)}  (${v} / ${vc})
+<b>s</b>       ${s.toFixed(3)}  after clamp
+<b>s_eff</b>   ${sEff.toFixed(3)}  (alpha ${a.toFixed(2)})
+<b>RM speed out</b> ${(vc*sEff).toFixed(0)} cm/s
+<span style="color:#6b7488">At alpha 1 the root motion leaving the
+node matches the trajectory speed, until
+the clamp limits it.</span>`; }
+
+/* ============================== STRAFE ============================== */
+bindSliders(['tC','tM','tA','tD','tPT','tHA','tTh','tI','tFR','tSp','tArcR'],{tA:x=>x.toFixed(2),tD:x=>x.toFixed(2),tPT:x=>x.toFixed(2),tHA:x=>x.toFixed(2)});
+// facing: the character's own spin. arcAngle: an arc or a turning platform, which turns the facing and the travel direction together
+const strafe={theta:0,bug:false,instantHip:false,paused:false,t:0,worldR:0,worldF:0,prints:[[],[]],last:[null,null],
+  facing:0,arcAngle:0,wallOffset:0,prevT:0,hasPrev:false,hist:[]};
+$('tWall').onclick=()=>{strafe.wallOffset=strafe.wallOffset?0:rad(45); $('tWall').classList.toggle('on',!!strafe.wallOffset);};
+$('tFace').onclick=()=>{strafe.facing=0; strafe.arcAngle=0; strafe.wallOffset=0; $('tSp').value=0; $('tArcR').value=0; $('tSp').dispatchEvent(new Event('input')); $('tArcR').dispatchEvent(new Event('input')); $('tWall').classList.remove('on');};
+$('tBug').onclick=()=>{strafe.bug=!strafe.bug; $('tBug').classList.toggle('on',strafe.bug); $('tBug').textContent='Engine alpha bug: '+(strafe.bug?'ON':'OFF');};
+$('tPause').onclick=()=>{strafe.paused=!strafe.paused; $('tPause').classList.toggle('on',strafe.paused);};
+$('tSway').onclick=()=>{strafe.instantHip=!strafe.instantHip; $('tSway').classList.toggle('on',strafe.instantHip); $('tSway').textContent='Shift from: '+(strafe.instantHip?'per-frame hip (swims)':'reference pose');};
+// Hips sit narrower than the stance, so a stride's offset from its hip shows. In the clip the pelvis sways side to side once per gait
+// cycle, toward the planted foot, and bobs forward and back twice. Positive angles turn right, as dirOf
+const HIPW=9, SWAY=3, BOB=1.5;
+function rotRF(v,a){ const c=Math.cos(a), s=Math.sin(a); return {r:v.r*c+v.f*s, f:-v.r*s+v.f*c}; }
+// The clip's pelvis offset from the root, in the clip's frame
+function pelvisSway(t){ return {r:-SWAY*Math.cos(2*Math.PI*t), f:BOB*Math.sin(4*Math.PI*t)}; }
+const ZERO={r:0,f:0};
+// Pelvis Sway Correction Alpha carries the pelvis's position around the root with the strides (1), or leaves it as animated (0)
+function movedPelvis(v,eff){ const pt=+$('tPT').value, t=rotRF(v,eff); return {r:v.r+(t.r-v.r)*pt,f:v.f+(t.f-v.f)*pt}; }
+// Hip after the strafe: rides the moved pelvis, turned by the body's share about it
+function strafeHip(sd,eff,D,sway){ const v=sway||ZERO, p=movedPelvis(v,eff), h=rotRF({r:sd*HIPW,f:0},D*eff); return {r:p.r+h.r,f:p.f+h.f}; }
+// The shift added after turning the stride about the root: the turned hip, minus where the root turn takes that hip.
+// LW measures it on the reference pose (no sway). Measured on the per-frame hip, it moves with whatever sway the pelvis
+// translation leaves unturned, and planted feet swim
+function strafeHipShift(sd,eff,D,cd,sway){ const v=strafe.instantHip?(sway||ZERO):ZERO, a=+$('tHA').value;
+  const hip=strafeHip(sd,eff,D,v), turned=rotRF({r:v.r+sd*HIPW,f:v.f},eff);
+  // Along the travel direction only, so the strides keep the clip's stance width
+  const al=dirOf(cd+eff), d=(hip.r-turned.r)*al.r+(hip.f-turned.f)*al.f;
+  return {r:al.r*d*a,f:al.f*d*a}; }
+// Stride center in hip space: turned about the root, then shifted toward its hip
+function strafeStrideCenter(sd,eff,D,cd,sway){ const c=rotRF({r:sd*FOOTW,f:0},eff), sh=strafeHipShift(sd,eff,D,cd,sway); return {r:c.r+sh.r,f:c.f+sh.f}; }
+// The target is measured relative to the character: the travel direction minus the facing. A spin turns the facing only, an arc
+// turns both together (so it cancels), and a wall hit snaps the travel direction
+function strafeTarget(){ const clip=rad(+$('tC').value), th=+$('tTh').value;
+  const worldMove=rad(+$('tM').value)+strafe.wallOffset+strafe.arcAngle, facing=strafe.facing+strafe.arcAngle, move=wrapPi(worldMove-facing);
+  let t=wrapPi(move-clip), flipped=false; if(th>0&&Math.abs(deg(t))>th){ t=wrapPi(t+Math.PI); flipped=true; } return {t,flipped,clip,move,worldMove,facing}; }
+// The character's own turn changes the target by the same angle the other way, and is always followed. The rest, the travel
+// direction turning in the world, is followed while no faster than Max Direction Follow Rate and eased whole at Strafe Interp Speed when faster.
+// When the root and the travel direction turn together the target barely moves, so that small change is followed whole.
+function stepStrafe(dt){ if(dt<=0) return;
+  strafe.facing=wrapPi(strafe.facing+rad(+$('tSp').value)*dt); strafe.arcAngle=wrapPi(strafe.arcAngle+rad(+$('tArcR').value)*dt);
+  const {t,facing}=strafeTarget(), a=+$('tA').value, I=+$('tI').value, follow=rad(+$('tFR').value)*dt;
+  let th=strafe.theta;
+  if(I>0){
+    if(strafe.hasPrev){ const turn=-wrapPi(facing-strafe.prevFacing), delta=wrapPi(t-strafe.prevT), rest=wrapPi(delta-turn);
+      th=wrapPi(th+(Math.abs(rest)<=follow||Math.abs(delta)<=follow?delta:turn)); }
+    th=wrapPi(th+fInterpTo(0,wrapPi(t-th),dt,I));
+  } else th=t;
+  th=clamp(th,-Math.PI,Math.PI); strafe.prevT=t; strafe.prevFacing=facing; strafe.hasPrev=true;
+  strafe.theta=strafe.bug?th*a:th; strafe.eff=strafe.bug?strafe.theta:th*a;
+  strafe.hist.push({t:deg(t),th:deg(strafe.theta)}); if(strafe.hist.length>180) strafe.hist.shift(); }
+// The strafe angle against its target over the last few seconds
+function drawStrafeTime(){
+  const {g,W,H}=ctx('cStrafeTime'); bg(g,W,H,40);
+  const hs=strafe.hist; if(hs.length<2) return;
+  const lo=-180, hi=180, X=i=>40+i*(W-60)/179, Y=v=>H-16-(v-lo)/(hi-lo)*(H-32);
+  [-90,0,90].forEach(v=>{ line(g,40,Y(v),W-20,Y(v),'#2a3140',1); text(g,v+'\u00b0',6,Y(v)+4,'#6b7488',11); });
+  // A target that wraps past 180 is drawn as a gap, not a line across the plot
+  const plot=(key,col,w,dash)=>{ for(let i=1;i<hs.length;i++){ if(Math.abs(hs[i][key]-hs[i-1][key])>180) continue; line(g,X(i-1),Y(hs[i-1][key]),X(i),Y(hs[i][key]),col,w,dash); } };
+  plot('t',C.move,2,[5,4]); plot('th','#ffffff',2.2);
+  const last=hs[hs.length-1], lag=Math.abs(wrapPi(rad(last.t-last.th)));
+  text(g,'target (dashed) vs strafe angle   lag '+deg(lag).toFixed(1)+'\u00b0',48,18,lag>rad(2)?C.slide:C.left,13);
+}
+function drawStrafeBody(){
+  const {g,W,H}=ctx('cStrafeBody'); bg(g,W,H,40);
+  const {t,flipped,clip}=strafeTarget(), D=+$('tD').value, eff=strafe.eff||0;
+  const cx=W/2, cy=H/2+20, k=2.2;
+  const S=(r,f)=>[cx+r*k,cy-f*k];
+  // Clip direction (possibly reversed by the flip) and the warped direction
+  const cd=flipped?clip+Math.PI:clip, wd=cd+eff;
+  const p0=S(0,0), c1=S(dirOf(cd).r*90,dirOf(cd).f*90), w1=S(dirOf(wd).r*90,dirOf(wd).f*90);
+  line(g,p0[0],p0[1],c1[0],c1[1],C.clip,2,[6,5]); arrow(g,p0[0],p0[1],w1[0],w1[1],C.move,2.5);
+  // Feet: straight stride lines along the clip direction turned by the full effective angle, shifted toward the hips
+  [-1,1].forEach((sd,i)=>{ const along=dirOf(cd+eff);
+    const base=strafeStrideCenter(sd,eff,D,cd,0), hip=strafeHip(sd,eff,D,0);
+    const a0=S(base.r-along.r*HALF,base.f-along.f*HALF), a1=S(base.r+along.r*HALF,base.f+along.f*HALF);
+    line(g,a0[0],a0[1],a1[0],a1[1],i?C.right:C.left,3);
+    const ca=dirOf(cd), b0=S(sd*FOOTW-ca.r*HALF,-ca.f*HALF), b1=S(sd*FOOTW+ca.r*HALF,ca.f*HALF);
+    line(g,b0[0],b0[1],b1[0],b1[1],'#4a5263',2,[4,4]);
+    foot(g,(a0[0]+a1[0])/2,(a0[1]+a1[1])/2,D*eff,i?C.right:C.left,1.1,0.9,false);
+    // Stride center tick, the hip, and the hip's animated offset to where the center belongs (dashed)
+    const pc=S(base.r,base.f), ph=S(hip.r,hip.f), across=rotRF({r:1,f:0},cd+eff);
+    line(g,pc[0]-across.r*9,pc[1]+across.f*9,pc[0]+across.r*9,pc[1]-across.f*9,'#3ddc84',3);
+    const dh=(base.r-hip.r)*along.r+(base.f-hip.f)*along.f, foot0={r:base.r-along.r*dh,f:base.f-along.f*dh}, pi=S(foot0.r,foot0.f); line(g,ph[0],ph[1],pi[0],pi[1],'#cfd6e4',1.5,[3,3]);
+    dot(g,ph[0],ph[1],6,'#ffffff',true);
+  });
+  // Pelvis turned by D*eff, chest back at 0
+  g.save(); g.translate(cx,cy); g.rotate(D*eff); g.strokeStyle=C.gold; g.lineWidth=3; g.beginPath(); g.ellipse(0,0,24*k/2.2,10*k/2.2,0,0,7); g.stroke(); g.restore();
+  g.save(); g.translate(cx,cy-0); g.strokeStyle=C.text; g.lineWidth=2; g.globalAlpha=0.8; g.beginPath(); g.ellipse(0,0,34,12,0,0,7); g.stroke(); g.restore();
+  arrow(g,cx,cy-14,cx,cy-60,C.gold,2); text(g,'chest faces forward',cx+8,cy-58,C.gold);
+  text(g,'pelvis: '+deg(D*eff).toFixed(1)+'\u00b0',cx+40,cy+30,C.gold);
+  if(flipped) text(g,'FLIPPED: clip direction reversed (angle > threshold)',14,22,C.slide,13.5);
+}
+function drawStrafeWorld(dt){
+  const {g,W,H}=ctx('cStrafeWorld'); bg(g,W,H,40);
+  const {flipped,clip,worldMove,facing}=strafeTarget(), eff=strafe.eff||0, D=+$('tD').value, vc=350;
+  if(!strafe.paused){ strafe.t+=dt*vc/(2*STEP); const md=dirOf(worldMove); strafe.worldR+=md.r*vc*dt; strafe.worldF+=md.f*vc*dt; }
+  const k=1.3, cx=W/2, cy=H/2; const X=r=>cx+(r-strafe.worldR)*k, Y=f=>cy-(f-strafe.worldF)*k;
+  // Hip space turned into the world by the character's facing
+  const toWorld=v=>{ const w=rotRF(v,facing); return {r:strafe.worldR+w.r,f:strafe.worldF+w.f}; };
+  const cdClip=flipped?clip+Math.PI:clip, cd=cdClip+eff, along=dirOf(cd+facing), sway=pelvisSway(strafe.t);
+  let worstSlide=0;
+  for(let i=0;i<2;i++){ const ph=gait(strafe.t+i*0.5), sd=i?1:-1; const sc=strafeStrideCenter(sd,eff,D,cdClip,sway);
+    const base=toWorld(sc);
+    const fp={r:base.r+along.r*ph.d*(flipped?-1:1),f:base.f+along.f*ph.d*(flipped?-1:1)};
+    if(ph.planted){ if(!strafe.last[i]){ strafe.last[i]={s:{...fp},c:{...fp}}; strafe.prints[i].push(strafe.last[i]); if(strafe.prints[i].length>6) strafe.prints[i].shift(); } else strafe.last[i].c={...fp}; } else strafe.last[i]=null;
+    strafe.prints[i].forEach(p=>{ const sl=Math.hypot(p.c.r-p.s.r,p.c.f-p.s.f); worstSlide=Math.max(worstSlide,sl); if(sl>1.5) line(g,X(p.s.r),Y(p.s.f),X(p.c.r),Y(p.c.f),'rgba(255,93,108,0.5)',10); foot(g,X(p.c.r),Y(p.c.f),D*eff+facing,i?C.right:C.left,1,0.35,sl>1.5); });
+    foot(g,X(fp.r),Y(fp.f),D*eff+facing,i?C.right:C.left,ph.planted?1.05:1.2,1,false);
+  }
+  // The pelvis and hips, and a trail of the pelvis: with Pelvis Sway Correction Alpha at 1 the sway runs across the travel direction
+  const pw=toWorld(movedPelvis(sway,eff));
+  if(!strafe.paused){ strafe.trail=(strafe.trail||[]); strafe.trail.push(pw); if(strafe.trail.length>90) strafe.trail.shift(); }
+  (strafe.trail||[]).forEach((q,j,arr)=>{ if(j) line(g,X(arr[j-1].r),Y(arr[j-1].f),X(q.r),Y(q.f),'rgba(240,185,80,0.55)',2); });
+  [-1,1].forEach(sd=>{ const h=toWorld(strafeHip(sd,eff,D,sway)); dot(g,X(h.r),Y(h.f),5,'#ffffff',true); });
+  dot(g,X(pw.r),Y(pw.f),4,C.gold,false);
+  const md=dirOf(worldMove), fd=dirOf(facing); arrow(g,cx,cy,cx+md.r*60,cy-md.f*60,C.move,2.5); arrow(g,cx,cy,cx+fd.r*45,cy-fd.f*45,C.gold,2);
+  text(g,'planted slide: '+worstSlide.toFixed(1)+' cm (pelvis sways '+SWAY+' cm, bobs '+BOB+' cm)',14,22,worstSlide>1.5?C.slide:C.left,14);
+}
+function strafeReadout(){ const {t,flipped,clip}=strafeTarget(), a=+$('tA').value, D=+$('tD').value, eff=strafe.eff||0, cd=flipped?clip+Math.PI:clip;
+  const sh=strafeHipShift(1,eff,D,cd,0), al=dirOf(cd+eff), sAlong=sh.r*al.r+sh.f*al.f;
+  const hl=strafeHip(-1,eff,D,ZERO), hr=strafeHip(1,eff,D,ZERO), hipSpacing=Math.abs((hr.r-hl.r)*al.f-(hr.f-hl.f)*al.r);
+  $('tOut2').innerHTML=
+`<b>theta_target</b>  ${deg(t).toFixed(1)} deg${flipped?'  (flipped)':''}
+<b>theta (state)</b> ${deg(strafe.theta).toFixed(1)} deg  (lag ${Math.abs(deg(wrapPi(t-strafe.theta))).toFixed(1)} deg)
+<b>facing</b>        ${deg(strafe.facing+strafe.arcAngle).toFixed(0)} deg  travel ${deg(wrapPi(rad(+$('tM').value)+strafe.wallOffset+strafe.arcAngle)).toFixed(0)} deg (world)
+<b>theta_eff</b>     ${deg(eff).toFixed(1)} deg
+<b>RM turned by</b>  ${deg(t*a).toFixed(1)} deg
+<b>pelvis</b>        ${deg(D*eff).toFixed(1)} deg
+<b>spine total</b>   ${deg(-D*eff).toFixed(1)} deg
+<b>feet travel</b>   +${deg(eff).toFixed(1)} deg
+<b>hip shift</b>     ${Math.abs(sAlong).toFixed(1)} cm along the travel direction
+<b>hips across travel</b> ${hipSpacing.toFixed(1)} cm apart (stance stays the clip's ${(2*FOOTW*Math.abs(Math.cos(cd))).toFixed(1)} cm)
+<b>stride center off hip</b> ${strafeCenterError(eff,D,cd).toFixed(1)} cm along the travel direction (vs the clip)`; }
+// How far each stride center drifts from its hip along the travel direction, against the clip's own offset along its direction
+function strafeCenterError(eff,D,cd){ let e=0; const al=dirOf(cd+eff), ac=dirOf(cd); [-1,1].forEach(sd=>{ const c=strafeStrideCenter(sd,eff,D,cd,0), h=strafeHip(sd,eff,D,0);
+  const clipOffset=sd*(FOOTW-HIPW)*ac.r; e=Math.max(e,Math.abs((c.r-h.r)*al.r+(c.f-h.f)*al.f-clipOffset)); }); return e; }
+
+/* ============================== ARC ============================== */
+bindSliders(['aK','aA','aMax','aMin','aS','aW','aV'],{aA:x=>x.toFixed(2)});
+const arcState={rot:true,rm:false};
+$('aRot').onclick=()=>{arcState.rot=!arcState.rot; $('aRot').classList.toggle('on',arcState.rot); $('aRot').textContent='Rotate Feet Along Arc: '+(arcState.rot?'ON':'OFF');};
+$('aRM').onclick=()=>{arcState.rm=!arcState.rm; $('aRM').classList.toggle('on',arcState.rm); $('aRM').textContent='Warp Arc Root Motion: '+(arcState.rm?'ON':'OFF');};
+function arcKappa(){ const dpm=+$('aK').value, mn=+$('aMin').value, mx=+$('aMax').value, a=+$('aA').value;
+  let lim=Math.abs(dpm)<mn?0:Math.sign(dpm)*Math.min(Math.abs(dpm),mx); return {raw:dpm,lim,eff:lim*a,kap:rad(lim*a)/100}; }
+function bend(along,side,kap){ if(Math.abs(kap)<1e-7) return {a:along,s:side,phi:0,ok:true}; const R=1/kap, r=R-side; if(r*R<=0) return {a:along,s:side,phi:0,ok:false}; const phi=along/R; return {a:r*Math.sin(phi),s:R-r*Math.cos(phi),phi,ok:true}; }
+function drawArc(){
+  const {g,W,H}=ctx('cArc'); bg(g,W,H,40);
+  const {kap}=arcKappa(), A=+$('aS').value, w=+$('aW').value;
+  const k=3.2, cx=W/2, cy=H/2+10; const S=(s,a)=>[cx+s*k,cy-a*k];
+  const lens=[];
+  [-1,1].forEach((sd,i)=>{ const side=sd*w, col=i?C.right:C.left;
+    const s0=S(side,-A), s1=S(side,A); line(g,s0[0],s0[1],s1[0],s1[1],'#4a5263',2,[5,5]);
+    g.strokeStyle=col; g.lineWidth=3; g.beginPath(); let len=0, prev=null;
+    for(let j=0;j<=40;j++){ const al=-A+2*A*j/40, b=bend(al,side,kap), p=S(b.s,b.a); j?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]); if(prev) len+=Math.hypot(b.s-prev.s,b.a-prev.a); prev=b; }
+    g.stroke(); lens.push(len);
+    [-A,A].forEach(al=>{ const b=bend(al,side,kap), p=S(b.s,b.a); foot(g,p[0],p[1],arcState.rot?b.phi:0,col,1.05,1,false); });
+  });
+  if(Math.abs(kap)>1e-7){ const R=1/kap; if(Math.abs(R)*k<W){ const c=S(R,0); dot(g,c[0],c[1],5,C.arc); line(g,cx,cy,c[0],c[1],C.arc,1.5,[4,4]); text(g,'turn center',c[0]+(R>0?-80:8),c[1]-8,C.arc); } else text(g,'turn center '+(R>0?'\u2192':'\u2190')+' '+(Math.abs(R)/100).toFixed(1)+' m',R>0?W-140:14,cy-8,C.arc); }
+  dot(g,cx,cy,5,C.gold); text(g,'ik_foot_root',cx+8,cy+16,C.gold);
+  arrow(g,cx,cy+A*k+30,cx,cy+A*k+5,C.move,2);
+  arcState.lens=lens;
+}
+function drawArcRM(){
+  const {g,W,H}=ctx('cArcRM'); bg(g,W,H,40);
+  const {kap}=arcKappa(), v=+$('aV').value, fps=30, d=v/fps, N=24;
+  const k=Math.min(1.4,(H*0.8)/(d*N)), cx=W/2, cy=H-30; const S=(r,f)=>[cx+r*k,cy-f*k];
+  // Straight: every frame's delta along local forward with no turn
+  let p={r:0,f:0}; g.strokeStyle='#5d6678'; g.lineWidth=2; g.beginPath(); g.moveTo(...S(0,0));
+  for(let i=0;i<N;i++){ p.f+=d; g.lineTo(...S(p.r,p.f)); } g.stroke();
+  // Bent: each local delta bent onto the arc and the root turned by phi
+  if(arcState.rm&&Math.abs(kap)>1e-7){ const R=1/kap, phi=kap*d; let pos={r:0,f:0}, yaw=0;
+    g.strokeStyle=C.arc; g.lineWidth=2.5; g.beginPath(); g.moveTo(...S(0,0));
+    for(let i=0;i<N;i++){ const la=R*Math.sin(phi), ls=R*(1-Math.cos(phi)); const fw=dirOf(yaw); const rt={r:fw.f,f:-fw.r};
+      pos={r:pos.r+fw.r*la+rt.r*ls,f:pos.f+fw.f*la+rt.f*ls}; yaw+=phi; g.lineTo(...S(pos.r,pos.f)); if(i%4===3){ const q=S(pos.r,pos.f); const fd=dirOf(yaw); arrow(g,q[0],q[1],q[0]+fd.r*18,q[1]-fd.f*18,C.gold,1.5);} }
+    g.stroke(); }
+  text(g,arcState.rm?'root follows the arc':'root motion untouched (Rotation Warping owns the turn)',14,22,arcState.rm?C.arc:C.dim,14);
+}
+function arcReadout(){ const {raw,lim,eff,kap}=arcKappa(), v=+$('aV').value, L=arcState.lens||[0,0];
+  const R=Math.abs(kap)>1e-7?1/kap:0;
+  $('aOut').innerHTML=
+`<b>turn in</b>      ${raw.toFixed(1)} deg/m
+<b>after limits</b> ${lim.toFixed(1)} deg/m
+<b>effective</b>    ${eff.toFixed(1)} deg/m
+<b>radius</b>       ${R?(Math.abs(R)/100).toFixed(2)+' m '+(R>0?'(right)':'(left)'):'straight'}
+<b>left stride</b>  ${L[0].toFixed(1)} cm
+<b>right stride</b> ${L[1].toFixed(1)} cm
+<b>RM yaw/frame</b> ${(arcState.rm?deg(kap*v/30):0).toFixed(2)} deg @30fps`; }
+
+/* ============================== LEG REACH ============================== */
+bindSliders(['rF','rB','rFK','rM','rS','rPA','rPM'],{rM:x=>x.toFixed(3),rPA:x=>x.toFixed(2)});
+const reach={pull:true,internal:true};
+$('rPull').onclick=()=>{reach.pull=!reach.pull; $('rPull').classList.toggle('on',reach.pull); $('rPull').textContent='Pelvis pull-down: '+(reach.pull?'ON':'OFF');};
+$('rIK').onclick=()=>{reach.internal=!reach.internal; $('rIK').textContent='IK Mode: '+(reach.internal?'Internal':'External');};
+const UPPER=45, LOWER=45, CHAIN=UPPER+LOWER, PELVIS_H=86;
+function softLimit(d,animLen,L,maxExt,soft){ const Lmax=L*maxExt, start=Math.max(Lmax-soft,animLen); if(d<=start) return d; const room=Lmax-start; if(room<=1e-4) return start; return start+room*(1-Math.exp(-(d-start)/room)); }
+// Along the Warp Plane Normal (z here) only, as the node solves it.
+function pullDown(pelvis,feet,fkLen,interpAlpha,maxDist){ let a=0;
+  for(let it=0;it<3;it++){ const px=pelvis.x, pz=pelvis.z+a; let mz=0; feet.forEach(f=>{ const dx=px-f.x,dz=pz-f.z,l=Math.hypot(dx,dz)||1; mz+=(f.z+dz/l*fkLen)/feet.length; }); a=mz-pelvis.z; }
+  const off=clamp(a*interpAlpha,-maxDist,maxDist);
+  return {x:pelvis.x,z:pelvis.z+off}; }
+function twoBone(hip,target,a,b,kneeFwd){ const dx=target.x-hip.x,dz=target.z-hip.z; let d=Math.hypot(dx,dz); const dn=Math.min(d,a+b-1e-3);
+  const ang=Math.acos(clamp((a*a+dn*dn-b*b)/(2*a*dn),-1,1)); const base=Math.atan2(dz,dx); const s=kneeFwd?1:-1;
+  const knee={x:hip.x+a*Math.cos(base+s*ang),z:hip.z+a*Math.sin(base+s*ang)}; const end={x:hip.x+dx/d*dn,z:hip.z+dz/d*dn}; return {knee,end}; }
+function drawReach(){
+  const {g,W,H}=ctx('cReach'); bg(g,W,H,30);
+  const F=+$('rF').value,B=+$('rB').value,fk=+$('rFK').value,M=+$('rM').value,Sd=+$('rS').value,PA=+$('rPA').value,PM=+$('rPM').value;
+  const k=3.3, cx=W*0.36, floorY=H*0.86; const X=x=>cx+x*k, Y=z=>floorY-z*k;
+  line(g,0,Y(0),W*0.72,Y(0),'#3a4456',2);
+  const pelvis0={x:0,z:PELVIS_H}; const feet=[{x:F,z:6},{x:-B,z:6}];
+  const pelvis=reach.pull?pullDown(pelvis0,feet,fk,PA,PM):pelvis0;
+  dot(g,X(pelvis0.x),Y(pelvis0.z),7,C.gold,true); dot(g,X(pelvis.x),Y(pelvis.z),7,C.gold);
+  const lines=[];
+  feet.forEach((f,i)=>{ const col=i?C.right:C.left; const d=Math.hypot(f.x-pelvis.x,f.z-pelvis.z); const d2=softLimit(d,fk,CHAIN,M,Sd);
+    const ux=(f.x-pelvis.x)/d, uz=(f.z-pelvis.z)/d; const tgt={x:pelvis.x+ux*d2,z:pelvis.z+uz*d2};
+    dot(g,X(f.x),Y(f.z),6,C.slide,true); dot(g,X(tgt.x),Y(tgt.z),6,C.left);
+    if(reach.internal){ const ik=twoBone(pelvis,tgt,UPPER,LOWER,true); line(g,X(pelvis.x),Y(pelvis.z),X(ik.knee.x),Y(ik.knee.z),C.right,4); line(g,X(ik.knee.x),Y(ik.knee.z),X(ik.end.x),Y(ik.end.z),C.right,4); dot(g,X(ik.knee.x),Y(ik.knee.z),4,C.text); }
+    else { line(g,X(pelvis.x),Y(pelvis.z),X(tgt.x),Y(tgt.z),'#5d6678',2,[5,4]); }
+    lines.push({i,d,d2,miss:Math.hypot(tgt.x-f.x,tgt.z-f.z)});
+  });
+  // Soft limit curve
+  const px=W*0.75, py=30, pw=W*0.22, ph=H*0.55; g.strokeStyle='#2c3545'; g.lineWidth=1; g.strokeRect(px,py,pw,ph);
+  const lo=60, hi=110; const PX=d=>px+(d-lo)/(hi-lo)*pw, PY=d=>py+ph-(d-lo)/(hi-lo)*ph;
+  line(g,PX(lo),PY(lo),PX(hi),PY(hi),'#3a4456',1,[3,3]);
+  line(g,px,PY(CHAIN*M),px+pw,PY(CHAIN*M),C.slide,1,[4,4]); text(g,'Lmax',px+4,PY(CHAIN*M)-4,C.slide,11.5);
+  g.strokeStyle=C.left; g.lineWidth=2; g.beginPath(); for(let j=0;j<=80;j++){ const d=lo+(hi-lo)*j/80, d2=softLimit(d,fk,CHAIN,M,Sd); j?g.lineTo(PX(d),PY(d2)):g.moveTo(PX(d),PY(d2)); } g.stroke();
+  const st=Math.max(CHAIN*M-Sd,fk); dot(g,PX(st),PY(st),4,C.gold); text(g,'start',PX(st)+6,PY(st)+14,C.gold,11.5);
+  text(g,'requested d \u2192 limited d\'',px,py+ph+16,C.dim,12);
+  lines.forEach(l=>{ dot(g,PX(clamp(l.d,lo,hi)),PY(clamp(l.d2,lo,hi)),4,l.i?C.right:C.left); });
+  $('rOut').innerHTML=
+`<b>pelvis offset</b>  ${(pelvis.z-pelvis0.z).toFixed(1)} cm (z) ${(pelvis.x-pelvis0.x).toFixed(1)} (x)
+<b>front</b> d ${lines[0].d.toFixed(1)} -> ${lines[0].d2.toFixed(1)}  short ${lines[0].miss.toFixed(1)}
+<b>back</b>  d ${lines[1].d.toFixed(1)} -> ${lines[1].d2.toFixed(1)}  short ${lines[1].miss.toFixed(1)}
+<b>start</b> ${st.toFixed(1)}  <b>Lmax</b> ${(CHAIN*M).toFixed(1)}
+<span style="color:#6b7488">"short" is how far the foot stops from the
+requested target. A small, smooth shortfall
+beats a knee that locks or snaps.</span>`;
+}
+
+/* ============================== LOOP ============================== */
+let lastT=performance.now();
+function frame(now){ const dt=Math.min(0.05,(now-lastT)/1000); lastT=now;
+  drawTraj();
+  const sel=document.querySelector('.pane.sel').id;
+  if(sel==='pStride'){ drawStrideTop(dt); drawStrideSide(); strideReadout(); }
+  stepStrafe(strafe.paused?0:dt);
+  if(sel==='pStrafe'){ drawStrafeBody(); drawStrafeWorld(dt); drawStrafeTime(); strafeReadout(); }
+  if(sel==='pArc'){ drawArc(); drawArcRM(); arcReadout(); }
+  drawReach();
+  requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

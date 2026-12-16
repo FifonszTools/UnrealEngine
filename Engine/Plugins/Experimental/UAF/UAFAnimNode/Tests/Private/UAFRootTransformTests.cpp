@@ -7,9 +7,9 @@
 #include "UAFWarpingTestFixtures.h"
 #include "UAF/AnimNodes/UAFOffsetRootBoneNode.h"
 #include "UAF/AnimNodes/UAFRootTransform.h"
-#include "UAF/AnimNodes/UAFSteeringNode.h"
+#include "UAF/AnimNodes/UAFRotationWarpingNode.h"
 #include "UAF/AnimOps/UAFOffsetRootBoneAnimOp.h"
-#include "UAF/AnimOps/UAFSteeringAnimOp.h"
+#include "UAF/AnimOps/UAFRotationWarpingAnimOp.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -72,24 +72,24 @@ namespace UE::UAF::RootTransformTests
 		Tests::FUAFDummyPostAnimOp PostOp;
 	};
 
-	[[nodiscard]] static FTransform GetSteeringRoot(FUAFAnimNode* InSteering)
+	[[nodiscard]] static FTransform GetRotationWarpingRoot(FUAFAnimNode* InRotationWarping)
 	{
-		const FUAFSteeringAnimOp* AnimOp = GetInstalledAnimOp<FUAFSteeringAnimOp>(InSteering);
+		const FUAFRotationWarpingAnimOp* AnimOp = GetInstalledAnimOp<FUAFRotationWarpingAnimOp>(InRotationWarping);
 		REQUIRE(AnimOp != nullptr);
 		return AnimOp->RootBoneTransform;
 	}
 
-	// Builds an Offset Root Bone over a Steering node over a leaf, and returns the Steering node.
-	[[nodiscard]] static FUAFAnimNode* BuildOffsetRootBoneOverSteering(FNodeTestGraph& Graph, const FUAFOffsetRootBoneNodeDesc& InOffsetRootBoneDesc, const FUAFSteeringNodeDesc& InSteeringDesc)
+	// Builds an Offset Root Bone over a Rotation Warping node over a leaf, and returns the Rotation Warping node.
+	[[nodiscard]] static FUAFAnimNode* BuildOffsetRootBoneOverRotationWarping(FNodeTestGraph& Graph, const FUAFOffsetRootBoneNodeDesc& InOffsetRootBoneDesc, const FUAFRotationWarpingNodeDesc& InRotationWarpingDesc)
 	{
-		FUAFAnimNode* Steering = nullptr;
-		Graph.Build([&InOffsetRootBoneDesc, &InSteeringDesc, &Steering](FUAFAnimGraphUpdateContext& Context)
+		FUAFAnimNode* RotationWarping = nullptr;
+		Graph.Build([&InOffsetRootBoneDesc, &InRotationWarpingDesc, &RotationWarping](FUAFAnimGraphUpdateContext& Context)
 		{
-			FUAFAnimNodePtr SteeringNode = MakeAnimNode<FUAFSteeringNode>(Context, InSteeringDesc, MakeAnimNode<FTestLeafNode>(Context));
-			Steering = SteeringNode.GetReference();
-			return MakeAnimNode<FUAFOffsetRootBoneNode>(Context, InOffsetRootBoneDesc, SteeringNode);
+			FUAFAnimNodePtr RotationWarpingNode = MakeAnimNode<FRotationWarpingNode>(Context, InRotationWarpingDesc, MakeAnimNode<FTestLeafNode>(Context));
+			RotationWarping = RotationWarpingNode.GetReference();
+			return MakeAnimNode<FUAFOffsetRootBoneNode>(Context, InOffsetRootBoneDesc, RotationWarpingNode);
 		});
-		return Steering;
+		return RotationWarping;
 	}
 }
 
@@ -101,40 +101,40 @@ TEST_CASE("UAFRootTransform.GetMeshTransformWorldReturnsIdentityForNull", "[UAF]
 	CHECK(GetMeshTransformWorld(nullptr).Equals(FTransform::Identity, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.WithoutAMeshTransformComponentUsesIdentity", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.WithoutAMeshTransformComponentUsesIdentity", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
 
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	// The instance is not a module instance, so the node resolves no mesh transform component.
 	FNodeTestGraph Graph(/*bInWithModuleInstance=*/false);
-	Graph.Build([&SteeringDesc](FUAFAnimGraphUpdateContext& Context)
+	Graph.Build([&RotationWarpingDesc](FUAFAnimGraphUpdateContext& Context)
 	{
-		return MakeAnimNode<FUAFSteeringNode>(Context, SteeringDesc, MakeAnimNode<FTestLeafNode>(Context));
+		return MakeAnimNode<FRotationWarpingNode>(Context, RotationWarpingDesc, MakeAnimNode<FTestLeafNode>(Context));
 	});
 	Graph.Update(DeltaTime);
 
-	CHECK(GetSteeringRoot(Graph.Root.GetReference()).Equals(FTransform::Identity, Tolerance));
+	CHECK(GetRotationWarpingRoot(Graph.Root.GetReference()).Equals(FTransform::Identity, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.WithoutOffsetRootBoneUsesTheMeshTransform", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.WithoutOffsetRootBoneUsesTheMeshTransform", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
 
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(MeshTransform);
-	Graph.Build([&SteeringDesc](FUAFAnimGraphUpdateContext& Context)
+	Graph.Build([&RotationWarpingDesc](FUAFAnimGraphUpdateContext& Context)
 	{
-		return MakeAnimNode<FUAFSteeringNode>(Context, SteeringDesc, MakeAnimNode<FTestLeafNode>(Context));
+		return MakeAnimNode<FRotationWarpingNode>(Context, RotationWarpingDesc, MakeAnimNode<FTestLeafNode>(Context));
 	});
 	Graph.Update(DeltaTime);
 
-	CHECK(GetSteeringRoot(Graph.Root.GetReference()).Equals(MeshTransform, Tolerance));
+	CHECK(GetRotationWarpingRoot(Graph.Root.GetReference()).Equals(MeshTransform, Tolerance));
 }
 
 TEST_CASE("FUAFOffsetRootBoneNode.ReadsTheMeshTransformComponent", "[UAF][UAFAnimNode][unit][MustPass]")
@@ -163,43 +163,43 @@ TEST_CASE("FUAFOffsetRootBoneNode.ReadsTheMeshTransformComponent", "[UAF][UAFAni
 	CHECK(AnimOp->MeshComponentTransformWorld.Equals(MovedMesh, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.UnderAnInactiveOffsetRootBoneUsesTheMeshTransform", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.UnderAnInactiveOffsetRootBoneUsesTheMeshTransform", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
 
 	const FUAFOffsetRootBoneNodeDesc OffsetRootBoneDesc;
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(MeshTransform);
-	FUAFAnimNode* Steering = BuildOffsetRootBoneOverSteering(Graph, OffsetRootBoneDesc, SteeringDesc);
+	FUAFAnimNode* RotationWarping = BuildOffsetRootBoneOverRotationWarping(Graph, OffsetRootBoneDesc, RotationWarpingDesc);
 
 	// The Offset Root Bone has not evaluated yet, so it reports the mesh.
 	Graph.Update(DeltaTime);
 
-	CHECK(GetSteeringRoot(Steering).Equals(MeshTransform, Tolerance));
+	CHECK(GetRotationWarpingRoot(RotationWarping).Equals(MeshTransform, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.UnderAnOffsetRootBoneUsesItsSimulatedRoot", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.UnderAnOffsetRootBoneUsesItsSimulatedRoot", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
 
 	const FUAFOffsetRootBoneNodeDesc OffsetRootBoneDesc;
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(MeshTransform);
-	FUAFAnimNode* Steering = BuildOffsetRootBoneOverSteering(Graph, OffsetRootBoneDesc, SteeringDesc);
+	FUAFAnimNode* RotationWarping = BuildOffsetRootBoneOverRotationWarping(Graph, OffsetRootBoneDesc, RotationWarpingDesc);
 
 	REQUIRE(SetSimulatedRoot(Graph.Root.GetReference(), SimulatedRoot));
 	Graph.Update(DeltaTime);
 
-	CHECK(GetSteeringRoot(Steering).Equals(SimulatedRoot, Tolerance));
+	CHECK(GetRotationWarpingRoot(RotationWarping).Equals(SimulatedRoot, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.UnderAnOffsetRootBoneSeesTheRootTheOpSimulatedLastFrame", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.UnderAnOffsetRootBoneSeesTheRootTheOpSimulatedLastFrame", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
@@ -210,14 +210,14 @@ TEST_CASE("FUAFSteeringNode.UnderAnOffsetRootBoneSeesTheRootTheOpSimulatedLastFr
 	REQUIRE(Fixture.Setup());
 
 	const FUAFOffsetRootBoneNodeDesc OffsetRootBoneDesc;
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	// A scaled mesh shows that the simulated root keeps the mesh scale.
 	const FTransform ScaledMesh(MeshTransform.GetRotation(), MeshTransform.GetTranslation(), FVector(2.0));
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(ScaledMesh);
-	FUAFAnimNode* Steering = BuildOffsetRootBoneOverSteering(Graph, OffsetRootBoneDesc, SteeringDesc);
+	FUAFAnimNode* RotationWarping = BuildOffsetRootBoneOverRotationWarping(Graph, OffsetRootBoneDesc, RotationWarpingDesc);
 
 	Graph.Update(DeltaTime);
 	FUAFOffsetRootBoneAnimOp* OffsetRootBoneOp = GetInstalledAnimOp<FUAFOffsetRootBoneAnimOp>(Graph.Root);
@@ -229,9 +229,9 @@ TEST_CASE("FUAFSteeringNode.UnderAnOffsetRootBoneSeesTheRootTheOpSimulatedLastFr
 
 	Graph.Update(DeltaTime);
 
-	const FTransform SteeringRoot = GetSteeringRoot(Steering);
-	CHECK(SteeringRoot.Equals(EvaluatedRoot, Tolerance));
-	CHECK(SteeringRoot.GetScale3D().Equals(ScaledMesh.GetScale3D(), Tolerance));
+	const FTransform RotationWarpingRoot = GetRotationWarpingRoot(RotationWarping);
+	CHECK(RotationWarpingRoot.Equals(EvaluatedRoot, Tolerance));
+	CHECK(RotationWarpingRoot.GetScale3D().Equals(ScaledMesh.GetScale3D(), Tolerance));
 }
 
 TEST_CASE("FUAFOffsetRootBoneNode.AlphaZeroReportsTheMeshToTheSubtree", "[UAF][UAFAnimNode][unit][MustPass]")
@@ -246,42 +246,42 @@ TEST_CASE("FUAFOffsetRootBoneNode.AlphaZeroReportsTheMeshToTheSubtree", "[UAF][U
 
 	FUAFOffsetRootBoneNodeDesc OffsetRootBoneDesc;
 	OffsetRootBoneDesc.Alpha.SetConstantValue(0.0f);
-	const FUAFSteeringNodeDesc SteeringDesc;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(MeshTransform);
-	FUAFAnimNode* Steering = BuildOffsetRootBoneOverSteering(Graph, OffsetRootBoneDesc, SteeringDesc);
+	FUAFAnimNode* RotationWarping = BuildOffsetRootBoneOverRotationWarping(Graph, OffsetRootBoneDesc, RotationWarpingDesc);
 
 	// The update before an Alpha 0 evaluation still reports the last offset.
 	REQUIRE(SetSimulatedRoot(Graph.Root.GetReference(), SimulatedRoot));
 	Graph.Update(DeltaTime);
-	CHECK(GetSteeringRoot(Steering).Equals(SimulatedRoot, Tolerance));
+	CHECK(GetRotationWarpingRoot(RotationWarping).Equals(SimulatedRoot, Tolerance));
 
 	FUAFOffsetRootBoneAnimOp* OffsetRootBoneOp = GetInstalledAnimOp<FUAFOffsetRootBoneAnimOp>(Graph.Root);
 	REQUIRE(OffsetRootBoneOp != nullptr);
 	static_cast<void>(Fixture.Evaluate(*OffsetRootBoneOp, RootMotionDelta));
 
 	Graph.Update(DeltaTime);
-	CHECK(GetSteeringRoot(Steering).Equals(MeshTransform, Tolerance));
+	CHECK(GetRotationWarpingRoot(RotationWarping).Equals(MeshTransform, Tolerance));
 }
 
-TEST_CASE("FUAFSteeringNode.TheNearestOffsetRootBoneWins", "[UAF][UAFAnimNode][unit][MustPass]")
+TEST_CASE("FRotationWarpingNode.TheNearestOffsetRootBoneWins", "[UAF][UAFAnimNode][unit][MustPass]")
 {
 	using namespace UE::UAF;
 	using namespace UE::UAF::RootTransformTests;
 
 	const FUAFOffsetRootBoneNodeDesc OffsetRootBoneDesc;
-	const FUAFSteeringNodeDesc SteeringDesc;
-	FUAFAnimNode* Steering = nullptr;
+	const FUAFRotationWarpingNodeDesc RotationWarpingDesc;
+	FUAFAnimNode* RotationWarping = nullptr;
 	FUAFAnimNode* InnerOffsetRootBone = nullptr;
 
 	FNodeTestGraph Graph;
 	Graph.SetMeshTransform(MeshTransform);
-	Graph.Build([&OffsetRootBoneDesc, &SteeringDesc, &Steering, &InnerOffsetRootBone](FUAFAnimGraphUpdateContext& Context)
+	Graph.Build([&OffsetRootBoneDesc, &RotationWarpingDesc, &RotationWarping, &InnerOffsetRootBone](FUAFAnimGraphUpdateContext& Context)
 	{
-		FUAFAnimNodePtr SteeringNode = MakeAnimNode<FUAFSteeringNode>(Context, SteeringDesc, MakeAnimNode<FTestLeafNode>(Context));
-		Steering = SteeringNode.GetReference();
-		FUAFAnimNodePtr InnerNode = MakeAnimNode<FUAFOffsetRootBoneNode>(Context, OffsetRootBoneDesc, SteeringNode);
+		FUAFAnimNodePtr RotationWarpingNode = MakeAnimNode<FRotationWarpingNode>(Context, RotationWarpingDesc, MakeAnimNode<FTestLeafNode>(Context));
+		RotationWarping = RotationWarpingNode.GetReference();
+		FUAFAnimNodePtr InnerNode = MakeAnimNode<FUAFOffsetRootBoneNode>(Context, OffsetRootBoneDesc, RotationWarpingNode);
 		InnerOffsetRootBone = InnerNode.GetReference();
 		return MakeAnimNode<FUAFOffsetRootBoneNode>(Context, OffsetRootBoneDesc, InnerNode);
 	});
@@ -290,7 +290,7 @@ TEST_CASE("FUAFSteeringNode.TheNearestOffsetRootBoneWins", "[UAF][UAFAnimNode][u
 	REQUIRE(SetSimulatedRoot(InnerOffsetRootBone, InnerSimulatedRoot));
 	Graph.Update(DeltaTime);
 
-	CHECK(GetSteeringRoot(Steering).Equals(InnerSimulatedRoot, Tolerance));
+	CHECK(GetRotationWarpingRoot(RotationWarping).Equals(InnerSimulatedRoot, Tolerance));
 }
 
 TEST_CASE("FUAFOffsetRootBoneNode.TheScopeEndsWithItsSubtree", "[UAF][UAFAnimNode][unit][MustPass]")
