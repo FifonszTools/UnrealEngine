@@ -3,6 +3,7 @@
 
 #include "Trace/ChaosVDTraceProvider.h"
 
+#include "Algo/Find.h"
 #include "ChaosVDModule.h"
 #include "ChaosVDRecording.h"
 #include "ChaosVDSettingsManager.h"
@@ -12,16 +13,7 @@
 #include "DataProcessors/ChaosVDCollisionChannelsInfoDataProcessor.h"
 #include "DataProcessors/ChaosVDParticleMetadataProcessor.h"
 #include "ExtensionsSystem/ChaosVDExtensionsManager.h"
-#include "Application/SlateApplicationBase.h"
-#include "HAL/PlatformApplicationMisc.h"
-#include "Framework/Application/SlateApplication.h"
 #include "Misc/MessageDialog.h"
-#include "Widgets/Images/SImage.h"
-#include "Widgets/Input/SButton.h"
-#include "Widgets/Input/SCheckBox.h"
-#include "Widgets/Layout/SBox.h"
-#include "Widgets/SWindow.h"
-#include "Widgets/Text/STextBlock.h"
 #include "Settings/ChaosVDGeneralSettings.h"
 #include "Trace/DataProcessors/ChaosVDCharacterGroundConstraintDataProcessor.h"
 #include "Trace/DataProcessors/ChaosVDConstraintDataProcessor.h"
@@ -43,6 +35,18 @@ namespace Chaos::VisualDebugger::Private
 {
 	FCriticalSection LoadOptionsBySessionLock;
 	TMap<FString, FChaosVDTraceLoadOptions> LoadOptionsBySession;
+
+	/** Data types that are no longer written, and that have no data processor. Recordings that hold them load without a warning. */
+	bool IsRetiredDataType(FStringView TypeName)
+	{
+		static const FStringView RetiredDataTypes[] =
+		{
+			// Mover sim data, in recordings made when Mover traced it next to its particle extra data.
+			TEXTVIEW("FMoverCVDSimDataWrapper"),
+		};
+
+		return Algo::Find(RetiredDataTypes, TypeName) != nullptr;
+	}
 }
 
 void FChaosVDTraceProvider::SetLoadOptionsForSession(const FString& SessionName, const FChaosVDTraceLoadOptions& Options)
@@ -70,10 +74,8 @@ FChaosVDTraceLoadOptions FChaosVDTraceProvider::GetLoadOptionsForSession(const F
 FChaosVDTraceLoadReport FChaosVDTraceProvider::GetLoadReport() const
 {
 	FChaosVDTraceLoadReport Report;
-	Report.TypesSkippedInSafeMode = TypesSkippedInSafeMode.Array();
 	Report.MissingDataProcessors = MissingDataProcessors.Array();
 	Report.TypesFailedToSerialize = TypesFailedToSerialize.Array();
-	Report.UnsafeTypesProcessed = UnsafeTypesProcessed.Array();
 	Report.TypesSkippedByProcessor = TypesSkippedByProcessor.Array();
 	return Report;
 }
@@ -398,37 +400,6 @@ bool FChaosVDTraceProvider::ProcessBinaryData(const int32 DataID)
 						return true;
 					}
 
-					// If this processor's format is not backwards compatible by design, gate on Safe Loading Mode.
-					if (!DataProcessorPtr->IsBackwardsCompatible())
-					{
-						const UChaosVDGeneralSettings* GeneralSettings = FChaosVDSettingsManager::Get().GetSettingsObject<UChaosVDGeneralSettings>();
-						if (GeneralSettings && GeneralSettings->bSafeLoadingMode && !LoadOptions.bAllowUnsafeData)
-						{
-							// Treat deliberately-skipped data as a clean success so the rest of the load continues normally.
-							TypesSkippedInSafeMode.Add(UnprocessedData->TypeName);
-							UE_LOGF(LogChaosVDEditor, Log,
-								"[%s] Skipping non-backwards-compatible data type [%ls]  - Safe Loading Mode is enabled. See CVD General Settings to change this.",
-								__FUNCTION__, *UnprocessedData->TypeName);
-							UnprocessedDataByID.Remove(DataID);
-							DataProcessedSoFarCounter++;
-							return true;
-						}
-						else
-						{
-							// Record that we're about to process potentially unsafe data so we can warn after loading.
-							// Log only on the first occurrence per type to avoid per-frame spam.
-							const bool bFirstOccurrence = !UnsafeTypesProcessed.Contains(UnprocessedData->TypeName);
-							if (bFirstOccurrence)
-							{
-								UnsafeTypesProcessed.Add(UnprocessedData->TypeName);
-
-								UE_LOGF(LogChaosVDEditor, Log,
-									"[%s] Processing non-backwards-compatible data type [%ls] with Safe Loading Mode disabled. Enable Safe Loading Mode in CVD General Settings if CVD crashes unexpectedly.",
-									__FUNCTION__, *UnprocessedData->TypeName);
-							}
-						}
-					}
-
 					if (ensure(DataProcessorPtr->ProcessRawData(*RawData)))
 					{
 						UnprocessedDataByID.Remove(DataID);
@@ -442,6 +413,11 @@ bool FChaosVDTraceProvider::ProcessBinaryData(const int32 DataID)
 						DataProcessedSoFarCounter++;
 					}
 				}
+			}
+			else if (Chaos::VisualDebugger::Private::IsRetiredDataType(UnprocessedData->TypeName))
+			{
+				UnprocessedDataByID.Remove(DataID);
+				return true;
 			}
 			else
 			{
@@ -492,9 +468,6 @@ void FChaosVDTraceProvider::ShowLoadWarnings()
 			return false;
 		}));
 	}
-
-	ShowSafeModeSkippedDialog();
-	ShowUnsafeDataDialog();
 }
 
 void FChaosVDTraceProvider::HandleAnalysisComplete()
@@ -503,12 +476,10 @@ void FChaosVDTraceProvider::HandleAnalysisComplete()
 	{
 		const FChaosVDTraceLoadReport Report = GetLoadReport();
 		UE_LOGF(LogChaosVDEditor, Log,
-			"Trace analysis complete for session [%ls] without dialogs. Skipped in Safe Loading Mode: [%ls] | Missing processors: [%ls] | Failed to serialize: [%ls] | Unsafe types loaded: [%ls] | Skipped by processor: [%ls]",
+			"Trace analysis complete for session [%ls] without dialogs. Missing processors: [%ls] | Failed to serialize: [%ls] | Skipped by processor: [%ls]",
 			Session.GetName(),
-			*FString::Join(Report.TypesSkippedInSafeMode, TEXT(", ")),
 			*FString::Join(Report.MissingDataProcessors, TEXT(", ")),
 			*FString::Join(Report.TypesFailedToSerialize, TEXT(", ")),
-			*FString::Join(Report.UnsafeTypesProcessed, TEXT(", ")),
 			*FString::Join(Report.TypesSkippedByProcessor, TEXT(", ")));
 	}
 	else
@@ -544,241 +515,6 @@ void FChaosVDTraceProvider::HandleAnalysisComplete()
 	}
 
 	UE_LOGF(LogChaosVDEditor, Log, "Total size of loaded data => [%ls]", *FText::AsMemory(TotalBytes, &SizeFormattingOptions,nullptr, EMemoryUnitStandard::IEC).ToString());
-}
-
-void FChaosVDTraceProvider::ShowSafeModeSkippedDialog()
-{
-	if (TypesSkippedInSafeMode.IsEmpty())
-	{
-		return;
-	}
-
-	FChaosVDSettingsManager* SettingsManager = FChaosVDSettingsManager::TryGet();
-	UChaosVDGeneralSettings* Settings = SettingsManager ? SettingsManager->GetSettingsObject<UChaosVDGeneralSettings>() : nullptr;
-	if (Settings && !Settings->bShowSafeModeSkippedWarning)
-	{
-		return;
-	}
-
-	using namespace Chaos::VisualDebugger;
-
-	const FChaosVDArchiveHeader CurrentHeader = FChaosVDArchiveHeader::Current();
-	const bool bVersionsMatch = HeaderData.EngineVersion.ExactMatch(CurrentHeader.EngineVersion);
-	const FString RecordedVersionString = HeaderData.EngineVersion.ToString();
-	const FString CurrentVersionString = CurrentHeader.EngineVersion.ToString();
-
-	const FText VersionNote = bVersionsMatch
-		? LOCTEXT("SafeModeVersionMatch", "Engine versions match exactly, but local source changes may still affect the binary layout.")
-		: FText::FormatOrdered(
-			LOCTEXT("SafeModeVersionMismatch", "Recorded with engine version {0}; current version is {1}. Binary format may have changed."),
-			FText::FromString(RecordedVersionString),
-			FText::FromString(CurrentVersionString));
-
-	FText Message = FText::FormatOrdered(
-		LOCTEXT("SafeModeSkippedMessage",
-			"Some data was skipped because Safe Loading Mode is enabled and the following types are not guaranteed to be backwards compatible:\n\n"
-			"{0}\n\n"
-			"{1}\n\n"
-			"To load this data anyway, disable Safe Loading Mode in CVD General Settings (Project > Plugins > Chaos Visual Debugger > General).\n"
-			"Note: doing so may cause a crash if the binary format has changed since the recording was made."),
-		FText::FromString(GenerateFormattedStringListFromSet(TypesSkippedInSafeMode)),
-		VersionNote);
-
-	TWeakObjectPtr<UChaosVDGeneralSettings> WeakSettings(Settings);
-
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Message, WeakSettings](float)
-	{
-		TSharedPtr<bool> bSuppressInFuture = MakeShared<bool>(false);
-
-		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
-			.Title(LOCTEXT("SafeModeSkippedTitle", "Data Skipped - Safe Loading Mode Active"))
-			.SizingRule(ESizingRule::Autosized)
-			.SupportsMaximize(false)
-			.SupportsMinimize(false);
-
-		DialogWindow->SetContent(
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 16.f, 16.f, 8.f)
-			[
-				SNew(STextBlock).Text(Message).WrapTextAt(500.f)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 4.f)
-			[
-				SNew(SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
-				.OnCheckStateChanged_Lambda([bSuppressInFuture](ECheckBoxState NewState)
-				{
-					*bSuppressInFuture = (NewState == ECheckBoxState::Unchecked);
-				})
-				[
-					SNew(STextBlock).Text(LOCTEXT("SafeModeShowWarning", "Show this warning in future"))
-				]
-			]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(16.f, 8.f, 16.f, 16.f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
-				[
-					SNew(SButton)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText(LOCTEXT("SafeModeCopyTooltip", "Copy the text in this message to the clipboard (CTRL+C)"))
-					.ContentPadding(2.f)
-					.OnClicked_Lambda([Message]() -> FReply
-					{
-						FPlatformApplicationMisc::ClipboardCopy(*Message.ToString());
-						return FReply::Handled();
-					})
-					.Content()
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.Clipboard"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("SafeModeOK", "OK"))
-					.OnClicked_Lambda([DialogWindowWeak = TWeakPtr<SWindow>(DialogWindow), bSuppressInFuture, WeakSettings]() -> FReply
-					{
-						if (*bSuppressInFuture)
-						{
-							if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
-							{
-								CVDSettings->bShowSafeModeSkippedWarning = false;
-								CVDSettings->SaveConfig();
-							}
-						}
-						if (TSharedPtr<SWindow> DialogWindowPinned = DialogWindowWeak.Pin())
-						{
-							DialogWindowPinned->RequestDestroyWindow();
-						}
-						return FReply::Handled();
-					})
-				]
-			]
-		);
-
-		FSlateApplication::Get().AddModalWindow(DialogWindow, FSlateApplication::Get().GetActiveTopLevelWindow());
-		return false;
-	}));
-}
-
-void FChaosVDTraceProvider::ShowUnsafeDataDialog()
-{
-	if (UnsafeTypesProcessed.IsEmpty())
-	{
-		return;
-	}
-
-	FChaosVDSettingsManager* SettingsManager = FChaosVDSettingsManager::TryGet();
-	UChaosVDGeneralSettings* Settings = SettingsManager ? SettingsManager->GetSettingsObject<UChaosVDGeneralSettings>() : nullptr;
-	if (Settings && !Settings->bShowUnsafeDataWarning)
-	{
-		return;
-	}
-
-	using namespace Chaos::VisualDebugger;
-
-	const FChaosVDArchiveHeader CurrentHeader = FChaosVDArchiveHeader::Current();
-	const bool bVersionsMatch = HeaderData.EngineVersion.ExactMatch(CurrentHeader.EngineVersion);
-	const FString RecordedVersionString = HeaderData.EngineVersion.ToString();
-	const FString CurrentVersionString = CurrentHeader.EngineVersion.ToString();
-
-	const FText VersionNote = bVersionsMatch
-		? LOCTEXT("UnsafeVersionMatch", "Engine versions match exactly. The risk of a crash is lower but not zero - local source changes may still affect the binary layout.")
-		: FText::FormatOrdered(
-			LOCTEXT("UnsafeVersionMismatch", "Recorded with engine version {0}; current version is {1}. The risk of a crash due to binary incompatibility is elevated."),
-			FText::FromString(RecordedVersionString),
-			FText::FromString(CurrentVersionString));
-
-	FText Message = FText::FormatOrdered(
-		LOCTEXT("UnsafeModeProcessedMessage",
-			"The following data types are not guaranteed to be backwards compatible and were loaded with Safe Loading Mode disabled:\n\n"
-			"{0}\n\n"
-			"{1}\n\n"
-			"If CVD crashes unexpectedly while viewing this recording, enable Safe Loading Mode in CVD General Settings."),
-		FText::FromString(GenerateFormattedStringListFromSet(UnsafeTypesProcessed)),
-		VersionNote);
-
-	TWeakObjectPtr<UChaosVDGeneralSettings> WeakSettings(Settings);
-
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Message, WeakSettings](float)
-	{
-		TSharedPtr<bool> bSuppressInFuture = MakeShared<bool>(false);
-
-		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
-			.Title(LOCTEXT("UnsafeModeProcessedTitle", "Non-Backwards-Compatible Data Loaded"))
-			.SizingRule(ESizingRule::Autosized)
-			.SupportsMaximize(false)
-			.SupportsMinimize(false);
-
-		DialogWindow->SetContent(
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 16.f, 16.f, 8.f)
-			[
-				SNew(STextBlock).Text(Message).WrapTextAt(500.f)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 4.f)
-			[
-				SNew(SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
-				.OnCheckStateChanged_Lambda([bSuppressInFuture](ECheckBoxState NewState)
-				{
-					*bSuppressInFuture = (NewState == ECheckBoxState::Unchecked);
-				})
-				[
-					SNew(STextBlock).Text(LOCTEXT("UnsafeModeShowWarning", "Show this warning in future"))
-				]
-			]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(16.f, 8.f, 16.f, 16.f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
-				[
-					SNew(SButton)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText(LOCTEXT("UnsafeModeCopyTooltip", "Copy the text in this message to the clipboard (CTRL+C)"))
-					.ContentPadding(2.f)
-					.OnClicked_Lambda([Message]() -> FReply
-					{
-						FPlatformApplicationMisc::ClipboardCopy(*Message.ToString());
-						return FReply::Handled();
-					})
-					.Content()
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.Clipboard"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("UnsafeModeOK", "OK"))
-					.OnClicked_Lambda([DialogWindowWeak = TWeakPtr<SWindow>(DialogWindow), bSuppressInFuture, WeakSettings]() -> FReply
-					{
-						if (*bSuppressInFuture)
-						{
-							if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
-							{
-								CVDSettings->bShowUnsafeDataWarning = false;
-								CVDSettings->SaveConfig();
-							}
-						}
-						if (TSharedPtr<SWindow> DialogWindowPinned = DialogWindowWeak.Pin())
-						{
-							DialogWindowPinned->RequestDestroyWindow();
-						}
-						return FReply::Handled();
-					})
-				]
-			]
-		);
-
-		FSlateApplication::Get().AddModalWindow(DialogWindow, FSlateApplication::Get().GetActiveTopLevelWindow());
-		return false;
-	}));
 }
 
 FChaosVDFrameStageData* FChaosVDTraceProvider::GetCurrentSolverStageDataForCurrentFrame(int32 SolverID, EChaosVDSolverStageAccessorFlags Flags)

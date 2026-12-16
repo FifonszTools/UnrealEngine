@@ -94,18 +94,7 @@ public:
 	/** Sets the Trace Provider that is storing the data being analyzed */
 	CHAOSVD_API void SetTraceProvider(const TSharedPtr<FChaosVDTraceProvider>& InProvider);
 
-	/**
-	 * Returns true if this processor's data format is backwards compatible, meaning it
-	 * uses UE's property system or explicit version fields that allow graceful forward/backward reading.
-	 *
-	 * Processors that serialise raw binary struct layouts (no versioning) must set
-	 * bBackwardsCompatible = false in their constructor. When Safe Loading Mode is enabled
-	 * in CVD General Settings, the trace provider will skip those processors entirely rather than
-	 * risk a crash on a format mismatch.
-	 */
-	virtual bool IsBackwardsCompatible() const { return bBackwardsCompatible; }
-
-	/** When true, the provider skips this processor silently regardless of bSafeLoadingMode.
+	/** When true, the provider skips this processor's data without a warning.
 	 *  Use when the processor has its own setting to turn it off (e.g. bLoadParticleExtraData). */
 	virtual bool ShouldAlwaysSkip() const { return false; }
 
@@ -113,13 +102,6 @@ protected:
 	TWeakPtr<FChaosVDTraceProvider> TraceProvider;
 	FStringView CompatibleType;
 	uint64 ProcessedBytes;
-
-	/**
-	 * Set to false in the constructor of any derived processor whose serialised format is not
-	 * guaranteed to be stable across engine versions or local source changes.
-	 * Defaults to true so existing processors are unaffected until explicitly opted out.
-	 */
-	bool bBackwardsCompatible = true;
 };
 
 class FChaosVDGenericDataProcessor : FChaosVDDataProcessorBase

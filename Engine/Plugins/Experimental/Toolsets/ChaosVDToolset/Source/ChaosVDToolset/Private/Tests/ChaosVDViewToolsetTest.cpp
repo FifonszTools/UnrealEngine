@@ -219,26 +219,6 @@ bool FChaosVDViewWindowToolsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosVDViewSafetySettingsTest, "ChaosVDToolset.View.SafetySettingsRefused",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FChaosVDViewSafetySettingsTest::RunTest(const FString& Parameters)
-{
-	using namespace UE::ChaosVDToolset::Tests::View;
-	const TCHAR* GeneralClass = TEXT("ChaosVDGeneralSettings");
-	FScopedSettingRestore RestoreSafe(GeneralClass, TEXT("bSafeLoadingMode"));
-	FScopedSettingRestore RestoreWarning(GeneralClass, TEXT("bShowUnsafeDataWarning"));
-	const FString OriginalSafe = Value(GeneralClass, TEXT("bSafeLoadingMode"));
-
-	const TSharedPtr<FJsonObject> Safe = Parse(UChaosVDViewToolset::CvdSetSetting(GeneralClass, TEXT("bSafeLoadingMode"), TEXT("false")));
-	TestTrue(TEXT("Safe Loading Mode cannot be changed, and the error points to the per-load option"), Safe.IsValid() && Safe->GetStringField(TEXT("Error")).Contains(TEXT("bAllowUnsafeData")));
-	TestEqual(TEXT("Safe Loading Mode is unchanged"), Value(GeneralClass, TEXT("bSafeLoadingMode")), OriginalSafe);
-
-	const TSharedPtr<FJsonObject> Warning = Parse(UChaosVDViewToolset::CvdSetSetting(GeneralClass, TEXT("bShowUnsafeDataWarning"), TEXT("false")));
-	TestTrue(TEXT("The unsafe data warning cannot be turned off"), Warning.IsValid() && Warning->HasField(TEXT("Error")));
-	return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosVDViewEmptyBitmaskTest, "ChaosVDToolset.View.EmptyBitmaskRefused",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FChaosVDViewEmptyBitmaskTest::RunTest(const FString& Parameters)

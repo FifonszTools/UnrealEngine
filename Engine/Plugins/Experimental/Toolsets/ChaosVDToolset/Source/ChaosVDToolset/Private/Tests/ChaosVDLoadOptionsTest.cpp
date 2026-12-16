@@ -18,21 +18,17 @@ bool FChaosVDLoadOptionsTest::RunTest(const FString& Parameters)
 
 	FChaosVDTraceLoadOptions Options;
 	Options.bSuppressInteractiveDialogs = true;
-	Options.bAllowUnsafeData = true;
 	FChaosVDTraceProvider::SetLoadOptionsForSession(SessionA, Options);
 
 	const FChaosVDTraceLoadOptions ReadA = FChaosVDTraceProvider::GetLoadOptionsForSession(SessionA);
 	TestTrue(TEXT("Session A suppresses dialogs"), ReadA.bSuppressInteractiveDialogs);
-	TestTrue(TEXT("Session A allows unsafe data"), ReadA.bAllowUnsafeData);
 
 	const FChaosVDTraceLoadOptions ReadB = FChaosVDTraceProvider::GetLoadOptionsForSession(SessionB);
 	TestFalse(TEXT("An unknown session shows dialogs"), ReadB.bSuppressInteractiveDialogs);
-	TestFalse(TEXT("An unknown session keeps safe loading"), ReadB.bAllowUnsafeData);
 
 	FChaosVDTraceProvider::ClearLoadOptionsForSession(SessionA);
 	const FChaosVDTraceLoadOptions ClearedA = FChaosVDTraceProvider::GetLoadOptionsForSession(SessionA);
 	TestFalse(TEXT("A cleared session shows dialogs"), ClearedA.bSuppressInteractiveDialogs);
-	TestFalse(TEXT("A cleared session keeps safe loading"), ClearedA.bAllowUnsafeData);
 
 	return true;
 }

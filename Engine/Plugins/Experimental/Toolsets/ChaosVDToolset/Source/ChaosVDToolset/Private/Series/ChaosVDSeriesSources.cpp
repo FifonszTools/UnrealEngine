@@ -30,8 +30,7 @@ namespace UE::ChaosVDToolset::Series
 		bool IsCustomTypeWithOwnSource(FName TypeName)
 		{
 			static const FName ExtraDataContainerName(TEXT("ChaosVDParticleExtraDataContainer"));
-			static const FName MoverContainerName(TEXT("MoverCVDSimDataContainer"));
-			return TypeName == ExtraDataContainerName || TypeName == MoverContainerName;
+			return TypeName == ExtraDataContainerName;
 		}
 
 		TSharedRef<FJsonValue> VectorJson(const FVector& Vector)

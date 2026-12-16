@@ -42,18 +42,13 @@ struct FChaosVDTraceLoadOptions
 {
 	/** Log load warnings instead of showing dialogs. Used by tools that load recordings without a user. */
 	bool bSuppressInteractiveDialogs = false;
-
-	/** Load non-backwards-compatible data even when Safe Loading Mode is enabled. */
-	bool bAllowUnsafeData = false;
 };
 
-/** What a trace analysis session could not load, or loaded without guarantees. */
+/** What a trace analysis session could not load. */
 struct FChaosVDTraceLoadReport
 {
-	TArray<FString> TypesSkippedInSafeMode;
 	TArray<FString> MissingDataProcessors;
 	TArray<FString> TypesFailedToSerialize;
-	TArray<FString> UnsafeTypesProcessed;
 
 	/** Data types whose processor skipped them entirely (for example particle extra data when Load Particle Extra Data is off). */
 	TArray<FString> TypesSkippedByProcessor;
@@ -138,12 +133,6 @@ private:
 	/** Shows the dialogs and notifications that describe what this session could not load. */
 	void ShowLoadWarnings();
 
-	/** Shows a Slate dialog listing data types skipped because Safe Loading Mode was active. */
-	void ShowSafeModeSkippedDialog();
-
-	/** Shows a Slate dialog warning that non-backwards-compatible types were loaded with Safe Loading Mode disabled. */
-	void ShowUnsafeDataDialog();
-
 	FBinaryDataContainer& FindOrAddUnprocessedData(const int32 DataID);
 	void RemoveUnprocessedData(const int32 DataID);
 
@@ -207,18 +196,6 @@ public:
 		return TypesFailedToSerialize;
 	}
 
-	/** Types whose data was skipped entirely because Safe Loading Mode was enabled and they are not backwards compatible. */
-	const TSet<FString>& GetTypesSkippedInSafeMode() const
-	{
-		return TypesSkippedInSafeMode;
-	}
-
-	/** Types that were processed despite not being backwards compatible (Safe Loading Mode was off). */
-	const TSet<FString>& GetUnsafeTypesProcessed() const
-	{
-		return UnsafeTypesProcessed;
-	}
-
 	/** Sets the load options of the session with this name. Call before the session starts. */
 	CHAOSVD_API static void SetLoadOptionsForSession(const FString& SessionName, const FChaosVDTraceLoadOptions& Options);
 
@@ -228,7 +205,7 @@ public:
 	/** Returns the load options of the session with this name, or the defaults when none were set. */
 	CHAOSVD_API static FChaosVDTraceLoadOptions GetLoadOptionsForSession(const FString& SessionName);
 
-	/** Returns the skipped and unsafe types. Call only after analysis has completed: the analysis thread writes them until then. */
+	/** Returns the types that were not loaded. Call only after analysis has completed: the analysis thread writes them until then. */
 	CHAOSVD_API FChaosVDTraceLoadReport GetLoadReport() const;
 
 	void AddParticleMetadata(uint64 MetadaId, const TSharedPtr<FChaosVDParticleMetadata>& InMetadata);
@@ -288,8 +265,6 @@ private:
 
 	TSet<FString> MissingDataProcessors;
 	TSet<FString> TypesFailedToSerialize;
-	TSet<FString> TypesSkippedInSafeMode;
-	TSet<FString> UnsafeTypesProcessed;
 	TSet<FString> TypesSkippedByProcessor;
 
 	FChaosVDTraceLoadOptions LoadOptions;

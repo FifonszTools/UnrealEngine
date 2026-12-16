@@ -490,7 +490,7 @@ FString UChaosVDToolset::CvdGetRecordCommands(const FString& Role, const TArray<
 	return SerializeJsonObject(Root);
 }
 
-FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSeconds, bool bForceReload, bool bAllowUnsafeData)
+FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSeconds, bool bForceReload)
 {
 	using namespace UE::ChaosVDToolset;
 	using namespace UE::ChaosVDToolset::Private;
@@ -529,7 +529,7 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 		return MakeErrorJson(TEXT("The Chaos Visual Debugger trace sessions manager is not available."));
 	}
 
-	if (Loaded.IsValid() && (bForceReload || Loaded->bAllowUnsafeData != bAllowUnsafeData))
+	if (Loaded.IsValid() && bForceReload)
 	{
 		Toolset->LoadedRecordings.Remove(Loaded->RecordingId);
 		SessionsManager->CloseSession(Loaded->SessionName);
@@ -551,7 +551,6 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 		// reads the options then, so they are cleared right after.
 		FChaosVDTraceLoadOptions LoadOptions;
 		LoadOptions.bSuppressInteractiveDialogs = true;
-		LoadOptions.bAllowUnsafeData = bAllowUnsafeData;
 		FChaosVDTraceProvider::SetLoadOptionsForSession(ToolSessionName, LoadOptions);
 
 		const FString SessionName = SessionsManager->LoadTraceFile(TUniquePtr<IFileHandle>(FileHandle), ToolSessionName);
@@ -565,7 +564,6 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 		Loaded->RecordingId = Toolset->NextRecordingId++;
 		Loaded->FilePath = RecordingPath;
 		Loaded->SessionName = SessionName;
-		Loaded->bAllowUnsafeData = bAllowUnsafeData;
 		Loaded->bLoadParticleExtraData = IsParticleExtraDataLoaded();
 		Loaded->Session = SessionsManager->GetSession(SessionName);
 		if (!Loaded->Session.IsValid())
@@ -589,17 +587,14 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 	Root->SetNumberField(TEXT("RecordingId"), Loaded->RecordingId);
 	Root->SetStringField(TEXT("FilePath"), Loaded->FilePath);
 	Root->SetBoolField(TEXT("bComplete"), bComplete);
-	Root->SetBoolField(TEXT("bAllowUnsafeData"), Loaded->bAllowUnsafeData);
 
 	if (const TOptional<FChaosVDTraceLoadReport> Report = Loaded->GetLoadReport())
 	{
 		const TSharedRef<FJsonObject> ReportJson = MakeShared<FJsonObject>();
-		ReportJson->SetArrayField(TEXT("TypesSkippedInSafeMode"), MakeStringArrayJson(Report->TypesSkippedInSafeMode));
 		ReportJson->SetBoolField(TEXT("bLoadParticleExtraData"), Loaded->bLoadParticleExtraData);
 		ReportJson->SetArrayField(TEXT("TypesSkippedByProcessor"), MakeStringArrayJson(Report->TypesSkippedByProcessor));
 		ReportJson->SetArrayField(TEXT("MissingDataProcessors"), MakeStringArrayJson(Report->MissingDataProcessors));
 		ReportJson->SetArrayField(TEXT("TypesFailedToSerialize"), MakeStringArrayJson(Report->TypesFailedToSerialize));
-		ReportJson->SetArrayField(TEXT("UnsafeTypesProcessed"), MakeStringArrayJson(Report->UnsafeTypesProcessed));
 		Root->SetObjectField(TEXT("LoadReport"), ReportJson);
 	}
 

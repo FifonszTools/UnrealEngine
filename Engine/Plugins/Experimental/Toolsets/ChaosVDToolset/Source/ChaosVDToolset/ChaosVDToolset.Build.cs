@@ -30,7 +30,6 @@ namespace UnrealBuildTool.Rules
 					"Json",
 					"JsonUtilities",
 					"Mover",
-					"MoverCVDData",
 					"PropertyEditor",
 					"Slate",
 					"SlateCore",

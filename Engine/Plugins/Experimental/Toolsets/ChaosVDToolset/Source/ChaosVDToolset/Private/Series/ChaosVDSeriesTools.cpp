@@ -93,10 +93,6 @@ namespace UE::ChaosVDToolset::SeriesTools
 		{
 			Result->SetObjectField(TEXT("Particle"), Private::MakeParticleJson(Target.Particle.GetValue()));
 		}
-		if (const TOptional<FChaosVDTraceLoadReport> Report = Target.Loaded->GetLoadReport())
-		{
-			Result->SetArrayField(TEXT("SkippedAtLoad"), Private::MakeStringArrayJson(Report->TypesSkippedInSafeMode));
-		}
 	}
 }
 

@@ -32,9 +32,6 @@ struct FLoadedRecording
 	TOptional<FParticleCatalog> Catalog;
 	bool bCatalogBuiltFromCompleteAnalysis = false;
 
-	/** Whether this load was made with Safe Loading Mode bypassed. */
-	bool bAllowUnsafeData = false;
-
 	/** Whether Load Particle Extra Data was on when the load started. */
 	bool bLoadParticleExtraData = true;
 

@@ -65,23 +65,18 @@ public:
 
 	/** Loads a CVD recording (.utrace) for querying, without opening the CVD window and without any dialog.
 	 * Loading the same path again returns the existing RecordingId and refreshes bComplete.
-	 * Safe Loading Mode applies: non-backwards-compatible data types are skipped and listed under
-	 * LoadReport.TypesSkippedInSafeMode. Pass bAllowUnsafeData for recordings made by this editor build (its own PIE).
 	 * @param FilePath          Absolute path to the .utrace file.
 	 * @param WaitSeconds       How long to wait for trace analysis to finish before returning. 0 returns at once.
 	 * @param bForceReload      Discard an earlier load of the same file and analyse it again.
-	 * @param bAllowUnsafeData  Load non-backwards-compatible data types even in Safe Loading Mode. It doesn't affect particle
-	 *                          extra data, which LoadReport.bLoadParticleExtraData (the setting when the load started) turns
-	 *                          on or off. Omitting it on a later call with the same FilePath reloads the file with the
-	 *                          default (false) and returns a new RecordingId.
-	 * @return JSON object: {"RecordingId", "FilePath", "bComplete", "bAllowUnsafeData", "GameFrameCount",
+	 * @return JSON object: {"RecordingId", "FilePath", "bComplete", "GameFrameCount",
 	 *         "Solvers": [{"Id", "Name", "bIsServer", "FrameRange", "FrameCount", "KeyFrameCount", "ResimFrameCount",
-	 *         "bHasNetworkTickOffset", "InternalFrameRange"}], "LoadReport"?: {"TypesSkippedInSafeMode",
-	 *         "bLoadParticleExtraData", "TypesSkippedByProcessor", "MissingDataProcessors", "TypesFailedToSerialize",
-	 *         "UnsafeTypesProcessed"}, "Status"?} or {"Error": "..."}. LoadReport is present once analysis has produced
-	 *         it; Status explains a recording without CVD data yet, in which case Solvers is absent. */
+	 *         "bHasNetworkTickOffset", "InternalFrameRange"}], "LoadReport"?: {"bLoadParticleExtraData",
+	 *         "TypesSkippedByProcessor", "MissingDataProcessors", "TypesFailedToSerialize"}, "Status"?} or
+	 *         {"Error": "..."}. LoadReport is present once analysis has produced it, and bLoadParticleExtraData is the
+	 *         Load Particle Extra Data setting when the load started; Status explains a recording without CVD data yet,
+	 *         in which case Solvers is absent. */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "ChaosVDToolset")
-	static CHAOSVDTOOLSET_API FString CvdLoadRecording(const FString& FilePath, double WaitSeconds = 30.0, bool bForceReload = false, bool bAllowUnsafeData = false);
+	static CHAOSVDTOOLSET_API FString CvdLoadRecording(const FString& FilePath, double WaitSeconds = 30.0, bool bForceReload = false);
 
 	/** Lists particles written anywhere in a loaded recording.
 	 * @param RecordingId  Id returned by CvdLoadRecording.
@@ -190,7 +185,7 @@ public:
 	 * @return JSON object: {"bComplete", "FrameRange", "RowCount", "bTruncated", "Rows": [{"SolverFrame", "ServerFrame",
 	 *         "bResim", "Values": {path: value}, "Stale": []}], "UnknownPaths": [{"Path", "Suggestions"}], "Undecoded": [],
 	 *         "ResimFrameCount", "bResimFramesTruncated", "ResimFrames": [{"SolverFrame", "ServerFrame"}],
-	 *         "StageNotFoundFrames"?, "DumpPath"?, "RecordingId", "SolverId", "Particle"?, "SkippedAtLoad"?}; compare mode: {"bComplete",
+	 *         "StageNotFoundFrames"?, "DumpPath"?, "RecordingId", "SolverId", "Particle"?}; compare mode: {"bComplete",
 	 *         "AlignedFrameCount", "FramesOverTolerance", "MaxDiff": {path: {"Value", "ServerFrame"}}, "UnalignedFrames":
 	 *         {"A", "B"}, "ResimServerFramesB", "Rows": [{"ServerFrame", "A", "B", "Diff"}], "UnknownPaths",
 	 *         "Undecoded": {"A", "B"}, "SideA", "SideB", "DumpPath"?}; or {"Error"}. Compare rows list only frames over

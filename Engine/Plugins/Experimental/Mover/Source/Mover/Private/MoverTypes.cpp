@@ -3,11 +3,9 @@
 
 
 #include "MoverTypes.h"
-#include "Algo/Count.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "MoverLog.h"
 #include "MoverModule.h"
-#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "UObject/ObjectKey.h"
 #include "UserDefinedStructSupport.h"
@@ -146,70 +144,6 @@ struct FMoverDataDeleter
 		FMemory::Free(Object);
 	}
 };
-
-bool FMoverDataCollection::SerializeDebugData(FArchive& Ar)
-{
-	using namespace Chaos::VisualDebugger;
-
-	if (Ar.IsLoading())
-	{
-		DataArray.Empty();
-
-		// The bytes come from a recording file, so nothing here is trusted: counts are bounded by the bytes left, and only
-		// Mover data types are created.
-		const auto GetBytesLeft = [&Ar]() { return FMath::Max<int64>(Ar.TotalSize() - Ar.Tell(), 0); };
-		TGuardValue<int64> MaxSerializeSize(Ar.ArMaxSerializeSize, FMath::Max<int64>(GetBytesLeft(), 1));
-
-		int32 NumDataStructs = 0;
-		Ar << NumDataStructs;
-		if (NumDataStructs < 0 || NumDataStructs > GetBytesLeft())
-		{
-			Ar.SetError();
-		}
-
-		for (int32 i = 0; i < NumDataStructs && !Ar.IsError(); ++i)
-		{
-			FString StructName;
-			Ar << StructName;
-			UScriptStruct* DataStructType = Ar.IsError() ? nullptr : FindObject<UScriptStruct>(nullptr, *StructName);
-			if (!DataStructType || !DataStructType->IsChildOf(FMoverDataStructBase::StaticStruct()))
-			{
-				// A type that isn't loaded, like a licensee's, or one that isn't Mover data: leave it out and read the others.
-				SkipStruct(Ar);
-				continue;
-			}
-			if (FindDataByType(DataStructType))
-			{
-				Ar.SetError();
-				break;
-			}
-
-			if (!ReadStruct(Ar, *DataStructType, AddDataByType(DataStructType)))
-			{
-				DataArray.Pop();
-			}
-		}
-	}
-	else
-	{
-		int32 NumDataStructs = Algo::CountIf(DataArray, [](const TSharedPtr<FMoverDataStructBase>& Data) { return Data.IsValid(); });
-		Ar << NumDataStructs;
-
-		for (const TSharedPtr<FMoverDataStructBase>& Data : DataArray)
-		{
-			if (!Data)
-			{
-				continue;
-			}
-			UScriptStruct* DataStructType = Data->GetScriptStruct();
-			FString StructName = DataStructType->GetPathName();
-			Ar << StructName;
-			WriteStruct(Ar, *DataStructType, Data.Get());
-		}
-	}
-
-	return !Ar.IsError();
-}
 
 FMoverDataCollection& FMoverDataCollection::operator=(const FMoverDataCollection& Other)
 {

@@ -108,11 +108,6 @@ struct FMoverDataCollection
 	/** Serialize all data in this collection */
 	UE_API bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 
-	/** Serializes data in this collection for debug purposes.
-	*   This is currently only usable in the context of sending mover info to the Chaos Visual Debugger
-	*/
-	UE_API bool SerializeDebugData(FArchive& Ar);
-
 	/** Copy operator - deep copy so it can be used for archiving/saving off data */
 	UE_API FMoverDataCollection& operator=(const FMoverDataCollection& Other);
 

@@ -98,15 +98,6 @@ namespace UE::ChaosVDToolset::ViewTools
 		return nullptr;
 	}
 
-	/** Settings that guard what a load may run. Recordings opt out per load with bAllowUnsafeData instead. */
-	bool IsProtectedSetting(const UClass* Class, const FProperty* Property)
-	{
-		static const FName GeneralSettingsName(TEXT("ChaosVDGeneralSettings"));
-		static const FName SafeLoadingName(TEXT("bSafeLoadingMode"));
-		static const FName UnsafeWarningName(TEXT("bShowUnsafeDataWarning"));
-		return Class->GetFName() == GeneralSettingsName && (Property->GetFName() == SafeLoadingName || Property->GetFName() == UnsafeWarningName);
-	}
-
 	/** Properties a user can change in the CVD menus, plus the private config flags behind them. */
 	bool IsExposedProperty(const FProperty* Property)
 	{
@@ -519,11 +510,6 @@ FString UChaosVDViewToolset::CvdSetSetting(const FString& SettingsClass, const F
 		}
 	}
 	check(TopProperty && LeafProperty);
-
-	if (IsProtectedSetting(Class, TopProperty))
-	{
-		return Private::MakeErrorJson(FString::Printf(TEXT("%s is not changed by this tool, since it guards every later load and is saved to config. To load data that Safe Loading Mode skips, pass bAllowUnsafeData to CvdLoadRecording."), *TopProperty->GetName()));
-	}
 
 	const FString OldValue = GetValueText(Settings, LeafProperty, LeafPtr);
 

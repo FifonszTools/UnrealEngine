@@ -78,32 +78,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bool bAutoStartLiveSessionsPlayback = true;
 
 	/**
-	 * If true, CVD will skip data whose binary format is not guaranteed to be backwards compatible
-	 * (e.g. raw-serialized structs).
-	 * This prevents crashes when opening a recording made with a different executable than the viewer.
-	 *
-	 * When enabled, any skipped data types are reported in a dialog after loading.
-	 * Disable this only when you are certain the recording was made with the same binary as the viewer.
-	 */
-	UPROPERTY(Config, EditAnywhere, Category = "Backwards Compatibility")
-	bool bSafeLoadingMode = true;
-
-	/**
 	 * If true, particle extra data (the structs traced with CVD_TRACE_PARTICLE_EXTRA_DATA) is loaded and shown in the
 	 * particle details panel. Entries whose struct changed since the recording are skipped.
 	 */
-	UPROPERTY(Config, EditAnywhere, Category = "Backwards Compatibility")
+	UPROPERTY(Config, EditAnywhere, Category = "Session Data Loading")
 	bool bLoadParticleExtraData = true;
-
-	/** If true, a warning dialog is shown after loading when non-backwards-compatible data was processed
-	 *  with Safe Loading Mode disabled. Uncheck to suppress the warning. */
-	UPROPERTY(Config, EditAnywhere, Category = "Backwards Compatibility")
-	bool bShowUnsafeDataWarning = true;
-
-	/** If true, an informational dialog is shown after loading when data types were skipped because
-	 *  Safe Loading Mode is enabled. Uncheck to suppress the warning. */
-	UPROPERTY(Config, EditAnywhere, Category = "Backwards Compatibility")
-	bool bShowSafeModeSkippedWarning = true;
 
 private:
 	/** [DEBUG Setting] Default Data Transport for Game Servers - Used to change the transport mode for the trace data. This is not saved by design */
