@@ -117,18 +117,6 @@ static FAutoConsoleVariableRef CVarDefaultMaterialDelayStratCanIgnorePSOPrioBoos
 	TEXT("false: PSO precache requests are boosted during proxy create. (default) \n")
 	TEXT("true: When r.PSOPrecache.ProxyCreationStrategy is set to UseFallbackMaterialUntilPSOPrecached, priority boost during proxy create will be ignored."));
 
-static void OnShaderPreloadCVarChanged(IConsoleVariable* Var);
-
-int32 GPSOPrecacheMode = 0;
-static FAutoConsoleVariableRef CVarPSOPrecacheMode(
-	TEXT("r.PSOPrecache.Mode"),
-	GPSOPrecacheMode,
-	TEXT(" 0: Full PSO (default)\n")
-	TEXT(" 1: Preload shaders\n"),
-	FConsoleVariableDelegate::CreateStatic(&OnShaderPreloadCVarChanged),
-	ECVF_Default
-);
-
 // Dynamic shader preloading depends on both r.PSOPrecache.Mode and r.ShaderCodeLibrary.PreloadShaderMaps, and a hotfix
 // may set them in any order. Changes to either are coalesced into one refresh on the next game thread tick, which only
 // does work when the pair differs from the one last applied.
@@ -148,7 +136,7 @@ static void RefreshPSOShaderPreloadState()
 	check(IsInGameThread());
 	GIsPSOShaderPreloadRefreshQueued = false;
 
-	const FPSOShaderPreloadState NewState{ GPSOPrecacheMode, FShaderCodeLibrary::AreShaderMapsPreloadedAtLoadTime() };
+	const FPSOShaderPreloadState NewState{ CVarPSOPrecacheMode->GetInt(), FShaderCodeLibrary::AreShaderMapsPreloadedAtLoadTime() };
 	if (GAppliedPSOShaderPreloadState.IsSet() && GAppliedPSOShaderPreloadState.GetValue() == NewState)
 	{
 		return;
@@ -188,35 +176,49 @@ static void OnShaderPreloadCVarChanged(IConsoleVariable* Var)
 	}
 }
 
-// r.ShaderCodeLibrary.PreloadShaderMaps lives in RenderCore, so bind to it by name.
-static FDelayedAutoRegisterHelper GBindPreloadShaderMapsCVarHelper(EDelayedRegisterRunPhase::StartOfEnginePreInit, []()
+// r.PSOPrecache.Mode lives in RenderAssets, and r.ShaderCodeLibrary.PreloadShaderMaps in RenderCore, so the handler binds to them here.
+// Both variables outlive this module, so ShutdownPSOShaderPreloadCVarBindings unbinds it.
+static FDelegateHandle GPSOPrecacheModeChangedHandle;
+static IConsoleVariable* GPreloadShaderMapsCVar = nullptr;
+static FDelegateHandle GPreloadShaderMapsChangedHandle;
+
+void InitPSOShaderPreloadCVarBindings()
 {
-	IConsoleVariable* PreloadShaderMapsCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ShaderCodeLibrary.PreloadShaderMaps"));
-	if (ensureMsgf(PreloadShaderMapsCVar, TEXT("r.ShaderCodeLibrary.PreloadShaderMaps not found, its changes won't refresh PSO precaching")))
+	if (GPSOPrecacheModeChangedHandle.IsValid())
 	{
-		PreloadShaderMapsCVar->OnChangedDelegate().AddStatic(&OnShaderPreloadCVarChanged);
+		return;
 	}
-});
+
+	GPSOPrecacheModeChangedHandle = CVarPSOPrecacheMode->OnChangedDelegate().AddStatic(&OnShaderPreloadCVarChanged);
+	// A value set before the handler was bound did not reach it.
+	if ((CVarPSOPrecacheMode->GetFlags() & ECVF_SetByMask) != ECVF_SetByConstructor)
+	{
+		OnShaderPreloadCVarChanged(&*CVarPSOPrecacheMode);
+	}
+
+	GPreloadShaderMapsCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ShaderCodeLibrary.PreloadShaderMaps"));
+	if (ensureMsgf(GPreloadShaderMapsCVar, TEXT("r.ShaderCodeLibrary.PreloadShaderMaps not found, its changes won't refresh PSO precaching")))
+	{
+		GPreloadShaderMapsChangedHandle = GPreloadShaderMapsCVar->OnChangedDelegate().AddStatic(&OnShaderPreloadCVarChanged);
+	}
+}
+
+// Binds as early as the variables could be set by name, before the Engine module starts up.
+static FDelayedAutoRegisterHelper GBindPreloadShaderMapsCVarHelper(EDelayedRegisterRunPhase::StartOfEnginePreInit, &InitPSOShaderPreloadCVarBindings);
+
+void ShutdownPSOShaderPreloadCVarBindings()
+{
+	CVarPSOPrecacheMode->OnChangedDelegate().Remove(GPSOPrecacheModeChangedHandle);
+	GPSOPrecacheModeChangedHandle.Reset();
+	if (GPreloadShaderMapsCVar)
+	{
+		GPreloadShaderMapsCVar->OnChangedDelegate().Remove(GPreloadShaderMapsChangedHandle);
+		GPreloadShaderMapsChangedHandle.Reset();
+		GPreloadShaderMapsCVar = nullptr;
+	}
+}
 
 CSV_DECLARE_CATEGORY_EXTERN(PSOPrecache);
-
-EPSOPrecacheMode GetPSOPrecacheMode()
-{
-	switch (GPSOPrecacheMode)
-	{
-	case 1:
-		return EPSOPrecacheMode::PreloadShader;
-	case 0:
-		[[fallthrough]];
-	default:
-		return EPSOPrecacheMode::PSO;
-	}
-}
-
-bool IsPSOShaderPreloadingEnabled()
-{
-	return FApp::CanEverRender() && (GetPSOPrecacheMode() == EPSOPrecacheMode::PreloadShader) && !FShaderCodeLibrary::AreShaderMapsPreloadedAtLoadTime() && !GIsEditor && UMaterialInterface::IsDefaultMaterialInitialized();
-}
 
 bool IsComponentPSOPrecachingEnabled()
 {

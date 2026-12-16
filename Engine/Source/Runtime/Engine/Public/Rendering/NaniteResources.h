@@ -15,6 +15,8 @@
 #include "NaniteDefinitions.h"
 #include "Rendering/NaniteResourceData.h"
 #include "NaniteInterface.h"
+#include "NaniteStreamingManagerInterface.h"
+#include "NaniteVertexFactory.h"
 #include "Templates/DontCopy.h"
 #include "VertexFactory.h"
 #include "Matrix3x4.h"
@@ -37,7 +39,6 @@ DECLARE_STATS_GROUP( TEXT("Nanite"), STATGROUP_Nanite, STATCAT_Advanced );
 DECLARE_GPU_STAT_NAMED_EXTERN(NaniteStreaming, TEXT("Nanite Streaming"));
 DECLARE_GPU_STAT_NAMED_EXTERN(NaniteReadback, TEXT("Nanite Readback"));
 
-LLM_DECLARE_TAG_API(Nanite, UE_API);
 
 namespace UE::DerivedData { struct FCacheKeyProxy; }
 
@@ -359,21 +360,6 @@ UE_API FSkelMeshSectionArray BuildSkeletalMeshSections(const FMeshDataSectionArr
 
 #endif // WITH_EDITOR
 
-/** Registers the resources with the streaming manager on the render thread. Resources without pages, or on a platform without Nanite, are skipped. */
-UE_API void InitResources(FResources& Resources, const UObject* Owner);
-
-#if WITH_EDITOR
-/**
- * Same as InitResources(Resources, Owner) for resources whose streaming pages are in the derived data cache
- * (NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC): the streaming manager fetches them with this key and raw hash.
- * It keeps a copy, so the key and hash must be final before this call; resources whose cache state changes register again.
- */
-void InitResources(FResources& Resources, const UObject* Owner, const UE::DerivedData::FCacheKeyProxy& DDCKey, const FIoHash& DDCRawHash);
-#endif
-
-/** Unregisters the resources from the streaming manager on the render thread. Returns false when InitResources skipped them. */
-UE_API bool ReleaseResources(FResources& Resources);
-
 /** Serializes the resources, reading the cook setting that sends streamable pages to the optional payload. */
 UE_API void SerializeResources(FArchive& Ar, FResources& Resources, UObject* Owner, bool bCooked);
 
@@ -381,18 +367,6 @@ UE_API void SerializeResources(FArchive& Ar, FResources& Resources, UObject* Own
 /** Frees the streaming pages of resources that can fetch them again from the derived data cache. */
 UE_API void DropBulkData(FResources& Resources);
 #endif
-
-class FVertexFactoryResource : public FRenderResource
-{
-public:
-	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
-	virtual void ReleaseRHI() override;
-
-	FNaniteVertexFactory* GetVertexFactory() { return VertexFactory; }
-
-private:
-	FNaniteVertexFactory* VertexFactory = nullptr;
-};
 
 } // namespace Nanite
 

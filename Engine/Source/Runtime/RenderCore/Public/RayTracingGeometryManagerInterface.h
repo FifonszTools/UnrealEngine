@@ -9,7 +9,9 @@
 #if RHI_RAYTRACING
 
 class FRayTracingGeometry;
+class FRayTracingStreamableAsset;
 class FRHICommandList;
+class FRHICommandListBase;
 class FRHIComputeCommandList;
 enum class ERTAccelerationStructureBuildPriority : uint8;
 
@@ -62,6 +64,12 @@ public:
 	virtual void RequestUpdateCachedRenderState(RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle) = 0;
 
 	virtual void RefreshRegisteredGeometry(RayTracing::FGeometryHandle Handle) = 0;
+
+	/** Registers the asset that streams the BVH and buffers of a registered geometry. */
+	virtual void SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset) = 0;
+
+	/** Sets the first resident LOD of a geometry group, after its owner streamed LODs in or out. */
+	virtual void SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 CurrentFirstLODIdx) = 0;
 
 	virtual void PreRender() = 0;
 	virtual void Update(FRHICommandList& RHICmdList) = 0;

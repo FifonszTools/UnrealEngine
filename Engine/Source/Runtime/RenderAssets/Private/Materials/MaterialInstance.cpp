@@ -38,6 +38,7 @@
 #include "PipelineStateCache.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
+#include "PSOPrecacheEnabled.h"
 #include "RenderUtils.h"
 #include "RenderingAvailable.h"
 #include "ShaderCodeLibrary.h"
@@ -3776,7 +3777,7 @@ void UMaterialInstance::PreloadRuntimeFeatureLevelSwitchShaderCode(EShaderPlatfo
 FGraphEventArray UMaterialInstance::PrecachePSOs(const FPSOPrecacheVertexFactoryDataList& VertexFactoryDataList, const FPSOPrecacheParams& InPreCacheParams, EPSOPrecachePriority Priority, TArray<FMaterialPSOPrecacheRequestID>& OutMaterialPSORequestIDs)
 {
 	FGraphEventArray GraphEvents;
-	if (FApp::CanEverRender() && (PipelineStateCache::IsPSOPrecachingEnabled() || UE::Materials::GetMaterialHost().IsPSOShaderPreloadingEnabled()))
+	if (FApp::CanEverRender() && (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled()))
 	{
 		// Make sure material is initialized.
 		ConditionalPostLoad();

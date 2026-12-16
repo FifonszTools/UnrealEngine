@@ -149,6 +149,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMContext.h"
 #endif
+#include "PSOPrecache.h"
 #include "PSOPrecacheSettings.h"
 #include "Components/ActorComponent.h"
 
@@ -363,6 +364,7 @@ void FEngineModule::StartupModule()
 	InitScreenPercentage();
 	InitCustomDepth();
 	FSkeletalMeshUpdater::InitDynamicDataPoolEmptyMode();
+	InitPSOShaderPreloadCVarBindings();
 
 #if WITH_EDITOR
 	USkinnedMeshComponent::BindWorldDelegates();
@@ -471,6 +473,7 @@ void FEngineModule::ShutdownModule()
 #endif
 
 	FSkeletalMeshUpdater::ShutdownDynamicDataPoolEmptyMode();
+	ShutdownPSOShaderPreloadCVarBindings();
 
 	IPrimitiveComponent::RemoveImplementer(UPrimitiveComponent::StaticClass());
 	IStaticMeshComponent::RemoveImplementer(UStaticMeshComponent::StaticClass());

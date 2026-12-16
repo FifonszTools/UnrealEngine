@@ -35,6 +35,7 @@
 #include "Misc/ScopeExit.h"
 #include "PipelineStateCache.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
+#include "PSOPrecacheEnabled.h"
 #include "RenderingAvailable.h"
 #include "RenderingThread.h"
 #include "RenderUtils.h"
@@ -494,7 +495,7 @@ namespace MaterialImpl
 
 				// Now precache PSOs for MD_Surface default material after the default materials are marked initialize
 				// PSO precaching can request default materials so they have to marked as initialized to avoid endless recursion
-				if (PipelineStateCache::IsPSOPrecachingEnabled() || UE::Materials::GetMaterialHost().IsPSOShaderPreloadingEnabled())
+				if (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled())
 				{
 					UMaterialInterface::PrecacheFallbackMaterialPSOs(GDefaultMaterials[MD_Surface]);
 				}
@@ -2308,7 +2309,7 @@ bool UMaterial::IsCompiling() const
 FGraphEventArray UMaterial::PrecachePSOs(const FPSOPrecacheVertexFactoryDataList& VertexFactoryDataList, const FPSOPrecacheParams& InPreCacheParams, EPSOPrecachePriority Priority, TArray<FMaterialPSOPrecacheRequestID>& OutMaterialPSORequestIDs)
 {
 	FGraphEventArray GraphEvents;
-	if (FApp::CanEverRender() && MaterialResources.Num() > 0 && (PipelineStateCache::IsPSOPrecachingEnabled() || UE::Materials::GetMaterialHost().IsPSOShaderPreloadingEnabled()) && UMaterialInterface::IsDefaultMaterialInitialized())
+	if (FApp::CanEverRender() && MaterialResources.Num() > 0 && (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled()) && UMaterialInterface::IsDefaultMaterialInitialized())
 	{
 		EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
 		uint32 FeatureLevelsToCompile = GetFeatureLevelsToCompileForRendering();

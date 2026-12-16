@@ -103,7 +103,6 @@ public:
 	virtual void TraceMaterialUpdateMaterial(uint64 MaterialUpdateID, const FMaterial& Material) = 0;
 
 	// 4. PSO Precaching, ODSC & Shader Stats
-	virtual bool IsPSOShaderPreloadingEnabled() = 0;
 	virtual void PrecachePostLoadPSOs(UMaterialInterface& Material) = 0;
 	virtual void PrecacheFallbackMaterialPSOs(UMaterialInterface* Material) = 0;
 	virtual FMaterialPSOPrecacheRequestID PrecacheMaterialPSOs(ERHIFeatureLevel::Type FeatureLevel, FMaterial* Material, const FPSOPrecacheVertexFactoryData& VertexFactoryData, const FPSOPrecacheParams& PrecachePSOParams, EPSOPrecachePriority Priority, FGraphEventArray& GraphEvents) = 0;

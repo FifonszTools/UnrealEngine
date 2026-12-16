@@ -45,8 +45,8 @@ public:
 
 	ENGINE_API virtual void RefreshRegisteredGeometry(RayTracing::FGeometryHandle Handle) override;
 
-	ENGINE_API void SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset);
-	ENGINE_API void SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 CurrentFirstLODIdx);
+	ENGINE_API virtual void SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset) override;
+	ENGINE_API virtual void SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 CurrentFirstLODIdx) override;
 
 	ENGINE_API virtual void PreRender() override;
 	ENGINE_API virtual void Update(FRHICommandList& RHICmdList) override;

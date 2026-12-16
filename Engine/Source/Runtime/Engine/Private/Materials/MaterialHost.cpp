@@ -296,11 +296,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 #endif
 	}
 
-	virtual bool IsPSOShaderPreloadingEnabled() override
-	{
-		return ::IsPSOShaderPreloadingEnabled();
-	}
-
 	virtual void PrecachePostLoadPSOs(UMaterialInterface& Material) override
 	{
 		if (::IsPSOShaderPreloadingEnabled())

@@ -70,35 +70,25 @@ struct FStreamingRequest
 	}
 };
 
-#if WITH_EDITOR
-/** What the editor knows about registered resources besides the resources themselves: their name for logs, and where their streaming pages are in the derived data cache. */
-struct FResourceEditorInfo
-{
-	FString								Name;
-	UE::DerivedData::FCacheKeyProxy		DDCKey;
-	FIoHash								DDCRawHash;
-};
-#endif
-
 /*
  * Streaming manager for Nanite.
  */
-class FStreamingManager : public FRenderResource
+class FStreamingManager : public FRenderResource, public IResourceStreamingManager
 {
 public:
 	FStreamingManager();
-	
+	virtual ~FStreamingManager();
+
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override;
 
-	void	Add(FResources* Resources);
+	virtual void	Add(FResources* Resources) override;
 #if WITH_EDITOR
-	/** Add, then keeps the editor info of the resources until they are removed. */
-	void	Add(FResources* Resources, FResourceEditorInfo&& EditorInfo);
+	virtual void	Add(FResources* Resources, FResourceEditorInfo&& EditorInfo) override;
 	/** Editor info of registered resources, or null when they were added without it. */
 	const FResourceEditorInfo* FindResourceEditorInfo(const FResources& Resources) const;
 #endif
-	void	Remove(FResources* Resources);
+	virtual void	Remove(FResources* Resources) override;
 
 	UE_API void BeginAsyncUpdate(FRDGBuilder& GraphBuilder);			// Should be called at least once per frame. Must be called before any Nanite rendering when new meshes are added.
 	UE_API void EndAsyncUpdate(FRDGBuilder& GraphBuilder);				// Must be called after BeginAsyncUpdate and before any Nanite rendering.

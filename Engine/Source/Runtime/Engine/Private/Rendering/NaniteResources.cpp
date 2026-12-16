@@ -90,10 +90,6 @@
 DEFINE_GPU_STAT(NaniteStreaming);
 DEFINE_GPU_STAT(NaniteReadback);
 
-DECLARE_LLM_MEMORY_STAT(TEXT("Nanite"), STAT_NaniteLLM, STATGROUP_LLMFULL);
-DECLARE_LLM_MEMORY_STAT(TEXT("Nanite"), STAT_NaniteSummaryLLM, STATGROUP_LLM);
-LLM_DEFINE_TAG(Nanite, NAME_None, NAME_None, GET_STATFNAME(STAT_NaniteLLM), GET_STATFNAME(STAT_NaniteSummaryLLM));
-
 DECLARE_LOG_CATEGORY_CLASS(LogNanite, Log, All);
 
 static TAutoConsoleVariable<int32> CVarNaniteAllowMeshShaders(
@@ -120,12 +116,6 @@ static TAutoConsoleVariable<int32> CVarNaniteAllowSkinnedMeshes(
 	TEXT("r.Nanite.AllowSkinnedMeshes"),
 	1,
 	TEXT("Whether to enable support for Nanite skinned meshes"),
-	ECVF_RenderThreadSafe | ECVF_ReadOnly);
-
-static TAutoConsoleVariable<int32> CVarNaniteAllowTranslucency(
-	TEXT("r.Nanite.AllowTranslucency"),
-	0,
-	TEXT("Whether to enable support for Nanite translucency."),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
 static TAutoConsoleVariable<int32> CVarNaniteFoliageEnabled(
@@ -360,81 +350,6 @@ FResourcePrimitiveInfo::FResourcePrimitiveInfo(const FResources& Resources) :
 	AssemblyTransformOffset(Resources.AssemblyTransformOffset),
 	AssemblyTransformCount(Resources.NumAssemblyTransforms)
 {
-}
-
-/** Checks that the resources can be registered with the streaming manager and sets their persistent hash. */
-static bool PrepareInitResources(FResources& Resources, const UObject* Owner)
-{
-	// TODO: Should remove bulk data from built data if platform cannot run Nanite in any capacity
-	if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
-	{
-		return false;
-	}
-
-	if (Resources.PageStreamingStates.Num() == 0)
-	{
-		// Skip resources that have their render data stripped
-		return false;
-	}
-
-	// Root pages should be available here. If they aren't, this resource has probably already been initialized and added to the streamer. Investigate!
-	check(Resources.RootData.Num() > 0);
-	Resources.PersistentHash = FMath::Max(FCrc::StrCrc32<TCHAR>(*Owner->GetName()), 1u);
-	return true;
-}
-
-void InitResources(FResources& Resources, const UObject* Owner)
-{
-#if WITH_EDITOR
-	InitResources(Resources, Owner, UE::DerivedData::FCacheKeyProxy(), FIoHash::Zero);
-#else
-	if (PrepareInitResources(Resources, Owner))
-	{
-		ENQUEUE_RENDER_COMMAND(InitNaniteResources)(
-			[ResourcesPtr = &Resources](FRHICommandListImmediate& RHICmdList)
-			{
-				GStreamingManager.Add(ResourcesPtr);
-			}
-		);
-	}
-#endif
-}
-
-#if WITH_EDITOR
-void InitResources(FResources& Resources, const UObject* Owner, const UE::DerivedData::FCacheKeyProxy& DDCKey, const FIoHash& DDCRawHash)
-{
-	if (PrepareInitResources(Resources, Owner))
-	{
-		ENQUEUE_RENDER_COMMAND(InitNaniteResources)(
-			[ResourcesPtr = &Resources, EditorInfo = FResourceEditorInfo{ Owner->GetPathName(), DDCKey, DDCRawHash }](FRHICommandListImmediate& RHICmdList) mutable
-			{
-				GStreamingManager.Add(ResourcesPtr, MoveTemp(EditorInfo));
-			}
-		);
-	}
-}
-#endif
-
-bool ReleaseResources(FResources& Resources)
-{
-	// TODO: Should remove bulk data from built data if platform cannot run Nanite in any capacity
-	if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
-	{
-		return false;
-	}
-
-	if (Resources.PageStreamingStates.Num() == 0)
-	{
-		return false;
-	}
-
-	ENQUEUE_RENDER_COMMAND(ReleaseNaniteResources)(
-		[ResourcesPtr = &Resources](FRHICommandListImmediate& RHICmdList)
-		{
-			GStreamingManager.Remove(ResourcesPtr);
-		}
-	);
-	return true;
 }
 
 void SerializeResources(FArchive& Ar, FResources& Resources, UObject* Owner, bool bCooked)
@@ -3211,26 +3126,6 @@ void AuditMaterials(const FSkinnedMeshSceneProxyDesc* ProxyDesc, FMaterialAudit&
 	FNaniteResourcesHelper::AuditMaterials(ProxyDesc, Audit, bSetMaterialUsage);
 }
 
-bool IsSupportedBlendMode(EBlendMode BlendMode)
-{
-	static const bool bAllowTranslucent = CVarNaniteAllowTranslucency.GetValueOnAnyThread() != 0;
-	return IsOpaqueOrMaskedBlendMode(BlendMode) ||
-		(bAllowTranslucent && IsTranslucentOnlyBlendMode(BlendMode)); // GW-TODO: IsTranslucentBlendMode support? (Additive, Modulate, etc?)
-}
-bool IsSupportedBlendMode(const FMaterialShaderParameters& In)	{ return IsSupportedBlendMode(In.BlendMode); }
-bool IsSupportedBlendMode(const FMaterial& In)					{ return IsSupportedBlendMode(In.GetBlendMode()); }
-bool IsSupportedBlendMode(const UMaterialInterface& In)			{ return IsSupportedBlendMode(In.GetBlendMode()); }
-
-bool IsSupportedMaterialDomain(EMaterialDomain Domain)
-{
-	return Domain == EMaterialDomain::MD_Surface;
-}
-
-bool IsSupportedShadingModel(FMaterialShadingModelField ShadingModelField)
-{
-	return !ShadingModelField.HasShadingModel(MSM_SingleLayerWater);
-}
-
 bool IsMaskingAllowed(UWorld* World, bool bForceNaniteForMasked)
 {
 	bool bAllowedByWorld = true;
@@ -3256,28 +3151,6 @@ EProxyRenderMode GetProxyRenderMode()
 {
 	return (EProxyRenderMode)GNaniteProxyRenderMode;
 }
-
-void FVertexFactoryResource::InitRHI(FRHICommandListBase& RHICmdList)
-{
-	if (DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
-	{
-		LLM_SCOPE_BYTAG(Nanite);
-		VertexFactory = new FNaniteVertexFactory(GMaxRHIFeatureLevel);
-		VertexFactory->InitResource(RHICmdList);
-	}
-}
-
-void FVertexFactoryResource::ReleaseRHI()
-{
-	if (DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
-	{
-		LLM_SCOPE_BYTAG(Nanite);
-		delete VertexFactory;
-		VertexFactory = nullptr;
-	}
-}
-
-TGlobalResource<FVertexFactoryResource> GVertexFactoryResource;
 
 FMeshDataSectionArray BuildMeshSections(const FStaticMeshSectionArray& InSections)
 {
@@ -3473,112 +3346,6 @@ FSkelMeshSectionArray BuildSkeletalMeshSections(const FMeshDataSectionArray& InS
 #endif // WITH_EDITOR
 
 } // namespace Nanite
-
-FNaniteVertexFactory::FNaniteVertexFactory(ERHIFeatureLevel::Type FeatureLevel) : ::FVertexFactory(FeatureLevel)
-{
-	// We do not want a vertex declaration since this factory is pure compute
-	bNeedsDeclaration = false;
-}
-
-FNaniteVertexFactory::~FNaniteVertexFactory()
-{
-	ReleaseResource();
-}
-
-void FNaniteVertexFactory::InitRHI(FRHICommandListBase& RHICmdList)
-{
-	LLM_SCOPE_BYTAG(Nanite);
-}
-
-bool FNaniteVertexFactory::ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters)
-{
-	const bool bRayTracingHitGroup = Parameters.ShaderType->GetFrequency() == SF_RayHitGroup && FDataDrivenShaderPlatformInfo::GetSupportsNaniteRayTracing(Parameters.Platform);
-
-	bool bShouldCompile =
-		(Parameters.ShaderType->GetFrequency() == SF_Compute || bRayTracingHitGroup) &&
-		(Parameters.MaterialParameters.bIsUsedWithNanite || Parameters.MaterialParameters.bIsSpecialEngineMaterial) &&
-		Nanite::IsSupportedMaterialDomain(Parameters.MaterialParameters.MaterialDomain) &&
-		Nanite::IsSupportedBlendMode(Parameters.MaterialParameters) &&
-		DoesPlatformSupportNanite(Parameters.Platform);
-
-	return bShouldCompile;
-}
-
-void FNaniteVertexFactory::ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-{
-	FVertexFactory::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-
-	const bool bIsRayTracingHitGroup = Parameters.ShaderType->GetFrequency() == SF_RayHitGroup;
-	const bool bUseNaniteUniformBuffers = !bIsRayTracingHitGroup;
-
-	OutEnvironment.SetDefine(TEXT("IS_NANITE_SHADING_PASS"), 1);
-	OutEnvironment.SetDefine(TEXT("IS_NANITE_PASS"), 1);
-	OutEnvironment.SetDefine(TEXT("USE_ANALYTIC_DERIVATIVES"), 1);
-	OutEnvironment.SetDefine(TEXT("VF_SUPPORTS_PRIMITIVE_SCENE_DATA"), 1);
-	OutEnvironment.SetDefine(TEXT("NANITE_USE_RASTER_UNIFORM_BUFFER"), bUseNaniteUniformBuffers);
-	OutEnvironment.SetDefine(TEXT("NANITE_USE_SHADING_UNIFORM_BUFFER"), bUseNaniteUniformBuffers);
-	OutEnvironment.SetDefine(TEXT("NANITE_USE_RAYTRACING_UNIFORM_BUFFER"), !bUseNaniteUniformBuffers);
-	OutEnvironment.SetDefine(TEXT("NANITE_USE_VIEW_UNIFORM_BUFFER"), 1);
-	OutEnvironment.SetDefine(TEXT("NANITE_COMPUTE_SHADE"), 1);
-	OutEnvironment.SetDefine(TEXT("ALWAYS_EVALUATE_WORLD_POSITION_OFFSET"),
-		Parameters.MaterialParameters.bAlwaysEvaluateWorldPositionOffset ? 1 : 0);
-
-	const bool bBasepass = FCString::Stristr(Parameters.ShaderType->GetShaderFilename(), TEXT("BasePass")) != nullptr; // TODO: Only basepass for now
-	const bool bBindless = UseNaniteBindlessShading(Parameters.Platform) && bBasepass;
-	OutEnvironment.SetDefine(TEXT("SUPPORTS_BINDLESS_UNIFORM_BUFFER"), bBindless);
-
-	if (NaniteSplineMeshesSupported())
-	{
-		if (Parameters.MaterialParameters.bIsUsedWithSplineMeshes || Parameters.MaterialParameters.bIsDefaultMaterial)
-		{
-			// NOTE: This effectively means the logic to deform vertices will be added to the barycentrics calculation in the
-			// Nanite shading CS, but will be branched over on instances that do not supply spline mesh parameters. If that
-			// frequently causes occupancy issues, we may want to consider ways to split the spline meshes into their own
-			// shading bin and permute the CS.
-			OutEnvironment.SetDefine(TEXT("USE_SPLINEDEFORM"), 1);
-			OutEnvironment.SetDefine(TEXT("USE_SPLINE_MESH_SCENE_RESOURCES"), UseSplineMeshSceneResources(Parameters.Platform));
-		}
-	}
-
-	const bool bNeedsAssemblyTransforms = NaniteAssembliesSupported() && (Parameters.MaterialParameters.bIsUsedWithNaniteAssemblies || Parameters.MaterialParameters.bIsDefaultMaterial);
-	OutEnvironment.SetDefine(TEXT("NANITE_USE_ASSEMBLY_TRANSFORMS"), bNeedsAssemblyTransforms ? 1 : 0);
-
-	if (NaniteSkinnedMeshesSupported())
-	{
-		if (Parameters.MaterialParameters.bIsUsedWithSkeletalMesh || Parameters.MaterialParameters.bIsDefaultMaterial)
-		{
-			OutEnvironment.SetDefine(TEXT("USE_SKINNING"), 1);
-		}
-	}
-
-	// Nanite cloth is evaluated after skinning, for materials used with clothing (as FSkinnedSceneProxy enables it per section)
-	OutEnvironment.SetDefine(TEXT("USE_NANITE_CLOTH"), NaniteSkinnedMeshesSupported() &&
-		(Parameters.MaterialParameters.bIsUsedWithSkeletalMesh || Parameters.MaterialParameters.bIsDefaultMaterial) &&
-		(Parameters.MaterialParameters.bIsUsedWithAPEXCloth || Parameters.MaterialParameters.bIsDefaultMaterial) ? 1 : 0);
-
-	OutEnvironment.SetDefine(TEXT("NANITE_RAY_TRACING"), bIsRayTracingHitGroup);
-
-	OutEnvironment.CompilerFlags.Add(CFLAG_ForceDXC);
-	OutEnvironment.CompilerFlags.Add(CFLAG_HLSL2021);
-	OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);
-	OutEnvironment.CompilerFlags.Add(CFLAG_RootConstants);
-	OutEnvironment.CompilerFlags.Add(CFLAG_ShaderBundle);
-	OutEnvironment.CompilerFlags.Add(CFLAG_CheckForDerivativeOps);
-	OutEnvironment.CompilerFlags.Add(CFLAG_SupportsMinimalBindless);
-}
-
-IMPLEMENT_VERTEX_FACTORY_TYPE(FNaniteVertexFactory, "/Engine/Private/Nanite/NaniteVertexFactory.ush",
-	  EVertexFactoryFlags::UsedWithMaterials
-	| EVertexFactoryFlags::SupportsStaticLighting
-	| EVertexFactoryFlags::SupportsGPUScene
-	| EVertexFactoryFlags::SupportsNaniteRendering
-	| EVertexFactoryFlags::SupportsComputeShading
-	| EVertexFactoryFlags::SupportsManualVertexFetch
-	| EVertexFactoryFlags::SupportsRayTracing
-	| EVertexFactoryFlags::SupportsLumenMeshCards
-	| EVertexFactoryFlags::SupportsLandscape
-	| EVertexFactoryFlags::SupportsPSOPrecaching
-);
 
 void Nanite::FSceneProxyBase::GetStreamableRenderAssetInfo(const FBoxSphereBounds& InPrimitiveBounds, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamableRenderAssets) const
 {

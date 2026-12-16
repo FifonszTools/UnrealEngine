@@ -121,7 +121,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		// The optional renderer integrations report nothing registered.
 		CHECK(Host.RemoveAllVirtualTextureProducerDestroyedCallbacks(&Placeholder) == 0);
 		CHECK(Host.GetActiveMaterialUpdateTraceID() == 0);
-		CHECK_FALSE(Host.IsPSOShaderPreloadingEnabled());
 
 		// Registering no host keeps the default one.
 		UE::Materials::SetMaterialHost(nullptr);

@@ -273,7 +273,7 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRayTracingProxy
 
 				if (bHasStreamableData)
 				{
-					((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryStreamingData(RayTracingLOD.RayTracingGeometry, RayTracingLOD);
+					GRayTracingGeometryManager->SetRayTracingGeometryStreamingData(RayTracingLOD.RayTracingGeometry, RayTracingLOD);
 				}
 			}
 		);

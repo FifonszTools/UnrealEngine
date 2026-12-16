@@ -12,6 +12,7 @@
 #include "RHIResources.h"
 #include "Engine/EngineTypes.h"
 #include "PipelineStateCache.h"
+#include "PSOPrecacheEnabled.h"
 #include "PSOPrecacheFwd.h"
 #include "PSOPrecacheParams.h"
 #include "Shader.h"
@@ -44,14 +45,6 @@ struct FShaderPreloadData
 	// Can have 3 shaders at most (vertex, geometry, pixel).
 	TArray<TShaderRef<FShader>, TInlineAllocator<3>> Shaders;
 };
-
-enum class EPSOPrecacheMode : uint8
-{
-	PSO = 0,
-	PreloadShader = 1,
-};
-
-extern ENGINE_API EPSOPrecacheMode GetPSOPrecacheMode();
 
 /**
  * Wrapper class around the initializer to collect some extra validation data during PSO collection on the different collectors
@@ -254,9 +247,12 @@ extern ENGINE_API bool IsResourcePSOPrecachingEnabled();
 extern ENGINE_API bool ShouldBoostPSOPrecachePriorityOnDraw();
 
 /**
- * Dynamically preload shaders
+ * Bind and unbind the shader preload refresh to the console variables of lower modules, which outlive this one.
+ * Init runs at the start of engine pre-init and again from FEngineModule::StartupModule, where it does nothing unless
+ * the module was reloaded; Shutdown is called from FEngineModule::ShutdownModule.
  */
-extern ENGINE_API bool IsPSOShaderPreloadingEnabled();
+void InitPSOShaderPreloadCVarBindings();
+void ShutdownPSOShaderPreloadCVarBindings();
 
 /**
  * Boost the primitive's precache PSO jobs to highest priority.

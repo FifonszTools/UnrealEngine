@@ -283,7 +283,7 @@ void FSkeletalMeshStreamIn::DoFinishUpdate(const FContext& Context)
 #if RHI_RAYTRACING
 	if (IsRayTracingAllowed() && Context.RenderData->bSupportRayTracing)
 	{
-		((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
+		GRayTracingGeometryManager->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
 		GRayTracingGeometryManager->RequestUpdateCachedRenderState(Context.RenderData->RayTracingGeometryGroupHandle);
 	}
 #endif
@@ -429,7 +429,7 @@ void FSkeletalMeshStreamOut::ReleaseBuffers(const FContext& Context)
 #if RHI_RAYTRACING
 		if (IsRayTracingAllowed() && Context.RenderData->bSupportRayTracing)
 		{
-			((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
+			GRayTracingGeometryManager->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
 			GRayTracingGeometryManager->RequestUpdateCachedRenderState(Context.RenderData->RayTracingGeometryGroupHandle);
 		}
 #endif

@@ -71,7 +71,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	virtual void TraceMaterialUpdateShaderMapsApplied(uint64, int32, TConstArrayView<bool>) override {}
 	virtual void TraceMaterialUpdateMaterial(uint64, const FMaterial&) override {}
 
-	virtual bool IsPSOShaderPreloadingEnabled() override { return false; }
 	virtual void PrecachePostLoadPSOs(UMaterialInterface&) override {}
 	virtual void PrecacheFallbackMaterialPSOs(UMaterialInterface*) override {}
 	virtual FMaterialPSOPrecacheRequestID PrecacheMaterialPSOs(ERHIFeatureLevel::Type, FMaterial*, const FPSOPrecacheVertexFactoryData&, const FPSOPrecacheParams&, EPSOPrecachePriority, FGraphEventArray&) override { return INDEX_NONE; }

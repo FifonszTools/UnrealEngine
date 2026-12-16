@@ -13,6 +13,7 @@
 #include "RayTracingGeometry.h"
 #include "LocalVertexFactory.h"
 #include "Matrix3x4.h"
+#include "NaniteMaterialSupport.h"
 #include "RenderUtils.h"
 #include "SkeletalRenderPublic.h"
 #include "SkinningSceneExtensionInterface.h"
@@ -158,13 +159,6 @@ ENGINE_API void AuditMaterials(const USkinnedMeshComponent* Component, FMaterial
 ENGINE_API void AuditMaterials(const UStaticMeshComponent* Component, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
 ENGINE_API void AuditMaterials(const FStaticMeshSceneProxyDesc* ProxyDesc, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
 ENGINE_API void AuditMaterials(const FSkinnedMeshSceneProxyDesc* ProxyDesc, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
-
-ENGINE_API bool IsSupportedBlendMode(EBlendMode Mode);
-ENGINE_API bool IsSupportedBlendMode(const FMaterial& In);
-ENGINE_API bool IsSupportedBlendMode(const FMaterialShaderParameters& In);
-ENGINE_API bool IsSupportedBlendMode(const UMaterialInterface& In);
-ENGINE_API bool IsSupportedMaterialDomain(EMaterialDomain Domain);
-ENGINE_API bool IsSupportedShadingModel(FMaterialShadingModelField ShadingModelField);
 
 ENGINE_API bool IsMaskingAllowed(UWorld* World, bool bForceNaniteForMasked);
 

@@ -573,6 +573,17 @@ FStreamingManager::FStreamingManager()
 	: RequestOwner(nullptr)
 #endif
 {
+	// The one streaming manager is a global resource, constructed during static initialization like the constant-initialized pointer it sets
+	check(GResourceStreamingManager == nullptr);
+	GResourceStreamingManager = this;
+}
+
+FStreamingManager::~FStreamingManager()
+{
+	if (GResourceStreamingManager == this)
+	{
+		GResourceStreamingManager = nullptr;
+	}
 }
 
 void FStreamingManager::InitRHI(FRHICommandListBase& RHICmdList)
