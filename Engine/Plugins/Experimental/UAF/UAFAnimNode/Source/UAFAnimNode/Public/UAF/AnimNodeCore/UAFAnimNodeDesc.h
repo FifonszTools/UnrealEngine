@@ -72,7 +72,7 @@ namespace UE::UAF
 		 * Use an interface when a wrapper must forward the query to what it wraps. Use a virtual function on
 		 * this struct when only the descriptor itself can answer, as Upgrade and Validate do.
 		 */
-		[[nodiscard]] virtual void* GetInterface(FUAFAnimNodeDescInterfaceId Id, FUAFAnimNodeDescVisitorStack& VisitorStack);
+		[[nodiscard]] inline virtual void* GetInterface(FUAFAnimNodeDescInterfaceId Id, FUAFAnimNodeDescVisitorStack& VisitorStack);
 
 #if WITH_EDITORONLY_DATA
 		/**
@@ -105,7 +105,7 @@ namespace UE::UAF
 		 * So decide from this descriptor's own members only. Do not read a referenced asset, for example to
 		 * find out what kind of rig it holds, and do not touch state that the game thread owns.
 		 */
-		[[nodiscard]] virtual TInstancedStruct<FUAFAnimNodeDesc> Upgrade(TConstArrayView<FName> ConnectedInputNames) const;
+		[[nodiscard]] inline virtual TInstancedStruct<FUAFAnimNodeDesc> Upgrade(TConstArrayView<FName> ConnectedInputNames) const;
 
 		/**
 		 * Reports everything wrong with this descriptor's own settings. Called once per compile for each enabled

@@ -46,11 +46,11 @@ namespace UE::UAF
 
 		// Final because SetSource and SetTarget are not virtual. An override would read a different
 		// child slot than the setters write, and the pair would desynchronize.
-		virtual const FUAFAnimNodePtr& GetSource() const override final;
-		virtual const FUAFAnimNodePtr& GetTarget() const override final;
+		inline virtual const FUAFAnimNodePtr& GetSource() const override final;
+		inline virtual const FUAFAnimNodePtr& GetTarget() const override final;
 		UE_API virtual FUAFAnimNodePtr ReleaseSource() override;
 		UE_API virtual FUAFAnimNodePtr ReleaseTarget() override;
-		virtual bool IsComplete() const override;
+		inline virtual bool IsComplete() const override;
 
 		
 		 // Returns the time left in this transition in seconds.

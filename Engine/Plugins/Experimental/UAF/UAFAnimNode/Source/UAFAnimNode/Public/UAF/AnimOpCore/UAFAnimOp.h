@@ -44,7 +44,7 @@ namespace UE::UAF
 		UE_API virtual ~FUAFAnimOp();
 
 		// Returns the derived type for the AnimOp
-		virtual const UScriptStruct* GetStruct() const;
+		inline virtual const UScriptStruct* GetStruct() const;
 
 		// Reads or writes the state this AnimOp carries across frames through the archive
 		// Ops are persistent by design, so what accumulates is sim state. A clone starts from a default

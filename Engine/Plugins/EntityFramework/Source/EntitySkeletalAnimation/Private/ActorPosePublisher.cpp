@@ -25,6 +25,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "Templates/SharedPointer.h"
 #include "UAF/AnimNodeCore/UAFAnimNodeDescEx.h"
+#include "UAF/AnimNodeCore/UAFModifierAnimNodeDesc.h"
 #include "UAF/AnimNodes/UAFUseExternalPoseNode.h"
 #include "UAF/UAFAssetData.h"
 #include "UAF/ValueRuntime/IVirtualValueBundle.h"
@@ -153,6 +154,13 @@ private:
 
 namespace UE::EntitySkeletalAnimation
 {
+
+FActorPosePublisher::FGraphOptions::FGraphOptions() = default;
+FActorPosePublisher::FGraphOptions::~FGraphOptions() = default;
+FActorPosePublisher::FGraphOptions::FGraphOptions(const FGraphOptions&) = default;
+FActorPosePublisher::FGraphOptions::FGraphOptions(FGraphOptions&&) = default;
+FActorPosePublisher::FGraphOptions& FActorPosePublisher::FGraphOptions::operator=(const FGraphOptions&) = default;
+FActorPosePublisher::FGraphOptions& FActorPosePublisher::FGraphOptions::operator=(FGraphOptions&&) = default;
 
 TUniquePtr<FActorPosePublisher> FActorPosePublisher::CreateForTarget(TNonNullPtr<UObject> InHostObject, TNonNullPtr<verse::mesh_component> InTargetMesh, const FGraphOptions& InGraphOptions)
 {

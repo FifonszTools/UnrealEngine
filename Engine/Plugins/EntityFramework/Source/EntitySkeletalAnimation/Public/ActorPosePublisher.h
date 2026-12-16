@@ -9,7 +9,7 @@
 #include "Module/UAFWeakSystemReference.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Templates/NonNullPointer.h"
-#include "UAF/AnimNodeCore/UAFModifierAnimNodeDesc.h"
+#include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/NameTypes.h"
 #include "UObject/WeakObjectPtr.h"
@@ -21,6 +21,11 @@ class UObject;
 class USkeletalMeshComponent;
 struct FActorPosePublisherOutputAdapter;
 struct FMeshEntityComponentImpl_Skinned;
+
+namespace UE::UAF
+{
+struct FUAFModifierAnimNodeDesc;
+}
 
 namespace verse
 {
@@ -50,6 +55,14 @@ public:
 	// Shapes the graph a publisher builds on its target. The defaults publish the source pose unchanged.
 	struct FGraphOptions
 	{
+		// Out-of-line so callers constructing default FGraphOptions do not need FUAFModifierAnimNodeDesc's definition.
+		UE_API FGraphOptions();
+		UE_API ~FGraphOptions();
+		UE_API FGraphOptions(const FGraphOptions&);
+		UE_API FGraphOptions(FGraphOptions&&);
+		UE_API FGraphOptions& operator=(const FGraphOptions&);
+		UE_API FGraphOptions& operator=(FGraphOptions&&);
+
 		// Modifiers wrapped around the published pose, in FUAFAnimNodeDescEx order (index 0 wraps the pose first).
 		// Each must consume and produce one pose, e.g. RigLogic.
 		TArray<TInstancedStruct<UE::UAF::FUAFModifierAnimNodeDesc>> Modifiers;

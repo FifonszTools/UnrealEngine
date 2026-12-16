@@ -89,7 +89,7 @@ namespace UE::UAF
 
 		// Names this node's type in a snapshot. A compile time constant, so a buffer can be read back
 		// without the reflection system resolving anything.
-		virtual FUAFAnimNodeTypeId GetTypeId() const;
+		inline virtual FUAFAnimNodeTypeId GetTypeId() const;
 
 		// Reads or writes everything this node needs to run again through the archive
 		// A clone is built through the EForceInit constructor and then reads this back, so it has to cover

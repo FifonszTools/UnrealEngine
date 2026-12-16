@@ -25,7 +25,7 @@ namespace UE::UAF
 		TInstancedStruct<FUAFAnimNodeDesc> Input;
 
 		// FUAFAnimNodeDesc impl
-		[[nodiscard]] virtual void* GetInterface(FUAFAnimNodeDescInterfaceId Id, FUAFAnimNodeDescVisitorStack& VisitorStack) override;
+		[[nodiscard]] inline virtual void* GetInterface(FUAFAnimNodeDescInterfaceId Id, FUAFAnimNodeDescVisitorStack& VisitorStack) override;
 		
 	private:
 #if WITH_EDITORONLY_DATA
