@@ -66,6 +66,10 @@ public:
 		check(!Promise.IsValid());
 		CurrentStepIndex = 0;
 
+		// Take the future before the first tick can complete the run and clear Promise.
+		Promise = MakeShareable(new TPromise<bool>());
+		TFuture<bool> Future = Promise->GetFuture();
+
 		// Queue result back on main thread
 		TWeakPtr<FStepExecutor, ESPMode::ThreadSafe> LocalWeakThis(SharedThis(this));
 		AsyncTask(
@@ -82,8 +86,7 @@ public:
 			}
 		);
 
-		Promise = MakeShareable(new TPromise<bool>());
-		return TAsyncResult<bool>(Promise->GetFuture(), nullptr, nullptr);
+		return TAsyncResult<bool>(MoveTemp(Future), nullptr, nullptr);
 	}
 
 	virtual bool IsExecuting() const override
@@ -117,6 +120,7 @@ private:
 		check(IsInGameThread());
 
 		FStepResult Result = FStepResult(FStepResult::EState::FAILED, 0);
+		bool bCompleted = false;
 		{
 			FScopeLock StateLock(&StepsCS);
 
@@ -127,28 +131,23 @@ private:
 
 			// If we've encountered an invalid step that's greater then zero then we were just waiting
 			// a little bit after the last step completed before signaling completion.
-			if ((StepIndex > 0 && !Steps.IsValidIndex(StepIndex)) || !Application->IsHandlingMessages())
+			bCompleted = (StepIndex > 0 && !Steps.IsValidIndex(StepIndex)) || !Application->IsHandlingMessages();
+			if (!bCompleted)
 			{
-				Application->SetOverrideRealCursorCoordinates(false); 
-				Promise->SetValue(true);
-				Promise.Reset();
-				StepTotalProcessTime = FTimespan::Zero();
-				if (OnCompletedCallback) { OnCompletedCallback(); }
-				return false;
+				check(Steps.IsValidIndex(StepIndex));
+				Result = Steps[StepIndex]->Execute(StepTotalProcessTime);
 			}
+		}
 
-			check(Steps.IsValidIndex(StepIndex));
-
-			Result = Steps[StepIndex]->Execute(StepTotalProcessTime);
+		if (bCompleted)
+		{
+			CompleteExecution(true);
+			return false;
 		}
 
 		if (Result.State == FStepResult::EState::FAILED)
 		{
-			Application->SetOverrideRealCursorCoordinates(false);
-			Promise->SetValue(false);
-			Promise.Reset();
-			StepTotalProcessTime = FTimespan::Zero();
-			if (OnCompletedCallback) { OnCompletedCallback(); }
+			CompleteExecution(false);
 			return false;
 		}
 
@@ -172,6 +171,20 @@ private:
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateThreadSafeSP(this, &FStepExecutor::ExecuteStep, StepIndex), Delay);
 
 		return false;
+	}
+
+	// Publish the result last so a woken caller's next Perform() sees this run as finished.
+	void CompleteExecution(bool bSuccess)
+	{
+		check(Promise.IsValid());
+		Application->SetOverrideRealCursorCoordinates(false);
+		TSharedPtr<TPromise<bool>> CompletedPromise = MoveTemp(Promise);
+		StepTotalProcessTime = FTimespan::Zero();
+		if (OnCompletedCallback)
+		{
+			OnCompletedCallback();
+		}
+		CompletedPromise->SetValue(bSuccess);
 	}
 
 private:

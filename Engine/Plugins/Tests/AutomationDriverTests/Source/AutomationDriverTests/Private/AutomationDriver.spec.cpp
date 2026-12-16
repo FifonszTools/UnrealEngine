@@ -1245,6 +1245,33 @@ void FAutomationDriverSpec::Define()
 			TEST_EQUAL(SuiteViewModel->GetFormString(EFormElement::C1), TEXT("CC"));
 		});
 
+		It("should be performable again the moment the previous result is ready", EAsyncExecution::ThreadPool, FTimespan::FromSeconds(90), [this]()
+		{
+			// Poll rather than block so the next Perform() lands while the previous completion is still unwinding.
+			TSharedRef<IAsyncAutomationDriver, ESPMode::ThreadSafe> AsyncDriver = IAutomationDriverModule::Get().CreateAsyncDriver();
+			TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+			Sequence->Actions().Wait(FTimespan::FromMilliseconds(1));
+
+			// A slow host runs fewer iterations inside the budget; only a stalled Perform() fails the test.
+			const double BudgetEnd = FPlatformTime::Seconds() + 60.0;
+			for (int32 Iteration = 0; Iteration < 200 && FPlatformTime::Seconds() < BudgetEnd; ++Iteration)
+			{
+				TAsyncResult<bool> Result = Sequence->Perform();
+				const double Deadline = FPlatformTime::Seconds() + 5.0;
+				while (!Result.GetFuture().IsReady() && FPlatformTime::Seconds() < Deadline)
+				{
+					FPlatformProcess::YieldThread();
+				}
+
+				if (!TestTrue(TEXT("Perform() completed within five seconds"), Result.GetFuture().IsReady()))
+				{
+					break;
+				}
+
+				TEST_TRUE(Result.GetFuture().Get());
+			}
+		});
+
 		It("should be able to perform multiple types of actions in sequence", EAsyncExecution::ThreadPool, [this]()
 		{
 			FDriverElementRef TextBox = Driver->FindElement(By::Id("C2"));
