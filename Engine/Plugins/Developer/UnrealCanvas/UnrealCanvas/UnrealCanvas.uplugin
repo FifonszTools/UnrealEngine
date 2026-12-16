@@ -12,14 +12,27 @@
 	"Plugins": [
 		{
 			"Name": "UnrealCanvasBridge",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
 		},
 		{
 			"Name": "UnrealCanvasGraph",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
 		},
 		{
 			"Name": "UnrealCanvasAnnotations",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		},
+		{
+			"Name": "GaussianSplat",
 			"Enabled": true
 		}
 	]
