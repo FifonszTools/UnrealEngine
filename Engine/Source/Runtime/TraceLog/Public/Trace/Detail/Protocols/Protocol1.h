@@ -40,6 +40,7 @@ enum class EKnownEventUids : uint16
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FEventHeader
 {
 	uint16		Uid;
@@ -47,8 +48,10 @@ struct FEventHeader
 	uint16		Serial;
 	uint8		EventData[];
 };
+#pragma pack(pop)
 
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FAuxHeader
 {
 	enum : uint32
@@ -65,6 +68,7 @@ struct FAuxHeader
 	};
 	uint8		Data[];
 };
+#pragma pack(pop)
 
 } // namespace Protocol1
 } // namespace Trace

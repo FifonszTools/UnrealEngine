@@ -3336,8 +3336,8 @@ int32 FProtocol4Stage::OnDataImpl(FStreamReader& Reader, FAnalysisBridge& Bridge
 	uint32 Uid = ~0u;
 	switch (UidBytes)
 	{
-		case 1:	Uid = *UidCursor;			break;
-		case 2:	Uid = *(uint16*)UidCursor;	break;
+		case 1:	Uid = *UidCursor;										break;
+		case 2:	Uid = FPlatformMemory::ReadUnaligned<uint16>(UidCursor);	break;
 	}
 	Uid >>= Protocol4::EKnownEventUids::_UidShift;
 
@@ -3488,22 +3488,24 @@ int32 FProtocol4Stage::OnDataKnown(
 	{
 	case Protocol4::EKnownEventUids::NewEvent:
 		{
-			const auto* Size = Reader.GetPointer<uint16>();
-			if (!Size)
+			const uint8* SizePtr = Reader.GetPointer(sizeof(uint16));
+			if (!SizePtr)
 			{
 				return 0;
 			}
-			const void* EventTypeAndData = Reader.GetPointer(sizeof(*Size) + *Size);
+			const uint16 Size = FPlatformMemory::ReadUnaligned<uint16>(SizePtr);
+			const uint32 RecordSize = sizeof(Size) + Size;
+			const uint8* EventTypeAndData = Reader.GetPointer(RecordSize);
 			if (!EventTypeAndData)
 			{
 				return 0;
 			}
-			const FTypeRegistry::FTypeInfo* TypeInfo = TypeRegistry.Add(Size + 1, 4);
+			const FTypeRegistry::FTypeInfo* TypeInfo = TypeRegistry.Add(EventTypeAndData + sizeof(Size), 4);
 #if UE_TRACE_ANALYSIS_DEBUG
-			Bridge.DebugLogNewEvent(Uid, TypeInfo, uint32(State.TempUidBytes + sizeof(*Size) + *Size));
+			Bridge.DebugLogNewEvent(Uid, TypeInfo, uint32(State.TempUidBytes + RecordSize));
 #endif
 			Bridge.OnNewType(TypeInfo);
-			Reader.Advance(sizeof(*Size) + *Size);
+			Reader.Advance(RecordSize);
 		}
 		return 1;
 
@@ -3529,7 +3531,7 @@ int32 FProtocol4Stage::OnDataKnown(
 				return 0;
 			}
 
-			const uint64 RelativeTimestamp = *(uint64*)(Stamp - 1) >> 8;
+			const uint64 RelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Stamp - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 			Bridge.DebugLogEnterScopeEvent(Uid, RelativeTimestamp, uint32(State.TempUidBytes + sizeof(uint64) - 1));
 #endif
@@ -3547,7 +3549,7 @@ int32 FProtocol4Stage::OnDataKnown(
 				return 0;
 			}
 
-			const uint64 RelativeTimestamp = *(uint64*)(Stamp - 1) >> 8;
+			const uint64 RelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Stamp - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 			Bridge.DebugLogLeaveScopeEvent(Uid, RelativeTimestamp, uint32(State.TempUidBytes + sizeof(uint64) - 1));
 #endif
@@ -4792,7 +4794,7 @@ int32 FProtocol5Stage::ParseEvent(FStreamReader& Reader, FEventDesc& EventDesc, 
 	if (Uid & EKnownUids::Flag_TwoByteUid)
 	{
 		EventDesc.bTwoByteUid = 1;
-		Uid = *(uint16*)Cursor;
+		Uid = FPlatformMemory::ReadUnaligned<uint16>(Cursor);
 		++Cursor;
 	}
 	Uid >>= EKnownUids::_UidShift;
@@ -5067,7 +5069,7 @@ bool FProtocol5Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::EnterScope_T:
 	{
-		uint64 RelativeTimestamp = *(uint64*)(Cursor->Data - 1) >> 8;
+		uint64 RelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogEnterScopeEvent(Uid, RelativeTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5077,7 +5079,7 @@ bool FProtocol5Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::LeaveScope_T:
 	{
-		uint64 RelativeTimestamp = *(uint64*)(Cursor->Data - 1) >> 8;
+		uint64 RelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogLeaveScopeEvent(Uid, RelativeTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5328,7 +5330,7 @@ bool FProtocol7Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::EnterScope_TA:
 	{
-		uint64 AbsoluteTimestamp = *(uint64*)Cursor->Data;
+		uint64 AbsoluteTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data);
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogEnterScopeAEvent(Uid, AbsoluteTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5338,7 +5340,7 @@ bool FProtocol7Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::LeaveScope_TA:
 	{
-		uint64 AbsoluteTimestamp = *(uint64*)Cursor->Data;
+		uint64 AbsoluteTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data);
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogLeaveScopeAEvent(Uid, AbsoluteTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5348,7 +5350,7 @@ bool FProtocol7Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::EnterScope_TB:
 	{
-		uint64 BaseRelativeTimestamp = *(uint64*)(Cursor->Data - 1) >> 8;
+		uint64 BaseRelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogEnterScopeBEvent(Uid, BaseRelativeTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5358,7 +5360,7 @@ bool FProtocol7Stage::DispatchKnownEvent(const FMachineContext& Context, uint32 
 
 	case EKnownUids::LeaveScope_TB:
 	{
-		uint64 BaseRelativeTimestamp = *(uint64*)(Cursor->Data - 1) >> 8;
+		uint64 BaseRelativeTimestamp = FPlatformMemory::ReadUnaligned<uint64>(Cursor->Data - 1) >> 8;
 #if UE_TRACE_ANALYSIS_DEBUG
 		Context.Bridge.DebugLogLeaveScopeBEvent(Uid, BaseRelativeTimestamp, Cursor->EventSize + Cursor->AuxSize);
 #endif
@@ -5502,13 +5504,14 @@ FMetadataStage::EStatus FMetadataStage::OnData(
 	FStreamReader& Reader,
 	const FMachineContext& Context)
 {
-	const auto* MetadataSize = Reader.GetPointer<uint16>();
-	if (MetadataSize == nullptr)
+	const uint8* MetadataSizePtr = Reader.GetPointer(sizeof(uint16));
+	if (MetadataSizePtr == nullptr)
 	{
 		return EStatus::NotEnoughData;
 	}
 
-	const uint8* Metadata = Reader.GetPointer(sizeof(*MetadataSize) + *MetadataSize);
+	const uint16 MetadataSize = FPlatformMemory::ReadUnaligned<uint16>(MetadataSizePtr);
+	const uint8* Metadata = Reader.GetPointer(sizeof(MetadataSize) + MetadataSize);
 	if (Metadata == nullptr)
 	{
 		return EStatus::NotEnoughData;
@@ -5516,9 +5519,9 @@ FMetadataStage::EStatus FMetadataStage::OnData(
 
 #if UE_TRACE_ANALYSIS_DEBUG
 	UE_TRACE_ANALYSIS_DEBUG_BeginStringBuilder();
-	UE_TRACE_ANALYSIS_DEBUG_Appendf("Metadata: %u + %u bytes (", uint32(sizeof(*MetadataSize)), uint32(*MetadataSize));
-	const uint32 PrintByteCount = FMath::Min(32u, uint32(*MetadataSize));
-	Metadata += sizeof(*MetadataSize);
+	UE_TRACE_ANALYSIS_DEBUG_Appendf("Metadata: %u + %u bytes (", uint32(sizeof(MetadataSize)), uint32(MetadataSize));
+	const uint32 PrintByteCount = FMath::Min(32u, uint32(MetadataSize));
+	Metadata += sizeof(MetadataSize);
 	for (uint32 Index = 0; Index < PrintByteCount; ++Index, ++Metadata)
 	{
 		if (Index != 0)
@@ -5527,7 +5530,7 @@ FMetadataStage::EStatus FMetadataStage::OnData(
 		}
 		UE_TRACE_ANALYSIS_DEBUG_Appendf("%02X", uint32(*Metadata));
 	}
-	if (PrintByteCount != uint32(*MetadataSize))
+	if (PrintByteCount != uint32(MetadataSize))
 	{
 		UE_TRACE_ANALYSIS_DEBUG_Append("...");
 	}
@@ -5535,7 +5538,7 @@ FMetadataStage::EStatus FMetadataStage::OnData(
 	UE_TRACE_ANALYSIS_DEBUG_EndStringBuilder();
 #endif // UE_TRACE_ANALYSIS_DEBUG
 
-	Reader.Advance(sizeof(*MetadataSize) + *MetadataSize);
+	Reader.Advance(sizeof(MetadataSize) + MetadataSize);
 
 	Context.Machine.QueueStage<FEstablishTransportStage>();
 	Context.Machine.Transition();
@@ -5559,13 +5562,13 @@ FMagicStage::EStatus FMagicStage::OnData(
 	FStreamReader& Reader,
 	const FMachineContext& Context)
 {
-	const auto* MagicPtr = Reader.GetPointer<uint32>();
+	const uint8* MagicPtr = Reader.GetPointer(sizeof(uint32));
 	if (MagicPtr == nullptr)
 	{
 		return EStatus::NotEnoughData;
 	}
 
-	uint32 Magic = *MagicPtr;
+	uint32 Magic = FPlatformMemory::ReadUnaligned<uint32>(MagicPtr);
 
 	if (Magic == 'ECRT' || Magic == '2CRT')
 	{
@@ -5577,7 +5580,7 @@ FMagicStage::EStatus FMagicStage::OnData(
 
 	if (Magic == 'TRCE')
 	{
-		Reader.Advance(sizeof(*MagicPtr));
+		Reader.Advance(sizeof(Magic));
 		Context.Machine.QueueStage<FEstablishTransportStage>();
 		Context.Machine.Transition();
 		return EStatus::Continue;
@@ -5585,7 +5588,7 @@ FMagicStage::EStatus FMagicStage::OnData(
 
 	if (Magic == 'TRC2')
 	{
-		Reader.Advance(sizeof(*MagicPtr));
+		Reader.Advance(sizeof(Magic));
 		Context.Machine.QueueStage<FMetadataStage>();
 		Context.Machine.Transition();
 		return EStatus::Continue;

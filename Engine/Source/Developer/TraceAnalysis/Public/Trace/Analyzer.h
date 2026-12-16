@@ -410,6 +410,28 @@ IAnalyzer::FEventFieldHandle IAnalyzer::FEventTypeInfo::GetFieldHandle(const ANS
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+namespace Private
+{
+
+// The packed member lets Windows compilers load float and double directly without
+// the stack round trip of a memcpy-based load.
+#pragma pack(push, 1)
+template <typename ValueType>
+struct TUnalignedValue
+{
+	ValueType Value;
+};
+#pragma pack(pop)
+
+template <typename ValueType>
+FORCEINLINE ValueType ReadUnaligned(const void* Addr)
+{
+	return static_cast<const TUnalignedValue<ValueType>*>(Addr)->Value;
+}
+
+} // namespace Private
+
+////////////////////////////////////////////////////////////////////////////////
 template <typename ValueType>
 ValueType IAnalyzer::CoerceValue(const void* Addr, int8 SizeAndType)
 {
@@ -419,12 +441,12 @@ ValueType IAnalyzer::CoerceValue(const void* Addr, int8 SizeAndType)
 	using integral64 = std::conditional_t<std::is_signed_v<ValueType>, int64, uint64>;
 	switch (SizeAndType)
 	{
-	case -4: return ValueType(*(const float*)(Addr));
-	case -8: return ValueType(*(const double*)(Addr));
-	case  1: return ValueType(*(const integral8*)(Addr));
-	case  2: return ValueType(*(const integral16*)(Addr));
-	case  4: return ValueType(*(const integral32*)(Addr));
-	case  8: return ValueType(*(const integral64*)(Addr));
+	case -4: return ValueType(Private::ReadUnaligned<float>(Addr));
+	case -8: return ValueType(Private::ReadUnaligned<double>(Addr));
+	case  1: return ValueType(Private::ReadUnaligned<integral8>(Addr));
+	case  2: return ValueType(Private::ReadUnaligned<integral16>(Addr));
+	case  4: return ValueType(Private::ReadUnaligned<integral32>(Addr));
+	case  8: return ValueType(Private::ReadUnaligned<integral64>(Addr));
 	default: return ValueType(0);
 	}
 }
@@ -446,7 +468,7 @@ template <typename ValueType>
 ValueType IAnalyzer::FEventData::GetValue(FEventFieldHandle FieldHandle) const
 {
 	const uint8* EventDataPtr = *(const uint8**)this;
-	return *(ValueType*)(EventDataPtr + FieldHandle.Detail);
+	return Private::ReadUnaligned<ValueType>(EventDataPtr + FieldHandle.Detail);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -524,8 +546,8 @@ template <typename DefinitionType>
 TEventRef<DefinitionType> IAnalyzer::FEventData::GetReferenceValue(uint32 FieldIndex) const
 {
 	uint32 RefTypeUid;
-	DefinitionType* Id = (DefinitionType*) GetReferenceValueImpl(FieldIndex, RefTypeUid);
-	return MakeEventRef<DefinitionType>(*Id, RefTypeUid);
+	const void* Id = GetReferenceValueImpl(FieldIndex, RefTypeUid);
+	return MakeEventRef<DefinitionType>(Private::ReadUnaligned<DefinitionType>(Id), RefTypeUid);
 }
 
 } // namespace Trace

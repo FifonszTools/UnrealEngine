@@ -93,6 +93,7 @@ struct FEventHeaderSync
 static_assert(sizeof(FEventHeaderSync) == 5, "Packing assumption doesn't hold");
 
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FAuxHeader
 {
 	enum : uint32
@@ -116,6 +117,7 @@ struct FAuxHeader
 	};
 	uint8		Data[];
 };
+#pragma pack(pop)
 static_assert(sizeof(FAuxHeader) == 4, "Struct layout assumption doesn't match expectation");
 
 } // namespace Protocol5

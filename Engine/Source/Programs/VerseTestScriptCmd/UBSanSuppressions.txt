@@ -16,5 +16,3 @@ null:FCoreStyle::Get
 null:FCoreStyle::GetCoreStyle
 pointer-overflow:FUObjectAllocator::AllocateUObject
 pointer-overflow:FUnixPlatformMisc::Prefetch
-alignment:TraceAnalysis/Private/Analysis/Engine.cpp
-alignment:TraceAnalysis/Public/Trace/Analyzer.h

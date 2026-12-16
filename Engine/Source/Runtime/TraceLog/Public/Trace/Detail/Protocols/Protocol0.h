@@ -65,6 +65,7 @@ enum class EFieldType : uint8
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FNewEventEvent
 {
 	uint16		EventUid;
@@ -81,6 +82,7 @@ struct FNewEventEvent
 	}			Fields[];
 	/*uint8		NameData[]*/
 };
+#pragma pack(pop)
 
 ////////////////////////////////////////////////////////////////////////////////
 enum class EKnownEventUids : uint16
@@ -95,12 +97,14 @@ enum class EKnownEventUids : uint16
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FEventHeader
 {
 	uint16		Uid;
 	uint16		Size;
 	uint8		EventData[];
 };
+#pragma pack(pop)
 
 } // namespace Protocol0
 } // namespace Trace

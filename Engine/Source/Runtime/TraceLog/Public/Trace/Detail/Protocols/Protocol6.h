@@ -44,6 +44,7 @@ enum EFieldFamily : uint8
 };
 	
 ////////////////////////////////////////////////////////////////////////////////
+#pragma pack(push, 1)
 struct FNewEventField
 {
 	uint8	FieldType; // EFieldFamily
@@ -84,6 +85,7 @@ struct FNewEventEvent
 	uint8			EventNameSize;
 	FNewEventField	Fields[];
 };
+#pragma pack(pop)
 static_assert(sizeof(FNewEventEvent) == 6, "Struct layout assumption doesn't match expectation");
 	
 ////////////////////////////////////////////////////////////////////////////////
