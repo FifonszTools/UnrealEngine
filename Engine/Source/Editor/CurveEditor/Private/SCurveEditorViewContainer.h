@@ -6,10 +6,12 @@
 #include "CurveEditorCurveDrawParamsCache.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
+#include "Containers/Set.h"
 #include "HAL/Platform.h"
 #include "ICurveEditorDragOperation.h"
 #include "Input/CursorReply.h"
 #include "Input/Reply.h"
+#include "InputCoreTypes.h"
 #include "Layout/Margin.h"
 #include "Math/Vector2D.h"
 #include "Misc/Optional.h"
@@ -20,6 +22,7 @@
 #define UE_API CURVEEDITOR_API
 
 class FCurveEditor;
+class FModifierKeysState;
 class FPaintArgs;
 class FSlateRect;
 class FSlateWindowElementList;
@@ -98,6 +101,12 @@ private:
 
 	UE_API bool IsScrubTimeKeyEvent(const FKeyEvent& InKeyEvent);
 
+	/** Whether the key is the key of a Scrub Time chord, whatever modifiers go with it. */
+	static bool IsScrubTimeKey(const FKey& InKey);
+
+	/** Whether a Scrub Time chord is held, alone or with the Scrub Time Without Evaluating modifiers. */
+	static bool IsScrubTimePressed(const FModifierKeysState& InModifierKeys);
+
 	void BroadcastOnCurveHasChangedExternally(const FCurveModelID& InCurveModelId) const;
 
 private:
@@ -133,6 +142,12 @@ private:
 
 	/** Whether or not we are scrubbing time*/
 	bool bIsScrubbingTime = false;
+
+	/** The keys that went down as a scrub chord while scrubbing, when the container saw them; letting go of one ends it. */
+	TSet<FKey> ScrubTimeKeys;
+
+	/** Whether DragOperation is a scrub, which letting go of the scrub key cancels. */
+	bool bIsScrubTimeDrag = false;
 };
 
 #undef UE_API

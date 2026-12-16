@@ -18,6 +18,7 @@ class FCurveEditorDragOperation_ScrubTime : public ICurveEditorDragOperation
 {
 public:
 	FCurveEditorDragOperation_ScrubTime(FCurveEditor* CurveEditor);
+	virtual ~FCurveEditorDragOperation_ScrubTime() override;
 
 	virtual void OnMouseButtonDown(FVector2D InitialPosition, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual void OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -29,9 +30,18 @@ public:
 
 private:
 
+	/** Disables or re-enables Slate throttling once for the flag, so a cancelled or abandoned scrub gives it back. */
+	static void SetThrottleDisabled(bool& bInOutDisabled, bool bDisabled);
+
 	FCurveEditor* CurveEditor;
 	FCurveEditorAxisSnap::FSnapState SnappingState;
 	FVector2D LastMousePosition;
 	double InitialTime;
 	ETimeSliderPlaybackStatus NextPlayerStatus;
+	/** Whether the press itself stopped playback, as one that placed the playhead at the end while playing does. */
+	bool bPressEndedPlayback = false;
+	/** Whether the press became a drag; a cancelled press that never dragged changes no playback status. */
+	bool bDragBegan = false;
+	bool bPressDisablesThrottle = false;
+	bool bDragDisablesThrottle = false;
 };

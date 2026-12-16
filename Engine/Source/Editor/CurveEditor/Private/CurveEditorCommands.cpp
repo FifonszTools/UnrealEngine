@@ -133,6 +133,7 @@ void FCurveEditorCommands::RegisterCommands()
 
 	// Time Management
 	UI_COMMAND(ScrubTime, "Scrub Time", "Scrub mouse left and right to change time", EUserInterfaceActionType::Button, FInputChord(EKeys::B));
+	UI_COMMAND(ScrubTimeWithoutEvaluating, "Scrub Time Without Evaluating", "Hold this chord's modifier keys with the Scrub Time key to change time without evaluating, so the current pose is kept. The key always follows Scrub Time", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Alt, EKeys::B));
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -11,18 +11,48 @@
 #include "SCurveEditorPanel.h"
 #include "SCurveEditorView.h"
 #include "Application/ThrottleManager.h"
+#include "CurveEditorCommands.h"
+#include "Misc/InputState.h"
 
+
+namespace UE::CurveEditor::ScrubTime
+{
+	namespace
+	{
+		bool ShouldEvaluate(const FPointerEvent& MouseEvent)
+		{
+			const FCurveEditorCommands& Commands = FCurveEditorCommands::Get();
+			return !InputState::IsScrubTimeCommandPressed(Commands.ScrubTime, Commands.ScrubTimeWithoutEvaluating, MouseEvent.GetModifierKeys());
+		}
+	}
+}
 
 FCurveEditorDragOperation_ScrubTime::FCurveEditorDragOperation_ScrubTime(FCurveEditor* InCurveEditor)
 	: CurveEditor(InCurveEditor) , NextPlayerStatus(ETimeSliderPlaybackStatus::Stopped)
 {}
 
+FCurveEditorDragOperation_ScrubTime::~FCurveEditorDragOperation_ScrubTime()
+{
+	SetThrottleDisabled(bPressDisablesThrottle, false);
+	SetThrottleDisabled(bDragDisablesThrottle, false);
+}
+
+void FCurveEditorDragOperation_ScrubTime::SetThrottleDisabled(bool& bInOutDisabled, bool bDisabled)
+{
+	if (bInOutDisabled != bDisabled)
+	{
+		bInOutDisabled = bDisabled;
+		FSlateThrottleManager::Get().DisableThrottle(bDisabled);
+	}
+}
+
 void FCurveEditorDragOperation_ScrubTime::OnMouseButtonDown(FVector2D InitialPosition, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	FSlateThrottleManager::Get().DisableThrottle(true);
+	SetThrottleDisabled(bPressDisablesThrottle, true);
 	TSharedPtr<ITimeSliderController> TimeSliderController = CurveEditor->GetTimeSliderController();
 	if (TimeSliderController)
 	{
+		const bool bPlayingAtPress = TimeSliderController->GetPlaybackStatus() == ETimeSliderPlaybackStatus::Playing;
 		const UCurveEditorSettings* Settings = GetDefault<UCurveEditorSettings>();
 		if (Settings && Settings->GetScrubTimeStartFromCursor())
 		{
@@ -38,29 +68,31 @@ void FCurveEditorDragOperation_ScrubTime::OnMouseButtonDown(FVector2D InitialPos
 			}
 			else
 			{
-				TimeSliderController->SetScrubPosition((InitialMouseTime)*TickResolution, /*bEvaluate*/ true);
+				TimeSliderController->SetScrubPosition((InitialMouseTime)*TickResolution, UE::CurveEditor::ScrubTime::ShouldEvaluate(MouseEvent));
 			}
 		}
-
+		bPressEndedPlayback = bPlayingAtPress && TimeSliderController->GetPlaybackStatus() != ETimeSliderPlaybackStatus::Playing;
 	}
 }
 
 void FCurveEditorDragOperation_ScrubTime::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	FSlateThrottleManager::Get().DisableThrottle(false);
+	SetThrottleDisabled(bPressDisablesThrottle, false);
 }
 
 void FCurveEditorDragOperation_ScrubTime::OnBeginDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
-	FSlateThrottleManager::Get().DisableThrottle(true);
+	SetThrottleDisabled(bDragDisablesThrottle, true);
+	bDragBegan = true;
 	NextPlayerStatus = ETimeSliderPlaybackStatus::Stopped;
 	TSharedPtr<ITimeSliderController> TimeSliderController = CurveEditor->GetTimeSliderController();
 	if (TimeSliderController)
-	{	
+	{
 		SnappingState.Reset();
 		LastMousePosition = CurrentPosition;
 		const FFrameRate TickResolution = TimeSliderController->GetTickResolution();
-		if (TimeSliderController->GetPlaybackStatus() == ETimeSliderPlaybackStatus::Playing)
+		// A press that placed the playhead at the end while playing stopped playback there; its drag still plays on.
+		if (bPressEndedPlayback || TimeSliderController->GetPlaybackStatus() == ETimeSliderPlaybackStatus::Playing)
 		{
 			NextPlayerStatus = ETimeSliderPlaybackStatus::Playing;
 		}
@@ -96,7 +128,7 @@ void FCurveEditorDragOperation_ScrubTime::OnDrag(FVector2D InitialPosition, FVec
 			SnapMetrics.InputSnapRate = CurveEditor->InputSnapRateAttribute.Get();
 			TimeToSet = SnapMetrics.SnapInputSeconds(TimeToSet);
 		}
-		TimeSliderController->SetScrubPosition((TimeToSet)*TickResolution, /*bEvaluate*/ true);
+		TimeSliderController->SetScrubPosition((TimeToSet)*TickResolution, UE::CurveEditor::ScrubTime::ShouldEvaluate(MouseEvent));
 	}
 }
 
@@ -107,13 +139,13 @@ void FCurveEditorDragOperation_ScrubTime::OnEndDrag(FVector2D InitialPosition, F
 	{
 		TimeSliderController->SetPlaybackStatus(NextPlayerStatus);
 	}
-	FSlateThrottleManager::Get().DisableThrottle(false);
+	SetThrottleDisabled(bDragDisablesThrottle, false);
 }
 
 void FCurveEditorDragOperation_ScrubTime::OnCancelDrag()
 {
 	TSharedPtr<ITimeSliderController> TimeSliderController = CurveEditor->GetTimeSliderController();
-	if (TimeSliderController)
+	if (TimeSliderController && bDragBegan)
 	{
 		TimeSliderController->SetPlaybackStatus(NextPlayerStatus);
 	}

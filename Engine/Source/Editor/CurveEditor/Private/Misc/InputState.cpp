@@ -4,6 +4,7 @@
 #include "Misc/InputState.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Commands/InputBindingManager.h"
 #include "Framework/Commands/UICommandInfo.h"
 #include "Templates/Function.h"
 #include "UnrealClient.h"
@@ -29,6 +30,38 @@ bool ForEachActiveChord(const TSharedPtr<FUICommandInfo>& InCommandInfo, const T
 	}
 
 	return false;
+}
+
+/**
+ * Visits each active chord of InCommandInfo with the modifiers of each active chord of InModifierCommandInfo added,
+ * skipping a combination that adds no modifier, until InVisitor returns true.
+ */
+bool ForEachCombinedChord(const TSharedPtr<FUICommandInfo>& InCommandInfo, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo
+	, const TFunctionRef<bool(const FInputChord&)>& InVisitor)
+{
+	return ForEachActiveChord(InCommandInfo, [&InModifierCommandInfo, &InVisitor](const FInputChord& Chord)
+		{
+			return Chord.IsValidChord() && ForEachActiveChord(InModifierCommandInfo, [&Chord, &InVisitor](const FInputChord& ModifierChord)
+				{
+					if (!ModifierChord.IsValidChord())
+					{
+						return false;
+					}
+					const FInputChord Combined(Chord.Key
+						, Chord.bShift || ModifierChord.bShift
+						, Chord.bCtrl || ModifierChord.bCtrl
+						, Chord.bAlt || ModifierChord.bAlt
+						, Chord.bCmd || ModifierChord.bCmd);
+					return Combined != Chord && InVisitor(Combined);
+				});
+		});
+}
+
+/** Whether a command of InCommandInfo's binding context other than the two is bound to the combined chord, so it stays that command's. */
+bool IsCombinedChordTaken(const FInputChord& InCombined, const TSharedPtr<FUICommandInfo>& InCommandInfo, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo)
+{
+	const TSharedPtr<FUICommandInfo> Owner = FInputBindingManager::Get().GetCommandInfoFromInputChord(InCommandInfo->GetBindingContext(), InCombined, /*bCheckDefault*/ false);
+	return Owner.IsValid() && Owner != InCommandInfo && Owner != InModifierCommandInfo;
 }
 
 /**
@@ -303,6 +336,28 @@ bool IsScrubTimeCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo)
 	return InputProcessor->IsCommandPressed(InCommandInfo);
 }
 
+bool IsScrubTimeCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FModifierKeysState& InModifierKeys)
+{
+	FInputChordStateProcessor* const InputProcessor = FInputChordStateProcessor::Get();
+	return InputProcessor && ForEachCombinedChord(InCommandInfo, InModifierCommandInfo, [InputProcessor, &InModifierKeys, &InCommandInfo, &InModifierCommandInfo](const FInputChord& Chord)
+		{
+			return InputProcessor->IsScrubChordPressed(Chord, InModifierKeys) && !IsCombinedChordTaken(Chord, InCommandInfo, InModifierCommandInfo);
+		});
+}
+
+bool IsCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FKeyEvent& InKeyEvent)
+{
+	const FModifierKeysState ModifierKeys = InKeyEvent.GetModifierKeys();
+	const FKey Key = InKeyEvent.GetKey();
+	return ForEachCombinedChord(InCommandInfo, InModifierCommandInfo, [&ModifierKeys, &Key, &InCommandInfo, &InModifierCommandInfo](const FInputChord& Chord)
+		{
+			return Chord.Key == Key && FInputChordStateProcessor::DoModifierStatesMatchChord(Chord, ModifierKeys)
+				&& !IsCombinedChordTaken(Chord, InCommandInfo, InModifierCommandInfo);
+		});
+}
+
 void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
 	, const FKey& InKey, const bool bInPressed)
 {
@@ -334,6 +389,25 @@ void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
 	ForEachActiveChord(InCommandInfo, [InputProcessor, &InModifierKeys, bInPressed](const FInputChord& Chord)
 		{
 			if (InputProcessor->IsScrubChordPressed(Chord, InModifierKeys))
+			{
+				InputProcessor->SetChordPressed(Chord, bInPressed);
+			}
+			return false;
+		});
+}
+
+void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FModifierKeysState& InModifierKeys, const bool bInPressed)
+{
+	FInputChordStateProcessor* const InputProcessor = FInputChordStateProcessor::Get();
+	if (!InputProcessor)
+	{
+		return;
+	}
+
+	ForEachCombinedChord(InCommandInfo, InModifierCommandInfo, [InputProcessor, &InModifierKeys, bInPressed, &InCommandInfo, &InModifierCommandInfo](const FInputChord& Chord)
+		{
+			if (InputProcessor->IsScrubChordPressed(Chord, InModifierKeys) && !IsCombinedChordTaken(Chord, InCommandInfo, InModifierCommandInfo))
 			{
 				InputProcessor->SetChordPressed(Chord, bInPressed);
 			}

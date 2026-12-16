@@ -1195,7 +1195,9 @@ void SInteractiveCurveEditorView::UpdateCurveProximities(FVector2D MousePixel)
 {
 	TOptional<FCurveModelID> PreviouslyHovered = GetHoveredCurve();
 
-	if (UE::CurveEditor::InputState::IsScrubTimeCommandPressed(FCurveEditorCommands::Get().ScrubTime))
+	const FCurveEditorCommands& Commands = FCurveEditorCommands::Get();
+	if (UE::CurveEditor::InputState::IsScrubTimeCommandPressed(Commands.ScrubTime)
+		|| UE::CurveEditor::InputState::IsScrubTimeCommandPressed(Commands.ScrubTime, Commands.ScrubTimeWithoutEvaluating, FSlateApplication::Get().GetModifierKeys()))
 	{
 		CurveProximities.Reset();
 		CachedToolTipData.Reset();

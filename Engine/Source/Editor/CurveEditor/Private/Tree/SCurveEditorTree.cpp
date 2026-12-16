@@ -127,6 +127,7 @@ void SCurveEditorTree::Construct(const FArguments& InArgs, TSharedPtr<FCurveEdit
 		.OnGenerateRow(this, &SCurveEditorTree::GenerateRow)
 		.OnSetExpansionRecursive(this, &SCurveEditorTree::SetItemExpansionRecursive)
 		.OnExpansionChanged(this, &SCurveEditorTree::OnExpansionChanged)
+		.OnMouseButtonClick(InArgs._OnMouseButtonClick)
 		.OnMouseButtonDoubleClick(InArgs._OnMouseButtonDoubleClick)
 		.OnContextMenuOpening(InArgs._OnContextMenuOpening)
 		.OnTreeViewScrolled(InArgs._OnTreeViewScrolled)

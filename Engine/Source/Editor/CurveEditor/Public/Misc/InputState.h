@@ -55,6 +55,30 @@ UE_API bool IsCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo, co
 UE_API bool IsScrubTimeCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo);
 
 /**
+ * Returns whether a scrub chord of InCommandInfo is currently held together with the modifiers of InModifierCommandInfo.
+ * Each active chord of InCommandInfo is combined with the modifiers of each active chord of InModifierCommandInfo, so the
+ * key always follows InCommandInfo and only the modifiers of InModifierCommandInfo are used. A combination that adds no
+ * modifier to the scrub chord, or that another command of InCommandInfo's binding context is bound to, is ignored.
+ * @param InCommandInfo The scrub command whose active chords give the key and its own modifiers.
+ * @param InModifierCommandInfo The command whose active chords give the modifiers to add.
+ * @param InModifierKeys The modifier key state to evaluate against the combined chords.
+ * @return True if a combined chord's key is pressed or latched for scrub time and its modifiers match, otherwise false.
+ */
+UE_API bool IsScrubTimeCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FModifierKeysState& InModifierKeys);
+
+/**
+ * Returns whether the specified key event matches an active chord of InCommandInfo combined with the modifiers of an
+ * active chord of InModifierCommandInfo, as IsScrubTimeCommandPressed combines them.
+ * @param InCommandInfo The command whose active chords give the key and its own modifiers.
+ * @param InModifierCommandInfo The command whose active chords give the modifiers to add.
+ * @param InKeyEvent The key event to evaluate against the combined chords.
+ * @return True if the key event matches a combined chord, otherwise false.
+ */
+UE_API bool IsCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FKeyEvent& InKeyEvent);
+
+/**
  * Explicitly updates the tracked pressed state for any active command chord that uses the specified key.
  * @param InCommandInfo The command whose active chords should be tested.
  * @param InKey The key whose pressed state should be updated.
@@ -71,6 +95,17 @@ UE_API void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
  */
 UE_API void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
 	, const FModifierKeysState& InModifierKeys, const bool bInPressed);
+
+/**
+ * Explicitly updates the tracked pressed state for any active chord of InCommandInfo, combined with the modifiers of an
+ * active chord of InModifierCommandInfo as IsScrubTimeCommandPressed combines them, that matches the provided modifier state.
+ * @param InCommandInfo The command whose active chords give the key and its own modifiers.
+ * @param InModifierCommandInfo The command whose active chords give the modifiers to add.
+ * @param InModifierKeys The modifier key state to evaluate against the combined chords.
+ * @param bInPressed True if matching chord keys should be treated as pressed, false otherwise.
+ */
+UE_API void SetCommandPressed(const TSharedPtr<FUICommandInfo>& InCommandInfo
+	, const TSharedPtr<FUICommandInfo>& InModifierCommandInfo, const FModifierKeysState& InModifierKeys, const bool bInPressed);
 
 /**
  * Explicitly updates the tracked pressed state for any active command chord whose key is currently down in the specified viewport.

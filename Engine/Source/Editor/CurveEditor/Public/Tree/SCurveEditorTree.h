@@ -41,6 +41,8 @@ public:
 		: _SelectColumnWidth(24.f)
 		{}
 		SLATE_ARGUMENT(float, SelectColumnWidth)
+		/** Called for every left click on a row, including one that leaves the selection unchanged. */
+		SLATE_EVENT(FOnMouseButtonClick, OnMouseButtonClick)
 		SLATE_EVENT(FOnMouseButtonDoubleClick, OnMouseButtonDoubleClick)
 		SLATE_EVENT(FOnTableViewScrolled, OnTreeViewScrolled)
 		SLATE_EVENT(FOnContextMenuOpening, OnContextMenuOpening)

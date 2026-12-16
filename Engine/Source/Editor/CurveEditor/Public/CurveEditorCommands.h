@@ -142,6 +142,8 @@ public:
 
 	// Time Management
 	TSharedPtr<FUICommandInfo> ScrubTime;
+	/** Only this chord's modifiers are used: held with the Scrub Time key, they scrub time without evaluating. */
+	TSharedPtr<FUICommandInfo> ScrubTimeWithoutEvaluating;
 
 public:
 	CURVEEDITOR_API virtual void RegisterCommands() override;
