@@ -19,7 +19,7 @@ namespace UE::Editor::AssetData::Tests
 {
 	using namespace UE::Editor::DataStorage;
 
-	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetActionOperationsBrowseTest, "Editor.DataStorage.Actions.AssetOperations.Browse",
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetActionOperationsBrowseTest, "VEI.DataStorage.Actions.AssetOperations.Browse",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 	bool FAssetActionOperationsBrowseTest::RunTest(const FString& Parameters)

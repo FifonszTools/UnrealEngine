@@ -24,7 +24,7 @@ namespace UE::UniversalSearch::Tests
 	using namespace UE::Editor::DataStorage;
 
 	BEGIN_DEFINE_SPEC(FVerseActionOperationsSpec,
-		"Editor.DataStorage.Actions.VerseOperations",
+		"VEI.DataStorage.Actions.VerseOperations",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 		ICoreProvider* Storage = nullptr;

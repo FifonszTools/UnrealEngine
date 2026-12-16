@@ -23,7 +23,7 @@
 namespace UE::Editor::DataStorage::Actions::Tests
 {
 	BEGIN_DEFINE_SPEC(FTedsActionSystemSpec,
-		"Editor.DataStorage.Actions.ActionSystem",
+		"VEI.DataStorage.Actions.ActionSystem",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 		const FName TestActionName = TEXT("TedsActionsTest_Verb");

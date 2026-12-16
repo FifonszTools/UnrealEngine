@@ -38,7 +38,7 @@ namespace UE::UniversalSearch::Tests
 	using namespace UE::Editor::DataStorage;
 
 	BEGIN_DEFINE_SPEC(FUniversalSearchActionsSpec,
-		"Editor.UniversalSearch.Actions",
+		"VEI.UniversalSearch.Actions",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 		static constexpr int32 MaxFramesToWait = 300;

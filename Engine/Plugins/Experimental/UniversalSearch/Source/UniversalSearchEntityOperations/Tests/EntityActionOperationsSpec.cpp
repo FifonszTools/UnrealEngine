@@ -23,7 +23,7 @@
 namespace UE::Editor::DataStorage::Actions::Tests
 {
 	BEGIN_DEFINE_SPEC(FEntityActionOperationsSpec,
-		"Editor.DataStorage.Actions.EntityOperations",
+		"VEI.DataStorage.Actions.EntityOperations",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 		/** Frames to wait for the entity's TEDS row before giving up. */

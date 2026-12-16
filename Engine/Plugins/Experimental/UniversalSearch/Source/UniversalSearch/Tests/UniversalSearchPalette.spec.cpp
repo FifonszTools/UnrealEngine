@@ -26,7 +26,7 @@ namespace UE::UniversalSearch::Tests
 	using namespace UE::Editor::DataStorage;
 
 	BEGIN_DEFINE_SPEC(FUniversalSearchPaletteSpec,
-		"Editor.UniversalSearch.Palette",
+		"VEI.UniversalSearch.Palette",
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 		static constexpr double MaxSecondsToWait = 60.0;
