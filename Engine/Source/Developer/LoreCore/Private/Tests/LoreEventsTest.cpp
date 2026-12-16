@@ -2028,4 +2028,171 @@ bool FLoreRemoteUnauthenticatedViewTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreFileUnmergeableViewTest,
+	"LoreCore.LoreFileUnmergeableView",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreFileUnmergeableViewTest::RunTest(const FString& Parameters)
+{
+	static_assert(sizeof(FLoreFileUnmergeableEventDataView) == sizeof(void*),
+		"A view is exactly its payload pointer -- anything larger means it is caching fields.");
+
+	const FString Path = TEXT("dir/a.uasset");
+
+	{
+		lore_event_t Event{};
+		Event.tag = LORE_EVENT_FILE_UNMERGEABLE;
+		Event.file_unmergeable.path = GStringArena.Emplace_GetRef(Path);
+		Event.file_unmergeable.unmergeable = 1;
+		Event.file_unmergeable.source = LORE_UNMERGEABLE_SOURCE_EXTENSION_LIST;
+
+		if (const FLoreFileUnmergeableEventDataView View = FLoreEventView(Event).AsFileUnmergeable())
+		{
+			TestEqual(TEXT("An UNMERGEABLE view reports the path"), View.GetPath().ToString(), Path);
+			TestTrue(TEXT("An UNMERGEABLE view reports an unmergeable file"), View.IsUnmergeable());
+			TestEqual(TEXT("An UNMERGEABLE view reports what decided it"),
+				StaticCast<int32>(View.GetSource()), StaticCast<int32>(LORE_UNMERGEABLE_SOURCE_EXTENSION_LIST));
+		}
+		else
+		{
+			AddError(TEXT("AsFileUnmergeable on an UNMERGEABLE event must yield a truthy view"));
+		}
+
+		TestFalse(TEXT("AsFileWrite is falsy on an UNMERGEABLE event"),
+			StaticCast<bool>(FLoreEventView(Event).AsFileWrite()));
+	}
+
+	{
+		const FLoreFileUnmergeableEventDataView View;
+
+		TestTrue(TEXT("A falsy unmergeable view reads no path"), View.GetPath().IsEmpty());
+		TestFalse(TEXT("A falsy unmergeable view reads a mergeable file"), View.IsUnmergeable());
+		TestEqual(TEXT("A falsy unmergeable view answers neither"),
+			StaticCast<int32>(View.GetSource()), StaticCast<int32>(LORE_UNMERGEABLE_SOURCE_NEITHER));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreNotificationRepositoryRenamedViewTest,
+	"LoreCore.LoreNotificationRepositoryRenamedView",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreNotificationRepositoryRenamedViewTest::RunTest(const FString& Parameters)
+{
+	static_assert(sizeof(FLoreNotificationRepositoryRenamedEventDataView) == sizeof(void*),
+		"A view is exactly its payload pointer -- anything larger means it is caching fields.");
+
+	// Three separate strings; a getter wired to a sibling would show up as a mismatch.
+	{
+		lore_event_t Event{};
+		Event.tag = LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED;
+		Event.notification_repository_renamed.name = GStringArena.Emplace_GetRef(TEXT("new"));
+		Event.notification_repository_renamed.previous_name = GStringArena.Emplace_GetRef(TEXT("old"));
+		Event.notification_repository_renamed.user_id = GStringArena.Emplace_GetRef(TEXT("user"));
+
+		if (const FLoreNotificationRepositoryRenamedEventDataView View = FLoreEventView(Event).AsNotificationRepositoryRenamed())
+		{
+			TestEqual(TEXT("A RENAMED view reports the name"), View.GetName().ToString(), FString(TEXT("new")));
+			TestEqual(TEXT("A RENAMED view reports the previous name"), View.GetPreviousName().ToString(), FString(TEXT("old")));
+			TestEqual(TEXT("A RENAMED view reports the user"), View.GetUserId().ToString(), FString(TEXT("user")));
+		}
+		else
+		{
+			AddError(TEXT("AsNotificationRepositoryRenamed on a RENAMED event must yield a truthy view"));
+		}
+
+		TestFalse(TEXT("AsNotificationResourceLocked is falsy on a RENAMED event"),
+			StaticCast<bool>(FLoreEventView(Event).AsNotificationResourceLocked()));
+	}
+
+	TestTrue(TEXT("A falsy renamed view reads no name"),
+		FLoreNotificationRepositoryRenamedEventDataView().GetName().IsEmpty());
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreNewEventFieldsViewTest,
+	"LoreCore.LoreNewEventFieldsView",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreNewEventFieldsViewTest::RunTest(const FString& Parameters)
+{
+	// The two archive flags alone, so a getter wired to its sibling would read the wrong one.
+	{
+		lore_branch_archive_event_data_t Payload{};
+		Payload.name = GStringArena.Emplace_GetRef(TEXT("feature"));
+		Payload.local = 1;
+		Payload.remote = 0;
+
+		const FLoreBranchArchiveEventDataView View(Payload);
+
+		TestEqual(TEXT("An archive view still reports the name"), View.GetName().ToString(), FString(TEXT("feature")));
+		TestTrue(TEXT("An archive view reports the local archive"), View.IsLocal());
+		TestFalse(TEXT("An archive view does not mistake it for the remote one"), View.IsRemote());
+	}
+
+	{
+		lore_link_entry_event_data_t Payload{};
+		Payload.flags = 5u;
+		Payload.branch_name = GStringArena.Emplace_GetRef(TEXT("main"));
+
+		const FLoreLinkEntryEventDataView View(Payload);
+
+		TestEqual(TEXT("A link entry view reports the branch name"), View.GetBranchName().ToString(), FString(TEXT("main")));
+		TestEqual(TEXT("A link entry view still reports the flags"), View.GetFlags(), 5u);
+	}
+
+	{
+		lore_repository_instance_event_data_t Payload{};
+		Payload.stale = 1;
+		Payload.vfs_type = LORE_REPOSITORY_INSTANCE_VFS_SWFS;
+		Payload.mount_state = LORE_REPOSITORY_INSTANCE_MOUNT_STATE_NOT_MOUNTED;
+
+		const FLoreRepositoryInstanceEventDataView View(Payload);
+
+		TestEqual(TEXT("An instance view reports the VFS"),
+			StaticCast<int32>(View.GetVfsType()), StaticCast<int32>(LORE_REPOSITORY_INSTANCE_VFS_SWFS));
+		TestEqual(TEXT("An instance view reports the mount state"),
+			StaticCast<int32>(View.GetMountState()), StaticCast<int32>(LORE_REPOSITORY_INSTANCE_MOUNT_STATE_NOT_MOUNTED));
+		TestTrue(TEXT("An instance view still reports a stale registration"), View.IsStale());
+	}
+
+	{
+		lore_file_info_event_data_t Payload{};
+		Payload.filter_size = 9ull;
+		Payload.link_path = GStringArena.Emplace_GetRef(TEXT("Plugins/Linked"));
+		Payload.link_repository = MakeNativeId<lore_repository_id_t>(0x40);
+		Payload.link_revision = MakeNativeId<lore_hash_t>(0x50);
+
+		const FLoreFileInfoEventDataView View(Payload);
+
+		TestEqual(TEXT("A file info view reports the link path"), View.GetLinkPath().ToString(), FString(TEXT("Plugins/Linked")));
+		TestEqual(TEXT("A file info view reports the link repository"),
+			View.GetLinkRepository().ToString(), NativeIdToString(Payload.link_repository));
+		TestEqual(TEXT("A file info view reports the link revision"),
+			View.GetLinkRevision().ToString(), NativeIdToString(Payload.link_revision));
+		TestEqual(TEXT("A file info view still reports the filter size"), View.GetFilterSize(), 9ull);
+	}
+
+	{
+		TestFalse(TEXT("A falsy archive view reads no remote archive"), FLoreBranchArchiveEventDataView().IsRemote());
+		TestEqual(TEXT("A falsy instance view answers an unknown VFS"),
+			StaticCast<int32>(FLoreRepositoryInstanceEventDataView().GetVfsType()),
+			StaticCast<int32>(LORE_REPOSITORY_INSTANCE_VFS_UNKNOWN));
+		TestEqual(TEXT("A falsy instance view answers an unknown mount state"),
+			StaticCast<int32>(FLoreRepositoryInstanceEventDataView().GetMountState()),
+			StaticCast<int32>(LORE_REPOSITORY_INSTANCE_MOUNT_STATE_UNKNOWN));
+		TestTrue(TEXT("A falsy file info view reads no link repository"),
+			FLoreFileInfoEventDataView().GetLinkRepository().IsZero());
+		TestTrue(TEXT("A falsy link entry view reads no branch name"),
+			FLoreLinkEntryEventDataView().GetBranchName().IsEmpty());
+	}
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

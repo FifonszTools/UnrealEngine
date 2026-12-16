@@ -410,6 +410,34 @@ public:
 		return *this;
 	}
 
+	/** Send each listed file's patch, where it has one, as LORE_EVENT_FILE_DIFF after the file's event. */
+	FLoreBranchDiffArgs& SetFileDiff(bool bInFileDiff) &
+	{
+		Args.file_diff = StaticCast<uint8>(bInFileDiff);
+		return *this;
+	}
+
+	/** Unchanged context lines carried on each unified-diff hunk. */
+	FLoreBranchDiffArgs& SetContextLines(uint32 InContextLines) &
+	{
+		Args.context_lines = InContextLines;
+		return *this;
+	}
+
+	/** Treat lines that differ only in trailing whitespace as equal. */
+	FLoreBranchDiffArgs& SetIgnoreWhitespaceEol(bool bInIgnoreWhitespaceEol) &
+	{
+		Args.ignore_whitespace_eol = StaticCast<uint8>(bInIgnoreWhitespaceEol);
+		return *this;
+	}
+
+	/** Collapse runs of internal whitespace to a single space before comparing. */
+	FLoreBranchDiffArgs& SetIgnoreWhitespaceInline(bool bInIgnoreWhitespaceInline) &
+	{
+		Args.ignore_whitespace_inline = StaticCast<uint8>(bInIgnoreWhitespaceInline);
+		return *this;
+	}
+
 	LORECORE_API operator lore_branch_diff_args_t() const&;
 	operator lore_branch_diff_args_t() const&& = delete;
 
@@ -2034,6 +2062,72 @@ private:
 };
 
 /**
+ * The options for giving files an unmergeability decision: which files, and the decision.
+ *
+ * Write-only, chaining setters, defaults that are Lore's own:
+ *
+ *     FLoreFileUnmergeableSetArgs Args;
+ *     Args.SetPaths(Paths).SetDecision(LORE_UNMERGEABLE_DECISION_UNMERGEABLE);
+ *     const lore_file_unmergeable_set_args_t Native = Args;
+ *
+ * Lifetime: the converted struct's spans point into bytes this object owns,
+ * and the ref-qualifiers make configuring or converting a temporary a compile error.
+ */
+class FLoreFileUnmergeableSetArgs
+{
+public:
+	FLoreFileUnmergeableSetArgs() = default;
+
+	/** Paths of the files, or of directories standing for every file below them. */
+	LORECORE_API FLoreFileUnmergeableSetArgs& SetPaths(TConstArrayView<FString> InPaths) &;
+
+	/**
+	 * The decision to give each file. The enum has no zero value: a fresh instance has chosen no
+	 * decision, and Lore rejects it.
+	 */
+	FLoreFileUnmergeableSetArgs& SetDecision(lore_unmergeable_decision_t InDecision) &
+	{
+		Args.decision = InDecision;
+		return *this;
+	}
+
+	LORECORE_API operator lore_file_unmergeable_set_args_t() const&;
+	operator lore_file_unmergeable_set_args_t() const&& = delete;
+
+private:
+	lore_file_unmergeable_set_args_t Args{};
+
+	FLoreStringArray Paths;
+};
+
+/**
+ * The options for reporting the unmergeability of files: which files to report.
+ *
+ * Write-only, chaining setters, defaults that are Lore's own:
+ *
+ *     FLoreFileUnmergeableShowArgs Args;
+ *     Args.SetPaths(Paths);
+ *     const lore_file_unmergeable_show_args_t Native = Args;
+ *
+ * Lifetime: the converted struct's spans point into bytes this object owns,
+ * and the ref-qualifiers make configuring or converting a temporary a compile error.
+ */
+class FLoreFileUnmergeableShowArgs
+{
+public:
+	FLoreFileUnmergeableShowArgs() = default;
+
+	/** Paths of the files, or of directories standing for every file below them. */
+	LORECORE_API FLoreFileUnmergeableShowArgs& SetPaths(TConstArrayView<FString> InPaths) &;
+
+	LORECORE_API operator lore_file_unmergeable_show_args_t() const&;
+	operator lore_file_unmergeable_show_args_t() const&& = delete;
+
+private:
+	FLoreStringArray Paths;
+};
+
+/**
  * The options for removing files from the staged changeset: which files to remove.
  *
  * Write-only, chaining setters, defaults that are Lore's own:
@@ -2188,7 +2282,7 @@ public:
 		return *this;
 	}
 
-	/** Report what would have changed and touch nothing on the local file system. */
+	/** Report what would have changed and change nothing, locally or on the remote. */
 	FLoreGlobalArgs& SetDryRun(bool bInDryRun) &
 	{
 		Args.dry_run = StaticCast<uint8>(bInDryRun);
@@ -2370,6 +2464,17 @@ public:
 	FLoreGlobalArgs& SetNoBlock(bool bInNoBlock) &
 	{
 		Args.no_block = StaticCast<uint8>(bInNoBlock);
+		return *this;
+	}
+
+	/**
+	 * The token that cancels this call, from LoreCancelTokenCreate(). With zero, or a value that
+	 * names no token, only lore_shutdown cancels the call. A cancelled call completes with
+	 * LORE_ERROR_CODE_CANCELLED.
+	 */
+	FLoreGlobalArgs& SetCancelToken(lore_cancel_token_t InCancelToken) &
+	{
+		Args.cancel_token = InCancelToken;
 		return *this;
 	}
 
@@ -3843,6 +3948,17 @@ public:
 		return *this;
 	}
 
+	/**
+	 * Repository to read, through this instance. Zero, or this instance's own ID, reads this
+	 * instance's repository. Another repository's revision that names no branch, or an empty
+	 * revision, is taken on that repository's default branch.
+	 */
+	FLoreRevisionInfoArgs& SetRepository(const FLorePartition& InRepository) &
+	{
+		Args.repository = InRepository;
+		return *this;
+	}
+
 	LORECORE_API operator lore_revision_info_args_t() const&;
 	operator lore_revision_info_args_t() const&& = delete;
 
@@ -3878,10 +3994,40 @@ public:
 	/** Repository-relative paths to restrict the diff to. Empty diffs everything. */
 	LORECORE_API FLoreRevisionDiffArgs& SetPaths(TConstArrayView<FString> InPaths) &;
 
+	/** Send each listed file's patch, where it has one, as LORE_EVENT_FILE_DIFF after the file's event. */
+	FLoreRevisionDiffArgs& SetFileDiff(bool bInFileDiff) &
+	{
+		Args.file_diff = StaticCast<uint8>(bInFileDiff);
+		return *this;
+	}
+
+	/** Unchanged context lines carried on each unified-diff hunk. */
+	FLoreRevisionDiffArgs& SetContextLines(uint32 InContextLines) &
+	{
+		Args.context_lines = InContextLines;
+		return *this;
+	}
+
+	/** Treat lines that differ only in trailing whitespace as equal. */
+	FLoreRevisionDiffArgs& SetIgnoreWhitespaceEol(bool bInIgnoreWhitespaceEol) &
+	{
+		Args.ignore_whitespace_eol = StaticCast<uint8>(bInIgnoreWhitespaceEol);
+		return *this;
+	}
+
+	/** Collapse runs of internal whitespace to a single space before comparing. */
+	FLoreRevisionDiffArgs& SetIgnoreWhitespaceInline(bool bInIgnoreWhitespaceInline) &
+	{
+		Args.ignore_whitespace_inline = StaticCast<uint8>(bInIgnoreWhitespaceInline);
+		return *this;
+	}
+
 	LORECORE_API operator lore_revision_diff_args_t() const&;
 	operator lore_revision_diff_args_t() const&& = delete;
 
 private:
+	lore_revision_diff_args_t Args{};
+
 	FLoreString RevisionSource;
 	FLoreString RevisionTarget;
 

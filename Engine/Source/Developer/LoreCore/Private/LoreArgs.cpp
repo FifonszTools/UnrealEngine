@@ -1274,6 +1274,38 @@ FLoreFileStageMoveArgs::operator lore_file_stage_move_args_t() const&
 	return OutArgs;
 }
 
+FLoreFileUnmergeableSetArgs& FLoreFileUnmergeableSetArgs::SetPaths(TConstArrayView<FString> InPaths) &
+{
+	Paths = FLoreStringArray(InPaths);
+
+	return *this;
+}
+
+FLoreFileUnmergeableSetArgs::operator lore_file_unmergeable_set_args_t() const&
+{
+	lore_file_unmergeable_set_args_t OutArgs = Args;
+
+	OutArgs.paths = Paths;
+
+	return OutArgs;
+}
+
+FLoreFileUnmergeableShowArgs& FLoreFileUnmergeableShowArgs::SetPaths(TConstArrayView<FString> InPaths) &
+{
+	Paths = FLoreStringArray(InPaths);
+
+	return *this;
+}
+
+FLoreFileUnmergeableShowArgs::operator lore_file_unmergeable_show_args_t() const&
+{
+	lore_file_unmergeable_show_args_t OutArgs{};
+
+	OutArgs.paths = Paths;
+
+	return OutArgs;
+}
+
 FLoreFileUnstageArgs& FLoreFileUnstageArgs::SetPaths(TConstArrayView<FString> InPaths) &
 {
 	Paths = FLoreStringArray(InPaths);
@@ -2227,7 +2259,7 @@ FLoreRevisionDiffArgs& FLoreRevisionDiffArgs::SetPaths(TConstArrayView<FString> 
 
 FLoreRevisionDiffArgs::operator lore_revision_diff_args_t() const&
 {
-	lore_revision_diff_args_t OutArgs{};
+	lore_revision_diff_args_t OutArgs = Args;
 
 	OutArgs.revision_source = RevisionSource;
 	OutArgs.revision_target = RevisionTarget;

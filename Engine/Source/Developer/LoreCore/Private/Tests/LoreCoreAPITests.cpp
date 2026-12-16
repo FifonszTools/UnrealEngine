@@ -9,6 +9,7 @@
 #include "HAL/PlatformTLS.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Paths.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -1366,6 +1367,51 @@ bool FLoreWaitForTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The diagnostic names WorkerThread"), Message.Contains(TEXT("WorkerThread")));
 		TestTrue(TEXT("The diagnostic names Next()"), Message.Contains(TEXT("Next()")));
 	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreCancelTokenTest,
+	"LoreCore.LoreCancelToken",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreCancelTokenTest::RunTest(const FString& Parameters)
+{
+#if WITH_LORE
+	const lore_cancel_token_t Token = LoreCore::LoreCancelTokenCreate();
+	if (!TestNotEqual(TEXT("The library hands out a token"), StaticCast<uint32>(Token), 0u))
+	{
+		return true;
+	}
+
+	// A call that starts with a cancelled token completes at once as cancelled, before it reads its
+	// repository path, which is why a path that holds no repository serves.
+	LoreCore::LoreCancel(Token);
+
+	FLoreGlobalArgs Globals;
+	Globals.SetRepositoryPath(FPaths::Combine(FPaths::ProjectIntermediateDir(), TEXT("LoreCancelTokenTest"))).SetCancelToken(Token);
+
+	FLoreFileUnmergeableShowArgs Args;
+	const TArray<FString> Paths = { TEXT("a.uasset") };
+	Args.SetPaths(Paths);
+
+	FObserved Observed;
+	const FLoreResult Result = LoreCore::LoreFileUnmergeableShow(Globals, Args, FLoreEventCallbackConfig(MakeRecorder(Observed)));
+
+	TestEqual(TEXT("A cancelled call completes with LORE_ERROR_CODE_CANCELLED"), Result.StatusCode,
+		StaticCast<int32>(LORE_ERROR_CODE_CANCELLED));
+	TestTrue(TEXT("A cancelled call still delivers END"), Result.bEndEventDelivered);
+	TestFalse(TEXT("A cancelled call sends no per-item events"), Observed.Tags.Contains(LORE_EVENT_FILE_UNMERGEABLE));
+
+	LoreCore::LoreCancelTokenDestroy(Token);
+
+	// Zero and a destroyed handle name no token, and cancelling either does nothing.
+	LoreCore::LoreCancel(0);
+	LoreCore::LoreCancelTokenDestroy(0);
+#else
+	TestEqual(TEXT("No token without Lorelib"), StaticCast<uint32>(LoreCore::LoreCancelTokenCreate()), 0u);
+#endif // WITH_LORE
 
 	return true;
 }

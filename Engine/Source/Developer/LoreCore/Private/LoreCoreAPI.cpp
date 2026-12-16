@@ -2484,6 +2484,86 @@ FLoreFuture LoreCore::LoreFileStageMoveAsync(
 #endif // WITH_LORE
 }
 
+FLoreResult LoreCore::LoreFileUnmergeableSet(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableSetArgs& Args,
+	const FLoreEventCallbackConfig& Callback)
+{
+#if WITH_LORE
+	const lore_file_unmergeable_set_args_t NativeArgs = Args;
+
+	return Private::RunSync(Globals,
+		[&NativeArgs](const lore_global_args_t* NativeGlobals, lore_event_callback_config_t Config)
+		{
+			return lore_file_unmergeable_set(NativeGlobals, &NativeArgs, Config);
+		},
+		Callback);
+#else
+	return Private::FailSync(Private::LibraryUnavailableError);
+#endif // WITH_LORE
+}
+
+FLoreFuture LoreCore::LoreFileUnmergeableSetAsync(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableSetArgs& Args,
+	FLoreEventCallbackConfig Callback,
+	ELoreCompletionThread CompletionThread)
+{
+#if WITH_LORE
+	const lore_file_unmergeable_set_args_t NativeArgs = Args;
+
+	return Private::RunAsync(Globals,
+		[&NativeArgs](const lore_global_args_t* NativeGlobals, lore_event_callback_config_t Config)
+		{
+			lore_file_unmergeable_set_async(NativeGlobals, &NativeArgs, Config);
+		},
+		MoveTemp(Callback),
+		CompletionThread);
+#else
+	return Private::FailAsync(Private::LibraryUnavailableError, CompletionThread);
+#endif // WITH_LORE
+}
+
+FLoreResult LoreCore::LoreFileUnmergeableShow(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableShowArgs& Args,
+	const FLoreEventCallbackConfig& Callback)
+{
+#if WITH_LORE
+	const lore_file_unmergeable_show_args_t NativeArgs = Args;
+
+	return Private::RunSync(Globals,
+		[&NativeArgs](const lore_global_args_t* NativeGlobals, lore_event_callback_config_t Config)
+		{
+			return lore_file_unmergeable_show(NativeGlobals, &NativeArgs, Config);
+		},
+		Callback);
+#else
+	return Private::FailSync(Private::LibraryUnavailableError);
+#endif // WITH_LORE
+}
+
+FLoreFuture LoreCore::LoreFileUnmergeableShowAsync(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableShowArgs& Args,
+	FLoreEventCallbackConfig Callback,
+	ELoreCompletionThread CompletionThread)
+{
+#if WITH_LORE
+	const lore_file_unmergeable_show_args_t NativeArgs = Args;
+
+	return Private::RunAsync(Globals,
+		[&NativeArgs](const lore_global_args_t* NativeGlobals, lore_event_callback_config_t Config)
+		{
+			lore_file_unmergeable_show_async(NativeGlobals, &NativeArgs, Config);
+		},
+		MoveTemp(Callback),
+		CompletionThread);
+#else
+	return Private::FailAsync(Private::LibraryUnavailableError, CompletionThread);
+#endif // WITH_LORE
+}
+
 FLoreResult LoreCore::LoreFileUnstage(
 	const FLoreGlobalArgs& Globals,
 	const FLoreFileUnstageArgs& Args,
@@ -7228,5 +7308,28 @@ FString LoreCore::LoreUserDirectory()
 	return FString(UTF8_TO_TCHAR(lore_user_directory()));
 #else
 	return FString();
+#endif // WITH_LORE
+}
+
+lore_cancel_token_t LoreCore::LoreCancelTokenCreate()
+{
+#if WITH_LORE
+	return lore_cancel_token_create();
+#else
+	return 0;
+#endif // WITH_LORE
+}
+
+void LoreCore::LoreCancel(lore_cancel_token_t Token)
+{
+#if WITH_LORE
+	lore_cancel(Token);
+#endif // WITH_LORE
+}
+
+void LoreCore::LoreCancelTokenDestroy(lore_cancel_token_t Token)
+{
+#if WITH_LORE
+	lore_cancel_token_destroy(Token);
 #endif // WITH_LORE
 }

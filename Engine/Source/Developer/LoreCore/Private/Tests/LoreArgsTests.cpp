@@ -1235,4 +1235,167 @@ bool FLoreScopeArgsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreGlobalArgsCancelTokenTest,
+	"LoreCore.LoreArgs.GlobalCancelToken",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreGlobalArgsCancelTokenTest::RunTest(const FString& Parameters)
+{
+	// Zero names no token: only lore_shutdown cancels the call.
+	{
+		const FLoreGlobalArgs    Args;
+		const lore_global_args_t Native = Args;
+
+		TestEqual(TEXT("Defaults cancel_token to zero"), StaticCast<uint32>(Native.cancel_token), 0u);
+	}
+
+	// A value above 16 bits, so a narrowing setter would not pass.
+	{
+		FLoreGlobalArgs Args;
+		Args.SetCancelToken(0x10002u).SetNoBlock(true);
+		const lore_global_args_t Native = Args;
+
+		TestEqual(TEXT("Carries cancel_token"), StaticCast<uint32>(Native.cancel_token), 0x10002u);
+		TestEqual(TEXT("Leaves no_block as set"), StaticCast<int32>(Native.no_block), 1);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreFileUnmergeableArgsTest,
+	"LoreCore.LoreArgs.FileUnmergeable",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreFileUnmergeableArgsTest::RunTest(const FString& Parameters)
+{
+	const TArray<FString> Paths = { TEXT("dir/a.uasset"), TEXT("dir") };
+
+	// The decision has no zero value: a fresh instance has chosen none.
+	{
+		const FLoreFileUnmergeableSetArgs     Args;
+		const lore_file_unmergeable_set_args_t Native = Args;
+
+		TestEqual(TEXT("Set: defaults decision to zero"), StaticCast<int32>(Native.decision), 0);
+		TestEqual(TEXT("Set: carries no paths by default"), StaticCast<int32>(Native.paths.count), 0);
+	}
+
+	// The decision rides alongside the owned paths, so both have to survive the conversion.
+	{
+		FLoreFileUnmergeableSetArgs Args;
+		Args.SetPaths(Paths).SetDecision(LORE_UNMERGEABLE_DECISION_MERGEABLE);
+		const lore_file_unmergeable_set_args_t Native = Args;
+
+		TestEqual(TEXT("Set: carries decision"), StaticCast<int32>(Native.decision),
+			StaticCast<int32>(LORE_UNMERGEABLE_DECISION_MERGEABLE));
+		TestEqual(TEXT("Set: keeps the paths"), StaticCast<int32>(Native.paths.count), 2);
+		TestEqual(TEXT("Set: keeps the first path"), FLoreStringView(Native.paths.ptr[0]).ToString(), Paths[0]);
+	}
+
+	{
+		const FLoreFileUnmergeableShowArgs     Args;
+		const lore_file_unmergeable_show_args_t Native = Args;
+
+		TestEqual(TEXT("Show: carries no paths by default"), StaticCast<int32>(Native.paths.count), 0);
+	}
+
+	{
+		FLoreFileUnmergeableShowArgs Args;
+		Args.SetPaths(Paths);
+		const lore_file_unmergeable_show_args_t Native = Args;
+
+		TestEqual(TEXT("Show: keeps the paths"), StaticCast<int32>(Native.paths.count), 2);
+		TestEqual(TEXT("Show: keeps the second path"), FLoreStringView(Native.paths.ptr[1]).ToString(), Paths[1]);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreDiffArgsFileDiffTest,
+	"LoreCore.LoreArgs.DiffFileDiff",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreDiffArgsFileDiffTest::RunTest(const FString& Parameters)
+{
+	{
+		const FLoreBranchDiffArgs     Args;
+		const lore_branch_diff_args_t Native = Args;
+
+		TestEqual(TEXT("Branch: defaults file_diff to zero"), StaticCast<int32>(Native.file_diff), 0);
+		TestEqual(TEXT("Branch: defaults context_lines to zero"), StaticCast<uint32>(Native.context_lines), 0u);
+		TestEqual(TEXT("Branch: defaults ignore_whitespace_eol to zero"), StaticCast<int32>(Native.ignore_whitespace_eol), 0);
+		TestEqual(TEXT("Branch: defaults ignore_whitespace_inline to zero"), StaticCast<int32>(Native.ignore_whitespace_inline), 0);
+	}
+
+	// One whitespace flag alone, so a setter wired to its sibling would set the wrong one.
+	{
+		FLoreBranchDiffArgs Args;
+		Args.SetSource(TEXT("feature")).SetFileDiff(true).SetContextLines(7u).SetIgnoreWhitespaceEol(true);
+		const lore_branch_diff_args_t Native = Args;
+
+		TestEqual(TEXT("Branch: carries file_diff"), StaticCast<int32>(Native.file_diff), 1);
+		TestEqual(TEXT("Branch: carries context_lines"), StaticCast<uint32>(Native.context_lines), 7u);
+		TestEqual(TEXT("Branch: carries ignore_whitespace_eol"), StaticCast<int32>(Native.ignore_whitespace_eol), 1);
+		TestEqual(TEXT("Branch: leaves ignore_whitespace_inline alone"), StaticCast<int32>(Native.ignore_whitespace_inline), 0);
+		TestEqual(TEXT("Branch: keeps source"), FLoreStringView(Native.source).ToString(), FString(TEXT("feature")));
+	}
+
+	{
+		const FLoreRevisionDiffArgs     Args;
+		const lore_revision_diff_args_t Native = Args;
+
+		TestEqual(TEXT("Revision: defaults file_diff to zero"), StaticCast<int32>(Native.file_diff), 0);
+		TestEqual(TEXT("Revision: defaults context_lines to zero"), StaticCast<uint32>(Native.context_lines), 0u);
+	}
+
+	// Revision diff args gained a value block, so its strings have to survive alongside it.
+	{
+		FLoreRevisionDiffArgs Args;
+		Args.SetRevisionSource(TEXT("1")).SetFileDiff(true).SetContextLines(5u).SetIgnoreWhitespaceInline(true);
+		const lore_revision_diff_args_t Native = Args;
+
+		TestEqual(TEXT("Revision: carries file_diff"), StaticCast<int32>(Native.file_diff), 1);
+		TestEqual(TEXT("Revision: carries context_lines"), StaticCast<uint32>(Native.context_lines), 5u);
+		TestEqual(TEXT("Revision: carries ignore_whitespace_inline"), StaticCast<int32>(Native.ignore_whitespace_inline), 1);
+		TestEqual(TEXT("Revision: leaves ignore_whitespace_eol alone"), StaticCast<int32>(Native.ignore_whitespace_eol), 0);
+		TestEqual(TEXT("Revision: keeps revision_source"), FLoreStringView(Native.revision_source).ToString(), FString(TEXT("1")));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FLoreRevisionInfoArgsRepositoryTest,
+	"LoreCore.LoreArgs.RevisionInfoRepository",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLoreRevisionInfoArgsRepositoryTest::RunTest(const FString& Parameters)
+{
+	// Zero reads this instance's repository.
+	{
+		const FLoreRevisionInfoArgs     Args;
+		const lore_revision_info_args_t Native = Args;
+
+		TestTrue(TEXT("Defaults repository to zero"),
+			FLorePartition(TConstArrayView<uint8>(Native.repository.data, FLorePartition::NumBytes)) == FLorePartition());
+	}
+
+	{
+		const FLorePartition Repository(TEXT("00112233445566778899aabbccddeeff"));
+
+		FLoreRevisionInfoArgs Args;
+		Args.SetRevision(TEXT("main")).SetRepository(Repository).SetDelta(true);
+		const lore_revision_info_args_t Native = Args;
+
+		TestTrue(TEXT("Carries repository"),
+			FLorePartition(TConstArrayView<uint8>(Native.repository.data, FLorePartition::NumBytes)) == Repository);
+		TestEqual(TEXT("Keeps revision"), FLoreStringView(Native.revision).ToString(), FString(TEXT("main")));
+		TestEqual(TEXT("Keeps delta"), StaticCast<int32>(Native.delta), 1);
+	}
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

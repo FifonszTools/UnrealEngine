@@ -1475,6 +1475,24 @@ public:
 	 */
 	bool IsStale() const { return Payload && Payload->stale != 0; }
 
+	/**
+	 * The VFS that serves the instance's working tree. Its values aren't those of lore_vfs_type_t. A
+	 * falsy view answers unknown.
+	 */
+	lore_repository_instance_vfs_t GetVfsType() const
+	{
+		return Payload ? Payload->vfs_type : LORE_REPOSITORY_INSTANCE_VFS_UNKNOWN;
+	}
+
+	/**
+	 * Whether the instance is mounted. Only the Lore service keeps a record of mounts, so another
+	 * process reports a virtual instance as unknown. A falsy view answers unknown.
+	 */
+	lore_repository_instance_mount_state_t GetMountState() const
+	{
+		return Payload ? Payload->mount_state : LORE_REPOSITORY_INSTANCE_MOUNT_STATE_UNKNOWN;
+	}
+
 private:
 	const lore_repository_instance_event_data_t* Payload = nullptr;
 };
@@ -3077,10 +3095,7 @@ private:
 
 /**
  * A borrowed, read-only view over the payload of one LORE_EVENT_LINK_ENTRY event: one link in a
- * repository, of which Lore emits one per link.
- *
- * Carries the branch identifier rather than its name, so listing links costs no branch metadata
- * reads; a caller that wants the name resolves it.
+ * repository, of which Lore emits one per link, and the branch it reads.
  */
 class FLoreLinkEntryEventDataView
 {
@@ -3144,6 +3159,12 @@ public:
 
 	/** The link flags, as Lore gives them. */
 	uint32 GetFlags() const { return Payload ? Payload->flags : 0u; }
+
+	/** The name of GetBranch() in the linked repository, empty where it cannot be read. */
+	FLoreStringView GetBranchName() const
+	{
+		return Payload ? FLoreStringView(Payload->branch_name) : FLoreStringView();
+	}
 
 private:
 	const lore_link_entry_event_data_t* Payload = nullptr;
@@ -3774,7 +3795,9 @@ private:
 
 /**
  * A borrowed, read-only view over the payload of one LORE_EVENT_BRANCH_ARCHIVE event: the branch that
- * was archived.
+ * was archived, or on a dry run would be, and where the archive reaches it.
+ *
+ * Lore emits it once the local archive succeeds, even where the remote then fails.
  */
 class FLoreBranchArchiveEventDataView
 {
@@ -3792,6 +3815,12 @@ public:
 	{
 		return Payload ? FLoreStringView(Payload->name) : FLoreStringView();
 	}
+
+	/** Whether the archive changes the branch's names in the local store. */
+	bool IsLocal() const { return Payload && Payload->local != 0; }
+
+	/** Whether the remote accepted the archive of the branch, or on a dry run holds the branch live. */
+	bool IsRemote() const { return Payload && Payload->remote != 0; }
 
 private:
 	const lore_branch_archive_event_data_t* Payload = nullptr;
@@ -5849,7 +5878,10 @@ public:
 
 	constexpr explicit operator bool() const { return Payload != nullptr; }
 
-	/** The path, as Lore gives it: relative to the repository root. */
+	/**
+	 * The path, as Lore gives it: relative to the repository root, spelled as its tree holds it, or
+	 * as requested inside a link.
+	 */
 	FLoreStringView GetPath() const
 	{
 		return Payload ? FLoreStringView(Payload->path) : FLoreStringView();
@@ -5903,6 +5935,31 @@ public:
 
 	/** Size once filters are applied, in bytes. */
 	uint64 GetFilterSize() const { return Payload ? Payload->filter_size : 0ull; }
+
+	/** The mount of the innermost link the entry is in or is, empty outside a link. */
+	FLoreStringView GetLinkPath() const
+	{
+		return Payload ? FLoreStringView(Payload->link_path) : FLoreStringView();
+	}
+
+	/** The repository that link mounts, zero outside a link. */
+	FLoreRepositoryId GetLinkRepository() const
+	{
+		return Payload
+			? FLoreRepositoryId(TConstArrayView<uint8>(Payload->link_repository.data, FLoreRepositoryId::NumBytes))
+			: FLoreRepositoryId();
+	}
+
+	/**
+	 * The revision that link pins in the tree the entry is read from, the staged tree for an added
+	 * entry; zero outside a link.
+	 */
+	FLoreHash GetLinkRevision() const
+	{
+		return Payload
+			? FLoreHash(TConstArrayView<uint8>(Payload->link_revision.data, FLoreHash::NumBytes))
+			: FLoreHash();
+	}
 
 private:
 	const lore_file_info_event_data_t* Payload = nullptr;
@@ -6467,6 +6524,46 @@ public:
 
 private:
 	const lore_file_unstage_file_event_data_t* Payload = nullptr;
+};
+
+/**
+ * A borrowed, read-only view over the payload of one LORE_EVENT_FILE_UNMERGEABLE event: one file's
+ * unmergeability in the staged revision, and what decided it. For a file a set gave a decision, the
+ * state the set leaves.
+ */
+class FLoreFileUnmergeableEventDataView
+{
+public:
+	constexpr FLoreFileUnmergeableEventDataView() = default;
+
+	constexpr explicit FLoreFileUnmergeableEventDataView(
+		const lore_file_unmergeable_event_data_t& InPayload)
+		: Payload(&InPayload)
+	{
+	}
+
+	constexpr explicit operator bool() const { return Payload != nullptr; }
+
+	/** The path, as Lore gives it: relative to the repository root. */
+	FLoreStringView GetPath() const
+	{
+		return Payload ? FLoreStringView(Payload->path) : FLoreStringView();
+	}
+
+	/**
+	 * Whether the file is unmergeable. False where it is mergeable, and where GetSource() says the
+	 * extension list the file is left to can't be read.
+	 */
+	bool IsUnmergeable() const { return Payload && Payload->unmergeable != 0; }
+
+	/** What decided it. A falsy view answers neither: mergeable. */
+	lore_unmergeable_source_t GetSource() const
+	{
+		return Payload ? Payload->source : LORE_UNMERGEABLE_SOURCE_NEITHER;
+	}
+
+private:
+	const lore_file_unmergeable_event_data_t* Payload = nullptr;
 };
 
 /**
@@ -9647,6 +9744,44 @@ private:
 };
 
 /**
+ * A borrowed, read-only view over the payload of one LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED
+ * event: the repository's new and previous names, and who renamed it.
+ */
+class FLoreNotificationRepositoryRenamedEventDataView
+{
+public:
+	constexpr FLoreNotificationRepositoryRenamedEventDataView() = default;
+
+	constexpr explicit FLoreNotificationRepositoryRenamedEventDataView(
+		const lore_notification_repository_renamed_event_data_t& InPayload)
+		: Payload(&InPayload)
+	{
+	}
+
+	constexpr explicit operator bool() const { return Payload != nullptr; }
+
+	/** The repository's name after the rename. */
+	FLoreStringView GetName() const
+	{
+		return Payload ? FLoreStringView(Payload->name) : FLoreStringView();
+	}
+
+	/** The repository's name before the rename. Empty when the rename found the new name already in place. */
+	FLoreStringView GetPreviousName() const
+	{
+		return Payload ? FLoreStringView(Payload->previous_name) : FLoreStringView();
+	}
+
+	FLoreStringView GetUserId() const
+	{
+		return Payload ? FLoreStringView(Payload->user_id) : FLoreStringView();
+	}
+
+private:
+	const lore_notification_repository_renamed_event_data_t* Payload = nullptr;
+};
+
+/**
  * A borrowed, read-only view over the payload of one LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED event:
  * the resources that were unlocked, and who unlocked them.
  */
@@ -11338,6 +11473,13 @@ public:
 			: FLoreFileUnstageFileEventDataView();
 	}
 
+	FLoreFileUnmergeableEventDataView AsFileUnmergeable() const
+	{
+		return GetTag() == LORE_EVENT_FILE_UNMERGEABLE
+			? FLoreFileUnmergeableEventDataView(Event->file_unmergeable)
+			: FLoreFileUnmergeableEventDataView();
+	}
+
 	FLoreFileWriteEventDataView AsFileWrite() const
 	{
 		return GetTag() == LORE_EVENT_FILE_WRITE
@@ -12215,6 +12357,13 @@ public:
 		return GetTag() == LORE_EVENT_NOTIFICATION_BRANCH_PUSHED
 			? FLoreNotificationBranchPushedEventDataView(Event->notification_branch_pushed)
 			: FLoreNotificationBranchPushedEventDataView();
+	}
+
+	FLoreNotificationRepositoryRenamedEventDataView AsNotificationRepositoryRenamed() const
+	{
+		return GetTag() == LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED
+			? FLoreNotificationRepositoryRenamedEventDataView(Event->notification_repository_renamed)
+			: FLoreNotificationRepositoryRenamedEventDataView();
 	}
 
 	FLoreNotificationResourceLockedEventDataView AsNotificationResourceLocked() const

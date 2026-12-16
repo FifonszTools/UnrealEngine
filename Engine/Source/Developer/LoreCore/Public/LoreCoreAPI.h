@@ -280,12 +280,13 @@ LORECORE_API FLoreFuture LoreBranchCreateAsync(
  * Lore emits one of [LORE_EVENT_BRANCH_DIFF_BEGIN | LORE_EVENT_BRANCH_DIFF_CHANGE_BEGIN |
  * LORE_EVENT_BRANCH_DIFF_CHANGE | LORE_EVENT_BRANCH_DIFF_CHANGE_END |
  * LORE_EVENT_BRANCH_DIFF_CONFLICT_BEGIN | LORE_EVENT_BRANCH_DIFF_CONFLICT |
- * LORE_EVENT_BRANCH_DIFF_CONFLICT_END | LORE_EVENT_BRANCH_DIFF_END]
+ * LORE_EVENT_BRANCH_DIFF_CONFLICT_END | LORE_EVENT_BRANCH_DIFF_END | LORE_EVENT_FILE_DIFF]
  * Read them from the callback with FLoreEventView::[AsBranchDiffBegin() |
  * AsBranchDiffChangeBegin() | AsBranchDiffChange() | AsBranchDiffChangeEnd() |
  * AsBranchDiffConflictBegin() | AsBranchDiffConflict() | AsBranchDiffConflictEnd() |
- * AsBranchDiffEnd()].
- * The change and conflict events arrive once per differing file.
+ * AsBranchDiffEnd() | AsFileDiff()].
+ * The change and conflict events arrive once per differing file. The file diff event follows a
+ * file's change or conflict event with its patch, when the args set file diff and the file has one.
  *
  * The callback is invoked on the calling thread, once per event, in arrival order, before this
  * function returns.
@@ -1522,6 +1523,69 @@ LORECORE_API FLoreFuture LoreFileStageMoveAsync(
 	ELoreCompletionThread CompletionThread = ELoreCompletionThread::WorkerThread);
 
 /**
+ * Gives files an unmergeability decision and stages them, blocking until the operation finishes.
+ *
+ * A path naming a directory stands for every file below it in the staged revision, except the files
+ * below a link's mount. Nothing on disk changes; the next commit records the decision. A path the
+ * call refuses fails it with LORE_ERROR_CODE_INVALID_ARGUMENTS before any event, and nothing is
+ * staged.
+ *
+ * Lore emits LORE_EVENT_FILE_UNMERGEABLE
+ * Read them from the callback with FLoreEventView::AsFileUnmergeable().
+ * The event arrives once per file, with the unmergeability the call leaves it with.
+ *
+ * The callback is invoked on the calling thread, once per event, in arrival order, before this
+ * function returns.
+ */
+LORECORE_API FLoreResult LoreFileUnmergeableSet(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableSetArgs& Args,
+	const FLoreEventCallbackConfig& Callback);
+
+/**
+ * The non-blocking form of LoreFileUnmergeableSet, over the same arguments and events.
+ *
+ * The callback is invoked on a Lore worker thread, once per event, in arrival order, and may run
+ * before this function returns. The future is fulfilled on CompletionThread once END arrives.
+ */
+LORECORE_API FLoreFuture LoreFileUnmergeableSetAsync(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableSetArgs& Args,
+	FLoreEventCallbackConfig Callback,
+	ELoreCompletionThread CompletionThread = ELoreCompletionThread::WorkerThread);
+
+/**
+ * Reports whether files are unmergeable in the staged revision, and what decided it, blocking until
+ * the operation finishes. Changes nothing.
+ *
+ * A file's own decision wins; a file that carries none is decided by the repository's extension
+ * list, which reports LORE_UNMERGEABLE_SOURCE_LIST_UNAVAILABLE where it can't be read.
+ *
+ * Lore emits LORE_EVENT_FILE_UNMERGEABLE
+ * Read them from the callback with FLoreEventView::AsFileUnmergeable().
+ * The event arrives once per file.
+ *
+ * The callback is invoked on the calling thread, once per event, in arrival order, before this
+ * function returns.
+ */
+LORECORE_API FLoreResult LoreFileUnmergeableShow(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableShowArgs& Args,
+	const FLoreEventCallbackConfig& Callback);
+
+/**
+ * The non-blocking form of LoreFileUnmergeableShow, over the same arguments and events.
+ *
+ * The callback is invoked on a Lore worker thread, once per event, in arrival order, and may run
+ * before this function returns. The future is fulfilled on CompletionThread once END arrives.
+ */
+LORECORE_API FLoreFuture LoreFileUnmergeableShowAsync(
+	const FLoreGlobalArgs& Globals,
+	const FLoreFileUnmergeableShowArgs& Args,
+	FLoreEventCallbackConfig Callback,
+	ELoreCompletionThread CompletionThread = ELoreCompletionThread::WorkerThread);
+
+/**
  * Removes files from the staging area without discarding local changes, blocking until the
  * operation finishes.
  *
@@ -1940,11 +2004,15 @@ LORECORE_API FLoreFuture LoreLockFileStatusAsync(
  *
  * Lore emits one of [LORE_EVENT_NOTIFICATION_SUBSCRIBED | LORE_EVENT_NOTIFICATION_BRANCH_CREATED |
  * LORE_EVENT_NOTIFICATION_BRANCH_DELETED | LORE_EVENT_NOTIFICATION_BRANCH_PUSHED |
- * LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED | LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED]
+ * LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED | LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED |
+ * LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED]
  * Read them from the callback with FLoreEventView::[AsNotificationSubscribed() |
  * AsNotificationBranchCreated() | AsNotificationBranchDeleted() | AsNotificationBranchPushed() |
- * AsNotificationResourceLocked() | AsNotificationResourceUnlocked()].
+ * AsNotificationResourceLocked() | AsNotificationResourceUnlocked() |
+ * AsNotificationRepositoryRenamed()].
  * The subscribed event arrives once, the rest keep arriving for as long as the subscription lives.
+ * Cancelling the call's token once the subscription is in place ends it, as LoreNotificationUnsubscribe
+ * does.
  *
  * The callback is invoked on the calling thread, once per event, in arrival order, before this
  * function returns. This blocks for as long as the subscription lives.
@@ -2770,10 +2838,12 @@ LORECORE_API FLoreFuture LoreRevisionCommitAsync(
 /**
  * Reports the files that differ between two revisions, blocking until the operation finishes.
  *
- * Lore emits one of [LORE_EVENT_REVISION_DIFF_FILE | LORE_EVENT_REVISION_RESOLVE]
- * Read them from the callback with FLoreEventView::[AsRevisionDiffFile() | AsRevisionResolve()].
+ * Lore emits one of [LORE_EVENT_REVISION_DIFF_FILE | LORE_EVENT_REVISION_RESOLVE | LORE_EVENT_FILE_DIFF]
+ * Read them from the callback with FLoreEventView::[AsRevisionDiffFile() | AsRevisionResolve() |
+ * AsFileDiff()].
  * The file event arrives once per differing file, and the resolve event only when a partial or
- * numbered revision reference had to be resolved.
+ * numbered revision reference had to be resolved. The file diff event follows a file's event with
+ * its patch, when the args set file diff and the file has one.
  *
  * The callback is invoked on the calling thread, once per event, in arrival order, before this
  * function returns.
@@ -4955,4 +5025,32 @@ LORECORE_API int32 LoreSetCompressionMode(lore_compression_mode_t Mode);
  * state rather than running an operation. Empty when Lorelib is unavailable.
  */
 LORECORE_API FString LoreUserDirectory();
+
+/**
+ * Creates a cancel token, to set on the globals of one or more calls with
+ * FLoreGlobalArgs::SetCancelToken() and cancel them with LoreCancel(). Destroy it with
+ * LoreCancelTokenDestroy().
+ *
+ * Returns zero, which is never a token, once lore_shutdown has ended the library, when no more
+ * tokens can be created, and when Lorelib is unavailable.
+ */
+LORECORE_API lore_cancel_token_t LoreCancelTokenCreate();
+
+/**
+ * Asks every call that carries the token to stop, and returns at once without waiting for any.
+ *
+ * A cancelled call stops where stopping is safe and completes with LORE_ERROR_CODE_CANCELLED, unless
+ * its reference in lore.h says it does not take a cancel. The token stays cancelled. Callable from
+ * any thread, more than once, and from inside an event callback. Does nothing for zero, for a value
+ * that names no token, and when Lorelib is unavailable.
+ */
+LORECORE_API void LoreCancel(lore_cancel_token_t Token);
+
+/**
+ * Destroys the token. Calls that carry it run on and can no longer be cancelled with it: cancel it
+ * first for them to stop. Lore can hand out a destroyed handle again, so never cancel or pass a
+ * token once destroyed. Does nothing for zero, for a value that names no token, and when Lorelib is
+ * unavailable.
+ */
+LORECORE_API void LoreCancelTokenDestroy(lore_cancel_token_t Token);
 } // namespace LoreCore
