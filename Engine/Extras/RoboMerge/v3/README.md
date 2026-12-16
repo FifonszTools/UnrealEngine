@@ -117,6 +117,7 @@ for both node and edge.
 |`excludeDescriptions`      |e |            | |Skip changes that contain these patterns in their description| |
 |`ignoreBranchspecs`        |e |            | |Where branchspecs specified, ignore for this edge| |
 |`incognitoMode`            |e |`false`     | |Terse description in committed changelists| |
+|`incognitoStripLines`      |ne|`[]`        | |Regexes (case-insensitive): an incognito edge drops source description lines matching any|A node's list applies to all its edges. `ROBO_INCOGNITO_STRIP_LINES` (a JSON list) adds patterns for every incognito edge|
 |`initialCL`                |e |            | |First run only: which CL start _after_   | |
 |`isDefaultBot`             |e |`false`     | |Run plain #robomerge commands? Should be `false` for streams monitored by multiple bots| |
 |`lastGoodCLPath`           |e |            | |'Gate' file to read to find CIS-approved CL| |
