@@ -428,7 +428,7 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 	}
 
 	PerLightCacheEntry->UpdateLocal(
-		FVirtualShadowMapPerLightCacheEntry::FLocalLightCacheKey { ProjectedShadowInitializer.WorldToLight, ProjectedShadowInitializer.PreShadowTranslation, bIsDistantLight },
+		FVirtualShadowMapPerLightCacheEntry::FLocalLightCacheKey { ProjectedShadowInitializer.WorldToLight, ProjectedShadowInitializer.PreShadowTranslation, ProjectedShadowInitializer.Scales, ProjectedShadowInitializer.MaxDistanceToCastInLightW, ProjectedShadowInitializer.MinLightW, bIsDistantLight },
 		LightSceneProxy->GetOrigin(),
 		LightSceneProxy->GetRadius(),
 		bForceInvalidate,

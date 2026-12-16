@@ -152,6 +152,10 @@ public:
 
 		FMatrix WorldToLight;
 		FVector PreShadowTranslation;
+		// Footprint (cone, radius, depth range): in-place changes must invalidate.
+		FVector2D Scales = FVector2D::ZeroVector;
+		float MaxDistanceToCastInLightW = 0.0f;
+		float MinLightW = 0.0f;
 		bool bIsDistantLight = false;
 	};
 
