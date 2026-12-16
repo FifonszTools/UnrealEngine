@@ -18,6 +18,7 @@ const worker = (sent: PageToWorker[]): WorkerLike => ({ scriptURL: SCOPE + "sw.j
 function setup(opts: { controlled: boolean; registrations: string[]; unregister?: Promise<boolean> }) {
   const sent: PageToWorker[] = [];
   const unregistered: string[] = [];
+  const registered: { url: string; type: string }[] = [];
   const listeners: Record<string, ((e: { data?: unknown }) => void)[]> = {};
   let controller: WorkerLike | null = opts.controlled ? worker(sent) : null;
   const registrations: RegistrationLike[] = opts.registrations.map((scope) => ({
@@ -33,7 +34,10 @@ function setup(opts: { controlled: boolean; registrations: string[]; unregister?
       get controller() {
         return controller;
       },
-      register: async () => registrations[0] ?? { scope: SCOPE, active: null, unregister: async () => true },
+      register: async (url, options) => {
+        registered.push({ url, type: options.type });
+        return registrations[0] ?? { scope: SCOPE, active: null, unregister: async () => true };
+      },
       getRegistrations: async () => registrations,
       addEventListener: (type, l) => {
         (listeners[type] ??= []).push(l);
@@ -50,6 +54,7 @@ function setup(opts: { controlled: boolean; registrations: string[]; unregister?
     host,
     sent,
     unregistered,
+    registered,
     emit,
     take: () => {
       controller = worker(sent);
@@ -83,6 +88,12 @@ test("a hard reload asks the active worker to claim the page", async () => {
   assert.deepEqual(s.sent, [{ type: "claim" }]);
   s.take();
   assert.ok(await control);
+});
+
+test("the worker is registered as a classic script, which the browser fetches with the site's cookies", async () => {
+  const s = setup({ controlled: true, registrations: [SCOPE] });
+  await takeControl(s.host, true);
+  assert.deepEqual(s.registered, [{ url: "sw.js?isolate=1", type: "classic" }]);
 });
 
 test("the isolation fallback registers the worker with its query", () => {

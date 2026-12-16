@@ -124,7 +124,8 @@ public class WasmPlatform : Platform
 		DirectoryReference Platform = DirectoryReference.Combine(Unreal.EngineDirectory, "Platforms", "Wasm");
 		DirectoryReference Web = DirectoryReference.Combine(Platform, "Build", "Web");
 		DirectoryReference Emitted = DirectoryReference.Combine(SC.ProjectRoot, "Intermediate", "Wasm", "Web");
-		EmitPageScripts(Platform, Web, Emitted);
+		DirectoryReference WorkerModules = DirectoryReference.Combine(SC.ProjectRoot, "Intermediate", "Wasm", "WorkerModules");
+		EmitPageScripts(Platform, Web, Emitted, WorkerModules);
 		foreach (FileReference Script in DirectoryReference.EnumerateFiles(Emitted, "*.js", SearchOption.AllDirectories))
 		{
 			SC.StageFile(StagedFileType.NonUFS, Script, new StagedFileReference(Script.MakeRelativeTo(Emitted).Replace('\\', '/')));
@@ -341,8 +342,9 @@ public class WasmPlatform : Platform
 	/// <summary>
 	/// Runs tsc once per target: the page and the service worker type-check against different libraries (DOM, WebWorker).
 	/// tsc is the platform's pinned package: UE_WASM_NODE_MODULES, else Engine/Platforms/Wasm/node_modules.
+	/// The worker's modules are then joined into a classic sw.js: a module worker is fetched without cookies (uewasm classic-worker).
 	/// </summary>
-	static void EmitPageScripts(DirectoryReference Platform, DirectoryReference Web, DirectoryReference Emitted)
+	static void EmitPageScripts(DirectoryReference Platform, DirectoryReference Web, DirectoryReference Emitted, DirectoryReference WorkerModules)
 	{
 		var NodeModules = Environment.GetEnvironmentVariable("UE_WASM_NODE_MODULES");
 		DirectoryReference Modules = String.IsNullOrWhiteSpace(NodeModules) ? DirectoryReference.Combine(Platform, "node_modules") : new DirectoryReference(NodeModules);
@@ -353,19 +355,29 @@ public class WasmPlatform : Platform
 		}
 
 		// A module removed from Build/Web must not stay in the stage
-		if (DirectoryReference.Exists(Emitted))
+		foreach (DirectoryReference Folder in new[] { Emitted, WorkerModules })
 		{
-			DirectoryReference.Delete(Emitted, true);
+			if (DirectoryReference.Exists(Folder))
+			{
+				DirectoryReference.Delete(Folder, true);
+			}
 		}
-		foreach (string Target in new[] { "page", "service-worker" })
+		foreach ((string Target, DirectoryReference OutDir) in new[] { ("page", Emitted), ("service-worker", WorkerModules) })
 		{
 			FileReference Project = FileReference.Combine(Web, Target, "tsconfig.json");
-			string Arguments = $"\"{Tsc}\" -p \"{Project}\" --noEmit false --rootDir \"{Web}\" --outDir \"{Emitted}\"";
+			string Arguments = $"\"{Tsc}\" -p \"{Project}\" --noEmit false --rootDir \"{Web}\" --outDir \"{OutDir}\"";
 			IProcessResult Result = Run(NodeExe(), Arguments, null, ERunOptions.Default);
 			if (Result.ExitCode != 0)
 			{
 				throw new AutomationException("Wasm: tsc failed on Build/Web/{0} (exit code {1}); Build/Tests/gates.py shows the same errors", Target, Result.ExitCode);
 			}
+		}
+
+		FileReference Worker = FileReference.Combine(Emitted, "sw.js");
+		IProcessResult Linked = RunUewasm($"classic-worker --entry \"{FileReference.Combine(WorkerModules, "sw.js")}\" --out \"{Worker}\"", ERunOptions.Default);
+		if (Linked.ExitCode != 0)
+		{
+			throw new AutomationException("Wasm: uewasm classic-worker failed on Build/Web/sw.ts (exit code {0})", Linked.ExitCode);
 		}
 	}
 

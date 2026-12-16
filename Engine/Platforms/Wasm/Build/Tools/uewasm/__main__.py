@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from uewasm import contract_gen
+from uewasm import classic_worker, contract_gen
 from uewasm.relay import cli as relay_cli
 from uewasm.serve import cli as serve_cli
 from uewasm.stage import cli as stage_cli
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     contract.add_argument("--check", action="store_true", help="fail if the generated file is out of date")
     contract.set_defaults(run=_contract)
 
-    for command in (serve_cli, relay_cli, symbols_cli, stage_cli):
+    for command in (serve_cli, relay_cli, symbols_cli, stage_cli, classic_worker):
         command.add_command(commands)
 
     args = parser.parse_args(argv)

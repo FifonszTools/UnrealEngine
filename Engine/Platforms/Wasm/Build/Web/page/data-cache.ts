@@ -14,7 +14,7 @@ export interface RegistrationLike {
 }
 export interface WorkerContainerLike {
   readonly controller: WorkerLike | null;
-  register(url: string, options: { type: "module" }): Promise<RegistrationLike>;
+  register(url: string, options: { type: "classic" }): Promise<RegistrationLike>;
   getRegistrations(): Promise<readonly RegistrationLike[]>;
   addEventListener(type: "message" | "controllerchange", listener: (event: { data?: unknown }) => void): void;
 }
@@ -72,7 +72,8 @@ const current = (container: WorkerContainerLike): WorkerLike | null => container
 
 /** Registers the worker and waits until it controls this load. Returns the controller, or null for an uncached load. */
 export async function takeControl(host: DataCacheHost, isolate: boolean): Promise<WorkerLike | null> {
-  const registration = await host.container.register(workerUrl(isolate), { type: "module" });
+  // A module worker script is fetched without cookies, so a host that signs visitors in by cookie refuses it.
+  const registration = await host.container.register(workerUrl(isolate), { type: "classic" });
   if (host.container.controller) return host.container.controller;
   const active = registration.active;
   await new Promise<void>((resolve) => {
