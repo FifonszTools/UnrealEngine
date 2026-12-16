@@ -147,6 +147,32 @@ static TArray<uint32> GetUnrecordedSavedValues(const TOptional<FEntityMetaDataCo
 	return Field != nullptr ? *Field->ContainerPtrToValuePtr<TArray<uint32>>(&InHeader.GetValue()) : TArray<uint32>();
 }
 
+/**
+ * The classes InComponentLevel's package saves, as its export table names them: the component, saved as InComponentName (of InComponentClass),
+ * and the subobject of every header entry, at the entry's subobject name chain under the component, of the entry's class. A level that saves a
+ * subobject reference (such as the mesh component's Mesh, saved by a level overridden whole) decodes only with its subobject's class known.
+ */
+static FEntityMetaDataExportClasses MakeExportClassesOf(const UClass& InComponentClass, FName InComponentName, const Record::FComponentLevel& InComponentLevel)
+{
+	FEntityMetaDataExportClasses ExportClasses;
+	ExportClasses.ClassesByExportKey.Add(FEntityMetaDataExportClasses::MakeExportKey({ InComponentName }), FSoftClassPath(&InComponentClass));
+	if (const FEntityMetaDataComponentHeader* Header = InComponentLevel.Header.GetPtrOrNull())
+	{
+		for (const TPair<FEntityMetaDataRecordPath, FEntityMetaDataSavedComponentSubObjectEntry>& Pair : Header->SubObjects)
+		{
+			const FSoftClassPath* Class = Header->FindSubObjectClassPath(Pair.Key);
+			if (Class == nullptr || Pair.Value.SubObjectNameChain.IsEmpty())
+			{
+				continue;
+			}
+			TArray<FName> Names = { InComponentName };
+			Names.Append(Pair.Value.SubObjectNameChain);
+			ExportClasses.ClassesByExportKey.Add(FEntityMetaDataExportClasses::MakeExportKey(Names), *Class);
+		}
+	}
+	return ExportClasses;
+}
+
 /** A property redirect on InClass, built the way FProperty::FindRedirectedPropertyName looks it up. */
 static FCoreRedirect MakePropertyRedirect(const UClass& InClass, FName InOldName, FName InNewName)
 {
@@ -754,7 +780,15 @@ bool FEntityMetaDataRecordRulesChangeTest::RunTest(const FString& Parameters)
 			const UE::EntityMetaData::Record::FComponentLevel* NewDefaults = UE::EntityMetaData::Record::GetDefaultsLevel(*MeshClass);
 			UTEST_NOT_NULL("Overridden whole, bool recorded: the mesh class has generated structs", NewDefaults);
 			UE::EntityMetaData::Record::FComponentLevel DecodedLevel;
-			if (TestTrue(TEXT("Overridden whole, bool recorded: the level resolves"), DecodeComponentLevel(*MeshClass, WholeHeaderBytes, WholePayloadBytes, *NewDefaults, FEntityMetaDataExportClasses(), NAME_None, UE::EntityMetaData::Record::EInheritedSubObjectClasses::FromParentLevel, RecordTables.Tables, DecodedLevel)))
+			// The level saves every property, the Mesh subobject reference too: its package exports that subobject
+			const FEntityMetaDataExportClasses WholeExportClasses = MakeExportClassesOf(*MeshClass, NAME_None, WholeLevel);
+			FString DecodeError;
+			const bool bWholeDecoded = DecodeComponentLevel(*MeshClass, WholeHeaderBytes, WholePayloadBytes, *NewDefaults, WholeExportClasses, NAME_None, UE::EntityMetaData::Record::EInheritedSubObjectClasses::FromParentLevel, RecordTables.Tables, DecodedLevel, &DecodeError);
+			if (!bWholeDecoded)
+			{
+				AddError(FString::Printf(TEXT("Overridden whole, bool recorded: the level does not resolve: %s"), *DecodeError));
+			}
+			else
 			{
 				TestTrue(TEXT("Overridden whole, bool recorded: the level is stale"), HasValuesRecordedSinceSaved(*MeshClass, DecodedLevel.Header.GetPtrOrNull()));
 			}
