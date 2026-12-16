@@ -667,7 +667,7 @@ bool FIKRigBatchRetargetAdditiveSettingsTest::RunTest(const FString& Parameters)
 	FScopedNonTransientTargetMesh NonTransientTarget(Fixture.Target.Mesh.Get());
 
 	// The batch clears the additive settings of the copy before it retargets it, and restores them after. Both changes
-	// wait for the compression in flight, which reads the additive settings.
+	// compress the copy again.
 	TStrongObjectPtr<UAnimSequence> BaseSequence(MakeSequence(Fixture.Source.Skeleton.Get()));
 	TStrongObjectPtr<UAnimSequence> Sequence(MakeSequence(Fixture.Source.Skeleton.Get()));
 	Sequence->SetAdditiveSettings(AAT_LocalSpaceBase, ABPT_AnimFrame, 1, BaseSequence.Get());

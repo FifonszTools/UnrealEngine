@@ -241,6 +241,12 @@ public:
 	EAdditiveAnimationType AdditiveType = AAT_None;
 	bool bIsValidAdditive;
 
+	// The additive settings of the sequence when compression was requested, which the key of the request includes. The
+	// additive bake uses them, because the settings of the sequence can change while the request is in flight (UE-412814).
+	EAdditiveBasePoseType AdditiveBasePoseType = ABPT_None;
+	int32 AdditiveRefFrameIndex = 0;
+	TWeakObjectPtr<const UAnimSequence> WeakAdditiveBaseSequence;
+
 	float ErrorThresholdScale;
 
 	//For Logging
@@ -321,7 +327,16 @@ public:
 	static int32 GUseHighFidelityAdditiveCurveCompression;
 
 protected:
-	ENGINE_API void BakeOutAdditiveIntoRawData(const FFrameRate& SampleRate, TArray<FBoneAnimationTrack>& ResampledTrackData, TArray<FFloatCurve>& FloatCurves);
+	// Whether the additive settings of the request take the base pose from another sequence
+	bool UsesAdditiveBaseSequence() const
+	{
+		return AdditiveBasePoseType == ABPT_AnimScaled || AdditiveBasePoseType == ABPT_AnimFrame;
+	}
+
+	// AdditiveBaseAnimation is the base pose animation of the request, which FetchData resolves one time. It must be valid
+	// when UsesAdditiveBaseSequence() is true, and the bake ignores it otherwise.
+	ENGINE_API void BakeOutAdditiveIntoRawData(const FFrameRate& SampleRate, TArray<FBoneAnimationTrack>& ResampledTrackData, TArray<FFloatCurve>& FloatCurves,
+		const UAnimSequence* AdditiveBaseAnimation);
 	ENGINE_API void ResampleAnimationTrackData(const FFrameRate& SampleRate, TArray<FBoneAnimationTrack>& ResampledTrackData) const;
 
 private:
@@ -340,10 +355,11 @@ namespace UE::Anim::Compression::Private
 
 	/**
 	 * Test-only. Sets a function that FCompressibleAnimData::FetchData calls on the compression worker, after its cancellation
-	 * check and before it reads the additive settings of the sequence, so that a test can hold a worker there.
+	 * check and before it builds the compression input, so that a test can hold a worker there.
 	 * - It runs for every sequence whose request reaches that point, on any compression worker, and can run on several workers
 	 *   at the same time. Compare the sequence with the one the test holds.
-	 * - It runs while the worker holds FGCScopeGuard, so it must not wait for the game thread or for a garbage collection.
+	 * - It runs while the worker holds FGCScopeGuard. A function that waits for the game thread must have a time limit, and
+	 *   the game thread must not start a garbage collection while the function waits.
 	 * - There is one slot: a second call replaces the first function. Pass nullptr to remove it on every exit path of the test.
 	 *   Removing it does not wait for a worker that is already in the function.
 	 */
