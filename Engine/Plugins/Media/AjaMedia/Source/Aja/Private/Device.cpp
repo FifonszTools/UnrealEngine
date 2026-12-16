@@ -1325,6 +1325,10 @@ namespace AJA
 			assert(Card == nullptr);
 
 			Card = NewCNTV2Card(DeviceOption.DeviceIndex);
+			if (Card == nullptr)
+			{
+				return false;
+			}
 
 			//Get the application currently owning the Aja device, if any
 			ULWord   CurrentAppFourCC(AJA_FOURCC('?', '?', '?', '?'));

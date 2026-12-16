@@ -29,6 +29,7 @@
 #include "IMediaEventSink.h"
 #include "IMediaOptions.h"
 #include "ITimeManagementModule.h"
+#include "MediaErrorInfo.h"
 
 #include "Misc/ScopeLock.h"
 #include "RenderCommandFence.h"
@@ -97,6 +98,8 @@ bool FAjaMediaPlayer::Open(const FString& Url, const IMediaOptions* Options)
 	if (!FAja::CanUseAJACard())
 	{
 		UE_LOGF(LogAjaMedia, Warning, "The AjaMediaPlayer can't open URL '%ls' because Aja card cannot be used. Are you in a Commandlet? You may override this behavior by launching with -ForceAjaUsage", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable,
+			TEXT("AJA cards cannot be used in this process (for example a commandlet); launch with -ForceAjaUsage to override.")));
 		return false;
 	}
 
@@ -126,7 +129,9 @@ bool FAjaMediaPlayer::Open(const FString& Url, const IMediaOptions* Options)
 	else
 	{
 		AJA::AJAInputOutputChannelOptions AjaOptions(TEXT("MediaPlayer"), Options->GetMediaOption(AjaMediaOption::PortIndex, (int64)0));
-		return Open_Internal(Url, Options, AjaOptions);
+		// A port that cannot be opened is reported by TickInput, as for an auto-detected open.
+		Open_Internal(Url, Options, AjaOptions);
+		return true;
 	}
 }
 
@@ -252,8 +257,14 @@ void FAjaMediaPlayer::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 		else if (NewState == EMediaState::Error)
 		{
 			EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
-			Close();
 		}
+	}
+
+	// A failed open is closed by the game thread, where the auto-detection callback runs; the movie player's loading thread
+	// ticks media players too. Close leaves the Error state, so this closes once.
+	if (IsInGameThread() && AjaThreadNewState == EMediaState::Error)
+	{
+		Close();
 	}
 
 	if (CurrentState != EMediaState::Playing)
@@ -352,6 +363,12 @@ void FAjaMediaPlayer::OnInitializationCompleted(bool bSucceed)
 	if (bSucceed)
 	{
 		LastFrameDropCount = InputChannel->GetFrameDropCount();
+	}
+	else
+	{
+		const TCHAR* Message = TEXT("The AJA channel could not be initialized: check the device, the port and the video format.");
+		UE_LOGF(LogAjaMedia, Warning, "%ls", Message);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, Message));
 	}
 	AjaThreadNewState = bSucceed ? EMediaState::Playing : EMediaState::Error;
 }
@@ -903,10 +920,12 @@ bool FAjaMediaPlayer::Open_Internal(const FString& Url, const IMediaOptions* Opt
 	if (!InputChannel->Initialize(DeviceOptions, AjaOptions))
 	{
 		UE_LOGF(LogAjaMedia, Warning, "The AJA port couldn't be opened.");
-		CurrentState = EMediaState::Error;
-		AjaThreadNewState = EMediaState::Error;
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, TEXT("The AJA port couldn't be opened.")));
 		delete InputChannel;
 		InputChannel = nullptr;
+		// TickInput reports the failure and closes the player, so the channel is released first.
+		AjaThreadNewState = EMediaState::Error;
+		return false;
 	}
 
 	// Setup our different supported channels based on source settings
@@ -977,10 +996,11 @@ void FAjaMediaPlayer::OpenFromFormatChange(const FPendingFormatChange& FormatCha
 	if (!InputChannel->Initialize(FormatChange.DeviceOptions, AjaOptions))
 	{
 		UE_LOGF(LogAjaMedia, Warning, "The AJA port couldn't be opened.");
-		CurrentState = EMediaState::Error;
-		AjaThreadNewState = EMediaState::Error;
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, TEXT("The AJA port couldn't be opened after the input format changed.")));
 		delete InputChannel;
 		InputChannel = nullptr;
+		AjaThreadNewState = EMediaState::Error;
+		return;
 	}
 
 	// Setup our different supported channels based on source settings
@@ -1057,13 +1077,15 @@ void FAjaMediaPlayer::OnAutoDetected(TArray<FAjaDeviceProvider::FMediaIOConfigur
 	if (!bConfigurationFound)
 	{
 		UE_LOGF(LogAjaMedia, Warning, "No configuration was detected for MediaPlayer.");
-		Close();
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::SourceNotFound, TEXT("The video format of the AJA input could not be detected.")));
+		AjaThreadNewState = EMediaState::Error;
 		return;
 	}
 
-	Open_Internal(Url, Options, AjaOptions);
-
-	NotifyVideoFormatDetected();
+	if (Open_Internal(Url, Options, AjaOptions))
+	{
+		NotifyVideoFormatDetected();
+	}
 }
 
 #if WITH_EDITOR
