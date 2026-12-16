@@ -4,11 +4,11 @@
 #include "Widgets/SAudioToolkitValueControlWidget.h"
 
 #include "Containers/Array.h"
+#include "DataProviders/AudioToolkitValueProvider.h"
 #include "Framework/Application/MenuStack.h"
 #include "Framework/Application/SlateApplication.h"
 #include "InputCoreTypes.h"
 #include "Layout/WidgetPath.h"
-#include "WidgetDataProviders/AudioToolkitValueControlProvider.h"
 #include "Widgets/SAudioToolkitFillWidget.h"
 #include "Widgets/SAudioToolkitValueTextWidget.h"
 #include "Widgets/SBoxPanel.h"
@@ -50,7 +50,7 @@ namespace UE::Audio::WidgetToolkit
 
 		// Created before the derived SetSettings. An injected provider outlives this widget, so
 		// registrations on it survive Slate rebuilds.
-		ValueProvider = InArgs.ValueProvider.IsValid() ? InArgs.ValueProvider : MakeShared<FAudioToolkitValueControlProvider>();
+		ValueProvider = InArgs.ValueProvider.IsValid() ? InArgs.ValueProvider : MakeShared<TAudioToolkitValueProvider<float>>();
 
 		InteractiveWidget = InInteractiveWidget;
 

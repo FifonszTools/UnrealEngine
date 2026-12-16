@@ -52,7 +52,7 @@ namespace UE::Audio::WidgetToolkit
 			// Provider this widget publishes into. Supply one owned by a persistent object (the UMG
 			// wrapper passes its own) so receiver registrations survive Slate rebuilds; when null, the
 			// widget creates its own (standalone convenience).
-			SLATE_ARGUMENT(TSharedPtr<FAudioToolkitValueControlProvider>, ValueProvider)
+			SLATE_ARGUMENT(TSharedPtr<TAudioToolkitValueProvider<float>>, ValueProvider)
 
 			// Fired with the normalized value while the user drags, wheels, or commits text.
 			SLATE_EVENT(FOnAudioToolkitValueControlWidgetValueChanged, OnValueChanged)

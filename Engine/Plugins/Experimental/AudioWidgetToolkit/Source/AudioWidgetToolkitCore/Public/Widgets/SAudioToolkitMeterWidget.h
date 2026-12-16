@@ -27,12 +27,14 @@ class STextBlock;
 
 namespace UE::Audio::WidgetToolkit
 {
-	class FAudioToolkitValueControlProvider;
 	class IAudioToolkitProceduralFill;
 	class SAudioToolkitFillWidget;
 	class SAudioToolkitMeterBarWidget;
 	class SAudioToolkitRulerWidget;
 	class SAudioToolkitValueTextWidget;
+
+	template <typename T>
+	class TAudioToolkitValueProvider;
 
 	// Fired with the channel and its new normalized level when the user commits a typed value into an editable readout.
 	DECLARE_DELEGATE_TwoParams(FOnAudioToolkitMeterValueCommitted, int32 /*InChannelIndex*/, float /*InNormalizedValue*/);
@@ -63,7 +65,7 @@ namespace UE::Audio::WidgetToolkit
 
 			// Provider this widget publishes the first channel's normalized bar position into. Supply one owned by a
 			// persistent object so receiver registrations survive Slate rebuilds; when null, the widget creates its own.
-			SLATE_ARGUMENT(TSharedPtr<FAudioToolkitValueControlProvider>, ValueProvider)
+			SLATE_ARGUMENT(TSharedPtr<TAudioToolkitValueProvider<float>>, ValueProvider)
 
 			// Fired with the channel and its new normalized level when the user commits a typed value into an editable readout.
 			SLATE_EVENT(FOnAudioToolkitMeterValueCommitted, OnValueCommitted)
@@ -212,7 +214,7 @@ namespace UE::Audio::WidgetToolkit
 		// One entry per channel, in channel order.
 		TArray<FChannelWidgets> Channels;
 
-		TSharedPtr<FAudioToolkitValueControlProvider> ValueProvider;
+		TSharedPtr<TAudioToolkitValueProvider<float>> ValueProvider;
 
 		FAudioToolkitMeterWidgetSettings Settings;
 		FAudioToolkitValueControlBehaviorSettingsSlate BehaviorSettings;

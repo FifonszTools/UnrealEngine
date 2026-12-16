@@ -8,6 +8,7 @@
 #include "DataSources/AudioToolkitFixedSampledSequenceView.h"
 #include "DSP/MultithreadedPatching.h"
 #include "HAL/UnrealMemory.h"
+#include "Math/MathFwd.h"
 #include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
@@ -23,9 +24,29 @@ namespace UE::Audio::WidgetToolkit
 		static_assert(!sizeof(DataType), "No TAudioDataChannel form declared for this data type: specialize TAudioDataChannelUsesDefault next to the type, or specialize TAudioDataChannel for non-owning view products.");
 	};
 
-	// A float carries everything it needs, so a copy is safe.
+	// Built-in and Core value types carry everything they need, so a copy is safe.
 	template <>
 	struct TAudioDataChannelUsesDefault<float>
+	{
+	};
+
+	template <>
+	struct TAudioDataChannelUsesDefault<double>
+	{
+	};
+
+	template <>
+	struct TAudioDataChannelUsesDefault<bool>
+	{
+	};
+
+	template <>
+	struct TAudioDataChannelUsesDefault<int32>
+	{
+	};
+
+	template <>
+	struct TAudioDataChannelUsesDefault<FVector2D>
 	{
 	};
 
@@ -34,7 +55,7 @@ namespace UE::Audio::WidgetToolkit
 	 *
 	 * SPSC: at most one provider may call StoreData and exactly one thread may call ReadLatestData.
 	 * A specialization must be visible everywhere the channel is instantiated for its type, or the ODR is violated:
-	 * plugin-owned types specialize in this header; external types define theirs in the header that defines the type.
+	 * plugin-owned and built-in or Core types specialize in this header; other external types define theirs in the header that defines the type.
 	 */
 	template <typename DataType>
 	class TAudioDataChannel

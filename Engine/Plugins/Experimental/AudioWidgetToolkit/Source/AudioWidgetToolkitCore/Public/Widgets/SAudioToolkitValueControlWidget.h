@@ -25,8 +25,10 @@ class STextBlock;
 
 namespace UE::Audio::WidgetToolkit
 {
-	class FAudioToolkitValueControlProvider;
 	class SAudioToolkitFillWidget;
+
+	template <typename T>
+	class TAudioToolkitValueProvider;
 
 	DECLARE_DELEGATE_OneParam(FOnAudioToolkitValueControlWidgetValueChanged, float);
 
@@ -85,7 +87,7 @@ namespace UE::Audio::WidgetToolkit
 			// Provider this widget publishes into. Supply one owned by a persistent object (the UMG
 			// wrapper passes its own) so receiver registrations survive Slate rebuilds; when null, the
 			// widget creates its own (standalone convenience).
-			TSharedPtr<FAudioToolkitValueControlProvider> ValueProvider;
+			TSharedPtr<TAudioToolkitValueProvider<float>> ValueProvider;
 
 			// Owner-driven normalized value. When set it supplies the initial value; when bound it is polled every
 			// frame and applied as a programmatic value, so the owner writes in OnValueChanged and the widget reads it back.
@@ -215,7 +217,7 @@ namespace UE::Audio::WidgetToolkit
 		TSharedPtr<STextBlock> TitleText;
 
 		// Fans the normalized value out to registered receivers (e.g. a meter driven by this control).
-		TSharedPtr<FAudioToolkitValueControlProvider> ValueProvider;
+		TSharedPtr<TAudioToolkitValueProvider<float>> ValueProvider;
 
 		// Owner-driven normalized value; polled in Tick while bound.
 		TAttribute<float> ValueAttribute;

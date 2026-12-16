@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "CoreTypes.h"
+#include "Math/MathFwd.h"
 #include "UObject/NameTypes.h"
 
 namespace UE::Audio::WidgetToolkit
@@ -57,6 +59,54 @@ namespace UE::Audio::WidgetToolkit
 		static FName Get()
 		{
 			static const FName Id(TEXT("AudioWidgetToolkit.Float"));
+
+			return Id;
+		}
+	};
+
+	// Identity for a generic single double value.
+	template <>
+	struct TAudioDataTypeId<double>
+	{
+		static FName Get()
+		{
+			static const FName Id(TEXT("AudioWidgetToolkit.Double"));
+
+			return Id;
+		}
+	};
+
+	// Identity for a generic single bool value.
+	template <>
+	struct TAudioDataTypeId<bool>
+	{
+		static FName Get()
+		{
+			static const FName Id(TEXT("AudioWidgetToolkit.Bool"));
+
+			return Id;
+		}
+	};
+
+	// Identity for a generic single int32 value.
+	template <>
+	struct TAudioDataTypeId<int32>
+	{
+		static FName Get()
+		{
+			static const FName Id(TEXT("AudioWidgetToolkit.Int32"));
+
+			return Id;
+		}
+	};
+
+	// Identity for a generic single FVector2D value.
+	template <>
+	struct TAudioDataTypeId<FVector2D>
+	{
+		static FName Get()
+		{
+			static const FName Id(TEXT("AudioWidgetToolkit.Vector2D"));
 
 			return Id;
 		}

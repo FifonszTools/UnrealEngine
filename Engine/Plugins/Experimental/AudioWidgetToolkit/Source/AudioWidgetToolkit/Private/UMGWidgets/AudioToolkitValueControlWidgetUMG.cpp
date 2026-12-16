@@ -5,9 +5,9 @@
 
 #include "Curves/CurveFloat.h"
 #include "DataProviders/AudioToolkitDataProviderHandle.h"
+#include "DataProviders/AudioToolkitValueProvider.h"
 #include "Utils/AudioToolkitUMGBehaviorHelpers.h"
 #include "Utils/AudioToolkitValueMapper.h"
-#include "WidgetDataProviders/AudioToolkitValueControlProvider.h"
 #include "Widgets/SAudioToolkitValueControlWidget.h"
 
 using namespace UE::Audio::WidgetToolkit;
@@ -178,11 +178,11 @@ UAudioToolkitDataProviderHandle* UAudioToolkitValueControlWidget::GetDataProvide
 	return DataProviderHandle;
 }
 
-TSharedRef<FAudioToolkitValueControlProvider> UAudioToolkitValueControlWidget::GetOrCreateValueProvider()
+TSharedRef<TAudioToolkitValueProvider<float>> UAudioToolkitValueControlWidget::GetOrCreateValueProvider()
 {
 	if (!ValueProvider.IsValid())
 	{
-		ValueProvider = MakeShared<FAudioToolkitValueControlProvider>();
+		ValueProvider = MakeShared<TAudioToolkitValueProvider<float>>();
 	}
 
 	return ValueProvider.ToSharedRef();

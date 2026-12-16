@@ -12,8 +12,10 @@
 
 namespace UE::Audio::WidgetToolkit
 {
-	class FAudioToolkitValueControlProvider;
 	class SAudioToolkitValueControlWidget;
+
+	template <typename T>
+	class TAudioToolkitValueProvider;
 }
 
 class UAudioToolkitDataProviderHandle;
@@ -115,7 +117,7 @@ protected:
 	UE_API void HandleMouseCaptureEnd();
 
 	// The persistent value provider, created on first use and injected into every rebuilt slate widget.
-	UE_API TSharedRef<UE::Audio::WidgetToolkit::FAudioToolkitValueControlProvider> GetOrCreateValueProvider();
+	UE_API TSharedRef<UE::Audio::WidgetToolkit::TAudioToolkitValueProvider<float>> GetOrCreateValueProvider();
 
 	// Dynamic instance wrapping an assigned fill material brush, so parameter changes stay isolated per widget.
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "Material")
@@ -134,7 +136,7 @@ protected:
 
 	// Owned here rather than by the slate widget, so receiver registrations survive Slate rebuilds
 	// (the same pattern as the meter's envelope provider). Injected into every rebuilt slate widget.
-	TSharedPtr<UE::Audio::WidgetToolkit::FAudioToolkitValueControlProvider> ValueProvider;
+	TSharedPtr<UE::Audio::WidgetToolkit::TAudioToolkitValueProvider<float>> ValueProvider;
 
 	// The derived widget's slate control, assigned by its RebuildWidget alongside the derived typed pointer.
 	TSharedPtr<UE::Audio::WidgetToolkit::SAudioToolkitValueControlWidget> ValueControlWidget;

@@ -4,10 +4,10 @@
 #include "Widgets/SAudioToolkitMeterWidget.h"
 
 #include "CoreGlobals.h"
+#include "DataProviders/AudioToolkitValueProvider.h"
 #include "DSP/Dsp.h"
 #include "Layout/ArrangedChildren.h"
 #include "Misc/AssertionMacros.h"
-#include "WidgetDataProviders/AudioToolkitValueControlProvider.h"
 #include "WidgetInterfaces/IAudioToolkitProceduralFill.h"
 #include "Widgets/Layout/SGridPanel.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -145,7 +145,7 @@ namespace UE::Audio::WidgetToolkit
 		OnBarPositionsChanged = InArgs._OnBarPositionsChanged;
 
 		// An injected provider outlives this widget, so registrations on it survive Slate rebuilds.
-		ValueProvider = InArgs._ValueProvider.IsValid() ? InArgs._ValueProvider : MakeShared<FAudioToolkitValueControlProvider>();
+		ValueProvider = InArgs._ValueProvider.IsValid() ? InArgs._ValueProvider : MakeShared<TAudioToolkitValueProvider<float>>();
 
 		BackgroundFill = SNew(SAudioToolkitFillWidget)
 			.Visibility(EVisibility::HitTestInvisible);

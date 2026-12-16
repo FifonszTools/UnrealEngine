@@ -4,7 +4,11 @@
 #include "AudioToolkitTestProvidersAndReceivers.h"
 #include "AudioToolkitTestUtils.h"
 #include "Async/Async.h"
+#include "Containers/Set.h"
+#include "DataProviders/AudioToolkitValueProvider.h"
+#include "Interfaces/AudioThreadSafeDataReceiver.h"
 #include "Interfaces/IAudioDataProviderHandle.h"
+#include "Math/Vector2D.h"
 #include "Misc/AutomationTest.h"
 #include "Templates/SharedPointer.h"
 
@@ -12,6 +16,47 @@
 
 namespace UE::Audio::WidgetToolkit::Tests
 {
+	namespace ProviderReceiverTestsPrivate
+	{
+		// Records every value delivered through SetData, for any value type.
+		template <typename T>
+		class TRecordingValueReceiver final : public TAudioThreadSafeDataReceiver<T>
+		{
+		public:
+			virtual void SetData(const T& InData) override
+			{
+				Received.Add(InData);
+			}
+
+			TArray<T> Received;
+		};
+
+		// Publishes InValue to one inline and one cross-thread receiver of a TAudioToolkitValueProvider<T>, and checks what each received.
+		template <typename T>
+		bool TestPublishesValueToBothModes(FAutomationTestBase& InTest, const T& InValue)
+		{
+			TAudioToolkitValueProvider<T> Provider;
+			const TSharedRef<TRecordingValueReceiver<T>> InlineReceiver = MakeShared<TRecordingValueReceiver<T>>();
+			const TSharedRef<TRecordingValueReceiver<T>> CrossThreadReceiver = MakeShared<TRecordingValueReceiver<T>>();
+
+			Provider.AddReceiver(InlineReceiver);
+			Provider.AddCrossThreadReceiver(CrossThreadReceiver);
+
+			Provider.Publish(InValue);
+			CrossThreadReceiver->ReadLatestFromInbox();
+
+			const bool bInlineDelivered = InlineReceiver->Received.Num() == 1 && InlineReceiver->Received[0] == InValue;
+			const bool bCrossThreadDelivered = CrossThreadReceiver->Received.Num() == 1 && CrossThreadReceiver->Received[0] == InValue;
+
+			bool bPassed = InTest.TestTrue(TEXT("The inline receiver got the published value"), bInlineDelivered);
+			bPassed &= InTest.TestTrue(TEXT("The cross-thread receiver got the published value on read"), bCrossThreadDelivered);
+			bPassed &= InTest.TestTrue(TEXT("The provider reports the published value as its latest"), Provider.GetLatestData() == InValue);
+			bPassed &= InTest.TestTrue(TEXT("The provider carries the type's product id"), Provider.GetDataTypeId() == TAudioDataTypeId<T>::Get());
+
+			return bPassed;
+		}
+	}
+
 	// An Immediate receiver is called during the provider's own delivery pass.
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 		FAudioToolkitProviderImmediateDeliversDuringPass,
@@ -24,7 +69,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 
 		Provider.AddReceiver(Receiver);
 
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 
 		UTEST_EQUAL("Immediate receiver was called during the pass", Receiver->Received.Num(), 1);
 		UTEST_EQUAL("Immediate receiver got the delivered value", Receiver->Received[0], 0.5f);
@@ -44,7 +89,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 
 		Provider.AddCrossThreadReceiver(Receiver);
 
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 		UTEST_EQUAL("Deferred receiver was not called during the pass", Receiver->Received.Num(), 0);
 
 		Receiver->ReadLatestFromInbox();
@@ -71,7 +116,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 		Provider.AddReceiver(ImmediateReceiver);
 		Provider.AddCrossThreadReceiver(DeferredReceiver);
 
-		Provider.Deliver(0.25f);
+		Provider.Publish(0.25f);
 
 		UTEST_EQUAL("Immediate receiver was called during the pass", ImmediateReceiver->Received.Num(), 1);
 		UTEST_EQUAL("Deferred receiver was not", DeferredReceiver->Received.Num(), 0);
@@ -95,7 +140,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 
 		Provider.AddReceiver(Receiver);
 
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 		Receiver->ReadLatestFromInbox();
 		Receiver->ReadLatestFromInbox();
 
@@ -118,11 +163,11 @@ namespace UE::Audio::WidgetToolkit::Tests
 		Provider.RemoveReceiver(Receiver);
 
 		// Both are queued, and the drain applies them in order, so this pass leaves the provider empty.
-		Provider.Deliver(0.0f);
+		Provider.Publish(0.0f);
 
 		UTEST_EQUAL("Removal dropped the entry", Provider.GetNumReceivers(), 0);
 
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 		Receiver->ReadLatestFromInbox();
 
 		UTEST_EQUAL("Nothing was delivered after removal", Receiver->Received.Num(), 0);
@@ -142,13 +187,13 @@ namespace UE::Audio::WidgetToolkit::Tests
 		const TSharedRef<FRecordingReceiver> Receiver = MakeShared<FRecordingReceiver>();
 
 		Provider.AddReceiver(Receiver);
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 
 		UTEST_EQUAL("The receiver holds the delivered value", Receiver->Received.Num(), 1);
 
 		// The removal is queued; this pass applies it and must clear the view rather than deliver the new value.
 		Provider.RemoveReceiver(Receiver);
-		Provider.Deliver(0.75f);
+		Provider.Publish(0.75f);
 
 		UTEST_EQUAL("The pass applying the removal delivered exactly the clearing value", Receiver->Received.Num(), 2);
 		UTEST_EQUAL("The removed receiver's view was cleared to the default product", Receiver->Received[1], 0.0f);
@@ -171,7 +216,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 		{
 			FTestValueProvider Provider;
 			Provider.AddReceiver(Receiver);
-			Provider.Deliver(0.5f);
+			Provider.Publish(0.5f);
 		}
 
 		UTEST_EQUAL("Destruction delivered the clearing value", Receiver->Received.Num(), 2);
@@ -201,7 +246,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 		{
 			FTestValueProvider Provider;
 			Provider.AddCrossThreadReceiver(Receiver);
-			Provider.Deliver(0.5f);
+			Provider.Publish(0.5f);
 			Receiver->ReadLatestFromInbox();
 
 			UTEST_EQUAL("The receiver applied the delivered value", Receiver->Received.Num(), 1);
@@ -227,13 +272,13 @@ namespace UE::Audio::WidgetToolkit::Tests
 		Provider.AddCrossThreadReceiver(Receiver.ToSharedRef());
 
 		// Registration is queued, so a pass is needed to apply it.
-		Provider.Deliver(0.0f);
+		Provider.Publish(0.0f);
 
 		UTEST_EQUAL("Receiver is registered", Provider.GetNumReceivers(), 1);
 
 		Receiver.Reset();
 
-		Provider.Deliver(0.5f);
+		Provider.Publish(0.5f);
 
 		UTEST_EQUAL("Expired receiver was pruned during the pass", Provider.GetNumReceivers(), 0);
 
@@ -252,9 +297,9 @@ namespace UE::Audio::WidgetToolkit::Tests
 
 		Provider.AddCrossThreadReceiver(Receiver);
 
-		Provider.Deliver(0.25f);
-		Provider.Deliver(0.5f);
-		Provider.Deliver(0.75f);
+		Provider.Publish(0.25f);
+		Provider.Publish(0.5f);
+		Provider.Publish(0.75f);
 
 		Receiver->ReadLatestFromInbox();
 
@@ -283,7 +328,7 @@ namespace UE::Audio::WidgetToolkit::Tests
 		{
 			for (int32 Index = 1; Index <= NumDeliveries; ++Index)
 			{
-				Provider.Deliver(static_cast<float>(Index));
+				Provider.Publish(static_cast<float>(Index));
 			}
 		});
 
@@ -687,6 +732,26 @@ namespace UE::Audio::WidgetToolkit::Tests
 
 		UTEST_TRUE("A value provider reports the Value delivery shape", ValueHandle.GetProviderKind() == EAudioDataProviderKind::Value);
 		UTEST_TRUE("A range provider reports the Range delivery shape", RangeHandle.GetProviderKind() == EAudioDataProviderKind::Range);
+
+		return true;
+	}
+
+	// Every simple type opted in for the generic value provider delivers in both modes and carries its own product id.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FAudioToolkitProviderValueProviderSimpleTypes,
+		"System.AudioWidgetToolkit.Provider.ValueProvider.SimpleTypes",
+		EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+	bool FAudioToolkitProviderValueProviderSimpleTypes::RunTest(const FString&)
+	{
+		using namespace ProviderReceiverTestsPrivate;
+
+		UTEST_TRUE("A double publishes to both modes", TestPublishesValueToBothModes<double>(*this, 0.25));
+		UTEST_TRUE("A bool publishes to both modes", TestPublishesValueToBothModes<bool>(*this, true));
+		UTEST_TRUE("An int32 publishes to both modes", TestPublishesValueToBothModes<int32>(*this, 7));
+		UTEST_TRUE("An FVector2D publishes to both modes", TestPublishesValueToBothModes<FVector2D>(*this, FVector2D(0.25, 0.75)));
+
+		const TSet<FName> TypeIds = { TAudioDataTypeId<float>::Get(), TAudioDataTypeId<double>::Get(), TAudioDataTypeId<bool>::Get(), TAudioDataTypeId<int32>::Get(), TAudioDataTypeId<FVector2D>::Get() };
+		UTEST_EQUAL("Each simple type carries a distinct product id", TypeIds.Num(), 5);
 
 		return true;
 	}

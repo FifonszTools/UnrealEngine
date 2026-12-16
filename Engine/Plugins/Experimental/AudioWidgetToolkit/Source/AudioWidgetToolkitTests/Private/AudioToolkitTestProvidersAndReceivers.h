@@ -9,6 +9,7 @@
 #include "Containers/ArrayView.h"
 #include "Containers/Ticker.h"
 #include "DataProviders/AudioDataProviderBase.h"
+#include "DataProviders/AudioToolkitValueProvider.h"
 #include "DataSources/AudioToolkitFixedSampledSequenceView.h"
 #include "Interfaces/AudioThreadSafeDataRangeReceiver.h"
 #include "Interfaces/AudioThreadSafeDataReceiver.h"
@@ -180,32 +181,11 @@ namespace UE::Audio::WidgetToolkit::Tests
 		TArray<float> Received;
 	};
 
-	// Value provider with a public delivery pass, so tests can drive it without a real audio source.
-	class FTestValueProvider final : public TAudioDataValueProviderBase<float>
+	// Value provider that also exposes its registered receiver count, so tests can assert on registration bookkeeping.
+	class FTestValueProvider final : public TAudioToolkitValueProvider<float>
 	{
 	public:
-		// Runs one delivery pass, honouring each receiver's registered mode.
-		void Deliver(const float InValue)
-		{
-			LatestValue = InValue;
-
-			ForEachLiveReceiver([this, InValue](IAudioDataReceiver<float>& InReceiver, const TAudioDataReceiverEntry<float>& InEntry)
-			{
-				DeliverToReceiver(InReceiver, InEntry, InValue);
-			});
-		}
-
 		int32 GetNumReceivers() const { return Receivers.Num(); }
-
-		// IAudioDataProviderHandle interface overrides
-		virtual void Start() override {}
-		virtual void Stop() override {}
-
-		// IAudioDataValueProvider interface overrides
-		virtual const float& GetLatestData() const override { return LatestValue; }
-
-	private:
-		float LatestValue = 0.0f;
 	};
 
 	// Records the sample count of every window delivered, and can move its own view window to trigger a resize.
