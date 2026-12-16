@@ -1576,6 +1576,7 @@ protected:
 
 	/** Deferred mode: the tracked resource covering the allocator state (committed ids, PendingMask, PendingChunks, chunk infos). */
 	int32 GetAllocationResourceId() const { return AllocationResourceId; }
+	int32 GetDirtyStateResourceId() const { return DirtyStateResourceId; }
 
 	/** Construction time only. */
 	void RegisterImmediateArray(FBaseDataArray& Array)
@@ -1742,6 +1743,8 @@ protected:
 	EAllocationMode AllocationMode = EAllocationMode::Windowed;
 	/** Deferred mode only: orders access to the allocator state (committed and pending), Allocate/Free and the commit. */
 	int32 AllocationResourceId = INDEX_NONE;
+	/** Orders the render thread's dirty-state writes (BeginPreUpdate on) after EndUpdate's reset. */
+	int32 DirtyStateResourceId = INDEX_NONE;
 	/** Deferred mode only: the Immediate arrays, which Allocate, Free and the commit write as well (they read the pending state). */
 	TArray<FBaseDataArray*, TInlineAllocator<4>> ImmediateArrays;
 	/** Deferred mode: one bit per id that flips at the next commit (reserved, or committed and freed). */
@@ -4018,6 +4021,7 @@ public:
 		, DirtyState(this)
 	{
 		DebugTypeName = GetGeneratedTypeName<TDataManager>();
+		DirtyStateResourceId = InLifetimeDomain.RegisterResource(DebugTypeName, TEXT("DirtyState"), INDEX_NONE);
 		if (AllocationMode == EAllocationMode::Deferred)
 		{
 			AllocationResourceId = InLifetimeDomain.RegisterResource(DebugTypeName, TEXT("DeferredAllocations"), INDEX_NONE);
@@ -4026,6 +4030,7 @@ public:
 
 	~TDataManager()
 	{
+		LifetimeDomain.UnregisterResource(DirtyStateResourceId);
 		if (AllocationResourceId != INDEX_NONE)
 		{
 			LifetimeDomain.UnregisterResource(AllocationResourceId);
@@ -4044,6 +4049,8 @@ public:
 	void BeginPreUpdate()
 	{
 		check(CurrentProcessingStage == EProcessingStage::None || CurrentProcessingStage == EProcessingStage::ReadOnlyUntracked);
+		// The dirty state is written from here on; a nested sync scope does not wait for the previous update's reset.
+		FBaseAccessContext::FWriteScope DirtyStateScope(ResolveAccessContext(), DirtyStateResourceId);
 		SetProcessingStage(EProcessingStage::PreUpdate);
 		if (AllocationMode == EAllocationMode::Deferred)
 		{
@@ -4822,7 +4829,7 @@ public:
 	}
 
 	/**
-	 * Declares write access to EVERY data array in the manager, and in deferred allocation mode its Allocations - a full barrier against all other access to them.
+	 * Declares write access to EVERY data array in the manager, its dirty state, and in deferred allocation mode its Allocations - a full barrier against all other access to them.
 	 * Intended for manager-lifecycle work (e.g. EndUpdate); prefer declaring the specific arrays the task writes.
 	 */
 	template <typename ManagerType>
@@ -4834,6 +4841,8 @@ public:
 		{
 			WriteDependencies.Emplace(DataArray->GetResourceId(), Flags);
 		}
+		// Always a write event: nothing reads this resource, and a read-recorded reset would grow the event chain BeginPreUpdate walks.
+		WriteDependencies.Emplace(DataManager.GetDirtyStateResourceId(), Flags & ~EAccessFlags::RecordAsReadEvent);
 		if (DataManager.GetAllocationMode() == EAllocationMode::Deferred)
 		{
 			WriteDependencies.Emplace(DataManager.GetAllocationResourceId(), Flags);
@@ -5176,9 +5185,8 @@ inline void TDataManager<InDataTraitsType>::EndUpdate()
 {
 	check(CurrentProcessingStage == EProcessingStage::Update);
 
-	// Add a write dep for all arrays, this protects both the CoW data and the dirty state
-	// For the CoW data - we don't need a full write barrier we just need a barrier vs the preceeding tasks that are possibly using it, but we don't need subsequent tasks to see this as a write (because they are not allowed to use CoW data, it is disabled in EProcessingStage::None)
-	// For the dirty state - it is the same no subsequently launched work may _read_ the dirty state, and thus would need to add a write barrier to access it.
+	// Add a write dep for all arrays, this protects the CoW data: we don't need a full write barrier we just need a barrier vs the preceeding tasks that are possibly using it, but we don't need subsequent tasks to see this as a write (because they are not allowed to use CoW data, it is disabled in EProcessingStage::None)
+	// The dirty state reset is a full write on DirtyStateResourceId (see WriteAll), which BeginPreUpdate waits for.
 	auto Params = MakeParameters().WriteAll(*this, EAccessFlags::RecordAsReadEvent | EAccessFlags::Dependency);
 	AddProcessingTask(Params, [this]()
 	{
@@ -5188,6 +5196,7 @@ inline void TDataManager<InDataTraitsType>::EndUpdate()
 			FBaseAccessContext::FWriteScope Scope(AccessContext, Array->GetResourceId());
 			Array->CommitCoWWrites();
 		}
+		FBaseAccessContext::FWriteScope Scope(AccessContext, DirtyStateResourceId);
 		DirtyState.Reset();
 	});
 	SetProcessingStage(EProcessingStage::None);
