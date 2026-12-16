@@ -23909,7 +23909,10 @@ private:
         }
         if (SemanticTypeUtils::IsUnknownType(Type))
         {
-            return {ETypeTypesTag::Error, Type, Type };
+            // `Type` is the expression's (positive) result type, and may merely contain an unknown type, for example
+            // in a positive flow type. It cannot also be used as the negative type.
+            const CTypeBase* UnknownType = _Program->GetDefaultUnknownType();
+            return {ETypeTypesTag::Error, UnknownType, UnknownType };
         }
         return MaybeFunctionTypes(Type);
     }
