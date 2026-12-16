@@ -44,6 +44,7 @@ namespace Metasound::Editor
 		bool IsVariableMutator() const;
 
 		// SGraphNode Interface
+		virtual TSharedPtr<SWidget> GetEnabledStateWidget() const override;
 		virtual const FSlateBrush* GetShadowBrush(bool bSelected) const override;
 		virtual void CreateInputSideAddButton(TSharedPtr<SVerticalBox> InputBox) override;
 		virtual void CreateOutputSideAddButton(TSharedPtr<SVerticalBox> OutputBox) override;

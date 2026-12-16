@@ -58,6 +58,7 @@
 #include "UObject/ScriptInterface.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/SBoxPanel.h"
@@ -65,6 +66,7 @@
 #include "Widgets/SToolTip.h"
 #include "Widgets/SWidget.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
+#include "Widgets/Text/STextBlock.h"
 
 
 #define LOCTEXT_NAMESPACE "MetasoundEditor"
@@ -117,6 +119,33 @@ namespace Metasound
 		bool SMetaSoundGraphNode::IsVariableMutator() const
 		{
 			return ClassType == EMetasoundFrontendClassType::VariableMutator;
+		}
+
+		TSharedPtr<SWidget> SMetaSoundGraphNode::GetEnabledStateWidget() const
+		{
+			if (GraphNode)
+			{
+				if (const FMetasoundFrontendClass* Class = GetMetaSoundNode().GetFrontendClass())
+				{
+					if (EnumHasAnyFlags(Class->Metadata.GetAccessFlags(), EMetasoundFrontendClassAccessFlags::Development))
+					{
+						return SNew(SBorder)
+							.BorderImage(FAppStyle::GetBrush("Graph.Node.DevelopmentBanner"))
+							.HAlign(HAlign_Fill)
+							.VAlign(VAlign_Fill)
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("MetasoundGraphNode_Development", "Development"))
+								.ToolTipText(Class->Metadata.GetDescription())
+								.Justification(ETextJustify::Center)
+								.ColorAndOpacity(FLinearColor::White)
+								.ShadowOffset(FVector2D::UnitVector)
+							];
+					}
+				}
+			}
+
+			return SGraphNode::GetEnabledStateWidget();
 		}
 
 		const FSlateBrush* SMetaSoundGraphNode::GetShadowBrush(bool bSelected) const

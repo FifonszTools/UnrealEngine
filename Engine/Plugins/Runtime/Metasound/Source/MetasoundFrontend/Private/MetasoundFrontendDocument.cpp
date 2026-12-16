@@ -350,6 +350,9 @@ FString LexToString(const EMetasoundFrontendClassAccessFlags& InFlags)
 		case EMetasoundFrontendClassAccessFlags::Hidden:
 			return TEXT("Hidden");
 
+		case EMetasoundFrontendClassAccessFlags::Development:
+			return TEXT("Development");
+
 		default:
 			return TEXT("Unset");
 	}

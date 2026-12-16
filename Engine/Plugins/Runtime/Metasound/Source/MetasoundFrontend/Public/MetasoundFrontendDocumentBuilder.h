@@ -269,6 +269,20 @@ public:
 	UE_INTERNAL Metasound::Frontend::NodeReplacement::FNodeInstanceReplacementData CaptureNodeInstanceReplacementData(const FGuid& InNodeID, const FGuid* InPageID = nullptr) const;
 #endif // WITH_EDITORONLY_DATA
 
+#if WITH_EDITORONLY_DATA
+	// Applies each node class's cook transform (see INodeCookTransformRegistry) to that class's nodes on the root graph's
+	// pages, except nodes set to Include in Cook, then removes each such class's dependency once neither the root graph
+	// nor a subgraph uses it. Transform template nodes first. Returns true if the document changed.
+	UE_API bool ApplyCookTransforms();
+#endif // WITH_EDITORONLY_DATA
+
+	// Gives every input fed by the node's output whatever feeds the node's input: the output connected to it, or
+	// otherwise the input's default value. Use before removing a node whose output passes its input through
+	// unchanged, after template nodes such as reroutes are transformed (a default set on a reroute's input is
+	// dropped when the reroute is transformed). Does not remove the node. Returns false if a vertex is missing or
+	// the data types differ.
+	UE_API bool BypassNodeVertices(const FGuid& InNodeID, FName InInputName, FName InOutputName, const FGuid* InPageID = nullptr);
+
 #if WITH_EDITOR
 	// Caches transient dependency metadata & style (class & vertex) found in the
 	// registry that is not necessary for serialization or core graph generation.
@@ -875,6 +889,10 @@ PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 	// Sets the editor-only comment visibility.
 	// Returns true if the node was found and the visibility was set, false if not.
 	UE_API bool SetNodeCommentVisible(const FGuid& InNodeID, bool bIsVisible, const FGuid* InPageID = nullptr);
+
+	// Sets whether cooking keeps the node as authored instead of applying its class's cook transform.
+	// Returns true if the node was found, false if not.
+	UE_API bool SetNodeIncludeInCook(const FGuid& InNodeID, bool bInIncludeInCook, const FGuid* InPageID = nullptr);
 
 	// Sets the editor-only node location of a node with the given ID to the provided location.
 	// Returns true if the node was found and the location was updated, false if not.

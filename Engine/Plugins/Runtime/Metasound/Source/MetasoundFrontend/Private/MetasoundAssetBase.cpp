@@ -447,6 +447,9 @@ void FMetasoundAssetBase::UpdateAndRegisterForSerialization(const Metasound::Fro
 			DocBuilder.TransformTemplateNodes();
 		}
 
+		// Must follow the template transform: a default a cook transform sets on a reroute's input is dropped when the reroute is transformed.
+		DocBuilder.ApplyCookTransforms();
+
 		if (GraphRegistryKey.IsValid())
 		{
 			FNodeClassRegistry::Get().UnregisterNode(GraphRegistryKey.NodeKey);

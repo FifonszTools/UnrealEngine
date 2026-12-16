@@ -1498,6 +1498,7 @@ void UMetasoundEditorGraphExternalNode::CacheBreadcrumb()
 
 		const FMetasoundFrontendNode& Node = GetFrontendNodeChecked();
 		Breadcrumb.NodeConfiguration = Node.Configuration;
+		Breadcrumb.bIncludeInCook = Node.bIncludeInCook;
 	}
 
 	// Cache template node generation parameters

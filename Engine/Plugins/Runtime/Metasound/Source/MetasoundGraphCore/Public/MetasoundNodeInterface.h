@@ -155,6 +155,10 @@ namespace Metasound
 		/** Never offered for new graphs, but stays registered so graphs that use it still load. */
 		Hidden = 1 << 3,
 
+		/** Used for editors to indicate to users it has differing behavior in development than runtime, messaging graph authors
+		 * that the node class's author as such. It alone has no effect on how the node runs or cooks. */
+		Development = 1 << 4,
+
 		Default = Referenceable
 	};
 

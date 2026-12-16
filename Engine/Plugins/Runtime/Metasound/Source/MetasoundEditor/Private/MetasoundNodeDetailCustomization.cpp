@@ -24,6 +24,7 @@
 #include "MetasoundFrontend.h"
 #include "MetasoundFrontendController.h"
 #include "MetasoundFrontendDataTypeRegistry.h"
+#include "MetasoundFrontendNodeCookTransformRegistry.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundEditorSettings.h"
 #include "MetasoundNodeConfigurationCustomization.h"
@@ -32,6 +33,7 @@
 #include "PropertyCustomizationHelpers.h"
 #include "PropertyEditorDelegates.h"
 #include "SAssetDropTarget.h"
+#include "ScopedTransaction.h"
 #include "SMetasoundActionMenu.h"
 #include "SMetasoundGraphNode.h"
 #include "Widgets/Input/SSearchableComboBox.h"
@@ -44,6 +46,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SToolTip.h"
 #include "Widgets/SWidget.h"
@@ -1099,6 +1102,99 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		}
 
+		namespace NodeCustomizationPrivate
+		{
+			using FWeakGraphNodes = TArray<TWeakObjectPtr<UMetasoundEditorGraphNode>>;
+
+			const FMetasoundFrontendNode* FindFrontendNode(const UMetasoundEditorGraphNode& InNode)
+			{
+				const UMetasoundEditorGraph* Graph = CastChecked<UMetasoundEditorGraph>(InNode.GetGraph());
+				return Graph->GetBuilderChecked().GetConstBuilder().FindNode(InNode.GetNodeID());
+			}
+
+			// Include in Cook only matters for a node whose class has a cook transform.
+			bool HasCookTransform(const UMetasoundEditorGraphNode& InNode)
+			{
+				const UMetasoundEditorGraph* Graph = CastChecked<UMetasoundEditorGraph>(InNode.GetGraph());
+				const FMetaSoundFrontendDocumentBuilder& DocBuilder = Graph->GetBuilderChecked().GetConstBuilder();
+				if (const FMetasoundFrontendNode* FrontendNode = DocBuilder.FindNode(InNode.GetNodeID()))
+				{
+					if (const FMetasoundFrontendClass* Class = DocBuilder.FindDependency(FrontendNode->ClassID))
+					{
+						const FMetasoundFrontendClassMetadata& ClassMetadata = Class->Metadata;
+						return Frontend::INodeCookTransformRegistry::Get().FindCookTransform(ClassMetadata.GetClassName(), ClassMetadata.GetVersion().Major).IsValid();
+					}
+				}
+				return false;
+			}
+
+			void AddIncludeInCookRow(IDetailLayoutBuilder& InDetailLayout, FWeakGraphNodes InNodes)
+			{
+				const FText Label = LOCTEXT("NodeIncludeInCook", "Include in Cook");
+				const FText Tooltip = LOCTEXT("NodeIncludeInCookTooltip", "Keep this node as authored when the MetaSound is cooked.");
+
+				InDetailLayout.EditCategory("Cook").AddCustomRow(Label)
+				.IsEnabled(TAttribute<bool>::CreateLambda([InNodes]()
+				{
+					for (const TWeakObjectPtr<UMetasoundEditorGraphNode>& WeakNode : InNodes)
+					{
+						const UMetasoundEditorGraphNode* Node = WeakNode.Get();
+						const UMetasoundEditorGraph* Graph = Node ? Cast<UMetasoundEditorGraph>(Node->GetGraph()) : nullptr;
+						if (!Graph || !Graph->IsEditable() || IsMetaSoundAssetExternallyReferenceable(Graph->GetMetasound()))
+						{
+							return false;
+						}
+					}
+					return true;
+				}))
+				.NameContent()
+				[
+					SNew(STextBlock)
+					.Text(Label)
+					.ToolTipText(Tooltip)
+					.Font(IDetailLayoutBuilder::GetDetailFont())
+				]
+				.ValueContent()
+				[
+					SNew(SCheckBox)
+					.ToolTipText(Tooltip)
+					.IsChecked_Lambda([InNodes]()
+					{
+						TOptional<bool> bAllIncluded;
+						for (const TWeakObjectPtr<UMetasoundEditorGraphNode>& WeakNode : InNodes)
+						{
+							const UMetasoundEditorGraphNode* Node = WeakNode.Get();
+							const FMetasoundFrontendNode* FrontendNode = Node ? FindFrontendNode(*Node) : nullptr;
+							if (!FrontendNode)
+							{
+								continue;
+							}
+
+							if (bAllIncluded.IsSet() && bAllIncluded.GetValue() != FrontendNode->bIncludeInCook)
+							{
+								return ECheckBoxState::Undetermined;
+							}
+							bAllIncluded = FrontendNode->bIncludeInCook;
+						}
+						return bAllIncluded.Get(false) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+					})
+					.OnCheckStateChanged_Lambda([InNodes](ECheckBoxState InNewState)
+					{
+						const FScopedTransaction Transaction(LOCTEXT("SetNodeIncludeInCook", "Set MetaSound Node Include in Cook"));
+						for (const TWeakObjectPtr<UMetasoundEditorGraphNode>& WeakNode : InNodes)
+						{
+							if (const UMetasoundEditorGraphNode* Node = WeakNode.Get())
+							{
+								const UMetasoundEditorGraph* Graph = CastChecked<UMetasoundEditorGraph>(Node->GetGraph());
+								Graph->GetMetasoundChecked().Modify();
+								Graph->GetBuilderChecked().GetBuilder().SetNodeIncludeInCook(Node->GetNodeID(), InNewState == ECheckBoxState::Checked);
+							}
+						}
+					})
+				];
+			}
+		} // namespace NodeCustomizationPrivate
+
 		void FMetaSoundNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& InDetailLayout)
 		{
 			TArray<TWeakObjectPtr<UObject>> Objects;
@@ -1113,6 +1209,24 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				const UEdGraph* EdGraph = Node->GetGraph();
 				const UMetasoundEditorGraph* MetasoundGraph = CastChecked<UMetasoundEditorGraph>(EdGraph);
 				const FMetaSoundFrontendDocumentBuilder& DocBuilder = MetasoundGraph->GetBuilderChecked().GetBuilder();
+
+				// Offered only when every selected node has a cook transform, and applied to all of them.
+				NodeCustomizationPrivate::FWeakGraphNodes CookTransformNodes;
+				for (const TWeakObjectPtr<UObject>& Object : Objects)
+				{
+					UMetasoundEditorGraphNode* SelectedNode = Cast<UMetasoundEditorGraphNode>(Object.Get());
+					if (!SelectedNode || !NodeCustomizationPrivate::HasCookTransform(*SelectedNode))
+					{
+						CookTransformNodes.Reset();
+						break;
+					}
+					CookTransformNodes.Add(SelectedNode);
+				}
+
+				if (!CookTransformNodes.IsEmpty())
+				{
+					NodeCustomizationPrivate::AddIncludeInCookRow(InDetailLayout, MoveTemp(CookTransformNodes));
+				}
 				// Only add configuration details customization if node has valid configuration
 				if (DocBuilder.FindNodeConfiguration(Node->GetNodeID()).IsValid())
 				{

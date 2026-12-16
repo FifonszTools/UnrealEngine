@@ -421,6 +421,7 @@ namespace Metasound::Editor
 								const FGuid& NewNodeID = NewNode->GetID();
 								ExternalNode->NodeID = NewNodeID;
 								Builder.SetNodeConfiguration(NewNodeID, Breadcrumb.NodeConfiguration);
+								Builder.SetNodeIncludeInCook(NewNodeID, Breadcrumb.bIncludeInCook);
 							}
 							else
 							{
@@ -474,6 +475,7 @@ namespace Metasound::Editor
 								const FGuid& NewNodeID = NewNode->GetID();
 								ExternalNode->NodeID = NewNodeID;
 								Builder.SetNodeConfiguration(NewNodeID, Breadcrumb.NodeConfiguration);
+								Builder.SetNodeIncludeInCook(NewNodeID, Breadcrumb.bIncludeInCook);
 							}
 							else
 							{

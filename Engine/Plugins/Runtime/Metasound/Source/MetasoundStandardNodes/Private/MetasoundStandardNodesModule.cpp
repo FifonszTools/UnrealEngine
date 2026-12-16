@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MetasoundChannelAgnosticDataSchemas.h"
+#include "MetasoundDebugLogNode.h"
 #include "MetasoundFrontendModuleRegistrationMacros.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
 #include "MetasoundFrontendNodeMigration.h"
@@ -52,6 +53,8 @@ namespace Metasound
 				StandardNodesModulePrivate::BiquadFilterName, /*Version*/ 1,
 				MakeShared<FMaintainDefaultsNodeUpdateTransform>(StandardNodesModulePrivate::BiquadFilter_2_0_Key)
 			);
+
+			RegisterPrintLogCookTransforms();
 #endif // WITH_EDITORONLY_DATA
 		}
 
@@ -87,6 +90,8 @@ namespace Metasound
 			// Node update transform
 			INodeClassRegistry& NodeRegistry = INodeClassRegistry::GetChecked();
 			NodeRegistry.UnregisterCustomNodeUpdateTransform(StandardNodesModulePrivate::BiquadFilterName, /*Version*/1);
+
+			UnregisterPrintLogCookTransforms();
 #endif // WITH_EDITORONLY_DATA
 		}
 	};

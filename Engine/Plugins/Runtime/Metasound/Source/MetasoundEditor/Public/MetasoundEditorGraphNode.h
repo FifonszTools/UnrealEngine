@@ -57,6 +57,9 @@ struct FMetasoundEditorGraphNodeBreadcrumb
 	UPROPERTY()
 	TInstancedStruct<FMetaSoundFrontendNodeConfiguration> NodeConfiguration;
 
+	UPROPERTY()
+	bool bIncludeInCook = false;
+
 	// For use with template nodes only
 	UPROPERTY()
 	TOptional<FNodeTemplateGenerateInterfaceParams> TemplateParams;

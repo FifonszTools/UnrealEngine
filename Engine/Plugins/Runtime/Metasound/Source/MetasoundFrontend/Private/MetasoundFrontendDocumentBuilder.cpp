@@ -24,6 +24,7 @@
 #include "MetasoundFrontendDocumentVersioning.h"
 #include "MetasoundFrontendGraphLinter.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
+#include "MetasoundFrontendNodeCookTransformRegistry.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
 #include "MetasoundFrontendNodeUpdateTransform.h"
 #include "MetasoundFrontendRegistryKey.h"
@@ -2397,6 +2398,188 @@ const FMetasoundFrontendGraph& FMetaSoundFrontendDocumentBuilder::AddGraphPage(c
 	return ToReturn;
 }
 #endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITORONLY_DATA
+bool FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms()
+{
+	METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE(FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms);
+
+	using namespace Metasound::Frontend;
+
+	const FMetasoundFrontendDocument& Document = GetConstDocumentChecked();
+	const INodeCookTransformRegistry& CookTransformRegistry = INodeCookTransformRegistry::Get();
+
+	TMap<FGuid, TSharedRef<const INodeBuilderTransform>> TransformsByClassID;
+	for (const FMetasoundFrontendClass& Dependency : Document.Dependencies)
+	{
+		const FMetasoundFrontendClassMetadata& Metadata = Dependency.Metadata;
+		if (TSharedPtr<const INodeBuilderTransform> Transform = CookTransformRegistry.FindCookTransform(Metadata.GetClassName(), Metadata.GetVersion().Major))
+		{
+			TransformsByClassID.Add(Dependency.ID, Transform.ToSharedRef());
+		}
+	}
+
+	if (TransformsByClassID.IsEmpty())
+	{
+		return false;
+	}
+
+	struct FNodeToTransform
+	{
+		FGuid NodeID;
+		FGuid PageID;
+		TSharedRef<const INodeBuilderTransform> Transform;
+	};
+
+	TArray<FNodeToTransform> NodesToTransform;
+	Document.RootGraph.IterateGraphPages([&TransformsByClassID, &NodesToTransform](const FMetasoundFrontendGraph& Graph)
+	{
+		for (const FMetasoundFrontendNode& Node : Graph.Nodes)
+		{
+			if (Node.bIncludeInCook)
+			{
+				continue;
+			}
+
+			if (const TSharedRef<const INodeBuilderTransform>* Transform = TransformsByClassID.Find(Node.ClassID))
+			{
+				NodesToTransform.Add({ Node.GetID(), Graph.PageID, *Transform });
+			}
+		}
+	});
+
+	bool bModified = false;
+	for (const FNodeToTransform& ToTransform : NodesToTransform)
+	{
+		bModified |= ToTransform.Transform->Transform(ToTransform.PageID, ToTransform.NodeID, *this);
+	}
+
+	// A class's dependency goes once nothing uses it. A subgraph's nodes are out of this builder's reach and
+	// IsDependencyReferenced only checks the root graph, so a class a subgraph still uses keeps its dependency.
+	for (const TPair<FGuid, TSharedRef<const INodeBuilderTransform>>& ClassEntry : TransformsByClassID)
+	{
+		const FGuid& ClassID = ClassEntry.Key;
+		bool bIsUsedBySubgraph = false;
+		for (const FMetasoundFrontendGraphClass& Subgraph : Document.Subgraphs)
+		{
+			Subgraph.IterateGraphPages([&ClassID, &bIsUsedBySubgraph](const FMetasoundFrontendGraph& Graph)
+			{
+				bIsUsedBySubgraph |= Graph.Nodes.ContainsByPredicate([&ClassID](const FMetasoundFrontendNode& Node) { return Node.ClassID == ClassID; });
+			});
+		}
+
+		if (!bIsUsedBySubgraph && !IsDependencyReferenced(ClassID))
+		{
+			bModified |= RemoveDependency(ClassID);
+		}
+	}
+
+	return bModified;
+}
+#endif // WITH_EDITORONLY_DATA
+
+bool FMetaSoundFrontendDocumentBuilder::BypassNodeVertices(const FGuid& InNodeID, FName InInputName, FName InOutputName, const FGuid* InPageID)
+{
+	using namespace Metasound::Frontend;
+
+	const FMetasoundFrontendVertex* Input = FindNodeInput(InNodeID, InInputName, InPageID);
+	const FMetasoundFrontendVertex* Output = FindNodeOutput(InNodeID, InOutputName, InPageID);
+	if (!Input || !Output)
+	{
+		UE_LOGF(LogMetaSound, Error, "Cannot bypass node '%ls' in MetaSound '%ls': it has no input '%ls' or no output '%ls'.",
+			*InNodeID.ToString(), *GetDebugName(), *InInputName.ToString(), *InOutputName.ToString());
+		return false;
+	}
+
+	if (Input->TypeName != Output->TypeName)
+	{
+		UE_LOGF(LogMetaSound, Error, "Cannot bypass node '%ls' in MetaSound '%ls': input '%ls' is '%ls' but output '%ls' is '%ls'.",
+			*InNodeID.ToString(), *GetDebugName(), *InInputName.ToString(), *Input->TypeName.ToString(), *InOutputName.ToString(), *Output->TypeName.ToString());
+		return false;
+	}
+
+	// Copy the IDs off now: the vertex pointers point into the document, which the edits below change.
+	const FGuid InputVertexID = Input->VertexID;
+	const FGuid OutputVertexID = Output->VertexID;
+
+	struct FDestination
+	{
+		FGuid NodeID;
+		FGuid VertexID;
+	};
+
+	TArray<FDestination> Destinations;
+	{
+		TArray<const FMetasoundFrontendNode*> DestinationNodes;
+		const TArray<const FMetasoundFrontendVertex*> DestinationInputs = FindNodeInputsConnectedToNodeOutput(InNodeID, OutputVertexID, &DestinationNodes, InPageID);
+		for (int32 Index = 0; Index < DestinationInputs.Num(); ++Index)
+		{
+			if (DestinationInputs[Index] && DestinationNodes[Index])
+			{
+				Destinations.Add({ DestinationNodes[Index]->GetID(), DestinationInputs[Index]->VertexID });
+			}
+		}
+	}
+
+	// The destinations can only take a new edge once their edge from this node is gone.
+	RemoveEdgesFromNodeOutput(InNodeID, OutputVertexID, InPageID);
+
+	bool bBypassedAll = true;
+	const FMetasoundFrontendNode* SourceNode = nullptr;
+	if (const FMetasoundFrontendVertex* SourceOutput = FindNodeOutputConnectedToNodeInput(InNodeID, InputVertexID, &SourceNode, InPageID); SourceOutput && SourceNode)
+	{
+		const FGuid SourceNodeID = SourceNode->GetID();
+		const FGuid SourceVertexID = SourceOutput->VertexID;
+		for (const FDestination& Destination : Destinations)
+		{
+			FMetasoundFrontendEdge NewEdge;
+			NewEdge.FromNodeID = SourceNodeID;
+			NewEdge.FromVertexID = SourceVertexID;
+			NewEdge.ToNodeID = Destination.NodeID;
+			NewEdge.ToVertexID = Destination.VertexID;
+			if (CanAddEdge(NewEdge, InPageID))
+			{
+				AddEdge(MoveTemp(NewEdge), InPageID);
+			}
+			else
+			{
+				bBypassedAll = false;
+			}
+		}
+	}
+	else
+	{
+		FMetasoundFrontendLiteral DefaultValue;
+		if (const FMetasoundFrontendVertexLiteral* NodeDefault = FindNodeInputDefault(InNodeID, InputVertexID, InPageID))
+		{
+			DefaultValue = NodeDefault->Value;
+		}
+		else if (const TArray<FMetasoundFrontendClassInputDefault>* ClassDefaults = FindNodeClassInputDefaults(InNodeID, InInputName, InPageID))
+		{
+			const FGuid& PageID = InPageID ? *InPageID : BuildPageID;
+			const FMetasoundFrontendClassInputDefault* ClassDefault = ClassDefaults->FindByPredicate([&PageID](const FMetasoundFrontendClassInputDefault& Default) { return Default.PageID == PageID; });
+			if (!ClassDefault)
+			{
+				ClassDefault = ClassDefaults->FindByPredicate([](const FMetasoundFrontendClassInputDefault& Default) { return Default.PageID == DefaultPageID; });
+			}
+
+			if (ClassDefault)
+			{
+				DefaultValue = ClassDefault->Literal;
+			}
+		}
+
+		if (DefaultValue.IsValid())
+		{
+			for (const FDestination& Destination : Destinations)
+			{
+				bBypassedAll &= SetNodeInputDefault(Destination.NodeID, Destination.VertexID, DefaultValue, InPageID);
+			}
+		}
+	}
+
+	return bBypassedAll;
+}
 
 #if WITH_EDITOR
 void FMetaSoundFrontendDocumentBuilder::CacheRegistryMetadata() const
@@ -7551,6 +7734,21 @@ bool FMetaSoundFrontendDocumentBuilder::SetNodeCommentVisible(const FGuid& InNod
 		if (bCommentVisible != bIsVisible)
 		{
 			bCommentVisible = bIsVisible;
+			GetDocumentChecked().Metadata.ModifyContext.AddNodeIDModified(InNodeID);
+		}
+		return true;
+	}
+
+	return false;
+}
+
+bool FMetaSoundFrontendDocumentBuilder::SetNodeIncludeInCook(const FGuid& InNodeID, bool bInIncludeInCook, const FGuid* InPageID)
+{
+	if (FMetasoundFrontendNode* Node = FindNodeInternal(InNodeID, InPageID))
+	{
+		if (Node->bIncludeInCook != bInIncludeInCook)
+		{
+			Node->bIncludeInCook = bInIncludeInCook;
 			GetDocumentChecked().Metadata.ModifyContext.AddNodeIDModified(InNodeID);
 		}
 		return true;

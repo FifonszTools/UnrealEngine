@@ -157,6 +157,7 @@ enum class EMetasoundFrontendClassAccessFlags : uint16
 	// Native classes only; see ENodeClassAccessFlags.
 	Experimental = 1 << 2 UMETA(Hidden),
 	Hidden = 1 << 3 UMETA(Hidden),
+	Development = 1 << 4 UMETA(Hidden),
 
 	Default = Referenceable UMETA(Hidden)
 };
@@ -166,6 +167,7 @@ static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Deprecated
 static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Referenceable) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Referenceable), "Enum values must match");
 static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Experimental) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Experimental), "Enum values must match");
 static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Hidden) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Hidden), "Enum values must match");
+static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Development) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Development), "Enum values must match");
 static_assert(static_cast<uint16>(EMetasoundFrontendClassAccessFlags::Default) == static_cast<uint16>(Metasound::ENodeClassAccessFlags::Default), "Enum values must match");
 
 UE_API FString LexToString(const EMetasoundFrontendClassAccessFlags& InFlag);
@@ -2064,6 +2066,10 @@ public:
 	// Style info related to a node.
 	UPROPERTY()
 	FMetasoundFrontendNodeStyle Style;
+
+	// If true, cooking keeps this node as authored instead of applying its class's cook transform.
+	UPROPERTY()
+	bool bIncludeInCook = false;
 #endif // WITH_EDITORONLY_DATA
 
 	const FGuid& GetID() const

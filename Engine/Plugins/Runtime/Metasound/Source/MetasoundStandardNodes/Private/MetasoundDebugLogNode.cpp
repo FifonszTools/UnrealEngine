@@ -1,15 +1,22 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "MetasoundDebugLogNode.h"
+
 #include "Interfaces/MetasoundFrontendSourceInterface.h"
 #include "MetasoundExecutableOperator.h"
 #include "MetasoundFacade.h"
+#include "MetasoundFrontendNodeCookTransformRegistry.h"
+#include "MetasoundLog.h"
 #include "MetasoundNodeRegistrationMacro.h"
+#include "MetasoundOperatorData.h"
 #include "MetasoundParamHelper.h"
 #include "MetasoundPrimitives.h"
+#include "MetasoundPrintLogNodeConfiguration.h"
 #include "MetasoundStandardNodesCategories.h"
 #include "MetasoundStandardNodesNames.h"
 #include "MetasoundTrigger.h"
+#include "Misc/EnumClassFlags.h"
 
 
 #define LOCTEXT_NAMESPACE "MetasoundStandardNodes_DebugLogNode"
@@ -36,8 +43,36 @@ namespace Metasound
 				FNodeDisplayStyle()
 			};
 
+			EnumAddFlags(Metadata.AccessFlags, ENodeClassAccessFlags::Development);
 			return Metadata;
 		}
+
+		class FPrintLogOperatorData final : public TOperatorData<FPrintLogOperatorData>
+		{
+		public:
+			static const FLazyName OperatorDataTypeName;
+
+			FPrintLogOperatorData(EMetaSoundPrintLogSeverity InSeverity, EMetaSoundPrintLogBuilds InBuilds)
+				: Severity(InSeverity)
+				, Builds(InBuilds)
+			{
+			}
+
+			EMetaSoundPrintLogSeverity Severity;
+			EMetaSoundPrintLogBuilds Builds;
+		};
+
+		const FLazyName FPrintLogOperatorData::OperatorDataTypeName = "PrintLogOperatorData";
+
+#if UE_BUILD_DEBUG
+		constexpr EMetaSoundPrintLogBuilds CurrentBuild = EMetaSoundPrintLogBuilds::Debug;
+#elif UE_BUILD_DEVELOPMENT
+		constexpr EMetaSoundPrintLogBuilds CurrentBuild = EMetaSoundPrintLogBuilds::Development;
+#elif UE_BUILD_TEST
+		constexpr EMetaSoundPrintLogBuilds CurrentBuild = EMetaSoundPrintLogBuilds::Test;
+#else
+		constexpr EMetaSoundPrintLogBuilds CurrentBuild = EMetaSoundPrintLogBuilds::Shipping;
+#endif
 	}
 
 	//Getters for the name of each parameter used in Print Log
@@ -79,7 +114,7 @@ namespace Metasound
 					FName DataTypeName = GetMetasoundDataTypeName<PrintLogType>();
 					FName OperatorName = TEXT("Print Log");
 					FText NodeDisplayName = METASOUND_LOCTEXT_FORMAT("PrintLogDisplayNamePattern", "Print Log ({0})", GetMetasoundDataTypeDisplayText<PrintLogType>());
-					const FText NodeDescription = METASOUND_LOCTEXT("PrintLogOpDescription", "Used to record values to the log, on trigger");
+					const FText NodeDescription = METASOUND_LOCTEXT("PrintLogOpDescription", "Used to record values to the log, on trigger. Its details set the severity and the builds it logs in. Development only: removed when cooked unless set to Include in Cook.");
 					FVertexInterface NodeInterface = GetDefaultInterface();
 
 					return MetasoundPrintLogNodePrivate::CreateNodeClassMetadata(DataTypeName, OperatorName, NodeDisplayName, NodeDescription, NodeInterface);
@@ -91,10 +126,28 @@ namespace Metasound
 
 			static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
 			{
-// Print Log nodes only write to the log in Debug and Development configurations.
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+				using namespace MetasoundPrintLogNodePrivate;
 				using namespace PrintLogVertexNames;
 
+				// A node with no configuration, such as one saved before Print Log had options, uses the option defaults.
+				const FMetaSoundPrintLogNodeConfiguration Defaults;
+				const FPrintLogOperatorData* Options = CastOperatorData<const FPrintLogOperatorData>(InParams.Node.GetOperatorData().Get());
+				const EMetaSoundPrintLogBuilds Builds = Options ? Options->Builds : static_cast<EMetaSoundPrintLogBuilds>(Defaults.Builds);
+				if (!EnumHasAnyFlags(Builds, CurrentBuild))
+				{
+					// The empty bind overrides mark the operator as holding no vertex state, which keeps the base IOperator implementations from logging a missing-override warning.
+					class FPrintLogNoOpOperator : public FNoOpOperator
+					{
+						public:
+							virtual void BindInputs (FInputVertexInterfaceData&) override  {}
+							virtual void BindOutputs(FOutputVertexInterfaceData&) override {}
+					};
+
+					// The operator has no outputs and no execute function, so the builder drops it from the execution stack entirely.
+					return MakeUnique<FPrintLogNoOpOperator>();
+				}
+
+				const EMetaSoundPrintLogSeverity Severity = Options ? Options->Severity : Defaults.Severity;
 				const FInputVertexInterfaceData& InputData = InParams.InputData;
 
 				FTriggerReadRef Trigger = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputTrigger), InParams.OperatorSettings);
@@ -102,26 +155,15 @@ namespace Metasound
 				TDataReadReference<FString> Label = InputData.GetOrCreateDefaultDataReadReference<FString>(METASOUND_GET_PARAM_NAME(InputLabel), InParams.OperatorSettings);
 				TDataReadReference<PrintLogType> ValueToLog = InputData.GetOrCreateDefaultDataReadReference<PrintLogType>(METASOUND_GET_PARAM_NAME(InputValueToLog), InParams.OperatorSettings);
 
-				return MakeUnique<TPrintLogOperator<PrintLogType>>(InParams, Trigger, Label, ValueToLog);
-#else
-				// The empty bind overrides mark the operator as holding no vertex state, which keeps the base IOperator implementations from logging a missing-override warning.
-				class FPrintLogNoOpOperator : public FNoOpOperator
-				{
-					public:
-						virtual void BindInputs (FInputVertexInterfaceData&) override  {}
-						virtual void BindOutputs(FOutputVertexInterfaceData&) override {}
-				};
-
-				// The operator has no outputs and no execute function, so the builder drops it from the execution stack entirely.
-				return MakeUnique<FPrintLogNoOpOperator>();
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+				return MakeUnique<TPrintLogOperator<PrintLogType>>(InParams, Trigger, Label, ValueToLog, Severity);
 			}
 
 
-			TPrintLogOperator(const FBuildOperatorParams& InParams, TDataReadReference<FTrigger> InTrigger, TDataReadReference<FString> InLabelPrintLog, TDataReadReference<PrintLogType> InValueToLogPrintLog)
+			TPrintLogOperator(const FBuildOperatorParams& InParams, TDataReadReference<FTrigger> InTrigger, TDataReadReference<FString> InLabelPrintLog, TDataReadReference<PrintLogType> InValueToLogPrintLog, EMetaSoundPrintLogSeverity InSeverity)
 				: Trigger(InTrigger)
 				, Label(InLabelPrintLog)
 				, ValueToLog(InValueToLogPrintLog)
+				, Severity(InSeverity)
 			{
 				Reset(InParams);
 			}
@@ -166,7 +208,29 @@ namespace Metasound
 			{
 				if (*Trigger)
 				{
-					UE_LOGF(LogMetaSound, Display, "[%ls:%llu]: %ls %ls", *GraphName, InstanceID, *(*Label), *LexToString(*ValueToLog));
+					const FString Message = FString::Printf(TEXT("[%s:%llu]: %s %s"), *GraphName, InstanceID, *(*Label), *LexToString(*ValueToLog));
+					switch (Severity)
+					{
+						case EMetaSoundPrintLogSeverity::Verbose:
+							UE_LOGF(LogMetaSound, Verbose, "%ls", *Message);
+							break;
+
+						case EMetaSoundPrintLogSeverity::Log:
+							UE_LOGF(LogMetaSound, Log, "%ls", *Message);
+							break;
+
+						case EMetaSoundPrintLogSeverity::Warning:
+							UE_LOGF(LogMetaSound, Warning, "%ls", *Message);
+							break;
+
+						case EMetaSoundPrintLogSeverity::Error:
+							UE_LOGF(LogMetaSound, Error, "%ls", *Message);
+							break;
+
+						default:
+							UE_LOGF(LogMetaSound, Display, "%ls", *Message);
+							break;
+					}
 				}
 			}
 
@@ -175,6 +239,7 @@ namespace Metasound
 			TDataReadReference<FTrigger> Trigger;
 			TDataReadReference<FString> Label;
 			TDataReadReference<PrintLogType> ValueToLog;
+			EMetaSoundPrintLogSeverity Severity = EMetaSoundPrintLogSeverity::Display;
 
 			FString GraphName;
 			uint64 InstanceID = INDEX_NONE;
@@ -188,16 +253,53 @@ namespace Metasound
 	using TPrintLogNode = TNodeFacade<TPrintLogOperator<PrintLogType>>;
 
 	using FPrintLogNodeInt32 = TPrintLogNode<int32>;
-	METASOUND_REGISTER_NODE(FPrintLogNodeInt32)
+	METASOUND_REGISTER_NODE_AND_CONFIGURATION(FPrintLogNodeInt32, FMetaSoundPrintLogNodeConfiguration)
 
 	using FPrintLogNodeFloat = TPrintLogNode<float>;
-	METASOUND_REGISTER_NODE(FPrintLogNodeFloat)
+	METASOUND_REGISTER_NODE_AND_CONFIGURATION(FPrintLogNodeFloat, FMetaSoundPrintLogNodeConfiguration)
 
 	using FPrintLogNodeBool = TPrintLogNode<bool>;
-	METASOUND_REGISTER_NODE(FPrintLogNodeBool)
+	METASOUND_REGISTER_NODE_AND_CONFIGURATION(FPrintLogNodeBool, FMetaSoundPrintLogNodeConfiguration)
 
 	using FPrintLogNodeString = TPrintLogNode<FString>;
-	METASOUND_REGISTER_NODE(FPrintLogNodeString)
+	METASOUND_REGISTER_NODE_AND_CONFIGURATION(FPrintLogNodeString, FMetaSoundPrintLogNodeConfiguration)
+
+#if WITH_EDITORONLY_DATA
+	namespace MetasoundPrintLogNodePrivate
+	{
+		TArray<const FNodeClassMetadata*, TFixedAllocator<4>> GetAllNodeInfo()
+		{
+			return { &TPrintLogOperator<int32>::GetNodeInfo(), &TPrintLogOperator<float>::GetNodeInfo(), &TPrintLogOperator<bool>::GetNodeInfo(), &TPrintLogOperator<FString>::GetNodeInfo() };
+		}
+	}
+
+	void RegisterPrintLogCookTransforms()
+	{
+		using namespace Frontend;
+
+		const TSharedRef<const INodeBuilderTransform> RemoveTransform = MakeShared<const FRemoveNodeCookTransform>();
+		for (const FNodeClassMetadata* Metadata : MetasoundPrintLogNodePrivate::GetAllNodeInfo())
+		{
+			INodeCookTransformRegistry::Get().RegisterCookTransform(FMetasoundFrontendClassName(Metadata->ClassName), Metadata->MajorVersion, RemoveTransform);
+		}
+	}
+
+	void UnregisterPrintLogCookTransforms()
+	{
+		using namespace Frontend;
+
+		for (const FNodeClassMetadata* Metadata : MetasoundPrintLogNodePrivate::GetAllNodeInfo())
+		{
+			INodeCookTransformRegistry::Get().UnregisterCookTransform(FMetasoundFrontendClassName(Metadata->ClassName), Metadata->MajorVersion);
+		}
+	}
+#endif // WITH_EDITORONLY_DATA
+}
+
+TSharedPtr<const Metasound::IOperatorData> FMetaSoundPrintLogNodeConfiguration::GetOperatorData() const
+{
+	using namespace Metasound::MetasoundPrintLogNodePrivate;
+	return MakeShared<FPrintLogOperatorData>(Severity, static_cast<EMetaSoundPrintLogBuilds>(Builds));
 }
 
 #undef LOCTEXT_NAMESPACE
