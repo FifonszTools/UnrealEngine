@@ -13,6 +13,7 @@
 #include "HAL/Event.h"
 #include "IMediaControls.h"
 #include "IMediaEventSink.h"
+#include "MediaErrorInfo.h"
 #include "Misc/Optional.h"
 #include "Misc/Timespan.h"
 
@@ -60,9 +61,10 @@ public:
 	 * Gets all deferred player events.
 	 *
 	 * @param OutEvents Will contain the events.
+	 * @param OutErrors Will contain the reasons of the failed opens among the events.
 	 * @see GetCapabilities
 	 */
-	void GetEvents(TArray<EMediaEvent>& OutEvents);
+	void GetEvents(TArray<EMediaEvent>& OutEvents, TArray<FMediaErrorInfo>& OutErrors);
 
 	/**
 	 * Drops the deferred events, including a pending end of playback, so that a session reused for new media does not
@@ -256,6 +258,9 @@ protected:
 
 private:
 
+	/** Moves to the error state and queues a failed open with the reason Result gives. Call with CriticalSection held. */
+	void FailOpen(HRESULT Result, const TCHAR* What);
+
 	/** Callback for the MEError event. */
 	void HandleError(HRESULT EventStatus);
 
@@ -306,6 +311,9 @@ private:
 
 	/** Media events to be forwarded to main thread. */
 	TQueue<EMediaEvent> DeferredEvents;
+
+	/** Reasons of the failed opens in DeferredEvents. */
+	TQueue<FMediaErrorInfo> DeferredErrors;
 
 	/** The media session that handles all playback. */
 	TComPtr<IMFMediaSession> MediaSession;

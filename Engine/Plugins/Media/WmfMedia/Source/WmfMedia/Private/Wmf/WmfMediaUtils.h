@@ -8,6 +8,7 @@
 #if WMFMEDIA_SUPPORTED_PLATFORM
 
 #include "Containers/UnrealString.h"
+#include "MediaErrorInfo.h"
 #include "Templates/SharedPointer.h"
 
 #include "Windows/AllowWindowsPlatformTypes.h"
@@ -196,9 +197,18 @@ namespace WmfMedia
 	 * @param Archive The archive to read media data from (optional).
 	 * @param Url The media source URL.
 	 * @param Precache Whether to precache media into RAM if URL is a local file.
+	 * @param OutError Set to why the media source couldn't be resolved (optional).
 	 * @return The media source object, or NULL if it couldn't be resolved.
 	 */
-	TComPtr<IMFMediaSource> ResolveMediaSource(TSharedPtr<FArchive, ESPMode::ThreadSafe> Archive, const FString& Url, bool Precache);
+	TComPtr<IMFMediaSource> ResolveMediaSource(TSharedPtr<FArchive, ESPMode::ThreadSafe> Archive, const FString& Url, bool Precache, FMediaErrorInfo* OutError = nullptr);
+
+	/**
+	 * Convert a failed WMF HRESULT code to a media error code.
+	 *
+	 * @param Result The result code to convert.
+	 * @return The media error code that describes the failure best.
+	 */
+	EMediaErrorCode ResultToErrorCode(HRESULT Result);
 
 	/**
 	 * Convert an WMF HRESULT code to string.

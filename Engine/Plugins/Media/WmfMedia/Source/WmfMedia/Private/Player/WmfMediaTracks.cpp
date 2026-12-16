@@ -195,7 +195,7 @@ void FWmfMediaTracks::GetFlags(bool& OutMediaSourceChanged, bool& OutSelectionCh
 }
 
 
-void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& Url, const FMediaPlayerOptions* PlayerOptions)
+void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& Url, const FMediaPlayerOptions* PlayerOptions, const FMediaErrorInfo* ResolveError)
 {
 	Shutdown();
 
@@ -208,6 +208,7 @@ void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& U
 
 	if (InMediaSource == NULL)
 	{
+		InitializeError = (ResolveError != nullptr) ? *ResolveError : FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("Media Foundation could not open the media."));
 		return;
 	}
 
@@ -219,6 +220,7 @@ void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& U
 		if (FAILED(Result))
 		{
 			UE_LOGF(LogWmfMedia, Verbose, "Tracks %p: Failed to create presentation descriptor: %ls", this, *WmfMedia::ResultToString(Result));
+			InitializeError = FMediaErrorInfo(WmfMedia::ResultToErrorCode(Result), FString::Printf(TEXT("Media Foundation could not read the media: %s"), *WmfMedia::ResultToString(Result)));
 			return;
 		}
 	}
@@ -231,6 +233,7 @@ void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& U
 		if (FAILED(Result))
 		{
 			UE_LOGF(LogWmfMedia, Verbose, "Tracks %p: Failed to get stream count: %ls", this, *WmfMedia::ResultToString(Result));
+			InitializeError = FMediaErrorInfo(WmfMedia::ResultToErrorCode(Result), FString::Printf(TEXT("Media Foundation could not read the media: %s"), *WmfMedia::ResultToString(Result)));
 			return;
 		}
 
@@ -272,11 +275,18 @@ void FWmfMediaTracks::Initialize(IMFMediaSource* InMediaSource, const FString& U
 	SelectTrack(EMediaTrackType::Video, TrackOptions.Video);
 }
 
+TOptional<FMediaErrorInfo> FWmfMediaTracks::GetInitializeError() const
+{
+	FScopeLock Lock(&CriticalSection);
+	return InitializeError;
+}
+
 void FWmfMediaTracks::ReInitialize()
 {
 	if (MediaSource != NULL)
 	{
-		TComPtr<IMFMediaSource> lMediaSource = WmfMedia::ResolveMediaSource(nullptr, SourceUrl, false);
+		FMediaErrorInfo ResolveError;
+		TComPtr<IMFMediaSource> lMediaSource = WmfMedia::ResolveMediaSource(nullptr, SourceUrl, false, &ResolveError);
 
 		int32 lTrack = GetSelectedTrack(EMediaTrackType::Video);
 		int32 lFormat = GetTrackFormat(EMediaTrackType::Video, lTrack);
@@ -285,7 +295,7 @@ void FWmfMediaTracks::ReInitialize()
 		int32 cTrack = GetSelectedTrack(EMediaTrackType::Caption);
 		int32 cFormat = GetTrackFormat(EMediaTrackType::Caption, cTrack);
 
-		Initialize(lMediaSource, SourceUrl, nullptr);
+		Initialize(lMediaSource, SourceUrl, nullptr, &ResolveError);
 		SetTrackFormat(EMediaTrackType::Video, lTrack, lFormat);
 		SelectTrack(EMediaTrackType::Video, lTrack);
 		SetTrackFormat(EMediaTrackType::Audio, aTrack, aFormat);
@@ -323,6 +333,7 @@ void FWmfMediaTracks::Shutdown()
 	VideoTracks.Empty();
 
 	Info.Empty();
+	InitializeError.Reset();
 
 	if (MediaSource != NULL)
 	{

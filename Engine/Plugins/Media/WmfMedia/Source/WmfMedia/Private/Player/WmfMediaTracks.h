@@ -15,6 +15,7 @@
 #include "IMediaSamples.h"
 #include "IMediaTracks.h"
 #include "Math/IntPoint.h"
+#include "MediaErrorInfo.h"
 #include "MediaSampleQueue.h"
 #include "Templates/SharedPointer.h"
 #include "Misc/Optional.h"
@@ -148,9 +149,13 @@ public:
 	 *
 	 * @param InMediaSource The media source object.
 	 * @param Url The media source URL.
-	 * @see IsInitialized, Shutdown
+	 * @param ResolveError Why the media source couldn't be resolved, if InMediaSource is null (optional).
+	 * @see GetInitializeError, IsInitialized, Shutdown
 	 */
-	void Initialize(IMFMediaSource* InMediaSource, const FString& Url, const FMediaPlayerOptions* PlayerOptions);
+	void Initialize(IMFMediaSource* InMediaSource, const FString& Url, const FMediaPlayerOptions* PlayerOptions, const FMediaErrorInfo* ResolveError = nullptr);
+
+	/** @return Why the last initialization failed, if it did. */
+	TOptional<FMediaErrorInfo> GetInitializeError() const;
 
 	/**
 	 * Reinitialize the track collection
@@ -347,6 +352,9 @@ private:
 
 	/** Media information string. */
 	FString Info;
+
+	/** Why the last initialization failed, if it did. */
+	TOptional<FMediaErrorInfo> InitializeError;
 
 	/** The initial media url. */
 	FString SourceUrl;

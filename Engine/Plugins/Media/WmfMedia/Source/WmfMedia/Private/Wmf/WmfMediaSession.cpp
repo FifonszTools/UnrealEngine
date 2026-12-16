@@ -85,7 +85,7 @@ FWmfMediaSession::~FWmfMediaSession()
 /* FWmfMediaSession interface
  *****************************************************************************/
 
-void FWmfMediaSession::GetEvents(TArray<EMediaEvent>& OutEvents)
+void FWmfMediaSession::GetEvents(TArray<EMediaEvent>& OutEvents, TArray<FMediaErrorInfo>& OutErrors)
 {
 	FScopeLock Lock(&CriticalSection);
 
@@ -137,6 +137,13 @@ void FWmfMediaSession::GetEvents(TArray<EMediaEvent>& OutEvents)
 	{
 		OutEvents.Add(Event);
 	}
+
+	FMediaErrorInfo Error;
+
+	while (DeferredErrors.Dequeue(Error))
+	{
+		OutErrors.Add(MoveTemp(Error));
+	}
 }
 
 
@@ -145,6 +152,7 @@ void FWmfMediaSession::DiscardEvents()
 	FScopeLock Lock(&CriticalSection);
 	bIsWaitingForEnd = false;
 	DeferredEvents.Empty();
+	DeferredErrors.Empty();
 }
 
 
@@ -319,8 +327,7 @@ bool FWmfMediaSession::SetTopology(const TComPtr<IMFTopology>& InTopology, FTime
 					{
 						UE_LOGF(LogWmfMedia, Verbose, "Session %p: Failed to set partial topology %p: %ls", this, InTopology.Get(), *WmfMedia::ResultToString(Result));
 
-						SessionState = EMediaState::Error;
-						DeferredEvents.Enqueue(EMediaEvent::MediaOpenFailed);
+						FailOpen(Result, TEXT("Media Foundation could not set the playback topology"));
 					}
 					else
 					{
@@ -481,6 +488,12 @@ EMediaState FWmfMediaSession::GetState() const
 	if (bIsWaitingForEnd)
 	{
 		return EMediaState::Playing;
+	}
+
+	// The error state of a failed open shows once its reason is handed out, so that the reason comes first.
+	if ((SessionState == EMediaState::Error) && !DeferredErrors.IsEmpty())
+	{
+		return EMediaState::Preparing;
 	}
 
 	return SessionState;
@@ -1595,6 +1608,14 @@ void FWmfMediaSession::RequestMoreVideoData()
 /* FWmfMediaSession callbacks
 *****************************************************************************/
 
+void FWmfMediaSession::FailOpen(HRESULT Result, const TCHAR* What)
+{
+	SessionState = EMediaState::Error;
+	DeferredErrors.Enqueue(FMediaErrorInfo(WmfMedia::ResultToErrorCode(Result), FString::Printf(TEXT("%s: %s"), What, *WmfMedia::ResultToString(Result))));
+	DeferredEvents.Enqueue(EMediaEvent::MediaOpenFailed);
+}
+
+
 void FWmfMediaSession::HandleError(HRESULT EventStatus)
 {
 	UE_LOGF(LogWmfMedia, Error, "An error occurred in the media session: %ls", *WmfMedia::ResultToString(EventStatus));
@@ -1758,6 +1779,8 @@ void FWmfMediaSession::HandleSessionStopped(HRESULT EventStatus)
 
 void FWmfMediaSession::HandleSessionTopologySet(HRESULT EventStatus, IMFMediaEvent& Event)
 {
+	HRESULT FailedResult = EventStatus;
+
 	if (SUCCEEDED(EventStatus))
 	{
 		const HRESULT Result = WmfMedia::GetTopologyFromEvent(Event, CurrentTopology);
@@ -1769,15 +1792,15 @@ void FWmfMediaSession::HandleSessionTopologySet(HRESULT EventStatus, IMFMediaEve
 		}
 
 		UE_LOGF(LogWmfMedia, Verbose, "Session %p: Failed to get topology that was set: %ls", this, *WmfMedia::ResultToString(Result));
+		FailedResult = Result;
 	}
 
 	if (SessionState == EMediaState::Preparing)
 	{
-		UE_LOGF(LogWmfMedia, Error, "An error occurred in the media session: %ls", *WmfMedia::ResultToString(EventStatus));
+		UE_LOGF(LogWmfMedia, Error, "An error occurred in the media session: %ls", *WmfMedia::ResultToString(FailedResult));
 
 		// an error occurred in the topology
-		SessionState = EMediaState::Error;
-		DeferredEvents.Enqueue(EMediaEvent::MediaOpenFailed);
+		FailOpen(FailedResult, TEXT("Media Foundation could not prepare the media for playback"));
 	}
 }
 
@@ -1831,8 +1854,7 @@ void FWmfMediaSession::HandleSessionTopologyStatus(HRESULT EventStatus, IMFMedia
 			UE_LOGF(LogWmfMedia, Error, "An error occurred when preparing the topology");
 
 			// an error occurred in the topology
-			SessionState = EMediaState::Error;
-			DeferredEvents.Enqueue(EMediaEvent::MediaOpenFailed);
+			FailOpen(EventStatus, TEXT("Media Foundation could not prepare the media for playback"));
 		}
 
 		ResetWorkItemQueue();

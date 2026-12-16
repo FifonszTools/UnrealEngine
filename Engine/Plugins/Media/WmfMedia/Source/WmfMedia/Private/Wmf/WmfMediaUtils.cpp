@@ -1197,7 +1197,7 @@ namespace WmfMedia
 		case MEVideoCaptureDeviceRemoved: return TEXT("Video Capture Device Removed");
 		case MEVideoCaptureDevicePreempted: return TEXT("Video Capture Device Preempted");
 		case MEStreamSinkFormatInvalidated: return TEXT("Stream Sink Format Invalidated");
-		case MEEncodingParameters: return TEXT("Encoding Paramters");
+		case MEEncodingParameters: return TEXT("Encoding Parameters");
 		case MEContentProtectionMetadata: return TEXT("Content Protection Metadata");
 
 		default:
@@ -1230,8 +1230,16 @@ namespace WmfMedia
 	}
 
 
-	TComPtr<IMFMediaSource> ResolveMediaSource(TSharedPtr<FArchive, ESPMode::ThreadSafe> Archive, const FString& Url, bool Precache)
+	TComPtr<IMFMediaSource> ResolveMediaSource(TSharedPtr<FArchive, ESPMode::ThreadSafe> Archive, const FString& Url, bool Precache, FMediaErrorInfo* OutError)
 	{
+		const auto SetError = [OutError](EMediaErrorCode Code, const FString& Message)
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FMediaErrorInfo(Code, Message);
+			}
+		};
+
 		if (!Archive.IsValid())
 		{
 			const bool IsAudioDevice = Url.StartsWith(TEXT("audcap://"));
@@ -1248,6 +1256,7 @@ namespace WmfMedia
 					if (FAILED(Result))
 					{
 						UE_LOGF(LogWmfMedia, Error, "Failed to create capture device attributes: %ls", *ResultToString(Result));
+						SetError(EMediaErrorCode::Unknown, FString::Printf(TEXT("Media Foundation could not set up the capture device: %s"), *ResultToString(Result)));
 						return NULL;
 					}
 
@@ -1256,6 +1265,7 @@ namespace WmfMedia
 					if (FAILED(Result))
 					{
 						UE_LOGF(LogWmfMedia, Error, "Failed to set capture device source type attribute: %ls", *ResultToString(Result));
+						SetError(EMediaErrorCode::Unknown, FString::Printf(TEXT("Media Foundation could not set up the capture device: %s"), *ResultToString(Result)));
 						return NULL;
 					}
 
@@ -1264,6 +1274,7 @@ namespace WmfMedia
 					if (FAILED(Result))
 					{
 						UE_LOGF(LogWmfMedia, Error, "Failed to set capture device endpoint/symlink attribute: %ls", *ResultToString(Result));
+						SetError(EMediaErrorCode::Unknown, FString::Printf(TEXT("Media Foundation could not set up the capture device: %s"), *ResultToString(Result)));
 						return NULL;
 					}
 				}
@@ -1275,6 +1286,7 @@ namespace WmfMedia
 					if (FAILED(Result))
 					{
 						UE_LOGF(LogWmfMedia, Error, "Failed to create capture device media source: %ls", *ResultToString(Result));
+						SetError(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The capture device could not be opened: %s"), *ResultToString(Result)));
 						return NULL;
 					}
 				}
@@ -1308,12 +1320,14 @@ namespace WmfMedia
 				if (!Archive.IsValid())
 				{
 					UE_LOGF(LogWmfMedia, Error, "Failed to open or read media file %ls", FilePath);
+					SetError(EMediaErrorCode::SourceNotFound, TEXT("The media file could not be opened or read."));
 					return NULL;
 				}
 
 				if (Archive->TotalSize() == 0)
 				{
 					UE_LOGF(LogWmfMedia, Error, "Cannot open media from empty file %ls.", FilePath);
+					SetError(EMediaErrorCode::CorruptMedia, TEXT("The media file is empty."));
 					return NULL;
 				}
 			}
@@ -1327,6 +1341,7 @@ namespace WmfMedia
 			if (FAILED(Result))
 			{
 				UE_LOGF(LogWmfMedia, Error, "Failed to create media source resolver: %ls", *ResultToString(Result));
+				SetError(EMediaErrorCode::Unknown, FString::Printf(TEXT("Media Foundation could not create a source resolver: %s"), *ResultToString(Result)));
 				return NULL;
 			}
 		}
@@ -1344,6 +1359,7 @@ namespace WmfMedia
 				if (FAILED(Result))
 				{
 					UE_LOGF(LogWmfMedia, Error, "Failed to resolve byte stream %ls: %ls", *Url, *ResultToString(Result));
+					SetError(ResultToErrorCode(Result), FString::Printf(TEXT("Media Foundation could not open the media: %s"), *ResultToString(Result)));
 					return NULL;
 				}
 			}
@@ -1354,6 +1370,7 @@ namespace WmfMedia
 				if (FAILED(Result))
 				{
 					UE_LOGF(LogWmfMedia, Error, "Failed to resolve URL %ls: %ls", *Url, *ResultToString(Result));
+					SetError(ResultToErrorCode(Result), FString::Printf(TEXT("Media Foundation could not open the media: %s"), *ResultToString(Result)));
 					return NULL;
 				}
 			}
@@ -1367,11 +1384,34 @@ namespace WmfMedia
 			if (FAILED(Result))
 			{
 				UE_LOGF(LogWmfMedia, Error, "Failed to query media source interface: %ls", *ResultToString(Result));
+				SetError(EMediaErrorCode::Unknown, FString::Printf(TEXT("Media Foundation could not open the media: %s"), *ResultToString(Result)));
 				return NULL;
 			}
 		}
 
 		return MediaSource;
+	}
+
+
+	EMediaErrorCode ResultToErrorCode(HRESULT Result)
+	{
+		switch (Result)
+		{
+		case HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND):
+		case HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND):
+			return EMediaErrorCode::SourceNotFound;
+
+		case MF_E_UNSUPPORTED_BYTESTREAM_TYPE:
+		case MF_E_UNSUPPORTED_SCHEME:
+		case MF_E_UNSUPPORTED_FORMAT:
+		case MF_E_INVALIDMEDIATYPE:
+		case MF_E_TOPO_CODEC_NOT_FOUND:
+		case MF_E_TOPO_UNSUPPORTED:
+			return EMediaErrorCode::UnsupportedMedia;
+
+		default:
+			return EMediaErrorCode::Unknown;
+		}
 	}
 
 

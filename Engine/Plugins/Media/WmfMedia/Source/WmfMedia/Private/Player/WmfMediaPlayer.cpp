@@ -8,6 +8,7 @@
 #include "Async/Async.h"
 #include "IMediaEventSink.h"
 #include "IMediaOptions.h"
+#include "MediaErrorInfo.h"
 #include "MediaPlayerOptions.h"
 #include "Misc/Optional.h"
 #include "UObject/Class.h"
@@ -137,16 +138,19 @@ bool FWmfMediaPlayer::Open(const FString& Url, const IMediaOptions* Options)
 bool FWmfMediaPlayer::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& Archive, const FString& OriginalUrl, const IMediaOptions* /*Options*/)
 {
 	Close();
+	Session->DiscardEvents();
 
 	if (Archive->TotalSize() == 0)
 	{
 		UE_LOGF(LogWmfMedia, Verbose, "Player %p: Cannot open media from archive (archive is empty)", this);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::CorruptMedia, TEXT("The media archive is empty.")));
 		return false;
 	}
 
 	if (OriginalUrl.IsEmpty())
 	{
 		UE_LOGF(LogWmfMedia, Verbose, "Player %p: Cannot open media from archive (no original URL provided)", this);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("No original URL was given for the media archive.")));
 		return false;
 	}
 
@@ -195,6 +199,15 @@ void FWmfMediaPlayer::Tick()
 		if (!bOK)
 		{
 			Session->Shutdown();
+			const TOptional<FMediaErrorInfo> InitializeError = Tracks->GetInitializeError();
+			if (InitializeError.IsSet())
+			{
+				EventSink.ReceiveMediaError(InitializeError.GetValue());
+			}
+			else if (Tracks->IsInitialized())
+			{
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Media Foundation media session could not be created.")));
+			}
 			EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 		}
 	}
@@ -212,7 +225,13 @@ void FWmfMediaPlayer::TickInput(FTimespan DeltaTime, FTimespan /*Timecode*/)
 
 	// forward session events
 	TArray<EMediaEvent> OutEvents;
-	Session->GetEvents(OutEvents);
+	TArray<FMediaErrorInfo> OutErrors;
+	Session->GetEvents(OutEvents, OutErrors);
+
+	for (const FMediaErrorInfo& Error : OutErrors)
+	{
+		EventSink.ReceiveMediaError(Error);
+	}
 
 	for (const auto& Event : OutEvents)
 	{
@@ -258,6 +277,7 @@ bool FWmfMediaPlayer::InitializePlayer(const TSharedPtr<FArchive, ESPMode::Threa
 	Session->DiscardEvents();
 	if (!Session->Initialize(Settings->LowLatency))
 	{
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Media Foundation media session could not be created.")));
 		return false;
 	}
 
@@ -278,9 +298,10 @@ bool FWmfMediaPlayer::InitializePlayer(const TSharedPtr<FArchive, ESPMode::Threa
 
 		if (PinnedTracks.IsValid())
 		{
-			TComPtr<IMFMediaSource> MediaSource = WmfMedia::ResolveMediaSource(Archive, Url, Precache);
+			FMediaErrorInfo ResolveError;
+			TComPtr<IMFMediaSource> MediaSource = WmfMedia::ResolveMediaSource(Archive, Url, Precache, &ResolveError);
 
-			PinnedTracks->Initialize(MediaSource, Url, &LocalPlayerOptions);
+			PinnedTracks->Initialize(MediaSource, Url, &LocalPlayerOptions, &ResolveError);
 		}
 	});
 
