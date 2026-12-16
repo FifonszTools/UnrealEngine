@@ -172,4 +172,9 @@ export class RoboArgs {
 	static get disableStructuredMerge() {
 		return !!this.effective('disableStructuredMerge', this._args.disableStructuredMerge)
 	}
+
+	// Tolerates being read before Init so unit tests need no args.
+	static get incognitoStripLines(): string[] {
+		return this._args && this._args.incognitoStripLines || []
+	}
 }

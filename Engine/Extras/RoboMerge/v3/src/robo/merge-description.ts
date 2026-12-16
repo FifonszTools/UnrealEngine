@@ -4,6 +4,7 @@
 import { VersionReader } from '../common/version';
 import { Branch, ChangeInfo, MergeAction } from './branch-interfaces';
 import { EdgeOptions } from './branchdefs';
+import { RoboArgs } from './roboargs';
 import { scheduledShelfLines } from './scheduled-shelves';
 import { resolvedByName } from './shelf-submit';
 
@@ -20,6 +21,8 @@ export interface MergeDescriptionEdge {
 	srcName: string
 	dstName: string
 	incognitoMode: boolean
+	// patterns for source description lines an incognito edge drops
+	incognitoStripLines: string[]
 	isTerminal: boolean
 }
 
@@ -30,6 +33,8 @@ export function mergeDescriptionEdge(sourceBranch: Branch, targetBranch: Branch,
 		srcName: sourceBranch.config.streamName || sourceBranch.name,
 		dstName: targetBranch.config.streamName || targetBranch.name,
 		incognitoMode: !!options.incognitoMode,
+		incognitoStripLines: [...RoboArgs.incognitoStripLines, ...(sourceBranch.config.incognitoStripLines || []),
+			...(options.incognitoStripLines || [])],
 		isTerminal: !!options.terminal
 	}
 }
@@ -60,7 +65,11 @@ export function buildMergeDescription(info: ChangeInfo, target: MergeAction, edg
 
 	// sanitise description for incognito mode
 	if (edge.incognitoMode) {
+		const stripLines = edge.incognitoStripLines.map(pattern => new RegExp(pattern, 'i'))
 		for (const line of sourceDescription.split('\n')) {
+			if (stripLines.some(re => re.test(line))) {
+				continue
+			}
 
 			// strip non UE- Jira tags
 			const jiraTagMatch = line.match(JIRA_REGEX)

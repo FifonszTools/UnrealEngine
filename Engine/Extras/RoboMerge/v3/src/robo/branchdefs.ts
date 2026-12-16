@@ -112,6 +112,9 @@ export const commonOptionFieldsPrototype = {
 	disallowSkip: false,
 	disallowShelfSubmit: false,
 	incognitoMode: false,
+	// regexes (case-insensitive); an incognito edge drops source description lines matching any.
+	// A node's list applies to all its outgoing edges, alongside the edge's own and ROBO_INCOGNITO_STRIP_LINES.
+	incognitoStripLines: [] as string[],
 
 	excludeAuthors: [] as string[], // if present, completely overrides BotConfig
 	excludeDescriptions: [] as string[], // if present, completely overrides BotConfig
@@ -615,6 +618,26 @@ export class BranchDefs {
 			}
 		}
 
+		const checkStripLines = (patterns: unknown, what: string) => {
+			if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) {
+				validationErrors.push(`${what}: incognitoStripLines must be a list of regex strings`)
+				return
+			}
+			for (const pattern of patterns) {
+				try {
+					new RegExp(pattern, 'i')
+				}
+				catch (err) {
+					validationErrors.push(`${what}: invalid incognitoStripLines pattern '${pattern}': ${(err as Error).message}`)
+				}
+			}
+		}
+		for (const def of branchGraph.branches) {
+			if (def.incognitoStripLines) {
+				checkStripLines(def.incognitoStripLines, `'${def.name}'`)
+			}
+		}
+
 		// Check edge properties
 		if (branchGraph.edges) {
 			await Promise.all(branchGraph.edges.map(async (edge) => {
@@ -634,6 +657,10 @@ export class BranchDefs {
 
 				if (edge.previousBot) {
 					checkPreviousBot(edge.previousBot, `Edge ${edge.from}->${edge.to}`)
+				}
+
+				if (edge.incognitoStripLines) {
+					checkStripLines(edge.incognitoStripLines, `Edge ${edge.from}->${edge.to}`)
 				}
 
 				// Validate a filter used as an access list with the filter's edge-independent

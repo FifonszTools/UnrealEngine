@@ -7,6 +7,33 @@ import { Arg } from '../common/args';
 import { DEFAULT_SOURCE_TAGS } from './source-tags';
 import { SHARED_ARGS } from './shared-args';
 
+// A bad list stops startup rather than failing each incognito merge
+export function parseIncognitoStripLines(str: string): string[] {
+	if (!str.trim()) {
+		return []
+	}
+	const what = 'incognitoStripLines (ROBO_INCOGNITO_STRIP_LINES)'
+	let patterns: unknown
+	try {
+		patterns = JSON.parse(str)
+	}
+	catch (err) {
+		throw new Error(`Invalid ${what}: ${(err as Error).message}`)
+	}
+	if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) {
+		throw new Error(`Invalid ${what}: must be a JSON list of regex strings`)
+	}
+	for (const pattern of patterns) {
+		try {
+			new RegExp(pattern, 'i')
+		}
+		catch (err) {
+			throw new Error(`Invalid ${what}: ${(err as Error).message}`)
+		}
+	}
+	return patterns
+}
+
 // Boot args of the bot process (robo.ts), also read by the query process so both run with the same settings
 export const BOT_PROCESS_ARGS: {[param: string]: Arg<any>} = {
 	...SHARED_ARGS,
@@ -245,6 +272,14 @@ export const BOT_PROCESS_ARGS: {[param: string]: Arg<any>} = {
 		parse: str => str === "false" ? false : true,
 		env: 'ROBO_DISABLE_STRUCTURED_MERGE',
 		dflt: false
+	},
+
+	// JSON list of regexes (case-insensitive); every incognito edge drops source description lines matching any
+	incognitoStripLines: {
+		match: /^-incognitoStripLines=(.*)$/,
+		parse: parseIncognitoStripLines,
+		env: 'ROBO_INCOGNITO_STRIP_LINES',
+		dflt: [] as string[]
 	},
 
 	autoUnlockExclusiveCheckouts: {
