@@ -19,6 +19,7 @@
 #include "VersePredictsLogging.h"
 #include "VersePredictsModuleHooks.h"
 #include "VersePredictsSerialization.h"
+#include "VersePredictsTestHooks.h"
 #include "VersePredictsTransport.h"
 #include "VerseVM/VVMVerseClass.h"
 
@@ -1919,6 +1920,9 @@ void AVersePredictsClientConnection::ClientApplyFields(FRepContext& RepContext, 
 	}
 	Algo::Sort(Frames);
 
+#if !UE_BUILD_SHIPPING
+	bool bAppliedAnyFrame = false;
+#endif
 	for (const uint64 ServerFrame : Frames)
 	{
 		TMap<FAnsiString, VersePredictsNet::FValueRef> Staged;
@@ -1990,9 +1994,50 @@ void AVersePredictsClientConnection::ClientApplyFields(FRepContext& RepContext, 
 
 		if (!Staged.IsEmpty())
 		{
-			ApplyPendingFields(RepContext, ObjectCellID, Staged, ServerFrame);
+			[[maybe_unused]] const bool bAppliedAny = ApplyPendingFields(RepContext, ObjectCellID, Staged, ServerFrame);
+#if !UE_BUILD_SHIPPING
+			bAppliedAnyFrame |= bAppliedAny;
+#endif
 		}
 	}
+
+#if !UE_BUILD_SHIPPING
+	if (bAppliedAnyFrame && VersePredictsTest::ClientOnPayloadApplied.IsBound())
+	{
+		uint32 NewestAppliedSerial = 0;
+		const TMap<uint32, uint32>* ObjectAppliedSerials = AppliedFieldSerials.Find(ObjectCellID);
+		if (ObjectAppliedSerials)
+		{
+			for (const TPair<uint32, uint32>& Applied : *ObjectAppliedSerials)
+			{
+				NewestAppliedSerial = FMath::Max(NewestAppliedSerial, Applied.Value);
+			}
+		}
+
+		// Fields of one record apply one by one here, so the object holds its state as of a serial only once no older value still waits for a reference.
+		// A waiting value that a newer one of its field replaced is dropped on the next retry without applying, so it doesn't count.
+		auto HasWaitingAtOrBelow = [NewestAppliedSerial, ObjectAppliedSerials](const TMap<uint32, FPendingField>& Waiting)
+		{
+			for (const TPair<uint32, FPendingField>& Field : Waiting)
+			{
+				const uint32* FieldAppliedSerial = ObjectAppliedSerials ? ObjectAppliedSerials->Find(Field.Key) : nullptr;
+				const bool bSuperseded = FieldAppliedSerial && *FieldAppliedSerial > Field.Value.Serial;
+				if (Field.Value.Serial <= NewestAppliedSerial && !bSuperseded)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+		const TMap<uint32, FPendingField>* Unresolved = PendingFields.Find(ObjectCellID);
+		if (NewestAppliedSerial != 0 && !HasWaitingAtOrBelow(Fields) && !(Unresolved && HasWaitingAtOrBelow(*Unresolved)))
+		{
+			const FVersePredictsID AppliedObjects[] = {ObjectCellID};
+			const int32 PayloadIndex = static_cast<int32>(FMath::Min<uint32>(NewestAppliedSerial, MAX_int32));
+			VersePredictsTest::ClientOnPayloadApplied.Broadcast(VersePredictsTest::FPayloadApplied{AppliedObjects, PayloadIndex, GetWorld(), NodeID()});
+		}
+	}
+#endif
 }
 
 bool UE::VersePredicts::ServerHasFieldData(UNetConnection& Connection)

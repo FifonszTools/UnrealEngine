@@ -572,9 +572,9 @@ void FVersePredictsReplication::ServerMakeOutgoingPayload(FOutgoingPayload& Payl
 	}
 
 #if !UE_BUILD_SHIPPING
-	// Only a payload with a main chunk counts, because that is what the client counts. Field writes travel only in the main chunk, so an
-	// OOB-only payload carries nothing a test could wait on.
-	if (FClientInfo* Client = AllClients.Find(Payload.Node); Client && Client->Connection.IsValid() && !Payload.Chunk.Data.IsEmpty())
+	// Only a payload with a main chunk counts, because that is what the client counts. Over the RPC, field writes travel only in the main chunk,
+	// so an OOB-only payload carries nothing a test could wait on. A data-stream client's writes travel on the field lane, reported per pass instead.
+	if (FClientInfo* Client = AllClients.Find(Payload.Node); Client && !Client->bUsesStreams && Client->Connection.IsValid() && !Payload.Chunk.Data.IsEmpty())
 	{
 		const int32 PayloadIndex = ++Client->Connection->PayloadsBuiltCount;
 		if (VersePredictsTest::ServerOnPayloadBuilt.IsBound())
@@ -905,6 +905,24 @@ void FVersePredictsReplication::ServerReplicateToClients()
 #if WITH_ENGINE
 			ServerForgetDeadFieldLaneCells(*RepContext.DeadCells);
 			TSet<TPair<FVersePredictsID, uint32>> FieldsToEncode;
+#if !UE_BUILD_SHIPPING
+			if (VersePredictsTest::ServerOnPayloadBuilt.IsBound())
+			{
+				// A value this pass or a later one captures gets a serial at or above the lane's next one; a resend keeps its original serial.
+				for (const TPair<uint32, FStreamConnection>& Entry : StreamConnections)
+				{
+					const int32 PassSerial = static_cast<int32>(FMath::Min<uint32>(Entry.Value.Lane.NextSerial, MAX_int32));
+					for (const FVersePredictsNode Node : Entry.Value.Nodes)
+					{
+						const FClientInfo* Client = AllClients.Find(Node);
+						if (Client && Client->bUsesStreams && Client->IsValid())
+						{
+							VersePredictsTest::ServerOnPayloadBuilt.Broadcast(Client->Player.Get(), PassSerial);
+						}
+					}
+				}
+			}
+#endif
 #endif
 			for (FOutgoingPayload& Payload : OutgoingPayloads)
 			{
@@ -1990,7 +2008,14 @@ void AVersePredictsClientConnection::ApplyPendingClientUpdateTo(FRepContext& Rep
 #if !UE_BUILD_SHIPPING
 	if (VersePredictsTest::ClientOnPayloadApplied.IsBound())
 	{
-		VersePredictsTest::ClientOnPayloadApplied.Broadcast(VersePredictsTest::FPayloadApplied{AppliedObjects, PayloadsAppliedCount, GetWorld(), NodeID()});
+		int32 PayloadIndex = PayloadsAppliedCount;
+#if WITH_ENGINE
+		if (bDefinitionsOverStreams)
+		{
+			PayloadIndex = static_cast<int32>(FMath::Min<uint32>(CurrentPayloadFieldSerial, MAX_int32));
+		}
+#endif
+		VersePredictsTest::ClientOnPayloadApplied.Broadcast(VersePredictsTest::FPayloadApplied{AppliedObjects, PayloadIndex, GetWorld(), NodeID()});
 	}
 #endif
 }
