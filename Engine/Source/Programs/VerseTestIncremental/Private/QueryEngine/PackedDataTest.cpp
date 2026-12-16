@@ -32,7 +32,7 @@ struct FPackTestNode
 	bool bFlag = false;
 	TOffsetArray<FPackTestLeaf> Leaves;
 	TOffsetArray<FPackTestNode> Children;
-	TOffsetPtrRef<FPackTestLeaf> Favorite;
+	TOffsetRef<FPackTestLeaf> Favorite;
 	TOffsetPtr<FPackTestNode> Next;
 	TQueryHandle<FPackTestLeaf> Handle;
 	uint16 Small = 0;
@@ -53,9 +53,9 @@ struct FPackTestRoot
 	FPackTestNode Tree;
 	TOffsetArray<int32> Numbers;
 	FPackTestLeaf Inline[2];
-	TOffsetPtrRef<FPackTestNode> FirstChild;
-	TOffsetPtrRef<uint32> LeafValue;
-	TOffsetPtrRef<FOffsetString> LeafName;
+	TOffsetRef<FPackTestNode> FirstChild;
+	TOffsetRef<uint32> LeafValue;
+	TOffsetRef<FOffsetString> LeafName;
 	TOffsetPtr<FPackTestLeaf> Shared;
 	TOffsetArray<FOffsetString> Words;
 	TOffsetArray<int32> None;

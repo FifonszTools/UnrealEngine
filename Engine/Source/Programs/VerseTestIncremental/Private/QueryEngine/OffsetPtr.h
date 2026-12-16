@@ -160,14 +160,14 @@ private:
  * A copy of a packed pointer holds the address, so it is good for as long as the packed data it was copied from.
  */
 template <typename T>
-class TOffsetPtrRef
+class TOffsetRef
 {
 public:
-	TOffsetPtrRef() = default;
-	TOffsetPtrRef(T* Target) { Bits.SetAddress(Target); }
-	TOffsetPtrRef(const TOffsetPtrRef& Other) { Bits.SetAddress(Other.Get()); }
+	TOffsetRef() = default;
+	TOffsetRef(T* Target) { Bits.SetAddress(Target); }
+	TOffsetRef(const TOffsetRef& Other) { Bits.SetAddress(Other.Get()); }
 
-	TOffsetPtrRef& operator=(const TOffsetPtrRef& Other)
+	TOffsetRef& operator=(const TOffsetRef& Other)
 	{
 		Bits.SetAddress(Other.Get());
 		return *this;
@@ -181,7 +181,7 @@ public:
 	bool IsPacked() const { return Bits.IsPacked(); }
 
 	/** The same target. */
-	bool operator==(const TOffsetPtrRef& Other) const { return Get() == Other.Get(); }
+	bool operator==(const TOffsetRef& Other) const { return Get() == Other.Get(); }
 
 private:
 	FOffsetPtrBits Bits;
@@ -358,7 +358,7 @@ struct FOffsetString
 };
 
 static_assert(sizeof(TOffsetPtr<int32>) == sizeof(FOffsetPtrBits) && sizeof(FOffsetPtrBits) == 8);
-static_assert(sizeof(TOffsetPtrRef<int32>) == sizeof(FOffsetPtrBits));
+static_assert(sizeof(TOffsetRef<int32>) == sizeof(FOffsetPtrBits));
 static_assert(sizeof(TOffsetArray<int32>) == sizeof(FOffsetArrayHeader) && sizeof(FOffsetArrayHeader) == 16);
 static_assert(sizeof(FOffsetString) == sizeof(FOffsetArrayHeader));
 
@@ -369,10 +369,10 @@ template <typename T>
 inline constexpr bool TIsOffsetPtr<TOffsetPtr<T>> = true;
 
 template <typename T>
-inline constexpr bool TIsOffsetPtrRef = false;
+inline constexpr bool TIsOffsetRef = false;
 
 template <typename T>
-inline constexpr bool TIsOffsetPtrRef<TOffsetPtrRef<T>> = true;
+inline constexpr bool TIsOffsetRef<TOffsetRef<T>> = true;
 
 template <typename T>
 inline constexpr bool TIsOffsetArray = false;
@@ -380,7 +380,7 @@ inline constexpr bool TIsOffsetArray = false;
 template <typename T>
 inline constexpr bool TIsOffsetArray<TOffsetArray<T>> = true;
 
-/** The T of a TOffsetPtr<T>, a TOffsetPtrRef<T> or a TOffsetArray<T>. */
+/** The T of a TOffsetPtr<T>, a TOffsetRef<T> or a TOffsetArray<T>. */
 template <typename T>
 struct TOffsetTarget;
 
@@ -391,7 +391,7 @@ struct TOffsetTarget<TOffsetPtr<T>>
 };
 
 template <typename T>
-struct TOffsetTarget<TOffsetPtrRef<T>>
+struct TOffsetTarget<TOffsetRef<T>>
 {
 	using Type = T;
 };

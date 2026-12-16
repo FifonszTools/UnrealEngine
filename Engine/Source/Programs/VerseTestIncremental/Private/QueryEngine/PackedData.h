@@ -90,29 +90,29 @@ struct TOffsetPtrBinding : IItemRangeBinding
 // Declared as TOffsetPtrBinding, so that the schema has the target. Ness has no way to say what one points at, so
 // only a null one is saved or loaded.
 template <typename T>
-struct TOffsetPtrRefBinding : IItemRangeBinding
+struct TOffsetRefBinding : IItemRangeBinding
 {
 	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
-	inline static constexpr std::string_view RangeBindName = "OffsetPtrRef";
+	inline static constexpr std::string_view RangeBindName = "OffsetRef";
 
 	virtual void MakeItems(FLoadRangeContext& Ctx) const override
 	{
-		checkf(Ctx.Request.NumTotal() == 0, TEXT("A TOffsetPtrRef cannot be loaded with Ness."));
-		Ctx.Request.template GetRange<TOffsetPtrRef<T>>() = TOffsetPtrRef<T>();
+		checkf(Ctx.Request.NumTotal() == 0, TEXT("A TOffsetRef cannot be loaded with Ness."));
+		Ctx.Request.template GetRange<TOffsetRef<T>>() = TOffsetRef<T>();
 	}
 
 	virtual void ReadItems(FSaveRangeContext& Ctx) const override
 	{
-		checkf(!Ctx.Request.template GetRange<TOffsetPtrRef<T>>(), TEXT("A TOffsetPtrRef cannot be saved with Ness. Its struct, or the one a handle holds it in, has to be packed."));
+		checkf(!Ctx.Request.template GetRange<TOffsetRef<T>>(), TEXT("A TOffsetRef cannot be saved with Ness. Its struct, or the one a handle holds it in, has to be packed."));
 		Ctx.Items.SetAll(static_cast<const T*>(nullptr), 0);
 	}
 };
 
 template <typename T> struct TRangeBind<TOffsetArray<T>> { using Type = TOffsetArrayBinding<T>; };
 template <typename T> struct TRangeBind<TOffsetPtr<T>> { using Type = TOffsetPtrBinding<T>; };
-template <typename T> struct TRangeBind<TOffsetPtrRef<T>> { using Type = TOffsetPtrRefBinding<T>; };
+template <typename T> struct TRangeBind<TOffsetRef<T>> { using Type = TOffsetRefBinding<T>; };
 } // namespace Ness
 
 template <typename TItem>
@@ -128,7 +128,7 @@ struct TBindNessMember<TOffsetPtr<TTarget>>
 };
 
 template <typename TTarget>
-struct TBindNessMember<TOffsetPtrRef<TTarget>>
+struct TBindNessMember<TOffsetRef<TTarget>>
 {
 	static void Bind() { TBindNessMember<TTarget>::Bind(); }
 };
@@ -162,7 +162,7 @@ enum class EPackedPointerKind : uint8
 {
 	Single, // TOffsetPtr
 	Array, // TOffsetArray
-	Ref, // TOffsetPtrRef
+	Ref, // TOffsetRef
 };
 
 /** An offset pointer or array in a packed type, through the structs and C arrays it has as members. */
@@ -229,7 +229,7 @@ const FPackedType& GetPackedType();
 template <typename T>
 constexpr size_t FindPackedPointers(FPackedPointer* Out, size_t Num, uint32 Base)
 {
-	if constexpr (TIsOffsetPtr<T> || TIsOffsetArray<T> || TIsOffsetPtrRef<T>)
+	if constexpr (TIsOffsetPtr<T> || TIsOffsetArray<T> || TIsOffsetRef<T>)
 	{
 		if (Out != nullptr)
 		{
@@ -257,7 +257,7 @@ constexpr size_t FindPackedPointers(FPackedPointer* Out, size_t Num, uint32 Base
 	}
 	else
 	{
-		static_assert(!std::is_pointer_v<T> && !std::is_member_pointer_v<T> && !std::is_reference_v<T>, "A packed type has a pointer or reference member. Use TOffsetPtr, or TOffsetPtrRef if something else owns the target.");
+		static_assert(!std::is_pointer_v<T> && !std::is_member_pointer_v<T> && !std::is_reference_v<T>, "A packed type has a pointer or reference member. Use TOffsetPtr, or TOffsetRef if something else owns the target.");
 		static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T> || TIsPackedLeaf<T>, "A member of a packed type is not plain bytes. Use TOffsetPtr, TOffsetArray or FOffsetString, or reflect the struct.");
 		static_assert(std::is_trivially_copyable_v<T>);
 		return Num;
@@ -410,7 +410,7 @@ const FPackedType& GetPackedType()
 /**
  * The Count values at Root and what they reach, packed. The first bytes are the values themselves.
  * Equal values pack to equal bytes. Packed data can be packed again, which gives the same bytes.
- * Asserts if a TOffsetPtrRef points at what is not packed with them.
+ * Asserts if a TOffsetRef points at what is not packed with them.
  */
 TArray64<uint8> PackDataUntyped(const void* Root, const FPackedType& Type, uint64 Count = 1);
 

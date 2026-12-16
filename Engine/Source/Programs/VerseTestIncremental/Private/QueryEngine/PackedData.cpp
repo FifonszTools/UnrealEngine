@@ -167,7 +167,7 @@ void FPackedDataFix::FixRef(const FOffsetPtrBits& Source, FOffsetPtrBits& Packed
 {
 	if (const void* Target = Source.Resolve())
 	{
-		checkf(Packer.FindBlock(static_cast<const uint8*>(Target)) != nullptr, TEXT("A TOffsetPtrRef points at a value that is not packed: no TOffsetPtr or TOffsetArray of the packed value owns it."));
+		checkf(Packer.FindBlock(static_cast<const uint8*>(Target)) != nullptr, TEXT("A TOffsetRef points at a value that is not packed: no TOffsetPtr or TOffsetArray of the packed value owns it."));
 		FixSingle(Source, Packed);
 	}
 }
