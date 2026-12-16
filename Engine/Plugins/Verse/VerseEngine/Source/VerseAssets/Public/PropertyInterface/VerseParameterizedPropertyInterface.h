@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Assets/AssetTypes.h"
+#include "Containers/Ticker.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Engine/World.h"
 #include "FieldNotificationId.h"
@@ -424,6 +425,9 @@ private:
 
 	void OnReplicationOwnerDestroyed(FPropertyInterfaceKey InKey);
 
+	void HandleLocalizedValuesInvalidated();
+	void RelocalizeMessages();
+
 private:
 	struct FChildPropertyInterface
 	{
@@ -474,6 +478,8 @@ private:
 	bool bPostNetReceived = false;
 	TSharedPtr<FStreamableHandle> LoadHandle;
 	FSimpleMulticastDelegate OnInitialized;
+	FDelegateHandle LocalizedValuesInvalidatedHandle;
+	FTSTicker::FDelegateHandle RelocalizeMessagesTickerHandle;
 
 	friend FPropertyInterfaceMessageReplicatorArray;
 	friend UPropertyInterfaceValueBase;

@@ -3,12 +3,16 @@
 
 #include "PropertyInterface/VerseParameterizedPropertyInterface.h"
 
+#include "Algo/AnyOf.h"
 #include "EdGraph/EdGraphPin.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/NetConnection.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "ILocalizableMessageModule.h"
 #include "IVerseModule.h"
+#include "LocalizableMessageProcessor.h"
+#include "LocalizationContext.h"
 #include "Localization/VerseLocalizationProcessor.h"
 #include "Localization/VerseMessage.h"
 #include "Net/NetPushModelHelpers.h"
@@ -26,6 +30,7 @@
 #include "Replication/VersePropertyInterfaceClientRegistrySubsystem.h"
 #include "TimerManager.h"
 #include "UObject/PropertyOptional.h"
+#include "UObject/TextProperty.h"
 #include "VerseAssetsModule.h"
 #include "VerseRuntimeType.h"
 #include "VerseValue.h"
@@ -1069,6 +1074,8 @@ void parameterized_property_interface::BeginDestroy()
 {
 	Super::BeginDestroy();
 
+	FTSTicker::RemoveTicker(RelocalizeMessagesTickerHandle);
+
 	if (bPostNetReceived && AuthoritativeKey.IsValid())
 	{
 		if (UWorld* World = GetWorld())
@@ -1285,6 +1292,32 @@ void parameterized_property_interface::OnPropertyInterfaceJustReplicated()
 	}
 }
 	
+namespace ParameterizedPropertyInterfacePrivate
+{
+	bool IsTextOrTextArray(const FProperty* Property)
+	{
+		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
+		return CastField<FTextProperty>(ArrayProperty ? ArrayProperty->Inner : Property) != nullptr;
+	}
+
+	FText* FindText(UObject& Container, const FProperty& Property, int32 ArrayIndex)
+	{
+		if (const FTextProperty* TextProperty = CastField<FTextProperty>(&Property))
+		{
+			return ArrayIndex == 0 ? TextProperty->ContainerPtrToValuePtr<FText>(&Container) : nullptr;
+		}
+
+		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(&Property);
+		if (ArrayProperty && CastField<FTextProperty>(ArrayProperty->Inner))
+		{
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ArrayProperty->ContainerPtrToValuePtr<void>(&Container));
+			return ArrayHelper.IsValidIndex(ArrayIndex) ? reinterpret_cast<FText*>(ArrayHelper.GetRawPtr(ArrayIndex)) : nullptr;
+		}
+
+		return nullptr;
+	}
+}
+
 void parameterized_property_interface::OnPropertyInterfaceObjectLoaded()
 {
 	LoadHandle.Reset();
@@ -1324,9 +1357,72 @@ void parameterized_property_interface::OnPropertyInterfaceObjectLoaded()
 		OnMessageReplicated(Item.PropertyName, Item.ArrayIndex, Item.Message);
 	}
 
+	const bool bHasText = Algo::AnyOf(LocalPropertyMapping, [](const TPair<FName, FUE5PropertyEntry>& Pair) { return ParameterizedPropertyInterfacePrivate::IsTextOrTextArray(Pair.Value.Property); });
+	if (bHasText && !LocalizedValuesInvalidatedHandle.IsValid())
+	{
+		LocalizedValuesInvalidatedHandle = ILocalizableMessageModule::Get().GetLocalizableMessageProcessor().OnLocalizedValuesInvalidated()
+			.AddUObject(this, &parameterized_property_interface::HandleLocalizedValuesInvalidated);
+	}
+
 	OnInitialized.Broadcast();
 	OnInitialized.Clear();
 	LocalOnClientInstanceCreated.Broadcast(this);
+}
+
+void parameterized_property_interface::HandleLocalizedValuesInvalidated()
+{
+	if (RelocalizeMessagesTickerHandle.IsValid())
+	{
+		return;
+	}
+
+	// Many player states replicate at once on join, so re-localizing is coalesced into one pass.
+	RelocalizeMessagesTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float)
+	{
+		RelocalizeMessagesTickerHandle.Reset();
+		RelocalizeMessages();
+		return false;
+	}));
+}
+
+void parameterized_property_interface::RelocalizeMessages()
+{
+	if (!LocalClientInstance)
+	{
+		return;
+	}
+
+	FLocalizableMessageProcessor& Processor = ILocalizableMessageModule::Get().GetLocalizableMessageProcessor();
+	const FLocalizationContext Context(GetWorld());
+	TArray<UE::FieldNotification::FFieldId, TInlineAllocator<8>> ChangedFields;
+
+	// The replicated messages, rather than the Verse messages rebuilt from them, still identify players whose agents weren't resolvable on arrival.
+	for (const FPropertyInterfaceMessageReplicatorItem& Item : MessageReplicatorArray.Items)
+	{
+		// Optional messages are never applied on the client (see OnMessageReplicated), so their items are skipped too.
+		const FUE5PropertyEntry* PropertyEntry = Item.Message.Substitutions.IsEmpty() || CastField<FOptionalProperty>(GetClass()->FindPropertyByName(Item.PropertyName))
+			? nullptr
+			: LocalPropertyMapping.Find(Item.PropertyName);
+		FText* DisplayedText = PropertyEntry ? ParameterizedPropertyInterfacePrivate::FindText(*LocalClientInstance, *PropertyEntry->Property, Item.ArrayIndex) : nullptr;
+		if (!DisplayedText)
+		{
+			continue;
+		}
+
+		// Format arguments are compared too, since a culture change rebuilds text from them.
+		FText Text = Processor.Relocalize(Item.Message, *DisplayedText, Context);
+		if (!Text.IdenticalTo(*DisplayedText, ETextIdenticalModeFlags::DeepCompare | ETextIdenticalModeFlags::LexicalCompareInvariants))
+		{
+			*DisplayedText = MoveTemp(Text);
+			ChangedFields.AddUnique(PropertyEntry->FieldId);
+		}
+	}
+
+	for (const UE::FieldNotification::FFieldId& FieldId : ChangedFields)
+	{
+		TGuardValue<UE::FieldNotification::FFieldId> Guard(FieldModifiedFromServer, FieldId);
+		LocalClientInstance->BroadcastFieldValueChanged(FieldId);
+	}
 }
 
 void parameterized_property_interface::OnChangedPropertyWeak(TWeakFieldPtr<const FProperty> Property)
