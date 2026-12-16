@@ -387,6 +387,42 @@ bool FInputInjectionGestureRecoversAfterFlushTest::RunTest(const FString& Parame
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputInjectionGestureEndsBeforeFlushTest, "Input.Injection.GestureEndsBeforeFlush", InjectionTestFlags)
+
+bool FInputInjectionGestureEndsBeforeFlushTest::RunTest(const FString& Parameters)
+{
+	FScopedInputConsoleVariable CorrectTouch(TEXT("EnhancedInput.CorrectTouchBoolActionKeys"), 1);
+	FScopedInputConsoleVariable IgnoreHeldKeys(TEXT("EnhancedInput.IgnoreHeldDigitalActionKeysOnFlush"), 1);
+	UControllablePlayer& Data = AControllablePlayer(AnEmptyWorld());
+	AnInputContextIsAppliedToAPlayer(Data, TestContext, 0);
+	UInputAction* Action = AnInputAction(Data, TestAction, EInputActionValueType::Boolean);
+	AnActionIsMappedToAKey(Data, TestContext, TestAction, EKeys::Gesture_Pinch);
+	AnInputContextIsRemovedFromAPlayer(Data, TestContext);
+	ControlMappingsAreRebuiltPreservingState(Data);
+
+	InjectionTest_APinchSampleArrives(Data, EGesturePhase::Started, 0.0);
+	InjectionTest_APinchSampleArrives(Data, EGesturePhase::Update, 0.25);
+	InputIsTicked(Data);
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Data.Subsystem->AddMappingContext(FInputTestHelper::FindContext(Data, TestContext), 0, Options);
+	TestTrue(TEXT("The new mapping ignores the held pinch"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, Action));
+
+	// Flush with the real end still queued, before the input tick updates bDown.
+	Data.Player->Player = NewObject<ULocalPlayer>(GEngine);
+	Data.Player->Player->PlayerController = Data.Player;
+	InjectionTest_APinchSampleArrives(Data, EGesturePhase::Ended, 0.0);
+	Data.PlayerInput->FlushPressedKeys();
+	InputIsTicked(Data);
+	TestFalse(TEXT("The queued end clears the ignore despite the flush"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, Action));
+
+	InjectionTest_APinchSampleArrives(Data, EGesturePhase::Started, 0.0);
+	InjectionTest_APinchSampleArrives(Data, EGesturePhase::Update, 0.25);
+	InputIsTicked(Data);
+	TestTrue(TEXT("The first pinch after the flush triggers"), FInputTestHelper::TestTriggered(Data, TestAction));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputInjectionForcedGestureReleaseTest, "Input.Injection.ForcedGestureRelease", InjectionTestFlags)
 
 bool FInputInjectionForcedGestureReleaseTest::RunTest(const FString& Parameters)
