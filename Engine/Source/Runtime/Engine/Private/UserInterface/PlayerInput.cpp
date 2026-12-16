@@ -689,10 +689,15 @@ bool UPlayerInput::InputGesture(
 		const uint64 Timestamp)
 {
 	FKeyState& KeyState = KeyStateMap.FindOrAdd(Gesture);
+	// After a flush, an update still belongs to the held gesture. Keep ignored mappings suppressed until release.
+	if (Event == IE_Pressed || Event == IE_Released)
+	{
+		KeyState.bWasJustFlushed = false;
+	}
 
 	KeyState.Value.X = KeyState.RawValue.X = KeyState.RawValueAccumulator.X = Value;
 	KeyState.EventAccumulator[Event].Add(++EventCount);
-	OnDirectInputSample(Gesture, DeviceId, Event == IE_Released || Value == 0.f, /*bAccumulate=*/false);
+	OnDirectInputSample(Gesture, DeviceId, Event == IE_Released, /*bAccumulate=*/false);
 
 	return true;
 }
@@ -700,6 +705,11 @@ bool UPlayerInput::InputGesture(
 bool UPlayerInput::InputGesture(const FInputKeyEventArgs& Params)
 {
 	FKeyState& KeyState = KeyStateMap.FindOrAdd(Params.Key);
+	// As with scalar gestures, an update does not end a held gesture after a flush.
+	if (Params.Event == IE_Pressed || Params.Event == IE_Released)
+	{
+		KeyState.bWasJustFlushed = false;
+	}
 
 	const bool bAccumulate = Params.Key.ShouldZeroAxisWithoutSamples();
 	if (bAccumulate)

@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "EnhancedPlayerInput.h"
 #include "GameFramework/PlayerController.h"
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
@@ -303,13 +305,15 @@ static void InjectionTest_APinchSampleArrives(UControllablePlayer& Data, EGestur
 	Data.Player->InputGesture(INPUTDEVICEID_NONE, EGestureEvent::Magnify, Phase, FVector2D(LogSpanDelta, 0.0), false, FPlatformTime::Cycles64());
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputInjectionGestureRecoversAfterFlushTest, "Input.Injection.GestureRecoversAfterFlush", InjectionKnownBugTestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputInjectionGestureRecoversAfterFlushTest, "Input.Injection.GestureRecoversAfterFlush", InjectionTestFlags)
 
 bool FInputInjectionGestureRecoversAfterFlushTest::RunTest(const FString& Parameters)
 {
-	// Known bug (UPlayerInput): InputGesture never clears FKeyState::bWasJustFlushed. A gesture mapping that was
-	// ignored at a rebuild (its gesture had just started) only stops being ignored once the key is up and not just
-	// flushed, so after any flush it stays ignored for good.
+	FScopedInputConsoleVariable CorrectTouch(TEXT("EnhancedInput.CorrectTouchBoolActionKeys"), 1);
+	FScopedInputConsoleVariable IgnorePendingPress(TEXT("EnhancedInput.IgnorePressedKeysPendingSwapOnRebuild"), 1);
+	FScopedInputConsoleVariable IgnoreHeldKeys(TEXT("EnhancedInput.IgnoreHeldDigitalActionKeysOnFlush"), 1);
+
+	// A mapping ignored during a pinch must recover on release, even if input was flushed.
 	const FName LateContext(TEXT("LateGestureContext"));
 
 	UWorld* World =
@@ -360,9 +364,19 @@ bool FInputInjectionGestureRecoversAfterFlushTest::RunTest(const FString& Parame
 	AND(InputIsTicked(Data));
 	TestTrue(TEXT("The control triggers while the late mapping is ignored"), FInputTestHelper::TestTriggered(Data, TestAction2));
 	TestTrue(TEXT("The late mapping is ignored while its gesture is held"), FInputTestHelper::TestNoTrigger(Data, TestAction));
+
+	// A local player sends a simulated key release during the flush while the actual pinch is still held.
+	Data.Player->Player = NewObject<ULocalPlayer>(GEngine);
+	Data.Player->Player->PlayerController = Data.Player;
+	WHEN(Data.PlayerInput->FlushPressedKeys());
+	TestTrue(TEXT("The late mapping remains ignored across the flush"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, LateAction));
+	AND(InjectionTest_APinchSampleArrives(Data, EGesturePhase::Update, 0.25));
+	AND(InputIsTicked(Data));
+	TestTrue(TEXT("An update cannot clear the ignore"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, LateAction));
+	TestTrue(TEXT("The held pinch does not trigger the late mapping"), FInputTestHelper::TestNoTrigger(Data, TestAction));
 	AND(InjectionTest_APinchSampleArrives(Data, EGesturePhase::Ended, 0.0));
 	AND(InputIsTicked(Data));
-	AND(InputIsTicked(Data));
+	TestFalse(TEXT("Ending the pinch clears the ignore"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, LateAction));
 
 	// A new gesture must reach both mappings.
 	WHEN(InjectionTest_APinchSampleArrives(Data, EGesturePhase::Started, 0.0));
@@ -370,6 +384,39 @@ bool FInputInjectionGestureRecoversAfterFlushTest::RunTest(const FString& Parame
 	THEN(PressingKeyTriggersAction(Data, TestAction2));
 	ANDALSO(PressingKeyTriggersAction(Data, TestAction));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputInjectionForcedGestureReleaseTest, "Input.Injection.ForcedGestureRelease", InjectionTestFlags)
+
+bool FInputInjectionForcedGestureReleaseTest::RunTest(const FString& Parameters)
+{
+	FScopedInputConsoleVariable InjectZero(TEXT("EnhancedInput.InjectZeroValueOnForcedKeyRemoval"), 1);
+	FScopedInputConsoleVariable IgnoreHeldKeys(TEXT("EnhancedInput.IgnoreHeldDigitalActionKeysOnFlush"), 1);
+	FScopedInputConsoleVariable CorrectTouch(TEXT("EnhancedInput.CorrectTouchBoolActionKeys"), 1);
+	UControllablePlayer& Data = AControllablePlayer(AnEmptyWorld());
+	AnInputContextIsAppliedToAPlayer(Data, TestContext, 0);
+	UInputAction* Action = AnInputAction(Data, TestAction, EInputActionValueType::Boolean);
+	AnActionIsMappedToAKey(Data, TestContext, TestAction, EKeys::Gesture_Pinch);
+	AnInputContextIsRemovedFromAPlayer(Data, TestContext);
+	ControlMappingsAreRebuiltPreservingState(Data);
+
+	// Add the mapping while the forced gesture is already held.
+	FInputTestHelper::ApplyForcedInput(Data, EKeys::Gesture_Pinch, FInputActionValue(1.f));
+	InjectionTest_TickWithForcedInput(Data, 0.125f);
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Data.Subsystem->AddMappingContext(FInputTestHelper::FindContext(Data, TestContext), 0, Options);
+	TestTrue(TEXT("The new mapping ignores the held gesture"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, Action));
+
+	// Removing forced input sends a simulated release before it flushes. That release ends the gesture.
+	FInputTestHelper::RemoveForcedInput(Data, EKeys::Gesture_Pinch);
+	TestFalse(TEXT("Removing the forced gesture clears the ignore"), Data.PlayerInput->IsKeyIgnored(EKeys::Gesture_Pinch, Action));
+	InputIsTicked(Data);
+	FInputTestHelper::ApplyForcedInput(Data, EKeys::Gesture_Pinch, FInputActionValue(1.f));
+	InjectionTest_TickWithForcedInput(Data, 0.125f);
+	TestTrue(TEXT("The next forced gesture triggers"), FInputTestHelper::TestTriggered(Data, TestAction));
+	FInputTestHelper::RemoveForcedInput(Data, EKeys::Gesture_Pinch);
 	return true;
 }
 

@@ -739,13 +739,17 @@ bool UEnhancedPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 	}
 	else if (Params.Event == IE_Released && UE::Input::bIgnoreHeldDigitalActionKeysOnFlush)
 	{
+		// A flush synthesizes releases for held gestures. Wait for InputGesture to report their end.
+		// Outside the flush, a simulated release can end a forced gesture and must clear the ignore.
+		const bool bGestureFlushRelease = bInFlushPressedKeys && Params.IsSimulatedInput() && Params.Key.IsGesture();
+
 		// Clear the ignored marker as soon as the release event arrives instead of waiting one full
 		// tick (the lifecycle check inside PrepareInputDelegatesForEvaluation only clears the entry
 		// after the next tick observes bDown=false && bWasJustFlushed=false). That one-tick lag is
 		// the window where a fast re-press lands in the "ignored" state and is silently consumed —
 		// the "must press twice to toggle" symptom users see when a UI mapping rebuild flushes the
 		// key during the same press that opened the UI.
-		if (RemoveIgnoredKey(Params.Key))
+		if (!bGestureFlushRelease && RemoveIgnoredKey(Params.Key))
 		{
 			UE_LOGF(LogEnhancedInput, Verbose, "Key %ls is no longer ignored", *Params.Key.ToString());
 		}
@@ -2339,7 +2343,10 @@ void UEnhancedPlayerInput::FlushPressedKeys()
 	}
 #endif // ALLOW_CONSOLE
 
-	Super::FlushPressedKeys();
+	{
+		TGuardValue<bool> FlushGuard(bInFlushPressedKeys, true);
+		Super::FlushPressedKeys();
+	}
 
 	bIsFlushingInputThisFrame = true;
 }

@@ -648,6 +648,9 @@ private:
 	 */
 	TArray<FDependentChordTracker> DependentChordActions;
 
+	/** True only while the base flush is synthesizing releases, unlike bIsFlushingInputThisFrame. */
+	bool bInFlushPressedKeys = false;
+
 protected:
 
 	/**
