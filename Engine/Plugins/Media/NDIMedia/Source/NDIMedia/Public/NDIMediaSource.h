@@ -40,6 +40,10 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="NDI")
 	bool bSyncTimecodeToSource = true;
 
+	/** Seconds to wait for the first video, audio or ancillary frame the source is set to capture before the open fails. Zero waits indefinitely. */
+	UPROPERTY(EditAnywhere, Category="NDI", meta=(ClampMin="0", Units="s"))
+	float ConnectionTimeout = 0.0f;
+
 	/**
 	 * Capture Ancillary from the NDI source.
 	 * It will decrease performance

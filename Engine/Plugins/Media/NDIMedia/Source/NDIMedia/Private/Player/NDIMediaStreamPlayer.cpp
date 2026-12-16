@@ -6,6 +6,7 @@
 #include "CaptureCardMediaSource.h"
 #include "IMediaEventSink.h"
 #include "IMediaOptions.h"
+#include "MediaErrorInfo.h"
 #include "MediaIOCoreAudioSampleBase.h"
 #include "MediaIOCoreBinarySampleBase.h"
 #include "MediaIOCoreDeinterlacer.h"
@@ -398,6 +399,8 @@ bool FNDIMediaStreamPlayer::Open(const FString& InUrl, const IMediaOptions* InOp
 	{
 		SourceSettings.SourceName = UE::NDIMedia::GetFullSourceName(Location);
 	}
+	ConnectionTimeoutSeconds = static_cast<double>(InOptions->GetMediaOption(UE::NDIMediaSourceOptions::ConnectionTimeoutMilliseconds, static_cast<int64>(0))) / 1000.0;
+	bHasReceivedFrameSinceOpen = false;
 
 	// Check if the receiver is already created by another object.
 	if (FNDIMediaModule* Module = FNDIMediaModule::Get())
@@ -414,6 +417,7 @@ bool FNDIMediaStreamPlayer::Open(const FString& InUrl, const IMediaOptions* InOp
 	if (!Receiver)
 	{
 		UE_LOGF(LogNDIMedia, Error, "Failed to acquire NDI receiver.");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("Failed to acquire an NDI receiver.")));
 		return false;
 	}
 	
@@ -427,7 +431,11 @@ bool FNDIMediaStreamPlayer::Open(const FString& InUrl, const IMediaOptions* InOp
 	// Control the player's state based on the receiver connecting and disconnecting
 	ConnectedHandle = Receiver->OnConnected.AddLambda([this](FNDIStreamReceiver* receiver)
 	{
-		NDIPlayerState = EMediaState::Playing;
+		// A connection that comes after the open timed out doesn't revive it.
+		if (NDIPlayerState != EMediaState::Error)
+		{
+			NDIPlayerState = EMediaState::Playing;
+		}
 	});
 	DisconnectedHandle = Receiver->OnDisconnected.AddLambda([this](FNDIStreamReceiver* receiver)
 	{
@@ -438,6 +446,7 @@ bool FNDIMediaStreamPlayer::Open(const FString& InUrl, const IMediaOptions* InOp
 	// Get ready to connect
 	CurrentState = EMediaState::Preparing;
 	NDIPlayerState = EMediaState::Preparing;
+	OpenStartSeconds = FPlatformTime::Seconds();
 	EventSink.ReceiveMediaEvent(EMediaEvent::MediaConnecting);
 	
 	Receiver->SetSyncTimecodeToSource(InOptions->GetMediaOption(UE::NDIMediaSourceOptions::SyncTimecodeToSource, true));
@@ -445,6 +454,11 @@ bool FNDIMediaStreamPlayer::Open(const FString& InUrl, const IMediaOptions* InOp
 	// Start up the receiver under the player's control.
 	if (!Receiver->Initialize(SourceSettings, FNDIStreamReceiver::ECaptureMode::Manual))
 	{
+		const TSharedPtr<FNDIMediaRuntimeLibrary> RuntimeLibrary = FNDIMediaModule::GetNDIRuntimeLibrary();
+		EventSink.ReceiveMediaError((RuntimeLibrary.IsValid() && RuntimeLibrary->IsLoaded())
+			? FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The NDI receiver could not be created."))
+			: FMediaErrorInfo(EMediaErrorCode::MissingRuntime, TEXT("The NDI runtime library is not loaded.")));
+		Close();
 		return false;
 	}
 
@@ -621,6 +635,19 @@ void FNDIMediaStreamPlayer::TickFetch(FTimespan InDeltaTime, FTimespan InTime)
 		}
 	}
 
+	// Checked after the fetches, which hand frames to this player's handlers. The receiver can be shared with another
+	// consumer, so its connected state can predate this open.
+	if (NDIPlayerState == EMediaState::Preparing && ConnectionTimeoutSeconds > 0.0
+		&& FPlatformTime::Seconds() - OpenStartSeconds > ConnectionTimeoutSeconds
+		&& !bHasReceivedFrameSinceOpen)
+	{
+		const FString Message = FString::Printf(
+			TEXT("Nothing was received from the NDI source within %g s: check that it is on the network and sending."), ConnectionTimeoutSeconds);
+		UE_LOGF(LogNDIMedia, Warning, "%ls", *Message);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Timeout, Message));
+		NDIPlayerState = EMediaState::Error;
+	}
+
 	if (CurrentState == EMediaState::Playing)
 	{
 		// No need to lock here. That info is only used for debug information.
@@ -667,6 +694,11 @@ void FNDIMediaStreamPlayer::HandleVideoFrameReceived(FNDIStreamReceiver* InRecei
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FNDIMediaStreamPlayer::HandleVideoFrameReceived);
 	SCOPE_CYCLE_COUNTER(STAT_NDIMedia_PlayerReceiveVideoFrame);
+
+	if (bCaptureVideo)
+	{
+		bHasReceivedFrameSinceOpen = true;
+	}
 
 	const double ArrivalSeconds = FPlatformTime::Seconds();
 
@@ -962,6 +994,11 @@ void FNDIMediaStreamPlayer::HandleAudioFrameReceived(FNDIStreamReceiver* InRecei
 	TRACE_CPUPROFILER_EVENT_SCOPE(FNDIMediaStreamPlayer::HandleAudioFrameReceived);
 	SCOPE_CYCLE_COUNTER(STAT_NDIMedia_PlayerReceiveAudioFrame);
 
+	if (bCaptureAudio)
+	{
+		bHasReceivedFrameSinceOpen = true;
+	}
+
 	if (!InReceiver)
 	{
 		return;
@@ -1019,6 +1056,11 @@ void FNDIMediaStreamPlayer::HandleAudioFrameReceived(FNDIStreamReceiver* InRecei
 
 void FNDIMediaStreamPlayer::HandleMetaDataReceived(FNDIStreamReceiver* InReceiver, FString InData, bool bInAttachedToVideoFrame)
 {
+	if (bCaptureAncillary)
+	{
+		bHasReceivedFrameSinceOpen = true;
+	}
+
 	if (InReceiver == nullptr || bInAttachedToVideoFrame)
 	{
 		return;

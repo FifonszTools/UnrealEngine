@@ -19,4 +19,5 @@ namespace UE::NDIMediaSourceOptions
 	static const FLazyName MaxVideoFrameBuffer("MaxVideoFrameBuffer");
 	static const FLazyName MaxAudioFrameBuffer("MaxAudioFrameBuffer");
 	static const FLazyName MaxAncillaryFrameBuffer("MaxAncillaryFrameBuffer");
+	static const FLazyName ConnectionTimeoutMilliseconds("ConnectionTimeoutMilliseconds");
 }

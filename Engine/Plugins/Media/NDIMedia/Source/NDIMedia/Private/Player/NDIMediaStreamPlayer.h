@@ -241,6 +241,15 @@ private:
 	/** Current state of the media player. */
 	EMediaState NDIPlayerState = EMediaState::Closed;
 
+	/** Seconds the open waits for anything from the source; zero waits indefinitely. */
+	double ConnectionTimeoutSeconds = 0.0;
+
+	/** FPlatformTime::Seconds() when the open started. */
+	double OpenStartSeconds = 0.0;
+
+	/** Whether a frame reached this player since the open started. Set on the thread that fetches. */
+	std::atomic<bool> bHasReceivedFrameSinceOpen = false;
+
 	/** Number of channels from the last audio frame received. */
 	std::atomic<uint32> NDIThreadAudioChannels = 0;
 

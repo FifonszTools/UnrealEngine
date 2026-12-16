@@ -106,6 +106,10 @@ int64 UNDIMediaSource::GetMediaOption(const FName& Key, int64 DefaultValue) cons
 	{
 		return MaxNumVideoFrameBuffer;
 	}
+	if (Key == UE::NDIMediaSourceOptions::ConnectionTimeoutMilliseconds)
+	{
+		return FMath::CeilToInt64(ConnectionTimeout * 1000.0);
+	}
 
 	return Super::GetMediaOption(Key, DefaultValue);
 }
@@ -141,6 +145,7 @@ bool UNDIMediaSource::HasMediaOption(const FName& Key) const
 		|| Key == UE::NDIMediaSourceOptions::CaptureAncillary
 		|| Key == UE::NDIMediaSourceOptions::MaxAudioFrameBuffer
 		|| Key == UE::NDIMediaSourceOptions::MaxVideoFrameBuffer
+		|| Key == UE::NDIMediaSourceOptions::ConnectionTimeoutMilliseconds
 		|| Key == UE::NDIMediaSourceOptions::MaxAncillaryFrameBuffer;
 }
 
