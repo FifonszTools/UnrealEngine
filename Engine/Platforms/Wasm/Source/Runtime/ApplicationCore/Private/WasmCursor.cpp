@@ -9,9 +9,22 @@ THIRD_PARTY_INCLUDES_START
 #include <emscripten/threading.h>
 THIRD_PARTY_INCLUDES_END
 
-EM_JS(void, WasmCursor_SetCanvasCursorHidden, (int Hidden), {
+// Mode 0: hidden, 1: system, 2: Slate draws it. A hidden cursor shows again once the lock ends, so the user can reach the page;
+// a lock kept for a Slate cursor (pointer-capture.ts) is released when the game shows the system cursor, which a lock hides.
+EM_JS(void, WasmCursor_SetCanvasCursorMode, (int Mode), {
 	var Canvas = (typeof Module !== "undefined") ? Module["canvas"] : null;
-	if (Canvas) { Canvas.style.cursor = Hidden ? "none" : ""; }
+	if (!Canvas) { return; }
+	Canvas.ueCursorMode = Mode;
+	if (!Canvas.ueCursorWatch) {
+		Canvas.ueCursorWatch = function() {
+			var Locked = document.pointerLockElement === Canvas;
+			if (!Locked) { Canvas.ueCursorKept = false; }
+			if (Locked && Canvas.ueCursorKept && Canvas.ueCursorMode === 1) { Canvas.ueCursorKept = false; document.exitPointerLock(); }
+			Canvas.style.cursor = (Locked || Canvas.ueCursorMode === 2) ? "none" : "";
+		};
+		document.addEventListener("pointerlockchange", Canvas.ueCursorWatch);
+	}
+	Canvas.ueCursorWatch();
 });
 
 FWasmCursor::FWasmCursor()
@@ -65,14 +78,14 @@ void FWasmCursor::Show( bool bShow )
 
 void FWasmCursor::Apply()
 {
-	const int32 Hidden = (CursorStatus && CurrentType != EMouseCursor::Custom) ? 0 : 1;
-	if (Hidden == AppliedHidden)
+	const int32 Mode = !CursorStatus ? 0 : (CurrentType == EMouseCursor::Custom ? 2 : 1);
+	if (Mode == AppliedMode)
 	{
 		return;
 	}
-	AppliedHidden = Hidden;
+	AppliedMode = Mode;
 	emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(),
-		[](void* Arg) { WasmCursor_SetCanvasCursorHidden(int(UPTRINT(Arg))); }, reinterpret_cast<void*>(UPTRINT(Hidden)));
+		[](void* Arg) { WasmCursor_SetCanvasCursorMode(int(UPTRINT(Arg))); }, reinterpret_cast<void*>(UPTRINT(Mode)));
 }
 
 void FWasmCursor::Lock( const RECT* const Bounds )

@@ -34,12 +34,41 @@ test("enabling marks the mouse wanted and tries the lock now", () => {
   assert.deepEqual(calls, ["lock"]);
 });
 
-test("disabling releases a held lock", () => {
+test("without the engine's cursor, disabling releases a held lock", () => {
   const { module, doc, calls } = fakes(true);
   setPointerCapture(module, doc, false);
   assert.equal(module.ueWebPageWanted, false);
   assert.equal(module.ueWebPage?.wanted, false);
   assert.deepEqual(calls, ["exit"]);
+});
+
+test("disabling leaves a held lock to the engine's cursor when it is there", () => {
+  const { module, doc, calls } = fakes(true);
+  const canvas: { ueCursorWatch: () => void; ueCursorKept?: boolean } = {
+    ueCursorWatch: () => {
+      calls.push("watch");
+    },
+  };
+  module.canvas = canvas;
+  setPointerCapture(module, doc, false);
+  assert.equal(module.ueWebPage?.wanted, false);
+  assert.equal(canvas.ueCursorKept, true);
+  assert.deepEqual(calls, ["watch"]);
+  setPointerCapture(module, doc, true);
+  assert.equal(canvas.ueCursorKept, false);
+});
+
+test("disabling without a lock leaves nothing kept for the engine's cursor", () => {
+  const { module, doc, calls } = fakes(false);
+  const canvas: { ueCursorWatch: () => void; ueCursorKept?: boolean } = {
+    ueCursorWatch: () => {
+      calls.push("watch");
+    },
+  };
+  module.canvas = canvas;
+  setPointerCapture(module, doc, false);
+  assert.equal(canvas.ueCursorKept, false);
+  assert.deepEqual(calls, ["watch"]);
 });
 
 test("disabling without a lock changes only the wanted flags", () => {

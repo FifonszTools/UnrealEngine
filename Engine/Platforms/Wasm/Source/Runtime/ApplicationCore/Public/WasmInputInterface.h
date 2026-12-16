@@ -5,6 +5,7 @@
 
 #include "CoreTypes.h"
 #include "GenericPlatform/ICursor.h"
+#include "Math/IntPoint.h"
 #include "Templates/SharedPointer.h"
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
 #include "Containers/BitArray.h"
@@ -69,6 +70,9 @@ private:
 		float DX = 0.0f, DY = 0.0f;
 		/** Wheel notches, up positive; only for EMSCRIPTEN_EVENT_WHEEL */
 		float WheelDelta = 0.0f;
+		/** Canvas pixels per CSS pixel on each axis, and the canvas's size in canvas pixels, when the browser sent the event */
+		float ScaleX = 1.0f, ScaleY = 1.0f;
+		int32 CanvasWidth = 0, CanvasHeight = 0;
 		bool bPointerLocked = false;
 	};
 
@@ -77,6 +81,13 @@ private:
 	FVector2D FreePointerPosition = FVector2D::ZeroVector;
 	bool bFreePointerSeen = false;
 	bool bCursorRestorePending = false;
+	/** Whether the canvas held pointer lock at the last mouse event, and the canvas's size then: a game-drawn cursor stays inside it */
+	bool bPointerLockedSeen = false;
+	FIntPoint CanvasSizeSeen = FIntPoint::ZeroValue;
+	/** Pointer-locked movement of a game-drawn cursor not yet applied, in canvas pixels */
+	FVector2D LockedCursorRemainder = FVector2D::ZeroVector;
+	/** Moves the cursor by Movement (canvas pixels) inside the canvas, for a cursor the game draws under pointer lock */
+	void MoveLockedCursor(const FVector2D& Movement);
 
 	
 	static void InitializeBrowserThread(void* This);

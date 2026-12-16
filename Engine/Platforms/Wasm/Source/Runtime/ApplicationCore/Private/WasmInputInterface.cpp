@@ -248,7 +248,12 @@ void FWasmInputInterface::Tick( float DeltaTime)
 	if (bCursorRestorePending)
 	{
 		bCursorRestorePending = false;
-		if (!bHighPrecisionMouse)
+		if (!bHighPrecisionMouse && bPointerLockedSeen)
+		{
+			// A lock kept for a game-drawn cursor (WasmCursor.cpp) leaves it where mouse look found it; a game that wants it centred sets it
+			LockedCursorRemainder = FVector2D::ZeroVector;
+		}
+		else if (!bHighPrecisionMouse && bFreePointerSeen)
 		{
 			Cursor->SetPosition(FMath::RoundToInt(FreePointerPosition.X), FMath::RoundToInt(FreePointerPosition.Y));
 			MessageHandler->OnMouseMove();
@@ -341,10 +346,33 @@ void FWasmInputInterface::OnTouchEvent(const FTouchEvent& TouchEvent)
 void FWasmInputInterface::SetHighPrecisionMouseMode(bool bEnable)
 {
 	bHighPrecisionMouse = bEnable;
-	if (!bEnable && bFreePointerSeen)
+	if (!bEnable)
 	{
 		bCursorRestorePending = true;
 	}
+}
+
+void FWasmInputInterface::MoveLockedCursor(const FVector2D& Movement)
+{
+	// Slate takes whole pixels; the fraction carries to the next move
+	LockedCursorRemainder += Movement;
+	const int32 MoveX = FMath::TruncToInt(LockedCursorRemainder.X);
+	const int32 MoveY = FMath::TruncToInt(LockedCursorRemainder.Y);
+	LockedCursorRemainder -= FVector2D(MoveX, MoveY);
+	if (MoveX == 0 && MoveY == 0)
+	{
+		return;
+	}
+	const FVector2D Position = Cursor->GetPosition();
+	int32 X = FMath::RoundToInt(Position.X) + MoveX;
+	int32 Y = FMath::RoundToInt(Position.Y) + MoveY;
+	if (CanvasSizeSeen.X > 0 && CanvasSizeSeen.Y > 0)
+	{
+		X = FMath::Clamp(X, 0, CanvasSizeSeen.X - 1);
+		Y = FMath::Clamp(Y, 0, CanvasSizeSeen.Y - 1);
+	}
+	Cursor->SetPosition(X, Y);
+	MessageHandler->OnMouseMove();
 }
 
 
@@ -602,6 +630,10 @@ EM_BOOL FWasmInputInterface::MouseCallbackBrowserThread(int eventType, const Ems
 		// Movement stays in CSS pixels, so mouse-look speed doesn't change with the canvas's density
 		Event.DX = float(e->movementX);
 		Event.DY = float(e->movementY);
+		Event.ScaleX = float(ScaleX);
+		Event.ScaleY = float(ScaleY);
+		Event.CanvasWidth = EM_ASM_INT({ var C = Module['canvas']; return C ? C.width : 0; });
+		Event.CanvasHeight = EM_ASM_INT({ var C = Module['canvas']; return C ? C.height : 0; });
 		Event.bPointerLocked = bPointerLocked;
 		if (eventType == EMSCRIPTEN_EVENT_MOUSEMOVE && bResetRawMouseBaseline)
 		{
@@ -647,6 +679,12 @@ void FWasmInputInterface::OnMouseEvent(const FMouseEvent& MouseEvent)
 {
 	// In high-precision mode (mouse look) Slate gets only raw movement, and only from moves under the canvas's pointer lock; the
 	// cursor stays put, as on Windows. Otherwise the cursor follows the pointer and there is no raw movement
+	// Under a lock kept for a game-drawn cursor (WasmCursor.cpp), the cursor moves by the movement and clicks act where it is
+	bPointerLockedSeen = MouseEvent.bPointerLocked;
+	if (MouseEvent.CanvasWidth > 0 && MouseEvent.CanvasHeight > 0)
+	{
+		CanvasSizeSeen = FIntPoint(MouseEvent.CanvasWidth, MouseEvent.CanvasHeight);
+	}
 	if (!MouseEvent.bPointerLocked)
 	{
 		FreePointerPosition = FVector2D(MouseEvent.X, MouseEvent.Y);
@@ -658,11 +696,11 @@ void FWasmInputInterface::OnMouseEvent(const FMouseEvent& MouseEvent)
 	case EMSCRIPTEN_EVENT_MOUSEDOWN:
 	case EMSCRIPTEN_EVENT_MOUSEUP:
 		{
-			if (!bHighPrecisionMouse)
+			if (!bHighPrecisionMouse && !MouseEvent.bPointerLocked)
 			{
 				Cursor->SetPosition(FMath::RoundToInt(MouseEvent.X), FMath::RoundToInt(MouseEvent.Y));
 			}
-			const FVector2D Position = (bHighPrecisionMouse && MouseEvent.bPointerLocked) ? Cursor->GetPosition() : FVector2D(MouseEvent.X, MouseEvent.Y);
+			const FVector2D Position = MouseEvent.bPointerLocked ? Cursor->GetPosition() : FVector2D(MouseEvent.X, MouseEvent.Y);
 			const EMouseButtons::Type Button = DomMouseButtonToMouseButton(MouseEvent.Button);
 			if (MouseEvent.Type == EMSCRIPTEN_EVENT_MOUSEDOWN)
 			{
@@ -682,6 +720,14 @@ void FWasmInputInterface::OnMouseEvent(const FMouseEvent& MouseEvent)
 			if (MouseEvent.bPointerLocked && (MouseEvent.DX != 0.0f || MouseEvent.DY != 0.0f))
 			{
 				MessageHandler->OnRawMouseMove(FMath::RoundToInt(MouseEvent.DX), FMath::RoundToInt(MouseEvent.DY));
+			}
+		}
+		else if (MouseEvent.bPointerLocked)
+		{
+			// The game-drawn cursor follows the mouse as the system cursor would, so its movement is in canvas pixels
+			if (MouseEvent.DX != 0.0f || MouseEvent.DY != 0.0f)
+			{
+				MoveLockedCursor(FVector2D(MouseEvent.DX * MouseEvent.ScaleX, MouseEvent.DY * MouseEvent.ScaleY));
 			}
 		}
 		else
@@ -741,8 +787,8 @@ EM_BOOL FWasmInputInterface::WheelCallbackBrowserThread(int eventType, const Ems
 
 void FWasmInputInterface::OnWheelEvent(const FMouseEvent& WheelEvent)
 {
-	// Under mouse look the cursor stays put, so the wheel acts where it is, as clicks do
-	const FVector2D Position = (bHighPrecisionMouse && WheelEvent.bPointerLocked) ? Cursor->GetPosition() : FVector2D(WheelEvent.X, WheelEvent.Y);
+	// Under pointer lock the wheel acts where the cursor is, as clicks do
+	const FVector2D Position = WheelEvent.bPointerLocked ? Cursor->GetPosition() : FVector2D(WheelEvent.X, WheelEvent.Y);
 	MessageHandler->OnMouseWheel(WheelEvent.WheelDelta, Position);
 	UE_LOGF(LogWasmInput, Verbose, "MouseWheel Delta=%f", WheelEvent.WheelDelta);
 }
