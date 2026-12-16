@@ -9,6 +9,7 @@
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
 #include "Online/Trace/TraceLiteral.h"
+#include "Online/Trace/TraceNameCacheWord.h"
 #include "Online/Trace/TraceTypes.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -16,6 +17,8 @@
 
 namespace UE::Online::Trace
 {
+
+class FTraceNameCache;
 
 /** A declared attribute name, with the value type it accepts and the privacy class of its values. */
 class FAttributeKey
@@ -37,19 +40,48 @@ public:
 		return Sensitivity;
 	}
 
+	/** Scalar for every Bool, Int64 and Double key, and for no String key. */
+	constexpr EAttributeShape GetShape() const
+	{
+		return Shape;
+	}
+
+	/** 1 to MaxStringBytes for a String key; 0 for another type. */
+	constexpr uint16 GetMaxBytes() const
+	{
+		return MaxBytes;
+	}
+
+	/** The top of MaxValueBytesPerSpan's range. */
+	static constexpr int32 MaxStringBytes = 4096;
+
 protected:
-	constexpr FAttributeKey(const FAnsiStringView InName, const EAttributeType InType, const EAttributeSensitivity InSensitivity)
+	constexpr FAttributeKey(const FAnsiStringView InName, const EAttributeType InType, const EAttributeSensitivity InSensitivity, const EAttributeShape InShape, const uint16 InMaxBytes)
 		: Name(InName)
 		, Type(InType)
 		, Sensitivity(InSensitivity)
+		, Shape(InShape)
+		, MaxBytes(InMaxBytes)
 	{
 	}
 
 private:
+	friend FTraceNameCache;
+#if UE_ONLINE_TRACING_TEST_SEAMS
+	friend struct FTraceNameCacheWordTestAccess;
+#endif
+
 	FAnsiStringView Name;
 	EAttributeType Type;
 	EAttributeSensitivity Sensitivity;
+	/** In the bytes the alignment of CacheWord leaves after the class, so a key stays 32 bytes on 64-bit targets. */
+	EAttributeShape Shape;
+	uint16 MaxBytes;
+	/** The registry id this key was last given; each module's copy of a declared key has its own. */
+	FTraceNameCacheWord CacheWord;
 };
+
+static_assert(sizeof(void*) != 8 || sizeof(FAttributeKey) == 32, "A declared key's shape and byte cap fit in its padding.");
 
 namespace Private
 {
@@ -74,6 +106,21 @@ namespace Private
 			break;
 		}
 	}
+
+	/** Not constexpr: reaching it at compile time fails the compilation. */
+	inline void StringKeyMustHaveATextShapeAndACapOf1To4096()
+	{
+		checkf(false, TEXT("A String key's shape is Enumerated, Identifier or FreeText, and its byte cap is 1 to 4096."));
+	}
+
+	/** Fails, at compile time when evaluated there, unless Shape is a String key's and MaxBytes is in its range. */
+	constexpr void CheckStringKey(const EAttributeShape Shape, const int32 MaxBytes)
+	{
+		if (Shape == EAttributeShape::Scalar || static_cast<uint8>(Shape) > static_cast<uint8>(EAttributeShape::FreeText) || MaxBytes < 1 || MaxBytes > FAttributeKey::MaxStringBytes)
+		{
+			StringKeyMustHaveATextShapeAndACapOf1To4096();
+		}
+	}
 }
 
 /** A key whose value type is part of its C++ type, so a value of another type does not compile. */
@@ -81,12 +128,25 @@ template <EAttributeType InType>
 class TAttributeKey final : public FAttributeKey
 {
 public:
+	/** A Bool, Int64 or Double key, whose shape is Scalar. */
 	template <int32 NameSize>
+		requires (InType != EAttributeType::String)
 	consteval TAttributeKey(const ANSICHAR (&InName)[NameSize], const EAttributeSensitivity InSensitivity)
-		: FAttributeKey(FAnsiStringView(InName, NameSize - 1), InType, InSensitivity)
+		: FAttributeKey(FAnsiStringView(InName, NameSize - 1), InType, InSensitivity, EAttributeShape::Scalar, 0)
 	{
 		Private::CheckTraceLiteral(InName, NameSize - 1);
 		Private::CheckAttributeSensitivity(InSensitivity);
+	}
+
+	/** A String key; MaxBytes, 1 to 4096, is checked at compile time. */
+	template <int32 NameSize>
+		requires (InType == EAttributeType::String)
+	consteval TAttributeKey(const ANSICHAR (&InName)[NameSize], const EAttributeSensitivity InSensitivity, const EAttributeShape InShape, const int32 InMaxBytes)
+		: FAttributeKey(FAnsiStringView(InName, NameSize - 1), InType, InSensitivity, InShape, static_cast<uint16>(InMaxBytes))
+	{
+		Private::CheckTraceLiteral(InName, NameSize - 1);
+		Private::CheckAttributeSensitivity(InSensitivity);
+		Private::CheckStringKey(InShape, InMaxBytes);
 	}
 };
 
@@ -465,8 +525,19 @@ namespace Private
 
 /**
  * Declares a typed, classified attribute key in a header, inside a namespace.
- * Type is Bool, Int64, Double or String; Name is a plain string literal; Sensitivity is None, Pii or Sensitive, and
+ * Type is Bool, Int64 or Double, and String does not compile: declare a String key with
+ * UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE. Name is a plain string literal; Sensitivity is None, Pii or Sensitive, and
  * Unclassified does not compile.
  */
 #define UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(Key, Type, Name, Sensitivity) \
+	static_assert(::UE::Online::Trace::EAttributeType::Type != ::UE::Online::Trace::EAttributeType::String, \
+		"A String key is declared with UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE(Key, Name, Sensitivity, Shape, MaxBytes), which gives its shape and byte cap."); \
 	inline constexpr ::UE::Online::Trace::TAttributeKey<::UE::Online::Trace::EAttributeType::Type> Key(Name, ::UE::Online::Trace::EAttributeSensitivity::Sensitivity)
+
+/**
+ * Declares a classified String attribute key in a header, inside a namespace, checked at compile time. MaxBytes, 1 to
+ * 4096, caps a value's UTF-8 bytes; a FreeText key is dropped on every sink unless a schema keeps it.
+ */
+#define UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE(Key, Name, Sensitivity, Shape, MaxBytes) \
+	inline constexpr ::UE::Online::Trace::TAttributeKey<::UE::Online::Trace::EAttributeType::String> Key(Name, \
+		::UE::Online::Trace::EAttributeSensitivity::Sensitivity, ::UE::Online::Trace::EAttributeShape::Shape, MaxBytes)

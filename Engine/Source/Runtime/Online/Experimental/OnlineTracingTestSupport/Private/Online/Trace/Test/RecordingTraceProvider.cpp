@@ -325,7 +325,8 @@ FSpanHandle FRecordingTraceProvider::StartSpan(const FSpanStartRequest& Request)
 	// A local or trusted parent's sampling decision is inherited; a new trace, or a parent from an untrusted peer,
 	// is decided here by SetRootsSampled.
 	const bool bSampled = bHasParent && !Parent.IsFromUntrustedPeer() ? Parent.IsSampled() : bRootsSampled;
-	const FSpanContext Context(TraceId, MakeSpanId(Serial), bSampled ? ETraceFlags::Sampled : ETraceFlags::None);
+	// Recorded here, as the pool's spans are, so a child of this span reads its parent as recording.
+	const FSpanContext Context = Private::FSpanAccess::WithLocalFlags(FSpanContext(TraceId, MakeSpanId(Serial), bSampled ? ETraceFlags::Sampled : ETraceFlags::None), ESpanLocalFlags::Recorded);
 
 	TUniquePtr<FRecordedSpan> Span = MakeUnique<FRecordedSpan>();
 	Span->Scope = FString(Request.Scope.GetName());

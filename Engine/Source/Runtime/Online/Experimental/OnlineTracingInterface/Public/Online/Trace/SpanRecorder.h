@@ -31,7 +31,7 @@ struct FSpanRecordId
  * Receives the writes to the spans a provider records. Every function may be called from any thread, any number of
  * times, and with the id of a span that has ended or whose slot was reused: IsRecording then returns false and the
  * other calls do nothing. Values, key names and event names are valid only during the call: copy what you keep.
- * Implementations must not block, and keep their SetAttribute and AddEvent overrides private.
+ * Writes take only short leaf locks that never call out, and allocate and log nothing but a name's first refusal.
  */
 class ISpanRecorder
 {
@@ -46,7 +46,8 @@ public:
 
 	/**
 	 * Sets the status. Ok is final, Unset changes nothing, and ErrorCode, copied, is kept only with Error; a later
-	 * Error replaces the code of an earlier one. Never dropped for lack of storage.
+	 * Error replaces the code of an earlier one. Never dropped for lack of storage. ErrorCode is an identifier, such as
+	 * E_TIMEOUT, never a message with data in it; a provider may cut it to its own cap.
 	 */
 	virtual void SetStatus(FSpanRecordId Id, ESpanStatus Status, FAnsiStringView ErrorCode) = 0;
 

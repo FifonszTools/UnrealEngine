@@ -3,22 +3,42 @@
 
 #pragma once
 
+#include "Algo/Count.h"
 #include "Async/Fundamental/Scheduler.h"
 #include "Async/Future.h"
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
+#include "Containers/Array.h"
+#include "Containers/StringView.h"
+#include "Containers/UnrealString.h"
+#include "CoreGlobals.h"
 #include "CoreTypes.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTLS.h"
+#include "HAL/PlatformTime.h"
 #include "HAL/Thread.h"
+#include "Logging/LogCategory.h"
+#include "Logging/LogVerbosity.h"
+#include "Logging/StructuredLog.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/FeedbackContext.h"
+#include "Misc/StringBuilder.h"
 #include "Misc/Timespan.h"
 #include "Online/Trace/SpanContext.h"
+#include "Online/Trace/SpanHandle.h"
 #include "Online/Trace/TraceIds.h"
 #include "Tasks/Task.h"
+#include "UObject/NameTypes.h"
 #include "Templates/Function.h"
 #include "TestHarness.h"
 
+#include <atomic>
+
 namespace UE::Online::Trace::TestUtils
 {
+
+/** What every first-drop Warning of the provider's drain contains. */
+inline const TCHAR* const FirstDropWarningText = TEXT("for the first time");
 
 /** True when both contexts carry the same ids, flags and origin, including whether the peer was trusted. */
 inline bool IsSameContext(const FSpanContext& A, const FSpanContext& B)
@@ -26,8 +46,8 @@ inline bool IsSameContext(const FSpanContext& A, const FSpanContext& B)
 	return A == B;
 }
 
-/** A valid context with recognizable ids, for use as an explicit or activated parent. */
-inline FSpanContext MakeContext(const uint8 Seed, const ETraceFlags Flags, const ESpanContextOrigin Origin = ESpanContextOrigin::Local)
+/** A local context has LocalFlags as a provider sets them, so it records by default; a remote one never has any. */
+inline FSpanContext MakeContext(const uint8 Seed, const ETraceFlags Flags, const ESpanContextOrigin Origin = ESpanContextOrigin::Local, const ESpanLocalFlags LocalFlags = ESpanLocalFlags::Recorded)
 {
 	uint8 TraceBytes[FTraceId::NumBytes] = {};
 	uint8 SpanBytes[FSpanId::NumBytes] = {};
@@ -35,11 +55,29 @@ inline FSpanContext MakeContext(const uint8 Seed, const ETraceFlags Flags, const
 	TraceBytes[FTraceId::NumBytes - 1] = 0xA0;
 	SpanBytes[0] = Seed;
 	SpanBytes[FSpanId::NumBytes - 1] = 0x0B;
-	return FSpanContext(FTraceId(TraceBytes), FSpanId(SpanBytes), Flags, Origin);
+	return Private::FSpanAccess::WithLocalFlags(FSpanContext(FTraceId(TraceBytes), FSpanId(SpanBytes), Flags, Origin), LocalFlags);
 }
 
 /** How long a test waits for work on another thread, so a deadlock stops the run instead of hanging it. */
 inline const FTimespan MaxWait = FTimespan::FromSeconds(30);
+
+/** The test target's allocator does not round, so a byte count pinned for it holds only where this is false. */
+inline bool AllocatorRounds()
+{
+	return FMemory::QuantizeSize(7000, 8) != 7000 || FMemory::QuantizeSize(1048577, 64) != 1048577;
+}
+
+/** Waits, bounded by MaxWait, until Done; true when Done held. */
+template <typename DoneType>
+bool WaitUntil(DoneType&& Done)
+{
+	const double GiveUpAt = FPlatformTime::Seconds() + MaxWait.GetTotalSeconds();
+	while (!Done() && FPlatformTime::Seconds() < GiveUpAt)
+	{
+		FPlatformProcess::Sleep(0.001f);
+	}
+	return Done();
+}
 
 /**
  * Waits for Future. Work still running after MaxWait may hold references into the test's stack, so the run stops
@@ -151,6 +189,42 @@ private:
 };
 
 /**
+ * Arrive waits until all threads arrived or MaxWait passed; the test requires AllArrived after joining, so a thread
+ * that never started fails the test instead of hanging it.
+ */
+class FStartBarrier
+{
+public:
+	explicit FStartBarrier(const int32 InNumThreads)
+		: NumThreads(InNumThreads)
+		, GiveUpAt(FPlatformTime::Seconds() + MaxWait.GetTotalSeconds())
+	{
+	}
+
+	FStartBarrier(const FStartBarrier&) = delete;
+	FStartBarrier& operator=(const FStartBarrier&) = delete;
+
+	void Arrive()
+	{
+		NumArrived.fetch_add(1);
+		while (NumArrived.load() < NumThreads && FPlatformTime::Seconds() < GiveUpAt)
+		{
+			FPlatformProcess::Yield();
+		}
+	}
+
+	bool AllArrived() const
+	{
+		return NumArrived.load() == NumThreads;
+	}
+
+private:
+	const int32 NumThreads;
+	const double GiveUpAt;
+	std::atomic<int32> NumArrived = 0;
+};
+
+/**
  * Runs Work on a new thread and waits for it to finish, stopping the run if it does not finish within MaxWait. Skips
  * the test on a platform without threads.
  */
@@ -171,4 +245,108 @@ inline void RunOnOtherThread(TUniqueFunction<void()>&& Work)
 	Thread.Join();
 	CHECK(WorkerThreadId != CallerThreadId);
 }
+
+/**
+ * Takes every Warning and Error line while it lives, so a test asserts them and none reaches the console; passes the
+ * rest on. Lines are kept under a lock: read them once the logging threads have finished.
+ */
+class FScopedWarningCapture final : public FFeedbackContext
+{
+public:
+	/** With OnlyContaining set, it takes only the Warning and Error lines that contain it, and passes the rest on. */
+	explicit FScopedWarningCapture(const TCHAR* const InOnlyContaining = nullptr)
+		: Previous(GWarn)
+		, OnlyContaining(InOnlyContaining)
+	{
+		GWarn = this;
+	}
+
+	virtual ~FScopedWarningCapture() override
+	{
+		GWarn = Previous;
+	}
+
+	FScopedWarningCapture(const FScopedWarningCapture&) = delete;
+	FScopedWarningCapture& operator=(const FScopedWarningCapture&) = delete;
+
+	virtual void Serialize(const TCHAR* const Text, const ELogVerbosity::Type Verbosity, const FName& Category) override
+	{
+		if (IsKept(Verbosity) && Matches(FStringView(Text)))
+		{
+			Keep(FString(Text), Category);
+		}
+		else if (Previous)
+		{
+			Previous->Serialize(Text, Verbosity, Category);
+		}
+	}
+
+	virtual void SerializeRecord(const UE::FLogRecord& Record) override
+	{
+		if (IsKept(Record.GetVerbosity()))
+		{
+			TUtf8StringBuilder<256> Text;
+			Record.FormatMessageTo(Text);
+			FString Line(Text.ToView());
+			if (Matches(Line))
+			{
+				const FLogCategoryBase* const Category = Record.GetCategory();
+				Keep(MoveTemp(Line), Category ? FName(Category->GetCategoryName()) : FName());
+				return;
+			}
+			if (Previous)
+			{
+				Previous->SerializeRecord(Record);
+			}
+		}
+		else if (Previous)
+		{
+			Previous->SerializeRecord(Record);
+		}
+	}
+
+	/** The Warning and Error lines taken so far, in order. */
+	const TArray<FString>& GetLines() const
+	{
+		return Lines;
+	}
+
+	/** The category of each line taken so far, in the same order. */
+	const TArray<FName>& GetCategories() const
+	{
+		return Categories;
+	}
+
+	/** How many lines taken so far contain Text, compared case-sensitively. */
+	int32 CountLinesWith(const FStringView Text) const
+	{
+		return Algo::CountIf(Lines, [Text](const FString& Line) { return Line.Contains(Text, ESearchCase::CaseSensitive); });
+	}
+
+private:
+	static bool IsKept(const ELogVerbosity::Type Verbosity)
+	{
+		const ELogVerbosity::Type Level = static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask);
+		return Level == ELogVerbosity::Warning || Level == ELogVerbosity::Error;
+	}
+
+	bool Matches(const FStringView Text) const
+	{
+		return !OnlyContaining || Text.Contains(OnlyContaining, ESearchCase::CaseSensitive);
+	}
+
+	void Keep(FString&& Text, const FName Category)
+	{
+		UE::TUniqueLock Lock(LinesMutex);
+		Lines.Add(MoveTemp(Text));
+		Categories.Add(Category);
+	}
+
+	FFeedbackContext* Previous;
+	const TCHAR* OnlyContaining;
+	UE::FMutex LinesMutex;
+	TArray<FString> Lines;
+	TArray<FName> Categories;
+};
+
 } // UE::Online::Trace::TestUtils

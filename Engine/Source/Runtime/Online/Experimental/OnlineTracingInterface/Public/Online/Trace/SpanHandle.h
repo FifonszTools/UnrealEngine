@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "AutoRTFM.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
 #include "CoreTypes.h"
@@ -52,6 +53,23 @@ namespace Private
 
 	template <typename... ArgTypes>
 	TEventArguments(ArgTypes&&...) -> TEventArguments<ArgTypes...>;
+
+	/** Runs Body open from closed transactional code, since providers and recorders are not transactional. */
+	template <typename BodyType>
+	FORCEINLINE void RunOpen(BodyType&& Body)
+	{
+		if (AutoRTFM::IsClosed())
+		{
+			UE_AUTORTFM_OPEN
+			{
+				Body();
+			};
+		}
+		else
+		{
+			Body();
+		}
+	}
 }
 
 /**
@@ -76,7 +94,16 @@ public:
 	/** True while the span is recorded in this process and not yet ended. */
 	bool IsRecording() const
 	{
-		return Recorder && Recorder->IsRecording(RecordId);
+		if (!Recorder)
+		{
+			return false;
+		}
+		bool bRecording = false;
+		Private::RunOpen([this, &bRecording]()
+		{
+			bRecording = Recorder->IsRecording(RecordId);
+		});
+		return bRecording;
 	}
 
 	/** True when the span's trace is exported, as decided when it started. */
@@ -93,13 +120,8 @@ public:
 	/** A reference into a temporary handle would dangle once the statement ends, so it is refused. */
 	void GetContext() const&& = delete;
 
-	void End() const
-	{
-		if (Recorder)
-		{
-			Recorder->End(RecordId);
-		}
-	}
+	/** From closed transactional code it ends the span open and removes the abort handler its start pushed. */
+	void End() const;
 
 private:
 	friend struct Private::FSpanAccess;
@@ -210,6 +232,28 @@ namespace Private
 			return Handle;
 		}
 
+		/** A remote or invalid context is returned unchanged: it never has local flags. */
+		static FSpanContext WithLocalFlags(const FSpanContext& Context, const ESpanLocalFlags LocalFlags)
+		{
+			FSpanContext Result = Context;
+			if (Result.IsValid() && !Result.IsRemote())
+			{
+				Result.LocalFlags = LocalFlags;
+			}
+			return Result;
+		}
+
+		/** A remote or invalid context is returned unchanged. */
+		static FSpanContext WithPlayInEditorId(const FSpanContext& Context, const int16 InstanceId)
+		{
+			FSpanContext Result = Context;
+			if (Result.IsValid() && !Result.IsRemote())
+			{
+				Result.PlayInEditorId = InstanceId;
+			}
+			return Result;
+		}
+
 		static FOwnedSpan MakeOwnedSpan(const FSpanHandle& Handle)
 		{
 			return FOwnedSpan(Handle);
@@ -221,6 +265,16 @@ namespace Private
 			return Span.Recorder != nullptr;
 		}
 
+		/**
+		 * The recorder and the full record id, so ending a stale handle never pops the handler of a later span in the
+		 * slot. A 32-bit target keeps the generation's low 16 bits.
+		 */
+		static const void* GetAbortKey(const FSpanHandle& Span)
+		{
+			const UPTRINT RecordKey = static_cast<UPTRINT>((Span.RecordId.Generation << 16) ^ Span.RecordId.Index);
+			return reinterpret_cast<const void*>(reinterpret_cast<UPTRINT>(Span.Recorder) + RecordKey);
+		}
+
 		/** Constrained rather than checked in the body, so a compiled-out write, which instantiates no body, still checks it. */
 		template <EAttributeType Type, typename ValueType>
 			requires CAttributeValueOf<ValueType, Type>
@@ -228,7 +282,13 @@ namespace Private
 		{
 			if (Span.Recorder)
 			{
-				Span.Recorder->SetAttribute(Span.RecordId, FSpanAttribute(Key, Forward<ValueType>(Value)));
+				// Built in the caller's mode, before the open call, as AddEventWithAttributes builds its attributes, so
+				// a value's conversion made in a transaction is undone with it.
+				const FSpanAttribute Attribute(Key, Forward<ValueType>(Value));
+				RunOpen([&Span, &Attribute]()
+				{
+					Span.Recorder->SetAttribute(Span.RecordId, Attribute);
+				});
 			}
 		}
 
@@ -237,7 +297,10 @@ namespace Private
 		{
 			if (Span.Recorder)
 			{
-				Span.Recorder->AddEvent(Span.RecordId, Name, TConstArrayView<FSpanAttribute>());
+				RunOpen([&Span, Name]()
+				{
+					Span.Recorder->AddEvent(Span.RecordId, Name, TConstArrayView<FSpanAttribute>());
+				});
 			}
 		}
 
@@ -260,7 +323,10 @@ namespace Private
 		{
 			if (Span.Recorder)
 			{
-				Span.Recorder->SetStatus(Span.RecordId, Status, ErrorCode);
+				RunOpen([&Span, Status, ErrorCode]()
+				{
+					Span.Recorder->SetStatus(Span.RecordId, Status, ErrorCode);
+				});
 			}
 		}
 
@@ -273,7 +339,10 @@ namespace Private
 			{
 				FSpanAttribute(Arguments.Values.template Get<2 * PairIndices>(), Arguments.Values.template Get<2 * PairIndices + 1>())...
 			};
-			Span.Recorder->AddEvent(Span.RecordId, Name, MakeArrayView(Attributes));
+			RunOpen([&Span, Name, &Attributes]()
+			{
+				Span.Recorder->AddEvent(Span.RecordId, Name, MakeArrayView(Attributes));
+			});
 		}
 	};
 
@@ -296,8 +365,25 @@ namespace Private
 	void GetSpanHandle(const FOwnedSpan&& Span) = delete;
 }
 
+inline void FSpanHandle::End() const
+{
+	if (Recorder)
+	{
+		Private::RunOpen([this]()
+		{
+			Recorder->End(RecordId);
+		});
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::PopOnAbortHandler(Private::FSpanAccess::GetAbortKey(*this));
+		}
+	}
+}
+
 inline void FOwnedSpan::End()
 {
+	// From closed code, the recorder's End runs open while this reset is undone by an abort, so a span started before
+	// the transaction stays ended while the owner's handle comes back.
 	Handle.End();
 	Handle = Private::FSpanAccess::MakeUnrecordedHandle(Handle.GetContext());
 }

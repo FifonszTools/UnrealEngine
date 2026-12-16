@@ -16,12 +16,25 @@ namespace Private
 	// The top of this thread's stack of activations; each activation keeps the context it replaced.
 	static constinit thread_local FSpanContext GCurrentSpanContext;
 
+	// How many suppression scopes this thread is in, beside its context stack as the thread-local rule asks.
+	static constinit thread_local uint32 GSuppressionDepth = 0;
+
 #if DO_ENSURE
 	// How many activations made on this thread are live, so each one's end can be checked against its own depth. An
 	// activation ended on another thread is never taken off, so the activations enclosing it fail the check too; like
 	// every ensure, the check reports once per call site per run.
 	static constinit thread_local uint32 GActivationDepth = 0;
 #endif
+
+	void EnterTracingSuppression()
+	{
+		++GSuppressionDepth;
+	}
+
+	void LeaveTracingSuppression()
+	{
+		--GSuppressionDepth;
+	}
 
 	FSpanContext ExchangeCurrentSpanContext(const FSpanContext& Context)
 	{
@@ -60,6 +73,11 @@ namespace Private
 FSpanContext GetCurrentSpanContext()
 {
 	return Private::GCurrentSpanContext;
+}
+
+bool IsTracingSuppressedOnThisThread()
+{
+	return Private::GSuppressionDepth != 0;
 }
 
 } // UE::Online::Trace

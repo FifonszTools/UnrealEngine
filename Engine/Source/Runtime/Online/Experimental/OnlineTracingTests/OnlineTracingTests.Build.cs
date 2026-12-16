@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+using System.IO;
 using UnrealBuildTool;
 
 public class OnlineTracingTests : TestModuleRules
@@ -26,8 +27,14 @@ public class OnlineTracingTests : TestModuleRules
 			new string[]
 			{
 				"Core",
+				"EventLoop",
+				"Json",
+				"OnlineTracing",
 				"OnlineTracingInterface",
 				"OnlineTracingTestSupport"
 			});
+
+		// The span pool's types are private to OnlineTracing; its tests reach them through its private headers.
+		PrivateIncludePaths.Add(Path.Combine(GetModuleDirectory("OnlineTracing"), "Private"));
 	}
 }
