@@ -42,6 +42,26 @@ private:
 
 typedef TArray<FP4Record> FP4RecordSet;
 
+/** The Perforce file actions (the "action"/"headAction" field of a record) that the plugin treats alike */
+namespace UE::PerforceSourceControl
+{
+	/** Returns true if the action adds the file, which corresponds to EPerforceState::OpenForAdd */
+	inline bool IsAddAction(const FString& Action)
+	{
+		return Action == TEXT("add") || Action == TEXT("move/add");
+	}
+
+	/**
+	 * Returns true if the action removes the file, which corresponds to EPerforceState::MarkedForDelete.
+	 * A revision with one of these actions has no content, so commands like p4 print report it but send no data for it.
+	 * "deleted" is not an action Perforce reports today. It is kept because it was always accepted here.
+	 */
+	inline bool IsDeleteAction(const FString& Action)
+	{
+		return Action == TEXT("delete") || Action == TEXT("move/delete") || Action == TEXT("deleted");
+	}
+}
+
 /** Options to be used with FPerforceConnection::EnsureValidConnection */
 enum class EConnectionOptions : uint8
 {

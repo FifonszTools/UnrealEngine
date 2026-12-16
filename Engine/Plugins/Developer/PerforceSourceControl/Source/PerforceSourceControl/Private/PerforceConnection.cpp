@@ -106,11 +106,21 @@ public:
 	 * Start gathering the file in the given record. If the record is missing data
 	 * then the gather will not begin. The calling code should check for this and
 	 * raise errors or warnings accordingly.
+	 * The gather does not begin for a deleted revision either, as it has no content.
 	 * This class does not actually do any perforce work itself, and relies on a
 	 * ClientUser to actually provide the data as it is downloaded.
 	 */
 	void Initialize(const FP4Record& Record)
 	{
+		if (UE::PerforceSourceControl::IsDeleteAction(Record(TEXT("action"))))
+		{
+			// Perforce reports the size of the content from before the delete but never sends any data for it,
+			// so a gather started here would never finish. Reset also drops a previous gather that never
+			// finished, which the caller has already reported.
+			Reset();
+			return;
+		}
+
 		const FString& SizeAsString = Record(TEXT("fileSize"));
 		DepotFilePath = Record(TEXT("depotFile"));
 
@@ -2970,6 +2980,71 @@ bool FPerforceDownloadFileTest::RunTest(const FString& Parameters)
 	TArray<FString> FilesLeft;
 	IFileManager::Get().FindFiles(FilesLeft, *(TargetDir / TEXT("*")), true, false);
 	TestEqual(TEXT("Failed downloads leave no temp file behind"), FilesLeft.Num(), 1);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPerforceDeletedRevisionGatherTest, "System.SourceControl.Perforce.PrintDeletedRevision",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPerforceDeletedRevisionGatherTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::PerforceSourceControl;
+
+	TestTrue(TEXT("delete is a delete action"), IsDeleteAction(TEXT("delete")));
+	TestTrue(TEXT("move/delete is a delete action"), IsDeleteAction(TEXT("move/delete")));
+	TestFalse(TEXT("add is not a delete action"), IsDeleteAction(TEXT("add")));
+	TestFalse(TEXT("move/add is not a delete action"), IsDeleteAction(TEXT("move/add")));
+	TestFalse(TEXT("edit is not a delete action"), IsDeleteAction(TEXT("edit")));
+	TestFalse(TEXT("An empty action is not a delete action"), IsDeleteAction(FString()));
+
+	// The record p4 print sends for a revision. A deleted revision reports the size of its last content but sends no data for it.
+	const auto MakeRecord = [](const TCHAR* Action, const TCHAR* FileSize)
+	{
+		FP4Record Record;
+		Record.Add(TEXT("depotFile"), TEXT("//depot/File.txt"));
+		Record.Add(TEXT("action"), Action);
+		Record.Add(TEXT("fileSize"), FileSize);
+		return Record;
+	};
+
+	// FP4ClientUser reports an unfinished download whenever a record arrives while the previous file is still valid,
+	// so a deleted revision must never leave the file valid.
+	{
+		FP4DepotFile File;
+		File.Initialize(MakeRecord(TEXT("delete"), TEXT("880")));
+		TestFalse(TEXT("A deleted revision does not start a gather"), File.IsValid());
+	}
+
+	{
+		FP4DepotFile File;
+		File.Initialize(MakeRecord(TEXT("move/delete"), TEXT("880")));
+		TestFalse(TEXT("A moved revision does not start a gather"), File.IsValid());
+	}
+
+	{
+		FP4DepotFile File;
+		File.Initialize(MakeRecord(TEXT("edit"), TEXT("5")));
+		if (TestTrue(TEXT("A revision with content starts a gather"), File.IsValid()))
+		{
+			TestFalse(TEXT("The gather is not complete before its data arrives"), File.IsFileComplete());
+			TestTrue(TEXT("The data fits"), File.OnDataDownloaded("hello", 5));
+			TestTrue(TEXT("The gather is complete once its data arrives"), File.IsFileComplete());
+
+			const FSharedBuffer Data = File.Release();
+			TestEqual(TEXT("The gathered data has the size of the revision"), Data.GetSize(), static_cast<uint64>(5));
+			TestEqual(TEXT("The gathered data is intact"), FMemory::Memcmp(Data.GetData(), "hello", 5), 0);
+		}
+	}
+
+	{
+		// The caller reports an unfinished download before a new record, so a deleted revision must also drop it
+		FP4DepotFile File;
+		File.Initialize(MakeRecord(TEXT("edit"), TEXT("5")));
+		TestTrue(TEXT("The first revision starts a gather"), File.IsValid());
+		File.Initialize(MakeRecord(TEXT("delete"), TEXT("12")));
+		TestFalse(TEXT("A deleted revision drops the unfinished gather before it"), File.IsValid());
+	}
 
 	return true;
 }

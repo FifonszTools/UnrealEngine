@@ -222,17 +222,9 @@ struct FBranchModification
 	TArray<FString> CheckedOutBranches;
 };
 
-/** Checks if the name of an action corresponds to EPerforceState::OpenForAdd */
-static bool IsAddAction(const FString& Action)
-{
-	return Action == TEXT("add") || Action == TEXT("move/add");
-}
-
-/** Checks if the name of an action corresponds to EPerforceState::MarkedForDelete */
-static bool IsDeleteAction(const FString& Action)
-{
-	return Action == TEXT("delete") || Action == TEXT("move/delete") || Action == TEXT("deleted");
-}
+// Checks of the name of a file action, shared with PerforceConnection.h
+using UE::PerforceSourceControl::IsAddAction;
+using UE::PerforceSourceControl::IsDeleteAction;
 
 /** Gives a command an empty ResultInfo for one file, then appends that file's messages to the messages from before */
 class FScopedFileResultInfo
