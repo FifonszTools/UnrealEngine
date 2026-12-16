@@ -41,13 +41,13 @@ public:
 inline bool PointsEqual(const FVector3f& V1,const FVector3f& V2, bool bUseEpsilonCompare = true )
 {
 	const float Epsilon = bUseEpsilonCompare ? UE_THRESH_POINTS_ARE_SAME : 0.0f;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon && FMath::Abs(V1.Z - V2.Z) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
 
 inline bool PointsEqual(const FVector3f& V1, const FVector3f& V2, const FOverlappingThresholds& OverlappingThreshold)
 {
 	const float Epsilon = OverlappingThreshold.ThresholdPosition;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon && FMath::Abs(V1.Z - V2.Z) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
 
 /**
@@ -56,23 +56,23 @@ inline bool PointsEqual(const FVector3f& V1, const FVector3f& V2, const FOverlap
 inline bool NormalsEqual(const FVector3f& V1,const FVector3f& V2)
 {
 	const float Epsilon = UE_THRESH_NORMALS_ARE_SAME;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon && FMath::Abs(V1.Z - V2.Z) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
 
 inline bool UVsEqual(const FVector2f& V1, const FVector2f& V2)
 {
 	const float Epsilon = 1.0f / 1024.0f;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
 
 inline bool NormalsEqual(const FVector3f& V1,const FVector3f& V2, const FOverlappingThresholds& OverlappingThreshold)
 {
 	const float Epsilon = OverlappingThreshold.ThresholdTangentNormal;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon && FMath::Abs(V1.Z - V2.Z) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
 
 inline bool UVsEqual(const FVector2f& V1, const FVector2f& V2, const FOverlappingThresholds& OverlappingThreshold)
 {
 	const float Epsilon = OverlappingThreshold.ThresholdUV;
-	return FMath::Abs(V1.X - V2.X) <= Epsilon && FMath::Abs(V1.Y - V2.Y) <= Epsilon;
+	return V1.Equals(V2, Epsilon);
 }
