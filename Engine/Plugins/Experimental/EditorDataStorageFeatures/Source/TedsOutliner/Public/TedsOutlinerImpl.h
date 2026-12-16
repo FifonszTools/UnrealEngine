@@ -337,8 +337,8 @@ public:
 	// Append all external queries into the given query description
 	UE_API void AppendExternalQueries(DataStorage::FQueryDescription& OutQuery);
 
-	// Add an external query function to the Outliner
-	UE_API void AddExternalQueryFunction(const FName& QueryName, const TConstQueryFunction<bool>& InQueryFunction);
+	// Add an external query function to the Outliner. With bHidesParents, the rows it rejects aren't shown as the parents of rows it keeps either.
+	UE_API void AddExternalQueryFunction(const FName& QueryName, const TConstQueryFunction<bool>& InQueryFunction, bool bHidesParents = false);
 	UE_API void RemoveExternalQueryFunction(const FName& QueryName);
 
 	// Add an external class query function to the Outliner (uses OR) 
@@ -431,6 +431,9 @@ protected:
 	
 	// External query functions that are currently active (e.g Filters)
     TMap<FName, DataStorage::Queries::TConstQueryFunction<bool>> ExternalQueryFunctions;
+
+	// Names of the external query functions whose rejected rows aren't shown as parents either
+	TSet<FName> ParentHidingQueryFunctions;
 
 	// External query functions used to filter by class, these are the only filters that use OR instead of AND
 	TMap<FName, DataStorage::Queries::TConstQueryFunction<bool>> ClassFilters;

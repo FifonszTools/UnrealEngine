@@ -57,9 +57,12 @@ namespace UE::Editor::Outliner
 		 * @param InFilterQuery QueryFunction to filter for, Batching should be used for improved performance if possible
 		 * @param bInteractiveFilter Whether this filter is visible in the Add Filter Menu and toggleable or is hidden and enabled by default
 		 * @param bActiveByDefault Whether this filter should be active by default and turned on when the SceneOutliner is Init
+		 * @param bInHidesParents Whether rows this filter rejects stay hidden when they are the parents of rows it keeps, which then show under
+		 *                        their nearest kept ancestor
 		 */
 		TEDSOUTLINER_API FTedsOutlinerFilter(const FName& InFilterName, const FText& InFilterDisplayName, const FText& InFilterToolTip, const FName& InFilterIconName,
-			const TSharedPtr<FFilterCategory>& InCategory, const TConstQueryFunction<bool>& InFilterQuery, const bool bInteractiveFilter = true, const bool bActiveByDefault = false);
+			const TSharedPtr<FFilterCategory>& InCategory, const TConstQueryFunction<bool>& InFilterQuery, const bool bInteractiveFilter = true, const bool bActiveByDefault = false,
+			const bool bInHidesParents = false);
 
 		/**
 		 * Constructor for a TEDS Outliner Filter
@@ -84,12 +87,15 @@ namespace UE::Editor::Outliner
 		 * @param InFilterQuery Function callback that checks the value of a column(s) and returns a bool of whether that row passes the filter
 		 * @param bInteractiveFilter Whether this filter is visible in the Add Filter Menu and toggleable or is hidden and enabled by default
 		 * @param bActiveByDefault Whether this filter should be active by default and turned on when the SceneOutliner is Init
+		 * @param bInHidesParents Whether rows this filter rejects stay hidden when they are the parents of rows it keeps, which then show under
+		 *                        their nearest kept ancestor
 		 */
 		template< typename FilterFunction UE_REQUIRES(
 			!std::is_same_v<std::remove_cvref_t<FilterFunction>, QueryHandle> &&
 			!std::is_same_v<std::remove_cvref_t<FilterFunction>, Queries::TConstQueryFunction<bool>>) >
 		FTedsOutlinerFilter(const FName& InFilterName, const FText& InFilterDisplayName, const FText& InFilterToolTip, const FName& InFilterIconName,
-			const TSharedPtr<FFilterCategory>& InCategory, FilterFunction&& InFilterQuery, const bool bInteractiveFilter = true, const bool bActiveByDefault = false)
+			const TSharedPtr<FFilterCategory>& InCategory, FilterFunction&& InFilterQuery, const bool bInteractiveFilter = true, const bool bActiveByDefault = false,
+			const bool bInHidesParents = false)
 			: FTedsOutlinerFilter(
 				InFilterName, 
 				InFilterDisplayName, 
@@ -98,7 +104,8 @@ namespace UE::Editor::Outliner
 				InCategory,
 				Queries::BuildConstQueryFunction<bool>(Forward<FilterFunction>(InFilterQuery)),
 				bInteractiveFilter,
-				bActiveByDefault)
+				bActiveByDefault,
+				bInHidesParents)
 		{}
 
 		/**
@@ -150,6 +157,8 @@ namespace UE::Editor::Outliner
 		void SetSceneOutlinerImpl(const TSharedPtr<FTedsOutlinerImpl>& InTedsOutlinerImpl);
 		
 		const bool bInteractiveFilter;
+
+		const bool bHidesParents = false;
 		
 		TWeakPtr<FTedsOutlinerImpl> TedsOutlinerImpl;
 	};

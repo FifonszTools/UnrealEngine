@@ -29,9 +29,10 @@ FTedsOutlinerFilter::FTedsOutlinerFilter(const FName& InFilterName, const FText&
 
 FTedsOutlinerFilter::FTedsOutlinerFilter(const FName& InFilterName, const FText& InFilterDisplayName, const FText& InFilterToolTip, 
 	const FName& InFilterIconName, const TSharedPtr<FFilterCategory>& InCategory, const TConstQueryFunction<bool>& InFilterQuery,
-	const bool bInteractiveFilter, const bool bActiveByDefault)
+	const bool bInteractiveFilter, const bool bActiveByDefault, const bool bInHidesParents)
 	: FTedsFilterBase(InFilterName, InFilterDisplayName, InFilterToolTip, InFilterIconName, InCategory, InFilterQuery, bActiveByDefault)
 	, bInteractiveFilter(bInteractiveFilter)
+	, bHidesParents(bInHidesParents)
 {}
 
 FTedsOutlinerFilter::FTedsOutlinerFilter(const FName& InFilterName, const FText& InFilterDisplayName, const TConstQueryFunction<bool>& InFilterQuery,
@@ -74,7 +75,7 @@ void FTedsOutlinerFilter::ActiveStateChanged(bool bActive)
 			}
 			else /* if (FilterQuery.IsType<TConstQueryFunction<bool>>()) */
 			{
-				TedsOutlinerImplPin->AddExternalQueryFunction(FilterName, FilterQuery.Get<TConstQueryFunction<bool>>());
+				TedsOutlinerImplPin->AddExternalQueryFunction(FilterName, FilterQuery.Get<TConstQueryFunction<bool>>(), bHidesParents);
 			}
 		}
 		else

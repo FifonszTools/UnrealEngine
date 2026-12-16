@@ -752,15 +752,25 @@ void FTedsOutlinerImpl::AppendExternalQueries(FQueryDescription& OutQuery)
 	}
 }
 
-void FTedsOutlinerImpl::AddExternalQueryFunction(const FName& QueryName, const DataStorage::Queries::TConstQueryFunction<bool>& InQueryFunction)
+void FTedsOutlinerImpl::AddExternalQueryFunction(const FName& QueryName, const DataStorage::Queries::TConstQueryFunction<bool>& InQueryFunction,
+	bool bHidesParents)
 {
 	// Store the external query functions as functions instead of RowNodes since the row node to filter on has not been initialized yet
 	ExternalQueryFunctions.Emplace(QueryName, InQueryFunction);
+	if (bHidesParents)
+	{
+		ParentHidingQueryFunctions.Add(QueryName);
+	}
+	else
+	{
+		ParentHidingQueryFunctions.Remove(QueryName);
+	}
 }
 
 void FTedsOutlinerImpl::RemoveExternalQueryFunction(const FName& QueryName)
 {
 	ExternalQueryFunctions.Remove(QueryName);
+	ParentHidingQueryFunctions.Remove(QueryName);
 }
 
 void FTedsOutlinerImpl::AddClassQueryFunction(const FName& ClassName, const TConstQueryFunction<bool>& InClassQueryFunction)
@@ -1372,8 +1382,25 @@ void FTedsOutlinerImpl::RecompileQueries()
 	// Node to collect all rows matching the initial query (stored so OR filters can filter on the original query)
 	InitialRowCollectorNode = MakeShared<FRowQueryResultsNode>(*Storage, InitialQueryNode, SyncActions);
 	
+	// The filter nodes are incremental so that rows added to or removed from the Outliner don't filter every other row again. The rows
+	// whose result can change without leaving the Outliner are passed to RefilterRows, and a full refresh filters every row again.
+	FilterNodes.Empty();
+
+	// Parents are force shown from these rows, so rows that must not show even as parents are left out
+	TSharedPtr<IRowNode> InitialRowsNode = InitialRowCollectorNode;
+	for (const FName& QueryName : ParentHidingQueryFunctions)
+	{
+		if (const TConstQueryFunction<bool>* QueryFunction = ExternalQueryFunctions.Find(QueryName))
+		{
+			TSharedPtr<FRowFilterNode> FilterNode = MakeShared<FRowFilterNode>(Storage, InitialRowsNode, *QueryFunction);
+			FilterNode->SetIncremental(true);
+			FilterNodes.Add(FilterNode);
+			InitialRowsNode = FilterNode;
+		}
+	}
+
 	// We store a copy of the collected rows into an array sorted by row handles for faster lookup
-	TSharedRef<FRowCopyNode> InitialCopyNode = MakeShared<FRowCopyNode>(InitialRowCollectorNode);
+	TSharedRef<FRowCopyNode> InitialCopyNode = MakeShared<FRowCopyNode>(InitialRowsNode);
 	InitialQueryResultsSortedNode = MakeShared<FRowHandleSortNode>(InitialCopyNode);
 	
 	static int InstanceCounter = 0;
@@ -1397,9 +1424,6 @@ void FTedsOutlinerImpl::RecompileQueries()
 		MonitoredCollectorNode = RowMonitorNode;
 	}
 
-	// The filter nodes are incremental so that rows added to or removed from the Outliner don't filter every other row again. The rows
-	// whose result can change without leaving the Outliner are passed to RefilterRows, and a full refresh filters every row again.
-	FilterNodes.Empty();
 	TSharedPtr<IRowNode> PrimaryFilterNode = MonitoredCollectorNode;
 	// Combines all active external filters using AND
 	for (const TPair<FName, TConstQueryFunction<bool>>& ExternalQueryFunction : ExternalQueryFunctions)
