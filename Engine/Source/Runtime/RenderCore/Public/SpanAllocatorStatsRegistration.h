@@ -14,8 +14,8 @@ namespace UE::SpanAllocatorStats
 	// Registration for the on-screen overlay (SpanAllocator.Stats.*). Any allocator that can produce an
 	// FSpanAllocatorStats snapshot can register, not just FSpanAllocator. StatsGetter is invoked on the
 	// render-thread capture, so it must be safe to call there. Owner is an opaque identity key (typically `this`).
-	ENGINE_API void Register(const void* Owner, TFunction<FSpanAllocatorStats()> StatsGetter, FName DebugName, uint32 BytesPerElement, FName Context, bool bIsPrimary);
-	ENGINE_API void Unregister(const void* Owner);
+	RENDERCORE_API void Register(const void* Owner, TFunction<FSpanAllocatorStats()> StatsGetter, FName DebugName, uint32 BytesPerElement, FName Context, bool bIsPrimary);
+	RENDERCORE_API void Unregister(const void* Owner);
 }
 
 #endif // SPAN_ALLOCATOR_STATS

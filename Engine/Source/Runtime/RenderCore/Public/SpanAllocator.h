@@ -5,6 +5,8 @@
 
 #include "CoreMinimal.h"
 
+#define UE_API RENDERCORE_API
+
 // Debug-only stats/registry; compiled out of Shipping.
 #ifndef SPAN_ALLOCATOR_STATS
 #define SPAN_ALLOCATOR_STATS (!UE_BUILD_SHIPPING)
@@ -48,10 +50,10 @@ public:
 	/**
 	 * If bInGrowOnly is true the size reported by GetMaxSize() will never decrease except when for when Reset() or Empty() is called.
 	 */
-	ENGINE_API FSpanAllocator(bool bInGrowOnly = false);
+	UE_API FSpanAllocator(bool bInGrowOnly = false);
 
 #if SPAN_ALLOCATOR_STATS
-	ENGINE_API ~FSpanAllocator();
+	UE_API ~FSpanAllocator();
 
 	// The registry is keyed by address, so a copy/move just isn't registered until RegisterForStats() is
 	// called again (Unregister is a no-op for an unknown address). Defaulting keeps the existing value semantics.
@@ -110,9 +112,9 @@ public:
 		CurrentSize -= Num;
 	}
 
-	ENGINE_API void Reset();
+	UE_API void Reset();
 
-	ENGINE_API void Empty();
+	UE_API void Empty();
 
 	inline int32 GetSparselyAllocatedSize() const
 	{
@@ -144,18 +146,18 @@ public:
 	 * Loop over all free spans and check if Index is in any of them.
 	 * Note: Very costly, only intended for debugging use, and probably best if under a toggle even then.
 	 */
-	ENGINE_API bool IsFree(int32 Index) const;
+	UE_API bool IsFree(int32 Index) const;
 #endif // DO_CHECK
 
 	/**
 	 * Between these calls to Free just appends the allocation to the free list, rather than trying to merge with existing allocations.
 	 * At EndDeferMerges the free list is consolidated by sorting and merging all spans. This amortises the cost of the merge over many calls.
 	 */
-	ENGINE_API void Consolidate();
+	UE_API void Consolidate();
 
 	// Reads the free list, so call from the thread that owns the allocator (render-thread allocators go
 	// through the registry's render-thread capture). Non-mutating.
-	ENGINE_API FSpanAllocatorStats GetStats() const;
+	UE_API FSpanAllocatorStats GetStats() const;
 
 #if SPAN_ALLOCATOR_STATS
 	/**
@@ -165,10 +167,10 @@ public:
 	 * @param InContext          Grouping label, e.g. the owning world ("Editor"/"PIE"/"Game"/"Preview").
 	 * @param bInIsPrimary       False for preview/thumbnail scenes, which the overlay hides by default.
 	 */
-	ENGINE_API void RegisterForStats(FName InDebugName, uint32 InBytesPerElement = 0, FName InContext = NAME_None, bool bInIsPrimary = true);
+	UE_API void RegisterForStats(FName InDebugName, uint32 InBytesPerElement = 0, FName InContext = NAME_None, bool bInIsPrimary = true);
 
 	// Called automatically from the destructor.
-	ENGINE_API void UnregisterFromStats();
+	UE_API void UnregisterFromStats();
 #else
 	// No-ops so call sites need no #if guards in Shipping.
 	inline void RegisterForStats(FName, uint32 = 0, FName = NAME_None, bool = true) {}
@@ -211,5 +213,7 @@ private:
 	bool bRegisteredForStats = false;
 #endif
 
-	ENGINE_API int32 SearchFreeList(int32 Num, int32 SearchStartIndex = 0);
+	UE_API int32 SearchFreeList(int32 Num, int32 SearchStartIndex = 0);
 };
+
+#undef UE_API

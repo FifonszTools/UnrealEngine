@@ -32,16 +32,16 @@ public:
 		FSpanAllocatorStats Stats;	// last CaptureStats() result
 	};
 
-	static FSpanAllocatorStatsRegistry& Get();
+	RENDERCORE_API static FSpanAllocatorStatsRegistry& Get();
 
 	void Register(const void* Owner, TFunction<FSpanAllocatorStats()> StatsGetter, FName Name, uint32 BytesPerElement, FName Context, bool bIsPrimary);
 	void Unregister(const void* Owner);
 
 	// Snapshot every registered allocator. Call on the render thread, where they aren't being mutated.
-	void CaptureStats();
+	RENDERCORE_API void CaptureStats();
 
 	// Copy snapshots matching NameFilter (case-insensitive; empty = all); bPrimaryOnly drops preview scenes.
-	void GetSnapshot(const FString& NameFilter, bool bPrimaryOnly, TArray<FEntry>& OutEntries) const;
+	RENDERCORE_API void GetSnapshot(const FString& NameFilter, bool bPrimaryOnly, TArray<FEntry>& OutEntries) const;
 
 	int32 Num() const;
 
