@@ -28,8 +28,9 @@ THIRD_PARTY_INCLUDES_END
 
 #include "VulkanRayTracing.h"
 
-// This 'frame number' should only be used for the deletion queue
-uint32 GVulkanRHIDeletionFrameNumber = 0;
+// This 'frame number' should only be used for the deletion queue. Bumped by the immediate context (Vulkan BeginFrame
+// lambda) and read by every translate thread, parallel contexts included, hence atomic. Declared in VulkanRHIPrivate.h.
+std::atomic<uint32> GVulkanRHIDeletionFrameNumber{ 0 };
 
 extern int32 GVulkanPoolDefragMaxCopySizePerFrame;
 extern int32 GVulkanUsePoolAllocator;

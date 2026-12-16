@@ -13,8 +13,6 @@
 #include "Async/UniqueLock.h"
 #include "Misc/OutputDevice.h"
 
-extern uint32 GVulkanRHIDeletionFrameNumber;
-
 int32 GVulkanUsePoolAllocator = 1;
 static FAutoConsoleVariableRef CVarVulkanUsePoolAllocator(
 	TEXT("r.Vulkan.UsePoolAllocator"),
