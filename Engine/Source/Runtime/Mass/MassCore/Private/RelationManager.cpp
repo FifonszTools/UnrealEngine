@@ -578,7 +578,8 @@ namespace UE::Mass
 
 	void FRelationManager::GetRelationEntities(TConstArrayView<FMassRelationRoleInstanceHandle> RelationEntitiesContainer, TArray<FMassEntityHandle>& InOutEntityHandles) const
 	{
-		InOutEntityHandles.Reserve(RelationEntitiesContainer.Num() + InOutEntityHandles.Num());
+		// with slack, since callers append to or reuse one array across a loop
+		InOutEntityHandles.ReserveWithSlack(RelationEntitiesContainer.Num() + InOutEntityHandles.Num());
 		for (const FMassRelationRoleInstanceHandle& Handle : RelationEntitiesContainer)
 		{
 			InOutEntityHandles.Add(Handle.GetRelationEntityHandle(EntityManager));
@@ -588,13 +589,15 @@ namespace UE::Mass
 	TArray<FMassEntityHandle> FRelationManager::GetRelationEntities(TConstArrayView<FMassRelationRoleInstanceHandle> RelationEntitiesContainer) const
 	{
 		TArray<FMassEntityHandle> EntityHandles;
+		EntityHandles.Reserve(RelationEntitiesContainer.Num());
 		GetRelationEntities(RelationEntitiesContainer, EntityHandles);
 		return EntityHandles;
 	}
 
 	void FRelationManager::GetRoleEntities(TConstArrayView<FMassRelationRoleInstanceHandle> RelationEntitiesContainer, TArray<FMassEntityHandle>& InOutEntityHandles) const
 	{
-		InOutEntityHandles.Reserve(RelationEntitiesContainer.Num() + InOutEntityHandles.Num());
+		// with slack, since callers reuse one array across a loop
+		InOutEntityHandles.ReserveWithSlack(RelationEntitiesContainer.Num() + InOutEntityHandles.Num());
 		for (const FMassRelationRoleInstanceHandle& Handle : RelationEntitiesContainer)
 		{
 			InOutEntityHandles.Add(Handle.GetRoleEntityHandle(EntityManager));
@@ -604,6 +607,7 @@ namespace UE::Mass
 	TArray<FMassEntityHandle> FRelationManager::GetRoleEntities(TConstArrayView<FMassRelationRoleInstanceHandle> RelationEntitiesContainer) const
 	{
 		TArray<FMassEntityHandle> EntityHandles;
+		EntityHandles.Reserve(RelationEntitiesContainer.Num());
 		GetRoleEntities(RelationEntitiesContainer, EntityHandles);
 		return EntityHandles;
 	}
