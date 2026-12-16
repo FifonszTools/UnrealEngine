@@ -91,7 +91,7 @@ diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModu
 diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/MicrosoftCXXABI.cpp
 --- a/clang/lib/CodeGen/MicrosoftCXXABI.cpp
 +++ b/clang/lib/CodeGen/MicrosoftCXXABI.cpp
-@@ -2802,7 +2802,9 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
+@@ -2803,7 +2803,9 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
  
      // This BasicBLock determines whether or not we have any work to do.
      llvm::LoadInst *FirstGuardLoad = Builder.CreateLoad(GuardAddr);
@@ -102,7 +102,7 @@ diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/Microsoft
      llvm::LoadInst *InitThreadEpoch =
          Builder.CreateLoad(getInitThreadEpochPtr(CGM));
      llvm::Value *IsUninitialized =
-@@ -2818,7 +2820,9 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
+@@ -2819,7 +2821,9 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
      CGF.EmitNounwindRuntimeCall(getInitThreadHeaderFn(CGM),
                                  GuardAddr.getPointer());
      llvm::LoadInst *SecondGuardLoad = Builder.CreateLoad(GuardAddr);
@@ -113,7 +113,7 @@ diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/Microsoft
      llvm::Value *ShouldDoInit =
          Builder.CreateICmpEQ(SecondGuardLoad, getAllOnesInt());
      llvm::BasicBlock *InitBlock = CGF.createBasicBlock("init");
-@@ -2831,6 +2835,18 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
+@@ -2832,6 +2836,18 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
      CGF.EHStack.pushCleanup<CallInitThreadAbort>(EHCleanup, GuardAddr);
      CGF.EmitCXXGlobalVarDeclInit(D, GV, PerformInit);
      CGF.PopCleanupBlock();

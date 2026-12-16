@@ -101,7 +101,7 @@ diff --git a/clang/lib/Sema/SemaOverload.cpp b/clang/lib/Sema/SemaOverload.cpp
  #include "clang/Basic/Diagnostic.h"
  #include "clang/Basic/DiagnosticOptions.h"
  #include "clang/Basic/OperatorKinds.h"
-@@ -16090,6 +16091,10 @@ static bool PrepareArgumentsForCallToObjectOfClassType(
+@@ -16087,6 +16088,10 @@ static bool PrepareArgumentsForCallToObjectOfClassType(
        Arg = DefArg.getAs<Expr>();
      }
  

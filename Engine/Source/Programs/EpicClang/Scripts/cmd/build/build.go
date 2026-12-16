@@ -161,7 +161,7 @@ var (
 		{
 			major:      23,
 			minor:      1,
-			patch:      5,
+			patch:      8,
 			revision:   "v27",
 			sysrootTag: "rockylinux8",
 

@@ -947,7 +947,7 @@ diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/Microsoft
  #include "clang/AST/Attr.h"
  #include "clang/AST/CXXInheritance.h"
  #include "clang/AST/Decl.h"
-@@ -2537,8 +2538,13 @@ static void emitDynamicTlsInitializationCall(CodeGenFunction &CGF,
+@@ -2538,8 +2539,13 @@ static void emitDynamicTlsInitializationCall(CodeGenFunction &CGF,
    llvm::FunctionCallee Initializer = getDynTlsOnDemandInitFn(CGF.CGM);
    llvm::Function *InitializerFunction =
        cast<llvm::Function>(Initializer.getCallee());
@@ -961,7 +961,7 @@ diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/Microsoft
  
    CGF.Builder.CreateBr(ContinueBB);
  }
-@@ -2770,10 +2776,13 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
+@@ -2771,10 +2777,13 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
      // Set our bit in the guard variable and emit the initializer and add a global
      // destructor if appropriate.
      CGF.EmitBlock(InitBlock);
@@ -975,7 +975,7 @@ diff --git a/clang/lib/CodeGen/MicrosoftCXXABI.cpp b/clang/lib/CodeGen/Microsoft
      Builder.CreateBr(EndBlock);
  
      // Continue.
-@@ -2817,11 +2826,14 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
+@@ -2818,11 +2827,14 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
  
      // Ok, we ended up getting selected as the initializing thread.
      CGF.EmitBlock(InitBlock);
@@ -1386,7 +1386,7 @@ diff --git a/clang/lib/Sema/SemaOverload.cpp b/clang/lib/Sema/SemaOverload.cpp
  #include "clang/Basic/Diagnostic.h"
  #include "clang/Basic/DiagnosticOptions.h"
  #include "clang/Basic/OperatorKinds.h"
-@@ -16077,6 +16078,8 @@ static bool PrepareArgumentsForCallToObjectOfClassType(
+@@ -16074,6 +16075,8 @@ static bool PrepareArgumentsForCallToObjectOfClassType(
                                        SourceLocation(), Arg);
        IsError |= InputInit.isInvalid();
        Arg = InputInit.getAs<Expr>();
@@ -1395,7 +1395,7 @@ diff --git a/clang/lib/Sema/SemaOverload.cpp b/clang/lib/Sema/SemaOverload.cpp
      } else {
        ExprResult DefArg =
            S.BuildCXXDefaultArgExpr(LParenLoc, Method, Method->getParamDecl(i));
-@@ -16814,6 +16817,12 @@ Sema::BuildCallToObjectOfClassType(Scope *S, Expr *Obj,
+@@ -16811,6 +16814,12 @@ Sema::BuildCallToObjectOfClassType(Scope *S, Expr *Obj,
    const auto *Proto = Method->getType()->castAs<FunctionProtoType>();
    unsigned NumParams = Proto->getNumParams();
  
@@ -1767,7 +1767,7 @@ diff --git a/llvm/lib/Passes/PassRegistry.def b/llvm/lib/Passes/PassRegistry.def
 diff --git a/llvm/lib/Target/X86/X86CallingConv.td b/llvm/lib/Target/X86/X86CallingConv.td
 --- a/llvm/lib/Target/X86/X86CallingConv.td
 +++ b/llvm/lib/Target/X86/X86CallingConv.td
-@@ -1250,3 +1250,5 @@ def CSR_SysV64_RegCall_NoSSE : CalleeSavedRegs<(add RBX, RBP,
+@@ -1264,3 +1264,5 @@ def CSR_SysV64_RegCall_NoSSE : CalleeSavedRegs<(add RBX, RBP,
                                                 (sequence "R%u", 12, 15))>;
  def CSR_SysV64_RegCall       : CalleeSavedRegs<(add CSR_SysV64_RegCall_NoSSE,               
                                                 (sequence "XMM%u", 8, 15))>;
@@ -1776,7 +1776,7 @@ diff --git a/llvm/lib/Target/X86/X86CallingConv.td b/llvm/lib/Target/X86/X86Call
 diff --git a/llvm/lib/Target/X86/X86RegisterInfo.cpp b/llvm/lib/Target/X86/X86RegisterInfo.cpp
 --- a/llvm/lib/Target/X86/X86RegisterInfo.cpp
 +++ b/llvm/lib/Target/X86/X86RegisterInfo.cpp
-@@ -283,6 +283,8 @@ X86RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
+@@ -284,6 +284,8 @@ X86RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
      return CSR_64_RT_AllRegs_SaveList;
    case CallingConv::PreserveNone:
      return CSR_64_NoneRegs_SaveList;
@@ -1785,7 +1785,7 @@ diff --git a/llvm/lib/Target/X86/X86RegisterInfo.cpp b/llvm/lib/Target/X86/X86Re
    case CallingConv::CXX_FAST_TLS:
      if (Is64Bit)
        return MF->getInfo<X86MachineFunctionInfo>()->isSplitCSR() ?
-@@ -424,6 +426,8 @@ X86RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
+@@ -430,6 +432,8 @@ X86RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
      return CSR_64_RT_AllRegs_RegMask;
    case CallingConv::PreserveNone:
      return CSR_64_NoneRegs_RegMask;
@@ -1805,7 +1805,7 @@ diff --git a/llvm/lib/Transforms/IPO/FunctionAttrs.cpp b/llvm/lib/Transforms/IPO
  #include "llvm/IR/Argument.h"
  #include "llvm/IR/Attributes.h"
  #include "llvm/IR/BasicBlock.h"
-@@ -2197,7 +2198,8 @@ static SCCNodesResult createSCCNodeSet(ArrayRef<Function *> Functions) {
+@@ -2196,7 +2197,8 @@ static SCCNodesResult createSCCNodeSet(ArrayRef<Function *> Functions) {
    SCCNodesResult Res;
    for (Function *F : Functions) {
      if (!F || F->hasOptNone() || F->hasFnAttribute(Attribute::Naked) ||
