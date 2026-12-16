@@ -152,6 +152,34 @@ int RunTests(int ArgC, const char* ArgV[])
 		AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNonNested);
 	}
 
+	// Benchmarks measure steady-state execution, not artificial retry overhead
+	// (which also grows exponentially with nesting depth under --retry-nested-too).
+	class FBenchmarkDisableRetry : public Catch::EventListenerBase
+	{
+	public:
+		using EventListenerBase::EventListenerBase;
+
+		void benchmarkPreparing(Catch::StringRef) override
+		{
+			SavedRetry = AutoRTFM::ForTheRuntime::GetRetryTransaction();
+			AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
+		}
+
+		void benchmarkEnded(Catch::BenchmarkStats<> const&) override
+		{
+			AutoRTFM::ForTheRuntime::SetRetryTransaction(SavedRetry);
+		}
+
+		void benchmarkFailed(Catch::StringRef) override
+		{
+			AutoRTFM::ForTheRuntime::SetRetryTransaction(SavedRetry);
+		}
+
+	private:
+		AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState SavedRetry = AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry;
+	};
+	static const Catch::ListenerRegistrar<FBenchmarkDisableRetry> DisableRetryForBenchmarks("disable-retry-for-benchmarks");
+
 	if (bVerbose)
 	{
 		class TestStartPrinter : public Catch::EventListenerBase {
