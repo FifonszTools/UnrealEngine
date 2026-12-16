@@ -23,6 +23,7 @@
 #include "ProfilingDebugging/TraceAuxiliary.h"
 #include "Queries/AudioInsightsQueries.h"
 #include "Queries/AudioInsightsQueryUtils.h"
+#include "Templates/ValueOrError.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AudioInsightsQuerySubsystem)
 
@@ -326,6 +327,29 @@ FAudioInsightsTimeInfo UAudioInsightsQuerySubsystem::ResumeCache()
 	IAudioInsightsModule::GetChecked().GetTimingViewExtender().ResumeTimeMarker();
 
 	return UE::Audio::Insights::Queries::GetTimeInfo();
+}
+
+FString UAudioInsightsQuerySubsystem::SaveCacheSnapshot()
+{
+	using namespace UE::Audio::Insights::QuerySubsystemPrivate;
+
+	const TCHAR* const FunctionName = GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, SaveCacheSnapshot);
+
+	if (!RequireAnalysisActive(FunctionName))
+	{
+		return {};
+	}
+
+	TValueOrError<FString, FString> Result = GetTraceModule().TrySaveCacheSnapshot();
+
+	if (Result.HasError())
+	{
+		RaiseQueryError(FunctionName, Result.GetError());
+
+		return {};
+	}
+
+	return Result.StealValue();
 }
 
 double UAudioInsightsQuerySubsystem::AddBookmark(const FString& Label)

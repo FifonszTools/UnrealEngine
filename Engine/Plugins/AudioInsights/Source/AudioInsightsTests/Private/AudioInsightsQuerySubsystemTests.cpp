@@ -8,6 +8,7 @@
 #include "Cache/AudioInsightsCacheManager.h"
 #include "Editor.h"
 #include "Framework/Docking/TabManager.h"
+#include "HAL/FileManager.h"
 #include "IAudioInsightsEditorModule.h"
 #include "IAudioInsightsModule.h"
 #include "Math/NumericLimits.h"
@@ -21,7 +22,8 @@
 namespace UE::Audio::Insights::QuerySubsystemTestsPrivate
 {
 	// Calls the UFunction through ProcessEvent so RaiseScriptError has a script frame to report into. Returns the raised message, empty if none.
-	FString CallCapturingScriptError(UObject* InObject, const FName InFunctionName, TFunctionRef<void(UFunction&, uint8*)> InSetParams = [](UFunction&, uint8*) {})
+	// InReadParams sees the parameters, return value included, after the call.
+	FString CallCapturingScriptError(UObject* InObject, const FName InFunctionName, TFunctionRef<void(UFunction&, uint8*)> InSetParams = [](UFunction&, uint8*) {}, TFunctionRef<void(UFunction&, const uint8*)> InReadParams = [](UFunction&, const uint8*) {})
 	{
 		UFunction* const Function = InObject->FindFunctionChecked(InFunctionName);
 
@@ -45,6 +47,8 @@ namespace UE::Audio::Insights::QuerySubsystemTestsPrivate
 
 			FBlueprintCoreDelegates::OnScriptException.Remove(Handle);
 		}
+
+		InReadParams(*Function, Params.GetData());
 
 		Function->DestroyStruct(Params.GetData());
 
@@ -105,6 +109,7 @@ namespace UE::Audio::Insights::QuerySubsystemTestsPrivate
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, PauseCache),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopCache),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, ResumeCache),
+			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, SaveCacheSnapshot),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, AddBookmark),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindBookmarks),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSounds),
@@ -286,6 +291,49 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				const FString Error = CallCapturingScriptError(Subsystem, Function);
 
 				TestTrue(FString::Printf(TEXT("%s reaches its analysis check"), *Function.ToString()), IsErrorFrom(Error, Function, TEXT("is not running")));
+			}
+		});
+	});
+
+	Describe("while analysis is running", [this]()
+	{
+		It("saves a cache snapshot and returns its path", [this]()
+		{
+			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive())
+			{
+				AddInfo(TEXT("Skipped: trace analysis is not running."));
+
+				return;
+			}
+
+			if (SkipWhereEditorHidesTab())
+			{
+				return;
+			}
+
+			const FName Function = GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, SaveCacheSnapshot);
+
+			FString FilePath;
+			const FString Error = CallCapturingScriptError(Subsystem, Function, [](UFunction&, uint8*) {}, [&FilePath](UFunction& InFunction, const uint8* InParams)
+			{
+				FilePath = CastFieldChecked<FStrProperty>(InFunction.GetReturnProperty())->GetPropertyValue_InContainer(InParams);
+			});
+
+			if (IsErrorFrom(Error, Function, TEXT("has no data yet")))
+			{
+				AddInfo(TEXT("Skipped: the cache is empty."));
+
+				return;
+			}
+
+			TestEqual(TEXT("raised error"), Error, FString());
+			TestTrue(TEXT("path ends in .utrace"), FilePath.EndsWith(TEXT(".utrace")));
+			TestTrue(TEXT("file exists"), IFileManager::Get().FileExists(*FilePath));
+
+			// The snapshot lands in the user's trace store, so remove it
+			if (!FilePath.IsEmpty())
+			{
+				IFileManager::Get().Delete(*FilePath);
 			}
 		});
 	});

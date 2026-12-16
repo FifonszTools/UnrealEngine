@@ -616,29 +616,40 @@ namespace UE::Audio::Insights
 	
 	void FTraceModule::SaveCacheSnapshot()
 	{
+		const TValueOrError<FString, FString> Result = TrySaveCacheSnapshot();
+
+		if (Result.HasError())
+		{
+			UE_LOGF(LogAudioInsights, Warning, "%ls", *Result.GetError());
+		}
+	}
+
+	TValueOrError<FString, FString> FTraceModule::TrySaveCacheSnapshot()
+	{
 		using namespace FTraceModulePrivate;
 
 		const FAudioInsightsCacheManager& CacheManager = FAudioInsightsModule::GetChecked().GetCacheManager();
 
 		if (CacheManager.GetNumUsedChunks() == 0)
 		{
-			UE_LOGF(LogAudioInsights, Warning, "Cache is empty, nothing to export.");
-			return;
+			return MakeError(TEXT("The Audio Insights cache has no data yet, so there is nothing to save. Play audio while analysis is running, then try again."));
 		}
 
-		const FString FileName = FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S_AudioInsightsCache.utrace"));
-		const FString FilePath = GetTraceStoreFilePath(FileName);
+		// Milliseconds keep snapshots saved within the same second from overwriting each other
+		const FString FileName = FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S_%s_AudioInsightsCache.utrace"));
+		FString FilePath = GetTraceStoreFilePath(FileName);
 
 		if (FilePath.IsEmpty())
 		{
-			UE_LOGF(LogAudioInsights, Warning, "Failed to determine trace store path for cache snapshot.");
-			return;
+			return MakeError(TEXT("Could not connect to the trace store to find where to save the snapshot. Check that Unreal Trace Server is running, then try again."));
 		}
 
 		if (!FAudioInsightsCacheTraceWriter::WriteCacheToFile(CacheManager, FilePath))
 		{
-			UE_LOGF(LogAudioInsights, Warning, "Failed to write cache snapshot to %ls", *FilePath);
+			return MakeError(FString::Printf(TEXT("Could not write the cache snapshot to %s. Check that the folder is writable and the disk has free space."), *FilePath));
 		}
+
+		return MakeValue(MoveTemp(FilePath));
 	}
 
 	ETraceMode FTraceModule::GetTraceMode() const

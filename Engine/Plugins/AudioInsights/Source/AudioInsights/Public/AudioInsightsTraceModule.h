@@ -4,11 +4,13 @@
 
 #include "Containers/Map.h"
 #include "Containers/Ticker.h"
+#include "Containers/UnrealString.h"
 #include "IAudioInsightsTraceModule.h"
 #include "ITraceController.h"
 #include "ProfilingDebugging/TraceAuxiliary.h"
 #include "RewindDebuggerRuntimeInterface/IRewindDebuggerRuntimeExtension.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/ValueOrError.h"
 #include "Trace/StoreClient.h"
 #include "TraceServices/Model/AnalysisSession.h"
 #include "UObject/NameTypes.h"
@@ -62,6 +64,10 @@ namespace UE::Audio::Insights
 		UE_API virtual void ExecuteConsoleCommand(const FString& InCommandStr) const override;
 
 		UE_API virtual void SaveCacheSnapshot() override;
+
+		// Writes the cache to a .utrace in the trace store and returns its path, or the reason it failed.
+		// Game thread only; blocks while it writes the file.
+		UE_API TValueOrError<FString, FString> TrySaveCacheSnapshot();
 
 		UE_API virtual ETraceMode GetTraceMode() const override;
 

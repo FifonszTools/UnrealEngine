@@ -21,6 +21,7 @@ class UAsyncFunctionResultVoid;
 // Script entry point for Audio Insights queries. Plugins attach their own queries as ScriptMethod functions that take this subsystem first.
 // Queries read the running trace analysis on the game thread, and the cache controls pause, stop and resume its cache.
 // Methods raise script errors where the editor hides the Audio Insights tab (UEFN), for caller mistakes (reversed time range, unknown device), while analysis is not running and from cache controls while the cache is empty, never for an empty query result.
+// SaveCacheSnapshot also raises when it can't save the snapshot, e.g. on an empty cache.
 UCLASS(MinimalAPI)
 class UAudioInsightsQuerySubsystem : public UEditorSubsystem
 {
@@ -75,6 +76,11 @@ public:
 	// Returns the time info after the call, as GetTimeInfo does.
 	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
 	UE_API FAudioInsightsTimeInfo ResumeCache();
+
+	// Saves the cache to a .utrace in the trace store, as the Save Cache Snapshot button does, and returns the file path.
+	// Raises when the cache is empty, the trace store can't be reached, or the file can't be written.
+	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
+	UE_API FString SaveCacheSnapshot();
 
 	// Emits an Audio Insights bookmark and returns its approximate trace time. FindBookmarks returns the exact time once the bookmark is analyzed.
 	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
