@@ -31,6 +31,8 @@ const char* ToString(EVerseEffect Effect);
 // As SEffectSet of the legacy compiler: one flag per effect
 struct FEffectSet
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bSuspends = false;
 	bool bDecides = false;
 	bool bDiverges = false;
@@ -144,6 +146,8 @@ NESS_REFLECT_STRUCT(, FEffectSet, void, bSuspends, bDecides, bDiverges, bReads, 
 // A query does not read them as constants: BuiltInTableQuery has them as its data and its output has them, as the program does.
 struct FEffectSets
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	FEffectSet Bot;
 	FEffectSet Top;
 

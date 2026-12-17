@@ -8,6 +8,7 @@
 #include "Compiler/IdentifierLine.h"
 #include "Compiler/LookupQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -22,17 +23,19 @@ struct Node;
 // The names of the built-in macros of the legacy compiler: no definition is looked up for the name of a call of one
 struct FMacroWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Of every package
-	TArray<uLang::CUTF8String> Words;
+	TOffsetArray<FOffsetString> Words;
 
 	// Of a package uploaded at a version that has the macro: EnableAwaitMacro, EnableBatchMacro, EnableFirstMacro, EnableProfileMacro
-	TArray<uLang::CUTF8String> AwaitWords;
-	uLang::CUTF8String BatchWord;
-	uLang::CUTF8String FirstWord;
-	uLang::CUTF8String ProfileWord;
+	TOffsetArray<FOffsetString> AwaitWords;
+	FOffsetString BatchWord;
+	FOffsetString FirstWord;
+	FOffsetString ProfileWord;
 
 	// Where unions are enabled
-	uLang::CUTF8String UnionWord;
+	FOffsetString UnionWord;
 };
 NESS_REFLECT_STRUCT(, FMacroWords, void, Words, AwaitWords, BatchWord, FirstWord, ProfileWord, UnionWord);
 
@@ -44,8 +47,10 @@ bool IsMacroWord(const FMacroWords& Words, const uLang::CUTF8StringView& Name, u
 
 struct FIdentifierDump
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// By place
-	TArray<FIdentifierLine> Lines;
+	TOffsetArray<FIdentifierLine> Lines;
 };
 NESS_REFLECT_STRUCT(, FIdentifierDump, void, Lines);
 
@@ -88,4 +93,4 @@ bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& Leg
 bool IsRejectedDefinition(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution);
 
 // "(/p:)u@File.verse:3:1" of "union (/p:)u@File.verse:3:1"
-const char* SkipDefinitionKind(const uLang::CUTF8String& Definition);
+const char* SkipDefinitionKind(const char* Definition);

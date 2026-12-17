@@ -25,6 +25,7 @@
 #include "Compiler/TypePositionValueQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -98,8 +99,10 @@ static constexpr uint32 GUsingAttributeGlitchesQueryVersion = 10;
 // The names of the members of `deprecated`, as _IntrinsicSymbols._Message and _DiscontinuedAtFNVersion
 struct FDeprecatedMemberWords
 {
-	uLang::CUTF8String Message;
-	uLang::CUTF8String DiscontinuedAtFNVersion;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Message;
+	FOffsetString DiscontinuedAtFNVersion;
 };
 NESS_REFLECT_STRUCT(, FDeprecatedMemberWords, void, Message, DiscontinuedAtFNVersion);
 
@@ -825,7 +828,7 @@ struct FAttributeValidation
 	FDefinitionAttributes DropNoClassAttributes(const FDefinitionAttributes& Attributes) const
 	{
 		FDefinitionAttributes Result = Attributes;
-		for (TArray<FDefinitionAttribute>* List : {&Result.Attributes, &Result.MacroAttributes, &Result.VarAttributes, &Result.MovedAttributes})
+		for (TOffsetArray<FDefinitionAttribute>* List : {&Result.Attributes, &Result.MacroAttributes, &Result.VarAttributes, &Result.MovedAttributes})
 		{
 			List->RemoveAll([this](const FDefinitionAttribute& Attribute) { return Attribute.bNotHandled && NoClassAttributes.Contains(Attribute.Node.Hash); });
 		}

@@ -968,7 +968,7 @@ void ConstrainedDefinitionQuery(IQueryContext& Context, TOutputHandle<FConstrain
 static void AddInheritedMemberConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FModuleParts>& Module, FInheritedMemberConstraints& Result)
 {
 	const FModuleParts& Parts = *Module.Get();
-	const TArray<FModuleMember>& Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
+	const TConstArrayView<FModuleMember> Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
 	TArray<TQueryHandle<FModuleParts>> Submodules;
 	Submodules.Reserve(Members.Num());
 	for (const FModuleMember& Member : Members)
@@ -1013,7 +1013,7 @@ static void AddInheritedMemberConstraints(IQueryContext& Context, const TQueryHa
 			{
 				continue;
 			}
-			const TArray<FTypeMember>& ClassMembers = Context.Execute(TypeMembersQuery, Class).Get()->Members;
+			const TConstArrayView<FTypeMember> ClassMembers = Context.Execute(TypeMembersQuery, Class).Get()->Members;
 			TArray<TQueryHandle<FConstrainedDefinition>> MemberLinks;
 			MemberLinks.Reserve(ClassMembers.Num());
 			for (const FTypeMember& ClassMember : ClassMembers)
@@ -1074,7 +1074,7 @@ void ConstrainingDefinitionsQuery(IQueryContext& Context, TOutputHandle<FConstra
 	// What may constrain it: the root module of each role, of the source root module, and the definitions of its name in each
 	// scope that constrains the scope it is a definition of
 	TArray<TQueryHandle<FDefinition>> Candidates;
-	const uLang::CUTF8String Name = bModule ? GetModuleName(Definition.Module.Get()->Path) : Definition.Name;
+	const uLang::CUTF8String Name = bModule ? GetModuleName(Definition.Module.Get()->Path) : uLang::CUTF8String(Definition.Name);
 	if (bModule && Definition.Module.Get()->Path == RootModules.SourcePath)
 	{
 		for (const FCompatConstraintRootModule& Root : RootModules.Roots)

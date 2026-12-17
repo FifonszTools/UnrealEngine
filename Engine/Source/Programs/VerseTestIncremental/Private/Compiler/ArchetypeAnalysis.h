@@ -8,6 +8,7 @@
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/ExpressionAnalysis.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -21,6 +22,8 @@
 // As SDataMemberInfo
 struct FDataMemberInfo
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Member;
 
 	// The class of the super class chain the member is of, or that has the interface the member is of
@@ -34,8 +37,10 @@ NESS_REFLECT_STRUCT(, FDataMemberInfo, void, Member, MemberClass, bNeedsToBeInit
 // As SDataMemberIndex
 struct FDataMemberIndex
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order of the walk: an argument names the first of its name
-	TArray<FDataMemberInfo> DataMemberInfos;
+	TOffsetArray<FDataMemberInfo> DataMemberInfos;
 
 	// A class on the walk, a member of one or what a member overrides is not handled
 	bool bNotHandled = false;

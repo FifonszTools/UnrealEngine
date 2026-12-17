@@ -6,6 +6,7 @@
 #include "Compiler/GlitchRecord.h"
 #include "Compiler/VstSerializer.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -17,6 +18,8 @@
 // What the parser reads besides the text. Both come from the snippet's package.
 struct FParseSettings
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	uint32 VerseVersion = 0;
 	uint32 UploadedAtFNVersion = 0;
 };
@@ -33,6 +36,8 @@ NESS_REFLECT_STRUCT(, FParsedMember, void, Vst);
 
 struct FParsedSnippetMember
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FParsedMember> Member;
 
 	// A comment or markup, which is not desugared
@@ -43,15 +48,17 @@ NESS_REFLECT_STRUCT(, FParsedSnippetMember, void, Member, bComment);
 // A snippet's top-level nodes and what was reported while producing them. After a failed read or parse it has no members.
 struct FParsedSnippet
 {
-	uLang::CUTF8String Path;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Path;
 
 	// Vst::Snippet::_bScript
 	bool bScript = false;
 
 	// In the order of the snippet. One that is still in the snippet after an edit keeps its handle.
-	TArray<FParsedSnippetMember> Members;
+	TOffsetArray<FParsedSnippetMember> Members;
 
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	bool HasErrors() const;
 };
@@ -60,6 +67,8 @@ NESS_REFLECT_STRUCT(, FParsedSnippet, void, Path, bScript, Members, Glitches);
 // A node of a top-level member of a parsed snippet. Null if Member is null.
 struct SVstNodeRef
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FParsedMember> Member;
 
 	// See SVstSnippet

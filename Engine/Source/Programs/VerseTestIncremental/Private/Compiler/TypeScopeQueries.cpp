@@ -690,7 +690,7 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 			Result.Kind = ESuperTypesKind::NotHandled;
 		}
 		Result.SuperClass = FSuperType();
-		Result.SuperInterfaces.Reset();
+		Result.SuperInterfaces.Empty();
 	}
 	if (bWrittenTwiceNotHandled)
 	{
@@ -711,7 +711,7 @@ void InheritanceClosureQuery(IQueryContext& Context, TOutputHandle<FInheritanceC
 
 	// As GetOrComputeInheritanceClosure (LegacySemanticClass.cpp:124-181)
 	TArray<FClassAtVersion, TInlineAllocator<8>> Pending;
-	TArray<FClassAtVersion>& Seen = Result.OriginalAndInherited;
+	TOffsetArray<FClassAtVersion>& Seen = Result.OriginalAndInherited;
 
 	const auto VisitClass = [&Context, &Project, &Pending, &Result](const TQueryHandle<FDefinition>& Visited, uint64 AvailableAtVersion)
 	{
@@ -990,7 +990,7 @@ void ClassDefinitionsQuery(IQueryContext& Context, TOutputHandle<FClassDefinitio
 	if (Result.Kind == EClassDefinitionsKind::SuperType || Result.Kind == EClassDefinitionsKind::Member)
 	{
 		// The walk did not come to every class
-		Result.Definitions.Reset();
+		Result.Definitions.Empty();
 	}
 	OutHandle.Finalize(MoveTemp(Result));
 }

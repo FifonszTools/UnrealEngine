@@ -17,6 +17,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -54,7 +55,9 @@ static constexpr uint32 GDefinitionQualifierQueryVersion = 8;
 // As SReservedSymbol of the legacy compiler (LegacyReservedSymbols.cpp)
 struct FReservedSymbol
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 
 	// The Verse version and the upload version the reservation is of
 	uint32 VerseVersion = 0;
@@ -68,14 +71,16 @@ NESS_REFLECT_STRUCT(, FReservedSymbol, void, Name, VerseVersion, FNVersion, bFut
 // The names a definition may not have
 struct FReservedSymbols
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As ReservedSymbols.inl, in its order, without the names it lists as not reserved
-	TArray<FReservedSymbol> Symbols;
+	TOffsetArray<FReservedSymbol> Symbols;
 
 	FOperatorNames Operators;
 
 	// `markup` and `class`: the class of that name is Epic's own
-	uLang::CUTF8String MarkupClass;
-	uLang::CUTF8String ClassMacro;
+	FOffsetString MarkupClass;
+	FOffsetString ClassMacro;
 };
 NESS_REFLECT_STRUCT(, FReservedSymbols, void, Symbols, Operators, MarkupClass, ClassMacro);
 
@@ -425,7 +430,7 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 
 	if (Result.bNotHandled)
 	{
-		Check.Glitches.Glitches.Reset();
+		Check.Glitches.Glitches.Empty();
 	}
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Check.Glitches));
 }
@@ -991,7 +996,7 @@ void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionV
 
 	if (Result.bNotHandled)
 	{
-		Glitches.Glitches.Reset();
+		Glitches.Glitches.Empty();
 	}
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }

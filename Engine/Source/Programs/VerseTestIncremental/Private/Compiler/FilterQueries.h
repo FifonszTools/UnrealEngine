@@ -5,11 +5,14 @@
 
 #include "Compiler/ParseQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 // The build params that VerseLegacy::HackVerseVMFilter reads.
 struct FVstFilterSettings
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bTargetVerseVM = true;
 	bool bUObjectLeniency = false;
 	bool bQualifyIdentifiers = false;
@@ -19,10 +22,12 @@ NESS_REFLECT_STRUCT(, FVstFilterSettings, void, bTargetVerseVM, bUObjectLeniency
 // What the VM filter makes of one member of a snippet
 struct FFilteredMember
 {
-	// The member itself if the filter does not change it. A filter macro is replaced by what is in it: none, one or several.
-	TArray<FParsedSnippetMember> Members;
+	static constexpr bool bUsesPackedSerializer = true;
 
-	TArray<FGlitchRecord> Glitches;
+	// The member itself if the filter does not change it. A filter macro is replaced by what is in it: none, one or several.
+	TOffsetArray<FParsedSnippetMember> Members;
+
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FFilteredMember, void, Members, Glitches);
 

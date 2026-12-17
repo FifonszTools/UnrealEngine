@@ -145,7 +145,7 @@ ESpecifier IsConstructor(const FBuiltInTable& Table, const FDefinitionAttributes
 	return Attributes.bNotHandled ? ESpecifier::NotHandled : HasAttributeClass(Attributes.Attributes, Table.ConstructorClass);
 }
 
-const TArray<FDefinitionAttribute>& GetEffectAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class)
+TConstArrayView<FDefinitionAttribute> GetEffectAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class)
 {
 	return Context.Execute(DefinitionAttributesQuery, Project, Class).Get()->MacroAttributes;
 }
@@ -346,7 +346,7 @@ void ClassSpecifiersQuery(IQueryContext& Context, TOutputHandle<FClassSpecifiers
 	// As the GetAccessLevelFromAttributes of AnalyzeMacroCall_Class (LSA:5565-5568, 5581-5584): of the attributes of the
 	// macro's name once analyzed, in the scope the class is in, reported on the macro. With no attribute it is not made.
 	// The legacy compiler makes it twice where the name has an access attribute and another, and reports twice.
-	const TArray<FDefinitionAttribute>& EffectAttributes = GetEffectAttributes(Context, Project, Class);
+	const TConstArrayView<FDefinitionAttribute> EffectAttributes = GetEffectAttributes(Context, Project, Class);
 	Result.ConstructorAccess = GetAttributesAccessLevel(Context, Project, EffectAttributes, Scope, ClassKind == EClassDefinitionKind::Class,
 		EffectAttributes.Num() > 0 ? &Glitches : nullptr, ClassMacro);
 	if (!Result.ConstructorAccess.bStated)
@@ -380,7 +380,7 @@ void EnumSpecifiersQuery(IQueryContext& Context, TOutputHandle<FEnumSpecifiers> 
 	Result.bEnumeration = true;
 
 	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
-	const TArray<FDefinitionAttribute>& EffectAttributes = Context.Execute(DefinitionAttributesQuery, Project, Enumeration).Get()->MacroAttributes;
+	const TConstArrayView<FDefinitionAttribute> EffectAttributes = Context.Execute(DefinitionAttributesQuery, Project, Enumeration).Get()->MacroAttributes;
 
 	// As CEnumeration::GetOpenness
 	const ESpecifier Open = HasAttributeClass(EffectAttributes, Table.OpenClass);

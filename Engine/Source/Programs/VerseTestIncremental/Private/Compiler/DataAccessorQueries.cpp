@@ -25,6 +25,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -55,15 +56,17 @@ static constexpr uint32 GAccessorOfClassVarQueryVersion = 1;
 
 struct FDataAccessorWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `external`, `type`
-	uLang::CUTF8String ExternalMacro;
-	uLang::CUTF8String TypeMacro;
+	FOffsetString ExternalMacro;
+	FOffsetString TypeMacro;
 
 	FMacroWords MacroWords;
 
 	// The enumeration that is the first parameter of an accessor: its module and its name
-	uLang::CUTF8String AccessorModulePath;
-	uLang::CUTF8String AccessorName;
+	FOffsetString AccessorModulePath;
+	FOffsetString AccessorName;
 };
 NESS_REFLECT_STRUCT(, FDataAccessorWords, void, ExternalMacro, TypeMacro, MacroWords, AccessorModulePath, AccessorName);
 

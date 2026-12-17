@@ -9,9 +9,14 @@
 #include "QueryEngine/QueryRegistry.h"
 #include "QueryEngine/QuerySession.h"
 
+#include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "HAL/UnrealMemory.h"
 #include "IO/IoHash.h"
+#include "Misc/CString.h"
 #include "NessCtti.h"
+
+#include <new>
 
 // Types with padding between members and at the end, every kind of offset pointer, and a type that reaches and owns itself.
 
@@ -174,13 +179,13 @@ static void FillTestRoot(FPackTestRoot& Root, uint8 Dirt, int32 Slack)
 	ReserveDirty(Tree.Children, 2 + Slack, Dirt);
 	for (int32 ChildIndex = 0; ChildIndex < 2; ++ChildIndex)
 	{
-		FPackTestNode& Child = Tree.Children.Emplace();
+		FPackTestNode& Child = Tree.Children[Tree.Children.Emplace()];
 		Child.Name = FOffsetString(ChildIndex == 0 ? UTF8TEXTVIEW("child zero") : UTF8TEXTVIEW("child one"));
 		Child.Small = static_cast<uint16>(100 + ChildIndex);
 		ReserveDirty(Child.Leaves, 1 + Slack, Dirt);
 		Child.Leaves.Add(MakeTestLeaf(static_cast<uint8>(6 + ChildIndex), 60, UTF8TEXTVIEW("grandchild leaf")));
 
-		FPackTestNode& Grandchild = Child.Children.Emplace();
+		FPackTestNode& Grandchild = Child.Children[Child.Children.Emplace()];
 		Grandchild.Name = FOffsetString(UTF8TEXTVIEW("grandchild"));
 		Grandchild.bFlag = ChildIndex == 1;
 	}
@@ -224,6 +229,33 @@ struct FDirtyTestRoot
 static bool IsInside(const void* Address, const TArray64<uint8>& Bytes)
 {
 	return Address >= Bytes.GetData() && Address < Bytes.GetData() + Bytes.Num();
+}
+
+// A key with padding after Kind and after Index
+struct FPackTestKey
+{
+	uint8 Kind = 0;
+	uint64 Id = 0;
+	int32 Index = 0;
+	FOffsetString Name;
+};
+NESS_REFLECT_STRUCT(, FPackTestKey, void, Kind, Id, Index, Name);
+
+// The hash of a key built in memory that holds Dirt
+static FIoHash HashDirtyTestKey(uint8 Dirt, int32 Index)
+{
+	alignas(FPackTestKey) uint8 Memory[sizeof(FPackTestKey)];
+	FMemory::Memset(Memory, Dirt, sizeof(Memory));
+	FPackTestKey* Key = new (Memory) FPackTestKey;
+	Key->Kind = 3;
+	Key->Id = 7;
+	Key->Index = Index;
+	Key->Name = FOffsetString("name");
+
+	FHandleKeyHasher Hasher;
+	Hasher.Add(*Key);
+	Key->~FPackTestKey();
+	return Hasher.Finalize();
 }
 
 bool RunPackedDataTest(TArray<FString>& OutLines)
@@ -307,6 +339,64 @@ bool RunPackedDataTest(TArray<FString>& OutLines)
 		TEXT("the schema hash covers the layout of what an offset array reaches"));
 	Check(HashPackedSchemaUntyped(SchemaHash, GetPackedType<FPackTestOrder>()) == HashPackedSchemaUntyped(SchemaHash, GetPackedType<FPackTestOrder>()),
 		TEXT("the layout part of the schema hash is stable"));
+
+	// The array as TArray
+	{
+		TOffsetArray<int32> Numbers;
+		Numbers = {5, 3, 9};
+		Check(Numbers.Add(1) == 3 && Numbers.Num() == 4 && Numbers.Last() == 1, TEXT("Add gives the index of the item"));
+		Numbers.InsertDefaulted(1);
+		Numbers.RemoveAt(0);
+		Check(Numbers == TOffsetArray<int32>(TArray<int32>({0, 3, 9, 1})), TEXT("InsertDefaulted and RemoveAt move the items after them"));
+		Numbers.Append(TArray<int32>({4, 4, 2}));
+		Check(Numbers.RemoveAll([](int32 Number) { return Number == 4 || Number == 0; }) == 3, TEXT("RemoveAll gives the number removed"));
+		Numbers.Sort([](int32 A, int32 B) { return A < B; });
+		Check(Numbers == TOffsetArray<int32>(TArray<int32>({1, 2, 3, 9})) && Numbers.Contains(3) && !Numbers.Contains(4), TEXT("Sort and Contains"));
+		Check(Numbers.AddUnique(2) == 1 && Numbers.AddUnique(8) == 4, TEXT("AddUnique gives the index of the item"));
+		Numbers.SetNum(6);
+		Check(Numbers.Num() == 6 && Numbers[5] == 0 && Numbers.AddDefaulted_GetRef() == 0, TEXT("SetNum and AddDefaulted make default items"));
+		Numbers.Empty();
+		Check(Numbers.ToArray().IsEmpty() && TConstArrayView<int32>(Numbers).IsEmpty(), TEXT("an empty array is an empty TArray and view"));
+
+		// Assigned more than once, as a result is in a loop
+		TOffsetArray<FOffsetString> Words;
+		for (int32 Round = 0; Round < 3; ++Round)
+		{
+			Words = View->Words;
+		}
+		Check(!Words.IsPacked() && Words == View->Words && Words.Num() == First.Root->Words.Num(), TEXT("an array assigned from a packed one has its own items"));
+		Words = TArray<uLang::CUTF8String>({uLang::CUTF8String("b"), uLang::CUTF8String("a")});
+		Words.Sort([](const FOffsetString& A, const FOffsetString& B) { return A < B; });
+		Check(Words.Num() == 2 && Words[0] == "a" && Words[1] == uLang::CUTF8String("b"), TEXT("an array of strings is made from a TArray of uLang strings"));
+	}
+
+	// The string as uLang::CUTF8String
+	{
+		const FOffsetString Text("abcde");
+		Check(Text.ByteLen() == 5 && Text.IsFilled() && FCStringAnsi::Strcmp(Text.AsCString(), "abcde") == 0 && Text.ToView() == UTF8TEXTVIEW("abcde"), TEXT("a string reads as a C string and has no terminator in its length"));
+		const uLang::CUTF8String Copy = Text;
+		Check(Copy == "abcde" && Text == Copy && Text.ToStringView() == Copy.ToStringView(), TEXT("a string equals the uLang string made from it"));
+		Check(FOffsetString("a") < FOffsetString("b") && !(FOffsetString("b") < uLang::CUTF8String("a")), TEXT("strings are ordered as uLang strings are"));
+		Check(FOffsetString().IsEmpty() && FOffsetString("").IsEmpty() && FOffsetString() == "" && FCStringAnsi::Strlen(FOffsetString().AsCString()) == 0, TEXT("an empty string has no memory and reads as an empty C string"));
+
+		const TArray64<uint8> PackedText = PackDataUntyped(&Text, GetPackedType<FOffsetString>());
+		const FOffsetString* TextView = ViewPackedData<FOffsetString>(MakeMemoryView(PackedText));
+		Check(TextView->Text.IsPacked() && *TextView == "abcde" && FCStringAnsi::Strcmp(TextView->AsCString(), "abcde") == 0, TEXT("a packed string reads as a C string where it is"));
+	}
+
+	// The key of a handle
+	{
+		Check(HashDirtyTestKey(0xaa, 1) == HashDirtyTestKey(0x55, 1), TEXT("the padding of a key struct is not part of the key"));
+		Check(HashDirtyTestKey(0xaa, 1) != HashDirtyTestKey(0xaa, 2), TEXT("a member of a key struct is part of the key"));
+
+		FHandleKeyHasher Joined;
+		Joined.Add("ab");
+		Joined.Add("c");
+		FHandleKeyHasher Split;
+		Split.Add("a");
+		Split.Add("bc");
+		Check(Joined.Finalize() != Split.Finalize(), TEXT("two strings of a key are not their text joined"));
+	}
 
 	OutLines.Add(FString::Printf(TEXT("FPackTestRoot: %d bytes, %d pointers, packed to %lld bytes, schema %s"),
 		static_cast<int32>(sizeof(FPackTestRoot)), static_cast<int32>(TPackedPointers<FPackTestRoot>.size()), Packed.Num(), *LexToString(SchemaHash)));

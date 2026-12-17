@@ -18,6 +18,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -1585,8 +1586,10 @@ bool AnalyzeMacroCall_For(FExpressionAnalysis& Analysis, const VerseInc::CExprMa
 // The word AnalyzeMacroCall_First takes by name
 struct FControlFlowWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _InnateMacros._first
-	uLang::CUTF8String FirstMacro;
+	FOffsetString FirstMacro;
 };
 NESS_REFLECT_STRUCT(, FControlFlowWords, void, FirstMacro);
 
@@ -1597,7 +1600,7 @@ void AddControlFlowAnalysis(FQueryRegistration& Registration)
 	Registration.AddData(MoveTemp(Words));
 }
 
-const uLang::CUTF8String& GetFirstMacroWord(IQueryContext& Context)
+const FOffsetString& GetFirstMacroWord(IQueryContext& Context)
 {
 	return Context.GetQueryData<FControlFlowWords>()->FirstMacro;
 }

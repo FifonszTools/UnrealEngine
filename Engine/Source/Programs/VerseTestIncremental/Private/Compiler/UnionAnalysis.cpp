@@ -428,7 +428,7 @@ static bool GetPatternSlotType(FExpressionAnalysis& Analysis, const FCaseUnion& 
 
 	// The name means the union of the value: no local has it, and the scope of the root finds that union alone
 	const uLang::CUTF8String& Name = Union.Union.Get()->Name;
-	const TArray<TQueryHandle<FDefinition>>& Named = Context.Execute(ResolveDefinitionQuery, Analysis.Scope, Name, FQualifier(), TQueryHandle<FDesugaredPackage>()).Get()->Definitions;
+	const TConstArrayView<TQueryHandle<FDefinition>> Named = Context.Execute(ResolveDefinitionQuery, Analysis.Scope, Name, FQualifier(), TQueryHandle<FDesugaredPackage>()).Get()->Definitions;
 	if (!Analysis.Tree.FindVisibleLocals(Analysis.CurrentScope, Name.ToStringView()).IsEmpty() || Named.Num() != 1 || Named[0] != Union.Union)
 	{
 		return true;

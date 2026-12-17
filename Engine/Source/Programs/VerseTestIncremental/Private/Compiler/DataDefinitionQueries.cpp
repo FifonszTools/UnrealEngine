@@ -11,6 +11,7 @@
 #include "Compiler/ReactiveAnalysis.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -41,8 +42,10 @@ static constexpr uint32 GDataDefinitionTypeQueryVersion = 13;
 
 struct FDataDefinitionWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Name of the class of `<expose_to_web_data_sync_service_writes>` (CSemanticProgram::_expose_to_web_data_sync_service_writes)
-	uLang::CUTF8String ExternallyWritableClass;
+	FOffsetString ExternallyWritableClass;
 };
 NESS_REFLECT_STRUCT(, FDataDefinitionWords, void, ExternallyWritableClass);
 

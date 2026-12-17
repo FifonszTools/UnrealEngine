@@ -26,6 +26,7 @@
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UnionQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Templates/UnrealTemplate.h"
@@ -59,14 +60,16 @@ static constexpr uint32 GConstrainedModulesQueryVersion = 1;
 
 struct FCompatConstraintWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The module and the name of the entitlement class (CSemanticProgram::_entitlementClassDefinition)
-	uLang::CUTF8String EntitlementModulePath;
-	uLang::CUTF8String EntitlementClassName;
+	FOffsetString EntitlementModulePath;
+	FOffsetString EntitlementClassName;
 
 	// The modules and the name of the two vector classes (_unrealEngineVector3Definition, _verseVector3Definition)
-	uLang::CUTF8String UnrealEngineVector3ModulePath;
-	uLang::CUTF8String VerseVector3ModulePath;
-	uLang::CUTF8String Vector3ClassName;
+	FOffsetString UnrealEngineVector3ModulePath;
+	FOffsetString VerseVector3ModulePath;
+	FOffsetString Vector3ClassName;
 };
 NESS_REFLECT_STRUCT(, FCompatConstraintWords, void, EntitlementModulePath, EntitlementClassName, UnrealEngineVector3ModulePath, VerseVector3ModulePath, Vector3ClassName);
 
@@ -267,7 +270,7 @@ struct FCompatConstraintCheck
 			return ESpecifier::NotHandled;
 		}
 		const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
-		const TArray<FDefinitionAttribute>& Attributes = GetEffectAttributes(Context, Project, KeyClass->Definition.Declaration);
+		const TConstArrayView<FDefinitionAttribute> Attributes = GetEffectAttributes(Context, Project, KeyClass->Definition.Declaration);
 		const ESpecifier Key = HasAttributeClass(Attributes, Table.AttributeClasses.ModuleScopedVarWeakMapKeyClass);
 		const ESpecifier Persistent = HasAttributeClass(Attributes, Table.AttributeClasses.PersistentClass);
 		if (Key == ESpecifier::No || Persistent == ESpecifier::No)
@@ -610,7 +613,7 @@ struct FCompatConstraintCheck
 			}
 
 			// As GetScopePath() of the scope the candidate is in, with `.` between the names, and its name
-			const uLang::CUTF8String Path = IsModule(Candidate) ? Candidate.Module.Get()->Path : uLang::CUTF8String("%s/%s", GetScopePath(Candidate.Scope).AsCString(), Candidate.Name.AsCString());
+			const uLang::CUTF8String Path = IsModule(Candidate) ? uLang::CUTF8String(Candidate.Module.Get()->Path) : uLang::CUTF8String("%s/%s", GetScopePath(Candidate.Scope).AsCString(), Candidate.Name.AsCString());
 			for (const char* Char = Path.AsCString() + 1; *Char != 0; ++Char)
 			{
 				List.Append(*Char == '/' ? '.' : *Char);
@@ -2080,7 +2083,7 @@ struct FCompatConstraintCheck
 
 		bool bEnumeratorAdded = false;
 		bool bEnumeratorsNotHandled = false;
-		const TArray<FTypeMember>& Enumerators = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
+		const TConstArrayView<FTypeMember> Enumerators = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
 		TArray<TQueryHandle<FTypeMembers>> ConstraintMembers;
 		ConstraintMembers.Reserve(Enumerators.Num());
 		for (const FTypeMember& Enumerator : Enumerators)
@@ -2104,7 +2107,7 @@ struct FCompatConstraintCheck
 		}
 
 		// With no enumerator added, the enumerators are in the order they were (LSA:3120-3146)
-		const TArray<FTypeMember>& ConstraintEnumerators = Context.Execute(TypeMembersQuery, Constraint).Get()->Members;
+		const TConstArrayView<FTypeMember> ConstraintEnumerators = Context.Execute(TypeMembersQuery, Constraint).Get()->Members;
 		if (bEnumeratorsNotHandled || ConstraintEnumerators.ContainsByPredicate([](const FTypeMember& Enumerator) { return Enumerator.bNotHandled; }))
 		{
 			Result.bNotHandled = true;
@@ -2163,7 +2166,7 @@ struct FCompatConstraintCheck
 
 		bool bVariantSetChanged = false;
 		bool bVariantsNotHandled = false;
-		const TArray<FTypeMember>& Variants = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
+		const TConstArrayView<FTypeMember> Variants = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
 		TArray<TQueryHandle<FTypeMembers>> ConstraintMembers;
 		ConstraintMembers.Reserve(Variants.Num());
 		for (const FTypeMember& Variant : Variants)
@@ -2186,7 +2189,7 @@ struct FCompatConstraintCheck
 			}
 		}
 
-		const TArray<FTypeMember>& ConstraintVariants = Context.Execute(TypeMembersQuery, Constraint).Get()->Members;
+		const TConstArrayView<FTypeMember> ConstraintVariants = Context.Execute(TypeMembersQuery, Constraint).Get()->Members;
 		if (bVariantsNotHandled || ConstraintVariants.ContainsByPredicate([](const FTypeMember& Variant) { return Variant.bNotHandled; }))
 		{
 			Result.bNotHandled = true;

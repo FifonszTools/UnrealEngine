@@ -31,6 +31,8 @@ NESS_REFLECT_ENUM(, EAttributeArgumentsKind, NotHandled, Analyzed);
 // An attribute with arguments
 struct FAttributeArguments
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EAttributeArgumentsKind Kind = EAttributeArgumentsKind::NotHandled;
 
 	// As SAttribute::_Expression after analysis

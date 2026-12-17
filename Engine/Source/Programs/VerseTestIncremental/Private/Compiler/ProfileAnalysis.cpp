@@ -11,6 +11,7 @@
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -29,8 +30,10 @@
 // The word AnalyzeMacroCall_Profile takes by name
 struct FProfileWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _InnateMacros._profile
-	uLang::CUTF8String ProfileMacro;
+	FOffsetString ProfileMacro;
 };
 NESS_REFLECT_STRUCT(, FProfileWords, void, ProfileMacro);
 
@@ -41,7 +44,7 @@ void AddProfileAnalysis(FQueryRegistration& Registration)
 	Registration.AddData(MoveTemp(Words));
 }
 
-const uLang::CUTF8String& GetProfileMacroWord(IQueryContext& Context)
+const FOffsetString& GetProfileMacroWord(IQueryContext& Context)
 {
 	return Context.GetQueryData<FProfileWords>()->ProfileMacro;
 }

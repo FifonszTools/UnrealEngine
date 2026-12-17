@@ -20,7 +20,7 @@ FIoHash MakeHandleIdentity(const FIoHash& QueryIdentity, uint32 Index)
 	return Builder.Finalize();
 }
 
-FIoHash MakeKeyedHandleIdentity(const FIoHash& QueryIdentity, FMemoryView Key)
+FIoHash MakeKeyedHandleIdentity(const FIoHash& QueryIdentity, const FIoHash& Key)
 {
 	// With the tag it is longer than what MakeHandleIdentity hashes, and differs from what MakeMetadataIdentity does.
 	static const ANSICHAR Tag[] = "Keyed";
@@ -28,8 +28,55 @@ FIoHash MakeKeyedHandleIdentity(const FIoHash& QueryIdentity, FMemoryView Key)
 	FIoHashBuilder Builder;
 	Builder.Update(QueryIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
 	Builder.Update(Tag, sizeof(Tag));
-	Builder.Update(Key.GetData(), Key.GetSize());
+	Builder.Update(Key.GetBytes(), sizeof(FIoHash::ByteArray));
 	return Builder.Finalize();
+}
+
+void FHandleKeyHasher::Add(FUtf8StringView Text)
+{
+	AddText(Text.GetData(), static_cast<uint64>(Text.Len()));
+}
+
+void FHandleKeyHasher::Add(const uLang::CUTF8StringView& Text)
+{
+	AddText(Text.Data(), static_cast<uint64>(Text.ByteLen()));
+}
+
+void FHandleKeyHasher::Add(const uLang::CUTF8String& Text)
+{
+	Add(Text.ToStringView());
+}
+
+void FHandleKeyHasher::Add(const FOffsetString& Text)
+{
+	Add(Text.ToView());
+}
+
+void FHandleKeyHasher::Add(const char* NullTerminatedText)
+{
+	Add(uLang::CUTF8StringView(NullTerminatedText));
+}
+
+FIoHash FHandleKeyHasher::Finalize()
+{
+	return Builder.Finalize();
+}
+
+// The length goes before the bytes, so two lists of parts never hash the same bytes
+void FHandleKeyHasher::AddText(const void* Chars, uint64 Len)
+{
+	const uint8 bText = 1;
+	Builder.Update(&bText, sizeof(bText));
+	Builder.Update(&Len, sizeof(Len));
+	Builder.Update(Chars, Len);
+}
+
+void FHandleKeyHasher::AddValue(const void* Data, uint64 Size)
+{
+	const uint8 bText = 0;
+	Builder.Update(&bText, sizeof(bText));
+	Builder.Update(&Size, sizeof(Size));
+	Builder.Update(Data, Size);
 }
 
 FIoHash MakeMetadataIdentity(const FIoHash& HandleIdentity)

@@ -95,7 +95,7 @@ TArray<TQueryHandle<FDefinition>> GetEarlierBodyFunctions(IQueryContext& Context
 	{
 		if (BodyFunction.Function.Get()->Node.Id.Hash == Function.Node.Id.Hash && BodyFunction.Function.Get()->Node.Member == Function.Node.Member)
 		{
-			return BodyFunction.Earlier;
+			return BodyFunction.Earlier.ToArray();
 		}
 	}
 	return {};

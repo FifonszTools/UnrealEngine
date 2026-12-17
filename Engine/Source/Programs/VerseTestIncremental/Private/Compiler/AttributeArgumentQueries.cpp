@@ -11,6 +11,7 @@
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeFormerAnalysis.h"
 #include "Compiler/TypeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -44,13 +45,15 @@ static constexpr uint32 GAttributeArgumentsQueryVersion = 13;
 
 struct FAttributeArgumentWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The built-in functions of the accessor attributes, `getter(..)`, `setter(..)` and `remover(..)`
-	uLang::CUTF8String Getter;
-	uLang::CUTF8String Setter;
-	uLang::CUTF8String Remover;
+	FOffsetString Getter;
+	FOffsetString Setter;
+	FOffsetString Remover;
 
 	// `scoped{..}`
-	uLang::CUTF8String ScopedMacro;
+	FOffsetString ScopedMacro;
 };
 NESS_REFLECT_STRUCT(, FAttributeArgumentWords, void, Getter, Setter, Remover, ScopedMacro);
 

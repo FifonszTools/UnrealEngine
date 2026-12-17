@@ -27,6 +27,7 @@
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingAnalysis.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -46,15 +47,17 @@
 
 struct FDefinitionAnalysisWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The module and the name of the leaderboard class (CSemanticProgram::_leaderboardClassDefinition)
-	uLang::CUTF8String LeaderboardModulePath;
-	uLang::CUTF8String LeaderboardClassName;
+	FOffsetString LeaderboardModulePath;
+	FOffsetString LeaderboardClassName;
 
 	// As _LocalName
-	uLang::CUTF8String LocalName;
+	FOffsetString LocalName;
 
 	// `import`
-	uLang::CUTF8String ImportCall;
+	FOffsetString ImportCall;
 };
 NESS_REFLECT_STRUCT(, FDefinitionAnalysisWords, void, LeaderboardModulePath, LeaderboardClassName, LocalName, ImportCall);
 
@@ -270,7 +273,7 @@ bool ResolveDefinitionWithLocals(FExpressionAnalysis& Analysis, int32 Scope, con
 
 	// What the scopes around the tree's have: from the scope of the function Scope is in, or from that of the root
 	TQueryHandle<FScope> FunctionScope = GetLookupScope(Analysis, Scope);
-	const TArray<TQueryHandle<FDefinition>>& Outer = Analysis.Context.Execute(ResolveDefinitionQuery, FunctionScope, Name, Qualifier, FunctionScope.Get()->Package).Get()->Definitions;
+	const TConstArrayView<TQueryHandle<FDefinition>> Outer = Analysis.Context.Execute(ResolveDefinitionQuery, FunctionScope, Name, Qualifier, FunctionScope.Get()->Package).Get()->Definitions;
 
 	// The locals of the scope of the root, and of that of a function written in it, are of the function's scope, which has
 	// its parameters before them

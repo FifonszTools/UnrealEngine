@@ -6,6 +6,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -14,17 +15,21 @@
 // can name. One written after it is unknown there, as to the legacy analyzer, which makes each where it comes to it.
 struct FBodyFunction
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Function;
 
 	// In the order they are written
-	TArray<TQueryHandle<FDefinition>> Earlier;
+	TOffsetArray<TQueryHandle<FDefinition>> Earlier;
 };
 NESS_REFLECT_STRUCT(, FBodyFunction, void, Function, Earlier);
 
 struct FBodyFunctions
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order they are written, at any depth
-	TArray<FBodyFunction> Functions;
+	TOffsetArray<FBodyFunction> Functions;
 };
 NESS_REFLECT_STRUCT(, FBodyFunctions, void, Functions);
 

@@ -161,7 +161,7 @@ bool RemoveAliasesOfSameType(IQueryContext& Context, TArray<TQueryHandle<FDefini
 	return true;
 }
 
-uLang::CUTF8String FormatDefinitionPairs(const TArray<TQueryHandle<FDefinition>>& Definitions, const char* Conjunction)
+uLang::CUTF8String FormatDefinitionPairs(TConstArrayView<TQueryHandle<FDefinition>> Definitions, const char* Conjunction)
 {
 	uLang::CUTF8StringBuilder StringBuilder;
 	for (int32 DefinitionIndex = 0; DefinitionIndex < Definitions.Num(); ++DefinitionIndex)
@@ -218,7 +218,7 @@ static bool DescribeAmbiguousType(IQueryContext& Context, const TQueryHandle<FDe
 }
 
 bool GetTypeAmongFunctionsMessage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope,
-	const TArray<TQueryHandle<FDefinition>>& Definitions, const TQueryHandle<FDefinition>& Type, EDefinitionKind Kind, uLang::CUTF8String& OutMessage)
+	TConstArrayView<TQueryHandle<FDefinition>> Definitions, const TQueryHandle<FDefinition>& Type, EDefinitionKind Kind, uLang::CUTF8String& OutMessage)
 {
 	OutMessage = uLang::CUTF8String();
 

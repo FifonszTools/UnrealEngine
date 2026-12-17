@@ -119,7 +119,7 @@ FIoHash FQueryContext::CreateHandleIdentity()
 	return Identity;
 }
 
-FIoHash FQueryContext::CreateKeyedHandleIdentity(FMemoryView Key)
+FIoHash FQueryContext::CreateKeyedHandleIdentity(const FIoHash& Key)
 {
 	const FIoHash Identity = MakeKeyedHandleIdentity(QueryIdentity, Key);
 	checkf(!KeyedHandles.Contains(Identity), TEXT("Query %hs made two handles with one key, %s."), Registration.Name, *LexToString(Identity));

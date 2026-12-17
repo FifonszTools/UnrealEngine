@@ -22,8 +22,8 @@ class IQueryContext;
 void AddMacroFormAnalysis(FQueryRegistration& Registration);
 
 // `let` and `dictate`, the names of the macros
-const uLang::CUTF8String& GetLetMacroWord(IQueryContext& Context);
-const uLang::CUTF8String& GetDictateMacroWord(IQueryContext& Context);
+const FOffsetString& GetLetMacroWord(IQueryContext& Context);
+const FOffsetString& GetDictateMacroWord(IQueryContext& Context);
 
 // The locals of MacroCall, a `let` written in Scope, into the tree, as AnalyzeMacroCall_Let makes them: each definition in
 // the scope the `let` is in. CollectChild: collects what is under a node that is analyzed as any expression, in a scope.

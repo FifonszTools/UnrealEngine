@@ -22,6 +22,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -77,34 +78,36 @@ static constexpr uint32 GTypePositionValuesQueryVersion = 29;
 
 struct FTypePositionValueWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The built-in macros that make a value of no type: `array`, `map`, `option`, `logic`
-	TArray<uLang::CUTF8String> ValueMacros;
+	TOffsetArray<FOffsetString> ValueMacros;
 
 	// The built-in macros that make no type or are an error where a type is written, as `loop` and `sync`
-	TArray<uLang::CUTF8String> ControlMacros;
+	TOffsetArray<FOffsetString> ControlMacros;
 
 	// `block`
-	uLang::CUTF8String BlockMacro;
+	FOffsetString BlockMacro;
 
 	// The built-in macros whose result is a `task`: `spawn`, `batch`
-	TArray<uLang::CUTF8String> TaskMacros;
+	TOffsetArray<FOffsetString> TaskMacros;
 
 	FOperatorNames Operators;
 
 	// `for`, `case`, `first`
-	uLang::CUTF8String ForMacro;
-	uLang::CUTF8String CaseMacro;
-	uLang::CUTF8String FirstMacro;
+	FOffsetString ForMacro;
+	FOffsetString CaseMacro;
+	FOffsetString FirstMacro;
 
 	// The words of the built-in macros, and `type`, which is one only where it is called
 	FMacroWords MacroWords;
-	uLang::CUTF8String TypeMacro;
+	FOffsetString TypeMacro;
 
 	// `using`
-	uLang::CUTF8String UsingMacro;
+	FOffsetString UsingMacro;
 
 	// `import`
-	uLang::CUTF8String ImportCall;
+	FOffsetString ImportCall;
 };
 NESS_REFLECT_STRUCT(, FTypePositionValueWords, void, ValueMacros, ControlMacros, BlockMacro, TaskMacros, Operators, ForMacro, CaseMacro, FirstMacro, MacroWords, TypeMacro, UsingMacro,
 	ImportCall);

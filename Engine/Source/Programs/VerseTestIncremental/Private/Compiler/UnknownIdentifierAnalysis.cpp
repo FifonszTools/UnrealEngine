@@ -20,6 +20,7 @@
 #include "Compiler/ProjectQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -50,8 +51,10 @@ struct FPossibleDefinition
 
 struct FUnknownIdentifierWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `class`, `struct`, `interface` and `module`: the macros whose body has the members of a scope
-	TArray<uLang::CUTF8String> ScopeMacros;
+	TOffsetArray<FOffsetString> ScopeMacros;
 };
 NESS_REFLECT_STRUCT(, FUnknownIdentifierWords, void, ScopeMacros);
 

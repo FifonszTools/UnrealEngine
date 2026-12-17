@@ -7,15 +7,24 @@
 // Each holds an address while a value is built. The packer rewrites it as the distance from the pointer to its
 // target, so packed data can be read wherever its bytes are.
 
+#include "Algo/Sort.h"
+#include "Algo/StableSort.h"
+#include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
 #include "HAL/Platform.h"
 #include "HAL/UnrealMemory.h"
+#include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/MemoryOps.h"
 #include "Templates/UnrealTemplate.h"
+#include "Traits/IsContiguousContainer.h"
 
+#include "uLang/Common/Text/UTF8String.h"
+
+#include <initializer_list>
 #include <type_traits>
+#include <utility>
 
 /** Where an offset pointer points: an address, or once packed the distance from this object. Zero is null in both. */
 class FOffsetPtrBits
@@ -82,7 +91,8 @@ public:
 		else
 		{
 			Bits = Other.Bits;
-			Other.Bits = FOffsetPtrBits();
+			// Not `= FOffsetPtrBits()`, see TOffsetArray::ResetHeader
+			Other.Bits.SetAddress(nullptr);
 		}
 	}
 
@@ -129,7 +139,8 @@ public:
 				FMemory::Free(Target);
 			}
 		}
-		Bits = FOffsetPtrBits();
+		// Not `= FOffsetPtrBits()`, see TOffsetArray::ResetHeader
+		Bits.SetAddress(nullptr);
 	}
 
 	const T* Get() const { return static_cast<const T*>(Bits.Resolve()); }
@@ -198,11 +209,14 @@ struct FOffsetArrayHeader
 /**
  * An array that owns its items until it is packed. A packed array cannot change and frees nothing.
  * A copy of a packed array is an ordinary array with its own items.
+ * The functions it has are those of TArray, with the same meaning.
  */
 template <typename T>
 class TOffsetArray
 {
 public:
+	using ElementType = T;
+
 	TOffsetArray() = default;
 
 	TOffsetArray(const TOffsetArray& Other) { Append(Other.GetData(), Other.Num()); }
@@ -216,11 +230,17 @@ public:
 		else
 		{
 			Header = Other.Header;
-			Other.Header = FOffsetArrayHeader();
+			Other.ResetHeader();
 		}
 	}
 
-	TOffsetArray(TConstArrayView<T> Items) { Append(Items.GetData(), Items.Num()); }
+	/** A copy of each item of a TArray, an array view or a TOffsetArray of another item type. */
+	template <typename TRange>
+		requires (!std::is_same_v<std::decay_t<TRange>, TOffsetArray> && requires(const TRange& Range) { Range.GetData(); Range.Num(); } && std::is_constructible_v<T, decltype(*std::declval<const TRange&>().GetData())>)
+	TOffsetArray(const TRange& Items)
+	{
+		Append(Items);
+	}
 
 	~TOffsetArray() { Free(); }
 
@@ -244,9 +264,26 @@ public:
 		return *this;
 	}
 
+	TOffsetArray& operator=(std::initializer_list<T> Items)
+	{
+		Free();
+		Append(Items.begin(), static_cast<int32>(Items.size()));
+		return *this;
+	}
+
+	template <typename TRange>
+		requires (!std::is_same_v<std::decay_t<TRange>, TOffsetArray> && requires(const TRange& Range) { Range.GetData(); Range.Num(); } && std::is_constructible_v<T, decltype(*std::declval<const TRange&>().GetData())>)
+	TOffsetArray& operator=(const TRange& Items)
+	{
+		Free();
+		Append(Items);
+		return *this;
+	}
+
 	int32 Num() const { return Header.Num; }
 	bool IsEmpty() const { return Header.Num == 0; }
 	bool IsPacked() const { return Header.Data.IsPacked(); }
+	bool IsValidIndex(int32 Index) const { return Index >= 0 && Index < Header.Num; }
 
 	const T* GetData() const { return static_cast<const T*>(Header.Data.Resolve()); }
 	T* GetData() { return const_cast<T*>(static_cast<const T*>(Header.Data.Resolve())); }
@@ -263,12 +300,18 @@ public:
 		return GetData()[Index];
 	}
 
+	const T& Last(int32 IndexFromTheEnd = 0) const { return (*this)[Header.Num - IndexFromTheEnd - 1]; }
+	T& Last(int32 IndexFromTheEnd = 0) { return (*this)[Header.Num - IndexFromTheEnd - 1]; }
+
 	const T* begin() const { return GetData(); }
 	const T* end() const { return GetData() + Header.Num; }
 	T* begin() { return GetData(); }
 	T* end() { return GetData() + Header.Num; }
 
 	operator TConstArrayView<T>() const { return TConstArrayView<T>(GetData(), Header.Num); }
+
+	/** A TArray with a copy of each item. */
+	TArray<T> ToArray() const { return TArray<T>(GetData(), Header.Num); }
 
 	void Reserve(int32 NewMax)
 	{
@@ -282,32 +325,206 @@ public:
 	}
 
 	template <typename... TArgs>
-	T& Emplace(TArgs&&... Args)
+	int32 Emplace(TArgs&&... Args)
 	{
-		if (Header.Num == Header.Max)
-		{
-			Reserve(Header.Max == 0 ? 4 : Header.Max * 2);
-		}
-		return *new (GetData() + Header.Num++) T(Forward<TArgs>(Args)...);
+		const int32 Index = AddUninitialized();
+		new (GetData() + Index) T(Forward<TArgs>(Args)...);
+		return Index;
 	}
 
-	T& Add(const T& Item) { return Emplace(Item); }
-	T& Add(T&& Item) { return Emplace(MoveTemp(Item)); }
+	int32 Add(const T& Item)
+	{
+		CheckNotOwnItem(&Item);
+		return Emplace(Item);
+	}
+
+	int32 Add(T&& Item)
+	{
+		CheckNotOwnItem(&Item);
+		return Emplace(MoveTemp(Item));
+	}
+
+	int32 AddUninitialized(int32 Count = 1)
+	{
+		check(!IsPacked() && Count >= 0);
+		const int32 Index = Header.Num;
+		if (Header.Num + Count > Header.Max)
+		{
+			Reserve(FMath::Max(Header.Num + Count, Header.Max == 0 ? 4 : Header.Max * 2));
+		}
+		Header.Num += Count;
+		return Index;
+	}
+
+	int32 AddDefaulted(int32 Count = 1)
+	{
+		const int32 Index = AddUninitialized(Count);
+		DefaultConstructItems<T>(GetData() + Index, Count);
+		return Index;
+	}
+
+	T& AddDefaulted_GetRef()
+	{
+		const int32 Index = AddDefaulted();
+		return GetData()[Index];
+	}
+
+	/** The index of the item, which is added if the array has no equal one. */
+	int32 AddUnique(const T& Item)
+	{
+		const int32 Index = IndexOfByKey(Item);
+		return Index != INDEX_NONE ? Index : Add(Item);
+	}
 
 	void Append(const T* Items, int32 Count)
 	{
 		if (Count > 0)
 		{
-			Reserve(Header.Num + Count);
-			ConstructItems<T>(GetData() + Header.Num, Items, Count);
-			Header.Num += Count;
+			const int32 Index = AddUninitialized(Count);
+			ConstructItems<T>(GetData() + Index, Items, Count);
 		}
+	}
+
+	void Append(std::initializer_list<T> Items) { Append(Items.begin(), static_cast<int32>(Items.size())); }
+
+	/** A copy of each item of a TArray, an array view or a TOffsetArray, of this item type or of one an item is made from. */
+	template <typename TRange>
+		requires (requires(const TRange& Range) { Range.GetData(); Range.Num(); } && std::is_constructible_v<T, decltype(*std::declval<const TRange&>().GetData())>)
+	void Append(const TRange& Items)
+	{
+		const int32 Count = static_cast<int32>(Items.Num());
+		if (Count > 0)
+		{
+			check(static_cast<const void*>(Items.GetData()) != static_cast<const void*>(GetData()));
+			const int32 Index = AddUninitialized(Count);
+			const auto* Source = Items.GetData();
+			T* Dest = GetData() + Index;
+			for (int32 ItemIndex = 0; ItemIndex < Count; ++ItemIndex)
+			{
+				new (Dest + ItemIndex) T(Source[ItemIndex]);
+			}
+		}
+	}
+
+	void InsertDefaulted(int32 Index, int32 Count = 1)
+	{
+		InsertUninitialized(Index, Count);
+		DefaultConstructItems<T>(GetData() + Index, Count);
+	}
+
+	void RemoveAt(int32 Index, int32 Count = 1)
+	{
+		check(!IsPacked() && Count >= 0 && Index >= 0 && Index + Count <= Header.Num);
+		DestructItems(GetData() + Index, Count);
+		FMemory::Memmove(static_cast<void*>(GetData() + Index), GetData() + Index + Count, static_cast<SIZE_T>(Header.Num - Index - Count) * sizeof(T));
+		Header.Num -= Count;
+	}
+
+	template <typename TPredicate>
+	int32 RemoveAll(TPredicate&& Predicate)
+	{
+		check(!IsPacked());
+		T* Items = GetData();
+		int32 NumKept = 0;
+		for (int32 Index = 0; Index < Header.Num; ++Index)
+		{
+			if (Predicate(Items[Index]))
+			{
+				DestructItem(Items + Index);
+			}
+			else
+			{
+				if (NumKept != Index)
+				{
+					FMemory::Memcpy(static_cast<void*>(Items + NumKept), Items + Index, sizeof(T));
+				}
+				++NumKept;
+			}
+		}
+		const int32 NumRemoved = Header.Num - NumKept;
+		Header.Num = NumKept;
+		return NumRemoved;
 	}
 
 	/** No items and no memory. */
 	void Empty()
 	{
 		Free();
+	}
+
+	void SetNum(int32 NewNum)
+	{
+		if (NewNum > Header.Num)
+		{
+			AddDefaulted(NewNum - Header.Num);
+		}
+		else if (NewNum < Header.Num)
+		{
+			RemoveAt(NewNum, Header.Num - NewNum);
+		}
+	}
+
+	/** The index of the first item equal to Item, INDEX_NONE if there is none. */
+	template <typename TKey>
+	int32 IndexOfByKey(const TKey& Key) const
+	{
+		const T* Items = GetData();
+		for (int32 Index = 0; Index < Header.Num; ++Index)
+		{
+			if (Items[Index] == Key)
+			{
+				return Index;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	template <typename TPredicate>
+	int32 IndexOfByPredicate(TPredicate&& Predicate) const
+	{
+		const T* Items = GetData();
+		for (int32 Index = 0; Index < Header.Num; ++Index)
+		{
+			if (Predicate(Items[Index]))
+			{
+				return Index;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	template <typename TPredicate>
+	const T* FindByPredicate(TPredicate&& Predicate) const
+	{
+		const int32 Index = IndexOfByPredicate(Predicate);
+		return Index != INDEX_NONE ? GetData() + Index : nullptr;
+	}
+
+	template <typename TPredicate>
+	T* FindByPredicate(TPredicate&& Predicate)
+	{
+		const int32 Index = IndexOfByPredicate(Predicate);
+		return Index != INDEX_NONE ? GetData() + Index : nullptr;
+	}
+
+	template <typename TKey>
+	bool Contains(const TKey& Key) const { return IndexOfByKey(Key) != INDEX_NONE; }
+
+	template <typename TPredicate>
+	bool ContainsByPredicate(TPredicate&& Predicate) const { return IndexOfByPredicate(Predicate) != INDEX_NONE; }
+
+	template <typename TPredicate>
+	void Sort(TPredicate&& Predicate)
+	{
+		check(!IsPacked());
+		Algo::Sort(TArrayView<T>(GetData(), Header.Num), Predicate);
+	}
+
+	template <typename TPredicate>
+	void StableSort(TPredicate&& Predicate)
+	{
+		check(!IsPacked());
+		Algo::StableSort(TArrayView<T>(GetData(), Header.Num), Predicate);
 	}
 
 	bool operator==(const TOffsetArray& Other) const
@@ -334,27 +551,91 @@ private:
 			DestructItems(GetData(), Header.Num);
 			FMemory::Free(GetData());
 		}
-		Header = FOffsetArrayHeader();
+		ResetHeader();
+	}
+
+	// Member by member: after `Header = FOffsetArrayHeader()` and a call that is not inlined, code from MSVC 14.50
+	// reads the address as still null. MSVC 14.52 does not.
+	// TODO: assign a whole header again once the build is on a later toolchain
+	void ResetHeader()
+	{
+		Header.Data.SetAddress(nullptr);
+		Header.Num = 0;
+		Header.Max = 0;
+	}
+
+	// An item of the array cannot be added to it: adding may move the items
+	void CheckNotOwnItem(const T* Item) const
+	{
+		check(Item < GetData() || Item >= GetData() + Header.Max);
+	}
+
+	void InsertUninitialized(int32 Index, int32 Count)
+	{
+		check(Index >= 0 && Index <= Header.Num);
+		const int32 NumAfter = Header.Num - Index;
+		AddUninitialized(Count);
+		FMemory::Memmove(static_cast<void*>(GetData() + Index + Count), GetData() + Index, static_cast<SIZE_T>(NumAfter) * sizeof(T));
 	}
 
 	FOffsetArrayHeader Header;
 };
 
-/** UTF-8 text with no terminator. */
+template <typename T>
+struct TIsContiguousContainer<TOffsetArray<T>>
+{
+	static constexpr bool Value = true;
+};
+
+/**
+ * UTF-8 text. What it holds ends with a terminator that is not of the text, so that it reads as a C string where it is.
+ * The functions it has are those of uLang::CUTF8String, with the same meaning: it is one wherever a CUTF8String is taken.
+ */
 struct FOffsetString
 {
 	FOffsetString() = default;
 
-	FOffsetString(FUtf8StringView InText)
+	FOffsetString(FUtf8StringView InText) { Set(InText.GetData(), InText.Len()); }
+	FOffsetString(const uLang::CUTF8StringView& InText) { Set(reinterpret_cast<const UTF8CHAR*>(InText.Data()), InText.ByteLen()); }
+	FOffsetString(const uLang::CUTF8String& InText) : FOffsetString(InText.ToStringView()) {}
+	FOffsetString(const char* NullTerminatedText) : FOffsetString(uLang::CUTF8StringView(NullTerminatedText)) {}
+
+	/** The text with no terminator. */
+	FUtf8StringView ToView() const { return FUtf8StringView(Text.GetData(), ByteLen()); }
+
+	uLang::CUTF8StringView ToStringView() const
 	{
-		Text.Append(InText.GetData(), InText.Len());
+		const uLang::UTF8Char* Begin = reinterpret_cast<const uLang::UTF8Char*>(Text.GetData());
+		return uLang::CUTF8StringView(Begin, Begin + ByteLen());
 	}
 
-	FUtf8StringView ToView() const { return FUtf8StringView(Text.GetData(), Text.Num()); }
+	operator uLang::CUTF8String() const { return uLang::CUTF8String(ToStringView()); }
 
-	bool operator==(const FOffsetString& Other) const { return Text == Other.Text; }
+	int32 ByteLen() const { return Text.IsEmpty() ? 0 : Text.Num() - 1; }
+	bool IsEmpty() const { return Text.IsEmpty(); }
+	bool IsFilled() const { return !Text.IsEmpty(); }
+	const char* AsCString() const { return Text.IsEmpty() ? "" : reinterpret_cast<const char*>(Text.GetData()); }
 
+	bool operator==(const FOffsetString& Other) const { return ToStringView() == Other.ToStringView(); }
+	bool operator==(const uLang::CUTF8String& Other) const { return ToStringView() == Other.ToStringView(); }
+	bool operator==(const char* NullTerminatedText) const { return ToStringView() == uLang::CUTF8StringView(NullTerminatedText); }
+
+	bool operator<(const FOffsetString& Other) const { return ToStringView() < Other.ToStringView(); }
+	bool operator<(const uLang::CUTF8String& Other) const { return ToStringView() < Other.ToStringView(); }
+
+	// With the terminator, or no items if the text is empty
 	TOffsetArray<UTF8CHAR> Text;
+
+private:
+	void Set(const UTF8CHAR* Chars, int32 Len)
+	{
+		if (Len > 0)
+		{
+			Text.Reserve(Len + 1);
+			Text.Append(Chars, Len);
+			Text.Add(UTF8CHAR(0));
+		}
+	}
 };
 
 static_assert(sizeof(TOffsetPtr<int32>) == sizeof(FOffsetPtrBits) && sizeof(FOffsetPtrBits) == 8);

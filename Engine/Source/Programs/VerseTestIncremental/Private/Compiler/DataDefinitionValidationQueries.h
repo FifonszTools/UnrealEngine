@@ -6,6 +6,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/GlitchQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 // The checks of Definition, a data definition of Project that is a member of a module or of a class, struct or interface,
@@ -34,6 +35,8 @@ void DataDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDefini
 // As CAstPackage::_NumPersistentVars and _NumNonClassPersistentVars of the legacy compiler
 struct FPackagePersistentVars
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDesugaredPackage> Package;
 	int32 NumPersistentVars = 0;
 
@@ -44,8 +47,10 @@ NESS_REFLECT_STRUCT(, FPackagePersistentVars, void, Package, NumPersistentVars, 
 
 struct FPersistentVars
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Each package whose role is source that has a persistent `var`
-	TArray<FPackagePersistentVars> Packages;
+	TOffsetArray<FPackagePersistentVars> Packages;
 
 	// As _HasPersistentClass: the value of one of them is a class
 	bool bHasPersistentClass = false;

@@ -5,6 +5,7 @@
 
 #include "Compiler/DesugarQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -18,6 +19,8 @@ struct FDefinition;
 // What one package gives a module: a directory, a segment of its Verse path, or a `module{..}` definition. As CModulePart.
 struct FModulePart
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Null for the part of the legacy compiler's own package, which no source has (`$BuiltIn` of PopulateCoreAPI)
 	TQueryHandle<FDesugaredPackage> Package;
 
@@ -36,21 +39,23 @@ NESS_REFLECT_STRUCT(, FModulePart, void, Package, Module, Definition, bExplicitD
 // modules of the built-in definitions, and what `module{..}` definitions name
 struct FModuleParts
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDesugaredProject> Project;
 
 	// The root the module is under, as GetRootScope: Source of the program, else the compat constraint root of the role
 	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
 
 	// Verse path, as "/Verse.org/Verse"
-	uLang::CUTF8String Path;
+	FOffsetString Path;
 
 	// As CModule::_Parts, in the order the legacy compiler makes them: the built-in part, the part of a Verse path or of a
 	// directory of each package in compilation unit order, then the parts of `module{..}` definitions in the order it
 	// analyzes them: package by package, and of one package the snippets of a module before those of the directories in it
-	TArray<FModulePart> Parts;
+	TOffsetArray<FModulePart> Parts;
 
 	// Names of the next module of a Verse path and of directory modules in it, sorted. Not those of `module{..}` definitions.
-	TArray<uLang::CUTF8String> Submodules;
+	TOffsetArray<FOffsetString> Submodules;
 
 	// False where the order of the parts of `module{..}` definitions is not known to be the legacy compiler's
 	bool bDefinitionOrderKnown = true;
@@ -67,11 +72,13 @@ bool GetModuleNodePart(const FModuleParts& Module, const FModulePart*& OutPart);
 
 struct FProjectModules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Sorted by root, then by path. Without the parts and the modules of `module{..}` definitions.
-	TArray<FModuleParts> Modules;
+	TOffsetArray<FModuleParts> Modules;
 
 	// The packages that have modules, in the order of the project's compilation units
-	TArray<TQueryHandle<FDesugaredPackage>> Packages;
+	TOffsetArray<TQueryHandle<FDesugaredPackage>> Packages;
 };
 NESS_REFLECT_STRUCT(, FProjectModules, void, Modules, Packages);
 
@@ -95,13 +102,17 @@ void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHan
 // The names of the packages every other package depends on, as SBuildContext::_BuiltInPackageNames of the legacy compiler
 struct FBuiltInPackageNames
 {
-	TArray<uLang::CUTF8String> Names;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FOffsetString> Names;
 };
 NESS_REFLECT_STRUCT(, FBuiltInPackageNames, void, Names);
 
 struct FPackageList
 {
-	TArray<TQueryHandle<FDesugaredPackage>> Packages;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<TQueryHandle<FDesugaredPackage>> Packages;
 };
 NESS_REFLECT_STRUCT(, FPackageList, void, Packages);
 

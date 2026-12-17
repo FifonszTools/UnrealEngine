@@ -20,6 +20,7 @@
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -65,8 +66,10 @@ static constexpr uint32 GDefinitionConflictsQueryVersion = 18;
 
 struct FDefinitionConflictWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The name of the package the built-in definitions are of
-	uLang::CUTF8String BuiltInPackage;
+	FOffsetString BuiltInPackage;
 };
 NESS_REFLECT_STRUCT(, FDefinitionConflictWords, void, BuiltInPackage);
 
@@ -511,7 +514,7 @@ struct FDefinitionConflicts
 		TArray<TQueryHandle<FDefinition>> ResolvedDefns;
 		if (Analysis == nullptr)
 		{
-			ResolvedDefns = Context.Execute(ResolveDefinitionQuery, EnclosingScope, Name, Qualifier, bNoPackage ? TQueryHandle<FDesugaredPackage>() : Scope.Package).Get()->Definitions;
+			ResolvedDefns = Context.Execute(ResolveDefinitionQuery, EnclosingScope, Name, Qualifier, bNoPackage ? TQueryHandle<FDesugaredPackage>() : Scope.Package).Get()->Definitions.ToArray();
 		}
 		else if (!ResolveDefinitionWithLocals(*Analysis, TreeScope, Name, Qualifier, ResolvedDefns))
 		{
@@ -730,7 +733,7 @@ struct FDefinitionConflicts
 			bool bFileModulePrecedes = false;
 			if (!(ModulePackage == MemberPackage))
 			{
-				const TArray<TQueryHandle<FDesugaredPackage>>& Packages = Context.Execute(ProjectModulesQuery, Project).Get()->Packages;
+				const TConstArrayView<TQueryHandle<FDesugaredPackage>> Packages = Context.Execute(ProjectModulesQuery, Project).Get()->Packages;
 				const int32 ModuleIndex = Packages.IndexOfByKey(ModulePackage);
 				const int32 MemberIndex = Packages.IndexOfByKey(MemberPackage);
 				if (ModuleIndex == INDEX_NONE || MemberIndex == INDEX_NONE)
@@ -794,7 +797,7 @@ struct FDefinitionConflicts
 			return bInType ? EConflictAnswer::No : EConflictAnswer::Yes;
 		}
 
-		const TArray<TQueryHandle<FDefinition>>& Declarations = Context.Execute(ModuleMemberQuery, Module, PlacedData.Name).Get()->Declarations;
+		const TConstArrayView<TQueryHandle<FDefinition>> Declarations = Context.Execute(ModuleMemberQuery, Module, PlacedData.Name).Get()->Declarations;
 		const int32 Index = Declarations.IndexOfByKey(Placed);
 		const int32 OtherIndex = Declarations.IndexOfByKey(OtherPlaced);
 		if (Index == INDEX_NONE || OtherIndex == INDEX_NONE)
@@ -851,9 +854,9 @@ struct FDefinitionConflicts
 			Text.Append(")");
 		}
 
-		const auto GetPackageName = [this](const TQueryHandle<FDesugaredPackage>& Package) -> const uLang::CUTF8String&
+		const auto GetPackageName = [this](const TQueryHandle<FDesugaredPackage>& Package) -> uLang::CUTF8String
 		{
-			return Package.Identity.IsZero() ? Words.BuiltInPackage : Package.Get()->Settings.Get()->Name;
+			return Package.Identity.IsZero() ? uLang::CUTF8String(Words.BuiltInPackage) : Package.Get()->Settings.Get()->Name;
 		};
 		if (IsModule(Described))
 		{
@@ -881,7 +884,7 @@ struct FDefinitionConflicts
 		else
 		{
 			Text.Append(" in package ");
-			Text.Append(IsBuiltIn(Described) ? Words.BuiltInPackage : GetPackageName(Described.Scope.Get()->Package));
+			Text.Append(IsBuiltIn(Described) ? uLang::CUTF8String(Words.BuiltInPackage) : GetPackageName(Described.Scope.Get()->Package));
 		}
 		return bDescribed;
 	}
@@ -1034,7 +1037,7 @@ struct FDefinitionConflicts
 				Message.Append(" is ambiguous with the ");
 				DescribeAmbiguousDefinition(ConflictingDefinitions[0], ConflictingFacts[0], Message);
 				Message.Append(". Did you mean to write 'set ");
-				Message.Append(Self.Name);
+				Message.Append(Self.Name.ToStringView());
 				Message.Append(" = ...'?");
 				Report(VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinitionDidYouMeanToSet, Message.MoveToString());
 				return true;
@@ -1249,7 +1252,7 @@ void DefinitionConflictsQuery(IQueryContext& Context, TOutputHandle<FDefinitionV
 	}
 	if (Result.bNotHandled)
 	{
-		Glitches.Glitches.Reset();
+		Glitches.Glitches.Empty();
 	}
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }

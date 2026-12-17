@@ -27,6 +27,8 @@ NESS_REFLECT_ENUM(, EFunctionBodyKind, NotHandled, Analyzed, NoBody);
 // The body of a function
 struct FFunctionBody
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EFunctionBodyKind Kind = EFunctionBodyKind::NotHandled;
 
 	// As CExprDefinition::Value after analysis: the body with the function's return type applied to it

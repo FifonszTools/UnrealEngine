@@ -4,6 +4,7 @@
 #include "Compiler/ProjectQueries.h"
 
 #include "QueryEngine/FileQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Memory/MemoryView.h"
@@ -32,10 +33,9 @@ enum class EProjectPackagePart : uint8
 	Files,
 	Dialect,
 };
-NESS_REFLECT_ENUM(, EProjectPackagePart, Settings, Files, Dialect);
 
-// What ProjectLayoutQuery makes a handle of a package for. A package keeps its handles, and what is keyed by them, when another
-// is added or removed before it.
+// What ProjectLayoutQuery makes the handles of a package for, with the part. A package keeps its handles, and what is keyed
+// by them, when another is added or removed before it.
 struct FProjectPackageKey
 {
 	// As the project file names the package
@@ -43,10 +43,7 @@ struct FProjectPackageKey
 
 	// How many packages before it have the name: the project file may name two alike
 	int32 Occurrence = 0;
-
-	EProjectPackagePart Part = EProjectPackagePart::Settings;
 };
-NESS_REFLECT_STRUCT(, FProjectPackageKey, void, Name, Occurrence, Part);
 
 // 1 - initial version
 // 2 - a directory that cannot be enumerated has no files, instead of an empty output
@@ -184,8 +181,7 @@ void ProjectLayoutQuery(IQueryContext& Context, TOutputHandle<FProjectLayout> Ou
 					{
 						Files.FilePaths.Add(FilePath);
 					}
-					Key.Part = EProjectPackagePart::Files;
-					const TOutputHandle<FPackageFiles> FilesHandle = Context.CreateHandle<FPackageFiles>(Key);
+					const TOutputHandle<FPackageFiles> FilesHandle = Context.CreateHandle<FPackageFiles>(Key.Name, Key.Occurrence, EProjectPackagePart::Files);
 					FilesHandle.Finalize(MoveTemp(Files));
 					LayoutPackage.Files = FilesHandle;
 				}
@@ -202,14 +198,12 @@ void ProjectLayoutQuery(IQueryContext& Context, TOutputHandle<FProjectLayout> Ou
 	const TArray<VerseLegacy::EVerseDialect> Dialects = ComputePackageDialects(PackageSettings);
 	for (int32 Index = 0; Index < PackageSettings.Num(); ++Index)
 	{
-		FProjectPackageKey& Key = PackageKeys[Index];
-		Key.Part = EProjectPackagePart::Settings;
-		const TOutputHandle<FPackageSettings> SettingsHandle = Context.CreateHandle<FPackageSettings>(Key);
+		const FProjectPackageKey& Key = PackageKeys[Index];
+		const TOutputHandle<FPackageSettings> SettingsHandle = Context.CreateHandle<FPackageSettings>(Key.Name, Key.Occurrence, EProjectPackagePart::Settings);
 		SettingsHandle.Finalize(MoveTemp(PackageSettings[Index]));
 		Layout.Packages[Index].Settings = SettingsHandle;
 
-		Key.Part = EProjectPackagePart::Dialect;
-		const TOutputHandle<FPackageDialect> DialectHandle = Context.CreateHandle<FPackageDialect>(Key);
+		const TOutputHandle<FPackageDialect> DialectHandle = Context.CreateHandle<FPackageDialect>(Key.Name, Key.Occurrence, EProjectPackagePart::Dialect);
 		DialectHandle.Finalize(FPackageDialect{Dialects[Index]});
 		Layout.Packages[Index].Dialect = DialectHandle;
 	}
@@ -237,11 +231,11 @@ void PackageFilesQuery(IQueryContext& Context, TOutputHandle<FPackageFiles> OutH
 	for (const FDirectoryEntry& Entry : Listing->Entries)
 	{
 		if (!Entry.bIsDirectory
-			&& (VerseLegacy::CSourceFileProject::IsSnippetFile(Entry.Name)
-				|| VerseLegacy::CSourceFileProject::IsModuleFile(Entry.Name)
-				|| VerseLegacy::CSourceFileProject::IsPackageFile(Entry.Name)))
+			&& (VerseLegacy::CSourceFileProject::IsSnippetFile(Entry.Name.ToStringView())
+				|| VerseLegacy::CSourceFileProject::IsModuleFile(Entry.Name.ToStringView())
+				|| VerseLegacy::CSourceFileProject::IsPackageFile(Entry.Name.ToStringView())))
 		{
-			Files.FilePaths.Add(uLang::FilePathUtils::CombinePaths(Entry.DirPath, Entry.Name));
+			Files.FilePaths.Add(uLang::FilePathUtils::CombinePaths(Entry.DirPath.ToStringView(), Entry.Name.ToStringView()));
 		}
 	}
 

@@ -10,6 +10,7 @@
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/GlitchQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -21,6 +22,8 @@ struct FDefinitionUse;
 // An attribute with arguments that the checks of the attributes had analyzed
 struct FAttributeWithArguments
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The attribute's expression, in the definition's top-level member
 	VerseInc::SAstNodeId Node;
 
@@ -32,11 +35,13 @@ NESS_REFLECT_STRUCT(, FAttributeWithArguments, void, Node, Arguments);
 // What DefinitionAttributeGlitchesQuery outputs: its glitches are the metadata. No type or lookup reads one.
 struct FAttributeValidationResult
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As FDefinitionValidation has it
 	bool bNotHandled = false;
 
 	// Each attribute with arguments that is analyzed, which the identifier dump prints the tree of
-	TArray<FAttributeWithArguments> WithArguments;
+	TOffsetArray<FAttributeWithArguments> WithArguments;
 };
 NESS_REFLECT_STRUCT(, FAttributeValidationResult, void, bNotHandled, WithArguments);
 
@@ -87,6 +92,8 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 // What the checks of the attributes of a `using` say
 struct FUsingAttributeValidation
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As FDefinitionValidation has it
 	bool bNotHandled = false;
 

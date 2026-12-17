@@ -7,6 +7,7 @@
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -22,20 +23,24 @@ enum class EDefinitionKind : uint8;
 // The root module of the packages of one compat constraint role
 struct FCompatConstraintRootModule
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
 
 	// The Verse path of the last package of the role
-	uLang::CUTF8String Path;
+	FOffsetString Path;
 };
 NESS_REFLECT_STRUCT(, FCompatConstraintRootModule, void, Root, Path);
 
 struct FCompatConstraintRootModules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The Verse path of the last source package of a user scope, empty if there is none: nothing is linked then
-	uLang::CUTF8String SourcePath;
+	FOffsetString SourcePath;
 
 	// Of each compat constraint role that has a package, in the order the legacy compiler links them
-	TArray<FCompatConstraintRootModule> Roots;
+	TOffsetArray<FCompatConstraintRootModule> Roots;
 };
 NESS_REFLECT_STRUCT(, FCompatConstraintRootModules, void, SourcePath, Roots);
 
@@ -63,6 +68,8 @@ NESS_REFLECT_ENUM(, EConstrainedDefinitionKind, None, Missing, Definition, Sever
 
 struct FConstrainedDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EConstrainedDefinitionKind Kind = EConstrainedDefinitionKind::None;
 
 	// As CDefinition::_ConstrainedDefinition: null unless the kind is Definition
@@ -73,7 +80,7 @@ struct FConstrainedDefinition
 	bool bMembersLinked = false;
 
 	// Of Several: the definitions of its name, in the order they are found
-	TArray<TQueryHandle<FDefinition>> Candidates;
+	TOffsetArray<TQueryHandle<FDefinition>> Candidates;
 };
 NESS_REFLECT_STRUCT(, FConstrainedDefinition, void, Kind, Definition, bMembersLinked, Candidates);
 
@@ -146,6 +153,8 @@ TQueryHandle<FType> RemapTypeFromCompatConstraintRoot(IQueryContext& Context, co
 // A definition of a class under a compat constraint root, and the member it constrains
 struct FInheritedMemberConstraint
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Constrained;
 	TQueryHandle<FDefinition> Constraint;
 };
@@ -153,10 +162,12 @@ NESS_REFLECT_STRUCT(, FInheritedMemberConstraint, void, Constrained, Constraint)
 
 struct FInheritedMemberConstraints
 {
-	TArray<FInheritedMemberConstraint> Links;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FInheritedMemberConstraint> Links;
 
 	// The names of the members of classes under the compat constraint roots of which what they constrain is not handled
-	TArray<uLang::CUTF8String> NotHandledNames;
+	TOffsetArray<FOffsetString> NotHandledNames;
 
 	// A definition of a module under a compat constraint root that may be a class is not handled
 	bool bNotHandled = false;
@@ -171,8 +182,10 @@ void InheritedMemberConstraintsQuery(IQueryContext& Context, TOutputHandle<FInhe
 
 struct FConstrainingDefinitions
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order the legacy compiler links the roots
-	TArray<TQueryHandle<FDefinition>> Definitions;
+	TOffsetArray<TQueryHandle<FDefinition>> Definitions;
 
 	// What a definition that may constrain it constrains is not handled
 	bool bNotHandled = false;

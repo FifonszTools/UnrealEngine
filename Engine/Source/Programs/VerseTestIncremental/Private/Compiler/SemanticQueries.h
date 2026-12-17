@@ -6,6 +6,7 @@
 #include "Compiler/BuildQueries.h"
 #include "Compiler/GlitchRecord.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -15,11 +16,13 @@
 
 struct FSemanticRecord
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	/** Whether semantic analysis ran without failing */
 	bool bSucceeded = false;
 
 	/** Diagnostics of semantic analysis */
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FSemanticRecord, void, bSucceeded, Glitches);
 

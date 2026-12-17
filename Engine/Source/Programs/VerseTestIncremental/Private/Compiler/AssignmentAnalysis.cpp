@@ -21,6 +21,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -40,24 +41,26 @@
 
 struct FAssignmentWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The module and the name of the interface whose classes are told of each write of a `var` (ImplementsPropertyChangedInterface)
-	uLang::CUTF8String PropertyChangedInterfaceModulePath;
-	uLang::CUTF8String PropertyChangedInterfaceName;
+	FOffsetString PropertyChangedInterfaceModulePath;
+	FOffsetString PropertyChangedInterfaceName;
 
 	// As Verse::Version::SetMutatesFallibility
 	uint32 SetMutatesFallibilityVersion = 0;
 
 	// By CExprAssignment::EOp, as GetAssignmentOpName: none of `=`, `operator'+='`, `'-='`, `'*='`, `'/='`
-	TArray<uLang::CUTF8String> AssignmentOpNames;
+	TOffsetArray<FOffsetString> AssignmentOpNames;
 
 	// As _LogicLitSym_False: the value domain of a map removal
-	uLang::CUTF8String FalseLiteral;
+	FOffsetString FalseLiteral;
 
 	// The module and the names of the built-in functions a map removal calls: of a map (_MapRemoveKey) and of a weak
 	// map (_WeakMapRemoveKey)
-	uLang::CUTF8String MapRemoveKeyModulePath;
-	uLang::CUTF8String MapRemoveKeyName;
-	uLang::CUTF8String WeakMapRemoveKeyName;
+	FOffsetString MapRemoveKeyModulePath;
+	FOffsetString MapRemoveKeyName;
+	FOffsetString WeakMapRemoveKeyName;
 };
 NESS_REFLECT_STRUCT(, FAssignmentWords, void, PropertyChangedInterfaceModulePath, PropertyChangedInterfaceName, SetMutatesFallibilityVersion, AssignmentOpNames, FalseLiteral, MapRemoveKeyModulePath,
 	MapRemoveKeyName, WeakMapRemoveKeyName);

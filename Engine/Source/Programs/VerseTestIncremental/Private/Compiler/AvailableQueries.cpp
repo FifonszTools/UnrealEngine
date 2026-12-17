@@ -12,6 +12,7 @@
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Math/UnrealMathUtility.h"
@@ -30,14 +31,16 @@ static constexpr uint32 GDefinitionAvailableVersionQueryVersion = 3;
 
 struct FAvailableWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `available`, the name of the attribute's class
-	uLang::CUTF8String AvailableClass;
+	FOffsetString AvailableClass;
 
 	// `MinUploadedAtFNVersion`, the name of its argument
-	uLang::CUTF8String MinUploadedAtFNVersion;
+	FOffsetString MinUploadedAtFNVersion;
 
 	// `scoped`, the macro of a scoped level
-	uLang::CUTF8String ScopedMacro;
+	FOffsetString ScopedMacro;
 };
 NESS_REFLECT_STRUCT(, FAvailableWords, void, AvailableClass, MinUploadedAtFNVersion, ScopedMacro);
 

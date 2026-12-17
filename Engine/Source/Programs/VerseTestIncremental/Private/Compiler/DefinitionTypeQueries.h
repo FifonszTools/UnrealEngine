@@ -8,6 +8,7 @@
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -23,11 +24,13 @@
 // gives of it (FindLookupDefinition).
 struct FTypeDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Declaration;
 	TQueryHandle<FBuiltInDefinition> BuiltIn;
 
 	// Of the class of a parametric type, a definition in the function Declaration: its name, as GetFunctionBodyMacroName gives it
-	uLang::CUTF8String ClassName;
+	FOffsetString ClassName;
 
 	bool operator==(const FTypeDefinition& Other) const
 	{
@@ -40,6 +43,8 @@ NESS_REFLECT_STRUCT(, FTypeDefinition, void, Declaration, BuiltIn, ClassName);
 // The legacy compiler has two objects for one class, the negative one of which points to the positive one. Here bNegative tells them apart.
 struct FClassType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Class;
@@ -50,7 +55,7 @@ struct FClassType : FType
 	bool bNegative = false;
 
 	// Of an instance of a parametric class, what its type variables are. Of the negative class, those of the positive one.
-	TArray<FTypeVariableSubstitution> TypeVariableSubstitutions;
+	TOffsetArray<FTypeVariableSubstitution> TypeVariableSubstitutions;
 };
 NESS_REFLECT_STRUCT(, FClassType, void, Kind, Definition, bNegative, TypeVariableSubstitutions);
 
@@ -58,6 +63,8 @@ NESS_REFLECT_STRUCT(, FClassType, void, Kind, Definition, bNegative, TypeVariabl
 // a union that is its definition
 struct FDefinitionType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	FTypeDefinition Definition;
@@ -68,6 +75,8 @@ NESS_REFLECT_STRUCT(, FDefinitionType, void, Kind, Definition);
 // the two apart, as of a class.
 struct FUnionType : FDefinitionType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FDefinitionType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Union;
@@ -77,13 +86,15 @@ struct FUnionType : FDefinitionType
 	bool bNegative = false;
 
 	// Of a parametric union and its instances, what its type variables are. Of the negative union, those of the positive one.
-	TArray<FTypeVariableSubstitution> TypeVariableSubstitutions;
+	TOffsetArray<FTypeVariableSubstitution> TypeVariableSubstitutions;
 };
 NESS_REFLECT_STRUCT(, FUnionType, void, Kind, Definition, bNegative, TypeVariableSubstitutions);
 
 // As CAliasType of the legacy compiler: what a use of a type alias is. Not a normal type: see GetNormalType.
 struct FAliasType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Alias;
@@ -100,6 +111,8 @@ NESS_REFLECT_STRUCT(, FAliasType, void, Kind, Definition, AliasedType);
 // No type of the output of a query has one in it: the analysis that made it replaces it with its child when it ends.
 struct FSlotType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Slot;

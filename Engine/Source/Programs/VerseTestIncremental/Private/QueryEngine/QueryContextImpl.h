@@ -61,7 +61,7 @@ public:
 protected:
 	virtual const void* GetQueryData(const FDataItemType* Type) override;
 	virtual FIoHash CreateHandleIdentity() override;
-	virtual FIoHash CreateKeyedHandleIdentity(FMemoryView Key) override;
+	virtual FIoHash CreateKeyedHandleIdentity(const FIoHash& Key) override;
 
 private:
 	// Asserts that the handle is one the query produces

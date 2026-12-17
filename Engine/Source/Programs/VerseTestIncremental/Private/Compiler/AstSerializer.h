@@ -33,6 +33,8 @@ namespace VerseInc
 // Renaming `Base` does change the ids of `Base` and everything in it: it counts as a new definition.
 struct SAstNodeId
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// 0 is the root of the tree
 	uint64 Hash = 0;
 };

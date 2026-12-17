@@ -5,6 +5,7 @@
 
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/OffsetPtr.h"
 
 #include "HAL/Platform.h"
 
@@ -15,12 +16,14 @@
 // A VerseLegacy::SGlitch in a form that can be saved. The Vst node the glitch was raised on is not kept.
 struct FGlitchRecord
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A VerseLegacy::EDiagnostic
 	uint16 Id = 0;
 
 	// Empty for the diagnostic's own text
-	uLang::CUTF8String Message;
-	uLang::CUTF8String SnippetPath;
+	FOffsetString Message;
+	FOffsetString SnippetPath;
 
 	// A uLang::STextRange
 	uint32 BeginRow = 0;

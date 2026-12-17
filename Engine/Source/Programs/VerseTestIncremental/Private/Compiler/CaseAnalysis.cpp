@@ -18,6 +18,7 @@
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UnionAnalysis.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -37,11 +38,13 @@
 // The words AnalyzeMacroCall_Case takes by name
 struct FCaseWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _InnateMacros._case
-	uLang::CUTF8String CaseMacro;
+	FOffsetString CaseMacro;
 
 	// As _IntrinsicSymbols._Wildcard: `_`
-	uLang::CUTF8String Wildcard;
+	FOffsetString Wildcard;
 };
 NESS_REFLECT_STRUCT(, FCaseWords, void, CaseMacro, Wildcard);
 
@@ -53,7 +56,7 @@ void AddCaseAnalysis(FQueryRegistration& Registration)
 	Registration.AddData(MoveTemp(Words));
 }
 
-const uLang::CUTF8String& GetCaseMacroWord(IQueryContext& Context)
+const FOffsetString& GetCaseMacroWord(IQueryContext& Context)
 {
 	return Context.GetQueryData<FCaseWords>()->CaseMacro;
 }

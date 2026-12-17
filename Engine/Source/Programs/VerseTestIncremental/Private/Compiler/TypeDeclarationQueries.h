@@ -8,6 +8,7 @@
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -17,6 +18,8 @@
 // The type a declaration defines
 struct FDeclaredType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// NotHandled: a form that is not analyzed yet, or a declaration that defines no type
 	ETypeExpressionKind Kind = ETypeExpressionKind::NotHandled;
 
@@ -126,36 +129,38 @@ bool HasTypeDependencies(EDeclarationKind Kind);
 // What the type of a definition depends on
 struct FTypeDependencies
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The definitions of modules its type expressions name, and those the members of the class of a parametric type name. Sorted by identity.
-	TArray<TQueryHandle<FDefinition>> References;
+	TOffsetArray<TQueryHandle<FDefinition>> References;
 
 	// The definitions its type expressions lead to that lead back to it, itself among them. In the order of the source.
-	TArray<TQueryHandle<FDefinition>> Ring;
+	TOffsetArray<TQueryHandle<FDefinition>> Ring;
 
 	// Those of Ring whose use in the definition closes a ring (ProjectTypeDependenciesQuery). Sorted by identity.
-	TArray<TQueryHandle<FDefinition>> Closing;
+	TOffsetArray<TQueryHandle<FDefinition>> Closing;
 
 	// Those it leads to that lead back only through the class of a parametric type: that function only if its signature leads back too.
 	// And those that lead back through the body of a function with no return type that is no class, which the function's
 	// signature reads: the definition itself if it is such a function and its body names it. Sorted by identity.
-	TArray<TQueryHandle<FDefinition>> BodyRing;
+	TOffsetArray<TQueryHandle<FDefinition>> BodyRing;
 
 	// Of a parametric type: those the members of its class lead to that lead back to them. Sorted by identity.
-	TArray<TQueryHandle<FDefinition>> RingOfBody;
+	TOffsetArray<TQueryHandle<FDefinition>> RingOfBody;
 
 	// Of a parametric type: the functions whose class or union leads to its own and back through no data, itself if its own
 	// names it. In definition order.
-	TArray<TQueryHandle<FDefinition>> BodiesOfRing;
+	TOffsetArray<TQueryHandle<FDefinition>> BodiesOfRing;
 
 	// Those of BodiesOfRing that lead back with no signature of a method followed. In definition order.
-	TArray<TQueryHandle<FDefinition>> BodiesOfValueRing;
+	TOffsetArray<TQueryHandle<FDefinition>> BodiesOfValueRing;
 
 	// The functions whose class, with its super types, the definition leads to and that lead back to it through no data.
 	// In definition order.
-	TArray<TQueryHandle<FDefinition>> RingBodies;
+	TOffsetArray<TQueryHandle<FDefinition>> RingBodies;
 
 	// The other parametric types whose class and its own are super types of each other. In definition order.
-	TArray<TQueryHandle<FDefinition>> BasesOfRing;
+	TOffsetArray<TQueryHandle<FDefinition>> BasesOfRing;
 
 	// BasesOfRing follows every function an overloaded callee may mean, so the ring may be none
 	bool bBasesOfRingOpen = false;
@@ -164,6 +169,8 @@ NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring, Closing, BodyRi
 
 struct FDefinitionTypeDependencies
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Definition;
 
 	// A handle of ProjectTypeDependenciesQuery, keyed by the definition
@@ -173,8 +180,10 @@ NESS_REFLECT_STRUCT(, FDefinitionTypeDependencies, void, Definition, Dependencie
 
 struct FProjectTypeDependencies
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Of each definition that has a reference, sorted by the definition's identity
-	TArray<FDefinitionTypeDependencies> Definitions;
+	TOffsetArray<FDefinitionTypeDependencies> Definitions;
 };
 NESS_REFLECT_STRUCT(, FProjectTypeDependencies, void, Definitions);
 
@@ -193,6 +202,8 @@ void TypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FTypeDependenci
 // What the type of a data member of a class is read from
 struct FMemberTypeReads
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The value domain names types and members alone: its type reads the type of no definition but members written before it
 	bool bTypesAndMembersOnly = false;
 };

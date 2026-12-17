@@ -50,19 +50,12 @@ const VerseLegacy::Verse::Vst::Node* SVstNodeRef::Get() const
 	return Node;
 }
 
-// What SplitSnippet makes a handle for
-struct FParsedMemberKey
-{
-	// Id the member's node has in the snippet that is split
-	uint64 VstId = 0;
-};
-NESS_REFLECT_STRUCT(, FParsedMemberKey, void, VstId);
-
+// VstId is the id the member's node has in the snippet that is split: the key of the member's handle
 static TQueryHandle<FParsedMember> FinalizeMember(IQueryContext& Context, uint64 VstId, const VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>& MemberSnippet)
 {
 	FParsedMember Member;
 	Member.Vst = SVstSnippet(MemberSnippet);
-	const TOutputHandle<FParsedMember> Handle = Context.CreateHandle<FParsedMember>(FParsedMemberKey{VstId});
+	const TOutputHandle<FParsedMember> Handle = Context.CreateHandle<FParsedMember>(VstId);
 	Handle.Finalize(MoveTemp(Member));
 	return Handle;
 }

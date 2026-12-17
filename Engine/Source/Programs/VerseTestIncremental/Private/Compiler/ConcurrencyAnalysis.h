@@ -37,7 +37,7 @@ void AddConcurrencyAnalysis(FQueryRegistration& Registration);
 EConcurrencyMacro GetConcurrencyMacro(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall);
 
 // The word of Macro, as _InnateMacros has it. Macro is not None.
-const uLang::CUTF8String& GetConcurrencyMacroWord(IQueryContext& Context, EConcurrencyMacro Macro);
+const FOffsetString& GetConcurrencyMacroWord(IQueryContext& Context, EConcurrencyMacro Macro);
 
 // The scopes of MacroCall, the call of Macro written in Scope, into the tree, as the analysis of the macro enters them: the
 // capture scope of a `spawn` or a `branch` and the code block of several expressions in it, and the scope of each

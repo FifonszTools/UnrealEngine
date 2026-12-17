@@ -11,6 +11,7 @@
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -44,8 +45,10 @@ NESS_REFLECT_ENUM(, EFunctionSignatureKind, NotHandled, UsedInBody, HasSignature
 // A data definition of a function that is a parameter of it
 struct FFunctionParam
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// One with no name, and an explicit type parameter, has a generated name
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	// As _NegativeType and GetType. Not the named type a `?Name` parameter is in the function's type.
 	TQueryHandle<FType> NegativeType;
@@ -65,6 +68,8 @@ NESS_REFLECT_STRUCT(, FFunctionParam, void, Name, NegativeType, PositiveType, bN
 // The default of a parameter of a parameter that is a function, `F(G(?X:int = 1):int)`
 struct FInnerParamDefault
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The definition with the default
 	SAstNodeRef Node;
 
@@ -77,6 +82,8 @@ NESS_REFLECT_STRUCT(, FInnerParamDefault, void, Node, NegativeType, PositiveType
 // The signature of a function, as CFunction of the legacy compiler has it
 struct FFunctionSignature
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EFunctionSignatureKind Kind = EFunctionSignatureKind::NotHandled;
 
 	// As _NegativeType and _Signature.GetFunctionType(). Null unless HasSignature.
@@ -84,10 +91,10 @@ struct FFunctionSignature
 	TQueryHandle<FFunctionType> PositiveType;
 
 	// As _Signature.GetParams(): the data definitions of the function, in the order they are made. Of NoReturnType too.
-	TArray<FFunctionParam> Params;
+	TOffsetArray<FFunctionParam> Params;
 
 	// The defaults of the parameters of the function's parameters, in the order they are analyzed. Of NoReturnType too.
-	TArray<FInnerParamDefault> InnerDefaults;
+	TOffsetArray<FInnerParamDefault> InnerDefaults;
 
 	// As _Signature.GetEffects(). Of NoReturnType too.
 	FEffectSet Effects;
@@ -108,25 +115,27 @@ NESS_REFLECT_STRUCT(, FFunctionSignature, void, Kind, NegativeType, PositiveType
 
 struct FFunctionSignatureWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Names of the classes of `<closed>` and `<constructor>`
-	uLang::CUTF8String ClosedClass;
-	uLang::CUTF8String ConstructorClass;
+	FOffsetString ClosedClass;
+	FOffsetString ConstructorClass;
 
 	// `type`
-	uLang::CUTF8String TypeMacro;
+	FOffsetString TypeMacro;
 
 	// `class`, `struct`, `interface`
-	TArray<uLang::CUTF8String> ClassMacros;
+	TOffsetArray<FOffsetString> ClassMacros;
 
 	// What the name of a parameter with no name is made from
-	uLang::CUTF8String UnnamedParameter;
+	FOffsetString UnnamedParameter;
 
 	// The functions the legacy compiler calls with no identifier of their name (_OpNameCall, _OpNameQuery, _OpNameNegate)
-	TArray<uLang::CUTF8String> ImplicitOperators;
+	TOffsetArray<FOffsetString> ImplicitOperators;
 
 	// What is around a field's name in the name of a function it may mean: `operator'.Name'`, `operator'array.Name'`, `operator'map.Name'`
-	TArray<uLang::CUTF8String> FieldOperatorPrefixes;
-	uLang::CUTF8String FieldOperatorSuffix;
+	TOffsetArray<FOffsetString> FieldOperatorPrefixes;
+	FOffsetString FieldOperatorSuffix;
 };
 NESS_REFLECT_STRUCT(, FFunctionSignatureWords, void, ClosedClass, ConstructorClass, TypeMacro, ClassMacros, UnnamedParameter, ImplicitOperators,
 	FieldOperatorPrefixes, FieldOperatorSuffix);
@@ -189,7 +198,7 @@ void AddFunctionSignatureAnalysis(FQueryRegistration& Registration);
 // a function declaration or the function of `type{_(:t):u}`. Its type variables are handles of the running query.
 // Declaration: of a function declaration, null of the function of a `type{..}`.
 // As GetFunctionBodyMacroName of the legacy compiler: the name of the class of a parametric type, "c(t)"
-uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionName, const TArray<FFunctionParam>& Params);
+uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionName, TConstArrayView<FFunctionParam> Params);
 
 void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, const TQueryHandle<FDefinition>& Declaration, FFunctionSignature& Result);
 

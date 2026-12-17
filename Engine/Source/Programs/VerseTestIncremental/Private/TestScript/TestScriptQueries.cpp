@@ -123,6 +123,8 @@ TOptional<EVersePackageType> ToVersePackageType(const FStringView String)
 // What the runner sets of every build it makes
 struct FTestRunnerBuildParams
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	int32 MaxNumPersistentVars = 4;
 };
 NESS_REFLECT_STRUCT(, FTestRunnerBuildParams, void, MaxNumPersistentVars);
@@ -1216,7 +1218,7 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 			for (const FGlitchRecord& Glitch : Context.Execute(PackageGlitchesQuery, Body.Project, Body.Packages[Index]).Get()->Glitches)
 			{
 				// On the package's node, but for one of a module of the body, which is on the module's
-				FGlitchRecord& Placed = Result.Glitches.Add_GetRef(Glitch.SnippetPath.IsFilled() ? Glitch : Body.PackagePlaces[Index]);
+				FGlitchRecord& Placed = Result.Glitches[Result.Glitches.Add(Glitch.SnippetPath.IsFilled() ? Glitch : Body.PackagePlaces[Index])];
 				Placed.Id = Glitch.Id;
 				Placed.Message = Glitch.Message;
 			}
@@ -1331,7 +1333,7 @@ static uLang::CUTF8String WithUnixLineEndings(const uLang::CUTF8StringView& Text
 }
 
 // By where the range begins, then by code
-static void SortByPlace(TArray<FGlitchRecord>& Glitches)
+static void SortByPlace(TOffsetArray<FGlitchRecord>& Glitches)
 {
 	Glitches.StableSort([](const FGlitchRecord& A, const FGlitchRecord& B)
 	{
@@ -1375,7 +1377,7 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 	};
 
 	// The entries of the override file that fit the script. The text has their new lines.
-	const TArray<FAssertOverride>& Entries = Overrides.Get()->Entries;
+	const TConstArrayView<FAssertOverride> Entries = Overrides.Get()->Entries;
 	TArray<const FAssertOverride*> EntriesRead;
 	if (!Entries.IsEmpty())
 	{
@@ -1651,7 +1653,7 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 				Assert.Glitches = Analysis.Glitches;
 				SortByPlace(Assert.Glitches);
 				Assert.bPassed = Assert.Glitches.IsEmpty();
-				Unlisted = Assert.Glitches;
+				Unlisted = Assert.Glitches.ToArray();
 
 				// As ProcessAssertValid: of a body that built, the uses the arguments expect
 				if (Assert.bPassed)

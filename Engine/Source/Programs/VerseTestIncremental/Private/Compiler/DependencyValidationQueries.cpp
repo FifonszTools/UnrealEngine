@@ -872,7 +872,7 @@ void DefinitionDependenciesQuery(IQueryContext& Context, TOutputHandle<FDefiniti
 	Result.bNotHandled = Dependencies.bNotHandled;
 	if (Result.bNotHandled)
 	{
-		Glitches.Glitches.Reset();
+		Glitches.Glitches.Empty();
 	}
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }

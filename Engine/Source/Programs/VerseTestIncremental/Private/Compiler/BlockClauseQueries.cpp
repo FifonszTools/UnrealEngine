@@ -11,6 +11,7 @@
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -29,8 +30,10 @@ static constexpr uint32 GBlockClausesQueryVersion = 3;
 
 struct FBlockClauseWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `block`
-	uLang::CUTF8String BlockMacro;
+	FOffsetString BlockMacro;
 };
 NESS_REFLECT_STRUCT(, FBlockClauseWords, void, BlockMacro);
 

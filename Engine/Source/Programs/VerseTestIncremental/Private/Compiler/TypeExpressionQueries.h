@@ -12,6 +12,7 @@
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -43,6 +44,8 @@ NESS_REFLECT_ENUM(, ETypeExpressionKind, NotHandled, IsType, NotType, IsFunction
 // What an expression in type position denotes
 struct FTypeExpression
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	ETypeExpressionKind Kind = ETypeExpressionKind::NotHandled;
 
 	// As STypeTypes: what a value has to be to be taken and what a value read is, of IsFunction its parameters and result. Null of the other kinds.
@@ -53,7 +56,7 @@ struct FTypeExpression
 	TQueryHandle<FDefinition> Definition;
 
 	// Of NotType and IsFunction: as CExpressionBase::GetErrorDesc of the analyzed expression, "integer literal"
-	uLang::CUTF8String ErrorDesc;
+	FOffsetString ErrorDesc;
 
 	// The expression is a value whose type is a function type, whatever Kind says of it
 	bool bFunctionValue = false;

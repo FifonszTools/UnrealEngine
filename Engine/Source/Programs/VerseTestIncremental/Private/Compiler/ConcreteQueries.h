@@ -20,6 +20,8 @@ struct FClassType;
 
 struct FClassConcrete
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Not handled where a data member has no value, one of its name has one, and the candidate of that one is not handled
 	ESpecifier Concrete = ESpecifier::No;
 	ESpecifier MarkedConcrete = ESpecifier::No;

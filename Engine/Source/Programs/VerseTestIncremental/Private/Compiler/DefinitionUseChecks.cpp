@@ -15,6 +15,7 @@
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -46,9 +47,11 @@ static constexpr uint32 GDefinitionUseChecksVersion = 10;
 // The names of the arguments of `deprecated{..}` that ValidateDefinitionUseOrOverride reads
 struct FDefinitionUseWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _IntrinsicSymbols._Message and _DiscontinuedAtFNVersion
-	uLang::CUTF8String Message;
-	uLang::CUTF8String DiscontinuedAtFNVersion;
+	FOffsetString Message;
+	FOffsetString DiscontinuedAtFNVersion;
 };
 NESS_REFLECT_STRUCT(, FDefinitionUseWords, void, Message, DiscontinuedAtFNVersion);
 
@@ -153,7 +156,7 @@ bool RequirePackageDependencyIsDeclared(const FDefinitionUse& Use, const VerseIn
 	TArray<TQueryHandle<FDesugaredPackage>, TInlineAllocator<1>> DefiningPackages;
 
 	// Whether a definition is of the scope's own package or of one it says it depends on
-	const TArray<TQueryHandle<FDesugaredPackage>>& Dependencies = Use.Context.Execute(PackageDependenciesQuery, Use.Project, ReferencingPackage).Get()->Packages;
+	const TConstArrayView<TQueryHandle<FDesugaredPackage>> Dependencies = Use.Context.Execute(PackageDependenciesQuery, Use.Project, ReferencingPackage).Get()->Packages;
 	const auto HasDependency = [&ReferencingPackage, &Dependencies](const TQueryHandle<FDesugaredPackage>& DefiningPackage)
 	{
 		return DefiningPackage.Identity.IsZero() || ReferencingPackage == DefiningPackage || Dependencies.Contains(DefiningPackage);
@@ -162,7 +165,7 @@ bool RequirePackageDependencyIsDeclared(const FDefinitionUse& Use, const VerseIn
 	if (IsModule(Definition))
 	{
 		// A module may have parts of several packages: each is checked
-		const TArray<FModulePart>& Parts = Definition.Module.Get()->Parts;
+		const TConstArrayView<FModulePart> Parts = Definition.Module.Get()->Parts;
 		if (Parts.IsEmpty())
 		{
 			bFoundPackageDependency = true;

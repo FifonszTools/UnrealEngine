@@ -6,6 +6,7 @@
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -39,16 +40,20 @@ struct FDefinition;
 // The modules the program uses, so that each scope sees their members
 struct FRootUsing
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Verse paths
-	TArray<uLang::CUTF8String> ModulePaths;
+	TOffsetArray<FOffsetString> ModulePaths;
 };
 NESS_REFLECT_STRUCT(, FRootUsing, void, ModulePaths);
 
 // The modules a scope uses, as CScope::_UsingScopes of the legacy compiler
 struct FUsingScopes
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order of the scope's `using`s, each module once
-	TArray<TQueryHandle<FModuleParts>> Modules;
+	TOffsetArray<TQueryHandle<FModuleParts>> Modules;
 
 	// A `using` of the scope is not handled, so that no lookup that comes through the scope is
 	bool bNotHandled = false;
@@ -58,6 +63,8 @@ NESS_REFLECT_STRUCT(, FUsingScopes, void, Modules, bNotHandled);
 // What a lookup reads of a scope, as CScope of the legacy compiler. Its handle is the scope's identity. It has no definitions.
 struct FScope
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EScopeKind Kind = EScopeKind::Program;
 
 	// Of the program and of a compat constraint root: the project, whose first modules of each Verse path are its names
@@ -96,6 +103,8 @@ NESS_REFLECT_STRUCT(, FScope, void, Kind, Project, Root, Parent, Package, Module
 // What identifies a scope. Made by the function of the scope's kind alone, so that a scope has one key.
 struct FScopeKey
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EScopeKind Kind = EScopeKind::Program;
 
 	TQueryHandle<FDesugaredProject> Project;
@@ -105,7 +114,7 @@ struct FScopeKey
 
 	// Of a part, and of a snippet for the part of the directory it is in: the package, and the Verse path of the module
 	TQueryHandle<FDesugaredPackage> Package;
-	uLang::CUTF8String ModulePath;
+	FOffsetString ModulePath;
 
 	// Of a snippet
 	TQueryHandle<FDesugaredSnippet> Snippet;

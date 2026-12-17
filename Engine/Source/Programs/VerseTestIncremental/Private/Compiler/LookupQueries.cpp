@@ -17,6 +17,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Templates/UnrealTemplate.h"
@@ -131,19 +132,21 @@ FQualifier FQualifier::Unknown()
 // The qualifiers and names the legacy compiler takes before any lookup
 struct FBuiltInQualifiers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `local`, from the Verse version LocalVersion on
-	uLang::CUTF8String Local;
+	FOffsetString Local;
 	uint32 LocalVersion = 0;
 
 	// `super`, as a qualifier and as a name
-	uLang::CUTF8String Super;
+	FOffsetString Super;
 
 	// `Self`, as a name
-	uLang::CUTF8String Self;
+	FOffsetString Self;
 
 	// `true` and `false`, as a name where no type is asked for
-	uLang::CUTF8String True;
-	uLang::CUTF8String False;
+	FOffsetString True;
+	FOffsetString False;
 };
 NESS_REFLECT_STRUCT(, FBuiltInQualifiers, void, Local, LocalVersion, Super, Self, True, False);
 
@@ -393,7 +396,7 @@ static TQueryHandle<FDefinition> FindConstrainedDefinition(IQueryContext& Contex
 static void FindDefinitions(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TArray<TQueryHandle<FDefinition>>& Found, const FQualifier& Qualifier,
 	const TQueryHandle<FDesugaredPackage>& ContextPackage, FResolvedDefinitions& Result, TArray<TQueryHandle<FDefinition>>* Visited = nullptr, bool bCompatConstraint = false)
 {
-	TArray<TQueryHandle<FDefinition>>& Definitions = Result.Definitions;
+	TOffsetArray<TQueryHandle<FDefinition>>& Definitions = Result.Definitions;
 	for (const TQueryHandle<FDefinition>& Definition : Found)
 	{
 		// TODO: the qualifier of the prototype of the definition (GetPrototypeDefinition, Scope.cpp:957): parametric classes
@@ -477,7 +480,7 @@ TArray<TQueryHandle<FDefinition>> FindRootDefinitions(IQueryContext& Context, co
 {
 	FResolvedDefinitions Result;
 	FindRootDefinitions(Context, Project, Project, Root, Name, FQualifier(), TQueryHandle<FDesugaredPackage>(), Result);
-	return MoveTemp(Result.Definitions);
+	return Result.Definitions.ToArray();
 }
 
 TArray<TQueryHandle<FDefinition>> FindProgramDefinitions(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const uLang::CUTF8String& Name)
@@ -497,7 +500,7 @@ TArray<TQueryHandle<FDefinition>> FindModuleDefinitions(IQueryContext& Context, 
 	const bool bReadsProject = !Qualifier.IsUnspecified() || !ContextPackage.Identity.IsZero();
 	const TQueryHandle<FDesugaredProject> Project = bReadsProject ? Module.Get()->Project : TQueryHandle<FDesugaredProject>();
 	FindModuleDefinitions(Context, Project, Module, Name, Qualifier, ContextPackage, Result);
-	return MoveTemp(Result.Definitions);
+	return Result.Definitions.ToArray();
 }
 
 // What the enumeration or union that Type defines has of Name: its enumerators or variants (CEnumeration and CUnion have no
@@ -513,7 +516,7 @@ static TArray<TQueryHandle<FDefinition>> FindTypeMemberDefinitions(IQueryContext
 
 	FResolvedDefinitions Result;
 	FindDefinitions(Context, Project, Found, Qualifier, ContextPackage, Result);
-	return MoveTemp(Result.Definitions);
+	return Result.Definitions.ToArray();
 }
 
 void ScopeDefinitionsQuery(IQueryContext& Context, TOutputHandle<FResolvedDefinitions> OutHandle, TQueryHandle<FScope> ScopeHandle, uLang::CUTF8String Name, FQualifier Qualifier,
@@ -830,7 +833,7 @@ bool HasSelf(const TQueryHandle<FScope>& Scope)
 static TArray<TQueryHandle<FDefinition>> FindNameDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
 {
 	// Copied: the filters drop from it. The lookup is made for the scope's package, as _Context._Package (LSA:14805).
-	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions;
+	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions.ToArray();
 	if (HasSelf(Scope))
 	{
 		// As the second ResolveDefinition of AnalyzeIdentifier, where _Context._Self is set (LSA:14949-14954): the extension
@@ -1323,7 +1326,7 @@ FIdentifierLookup LookupNameWithNoAccessFilter(IQueryContext& Context, const TQu
 	if (Lookup.Kind == EIdentifierLookupKind::Scope)
 	{
 		// Copied: the filter drops from it
-		TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions;
+		TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions.ToArray();
 		FilterByPackageVisibility(Context, Scope, Definitions);
 		if (Definitions.Num() > 1)
 		{
@@ -1410,7 +1413,7 @@ static bool IsNominalType(ETypeKind Kind)
 }
 
 bool ResolveQualifierDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier,
-	const TArray<TQueryHandle<FDefinition>>& Definitions, TQueryHandle<FDefinition>& OutDefinition, FGlitchList* Glitches)
+	TConstArrayView<TQueryHandle<FDefinition>> Definitions, TQueryHandle<FDefinition>& OutDefinition, FGlitchList* Glitches)
 {
 	OutDefinition = TQueryHandle<FDefinition>();
 

@@ -38,6 +38,7 @@
 #include "Compiler/UsingAnalysis.h"
 #include "Compiler/UsingQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Count.h"
@@ -61,50 +62,52 @@
 // The names AnalyzeIdentifier and what it calls take by name
 struct FIdentifierWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `true`, `false`, `Self`
-	uLang::CUTF8String True;
-	uLang::CUTF8String False;
-	uLang::CUTF8String Self;
+	FOffsetString True;
+	FOffsetString False;
+	FOffsetString Self;
 
 	// The names AnalyzeIdentifier takes before any lookup that are not analyzed yet, and as a qualifier `super`
-	TArray<uLang::CUTF8String> NotHandled;
+	TOffsetArray<FOffsetString> NotHandled;
 
 	// `local`, which is not analyzed as a name
-	uLang::CUTF8String Local;
+	FOffsetString Local;
 
 	// `super`, as the qualifier `(super:)`
-	uLang::CUTF8String Super;
+	FOffsetString Super;
 
 	// `Length`, the member of an array and of a map (_FieldNameLength)
-	uLang::CUTF8String Length;
+	FOffsetString Length;
 
 	// What the name of a function the legacy analyzer makes in a class starts with (TrySynthesizePropertyChangedInterfaceVarOnChangeHooks)
-	uLang::CUTF8String PropertyHookPrefix;
+	FOffsetString PropertyHookPrefix;
 
 	// `InitializerSelf`, the built-in function (_InitializerSelf)
-	uLang::CUTF8String InitializerSelf;
+	FOffsetString InitializerSelf;
 
 	// The innate macros, by the upload version that has each
 	FMacroWords MacroWords;
 
 	// The module of the built-in functions, and the functions `.Length` of an array and of a map call
-	uLang::CUTF8String VersePath;
-	uLang::CUTF8String ArrayLengthOp;
-	uLang::CUTF8String MapLengthOp;
+	FOffsetString VersePath;
+	FOffsetString ArrayLengthOp;
+	FOffsetString MapLengthOp;
 
 	// `type`, an innate macro only where it is called as one
-	uLang::CUTF8String Type;
+	FOffsetString Type;
 
 	// The Verse version from which `local` is a qualifier
 	uint32 LocalVersion = 0;
 
 	// What the name of such a function ends with
-	uLang::CUTF8String PropertyHookSuffix;
+	FOffsetString PropertyHookSuffix;
 
 	// The module and the names of the classes of an editable field (CSemanticProgram::_editable, _editable_non_concrete)
-	uLang::CUTF8String EditableModulePath;
-	uLang::CUTF8String EditableClassName;
-	uLang::CUTF8String EditableNonConcreteClassName;
+	FOffsetString EditableModulePath;
+	FOffsetString EditableClassName;
+	FOffsetString EditableNonConcreteClassName;
 };
 NESS_REFLECT_STRUCT(, FIdentifierWords, void, True, False, Self, NotHandled, Local, Super, Length, PropertyHookPrefix, InitializerSelf, MacroWords, VersePath, ArrayLengthOp, MapLengthOp, Type, LocalVersion, PropertyHookSuffix,
 	EditableModulePath, EditableClassName, EditableNonConcreteClassName);
@@ -426,7 +429,7 @@ static bool AnalyzeMemberInitializer(FExpressionAnalysis& Analysis, const FIdent
 	// The editor writes @editable fields through serialization after default values are computed, so even a <final>
 	// @editable field's value is not stable per instance. The classes may not be in the compile.
 	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
-	for (const uLang::CUTF8String* ClassName : {&Words.EditableClassName, &Words.EditableNonConcreteClassName})
+	for (const FOffsetString* ClassName : {&Words.EditableClassName, &Words.EditableNonConcreteClassName})
 	{
 		TQueryHandle<FDefinition> EditableClass;
 		if (!FindEditableClass(Analysis, *ClassName, EditableClass))
@@ -1614,7 +1617,7 @@ static TArray<TQueryHandle<FDefinition>> GetFoundDefinitions(const FIdentifierLo
 		}
 		else if (Lookup.Resolved.Kind == EResolvedKind::MoreThanOne)
 		{
-			Definitions = Lookup.Resolved.Definitions;
+			Definitions = Lookup.Resolved.Definitions.ToArray();
 		}
 	}
 	return Definitions;
@@ -2870,7 +2873,7 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 			return false;
 		}
 		const TQueryHandle<FScope> ClassScope = Context.Execute(ScopeQuery, MakeClassScopeKey(Class));
-		Definitions = Context.Execute(ScopeDefinitionsQuery, ClassScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions;
+		Definitions = Context.Execute(ScopeDefinitionsQuery, ClassScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions.ToArray();
 		if (Definitions.IsEmpty() && Name.ToStringView().StartsWith(Words.PropertyHookPrefix.ToStringView())
 			&& !HasNoPropertyChangedHook(Analysis, Class, Name, Words.PropertyHookPrefix, Words.PropertyHookSuffix))
 		{
@@ -2920,7 +2923,7 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		// As CEnumeration::FindTypeMember and CUnion::FindTypeMember: what the scope of the type has of the name. Constrain
 		// of the context's type to the type (LSA:14652) changes neither type.
 		const TQueryHandle<FScope> TypeScope = Context.Execute(ScopeQuery, !ContextEnumeration.IsNullOrEmpty() ? MakeEnumerationScopeKey(ContextEnumeration) : MakeUnionScopeKey(ContextUnion));
-		Definitions = Context.Execute(ScopeDefinitionsQuery, TypeScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions;
+		Definitions = Context.Execute(ScopeDefinitionsQuery, TypeScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions.ToArray();
 		EAccessNotHandled AccessNotHandled = EAccessNotHandled::None;
 		if (!Identifier._bAllowUnrestrictedAccess && !FilterMemberDefinitions(Context, Analysis.Scope, Definitions, AccessNotHandled))
 		{
@@ -3344,7 +3347,7 @@ static bool SetConstructorInvocation(FExpressionAnalysis& Analysis, int32 Node)
 	if (!Instantiated.IsEmpty())
 	{
 		// As Instantiate (LSA:23877-23893): of a function with type variables, with the flow types of the use for them
-		const TArray<TQueryHandle<FTypeVariableType>>& TypeVariables = Signature.PositiveType.Get()->TypeVariables;
+		const TConstArrayView<TQueryHandle<FTypeVariableType>> TypeVariables = Signature.PositiveType.Get()->TypeVariables;
 		if (TypeVariables.Num() != Instantiated.Num())
 		{
 			return false;

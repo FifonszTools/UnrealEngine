@@ -6,6 +6,7 @@
 #include "Compiler/GlitchRecord.h"
 #include "Compiler/ULangNessBindings.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -24,6 +25,8 @@ class IConsoleVariable;
 
 struct FBuildRecord
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bSucceeded = false;
 	int32 NumErrors = 0;
 	int32 NumWarnings = 0;
@@ -31,13 +34,15 @@ struct FBuildRecord
 	int32 NumSnippets = 0;
 
 	// Everything the build reported, in the order it was reported
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FBuildRecord, void, bSucceeded, NumErrors, NumWarnings, NumPackages, NumSnippets, Glitches);
 
 // The build-wide inputs of a build. Per-package settings are read from the project.
 struct FBuildSettings
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bTargetVerseVM = true;
 
 	// What verse.EnableUnions is, which the legacy compiler reads (AreVerseUnionsGloballyEnabled). Only on is supported.

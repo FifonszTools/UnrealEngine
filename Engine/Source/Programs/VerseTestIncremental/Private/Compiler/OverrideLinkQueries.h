@@ -8,6 +8,7 @@
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -45,6 +46,8 @@ NESS_REFLECT_ENUM(, EOverrideLinkKind, None, Overrides, NotHandled);
 
 struct FOverrideLink
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Member;
 
 	EOverrideLinkKind Kind = EOverrideLinkKind::None;
@@ -56,8 +59,10 @@ NESS_REFLECT_STRUCT(, FOverrideLink, void, Member, Kind, Overridden);
 
 struct FOverrideLinks
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Of each definition the class has of the name, in the order of the source
-	TArray<FOverrideLink> Links;
+	TOffsetArray<FOverrideLink> Links;
 };
 NESS_REFLECT_STRUCT(, FOverrideLinks, void, Links);
 
@@ -81,6 +86,8 @@ NESS_REFLECT_ENUM(, EOverrideCandidateKind, None, Overrides, NeedsTypes, Inherit
 
 struct FOverrideCandidate
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Member;
 
 	EOverrideCandidateKind Kind = EOverrideCandidateKind::None;
@@ -90,18 +97,20 @@ struct FOverrideCandidate
 
 	// Of what the class inherits of the name, those the member can access, in the order of the walk. None where that is
 	// not known: InheritedNeedsTypes and NotHandled.
-	TArray<TQueryHandle<FDefinition>> Accessible;
+	TOffsetArray<TQueryHandle<FDefinition>> Accessible;
 };
 NESS_REFLECT_STRUCT(, FOverrideCandidate, void, Member, Kind, Overridden, Accessible);
 
 struct FOverrideCandidates
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Of each definition the class has of the name, in the order of the source
-	TArray<FOverrideCandidate> Candidates;
+	TOffsetArray<FOverrideCandidate> Candidates;
 
 	// What the classes the class inherits from have of the name that its package sees, in the order of the walk, with none
 	// hidden. None where the walk is not handled.
-	TArray<TQueryHandle<FDefinition>> Visible;
+	TOffsetArray<TQueryHandle<FDefinition>> Visible;
 
 	// The walk is not handled: what the class inherits of the name is not known
 	bool bWalkNotHandled = false;

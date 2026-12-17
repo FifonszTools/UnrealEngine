@@ -17,6 +17,7 @@
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/UnionQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Sort.h"
@@ -80,9 +81,11 @@ static constexpr uint32 GTypeRelationsVersion = 27;
 
 struct FTypeRelationWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The module and the name of the agent class (CSemanticProgram::_agent_class)
-	uLang::CUTF8String AgentModulePath;
-	uLang::CUTF8String AgentClassName;
+	FOffsetString AgentModulePath;
+	FOffsetString AgentClassName;
 };
 NESS_REFLECT_STRUCT(, FTypeRelationWords, void, AgentModulePath, AgentClassName);
 
@@ -657,7 +660,7 @@ const FNamedType& AsNamedType(const TQueryHandle<FType>& Type)
 // As CTupleType::ElementsWithSortedNames. The order of the names is that of their text: any one order of both tuples will do.
 FElements ElementsWithSortedNames(const FTupleType& Tuple)
 {
-	FElements Elements(Tuple.Elements);
+	FElements Elements(TConstArrayView<TQueryHandle<FType>>(Tuple.Elements));
 	Algo::Sort(MakeArrayView(Elements).RightChop(Tuple.FirstNamedIndex), [](const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
 	{
 		return AsNamedType(Type1).Name < AsNamedType(Type2).Name;

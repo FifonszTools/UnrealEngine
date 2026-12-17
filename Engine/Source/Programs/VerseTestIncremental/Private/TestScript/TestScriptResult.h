@@ -7,6 +7,7 @@
 #include "Compiler/IdentifierLine.h"
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/OffsetPtr.h"
 
 #include "Containers/Array.h"
 #include "HAL/Platform.h"
@@ -36,7 +37,9 @@ const char* ToString(EAssertOverrideReason Reason);
 // What one assert of a test script did. The Legacy runner and the query runner both record it.
 struct FTestAssertResult
 {
-	uLang::CUTF8String Macro;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Macro;
 
 	// Where the macro starts
 	uint32 Row = 0;
@@ -45,10 +48,10 @@ struct FTestAssertResult
 	bool bPassed = false;
 
 	// What the code under test reported
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	// assert_roundtrip: the clause as printed
-	uLang::CUTF8String Printed;
+	FOffsetString Printed;
 
 	// The query runner's: the reason of the entry of the override file that replaces the assert's line
 	EAssertOverrideReason Override = EAssertOverrideReason::None;
@@ -58,34 +61,36 @@ struct FTestAssertResult
 
 	// The query runner's, of an assert with a `phase` or `decided` entry that does not pass: the glitches whose codes the
 	// new line does not list, a code it lists counted as often as it lists it
-	TArray<FGlitchRecord> Unlisted;
+	TOffsetArray<FGlitchRecord> Unlisted;
 
 	// Of an assert_valid that built: the kinds of use its build tracked, by the runner's names of the metadata
-	TArray<uLang::CUTF8String> Uses;
+	TOffsetArray<FOffsetString> Uses;
 
 	// Of an assert_valid that built: the runner's errors of the kinds of use its arguments expect otherwise. It fails with one.
-	TArray<uLang::CUTF8String> Errors;
+	TOffsetArray<FOffsetString> Errors;
 
 	// The query runner's, of an assert_valid and an assert_semantic_error: the checks of the body that are not made
 	// (FSnippetGlitches::NotHandled). Whether the assert passes is not changed by one.
-	TArray<uLang::CUTF8String> NotHandled;
+	TOffsetArray<FOffsetString> NotHandled;
 
 	// The query runner's, of an assert with a `phase` or `decided` entry: the head of the line the script has and that of the
 	// line the entry replaces it with, "assert_valid -> assert_semantic_error(3588)"
-	uLang::CUTF8String OverrideChange;
+	FOffsetString OverrideChange;
 };
 NESS_REFLECT_STRUCT(, FTestAssertResult, void, Macro, Row, Column, bPassed, Glitches, Printed, Override, bOverrideMovesBody, Unlisted, Uses, Errors, NotHandled, OverrideChange);
 
 // The identifier dump of the body of one assert_valid or assert_semantic_error
 struct FTestBodyIdentifiers
 {
-	uLang::CUTF8String Macro;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Macro;
 
 	// Where the macro starts
 	uint32 Row = 0;
 	uint32 Column = 0;
 
-	TArray<FIdentifierLine> Lines;
+	TOffsetArray<FIdentifierLine> Lines;
 
 	// The Legacy runner's: its build of the body reported an error
 	bool bHasErrors = false;
@@ -94,18 +99,20 @@ NESS_REFLECT_STRUCT(, FTestBodyIdentifiers, void, Macro, Row, Column, Lines, bHa
 
 struct FTestScriptResult
 {
-	uLang::CUTF8String Path;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Path;
 
 	// What the script itself reported, outside its asserts
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	// The query runner's: each entry of the override file for the script that does not fit it
-	TArray<FGlitchRecord> OverrideGlitches;
+	TOffsetArray<FGlitchRecord> OverrideGlitches;
 
 	// In the order they ran
-	TArray<FTestAssertResult> Asserts;
+	TOffsetArray<FTestAssertResult> Asserts;
 
 	// The bodies whose identifiers were dumped, in the order they ran. None unless the run asks for them.
-	TArray<FTestBodyIdentifiers> Bodies;
+	TOffsetArray<FTestBodyIdentifiers> Bodies;
 };
 NESS_REFLECT_STRUCT(, FTestScriptResult, void, Path, Glitches, OverrideGlitches, Asserts, Bodies);

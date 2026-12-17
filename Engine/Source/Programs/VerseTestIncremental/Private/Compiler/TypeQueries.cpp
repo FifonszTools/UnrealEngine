@@ -961,7 +961,7 @@ static void AppendParameterListCode(IQueryContext& Context, uLang::CUTF8StringBu
 	TArray<TQueryHandle<FType>> ParamTypes;
 	if (const FTupleType* Tuple = GetNormalType(Function.ParamsType).Get()->As<FTupleType>())
 	{
-		ParamTypes = Tuple->Elements;
+		ParamTypes = Tuple->Elements.ToArray();
 	}
 	else
 	{
@@ -1079,7 +1079,7 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 		uLang::CUTF8StringBuilder Code;
 		Code.Append(bNeedsParentheses ? "(" : "");
 		Code.Append("?");
-		Code.Append(Named.Name);
+		Code.Append(Named.Name.ToStringView());
 		Code.Append(":");
 		Code.Append(AsCodeRecursive(Context, Named.ValueType, ETypeSyntaxPrecedence::Definition, bLinkable, Flag));
 		Code.Append(Named.bHasValue ? " = ..." : "");
@@ -1107,7 +1107,7 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 
 		// The class of a parametric type: the function and what its explicit type parameters are, as "c(int)"
 		uLang::CUTF8StringBuilder Builder;
-		Builder.Append(Flag == ETypeStringFlag::Qualified ? GetQualifiedName(*Class.Definition.Declaration.Get()) : Class.Definition.Declaration.Get()->Name);
+		Builder.Append(Flag == ETypeStringFlag::Qualified ? GetQualifiedName(*Class.Definition.Declaration.Get()) : uLang::CUTF8String(Class.Definition.Declaration.Get()->Name));
 		Builder.Append('(');
 		const char* Separator = "";
 		for (const FTypeVariableSubstitution& Substitution : Class.TypeVariableSubstitutions)
@@ -1291,7 +1291,7 @@ static TArray<TQueryHandle<FType>> AsParamTypes(const TQueryHandle<FType>& Type)
 {
 	if (const FTupleType* TupleType = GetNormalType(Type).Get()->As<FTupleType>())
 	{
-		return TupleType->Elements;
+		return TupleType->Elements.ToArray();
 	}
 	return {Type};
 }
@@ -1437,7 +1437,7 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 	case ETypeKind::Tuple:
 	{
 		const FTupleType& Tuple = *Type.As<FTupleType>();
-		TArray<TQueryHandle<FType>> Elements = Tuple.Elements;
+		TArray<TQueryHandle<FType>> Elements = Tuple.Elements.ToArray();
 		if (bSortNamedElements)
 		{
 			Algo::StableSort(MakeArrayView(Elements).RightChop(Tuple.FirstNamedIndex), [](const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)

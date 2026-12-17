@@ -6,6 +6,7 @@
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -115,36 +116,38 @@ static constexpr uint32 GDefinitionOrdinalQueryVersion = 3;
 // The words of the language that decide what a member declares
 struct FDeclarationWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A call of one of these is a type: `subtype`, `tuple`
-	TArray<uLang::CUTF8String> TypeCalls;
+	TOffsetArray<FOffsetString> TypeCalls;
 
 	// A call of one of these is a type unless a definition of that name is in scope: the `castable_subtype` family
-	TArray<uLang::CUTF8String> TypeUnlessDefinedCalls;
+	TOffsetArray<FOffsetString> TypeUnlessDefinedCalls;
 
 	// `generator`
-	uLang::CUTF8String GeneratorCall;
+	FOffsetString GeneratorCall;
 
 	// `import`
-	uLang::CUTF8String ImportCall;
+	FOffsetString ImportCall;
 
 	// A macro of one of these is a type: `class`, `struct` and the like
-	TArray<uLang::CUTF8String> TypeMacros;
+	TOffsetArray<FOffsetString> TypeMacros;
 
 	// `module`
-	uLang::CUTF8String ModuleMacro;
+	FOffsetString ModuleMacro;
 
 	// The macros of TypeMacros that take `Macro{}` or `Macro(){}`, and those that take `Macro{}` alone as `module` does
-	TArray<uLang::CUTF8String> TwoClauseTypeMacros;
-	TArray<uLang::CUTF8String> OneClauseTypeMacros;
+	TOffsetArray<FOffsetString> TwoClauseTypeMacros;
+	TOffsetArray<FOffsetString> OneClauseTypeMacros;
 
 	// `using`
-	uLang::CUTF8String UsingMacro;
+	FOffsetString UsingMacro;
 
 	// `block`
-	uLang::CUTF8String BlockMacro;
+	FOffsetString BlockMacro;
 
 	// `assert keep`
-	uLang::CUTF8String AssertKeepMacro;
+	FOffsetString AssertKeepMacro;
 };
 NESS_REFLECT_STRUCT(, FDeclarationWords, void, TypeCalls, TypeUnlessDefinedCalls, GeneratorCall, ImportCall, TypeMacros, ModuleMacro, TwoClauseTypeMacros, OneClauseTypeMacros,
 	UsingMacro, BlockMacro, AssertKeepMacro);
@@ -277,13 +280,13 @@ FOperatorNames MakeOperatorNames()
 // As IsReservedOperatorSymbol (LegacySemanticAnalyzer.cpp:24344-24365)
 bool IsReservedOperatorSymbol(const FOperatorNames& Names, const uLang::CUTF8StringView& Name)
 {
-	const auto IsOpName = [&Names, &Name](const uLang::CUTF8String& Prefix)
+	const auto IsOpName = [&Names, &Name](const FOffsetString& Prefix)
 	{
 		return Name.StartsWith(Prefix.ToStringView()) && Name.EndsWith(Names.OpNameSuffix.ToStringView());
 	};
-	const auto IsOneOf = [&Name](const TArray<uLang::CUTF8String>& Listed)
+	const auto IsOneOf = [&Name](TConstArrayView<FOffsetString> Listed)
 	{
-		return Listed.ContainsByPredicate([&Name](const uLang::CUTF8String& Word) { return Word.ToStringView() == Name; });
+		return Listed.ContainsByPredicate([&Name](const FOffsetString& Word) { return Word.ToStringView() == Name; });
 	};
 
 	if (IsOpName(Names.OperatorOpNamePrefix))
@@ -501,7 +504,7 @@ const VerseInc::CExprMacroCall* GetTypeMacroCall(const FDefinition& Declaration)
 
 namespace VerseInc
 {
-static bool IsPlainIdentifier(const CExpressionBase& Expression, const ::TArray<uLang::CUTF8String>& Words)
+static bool IsPlainIdentifier(const CExpressionBase& Expression, TConstArrayView<FOffsetString> Words)
 {
 	for (const uLang::CUTF8String& Word : Words)
 	{
@@ -637,7 +640,7 @@ void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWord
 			{
 				// An extension method, which the legacy analyzer rewrites to operator'.Name'(Lhs, Rhs)
 				Declaration.Name = MakeExtensionFieldOpName(Identifier->_Symbol.GetText());
-				if (IsTooLongSymbol(Declaration.Name))
+				if (IsTooLongSymbol(Declaration.Name.ToStringView()))
 				{
 					// As VerifyAddSymbol (LSA:22951-22952). The name is not cut to what a symbol holds.
 					Report(*Identifier, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
@@ -1043,7 +1046,7 @@ void DefinitionOrdinalQuery(IQueryContext& Context, TOutputHandle<FDefinitionOrd
 	}
 
 	FDefinitionOrdinal Ordinal;
-	const TArray<TQueryHandle<FDesugaredMember>>& Members = Snippet.Get()->Snippet.Get()->Members;
+	const TConstArrayView<TQueryHandle<FDesugaredMember>> Members = Snippet.Get()->Snippet.Get()->Members;
 	Ordinal.Member = Members.IndexOfByKey(Declaration.Node.Member);
 	Ordinal.Node = Declaration.Node.Member.Get()->Ast.FindNodeIndex(Declaration.Node.Id);
 	check(Ordinal.Member != INDEX_NONE && Ordinal.Node != INDEX_NONE);
@@ -1174,7 +1177,7 @@ struct FTypePositionDefinitions
 	IQueryContext& Context;
 	const SAstNodeRef& Member;
 	const TLazyQueryHandle<FScope>& Scope;
-	TArray<TQueryHandle<FDefinition>>& Declarations;
+	TOffsetArray<TQueryHandle<FDefinition>>& Declarations;
 
 	// Of Definition, a member or one that is written in a type of one, whose declaration is of Kind
 	void AddOfDefinition(const VerseInc::CExprDefinition& Definition, EDeclarationKind Kind)
@@ -1296,7 +1299,7 @@ struct FTypePositionDefinitions
 };
 
 // Adds the declaration of Member, a member of a snippet or of the body of a `module{..}`, and then those written in its types
-void AddMemberDeclarations(IQueryContext& Context, const SAstNodeRef& Member, const TLazyQueryHandle<FScope>& Scope, TArray<TQueryHandle<FDefinition>>& Declarations)
+void AddMemberDeclarations(IQueryContext& Context, const SAstNodeRef& Member, const TLazyQueryHandle<FScope>& Scope, TOffsetArray<TQueryHandle<FDefinition>>& Declarations)
 {
 	const TQueryHandle<FDefinition> Declaration = Context.Execute(DefinitionQuery, Member, Scope, EDefinitionSite::Member);
 	Declarations.Add(Declaration);
@@ -1336,7 +1339,7 @@ void SnippetDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetDecl
 }
 
 // Index of the first member whose name is not less than Name. Algo::LowerBound is ambiguous on uLang types.
-static int32 FindMemberIndex(const TArray<FModuleMember>& Members, const uLang::CUTF8String& Name)
+static int32 FindMemberIndex(TConstArrayView<FModuleMember> Members, const uLang::CUTF8String& Name)
 {
 	int32 Index = 0;
 	for (int32 End = Members.Num(); Index < End;)
@@ -1354,7 +1357,7 @@ static int32 FindMemberIndex(const TArray<FModuleMember>& Members, const uLang::
 	return Index;
 }
 
-static FModuleMember& FindOrAddMember(TArray<FModuleMember>& Members, const uLang::CUTF8String& Name)
+static FModuleMember& FindOrAddMember(TOffsetArray<FModuleMember>& Members, const uLang::CUTF8String& Name)
 {
 	const int32 Index = FindMemberIndex(Members, Name);
 	if (!Members.IsValidIndex(Index) || Members[Index].Name != Name)
@@ -1409,7 +1412,7 @@ void ModuleBodyDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetD
 
 TArray<TQueryHandle<FDefinition>> GetDeclarationsWithBodies(IQueryContext& Context, const TQueryHandle<FSnippetDeclarations>& Declarations)
 {
-	const TArray<TQueryHandle<FDefinition>>& Members = Declarations.Get()->Declarations;
+	const TConstArrayView<TQueryHandle<FDefinition>> Members = Declarations.Get()->Declarations;
 
 	// The body of each module, null for a declaration that is none
 	TArray<TQueryHandle<FSnippetDeclarations>> Bodies;
@@ -1478,7 +1481,7 @@ static SAstNodeRef FindScopeDeclaration(IQueryContext& Context, const TQueryHand
 
 	// The innermost: one written in another follows it
 	const TLazyQueryHandle<FScope> LazyScope(Scope);
-	TArray<TQueryHandle<FDefinition>> Declarations;
+	TOffsetArray<TQueryHandle<FDefinition>> Declarations;
 	FTypePositionDefinitions{Context, Member, LazyScope, Declarations}.AddOfMember(*MemberNode, Context.Execute(DefinitionQuery, Member, LazyScope, EDefinitionSite::Member).Get()->Kind);
 	SAstNodeRef Result = Member;
 	for (const TQueryHandle<FDefinition>& Declaration : Declarations)
@@ -1512,7 +1515,7 @@ bool IsDeclarationInType(IQueryContext& Context, const TQueryHandle<FScope>& Sco
 		return false;
 	}
 	const TLazyQueryHandle<FScope> LazyScope(Scope);
-	TArray<TQueryHandle<FDefinition>> Declarations;
+	TOffsetArray<TQueryHandle<FDefinition>> Declarations;
 	FTypePositionDefinitions{Context, Member, LazyScope, Declarations}.AddOfMember(*MemberNode, Context.Execute(DefinitionQuery, Member, LazyScope, EDefinitionSite::Member).Get()->Kind);
 	return Declarations.ContainsByPredicate([DefinitionNode](const TQueryHandle<FDefinition>& Declaration) { return Declaration.Get()->Node.Get() == DefinitionNode; });
 }
@@ -1654,7 +1657,7 @@ void FunctionMemberQuery(IQueryContext& Context, TOutputHandle<FFunctionMembers>
 }
 
 // Adds each named declaration of a package with the upload version to its name
-static void AddDeclarations(const TQueryHandle<FSnippetDeclarations>& Declarations, uint32 UploadedAtFNVersion, TArray<FModuleMember>& Members)
+static void AddDeclarations(const TQueryHandle<FSnippetDeclarations>& Declarations, uint32 UploadedAtFNVersion, TOffsetArray<FModuleMember>& Members)
 {
 	for (const TQueryHandle<FDefinition>& Declaration : Declarations.Get()->Declarations)
 	{

@@ -32,6 +32,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/StableSort.h"
@@ -215,25 +216,27 @@ static constexpr uint32 GIdentifierDumpQueryVersion = 115;
 
 struct FIdentifierDumpWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `using`
-	uLang::CUTF8String UsingMacro;
+	FOffsetString UsingMacro;
 
 	// `class`, `interface`: the macros whose super types are analyzed
-	TArray<uLang::CUTF8String> SuperTypeMacros;
+	TOffsetArray<FOffsetString> SuperTypeMacros;
 
 	// `struct`, `enum`, `union`, `module`, `scoped`, `type`
-	uLang::CUTF8String StructMacro;
-	uLang::CUTF8String EnumMacro;
-	uLang::CUTF8String UnionMacro;
-	uLang::CUTF8String ModuleMacro;
-	uLang::CUTF8String ScopedMacro;
-	uLang::CUTF8String TypeMacro;
+	FOffsetString StructMacro;
+	FOffsetString EnumMacro;
+	FOffsetString UnionMacro;
+	FOffsetString ModuleMacro;
+	FOffsetString ScopedMacro;
+	FOffsetString TypeMacro;
 
 	// `import`
-	uLang::CUTF8String ImportCall;
+	FOffsetString ImportCall;
 
 	// `for`
-	uLang::CUTF8String ForMacro;
+	FOffsetString ForMacro;
 
 	FMacroWords MacroWords;
 };
@@ -420,17 +423,17 @@ FIdentifierLine MakeExpressionLine(const VerseLegacy::Verse::Vst::Node& VstNode)
 	return Line;
 }
 
-const char* SkipDefinitionKind(const uLang::CUTF8String& Definition)
+const char* SkipDefinitionKind(const char* Definition)
 {
-	const char* Name = std::strstr(Definition.AsCString(), " (");
-	return Name != nullptr ? Name + 1 : Definition.AsCString();
+	const char* Name = std::strstr(Definition, " (");
+	return Name != nullptr ? Name + 1 : Definition;
 }
 
 static bool IsSameDefinition(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution)
 {
 	if (Line.bKindNotStated)
 	{
-		return std::strcmp(SkipDefinitionKind(Line.Resolution), SkipDefinitionKind(LegacyResolution)) == 0;
+		return std::strcmp(SkipDefinitionKind(Line.Resolution.AsCString()), SkipDefinitionKind(LegacyResolution.AsCString())) == 0;
 	}
 	return Line.Resolution == LegacyResolution;
 }
@@ -582,7 +585,7 @@ static bool HoldsInstanceOfClass(const TQueryHandle<FType>& Handle, const TQuery
 		return false;
 	}
 	const auto Holds = [&ClassFunction](const TQueryHandle<FType>& Inner) { return HoldsInstanceOfClass(Inner, ClassFunction); };
-	const auto AnyHolds = [&Holds](const TArray<FTypeVariableSubstitution>& Substitutions)
+	const auto AnyHolds = [&Holds](TConstArrayView<FTypeVariableSubstitution> Substitutions)
 	{
 		return Substitutions.ContainsByPredicate([&Holds](const FTypeVariableSubstitution& Substitution) { return Holds(Substitution.NegativeType) || Holds(Substitution.PositiveType); });
 	};
@@ -784,7 +787,7 @@ struct FIdentifierWalk
 	// The member is a `module{..}` definition that gives its module a part: each member of its body is walked as a member of its own
 	bool bModulePart = false;
 
-	TArray<FIdentifierLine>& Lines;
+	TOffsetArray<FIdentifierLine>& Lines;
 
 	// The reason nothing under what is walked now is resolved by a query, None where one may be
 	EIdentifierNotHandled Forced = EIdentifierNotHandled::None;
@@ -1535,7 +1538,7 @@ struct FIdentifierWalk
 				return nullptr;
 			}
 			const uint64 Id = MakeAstNodeRef(Root, Expression).Id.Hash;
-			for (const TArray<FDefinitionAttribute>* List : {&Analyzed->Attributes, &Analyzed->MacroAttributes, &Analyzed->VarAttributes, &Analyzed->MovedAttributes})
+			for (const TOffsetArray<FDefinitionAttribute>* List : {&Analyzed->Attributes, &Analyzed->MacroAttributes, &Analyzed->VarAttributes, &Analyzed->MovedAttributes})
 			{
 				if (const FDefinitionAttribute* Found = List->FindByPredicate([Id](const FDefinitionAttribute& Candidate) { return Candidate.Node.Hash == Id; }))
 				{
@@ -2380,7 +2383,7 @@ struct FIdentifierWalk
 			if (const int32* LastDepth = LastDepthOfLine.Find(LineIndex))
 			{
 				const int32 Down = ValueNode.Depth - *LastDepth;
-				Chain.Append(Lines[LineIndex].Resolution);
+				Chain.Append(Lines[LineIndex].Resolution.ToStringView());
 				Chain.Append(' ');
 				for (int32 Level = 0; Level < FMath::Max(FMath::Abs(Down), 1); ++Level)
 				{

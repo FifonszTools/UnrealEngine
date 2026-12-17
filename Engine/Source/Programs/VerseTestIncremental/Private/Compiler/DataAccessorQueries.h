@@ -6,6 +6,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -32,6 +33,8 @@ NESS_REFLECT_ENUM(, EDataAccessorsKind, NotHandled, None, Invalid, Valid);
 // An entry of SClassVarAccessorFunctions::Getters, Setters or Removers
 struct FDataAccessor
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	int32 NumParams = 0;
 	TQueryHandle<FDefinition> Function;
 };
@@ -40,16 +43,18 @@ NESS_REFLECT_STRUCT(, FDataAccessor, void, NumParams, Function);
 // As CDataDefinition::_OptionalAccessors
 struct FDataAccessors
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EDataAccessorsKind Kind = EDataAccessorsKind::NotHandled;
 
 	// Where Valid: in the order the legacy compiler's maps have them
-	TArray<FDataAccessor> Getters;
-	TArray<FDataAccessor> Setters;
-	TArray<FDataAccessor> Removers;
+	TOffsetArray<FDataAccessor> Getters;
+	TOffsetArray<FDataAccessor> Setters;
+	TOffsetArray<FDataAccessor> Removers;
 
 	// Where Valid or Invalid: the functions CheckAccessors marks with _bIsAccessorOfSomeClassVar, each the getter, the
 	// setter or the remover of the number of parameters a level of the type requires
-	TArray<TQueryHandle<FDefinition>> ClassVarAccessors;
+	TOffsetArray<TQueryHandle<FDefinition>> ClassVarAccessors;
 };
 NESS_REFLECT_STRUCT(, FDataAccessors, void, Kind, Getters, Setters, Removers, ClassVarAccessors);
 
@@ -66,6 +71,8 @@ EDataAccessorsKind GetDataAccessorsKind(IQueryContext& Context, const TQueryHand
 // A data member of a class, struct or interface that has a call among the specifiers of its name
 struct FAccessorVar
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The definition of the class: of the class of a parametric type the function's
 	TQueryHandle<FDefinition> Class;
 	TQueryHandle<FDefinition> Var;
@@ -74,8 +81,10 @@ NESS_REFLECT_STRUCT(, FAccessorVar, void, Class, Var);
 
 struct FProjectAccessorVars
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order of the modules of the project, and of one class in the order of its source
-	TArray<FAccessorVar> Vars;
+	TOffsetArray<FAccessorVar> Vars;
 };
 NESS_REFLECT_STRUCT(, FProjectAccessorVars, void, Vars);
 
@@ -94,6 +103,8 @@ NESS_REFLECT_ENUM(, EAccessorOfClassVar, NotHandled, No, Yes);
 
 struct FAccessorOfClassVar
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EAccessorOfClassVar Kind = EAccessorOfClassVar::NotHandled;
 };
 NESS_REFLECT_STRUCT(, FAccessorOfClassVar, void, Kind);

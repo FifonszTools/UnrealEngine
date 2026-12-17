@@ -29,6 +29,7 @@
 #include "Compiler/UnknownIdentifierAnalysis.h"
 #include "Compiler/UsingQueries.h"
 #include "Compiler/WhereAnalysis.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Count.h"
@@ -269,24 +270,26 @@ static constexpr uint32 GTypeExpressionQueryVersion = 134;
 
 struct FTypeExpressionWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The callee of a tuple type
-	uLang::CUTF8String TupleCall;
+	FOffsetString TupleCall;
 
 	// The name of the class of `<intrinsic>`
-	uLang::CUTF8String IntrinsicClass;
+	FOffsetString IntrinsicClass;
 
 	// The names AnalyzeIdentifier takes before any lookup
-	TArray<uLang::CUTF8String> ReservedNames;
+	TOffsetArray<FOffsetString> ReservedNames;
 
 	// The names of operators that are reserved (IsReservedOperatorSymbol)
 	FOperatorNames Operators;
 
 	// `Self`, and `Inf` of the built-in definitions
-	uLang::CUTF8String SelfName;
-	uLang::CUTF8String InfName;
+	FOffsetString SelfName;
+	FOffsetString InfName;
 
 	// `local`, from the Verse version LocalVersion on
-	uLang::CUTF8String LocalName;
+	FOffsetString LocalName;
 	uint32 LocalVersion = 0;
 };
 NESS_REFLECT_STRUCT(, FTypeExpressionWords, void, TupleCall, IntrinsicClass, ReservedNames, Operators, SelfName, InfName, LocalName, LocalVersion);
@@ -320,20 +323,22 @@ static FTypeExpressionWords MakeTypeExpressionWords()
 
 struct FTypeFormerWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The callees of the types of types
-	uLang::CUTF8String SubtypeCall;
-	uLang::CUTF8String CastableSubtypeCall;
-	uLang::CUTF8String ConcreteSubtypeCall;
-	uLang::CUTF8String CastableConcreteSubtypeCall;
+	FOffsetString SubtypeCall;
+	FOffsetString CastableSubtypeCall;
+	FOffsetString ConcreteSubtypeCall;
+	FOffsetString CastableConcreteSubtypeCall;
 
 	// The callee of a generator type
-	uLang::CUTF8String GeneratorCall;
+	FOffsetString GeneratorCall;
 
 	// The name of the type macro
-	uLang::CUTF8String TypeMacro;
+	FOffsetString TypeMacro;
 
 	// The name of the function of `type{_(:int):int}`
-	uLang::CUTF8String Underscore;
+	FOffsetString Underscore;
 };
 NESS_REFLECT_STRUCT(, FTypeFormerWords, void, SubtypeCall, CastableSubtypeCall, ConcreteSubtypeCall, CastableConcreteSubtypeCall, GeneratorCall, TypeMacro, Underscore);
 
@@ -522,7 +527,7 @@ ERingUse GetRingUse(IQueryContext& Context, const TQueryHandle<FDesugaredProject
 		const EDeclarationKind Kind = Target.Get()->Kind;
 		if (HasTypeDependencies(Kind) && Kind != EDeclarationKind::Function && Kind != EDeclarationKind::Data && IsModuleOrSnippet(*Target.Get()->Scope.Get()))
 		{
-			const TArray<TQueryHandle<FDefinition>>& RingBodies = Context.Execute(TypeDependenciesQuery, Project, Target).Get()->RingBodies;
+			const TConstArrayView<TQueryHandle<FDefinition>> RingBodies = Context.Execute(TypeDependenciesQuery, Project, Target).Get()->RingBodies;
 			const bool bOfRing = RingBodies.ContainsByPredicate([&Scope](const TQueryHandle<FDefinition>& Body)
 				{ return Body.Get()->Node.Id.Hash == Scope.Root.Id.Hash && Body.Get()->Node.Member == Scope.Root.Member; });
 			if (bOfRing && !RingBodies.ContainsByPredicate([](const TQueryHandle<FDefinition>& Body) { return !HasParameters(*Body.Get()); }))
@@ -1505,7 +1510,7 @@ static void AnalyzeQualifiedUnknownIdentifier(IQueryContext& Context, const TQue
 // two or more, where a type is expected. OutDefinition: the one it then means; null where the identifier is an error,
 // which Result has. False if not handled.
 static bool ResolveTypeIdentifierToDefinitions(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope,
-	const VerseInc::CExprIdentifierUnresolved& Identifier, const TArray<TQueryHandle<FDefinition>>& FoundDefinitions, TQueryHandle<FDefinition>& OutDefinition, FTypeExpression& Result)
+	const VerseInc::CExprIdentifierUnresolved& Identifier, TConstArrayView<TQueryHandle<FDefinition>> FoundDefinitions, TQueryHandle<FDefinition>& OutDefinition, FTypeExpression& Result)
 {
 	OutDefinition = TQueryHandle<FDefinition>();
 	if (Identifier._bAllowUnrestrictedAccess || !HasVstNode(Identifier))
@@ -1514,7 +1519,7 @@ static bool ResolveTypeIdentifierToDefinitions(IQueryContext& Context, const TQu
 		return false;
 	}
 
-	TArray<TQueryHandle<FDefinition>> Definitions = FoundDefinitions;
+	TArray<TQueryHandle<FDefinition>> Definitions(FoundDefinitions);
 	TArray<EDefinitionKind> Kinds;
 	if (!GetSeveralDefinitionKinds(Context, Definitions, Kinds, true))
 	{
@@ -2445,7 +2450,7 @@ static bool HasUnknownBound(FFunctionState* Function, const TQueryHandle<FType>&
 	}
 
 	const auto Has = [Function](const TQueryHandle<FType>& Part) { return HasUnknownBound(Function, Part); };
-	const auto HaveArguments = [&Has](const TArray<FTypeVariableSubstitution>& Substitutions)
+	const auto HaveArguments = [&Has](TConstArrayView<FTypeVariableSubstitution> Substitutions)
 	{
 		return Substitutions.ContainsByPredicate([&Has](const FTypeVariableSubstitution& Substitution) { return Has(Substitution.NegativeType) || Has(Substitution.PositiveType); });
 	};
@@ -2591,7 +2596,7 @@ static bool MayHaveTypeVariable(FFunctionState* Function, const TQueryHandle<FTy
 		return true;
 	}
 
-	const auto MayArgumentsHave = [Function](const TArray<FTypeVariableSubstitution>& Substitutions)
+	const auto MayArgumentsHave = [Function](TConstArrayView<FTypeVariableSubstitution> Substitutions)
 	{
 		return Substitutions.ContainsByPredicate([Function](const FTypeVariableSubstitution& Substitution)
 		{
@@ -4186,7 +4191,7 @@ static bool IsWrittenWithNoParameter(const FDefinition& Function)
 // TODO: the arguments are analyzed here for their type and again by the call once its function is known, so calls of such
 // names nested in arguments double the work at each level
 static TQueryHandle<FDefinition> ResolveOverloadedTypeCallee(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope,
-	const VerseInc::CExprInvocation& Invocation, const TArray<TQueryHandle<FDefinition>>& Overloads, TArray<TQueryHandle<FDefinition>>& OutInProgress)
+	const VerseInc::CExprInvocation& Invocation, TConstArrayView<TQueryHandle<FDefinition>> Overloads, TArray<TQueryHandle<FDefinition>>& OutInProgress)
 {
 	// What the definition the expression is in names has each function of the name only where the name means functions
 	// alone (ProjectTypeDependenciesQuery), and GetRingUse is asked of what it names

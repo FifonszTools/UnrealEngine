@@ -55,7 +55,7 @@ static void RegisterUnionQueries(IQuerySession& Session)
 }
 static const FQueryRegistrar GUnionQueriesRegistrar(&RegisterUnionQueries);
 
-void AddUnionVariants(IQueryContext& Context, const TQueryHandle<FDefinition>& Type, const VerseInc::CExprMacroCall& UnionMacro, TArray<FTypeMember>& OutMembers)
+void AddUnionVariants(IQueryContext& Context, const TQueryHandle<FDefinition>& Type, const VerseInc::CExprMacroCall& UnionMacro, TOffsetArray<FTypeMember>& OutMembers)
 {
 	const TLazyQueryHandle<FScope> Scope(Context.Execute(ScopeQuery, MakeUnionScopeKey(Type)));
 
@@ -166,7 +166,7 @@ void UnionSpecifiersQuery(IQueryContext& Context, TOutputHandle<FUnionSpecifiers
 	Result.bUnion = true;
 
 	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
-	const TArray<FDefinitionAttribute>& EffectAttributes = Context.Execute(DefinitionAttributesQuery, Project, Union).Get()->MacroAttributes;
+	const TConstArrayView<FDefinitionAttribute> EffectAttributes = Context.Execute(DefinitionAttributesQuery, Project, Union).Get()->MacroAttributes;
 
 	// As the GetAccessLevelFromAttributes of the attributes of the macro's name once analyzed (LSA:7337-7343), in the scope
 	// the union is in, reported on the macro. The level is of nothing.
@@ -386,7 +386,7 @@ struct FUnionCheck
 		}
 
 		const uint32 UploadedAtFNVersion = GetUploadedAtFNVersion(*Declaration.Scope.Get());
-		const TArray<FTypeMember>& Members = Context.Execute(TypeMembersQuery, Union).Get()->Members;
+		const TConstArrayView<FTypeMember> Members = Context.Execute(TypeMembersQuery, Union).Get()->Members;
 		TArray<TQueryHandle<FUnionVariantType>> Variants;
 		Variants.Reserve(Members.Num());
 		for (const FTypeMember& Member : Members)

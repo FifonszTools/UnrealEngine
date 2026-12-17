@@ -12,6 +12,7 @@
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -28,10 +29,12 @@
 // The words of the macros of reactive programming, as _InnateMacros of the legacy analyzer
 struct FReactiveWords
 {
-	uLang::CUTF8String AwaitMacro;
-	uLang::CUTF8String BatchMacro;
-	uLang::CUTF8String UponMacro;
-	uLang::CUTF8String WhenMacro;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString AwaitMacro;
+	FOffsetString BatchMacro;
+	FOffsetString UponMacro;
+	FOffsetString WhenMacro;
 };
 NESS_REFLECT_STRUCT(, FReactiveWords, void, AwaitMacro, BatchMacro, UponMacro, WhenMacro);
 
@@ -116,7 +119,7 @@ EReactiveMacro GetReactiveMacro(IQueryContext& Context, const VerseInc::CExprMac
 	return EReactiveMacro::None;
 }
 
-const uLang::CUTF8String& GetReactiveMacroWord(IQueryContext& Context, EReactiveMacro Macro)
+const FOffsetString& GetReactiveMacroWord(IQueryContext& Context, EReactiveMacro Macro)
 {
 	const FReactiveWords& Words = *Context.GetQueryData<FReactiveWords>();
 	switch (Macro)

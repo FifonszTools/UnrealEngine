@@ -9,6 +9,7 @@
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -26,7 +27,9 @@
 // A member of a class, an enumerator, or a variant of a union
 struct FTypeMember
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 
 	// Made with the type's scope
 	TQueryHandle<FDefinition> Definition;
@@ -38,8 +41,10 @@ NESS_REFLECT_STRUCT(, FTypeMember, void, Name, Definition, bNotHandled);
 
 struct FTypeMembers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order of the source, which is the order the legacy compiler makes them in
-	TArray<FTypeMember> Members;
+	TOffsetArray<FTypeMember> Members;
 };
 NESS_REFLECT_STRUCT(, FTypeMembers, void, Members);
 
@@ -63,6 +68,8 @@ void TypeMemberQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHand
 // A super class or super interface of a class
 struct FSuperType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The definition of the class: of an instance of a parametric type its function's, whatever the arguments
 	TQueryHandle<FDefinition> Definition;
 
@@ -92,13 +99,15 @@ NESS_REFLECT_ENUM(, ESuperTypesKind, NoClass, NotHandled, Analyzed);
 // As CClass::_Superclass and _SuperInterfaces of the legacy compiler
 struct FSuperTypes
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	ESuperTypesKind Kind = ESuperTypesKind::NoClass;
 
 	// The definition is null if the class has none
 	FSuperType SuperClass;
 
 	// In the order they are written. One written twice is here twice.
-	TArray<FSuperType> SuperInterfaces;
+	TOffsetArray<FSuperType> SuperInterfaces;
 };
 NESS_REFLECT_STRUCT(, FSuperTypes, void, Kind, SuperClass, SuperInterfaces);
 
@@ -117,6 +126,8 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 // As CClass::SClassAtVersion of the legacy compiler
 struct FClassAtVersion
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The definition of the class: of an instance of a parametric type its function's, whatever the arguments
 	TQueryHandle<FDefinition> Class;
 
@@ -128,8 +139,10 @@ NESS_REFLECT_STRUCT(, FClassAtVersion, void, Class, AvailableAtVersion);
 // As CClass::SInheritanceClosure of the legacy compiler
 struct FInheritanceClosure
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The class, then each class and interface it inherits, once, by version: the class alone where one of them is bCyclic
-	TArray<FClassAtVersion> OriginalAndInherited;
+	TOffsetArray<FClassAtVersion> OriginalAndInherited;
 
 	// The class inherits from itself
 	bool bCyclic = false;
@@ -152,6 +165,8 @@ TConstArrayView<FClassAtVersion> GetInheritanceClosureAtVersion(const FInheritan
 // A definition a class has of a name, its own or one it inherits
 struct FClassDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Definition;
 
 	// The class it is a member of: its definition, of the class of a parametric type the function's
@@ -177,10 +192,12 @@ NESS_REFLECT_ENUM(, EClassDefinitionsKind, Found, SuperType, Member, Override);
 
 struct FClassDefinitions
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EClassDefinitionsKind Kind = EClassDefinitionsKind::Found;
 
 	// In the order of the walk. Of Override with nothing dropped, which is what no lookup finds. None of SuperType and Member.
-	TArray<FClassDefinition> Definitions;
+	TOffsetArray<FClassDefinition> Definitions;
 };
 NESS_REFLECT_STRUCT(, FClassDefinitions, void, Kind, Definitions);
 

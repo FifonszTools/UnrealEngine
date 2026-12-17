@@ -853,7 +853,7 @@ void OverrideCandidatesQuery(IQueryContext& Context, TOutputHandle<FOverrideCand
 		if (InheritsFrom(Context, Project, Class, Definition.Class) != ESubtype::Yes)
 		{
 			// TODO: a ring of classes, which the legacy compiler cuts at the class it validates first (LSA:6302-6325)
-			Result.Visible.Reset();
+			Result.Visible.Empty();
 			Result.bWalkNotHandled = true;
 			FinalizeAs(EOverrideCandidateKind::NotHandled);
 			return;

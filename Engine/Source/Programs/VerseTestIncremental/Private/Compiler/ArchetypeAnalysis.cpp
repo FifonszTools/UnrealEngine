@@ -142,7 +142,7 @@ void ArchetypeInstantiationMemberIndexQuery(IQueryContext& Context, TOutputHandl
 }
 
 // The name of a member of the source or of a built-in class
-static const uLang::CUTF8String& GetMemberName(const FDefinition& Member)
+static const FOffsetString& GetMemberName(const FDefinition& Member)
 {
 	return IsBuiltIn(Member) ? Member.BuiltIn.Get()->Name : Member.Name;
 }
@@ -186,7 +186,7 @@ static bool Report(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBas
 }
 
 // As AsNameCString of the class Class is: of the class of a parametric type, the name of its function with its parameters
-static const uLang::CUTF8String& GetClassName(const FClassType& Class)
+static const FOffsetString& GetClassName(const FClassType& Class)
 {
 	if (Class.Definition.Declaration.Identity.IsZero())
 	{
@@ -256,7 +256,7 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	}
 
 	// Find the data member named by the LHS of the definition
-	const uLang::CUTF8String& ClassName = GetClassName(*Class.Type.Get()->As<FClassType>());
+	const FOffsetString& ClassName = GetClassName(*Class.Type.Get()->As<FClassType>());
 	const int32 MemberIndex = FindByName(Class.DataMemberIndex, Identifier._Symbol.GetText());
 	if (MemberIndex == -1)
 	{
@@ -268,7 +268,7 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	const FDefinition& Member = *MemberHandle.Get();
 
 	// Don't allow the archetype to define the same member multiple times
-	const uLang::CUTF8String& MemberName = GetMemberName(Member);
+	const FOffsetString& MemberName = GetMemberName(Member);
 	if (Class.HasInitializer[MemberIndex]
 		&& !Report(Analysis, Definition, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition, uLang::CUTF8String("`%s.%s` already defined.", ClassName.AsCString(), MemberName.AsCString())))
 	{
@@ -407,7 +407,7 @@ static bool GetNegativeChainClass(FExpressionAnalysis& Analysis, const FArchetyp
 	IQueryContext& Context = Analysis.Context;
 	const FClassType& ClassType = *Class.Type.Get()->As<FClassType>();
 	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
-	TArray<FTypeVariableSubstitution> Arguments = ClassType.TypeVariableSubstitutions;
+	TArray<FTypeVariableSubstitution> Arguments = ClassType.TypeVariableSubstitutions.ToArray();
 	OutType = Context.Execute(ClassTypeQuery, ClassType.Definition, true, FTypeVariableSubstitutionList{Arguments});
 	for (TQueryHandle<FDefinition> ChainClass = Class.Definition; ChainClass != MemberClass;)
 	{
@@ -431,7 +431,7 @@ static bool GetNegativeChainClass(FExpressionAnalysis& Analysis, const FArchetyp
 		{
 			return false;
 		}
-		Arguments = SuperClassType->TypeVariableSubstitutions;
+		Arguments = SuperClassType->TypeVariableSubstitutions.ToArray();
 		ChainClass = SuperTypes.SuperClass.Definition;
 	}
 	return true;
@@ -501,7 +501,7 @@ static bool AnalyzeConstructorInvocation(FExpressionAnalysis& Analysis, const Ve
 
 	// Of an instance of a parametric class the super class has the instance's arguments
 	TQueryHandle<FType> SuperClassNegativeType = SuperTypes.SuperClass.NegativeType;
-	const TArray<FTypeVariableSubstitution>& InstanceArguments = ClassType.Get()->As<FClassType>()->TypeVariableSubstitutions;
+	const TConstArrayView<FTypeVariableSubstitution> InstanceArguments = ClassType.Get()->As<FClassType>()->TypeVariableSubstitutions;
 	if (InstanceArguments.Num() > 0)
 	{
 		SuperClassNegativeType = Substitute(Relation, SuperClassNegativeType, ETypePolarity::Negative, InstanceArguments);

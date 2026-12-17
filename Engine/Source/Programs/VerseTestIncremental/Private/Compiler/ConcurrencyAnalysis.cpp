@@ -19,6 +19,7 @@
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -39,16 +40,18 @@
 // The words the analysis of the macros takes by name
 struct FConcurrencyWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _InnateMacros._spawn, _sync, _race, _rush and _branch
-	uLang::CUTF8String SpawnMacro;
-	uLang::CUTF8String SyncMacro;
-	uLang::CUTF8String RaceMacro;
-	uLang::CUTF8String RushMacro;
-	uLang::CUTF8String BranchMacro;
+	FOffsetString SpawnMacro;
+	FOffsetString SyncMacro;
+	FOffsetString RaceMacro;
+	FOffsetString RushMacro;
+	FOffsetString BranchMacro;
 
 	// The module and the name of the function of the task class (CSemanticProgram::_taskFunction)
-	uLang::CUTF8String TaskModulePath;
-	uLang::CUTF8String TaskFunctionName;
+	FOffsetString TaskModulePath;
+	FOffsetString TaskFunctionName;
 };
 NESS_REFLECT_STRUCT(, FConcurrencyWords, void, SpawnMacro, SyncMacro, RaceMacro, RushMacro, BranchMacro, TaskModulePath, TaskFunctionName);
 
@@ -65,7 +68,7 @@ void AddConcurrencyAnalysis(FQueryRegistration& Registration)
 	Registration.AddData(MoveTemp(Words));
 }
 
-const uLang::CUTF8String& GetConcurrencyMacroWord(IQueryContext& Context, EConcurrencyMacro Macro)
+const FOffsetString& GetConcurrencyMacroWord(IQueryContext& Context, EConcurrencyMacro Macro)
 {
 	const FConcurrencyWords& Words = *Context.GetQueryData<FConcurrencyWords>();
 	switch (Macro)

@@ -147,9 +147,16 @@ NESS_REFLECT_STRUCT(, FOffsetString, void, Text);
 struct FDataPacker;
 struct FPackedType;
 
+/** A type that is no struct of ours and is packed when it is a value by itself: its bytes are the value. */
+template <typename T>
+inline constexpr bool TIsPackedByItself = false;
+
+template <>
+inline constexpr bool TIsPackedByItself<FIoHash> = true;
+
 /** A struct is packed if it declares `static constexpr bool bUsesPackedSerializer = true;`. What it reaches needs no mark. */
 template <typename T>
-concept CUsesPackedSerializer = requires { requires T::bUsesPackedSerializer; };
+concept CUsesPackedSerializer = TIsPackedByItself<T> || requires { requires T::bUsesPackedSerializer; };
 
 /** A type that is not reflected, whose bytes are its value wherever they are. Numbers and enums need no mark. */
 template <typename T>

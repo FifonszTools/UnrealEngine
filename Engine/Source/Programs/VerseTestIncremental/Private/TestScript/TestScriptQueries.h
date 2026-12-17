@@ -7,6 +7,7 @@
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/ParseQueries.h"
 #include "Compiler/ScopeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
 #include "TestScript/AssertOverrideQueries.h"
@@ -22,17 +23,19 @@ void TestAssertTextQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle,
 
 struct FTestAssertBody
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The packages of the environment the body can use, then those of Packages
 	TQueryHandle<FDesugaredProject> Project;
 
 	// The body's own, then one per `vpackage` of the body
-	TArray<TQueryHandle<FDesugaredPackage>> Packages;
+	TOffsetArray<TQueryHandle<FDesugaredPackage>> Packages;
 
 	// Of each of Packages, the place of the macro that makes it: where a glitch on the package is. With no Id or Message.
-	TArray<FGlitchRecord> PackagePlaces;
+	TOffsetArray<FGlitchRecord> PackagePlaces;
 
 	// What the Legacy runner reports of the macros of the body, each with its place
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	// The body has a macro no query makes a snippet of: an assert that is evaluated, in a `snippet`. Nothing else is set.
 	bool bNotHandled = false;

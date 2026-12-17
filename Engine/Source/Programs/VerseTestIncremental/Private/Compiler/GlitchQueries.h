@@ -9,6 +9,7 @@
 #include "Compiler/ParseQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -28,11 +29,13 @@ struct FDefinition;
 // A glitch as the query that found it reports it. It says which node, not where the node is in the text.
 struct FGlitch
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A VerseLegacy::EDiagnostic
 	uint16 Id = 0;
 
 	// Empty for the diagnostic's own text
-	uLang::CUTF8String Message;
+	FOffsetString Message;
 
 	// The node it is reported on, null if it has none
 	SVstNodeRef Node;
@@ -52,6 +55,8 @@ NESS_REFLECT_ENUM(, ETrackedUse, Experimental, Deprecated, Discontinued);
 // A use, in a user package, of a definition that is experimental or that an API package deprecates
 struct FTrackedUse
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	ETrackedUse Kind = ETrackedUse::Experimental;
 
 	// The accessibility root of the definition that is used
@@ -62,8 +67,10 @@ NESS_REFLECT_STRUCT(, FTrackedUse, void, Kind, Definition);
 // What one query reported. It is the metadata of the query's output, which has none if the query reported nothing.
 struct FGlitchList
 {
-	TArray<FGlitch> Glitches;
-	TArray<FTrackedUse> Uses;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FGlitch> Glitches;
+	TOffsetArray<FTrackedUse> Uses;
 
 	bool IsEmpty() const { return Glitches.IsEmpty() && Uses.IsEmpty(); }
 };
@@ -100,6 +107,8 @@ void FinalizeWithGlitches(const TOutputHandle<T>& Handle, T&& Value, FGlitchList
 // What a query that only validates a definition outputs: its glitches are the metadata. No type or lookup reads one.
 struct FDefinitionValidation
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Something the check reads is not handled: the check, or the part of it that reads it, is not made and reports nothing
 	bool bNotHandled = false;
 };
@@ -108,8 +117,10 @@ NESS_REFLECT_STRUCT(, FDefinitionValidation, void, bNotHandled);
 // A check of a declaration that is not made, or not all of it: the declaration is not known to pass it
 struct FNotHandledCheck
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// What is not checked
-	uLang::CUTF8String What;
+	FOffsetString What;
 
 	// Where the declaration starts, as a uLang::STextRange has it
 	uint32 Row = 0;
@@ -119,15 +130,17 @@ NESS_REFLECT_STRUCT(, FNotHandledCheck, void, What, Row, Column);
 
 struct FSnippetGlitches
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// What parsing and desugaring reported, then what the analysis of each member did, in source order
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	// The uses the analysis of each member tracked
-	TArray<FTrackedUse> Uses;
+	TOffsetArray<FTrackedUse> Uses;
 
 	// The checks that say they are not made: of the values in type positions, the parameter defaults, the block clauses,
 	// the function bodies and the compat constraints
-	TArray<FNotHandledCheck> NotHandled;
+	TOffsetArray<FNotHandledCheck> NotHandled;
 };
 NESS_REFLECT_STRUCT(, FSnippetGlitches, void, Glitches, Uses, NotHandled);
 

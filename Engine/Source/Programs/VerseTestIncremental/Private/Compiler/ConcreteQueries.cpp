@@ -31,6 +31,8 @@ static constexpr uint32 GClassConcreteQueryVersion = 5;
 
 struct FConcreteWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The upload version from which the data members of the interfaces of a class need a value for the class to be concrete
 	uint32 ConcreteInterfaceDataVersion = 0;
 };

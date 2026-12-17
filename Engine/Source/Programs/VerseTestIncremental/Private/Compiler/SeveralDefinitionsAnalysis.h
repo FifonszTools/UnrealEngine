@@ -48,11 +48,11 @@ TArray<int32> GetTypeNameCandidates(TConstArrayView<EDefinitionKind> Kinds);
 	TConstArrayView<TQueryHandle<FType>> NormalTypes);
 
 // As FormatDefinitionPairs (LSA:12731-12748)
-uLang::CUTF8String FormatDefinitionPairs(const TArray<TQueryHandle<FDefinition>>& Definitions, const char* Conjunction);
+uLang::CUTF8String FormatDefinitionPairs(TConstArrayView<TQueryHandle<FDefinition>> Definitions, const char* Conjunction);
 
 // As the task of ResolveIdentifierToDefinitions of a name that is used as a type and means Type, a type of the kind Kind,
 // among functions (LSA:13022-13043): OutMessage is what it reports where one of the others of Definitions is accessible
 // from Scope, and empty where none is. False if not handled. A query that calls it registers with AddAccessibility and
 // AddTypeDeclarationWords.
 [[nodiscard]] bool GetTypeAmongFunctionsMessage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope,
-	const TArray<TQueryHandle<FDefinition>>& Definitions, const TQueryHandle<FDefinition>& Type, EDefinitionKind Kind, uLang::CUTF8String& OutMessage);
+	TConstArrayView<TQueryHandle<FDefinition>> Definitions, const TQueryHandle<FDefinition>& Type, EDefinitionKind Kind, uLang::CUTF8String& OutMessage);

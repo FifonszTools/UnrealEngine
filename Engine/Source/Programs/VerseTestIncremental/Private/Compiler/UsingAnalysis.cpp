@@ -76,7 +76,7 @@ bool FindUsingInstanceMembers(FExpressionAnalysis& Analysis, int32 Scope, const 
 				return false;
 			}
 			const TQueryHandle<FScope> ClassScope = Context.Execute(ScopeQuery, MakeClassScopeKey(Class));
-			const TArray<TQueryHandle<FDefinition>>& Members = Context.Execute(ScopeDefinitionsQuery, ClassScope, Name, FQualifier(), Analysis.Scope.Get()->Package).Get()->Definitions;
+			const TConstArrayView<TQueryHandle<FDefinition>> Members = Context.Execute(ScopeDefinitionsQuery, ClassScope, Name, FQualifier(), Analysis.Scope.Get()->Package).Get()->Definitions;
 			if (!Members.IsEmpty() && !Qualifier.IsUnspecified())
 			{
 				// TODO: a name with a qualifier that an instance has a member of, which the qualifier may leave out

@@ -28,6 +28,7 @@
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UnionQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -93,73 +94,79 @@ static constexpr uint32 GPackageDigestQueryVersion = 28;
 // As the arguments of GetVarianceName: the suffix of the name, and what the member origin adds where the name is free
 struct FDigestVarianceName
 {
-	uLang::CUTF8String Suffix;
-	uLang::CUTF8String OriginSuffix;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Suffix;
+	FOffsetString OriginSuffix;
 };
 NESS_REFLECT_STRUCT(, FDigestVarianceName, void, Suffix, OriginSuffix);
 
 // What GenerateForExpression of the legacy compiler writes of the value of an argument of an attribute
 struct FDigestValueWords
 {
-	uLang::CUTF8String True;
-	uLang::CUTF8String False;
-	uLang::CUTF8String Option;
-	uLang::CUTF8String Array;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString True;
+	FOffsetString False;
+	FOffsetString Option;
+	FOffsetString Array;
 
 	// The class `editable` (_editable of CSemanticProgram), and its arguments that no digest has
-	uLang::CUTF8String EditableModulePath;
-	uLang::CUTF8String EditableClassName;
-	TArray<uLang::CUTF8String> EditableArgumentsLeftOut;
+	FOffsetString EditableModulePath;
+	FOffsetString EditableClassName;
+	TOffsetArray<FOffsetString> EditableArgumentsLeftOut;
 };
 NESS_REFLECT_STRUCT(, FDigestValueWords, void, True, False, Option, Array, EditableModulePath, EditableClassName, EditableArgumentsLeftOut);
 
 // What CDigestGeneratorImpl of the legacy compiler has as constants
 struct FDigestWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As NumNewLinesForSpacing and LocalHostString
 	int32 NumNewLinesForSpacing = 0;
-	uLang::CUTF8String LocalHost;
+	FOffsetString LocalHost;
 
 	// The path of the module the intrinsic names are qualified with (_VerseModule)
-	uLang::CUTF8String VersePath;
+	FOffsetString VersePath;
 
 	// The Verse version from which `(local:)` is written (Verse::Version::LocalQualifiers)
 	uint32 LocalQualifiersVersion = 0;
 
-	uLang::CUTF8String Module;
-	uLang::CUTF8String Using;
-	uLang::CUTF8String Import;
-	uLang::CUTF8String Class;
-	uLang::CUTF8String Struct;
-	uLang::CUTF8String Interface;
-	uLang::CUTF8String Enum;
-	uLang::CUTF8String Union;
-	uLang::CUTF8String Scoped;
-	uLang::CUTF8String External;
-	uLang::CUTF8String Tuple;
-	uLang::CUTF8String Void;
-	uLang::CUTF8String Type;
-	uLang::CUTF8String Supertype;
-	uLang::CUTF8String WeakMap;
-	uLang::CUTF8String Generator;
-	uLang::CUTF8String Local;
-	uLang::CUTF8String Underscore;
+	FOffsetString Module;
+	FOffsetString Using;
+	FOffsetString Import;
+	FOffsetString Class;
+	FOffsetString Struct;
+	FOffsetString Interface;
+	FOffsetString Enum;
+	FOffsetString Union;
+	FOffsetString Scoped;
+	FOffsetString External;
+	FOffsetString Tuple;
+	FOffsetString Void;
+	FOffsetString Type;
+	FOffsetString Supertype;
+	FOffsetString WeakMap;
+	FOffsetString Generator;
+	FOffsetString Local;
+	FOffsetString Underscore;
 
 	// What ends the name of an attribute's class that has a function of the name before it
-	uLang::CUTF8String AttributeSuffix;
+	FOffsetString AttributeSuffix;
 
 	// What GenerateForExpression has as constants
 	FDigestValueWords Values;
 
 	// What the names of the variance members of a parametric class end with, in the order they are made
-	TArray<FDigestVarianceName> VarianceNames;
+	TOffsetArray<FDigestVarianceName> VarianceNames;
 
 	// As `@available{MinUploadedAtFNVersion := N}` of the variance member of what a class inherits: the name and N
-	uLang::CUTF8String MinUploadedAtFNVersion;
+	FOffsetString MinUploadedAtFNVersion;
 	uint32 InheritedVarianceVersion = 0;
 
-	uLang::CUTF8String NotHandledPrefix;
-	uLang::CUTF8String NotHandledIfAnyPrefix;
+	FOffsetString NotHandledPrefix;
+	FOffsetString NotHandledIfAnyPrefix;
 };
 NESS_REFLECT_STRUCT(, FDigestWords, void, NumNewLinesForSpacing, LocalHost, VersePath, LocalQualifiersVersion, Module, Using, Import, Class, Struct, Interface, Enum, Union, Scoped, External,
 	Tuple, Void, Type, Supertype, WeakMap, Generator, Local, Underscore, AttributeSuffix, Values, VarianceNames,
@@ -229,7 +236,7 @@ void GlobalQualifiersQuery(IQueryContext& Context, TOutputHandle<FGlobalQualifie
 	FGlobalQualifiers Result;
 
 	// Every module with a part, the program's and those of the compat constraint roots: one map of the whole program
-	const TArray<FProjectModulePath>& ModulePaths = Context.Execute(ProjectModulePathsQuery, Project).Get()->Modules;
+	const TConstArrayView<FProjectModulePath> ModulePaths = Context.Execute(ProjectModulePathsQuery, Project).Get()->Modules;
 	TArray<TQueryHandle<FModuleMembers>> ModuleMembers;
 	ModuleMembers.Reserve(ModulePaths.Num());
 	for (const FProjectModulePath& ModulePath : ModulePaths)
@@ -291,7 +298,7 @@ static TQueryHandle<FModuleParts> GetScopeModule(TQueryHandle<FScope> Scope)
 uLang::CUTF8String GetModulePath(TQueryHandle<FScope> Scope)
 {
 	const TQueryHandle<FModuleParts> Module = GetScopeModule(Scope);
-	return Module.Identity.IsZero() ? uLang::CUTF8String() : Module.Get()->Path;
+	return Module.Identity.IsZero() ? uLang::CUTF8String() : uLang::CUTF8String(Module.Get()->Path);
 }
 
 // The root the module Scope is in is under
@@ -452,7 +459,7 @@ struct FDigestGenerator
 
 		bool bGeneratedAnything = false;
 		const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Project, Root, Path);
-		const TArray<FModuleMember>& Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
+		const TConstArrayView<FModuleMember> Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
 		TArray<TQueryHandle<FModuleParts>> Submodules;
 		Submodules.Reserve(Members.Num());
 		for (const FModuleMember& Member : Members)
@@ -747,7 +754,7 @@ struct FDigestGenerator
 		Call->AppendChild(ImportIdentifier);
 		Vst::TNodeRef<Vst::Clause> Arguments = Vst::TNodeRef<Vst::Clause>::New((uint8_t)Vst::PrePostCall::Op::SureCall, NullWhence(), Vst::Clause::EForm::NoSemicolonOrNewline);
 		Call->AppendChild(Arguments);
-		Arguments->AppendChild(Vst::TNodeRef<Vst::PathLiteral>::New(Reference.Module.Get()->Path, NullWhence()));
+		Arguments->AppendChild(Vst::TNodeRef<Vst::PathLiteral>::New(Reference.Module.Get()->Path.ToStringView(), NullWhence()));
 		Vst::TNodeRef<Vst::Definition> DefinitionVst = Vst::TNodeRef<Vst::Definition>::New(NullWhence(), Name, Call);
 		DefinitionVst->SetNumNewLinesAfter(Words.NumNewLinesForSpacing);
 		GenerateForAttributes(ModuleAlias, ModuleAlias, Name, DefinitionVst);
@@ -934,7 +941,7 @@ struct FDigestGenerator
 		{
 			return true;
 		}
-		const auto InSubstitutions = [](const TArray<FTypeVariableSubstitution>& Substitutions)
+		const auto InSubstitutions = [](TConstArrayView<FTypeVariableSubstitution> Substitutions)
 		{
 			return Substitutions.ContainsByPredicate([](const FTypeVariableSubstitution& Substitution)
 			{
@@ -1012,7 +1019,7 @@ struct FDigestGenerator
 		{
 			return true;
 		}
-		const auto InSubstitutions = [&Predicate](const TArray<FTypeVariableSubstitution>& Substitutions)
+		const auto InSubstitutions = [&Predicate](TConstArrayView<FTypeVariableSubstitution> Substitutions)
 		{
 			return Substitutions.ContainsByPredicate([&Predicate](const FTypeVariableSubstitution& Substitution)
 			{
@@ -1175,7 +1182,7 @@ struct FDigestGenerator
 		return bHas;
 	}
 
-	static bool IsOnlyDefinition(const TArray<TQueryHandle<FDefinition>>& Definitions, const TQueryHandle<FDefinition>& Definition)
+	static bool IsOnlyDefinition(TConstArrayView<TQueryHandle<FDefinition>> Definitions, const TQueryHandle<FDefinition>& Definition)
 	{
 		return Definitions.Num() == 1 && Definitions[0] == Definition;
 	}
@@ -1418,8 +1425,8 @@ struct FDigestGenerator
 			return MatchVarianceCall(static_cast<const FOptionType&>(*Callee.Get()).ValueType, static_cast<const FOptionType&>(*Actual.Get()).ValueType, bNegativePosition, Flows);
 		case ETypeKind::Tuple:
 		{
-			const TArray<TQueryHandle<FType>>& CalleeElements = static_cast<const FTupleType&>(*Callee.Get()).Elements;
-			const TArray<TQueryHandle<FType>>& ActualElements = static_cast<const FTupleType&>(*Actual.Get()).Elements;
+			const TConstArrayView<TQueryHandle<FType>> CalleeElements = static_cast<const FTupleType&>(*Callee.Get()).Elements;
+			const TConstArrayView<TQueryHandle<FType>> ActualElements = static_cast<const FTupleType&>(*Actual.Get()).Elements;
 			if (CalleeElements.Num() != ActualElements.Num())
 			{
 				return false;
@@ -1554,7 +1561,7 @@ struct FDigestGenerator
 		// TODO: a function in a ring with other definitions: which of them the legacy compiler calls as written, whose class
 		// then has the type variables of its own function in it, is by the order it comes to them
 		const FTypeDependencies& Dependencies = *Context.Execute(TypeDependenciesQuery, Project, Class).Get();
-		for (const TArray<TQueryHandle<FDefinition>>* Ring : {&Dependencies.Ring, &Dependencies.BodyRing, &Dependencies.RingOfBody, &Dependencies.BodiesOfRing, &Dependencies.BodiesOfValueRing,
+		for (const TOffsetArray<TQueryHandle<FDefinition>>* Ring : {&Dependencies.Ring, &Dependencies.BodyRing, &Dependencies.RingOfBody, &Dependencies.BodiesOfRing, &Dependencies.BodiesOfValueRing,
 			&Dependencies.BasesOfRing})
 		{
 			if (Ring->ContainsByPredicate([&Class](const TQueryHandle<FDefinition>& Other) { return Other != Class; }))
@@ -1750,7 +1757,7 @@ struct FDigestGenerator
 		}
 		else if (const FTupleType* ParamsTuple = GetNormalType(FunctionType->ParamsType).Get()->As<FTupleType>(); ParamsTuple != nullptr && ParamsTuple->Elements.Num() == ParamCalls.Num())
 		{
-			ParamTypes = ParamsTuple->Elements;
+			ParamTypes = ParamsTuple->Elements.ToArray();
 		}
 		else
 		{
@@ -2721,20 +2728,20 @@ struct FDigestGenerator
 	}
 
 	// As GenerateForScopedPaths and GenerateForScopedMacro (DG:807-848)
-	Vst::TNodeRef<Vst::Macro> GenerateForScopedMacro(const TArray<TQueryHandle<FModuleParts>>& Scopes, const TArray<uLang::CUTF8String>& UnresolvedScopePaths)
+	Vst::TNodeRef<Vst::Macro> GenerateForScopedMacro(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<FOffsetString> UnresolvedScopePaths)
 	{
 		Vst::TNodeRef<Vst::Clause> InnerClause = Vst::TNodeRef<Vst::Clause>::New(NullWhence(), Vst::Clause::EForm::HasSemicolonOrNewline);
 		InnerClause->SetNewLineAfter(false);
 
 		for (const TQueryHandle<FModuleParts>& Scope : Scopes)
 		{
-			Vst::TNodeRef<Vst::PathLiteral> NewPathLiteral = Vst::TNodeRef<Vst::PathLiteral>::New(Scope.Get()->Path, NullWhence());
+			Vst::TNodeRef<Vst::PathLiteral> NewPathLiteral = Vst::TNodeRef<Vst::PathLiteral>::New(Scope.Get()->Path.ToStringView(), NullWhence());
 			NewPathLiteral->SetNumNewLinesAfter(0);
 			InnerClause->AppendChild(NewPathLiteral);
 		}
-		for (const uLang::CUTF8String& Path : UnresolvedScopePaths)
+		for (const FOffsetString& Path : UnresolvedScopePaths)
 		{
-			Vst::TNodeRef<Vst::PathLiteral> NewPathLiteral = Vst::TNodeRef<Vst::PathLiteral>::New(Path, NullWhence());
+			Vst::TNodeRef<Vst::PathLiteral> NewPathLiteral = Vst::TNodeRef<Vst::PathLiteral>::New(Path.ToStringView(), NullWhence());
 			NewPathLiteral->SetNumNewLinesAfter(0);
 			InnerClause->AppendChild(NewPathLiteral);
 		}
@@ -2807,7 +2814,7 @@ struct FDigestGenerator
 	{
 		const VerseInc::CExprInvocation* Invocation = nullptr;
 		const VerseInc::CExprIdentifierUnresolved* Identifier = GetFunctionIdentifier(*Function.Get(), Invocation);
-		return Identifier != nullptr ? uLang::CUTF8String(Identifier->_Symbol.GetText()) : Function.Get()->Name;
+		return Identifier != nullptr ? uLang::CUTF8String(Identifier->_Symbol.GetText()) : uLang::CUTF8String(Function.Get()->Name);
 	}
 
 	// As GenerateForFunction (DG:875-1031)
@@ -2914,7 +2921,7 @@ struct FDigestGenerator
 				DefinitionVst->SetNumNewLinesAfter(Words.NumNewLinesForSpacing);
 
 				// The function's, then the `native` its class got from it (LSA:10190-10215)
-				TArray<FDefinitionAttribute> ClassAttributes = Attributes.Attributes;
+				TArray<FDefinitionAttribute> ClassAttributes = Attributes.Attributes.ToArray();
 				for (const FDefinitionAttribute& Moved : Attributes.MovedAttributes)
 				{
 					if (IsAttributeClass(Moved, Table.NativeClass))
@@ -3205,7 +3212,7 @@ struct FDigestGenerator
 		TGuardValue<TOptional<FDigestScope>> AliasedTypeScopeGuard(AliasedTypeScope, AliasedTypeScope);
 		if (const FTupleType* TupleType = GetNormalType(ParamsType).Get()->As<FTupleType>())
 		{
-			ParamTypes = TupleType->Elements;
+			ParamTypes = TupleType->Elements.ToArray();
 			AliasedTypeScope = GetAliasedTypeScope(ParamsType);
 		}
 		else
@@ -3290,7 +3297,7 @@ struct FDigestGenerator
 
 	// As GenerateForNominalType (DG:1343-1378) of a class or union, whose definition and substitutions these are: an instance
 	// of a parametric type is `t(int)`
-	FNodeRef GenerateForNominalType(const FTypeDefinition& TypeDefinition, const TArray<FTypeVariableSubstitution>& TypeVariableSubstitutions)
+	FNodeRef GenerateForNominalType(const FTypeDefinition& TypeDefinition, TConstArrayView<FTypeVariableSubstitution> TypeVariableSubstitutions)
 	{
 		const TQueryHandle<FDefinition> Definition = GetTypeDefinition(TypeDefinition);
 		if (Definition.Get()->Kind != EDeclarationKind::Function)
@@ -3587,7 +3594,7 @@ struct FDigestGenerator
 	}
 
 	// As GenerateForScopedAttribute (DG:1597-1609)
-	void GenerateForScopedAttribute(const TArray<TQueryHandle<FModuleParts>>& Scopes, const TArray<uLang::CUTF8String>& UnresolvedScopePaths, const FNodeRef& Attributable)
+	void GenerateForScopedAttribute(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<FOffsetString> UnresolvedScopePaths, const FNodeRef& Attributable)
 	{
 		Vst::TNodeRef<Vst::Macro> NewScopedMacro = GenerateForScopedMacro(Scopes, UnresolvedScopePaths);
 		Vst::TNodeRef<Vst::Clause> WrapperClause = Vst::TNodeRef<Vst::Clause>::New(NewScopedMacro.As<Vst::Node>(), NullWhence(), Vst::Clause::EForm::IsAppendAttributeHolder);
@@ -4419,7 +4426,7 @@ struct FDigestGenerator
 		{
 			// Only ever use the "MyModule." way of qualifying things outside of the MyModule itself
 			const FDefinition& Definition = *Qualifier.Definition.Get();
-			const uLang::CUTF8String ModulePath = IsModule(Definition) ? Definition.Module.Get()->Path : GetEnclosingScope(Qualifier.Definition).ModulePath;
+			const uLang::CUTF8String ModulePath = IsModule(Definition) ? uLang::CUTF8String(Definition.Module.Get()->Path) : GetEnclosingScope(Qualifier.Definition).ModulePath;
 			const TArray<uLang::CUTF8String> ModuleHierarchyLimitedByAvailable = GetModuleHierarchyLimitedByAvailableAttribute(ModulePath);
 			if (!ModuleHierarchyLimitedByAvailable.IsEmpty() && !IsSameOrChildOf(Scope.ModulePath, ModulePath))
 			{

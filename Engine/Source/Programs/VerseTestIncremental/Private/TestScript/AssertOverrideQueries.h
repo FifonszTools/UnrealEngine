@@ -6,6 +6,7 @@
 #include "Compiler/GlitchRecord.h"
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
 #include "TestScript/TestScriptResult.h"
@@ -20,15 +21,17 @@
 // An entry of the override file: a line of a test script that the queries read as another
 struct FAssertOverride
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Relative to the directory of the test scripts, with `/` between directories
-	uLang::CUTF8String Script;
+	FOffsetString Script;
 
 	// 1-based
 	int32 Line = 0;
 
 	// The line as the script has it and as the queries read it, each with no line ending
-	uLang::CUTF8String OldLine;
-	uLang::CUTF8String NewLine;
+	FOffsetString OldLine;
+	FOffsetString NewLine;
 
 	EAssertOverrideReason Reason = EAssertOverrideReason::None;
 };
@@ -36,10 +39,12 @@ NESS_REFLECT_STRUCT(, FAssertOverride, void, Script, Line, OldLine, NewLine, Rea
 
 struct FAssertOverrides
 {
-	TArray<FAssertOverride> Entries;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FAssertOverride> Entries;
 
 	// What is wrong with the file, each at its line. An entry that has one is not in Entries.
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FAssertOverrides, void, Entries, Glitches);
 

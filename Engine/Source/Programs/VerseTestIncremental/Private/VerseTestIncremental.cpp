@@ -38,6 +38,7 @@
 #include "Compiler/UsingQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/FileQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/PackedDataTest.h"
 #include "QueryEngine/QueryArguments.h"
 #include "QueryEngine/QueryContext.h"
@@ -110,6 +111,8 @@ struct FBuildCommand
 // Reflected for Ness so that it can be held in a typed slot.
 struct FReadRecord
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bRead = false;
 	int32 NumBytes = 0;
 	FIoHash ContentHash;
@@ -120,17 +123,21 @@ NESS_REFLECT_STRUCT(, FReadRecord, void, bRead, NumBytes, ContentHash, ContentId
 // What `sema` prints of a type
 struct FTypeText
 {
-	uLang::CUTF8String Text;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Text;
 };
 NESS_REFLECT_STRUCT(, FTypeText, void, Text);
 
 // The relations of two types as `semacompare` lists them: each "yes", "no" or "not handled: <what>"
 struct FTypeRelationsText
 {
-	uLang::CUTF8String Subtype;
-	uLang::CUTF8String Supertype;
-	uLang::CUTF8String Equivalent;
-	uLang::CUTF8String Matches;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Subtype;
+	FOffsetString Supertype;
+	FOffsetString Equivalent;
+	FOffsetString Matches;
 
 	// The two types have two instances of one parametric type with other arguments at one place (HasInstancePair)
 	bool bInstancePair = false;
@@ -141,8 +148,10 @@ NESS_REFLECT_STRUCT(, FTypeRelationsText, void, Subtype, Supertype, Equivalent, 
 // dump of the type or "not handled: <what>"
 struct FTypeJoinMeetText
 {
-	uLang::CUTF8String Join;
-	uLang::CUTF8String Meet;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Join;
+	FOffsetString Meet;
 
 	// As FTypeRelationsText::bInstancePair
 	bool bInstancePair = false;
@@ -151,28 +160,34 @@ NESS_REFLECT_STRUCT(, FTypeJoinMeetText, void, Join, Meet, bInstancePair);
 // What a member of a class overrides, as `sema` prints it
 struct FMemberOverridesText
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As GetOverriddenDefinition
 	EOverrideLinkKind Kind = EOverrideLinkKind::None;
 
 	// The definition it overrides, as GetDefinitionText. Empty unless Overrides.
-	uLang::CUTF8String Overridden;
+	FOffsetString Overridden;
 };
 NESS_REFLECT_STRUCT(, FMemberOverridesText, void, Kind, Overridden);
 
 // What a member of a class or an enumeration under a compat constraint root constrains, as `sema` prints it
 struct FMemberConstrainsText
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As of ConstrainedDefinitionQuery
 	EConstrainedDefinitionKind Kind = EConstrainedDefinitionKind::None;
 
 	// The definition it constrains, as GetDefinitionText. Empty unless Definition.
-	uLang::CUTF8String Constrained;
+	FOffsetString Constrained;
 };
 NESS_REFLECT_STRUCT(, FMemberConstrainsText, void, Kind, Constrained);
 
 // Whether a lookup finds what a class has of a name, as `sema` prints it
 struct FClassLookupKindText
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As GetClassOverrideLookupKind
 	EIdentifierLookupKind Kind = EIdentifierLookupKind::Scope;
 };
@@ -181,12 +196,14 @@ NESS_REFLECT_STRUCT(, FClassLookupKindText, void, Kind);
 // What the compiler makes of a member of the source, as `sema` prints it
 struct FDefinitionKindText
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As GetDefinitionKind: false where the kind is not stated
 	bool bHasKind = false;
 	EDefinitionKind Kind = EDefinitionKind::Data;
 
 	// As ClassKindAsCString where GetClassMacroCall gives a macro: "class", "struct" or "interface". Else empty.
-	uLang::CUTF8String ClassKind;
+	FOffsetString ClassKind;
 
 	// A definition of a scoped level, as `x := scoped{..}`
 	bool bScopedLevel = false;
@@ -688,7 +705,7 @@ private:
 	}
 
 	// The attributes of a built-in definition, in order, as the Legacy side of `semacompare` has them: "intrinsic, @available{4200}"
-	static uLang::CUTF8String ListBuiltInAttributes(const TArray<FBuiltInAttribute>& Attributes)
+	static uLang::CUTF8String ListBuiltInAttributes(TConstArrayView<FBuiltInAttribute> Attributes)
 	{
 		uLang::CUTF8StringBuilder Text;
 		for (const FBuiltInAttribute& Attribute : Attributes)
@@ -697,7 +714,7 @@ private:
 			Text.Append(Attribute.Type == VerseInc::SAttribute::EType::Attribute ? "@" : "");
 			if (Attribute.Arguments.Num() == 0)
 			{
-				Text.Append(Attribute.Class.Get()->Name);
+				Text.Append(Attribute.Class.Get()->Name.ToStringView());
 			}
 			else
 			{
@@ -900,7 +917,7 @@ private:
 		const uLang::CUTF8String Path = PartsHandle.Get()->Path;
 		const VerseLegacy::EPackageRole Root = PartsHandle.Get()->Root;
 		const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
-		const TArray<FModuleMember> Members = MembersHandle.Get()->Members;
+		const TArray<FModuleMember> Members = MembersHandle.Get()->Members.ToArray();
 
 		struct FMemberKind
 		{
@@ -1526,7 +1543,7 @@ private:
 	// each variant of an instance of a union: each " [..]" of <parameter> in "CExprUnionLiteral type Function(<parameter>,
 	// <union>, ..". False where it takes none out, or one that is not the arguments of <union> as the text has them: those
 	// of a payload that is no instance over the type parameters of the union.
-	static bool RemoveVariantParameterArguments(const uLang::CUTF8String& Text, uLang::CUTF8String& OutText)
+	static bool RemoveVariantParameterArguments(const FOffsetString& Text, FOffsetString& OutText)
 	{
 		static const TCHAR Variant[] = TEXT("CExprUnionLiteral type Function(");
 		const int32 VariantLen = FCString::Strlen(Variant);
@@ -1789,7 +1806,7 @@ private:
 			const FIdentifierLine& Line = Placed.Line;
 			if (Line.Kind == EIdentifierLineKind::Identifier && Line.NotHandled == EIdentifierNotHandled::None && !Line.bNotAccessible && !Line.bBeforeLocal && Line.Resolution.IsFilled() && IsAtGlitch(Placed))
 			{
-				ReportedDefinitions.AddUnique(uLang::CUTF8String(SkipDefinitionKind(Line.Resolution)));
+				ReportedDefinitions.AddUnique(uLang::CUTF8String(SkipDefinitionKind(Line.Resolution.AsCString())));
 			}
 		}
 		for (const FPlacedIdentifier& Placed : Legacy)
@@ -1797,7 +1814,7 @@ private:
 			const FIdentifierLine& Line = Placed.Line;
 			if (Line.Kind == EIdentifierLineKind::Identifier && Line.Resolution != "error" && Line.Resolution != "unresolved" && IsAtGlitch(Placed))
 			{
-				ReportedDefinitions.AddUnique(uLang::CUTF8String(SkipDefinitionKind(Line.Resolution)));
+				ReportedDefinitions.AddUnique(uLang::CUTF8String(SkipDefinitionKind(Line.Resolution.AsCString())));
 			}
 		}
 
@@ -1889,7 +1906,7 @@ private:
 				Totals.AddExpected("use that Legacy reports and resolves");
 				Outcome = "expected";
 			}
-			else if (IsRejectedDefinition(QueriesLine, LegacyLine.Resolution) && ReportedDefinitions.Contains(uLang::CUTF8String(SkipDefinitionKind(QueriesLine.Resolution))))
+			else if (IsRejectedDefinition(QueriesLine, LegacyLine.Resolution) && ReportedDefinitions.Contains(uLang::CUTF8String(SkipDefinitionKind(QueriesLine.Resolution.AsCString()))))
 			{
 				Totals.AddExpected("use of a definition that Legacy reports at another use of it");
 				Outcome = "expected";
@@ -2738,7 +2755,7 @@ private:
 		}
 
 		// "(/p:)X" of "data (/p:)X@File.verse:3:1"
-		FString Other(UTF8_TO_TCHAR(SkipDefinitionKind(LegacyUse->Line.Resolution)));
+		FString Other(UTF8_TO_TCHAR(SkipDefinitionKind(LegacyUse->Line.Resolution.AsCString())));
 		int32 At = INDEX_NONE;
 		if (!Other.FindLastChar(TEXT('@'), At))
 		{
@@ -3349,7 +3366,7 @@ private:
 		const FString Hash = LexToString(LookupHandle.GetContentHash()).Left(8);
 
 		// Copied: a request can run queries
-		const TArray<TQueryHandle<FDefinition>> Definitions = LookupHandle.Get()->Definitions;
+		const TArray<TQueryHandle<FDefinition>> Definitions = LookupHandle.Get()->Definitions.ToArray();
 		if (Definitions.IsEmpty())
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: nothing", *Hash, Name.AsCString());
@@ -3551,7 +3568,7 @@ private:
 			const TQueryHandle<FResolvedDefinitions> DefinitionsHandle = QuerySession.RequestQuery(&ScopeDefinitionsQuery, ClassScope, Name, FQualifier(), Package);
 
 			// Copied: a request can run queries
-			const TArray<TQueryHandle<FDefinition>> Definitions = DefinitionsHandle.Get()->Definitions;
+			const TArray<TQueryHandle<FDefinition>> Definitions = DefinitionsHandle.Get()->Definitions.ToArray();
 			uLang::CUTF8StringBuilder Text;
 			Text.AppendFormat("has %s  ", Name.AsCString());
 			const char* Separator = "";
@@ -3573,7 +3590,7 @@ private:
 	// (AddAttributesFact). Empty if there is none. The class of an attribute with arguments is that of its expression as
 	// the checks of the attributes of the definition had analyzed it.
 	uLang::CUTF8String GetAttributesText(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const char* Prefix, const char* Label,
-		const TArray<FDefinitionAttribute>& Attributes)
+		TConstArrayView<FDefinitionAttribute> Attributes)
 	{
 		TArray<uLang::CUTF8String> Texts;
 		for (const FDefinitionAttribute& Attribute : Attributes)
@@ -3709,7 +3726,7 @@ private:
 	{
 		const TQueryHandle<FDefinitionAttributes> AttributesHandle = QuerySession.RequestQuery(&DefinitionAttributesQuery, ProjectHandle, DeclarationHandle);
 		// Copied: a request can run queries
-		const TArray<FDefinitionAttribute> MacroAttributeList = AttributesHandle.Get()->MacroAttributes;
+		const TArray<FDefinitionAttribute> MacroAttributeList = AttributesHandle.Get()->MacroAttributes.ToArray();
 		const uLang::CUTF8String MacroAttributes = GetAttributesText(ProjectHandle, DeclarationHandle, "", "macro attributes", MacroAttributeList);
 
 		const TQueryHandle<FEnumSpecifiers> EnumHandle = QuerySession.RequestQuery(&EnumSpecifiersQuery, ProjectHandle, DeclarationHandle);
@@ -3968,7 +3985,7 @@ private:
 
 	// "  /a/b, /c  unresolved /d, /e": the modules a scoped level allows, then its paths that name no module, as the Legacy
 	// side of `semacompare` has them (GetScopedPathsText)
-	static uLang::CUTF8String GetScopedPathsText(const TArray<TQueryHandle<FModuleParts>>& Scopes, const TArray<uLang::CUTF8String>& UnresolvedScopePaths)
+	static uLang::CUTF8String GetScopedPathsText(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<FOffsetString> UnresolvedScopePaths)
 	{
 		uLang::CUTF8StringBuilder Text;
 		const char* Separator = "  ";
@@ -3978,7 +3995,7 @@ private:
 			Separator = ", ";
 		}
 		Separator = "  unresolved ";
-		for (const uLang::CUTF8String& Path : UnresolvedScopePaths)
+		for (const FOffsetString& Path : UnresolvedScopePaths)
 		{
 			Text.AppendFormat("%s%s", Separator, Path.AsCString());
 			Separator = ", ";
@@ -4448,7 +4465,7 @@ private:
 	}
 
 	// The digest a package is compiled from, or null. The requests are those DesugarProjectQuery made, so nothing runs.
-	const uLang::CUTF8String* FindCompiledDigest(const TQueryHandle<FPackageSettings>& Settings, uint32 UploadedAtFNVersion)
+	const FOffsetString* FindCompiledDigest(const TQueryHandle<FPackageSettings>& Settings, uint32 UploadedAtFNVersion)
 	{
 		const TQueryHandle<FProjectLayout> LayoutHandle = QuerySession.RequestQuery(&ProjectLayoutQuery, ProjectFilePath);
 		QuerySession.Execute(LayoutHandle);
@@ -4488,7 +4505,7 @@ private:
 					VerseLegacy::ToString(Package->Dialect.Get()->Dialect), Package->EffectiveVerseVersion, Package->UploadedAtFNVersion);
 				UE_LOGF(LogVerseTestIncremental, Display, "        depends on: %s", Dependencies.Len() > 0 ? Dependencies.ToString() : "nothing");
 
-				if (const uLang::CUTF8String* DigestPath = FindCompiledDigest(Package->Settings, UploadedAtFNVersion))
+				if (const FOffsetString* DigestPath = FindCompiledDigest(Package->Settings, UploadedAtFNVersion))
 				{
 					UE_LOGF(LogVerseTestIncremental, Display, "        compiled from its digest %s", DigestPath->AsCString());
 				}
@@ -4629,13 +4646,13 @@ private:
 		}
 	}
 
-	static FString DescribeGlitches(const TArray<FGlitchRecord>& Glitches)
+	static FString DescribeGlitches(TConstArrayView<FGlitchRecord> Glitches)
 	{
 		FString Text;
 		for (const FGlitchRecord& Glitch : Glitches)
 		{
 			const uint16 Code = VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(Glitch.Id)).ReferenceCode;
-			Text += FString::Printf(TEXT(" %u at (%u,%u, %u,%u) \"%s\""), Code, Glitch.BeginRow + 1, Glitch.BeginColumn + 1, Glitch.EndRow + 1, Glitch.EndColumn + 1, *ToFString(Glitch.Message));
+			Text += FString::Printf(TEXT(" %u at (%u,%u, %u,%u) \"%s\""), Code, Glitch.BeginRow + 1, Glitch.BeginColumn + 1, Glitch.EndRow + 1, Glitch.EndColumn + 1, *ToFString(Glitch.Message.ToStringView()));
 		}
 		return Glitches.IsEmpty() ? FString(TEXT(" none")) : Text;
 	}
@@ -4648,7 +4665,7 @@ private:
 	}
 
 	// If bAnyOrder, each glitch of A is matched with one of B wherever it is.
-	static bool SameGlitches(const TArray<FGlitchRecord>& A, const TArray<FGlitchRecord>& B, bool bAnyOrder = false)
+	static bool SameGlitches(TConstArrayView<FGlitchRecord> A, TConstArrayView<FGlitchRecord> B, bool bAnyOrder = false)
 	{
 		if (A.Num() != B.Num())
 		{
@@ -4684,7 +4701,7 @@ private:
 	}
 
 	// The glitches of A that B has not. Each glitch of B stands for one of A.
-	static TArray<FGlitchRecord> GetGlitchesNotIn(const TArray<FGlitchRecord>& A, const TArray<FGlitchRecord>& B)
+	static TArray<FGlitchRecord> GetGlitchesNotIn(TConstArrayView<FGlitchRecord> A, TConstArrayView<FGlitchRecord> B)
 	{
 		TArray<const FGlitchRecord*> Unmatched;
 		for (const FGlitchRecord& Glitch : B)
@@ -4710,7 +4727,7 @@ private:
 	// Glitches with each 3552 of a type variable in the type of a `var` member left out where it is in the list before, with
 	// the same range and text. The legacy compiler reports it again for each object it has of the member's class
 	// (ValidateFunctionTypeVariableVarUse); FunctionDefinitionValidationQuery reports it once.
-	static TArray<FGlitchRecord> GetGlitchesWithoutRepeatedVarUse(const TArray<FGlitchRecord>& Glitches)
+	static TArray<FGlitchRecord> GetGlitchesWithoutRepeatedVarUse(TConstArrayView<FGlitchRecord> Glitches)
 	{
 		TArray<FGlitchRecord> Result;
 		for (const FGlitchRecord& Glitch : Glitches)
@@ -4838,12 +4855,12 @@ private:
 		}
 		const auto Describe = [](const FTestAssertResult* Side) { return Side == nullptr ? TEXT("-") : Side->bPassed ? TEXT("1") : TEXT("0"); };
 		const EAssertOverrideReason Override = QueryAssert != nullptr ? QueryAssert->Override : EAssertOverrideReason::None;
-		*OutResults += FString::Printf(TEXT("A\t%s\t%u\t%u\t%s\t%s\t%d\t%hs\n"), *ToFString(Assert.Macro), Assert.Row + 1, Assert.Column + 1, Describe(LegacyAssert), Describe(bRepeatedLine ? LegacyAssert : QueryAssert),
+		*OutResults += FString::Printf(TEXT("A\t%s\t%u\t%u\t%s\t%s\t%d\t%hs\n"), *ToFString(Assert.Macro.ToStringView()), Assert.Row + 1, Assert.Column + 1, Describe(LegacyAssert), Describe(bRepeatedLine ? LegacyAssert : QueryAssert),
 			bSame || bRepeatedLine ? 1 : 0, Override == EAssertOverrideReason::None ? "-" : ToString(Override));
 	}
 
 	// The codes of the glitches, as an assert lists them
-	static FString DescribeCodes(const TArray<FGlitchRecord>& Glitches)
+	static FString DescribeCodes(TConstArrayView<FGlitchRecord> Glitches)
 	{
 		FString Text;
 		for (const FGlitchRecord& Glitch : Glitches)
@@ -4872,7 +4889,7 @@ private:
 
 		if (OutResults != nullptr)
 		{
-			*OutResults += FString::Printf(TEXT("F\t%s\n"), *ToFString(Legacy.Path));
+			*OutResults += FString::Printf(TEXT("F\t%s\n"), *ToFString(Legacy.Path.ToStringView()));
 		}
 
 		if (OutSemantic == nullptr && !SameGlitches(Legacy.Glitches, Queries.Glitches))
@@ -4967,7 +4984,7 @@ private:
 			// What the queries report that Legacy does not, or of an assert that is not compared with Legacy and does not
 			// pass, that its new line does not list
 			const TArray<FGlitchRecord> QueriesOnly = QueryAssert == nullptr ? TArray<FGlitchRecord>()
-				: bNotCompared ? QueryAssert->Unlisted
+				: bNotCompared ? QueryAssert->Unlisted.ToArray()
 				: GetGlitchesNotIn(QueryAssert->Glitches, LegacyAssert.Glitches);
 			if (!QueriesOnly.IsEmpty())
 			{
@@ -5043,7 +5060,7 @@ private:
 				if (OutResults != nullptr)
 				{
 					*OutResults += FString::Printf(TEXT("%s\t%d\t%d\t%s\t%s\t%s\t%hs\n"), Identifier.Line.Kind == EIdentifierLineKind::Expression ? TEXT("E") : TEXT("I"), Identifier.Line.Row, Identifier.Line.Column,
-						*ToFString(Identifier.Line.Text), *ToFString(LegacyResolution), *ToFString(QueriesResolution), Outcome);
+						*ToFString(Identifier.Line.Text.ToStringView()), *ToFString(LegacyResolution), *ToFString(QueriesResolution), Outcome);
 				}
 			});
 		};
@@ -5131,7 +5148,7 @@ private:
 		for (const FTestScriptResult& Legacy : LegacyResults)
 		{
 			// The script as the entries of the override file name it, which the entries are matched to ignoring case
-			const FString ScriptPath = ToFString(Legacy.Path).Replace(TEXT("\\"), TEXT("/"));
+			const FString ScriptPath = ToFString(Legacy.Path.ToStringView()).Replace(TEXT("\\"), TEXT("/"));
 			const FString ScriptName = ScriptPath.StartsWith(TestsDirectory, ESearchCase::IgnoreCase) ? ScriptPath.RightChop(TestsDirectory.Len()) : ScriptPath;
 			ScriptNames.Add(ScriptName);
 
@@ -5186,7 +5203,7 @@ private:
 		const FString RunPath = ToFString(FullPath).Replace(TEXT("\\"), TEXT("/"));
 		for (const FAssertOverride& Entry : Overrides->Entries)
 		{
-			const FString ScriptName = ToFString(Entry.Script);
+			const FString ScriptName = ToFString(Entry.Script.ToStringView());
 			const FString ScriptPath = TestsDirectory + ScriptName;
 			const bool bUnderPath = ScriptPath.Equals(RunPath, ESearchCase::IgnoreCase) || ScriptPath.StartsWith(RunPath.EndsWith(TEXT("/")) ? RunPath : RunPath + TEXT("/"), ESearchCase::IgnoreCase);
 			if (bUnderPath && !ScriptNames.ContainsByPredicate([&ScriptName](const FString& Other) { return Other.Equals(ScriptName, ESearchCase::IgnoreCase); }))

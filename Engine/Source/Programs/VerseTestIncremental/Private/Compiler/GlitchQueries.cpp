@@ -147,7 +147,7 @@ static FGlitchRecord LocateGlitch(const FGlitch& Glitch)
 	FGlitchRecord Record;
 	Record.Id = Glitch.Id;
 	// As SGlitchResult with no message
-	Record.Message = Glitch.Message.IsEmpty() ? uLang::CUTF8String(VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(Glitch.Id)).Description) : Glitch.Message;
+	Record.Message = Glitch.Message.IsEmpty() ? uLang::CUTF8String(VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(Glitch.Id)).Description) : uLang::CUTF8String(Glitch.Message);
 	if (const VerseLegacy::Verse::Vst::Node* VstNode = Glitch.Node.Get())
 	{
 		const uLang::STextRange Range = VstNode->Whence();
@@ -631,7 +631,7 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		// Of the parts of the check that were made
 		AddCheck(Queries.Validation, Union, "union checks");
 
-		const TArray<FTypeMember>& Members = Queries.Members.Get()->Members;
+		const TConstArrayView<FTypeMember> Members = Queries.Members.Get()->Members;
 		TArray<TQueryHandle<FUnionVariantType>> VariantTypes;
 		TArray<TQueryHandle<FDefinitionValidation>> VariantTypePositionValues;
 		VariantTypes.Reserve(Members.Num());

@@ -773,7 +773,7 @@ struct FLegacyIdentifierWalk
 			const int32 LineIndex = FindOrAddPlace(*ValueNode.Place, FirstLine);
 			(*Lines)[LineIndex].bMayBeNoUse |= bMayBeNoPlace;
 			uLang::CUTF8StringBuilder Chain;
-			Chain.Append((*Lines)[LineIndex].Resolution);
+			Chain.Append((*Lines)[LineIndex].Resolution.ToStringView());
 			if (const int32* LastDepth = LastDepthOfLine.Find(LineIndex))
 			{
 				const int32 Down = ValueNode.Depth - *LastDepth;
@@ -1709,7 +1709,7 @@ void ListLegacyIdentifiers(const VerseLegacy::CSemanticProgram& Program, const V
 			}
 
 			FIdentifierLine& OutLine = Snippet.Lines.Add_GetRef(Place);
-			OutLine.Resolution = Line != nullptr ? Line->Resolution : uLang::CUTF8String(GUnresolved);
+			OutLine.Resolution = Line != nullptr ? Line->Resolution : FOffsetString(GUnresolved);
 			OutLine.bInstantiatedType = Line != nullptr && Line->bInstantiatedType;
 		}
 

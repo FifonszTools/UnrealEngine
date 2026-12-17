@@ -23,7 +23,7 @@ class IQueryContext;
 void AddCaseAnalysis(FQueryRegistration& Registration);
 
 // The word of the macro, as _InnateMacros._case
-const uLang::CUTF8String& GetCaseMacroWord(IQueryContext& Context);
+const FOffsetString& GetCaseMacroWord(IQueryContext& Context);
 
 // The scopes and the locals of MacroCall, a `case` written in Scope, into the tree, as AnalyzeMacroCall_Case enters and
 // makes them: the scope of the `case`, in it the data the value is kept in, the code block of the value, and the two sides

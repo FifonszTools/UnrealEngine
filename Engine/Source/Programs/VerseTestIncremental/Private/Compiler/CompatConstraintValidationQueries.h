@@ -6,6 +6,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/GlitchRecord.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -14,6 +15,8 @@
 
 struct FCompatConstraintValidation
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Something the check reads is not handled: the check, or the part of it that reads it, is not made and reports nothing
 	bool bNotHandled = false;
 
@@ -21,7 +24,7 @@ struct FCompatConstraintValidation
 	TQueryHandle<FDesugaredPackage> Package;
 
 	// The glitches of that package, each with no place
-	TArray<FGlitchRecord> PackageGlitches;
+	TOffsetArray<FGlitchRecord> PackageGlitches;
 };
 NESS_REFLECT_STRUCT(, FCompatConstraintValidation, void, bNotHandled, Package, PackageGlitches);
 
@@ -57,8 +60,10 @@ void CompatConstraintValidationQuery(IQueryContext& Context, TOutputHandle<FComp
 
 struct FConstrainedModules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Each once, in the order of the roots and of one root from its root module down
-	TArray<TQueryHandle<FDefinition>> Modules;
+	TOffsetArray<TQueryHandle<FDefinition>> Modules;
 };
 NESS_REFLECT_STRUCT(, FConstrainedModules, void, Modules);
 

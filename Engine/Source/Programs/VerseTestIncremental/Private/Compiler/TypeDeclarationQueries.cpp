@@ -17,6 +17,7 @@
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/BinarySearch.h"
@@ -89,33 +90,28 @@ static constexpr uint32 GTypeDependenciesQueryVersion = 27;
 // 1 - initial version
 static constexpr uint32 GMemberTypeReadsQueryVersion = 1;
 
-// What ProjectTypeDependenciesQuery makes a handle for
-struct FTypeDependenciesKey
-{
-	TQueryHandle<FDefinition> Definition;
-};
-NESS_REFLECT_STRUCT(, FTypeDependenciesKey, void, Definition);
-
 // The macros that define a type
 struct FTypeDeclarationWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// `class`, `struct`, `interface`, in the order of EClassDefinitionKind
-	TArray<uLang::CUTF8String> ClassMacros;
+	TOffsetArray<FOffsetString> ClassMacros;
 
 	// `enum`
-	uLang::CUTF8String EnumMacro;
+	FOffsetString EnumMacro;
 
 	// `type`
-	uLang::CUTF8String TypeMacro;
+	FOffsetString TypeMacro;
 
 	// `scoped`
-	uLang::CUTF8String ScopedMacro;
+	FOffsetString ScopedMacro;
 
 	// `module`
-	uLang::CUTF8String ModuleMacro;
+	FOffsetString ModuleMacro;
 
 	// `union`
-	uLang::CUTF8String UnionMacro;
+	FOffsetString UnionMacro;
 
 	FOperatorNames Operators;
 
@@ -1747,7 +1743,7 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 			Dependencies.bBasesOfRingOpen = Dependencies.bBasesOfRingOpen || bBasesOpen[BaseIndex];
 		}
 
-		const TOutputHandle<FTypeDependencies> Handle = Context.CreateHandle<FTypeDependencies>(FTypeDependenciesKey{Definitions[DefinitionIndex]});
+		const TOutputHandle<FTypeDependencies> Handle = Context.CreateHandle<FTypeDependencies>(Definitions[DefinitionIndex]);
 		Handle.Finalize(MoveTemp(Dependencies));
 		Result.Definitions.Add(FDefinitionTypeDependencies{Definitions[DefinitionIndex], Handle});
 	}

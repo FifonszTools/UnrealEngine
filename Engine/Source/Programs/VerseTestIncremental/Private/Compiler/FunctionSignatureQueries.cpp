@@ -19,6 +19,7 @@
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypePositionValueQueries.h"
 #include "Compiler/TypeRelations.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Count.h"
@@ -186,7 +187,7 @@ static FFunctionSignatureWords MakeFunctionSignatureWords()
 	return Words;
 }
 
-uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionName, const TArray<FFunctionParam>& Params)
+uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionName, TConstArrayView<FFunctionParam> Params)
 {
 	uLang::CUTF8StringBuilder Builder;
 	Builder.Append(FunctionName);
@@ -195,7 +196,7 @@ uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionNa
 	for (const FFunctionParam& Param : Params)
 	{
 		Builder.Append(Separator);
-		Builder.Append(Param.ImplicitParam.IsNullOrEmpty() ? Param.Name : Param.ImplicitParam.Get()->Name);
+		Builder.Append((Param.ImplicitParam.IsNullOrEmpty() ? Param.Name : Param.ImplicitParam.Get()->Name).ToStringView());
 		Separator = ",";
 	}
 	Builder.Append(')');
@@ -248,18 +249,6 @@ static void RegisterFunctionSignatureQueries(IQuerySession& Session)
 }
 static const FQueryRegistrar GFunctionSignatureQueriesRegistrar(&RegisterFunctionSignatureQueries);
 
-// A type variable of a function under the node the running query is of
-struct FFunctionTypeVariableKey
-{
-	// Of the function's definition
-	VerseInc::SAstNodeId Function;
-
-	uLang::CUTF8String Name;
-
-	// How many variables of the name the function has before it
-	int32 Index = 0;
-};
-NESS_REFLECT_STRUCT(, FFunctionTypeVariableKey, void, Function, Name, Index);
 
 // As InterpretMacroClauseAsExpression of Clause, which is no code block (LSA:11854-11878): the one expression, or a tuple
 // of them
@@ -745,7 +734,8 @@ struct FSignatureAnalysis
 	TOutputHandle<FTypeVariableType> CreateTypeVariableHandle(const uLang::CUTF8String& Name)
 	{
 		const int32 Index = static_cast<int32>(Algo::CountIf(State.TypeVariables, [&Name](const FFunctionTypeVariable& TypeVariable) { return TypeVariable.Name == Name; }));
-		return Context.CreateHandle<FTypeVariableType>(FFunctionTypeVariableKey{MakeAstNodeRef(Scope.Root, DefinitionAst).Id, Name, Index});
+		// The key of a type variable: the node of the function's definition, the name, and how many variables of the name the function has before it
+		return Context.CreateHandle<FTypeVariableType>(MakeAstNodeRef(Scope.Root, DefinitionAst).Id, Name, Index);
 	}
 
 	// The definition the function's scope has of ParamAst. Null if it has none: a parameter with no name.
@@ -1959,7 +1949,7 @@ struct FSignatureAnalysis
 		FTypeDefinition ClassDefinition;
 		ClassDefinition.Declaration = Declaration;
 		ClassDefinition.ClassName = GetFunctionBodyMacroName(Declaration.Get()->Name, Result.Params);
-		if (IsTooLongSymbol(ClassDefinition.ClassName))
+		if (IsTooLongSymbol(ClassDefinition.ClassName.ToStringView()))
 		{
 			// As VerifyAddSymbol of GetFunctionBodyMacroName (LSA:9652). The name is not cut to what a symbol holds.
 			ReportGlitch(Scope, DefinitionAst, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
@@ -1977,7 +1967,7 @@ struct FSignatureAnalysis
 		// a call of a class's function in the value domain or signature of a member of a class of the ring, which makes no
 		// instance. Of several functions of one ring the legacy compiler has it of the one it came to first alone.
 		// What the body of a method does with a value of that type flows into it too, and is not read here.
-		const TArray<TQueryHandle<FDefinition>>& BodiesOfRing = Context.Execute(TypeDependenciesQuery, Project, Declaration).Get()->BodiesOfRing;
+		const TConstArrayView<TQueryHandle<FDefinition>> BodiesOfRing = Context.Execute(TypeDependenciesQuery, Project, Declaration).Get()->BodiesOfRing;
 		const bool bUsedAsType = !BodiesOfRing.IsEmpty();
 		OutReturnType.NegativeType = bUsedAsType
 			? TQueryHandle<FType>(Context.Execute(TypeTypeQuery, Context.Execute(GlobalTypeQuery, ETypeKind::False), Context.Execute(GlobalTypeQuery, ETypeKind::Any), Verse::ETypeConstraintFlags::None))
@@ -2724,7 +2714,7 @@ bool MakeBodyFunctionState(IQueryContext& Context, const TQueryHandle<FDesugared
 	TArray<TQueryHandle<FTypeVariableType>> TypeVariables;
 	if (bHasSignature)
 	{
-		TypeVariables = Signature.PositiveType.Get()->TypeVariables;
+		TypeVariables = Signature.PositiveType.Get()->TypeVariables.ToArray();
 	}
 	else
 	{
@@ -2819,7 +2809,7 @@ void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesuga
 	{
 		// Why it is not handled is kept, and the parameters and the effects of a function with no return type
 		const EFunctionSignatureKind Kind = Result.Kind;
-		TArray<FFunctionParam> Params;
+		TOffsetArray<FFunctionParam> Params;
 		FEffectSet Effects;
 		if (Kind == EFunctionSignatureKind::NoReturnType || Kind == EFunctionSignatureKind::MadeOfItself)
 		{

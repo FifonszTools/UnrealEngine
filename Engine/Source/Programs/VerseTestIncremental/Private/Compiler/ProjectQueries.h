@@ -7,6 +7,7 @@
 #include "Compiler/ULangNessBindings.h"
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -34,13 +35,17 @@ NESS_REFLECT_STRUCT(, FPackageSettings, void, Name, PublicName, DirPath, Setting
 // The files a package can be made of
 struct FPackageFiles
 {
-	TArray<uLang::CUTF8String> FilePaths;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FOffsetString> FilePaths;
 };
 NESS_REFLECT_STRUCT(, FPackageFiles, void, FilePaths);
 
 // A package's dialect by its own settings and those of the packages it depends on. A BPVerse build overrides it.
 struct FPackageDialect
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	VerseLegacy::EVerseDialect Dialect = VerseLegacy::EVerseDialect::Standard;
 };
 NESS_REFLECT_STRUCT(, FPackageDialect, void, Dialect);
@@ -48,6 +53,8 @@ NESS_REFLECT_STRUCT(, FPackageDialect, void, Dialect);
 // One package of a project, without its source text. Each part is behind its own handle, as each changes for its own reason.
 struct FProjectPackage
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FPackageSettings> Settings;
 
 	TQueryHandle<FPackageFiles> Files;
@@ -58,41 +65,47 @@ NESS_REFLECT_STRUCT(, FProjectPackage, void, Settings, Files, Dialect);
 
 struct FProjectLayout
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The packages to build, in the order of the project file
-	TArray<FProjectPackage> Packages;
+	TOffsetArray<FProjectPackage> Packages;
 
 	// What reading the project file reported
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FProjectLayout, void, Packages, Glitches);
 
 // One module of a package
 struct FModuleLayout
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Empty for the root module
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	// The module's .vmodule file, or its directory with a slash at the end
-	uLang::CUTF8String FilePath;
+	FOffsetString FilePath;
 
 	// In member order
-	TArray<uLang::CUTF8String> SnippetPaths;
+	TOffsetArray<FOffsetString> SnippetPaths;
 
 	// In member order. A module's snippets come before its submodules.
-	TArray<TQueryHandle<FModuleLayout>> Submodules;
+	TOffsetArray<TQueryHandle<FModuleLayout>> Submodules;
 };
 NESS_REFLECT_STRUCT(, FModuleLayout, void, Name, FilePath, SnippetPaths, Submodules);
 
 // The module tree of a package
 struct FPackageModules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FModuleLayout> RootModule;
 
 	// The package's digest file, which is in no module. Empty if it has none.
-	uLang::CUTF8String DigestPath;
+	FOffsetString DigestPath;
 
 	// What making the tree reported
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FPackageModules, void, RootModule, DigestPath, Glitches);
 

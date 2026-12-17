@@ -5,6 +5,7 @@
 
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -26,16 +27,20 @@ void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang
 
 struct FDirectoryEntry
 {
-	uLang::CUTF8String Name;
-	uLang::CUTF8String DirPath; // The directory that holds it
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
+	FOffsetString DirPath; // The directory that holds it
 	bool bIsDirectory = false;
 };
 NESS_REFLECT_STRUCT(, FDirectoryEntry, void, Name, DirPath, bIsDirectory);
 
 struct FDirectoryListing
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Sorted by DirPath, then Name
-	TArray<FDirectoryEntry> Entries;
+	TOffsetArray<FDirectoryEntry> Entries;
 };
 NESS_REFLECT_STRUCT(, FDirectoryListing, void, Entries);
 

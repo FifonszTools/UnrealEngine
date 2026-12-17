@@ -77,6 +77,8 @@ static constexpr uint32 GClassSuperTypesValidationQueryVersion = 6;
 // The versions of the legacy compiler that the checks of a class against its super types read
 struct FClassSuperTypesRules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The Verse version from which a class with `unique` whose effects have no `allocates` is an error, and a warning before
 	uint32 UniqueRequiresAllocatesVersion = 0;
 };
@@ -745,7 +747,7 @@ struct FClassMembersCheck : FCheckParts
 
 	// As CollectDataMembersInInterfaces (LSA:5651-5674), each interface the definition of one
 	bool CollectDataMembersInInterfaces(TArray<FBaseDataMember>& BaseDataMembers, TArray<TQueryHandle<FDefinition>>& AlreadyDone, const TQueryHandle<FDefinition>& ImplementingClass,
-		const TArray<FSuperType>& Interfaces) const
+		TConstArrayView<FSuperType> Interfaces) const
 	{
 		for (const FSuperType& SuperInterface : Interfaces)
 		{
@@ -931,7 +933,7 @@ struct FClassMembersCheck : FCheckParts
 				continue;
 			}
 
-			const uLang::CUTF8String& MemberName = bValueMember ? First.ValueMemberName : First.BaseDataMember.Get()->Name;
+			const uLang::CUTF8String MemberName = bValueMember ? First.ValueMemberName : uLang::CUTF8String(First.BaseDataMember.Get()->Name);
 			const TQueryHandle<FDefinition>& DeclaringClass = bValueMember ? First.ValueMemberClass : First.BaseDataMember.Get()->Scope.Get()->Type;
 			EClassDefinitionKind DeclaringKind = EClassDefinitionKind::Class;
 			if (DeclaringClass.Identity.IsZero() || !GetClassKind(DeclaringClass, DeclaringKind))

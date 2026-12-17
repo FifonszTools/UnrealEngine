@@ -8,6 +8,7 @@
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -70,7 +71,9 @@ struct FDefinition;
 // One `Name := Value` of an attribute that is an archetype of its class
 struct FBuiltInAttributeArgument
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 	int64 Value = 0;
 };
 NESS_REFLECT_STRUCT(, FBuiltInAttributeArgument, void, Name, Value);
@@ -84,23 +87,27 @@ NESS_REFLECT_ENUM(VerseInc::SAttribute, EType, Attribute, Specifier);
 // As SAttribute of the legacy compiler, whose expression is the attribute class or an archetype of it
 struct FBuiltInAttribute
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FBuiltInDefinition> Class;
 
 	// As _Type
 	VerseInc::SAttribute::EType Type = VerseInc::SAttribute::EType::Specifier;
 
 	// Of an archetype, as `available{MinUploadedAtFNVersion := 4200}`. None if the attribute is the class itself.
-	TArray<FBuiltInAttributeArgument> Arguments;
+	TOffsetArray<FBuiltInAttributeArgument> Arguments;
 };
 NESS_REFLECT_STRUCT(, FBuiltInAttribute, void, Class, Type, Arguments);
 
 // As SSignature of the legacy compiler
 struct FBuiltInSignature
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FFunctionType> FunctionType;
 
 	// The data definitions of the function that are its parameters, in order
-	TArray<TQueryHandle<FBuiltInDefinition>> Params;
+	TOffsetArray<TQueryHandle<FBuiltInDefinition>> Params;
 };
 NESS_REFLECT_STRUCT(, FBuiltInSignature, void, FunctionType, Params);
 
@@ -108,11 +115,13 @@ NESS_REFLECT_STRUCT(, FBuiltInSignature, void, FunctionType, Params);
 // one function of a name of functions, a data member of a class, or a parameter of a function
 struct FBuiltInDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Verse path of the module it is in, as "/Verse.org/Verse", or of the class a data member is in, as "/Verse.org/Verse/deprecated",
 	// or of the function a parameter is of
-	uLang::CUTF8String ModulePath;
+	FOffsetString ModulePath;
 
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	EDefinitionKind Kind = EDefinitionKind::Class;
 
@@ -120,7 +129,7 @@ struct FBuiltInDefinition
 	int32 NumDefinitions = 1;
 
 	// Of the name of functions: each function, in the legacy compiler's order. Each is a definition of its own.
-	TArray<TQueryHandle<FBuiltInDefinition>> Functions;
+	TOffsetArray<TQueryHandle<FBuiltInDefinition>> Functions;
 
 	// Of a type alias: its alias type (FAliasType), which has the type it names. Null if the definition is none.
 	TQueryHandle<FType> AliasType;
@@ -134,13 +143,13 @@ struct FBuiltInDefinition
 
 	// The attributes it has, in the legacy compiler's order (AddAttributeClass): `Inf` has `intrinsic`.
 	// Those of a class say where it may be used, as `attribscope_function`. `predicts` has one twice, as it does there.
-	TArray<FBuiltInAttribute> Attributes;
+	TOffsetArray<FBuiltInAttribute> Attributes;
 
 	// Of a class: its data members, in the legacy compiler's order. Each is a definition of its own, which is in no module.
-	TArray<TQueryHandle<FBuiltInDefinition>> Members;
+	TOffsetArray<TQueryHandle<FBuiltInDefinition>> Members;
 
 	// Of a class: the definition a use of each of Members means
-	TArray<TQueryHandle<FDefinition>> MemberDefinitions;
+	TOffsetArray<TQueryHandle<FDefinition>> MemberDefinitions;
 
 	// Of data: its type. Of a data member of a class: that it has a default value.
 	// TODO: the value; who can access a member or a parameter, which is not set
@@ -161,7 +170,7 @@ struct FBuiltInDefinition
 	EExtensionFieldAccessorKind ExtensionFieldAccessorKind = EExtensionFieldAccessorKind::Function;
 
 	// Of a function: as _LowerIdenticalFunctions, the functions that take its place in a set of overloads that has both
-	TArray<TQueryHandle<FBuiltInDefinition>> LowerIdenticalFunctions;
+	TOffsetArray<TQueryHandle<FBuiltInDefinition>> LowerIdenticalFunctions;
 };
 NESS_REFLECT_STRUCT(, FBuiltInDefinition, void, ModulePath, Name, Kind, NumDefinitions, Functions, AliasType, DefinitionAccess, Super, Attributes, Members, MemberDefinitions, Type, bHasDefault,
 	NegativeType, ImplicitParam, Signature, ExtensionFieldAccessorKind, LowerIdenticalFunctions);
@@ -169,21 +178,25 @@ NESS_REFLECT_STRUCT(, FBuiltInDefinition, void, ModulePath, Name, Kind, NumDefin
 // One definition of the table
 struct FBuiltInEntry
 {
-	uLang::CUTF8String ModulePath;
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString ModulePath;
+	FOffsetString Name;
 
 	// Its identity is its module and name. It changes only when that one definition does.
 	TQueryHandle<FBuiltInDefinition> Definition;
 
 	// What a lookup of the name finds, as the name map of the legacy compiler has it: the definition, or of a name of functions
 	// each function, in its order. Each is a handle of the table, of the module and name, and of a function its place.
-	TArray<TQueryHandle<FDefinition>> LookupDefinitions;
+	TOffsetArray<TQueryHandle<FDefinition>> LookupDefinitions;
 };
 NESS_REFLECT_STRUCT(, FBuiltInEntry, void, ModulePath, Name, Definition, LookupDefinitions);
 
 // As SEffectDescriptor of the legacy compiler, with the effect class that is its key there
 struct FEffectDescriptor
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FBuiltInDefinition> Class;
 
 	// What the class adds
@@ -193,7 +206,7 @@ struct FEffectDescriptor
 	FEffectSet RescindFromDefault;
 
 	// The effect classes it may not be used with
-	TArray<TQueryHandle<FBuiltInDefinition>> MutualExclusions;
+	TOffsetArray<TQueryHandle<FBuiltInDefinition>> MutualExclusions;
 
 	// If not, no set of effects prints as this class: `varies`
 	bool bAllowInDecomposition = true;
@@ -203,17 +216,21 @@ NESS_REFLECT_STRUCT(, FEffectDescriptor, void, Class, EffectSet, RescindFromDefa
 // The tables of the effect classes, in a struct of their own as NESS_REFLECT_STRUCT takes 32 members
 struct FEffectDescriptorTables
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _EffectDescriptorTable: one of each effect class, in the order they are added there
-	TArray<FEffectDescriptor> Latest;
+	TOffsetArray<FEffectDescriptor> Latest;
 
 	// As _EffectDescriptorTable_Pre3100: that of a package uploaded before `decides` stopped implying `computes`
-	TArray<FEffectDescriptor> Pre3100;
+	TOffsetArray<FEffectDescriptor> Pre3100;
 };
 NESS_REFLECT_STRUCT(, FEffectDescriptorTables, void, Latest, Pre3100);
 
 // As SDecompositionMapping of the legacy compiler
 struct FEffectDecompositionMapping
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	FEffectSet Effects;
 	TQueryHandle<FBuiltInDefinition> Class;
 };
@@ -223,6 +240,8 @@ NESS_REFLECT_STRUCT(, FEffectDecompositionMapping, void, Effects, Class);
 // legacy compiler
 struct FBuiltInAttributeScopes
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// An attribute whose class has one goes on a name, or before a definition
 	TQueryHandle<FBuiltInDefinition> Name;
 	TQueryHandle<FBuiltInDefinition> Attribute;
@@ -257,6 +276,8 @@ NESS_REFLECT_STRUCT(, FBuiltInAttributeScopes, void, Name, Attribute, Specifier,
 // takes 32 members
 struct FBuiltInAttributeClasses
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _attributeClass
 	TQueryHandle<FBuiltInDefinition> AttributeClass;
 
@@ -293,8 +314,10 @@ NESS_REFLECT_STRUCT(, FBuiltInAttributeClasses, void, AttributeClass, GetterClas
 
 struct FBuiltInTable
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Sorted by module path, then by name
-	TArray<FBuiltInEntry> Entries;
+	TOffsetArray<FBuiltInEntry> Entries;
 
 	// The classes that set who can access a definition, as CSemanticProgram::_publicClass of the legacy compiler.
 	// A definition is one of them if its handle is one of these.
@@ -316,7 +339,7 @@ struct FBuiltInTable
 	FEffectDescriptorTables EffectDescriptorTables;
 
 	// As _OrderedEffectDecompositionData: the classes a set of effects prints as, those of the most effects first, then by name
-	TArray<FEffectDecompositionMapping> OrderedEffectDecompositionData;
+	TOffsetArray<FEffectDecompositionMapping> OrderedEffectDecompositionData;
 
 	// As _predictsClass
 	TQueryHandle<FBuiltInDefinition> PredictsClass;
@@ -377,11 +400,13 @@ bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefi
 // The modules the built-in definitions are in
 struct FBuiltInModule
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Verse path of the module all but `available` are in, which every program uses: "/Verse.org/Verse"
-	uLang::CUTF8String Path;
+	FOffsetString Path;
 
 	// Verse path of the module `available` is in: "/Verse.org/Native"
-	uLang::CUTF8String NativePath;
+	FOffsetString NativePath;
 };
 NESS_REFLECT_STRUCT(, FBuiltInModule, void, Path, NativePath);
 

@@ -10,6 +10,7 @@
 #include "Compiler/ExpressionAnalysis.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryHandle.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -34,8 +35,10 @@ uLang::CUTF8String MakeNotRangeMessage(const char* WhereContext)
 
 struct FWhereAnalysisWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The name of the built-in data `Inf` (_InfDefinition)
-	uLang::CUTF8String InfName;
+	FOffsetString InfName;
 };
 NESS_REFLECT_STRUCT(, FWhereAnalysisWords, void, InfName);
 

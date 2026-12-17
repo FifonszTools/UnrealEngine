@@ -51,7 +51,7 @@ void AddReactiveAnalysis(FQueryRegistration& Registration);
 EReactiveMacro GetReactiveMacro(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall, uint32 UploadedAtFNVersion);
 
 // The word of Macro, as _InnateMacros has it. Macro is not None.
-const uLang::CUTF8String& GetReactiveMacroWord(IQueryContext& Context, EReactiveMacro Macro);
+const FOffsetString& GetReactiveMacroWord(IQueryContext& Context, EReactiveMacro Macro);
 
 // The scopes of MacroCall, the call of Macro written in Scope, into the tree, as the analysis of the macro enters them: the
 // scope of the expressions of an `await` or a `batch`; the scope of the first clause of an `upon` or a `when` and, in it,

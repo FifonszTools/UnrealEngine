@@ -7,6 +7,7 @@
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/LookupQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -25,8 +26,10 @@ inline constexpr char GDigestNotHandledIfAnyPrefix[] = "# not handled if any: ";
 
 struct FGlobalQualifiers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The implicit qualifier of each definition of the name that is in a module, each once: the module's
-	TArray<FQualifier> Qualifiers;
+	TOffsetArray<FQualifier> Qualifiers;
 };
 NESS_REFLECT_STRUCT(, FGlobalQualifiers, void, Qualifiers);
 
@@ -37,7 +40,9 @@ void GlobalQualifiersQuery(IQueryContext& Context, TOutputHandle<FGlobalQualifie
 
 struct FPackageDigest
 {
-	uLang::CUTF8String Text;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Text;
 };
 NESS_REFLECT_STRUCT(, FPackageDigest, void, Text);
 

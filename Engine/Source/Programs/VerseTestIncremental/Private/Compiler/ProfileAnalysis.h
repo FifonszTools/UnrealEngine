@@ -22,7 +22,7 @@ class IQueryContext;
 void AddProfileAnalysis(FQueryRegistration& Registration);
 
 // `profile`, the name of the macro in a package of a version that has it (EnableProfileMacro)
-const uLang::CUTF8String& GetProfileMacroWord(IQueryContext& Context);
+const FOffsetString& GetProfileMacroWord(IQueryContext& Context);
 
 // The scope of MacroCall, a `profile` written in Scope, into the tree, as AnalyzeMacroCall_Profile enters it: that of the
 // code block of its body. CollectChild: collects what is under a node that is analyzed as any expression, in a scope.

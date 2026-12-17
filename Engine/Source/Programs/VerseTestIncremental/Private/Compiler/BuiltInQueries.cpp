@@ -5,6 +5,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -49,13 +50,23 @@
 // 33 - has `remover_attribute`, which the table names, `remover` and `RemoveWeakMapKey`; `RemoveKey` may be called where `predicts` is
 static constexpr uint32 GBuiltInTableQueryVersion = 33;
 
-// What BuiltInTableQuery makes a handle for
-struct FBuiltInDefinitionKey
+// What BuiltInTableQuery makes a handle for: the first part of the handle's key
+enum class EBuiltInHandle : uint8
 {
-	uLang::CUTF8String ModulePath;
-	uLang::CUTF8String Name;
+	// Then the module path and the name
+	Definition,
+
+	// Then the parts of the function's FBuiltInFunctionKey
+	Function,
+
+	// The FDefinition a lookup finds: of a definition of a module, or of one function of a name.
+	// Then the module path, the name, whether it is a function, and the function's place among those of the name
+	LookupDefinition,
+
+	// A parameter or a type variable of a function.
+	// Then the parts of the function's FBuiltInFunctionKey, Data or TypeVariable, and the name
+	FunctionMember,
 };
-NESS_REFLECT_STRUCT(, FBuiltInDefinitionKey, void, ModulePath, Name);
 
 // One function of a name
 struct FBuiltInFunctionKey
@@ -66,31 +77,6 @@ struct FBuiltInFunctionKey
 	// Its place among the functions of the name, in the legacy compiler's order
 	int32 Index = 0;
 };
-NESS_REFLECT_STRUCT(, FBuiltInFunctionKey, void, ModulePath, Name, Index);
-
-// The FDefinition a lookup finds: of a definition of a module, or of one function of a name
-struct FBuiltInLookupDefinitionKey
-{
-	uLang::CUTF8String ModulePath;
-	uLang::CUTF8String Name;
-
-	// Of a function: its place among the functions of the name, in the legacy compiler's order
-	bool bFunction = false;
-	int32 Index = 0;
-};
-NESS_REFLECT_STRUCT(, FBuiltInLookupDefinitionKey, void, ModulePath, Name, bFunction, Index);
-
-// A parameter or a type variable of a function
-struct FBuiltInFunctionMemberKey
-{
-	FBuiltInFunctionKey Function;
-
-	// Data or TypeVariable
-	EDefinitionKind Kind = EDefinitionKind::Data;
-
-	uLang::CUTF8String Name;
-};
-NESS_REFLECT_STRUCT(, FBuiltInFunctionMemberKey, void, Function, Kind, Name);
 
 FBuiltInModule MakeBuiltInModule()
 {
@@ -162,7 +148,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		{
 			return Made->Handle;
 		}
-		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(FBuiltInDefinitionKey{ModulePath, Name});
+		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(EBuiltInHandle::Definition, ModulePath, Name);
 		MadeHandles.Add(FMadeHandle{ModulePath, Name, Handle});
 		return Handle;
 	};
@@ -268,12 +254,11 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Member.NegativeType = Type;
 		Member.bHasDefault = true;
 
-		const FBuiltInLookupDefinitionKey UseKey{Member.ModulePath, Member.Name, false, 0};
-		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(FBuiltInDefinitionKey{Member.ModulePath, Member.Name});
+		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(EBuiltInHandle::Definition, Member.ModulePath, Member.Name);
 		Handle.Finalize(MoveTemp(Member));
 		Class.Members.Add(Handle);
 
-		const TOutputHandle<FDefinition> UseHandle = Context.CreateHandle<FDefinition>(UseKey);
+		const TOutputHandle<FDefinition> UseHandle = Context.CreateHandle<FDefinition>(EBuiltInHandle::LookupDefinition, Member.ModulePath, Member.Name, false, 0);
 		FDefinition Use;
 		Use.BuiltIn = Handle;
 		UseHandle.Finalize(MoveTemp(Use));
@@ -553,7 +538,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Function.Definition.ModulePath = VersePath;
 		Function.Definition.Name = Name;
 		Function.Definition.Kind = EDefinitionKind::Function;
-		Function.Handle = Context.CreateHandle<FBuiltInDefinition>(Function.Key);
+		Function.Handle = Context.CreateHandle<FBuiltInDefinition>(EBuiltInHandle::Function, Function.Key.ModulePath, Function.Key.Name, Function.Key.Index);
 		return Functions.Num() - 1;
 	};
 	const auto SetAccessLevel = [&Functions](int32 Function, EAccessLevel Level)
@@ -587,7 +572,8 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Variable.NegativeType = NegativeType;
 		Variable.PositiveType = PositiveType;
 
-		const TOutputHandle<FTypeVariableType> Handle = Context.CreateHandle<FTypeVariableType>(FBuiltInFunctionMemberKey{Functions[Function].Key, EDefinitionKind::TypeVariable, Name});
+		const FBuiltInFunctionKey& Key = Functions[Function].Key;
+		const TOutputHandle<FTypeVariableType> Handle = Context.CreateHandle<FTypeVariableType>(EBuiltInHandle::FunctionMember, Key.ModulePath, Key.Name, Key.Index, EDefinitionKind::TypeVariable, Name);
 		Handle.Finalize(MoveTemp(Variable));
 		return Handle;
 	};
@@ -606,7 +592,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Param.NegativeType = NegativeType;
 		Param.ImplicitParam = ImplicitParam;
 
-		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(FBuiltInFunctionMemberKey{Key, EDefinitionKind::Data, Name});
+		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(EBuiltInHandle::FunctionMember, Key.ModulePath, Key.Name, Key.Index, EDefinitionKind::Data, Name);
 		Handle.Finalize(MoveTemp(Param));
 		return Handle;
 	};
@@ -625,8 +611,9 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	const auto CreateExplicitTypeParam = [&](int32 Function, const char* DataName, const char* TypeName, const char* NegativeTypeName, const TQueryHandle<FType>& Type, Verse::ETypeConstraintFlags TypeConstraints) -> FExplicitTypeParam
 	{
 		// Each variable names the other, so both have a handle before either is filled in
-		const TOutputHandle<FTypeVariableType> TypeVariableOutput = Context.CreateHandle<FTypeVariableType>(FBuiltInFunctionMemberKey{Functions[Function].Key, EDefinitionKind::TypeVariable, TypeName});
-		const TOutputHandle<FTypeVariableType> NegativeTypeVariableOutput = Context.CreateHandle<FTypeVariableType>(FBuiltInFunctionMemberKey{Functions[Function].Key, EDefinitionKind::TypeVariable, NegativeTypeName});
+		const FBuiltInFunctionKey& Key = Functions[Function].Key;
+		const TOutputHandle<FTypeVariableType> TypeVariableOutput = Context.CreateHandle<FTypeVariableType>(EBuiltInHandle::FunctionMember, Key.ModulePath, Key.Name, Key.Index, EDefinitionKind::TypeVariable, TypeName);
+		const TOutputHandle<FTypeVariableType> NegativeTypeVariableOutput = Context.CreateHandle<FTypeVariableType>(EBuiltInHandle::FunctionMember, Key.ModulePath, Key.Name, Key.Index, EDefinitionKind::TypeVariable, NegativeTypeName);
 		const TQueryHandle<FTypeVariableType> TypeVariable = TypeVariableOutput;
 		const TQueryHandle<FTypeVariableType> NegativeTypeVariable = NegativeTypeVariableOutput;
 
@@ -1235,9 +1222,9 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	}
 
 	// The definition a lookup finds, which says which built-in definition it is
-	const auto MakeLookupDefinition = [&Context](const FBuiltInLookupDefinitionKey& Key, const TQueryHandle<FBuiltInDefinition>& BuiltIn) -> TQueryHandle<FDefinition>
+	const auto MakeLookupDefinition = [&Context](const FOffsetString& ModulePath, const FOffsetString& Name, bool bFunction, int32 Index, const TQueryHandle<FBuiltInDefinition>& BuiltIn) -> TQueryHandle<FDefinition>
 	{
-		const TOutputHandle<FDefinition> Handle = Context.CreateHandle<FDefinition>(Key);
+		const TOutputHandle<FDefinition> Handle = Context.CreateHandle<FDefinition>(EBuiltInHandle::LookupDefinition, ModulePath, Name, bFunction, Index);
 		FDefinition Definition;
 		Definition.BuiltIn = BuiltIn;
 		Handle.Finalize(MoveTemp(Definition));
@@ -1256,12 +1243,12 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 			// The name is no definition of the legacy compiler: each function of it is one
 			for (int32 Index = 0; Index < Definition.Functions.Num(); ++Index)
 			{
-				Entry.LookupDefinitions.Add(MakeLookupDefinition(FBuiltInLookupDefinitionKey{Definition.ModulePath, Definition.Name, true, Index}, Definition.Functions[Index]));
+				Entry.LookupDefinitions.Add(MakeLookupDefinition(Definition.ModulePath, Definition.Name, true, Index, Definition.Functions[Index]));
 			}
 		}
 		else
 		{
-			Entry.LookupDefinitions.Add(MakeLookupDefinition(FBuiltInLookupDefinitionKey{Definition.ModulePath, Definition.Name, false, 0}, Handle));
+			Entry.LookupDefinitions.Add(MakeLookupDefinition(Definition.ModulePath, Definition.Name, false, 0, Handle));
 		}
 		Handle.Finalize(MoveTemp(Definition));
 		Entry.Definition = Handle;
@@ -1413,7 +1400,7 @@ bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefi
 }
 
 // As CSemanticProgram::GetEffectDescriptorTableForVersion
-static const TArray<FEffectDescriptor>& GetEffectDescriptorTableForVersion(const FBuiltInTable& Table, uint32 UploadedAtFNVersion)
+static TConstArrayView<FEffectDescriptor> GetEffectDescriptorTableForVersion(const FBuiltInTable& Table, uint32 UploadedAtFNVersion)
 {
 	if (!VerseLegacy::VerseFN::UploadedAtFNVersion::DecidesEffectNoLongerImpliesComputes(UploadedAtFNVersion))
 	{
@@ -1423,7 +1410,7 @@ static const TArray<FEffectDescriptor>& GetEffectDescriptorTableForVersion(const
 }
 
 // As CSemanticProgram::FindEffectDescriptorChecked
-static const FEffectDescriptor& FindEffectDescriptorChecked(const TArray<FEffectDescriptor>& EffectDescriptorTable, const TQueryHandle<FBuiltInDefinition>& EffectClass)
+static const FEffectDescriptor& FindEffectDescriptorChecked(TConstArrayView<FEffectDescriptor> EffectDescriptorTable, const TQueryHandle<FBuiltInDefinition>& EffectClass)
 {
 	const FEffectDescriptor* Descriptor = EffectDescriptorTable.FindByPredicate([&EffectClass](const FEffectDescriptor& Listed) { return Listed.Class == EffectClass; });
 	checkf(Descriptor != nullptr, TEXT("A definition that is no effect class is used as one"));
@@ -1433,7 +1420,7 @@ static const FEffectDescriptor& FindEffectDescriptorChecked(const TArray<FEffect
 TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet,
 	FConvertEffectClassesError* OutError, uint32 UploadedAtFNVersion)
 {
-	const TArray<FEffectDescriptor>& EffectDescriptorTable = GetEffectDescriptorTableForVersion(Table, UploadedAtFNVersion);
+	const TConstArrayView<FEffectDescriptor> EffectDescriptorTable = GetEffectDescriptorTableForVersion(Table, UploadedAtFNVersion);
 
 	// Check that all these effect classes can coexist
 	bool bFoundError = false;
@@ -1536,7 +1523,7 @@ void AppendEffectAttributeCode(uLang::CUTF8StringBuilder& Code, const FBuiltInTa
 		for (const TQueryHandle<FBuiltInDefinition>& EffectClass : EffectClasses.GetValue())
 		{
 			Code.Append("<");
-			Code.Append(EffectClass.Get()->Name);
+			Code.Append(EffectClass.Get()->Name.ToStringView());
 			Code.Append(">");
 		}
 	}

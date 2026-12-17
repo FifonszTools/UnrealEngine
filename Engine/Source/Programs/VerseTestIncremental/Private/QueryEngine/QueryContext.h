@@ -3,14 +3,21 @@
 
 #pragma once
 
+#include "QueryEngine/OffsetPtr.h"
+#include "QueryEngine/PackedData.h"
 #include "QueryEngine/QueryHandle.h"
 #include "QueryEngine/QuerySession.h"
 
 #include "Containers/Array.h"
+#include "Containers/StringView.h"
 #include "HAL/Platform.h"
+#include "IO/IoHash.h"
+#include "NessCtti.h"
 #include "Templates/UnrealTemplate.h"
 
 #include "uLang/Common/Text/UTF8String.h"
+
+#include <type_traits>
 
 class IQueryContext;
 class IQueryFileSystem;
@@ -18,6 +25,71 @@ class IQuerySession;
 struct FDirectoryListing;
 
 extern IQueryContext* GCurrentQueryContext;
+
+/** Hashes the parts of the key of a handle, in order. */
+class FHandleKeyHasher
+{
+public:
+	void Add(FUtf8StringView Text);
+	void Add(const uLang::CUTF8StringView& Text);
+	void Add(const uLang::CUTF8String& Text);
+	void Add(const FOffsetString& Text);
+	void Add(const char* NullTerminatedText);
+
+	// A number, an enum, a handle, or a reflected struct of those and of strings. A struct is hashed member by member:
+	// what its padding holds is not part of the key.
+	template <typename TPart>
+		requires (!std::is_pointer_v<TPart>)
+	void Add(const TPart& Part)
+	{
+		if constexpr (TIsOffsetArray<TPart>)
+		{
+			const int32 Num = Part.Num();
+			AddValue(&Num, sizeof(Num));
+			for (const auto& Item : Part)
+			{
+				Add(Item);
+			}
+		}
+		else if constexpr (TIsOffsetPtr<TPart>)
+		{
+			const bool bSet = static_cast<bool>(Part);
+			AddValue(&bSet, sizeof(bSet));
+			if (bSet)
+			{
+				Add(*Part);
+			}
+		}
+		else if constexpr (std::is_array_v<TPart>)
+		{
+			for (const auto& Item : Part)
+			{
+				Add(Item);
+			}
+		}
+		else if constexpr (Ness::CttiReflected<TPart> && std::is_class_v<TPart>)
+		{
+			Ness::ForEachVar<Ness::CttiOf<TPart>>([this, &Part]<class Var>()
+			{
+				Add(*reinterpret_cast<const typename Var::Type*>(reinterpret_cast<const uint8*>(&Part) + Var::Offset));
+			});
+		}
+		else
+		{
+			static_assert(std::is_arithmetic_v<TPart> || std::is_enum_v<TPart> || TIsPackedLeaf<TPart>, "A part of a handle key is a string, a number, an enum, a handle, or a reflected struct of those");
+			static_assert(std::has_unique_object_representations_v<TPart> || std::is_floating_point_v<TPart>);
+			AddValue(&Part, sizeof(TPart));
+		}
+	}
+
+	FIoHash Finalize();
+
+private:
+	void AddText(const void* Chars, uint64 Len);
+	void AddValue(const void* Data, uint64 Size);
+
+	FIoHashBuilder Builder;
+};
 
 class IQueryContext
 {
@@ -54,13 +126,18 @@ public:
 		return Handle;
 	}
 
-	// A handle whose identity is the query's and Key, a Ness-reflected struct, and not the order of creation.
-	// A query makes one handle per key. One that a later run does not make is orphaned.
-	template <typename T, typename TKey>
-	TOutputHandle<T> CreateHandle(const TKey& Key)
+	// A handle whose identity is the query's and the parts of a key in order, and not the order of creation. A part is
+	// a string, a number, an enum, a handle, or a reflected struct of those. A query makes one handle per key: one that
+	// makes handles for more than one kind of thing gives the kind as a part. One that a later run does not make is orphaned.
+	template <typename T, typename TFirstPart, typename... TParts>
+	TOutputHandle<T> CreateHandle(const TFirstPart& FirstPart, const TParts&... Parts)
 	{
+		FHandleKeyHasher Hasher;
+		Hasher.Add(FirstPart);
+		(Hasher.Add(Parts), ...);
+
 		TOutputHandle<T> Handle;
-		Handle.Identity = CreateKeyedHandleIdentity(MakeMemoryView(SaveNessBlob(Key)));
+		Handle.Identity = CreateKeyedHandleIdentity(Hasher.Finalize());
 		return Handle;
 	}
 
@@ -110,5 +187,5 @@ protected:
 	virtual FIoHash CreateHandleIdentity() = 0;
 
 	/** Makes the slot of the query's handle for Key. */
-	virtual FIoHash CreateKeyedHandleIdentity(FMemoryView Key) = 0;
+	virtual FIoHash CreateKeyedHandleIdentity(const FIoHash& Key) = 0;
 };

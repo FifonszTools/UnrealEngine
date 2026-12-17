@@ -49,6 +49,8 @@ static constexpr uint32 GPersistentVarsQueryVersion = 1;
 // As MaxNumNonClassPersistentVars of the legacy compiler
 struct FPersistentVarLimits
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	int32 MaxNumNonClassPersistentVars = 3;
 };
 NESS_REFLECT_STRUCT(, FPersistentVarLimits, void, MaxNumNonClassPersistentVars);
@@ -162,7 +164,7 @@ EModuleVarKind GetModuleVarKind(IQueryContext& Context, const TQueryHandle<FDesu
 			// TODO: a built-in class
 			return EModuleVarKind::NotHandled;
 		}
-		const TArray<FDefinitionAttribute>& Attributes = GetEffectAttributes(Context, Project, Declaration);
+		const TConstArrayView<FDefinitionAttribute> Attributes = GetEffectAttributes(Context, Project, Declaration);
 		Key = HasAttributeClass(Attributes, Table.AttributeClasses.ModuleScopedVarWeakMapKeyClass);
 		Persistent = HasAttributeClass(Attributes, Table.AttributeClasses.PersistentClass);
 	}
@@ -298,7 +300,7 @@ struct FDataDefinitionValidation
 
 		// TODO: `replicated` on the data and `replicatable` on its class, which are classes of a package: an attribute
 		// that is a class of the source may be one
-		const auto HasSourceClass = [](const TArray<FDefinitionAttribute>& List)
+		const auto HasSourceClass = [](TConstArrayView<FDefinitionAttribute> List)
 		{
 			return List.ContainsByPredicate([](const FDefinitionAttribute& Attribute) { return !Attribute.Class.IsNullOrEmpty() && !IsBuiltIn(*Attribute.Class.Get()); });
 		};

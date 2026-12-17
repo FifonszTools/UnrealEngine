@@ -26,6 +26,7 @@
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -180,13 +181,15 @@ static constexpr uint32 GAccessibilityVersion = 24;
 
 struct FAccessLevelWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	/** The name of the scoped macro */
-	uLang::CUTF8String ScopedMacro;
+	FOffsetString ScopedMacro;
 
 	// The names of the three functions whose call is an accessor attribute of a `var`
-	uLang::CUTF8String Getter;
-	uLang::CUTF8String Setter;
-	uLang::CUTF8String Remover;
+	FOffsetString Getter;
+	FOffsetString Setter;
+	FOffsetString Remover;
 
 	// The Verse version from which the default level of a struct's field is `public`, and a field says no other
 	uint32 StructFieldsMustBePublicVersion = 0;
@@ -201,11 +204,11 @@ struct FAccessLevelWords
 	uint32 RootModuleScopesVersion = 0;
 
 	// The names AnalyzeIdentifier takes before any lookup (LSA:14556-14775), of whatever version
-	TArray<uLang::CUTF8String> NamesBeforeLookup;
+	TOffsetArray<FOffsetString> NamesBeforeLookup;
 
 	// The two of them that are logic values
-	uLang::CUTF8String True;
-	uLang::CUTF8String False;
+	FOffsetString True;
+	FOffsetString False;
 
 	// The names of operators that are reserved (IsReservedOperatorSymbol)
 	FOperatorNames Operators;
@@ -291,6 +294,8 @@ bool IsReservedOperatorName(IQueryContext& Context, const VerseInc::CExprIdentif
 // What CScope::CanAccess of the legacy compiler tests a scope with
 struct FAccessRules
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The upload version from which a definition is accessible only where the definition it is in is
 	uint32 EnclosingDefinitionVersion = 0;
 
@@ -301,7 +306,7 @@ struct FAccessRules
 	uint32 ScopedEnclosureVersion = 0;
 
 	// What the path of a scope authored by Epic starts with
-	TArray<uLang::CUTF8String> EpicInternalModulePrefixes;
+	TOffsetArray<FOffsetString> EpicInternalModulePrefixes;
 };
 NESS_REFLECT_STRUCT(, FAccessRules, void, EnclosingDefinitionVersion, NoPackageUploadedAtFNVersion, ScopedEnclosureVersion, EpicInternalModulePrefixes);
 
@@ -496,7 +501,7 @@ static const VerseInc::CExprMacroCall* GetFunctionBodyMacroCall(const FDefinitio
 // not handled, and where the macro or an entry is an error. Glitches: where the errors are reported, null of a caller that
 // is not the one that reports them.
 static bool GetScopedModules(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction,
-	const VerseInc::CExprMacroCall& MacroCall, TArray<TQueryHandle<FModuleParts>>& OutScopes, TArray<uLang::CUTF8String>& OutUnresolvedScopePaths, FGlitchList* Glitches)
+	const VerseInc::CExprMacroCall& MacroCall, TOffsetArray<TQueryHandle<FModuleParts>>& OutScopes, TOffsetArray<FOffsetString>& OutUnresolvedScopePaths, FGlitchList* Glitches)
 {
 	if (!VerseInc::IsPlainIdentifier(*MacroCall.Name(), Context.GetQueryData<FAccessLevelWords>()->ScopedMacro))
 	{
@@ -563,8 +568,8 @@ static bool GetScopedModules(IQueryContext& Context, const TQueryHandle<FDesugar
 struct FStatedLevel
 {
 	EAccessLevel Level = EAccessLevel::Internal;
-	TArray<TQueryHandle<FModuleParts>> Scopes;
-	TArray<uLang::CUTF8String> UnresolvedScopePaths;
+	TOffsetArray<TQueryHandle<FModuleParts>> Scopes;
+	TOffsetArray<FOffsetString> UnresolvedScopePaths;
 };
 
 // Whether GetScopedModules comes to the entries of MacroCall
@@ -1244,7 +1249,7 @@ static bool HasLevelWithNoFilteredLookup(IQueryContext& Context, const TQueryHan
 // What the access filter of ResolveIdentifierQuery gets of a name
 static TArray<TQueryHandle<FDefinition>> GetFilterCandidates(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
 {
-	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions;
+	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions.ToArray();
 	FilterByPackageVisibility(Context, Scope, Definitions);
 	return Definitions;
 }
@@ -1840,8 +1845,8 @@ static FDefinitionAttribute AnalyzeAttribute(IQueryContext& Context, const TQuer
 		else
 		{
 			// TODO: a `scoped{..}` that is not handled
-			Result.Scopes.Reset();
-			Result.UnresolvedScopePaths.Reset();
+			Result.Scopes.Empty();
+			Result.UnresolvedScopePaths.Empty();
 			Result.bNotHandled = !GetArchetypeAttributeClass(Context, Project, Scope, LookupNameFunction, MacroCall, Result.Class);
 		}
 		return Result;
@@ -1874,7 +1879,7 @@ FDefinitionAttribute AnalyzeUseAttribute(IQueryContext& Context, const TQueryHan
 // (Deferred_AccessSpecifiers), any other as any use (Deferred_Attributes). bAccessorCalls and Glitches: as of
 // AnalyzeAttribute.
 static void AddAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const SAstNodeRef& Root, const FAccessAttributes* Access, const TQueryHandle<FScope>& Scope,
-	bool bAccessorCalls, const VerseInc::CExpressionBase& Attributed, TArray<FDefinitionAttribute>& OutAttributes, FGlitchList* Glitches)
+	bool bAccessorCalls, const VerseInc::CExpressionBase& Attributed, TOffsetArray<FDefinitionAttribute>& OutAttributes, FGlitchList* Glitches)
 {
 	for (const VerseInc::SAttribute& Attribute : Attributed._Attributes)
 	{
@@ -2292,7 +2297,7 @@ void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches
 	// definition, which the legacy compiler reports on the package of the module's first part
 	if (GetRootRole(*Package.Get()) == VerseLegacy::EPackageRole::Source)
 	{
-		const TArray<TQueryHandle<FDefinition>>& ConstrainedModules = Context.Execute(ConstrainedModulesQuery, Project).Get()->Modules;
+		const TConstArrayView<TQueryHandle<FDefinition>> ConstrainedModules = Context.Execute(ConstrainedModulesQuery, Project).Get()->Modules;
 		TArray<TQueryHandle<FCompatConstraintValidation>> Validations;
 		Validations.Reserve(ConstrainedModules.Num());
 		for (const TQueryHandle<FDefinition>& Module : ConstrainedModules)
@@ -2311,7 +2316,7 @@ void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches
 
 	// What the conflict check reports of a module that directories alone give parts, which the legacy compiler reports
 	// on the first of them (AnalyzeFileModule, LSA:4361)
-	const TArray<FModuleParts>& ProjectModules = Context.Execute(ProjectModulesQuery, Project).Get()->Modules;
+	const TConstArrayView<FModuleParts> ProjectModules = Context.Execute(ProjectModulesQuery, Project).Get()->Modules;
 	const auto FindPackageDirectory = [&Package](const FModuleParts& Module) -> const FModulePart*
 	{
 		const FModulePart* Directory = Module.Parts.FindByPredicate([&Module](const FModulePart& Part) { return IsDirectoryPart(Module, Part); });
@@ -2817,7 +2822,7 @@ void ScopedAccessLevelDefinitionQuery(IQueryContext& Context, TOutputHandle<FSco
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }
 
-uLang::CUTF8String GetScopedLevelCode(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<uLang::CUTF8String> UnresolvedScopePaths)
+uLang::CUTF8String GetScopedLevelCode(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<FOffsetString> UnresolvedScopePaths)
 {
 	uLang::CUTF8StringBuilder Builder;
 	Builder.Append("scoped{");
@@ -2827,7 +2832,7 @@ uLang::CUTF8String GetScopedLevelCode(TConstArrayView<TQueryHandle<FModuleParts>
 		Builder.AppendFormat("%s%s", Separator, Scope.Get()->Path.AsCString());
 		Separator = ", ";
 	}
-	for (const uLang::CUTF8String& Path : UnresolvedScopePaths)
+	for (const FOffsetString& Path : UnresolvedScopePaths)
 	{
 		Builder.AppendFormat("%s%s", Separator, Path.AsCString());
 		Separator = ", ";
@@ -3561,7 +3566,7 @@ bool DescribeAccessibilityScope(IQueryContext& Context, const FAccessibilityScop
 		for (int32 Index = 0; Index < Scope.Scopes.Num(); ++Index)
 		{
 			const FAccessibilityScopeEntry& Entry = Scope.Scopes[Index];
-			Result.AppendFormat("%s%s", Index > 0 ? ", " : "", (Entry.Module.Identity.IsZero() ? GetScopePath(Entry.Scope) : Entry.Module.Get()->Path).AsCString());
+			Result.AppendFormat("%s%s", Index > 0 ? ", " : "", (Entry.Module.Identity.IsZero() ? GetScopePath(Entry.Scope) : uLang::CUTF8String(Entry.Module.Get()->Path)).AsCString());
 		}
 		break;
 	}

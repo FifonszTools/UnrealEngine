@@ -34,6 +34,8 @@ NESS_REFLECT_ENUM(, EModuleReferenceKind, NotHandled, Nothing, Module);
 // The module that a `using`, a module alias or a path names
 struct FModuleReference
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EModuleReferenceKind Kind = EModuleReferenceKind::NotHandled;
 
 	// Null unless the kind is Module

@@ -63,7 +63,7 @@ ESpecifier IsConstructor(const FBuiltInTable& Table, const FDefinitionAttributes
 ESpecifier IsNativeClass(const FBuiltInTable& Table, const FDefinitionAttributes& Attributes);
 
 // The attributes of the macro of Class: as CClass::GetEffectAttributable, of an instance of a parametric class its class's
-const TArray<FDefinitionAttribute>& GetEffectAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class);
+TConstArrayView<FDefinitionAttribute> GetEffectAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class);
 
 // As CClass::IsUnique, of the classes InheritanceClosureQuery has
 ESpecifier IsUnique(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FBuiltInTable& Table, const TQueryHandle<FDefinition>& Class);
@@ -79,6 +79,8 @@ bool ValidateNonAttributeType(IQueryContext& Context, const TQueryHandle<FDesuga
 
 struct FClassSpecifiers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// False of a definition the legacy compiler makes no class, struct or interface of, which has nothing else
 	bool bClass = false;
 
@@ -119,6 +121,8 @@ NESS_REFLECT_ENUM(, EEnumOpenness, Closed, Open, Invalid, NotHandled);
 
 struct FEnumSpecifiers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// False of a definition the legacy compiler makes no enumeration of, which has nothing else
 	bool bEnumeration = false;
 

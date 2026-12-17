@@ -23,6 +23,8 @@ class CExpressionBase;
 // The upload version from which a definition is found by a lookup made for another package
 struct FAvailableVersion
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// False where no `@available` says one: the definition is found from every version
 	bool bHasVersion = false;
 

@@ -10,6 +10,7 @@
 #include "Compiler/ParseQueries.h"
 #include "Compiler/ProjectQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -33,7 +34,9 @@ NESS_REFLECT_STRUCT(, FDesugaredMember, void, Ast, Names);
 // What desugaring a member reported. It is the metadata of the member's handle, which has none if nothing was reported.
 struct FDesugarGlitches
 {
-	TArray<FGlitchRecord> Glitches;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FDesugarGlitches, void, Glitches);
 
@@ -43,22 +46,26 @@ void DesugarMemberQuery(IQueryContext& Context, TOutputHandle<FDesugaredMember> 
 // A snippet's top-level members and what was reported while producing them
 struct FDesugaredSnippet
 {
-	uLang::CUTF8String Path;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Path;
 
 	// False if the Vst has errors
 	bool bDesugared = false;
 
 	// In the order of the snippet. One that is still in the snippet after an edit keeps its handle.
-	TArray<TQueryHandle<FDesugaredMember>> Members;
+	TOffsetArray<TQueryHandle<FDesugaredMember>> Members;
 
 	// Those of the Vst, then what desugaring a script snippet reported. Not those of the members.
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FDesugaredSnippet, void, Path, bDesugared, Members, Glitches);
 
 // A node of a top-level member of a snippet. Null if Member is null.
 struct SAstNodeRef
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDesugaredMember> Member;
 
 	// 0 is the member itself
@@ -80,21 +87,23 @@ void DesugarSnippetQuery(IQueryContext& Context, TOutputHandle<FDesugaredSnippet
 // A module of a package and what is in it. Its members are its snippets, then its submodules.
 struct FDesugaredModule
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Empty for the root module of a package
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	// The module has a .vmodule file, which makes it public
 	bool bLegacyPublic = false;
 
-	TArray<TQueryHandle<FDesugaredSnippet>> Snippets;
-	TArray<TQueryHandle<FDesugaredModule>> Submodules;
+	TOffsetArray<TQueryHandle<FDesugaredSnippet>> Snippets;
+	TOffsetArray<TQueryHandle<FDesugaredModule>> Submodules;
 
 	// How many of the snippets are before each submodule in a body of a test script. Empty of a directory: all of them.
-	TArray<int32> SubmodulePlaces;
+	TOffsetArray<int32> SubmodulePlaces;
 
 	// Where the legacy compiler reports a glitch of the module: its .vmodule file, or its directory with a slash at the end.
 	// In a body of a test script `Name.vmodule`, and the place of the macro that makes it, as a uLang::STextRange.
-	uLang::CUTF8String FilePath;
+	FOffsetString FilePath;
 	uint32 BeginRow = 0;
 	uint32 BeginColumn = 0;
 	uint32 EndRow = 0;
@@ -109,6 +118,8 @@ void DesugarModuleQuery(IQueryContext& Context, TOutputHandle<FDesugaredModule> 
 // A package and what is in it. Its members are those of its root module.
 struct FDesugaredPackage
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FPackageSettings> Settings;
 
 	// The package's own, or BPVerse in a BPVerse build.
@@ -123,7 +134,7 @@ struct FDesugaredPackage
 	TQueryHandle<FDesugaredModule> RootModule;
 
 	// Those of the module tree, then the desugarer's. Not those of the snippets.
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FDesugaredPackage, void, Settings, Dialect, EffectiveVerseVersion, UploadedAtFNVersion, RootModule, Glitches);
 
@@ -138,17 +149,21 @@ void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage
 // A package of a compilation unit
 struct FCompilationUnitPackage
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDesugaredPackage> Package;
 
 	// The packages of the project it depends on, in the order of its dependency list
-	TArray<TQueryHandle<FDesugaredPackage>> Dependencies;
+	TOffsetArray<TQueryHandle<FDesugaredPackage>> Dependencies;
 };
 NESS_REFLECT_STRUCT(, FCompilationUnitPackage, void, Package, Dependencies);
 
 // Packages that are compiled together: one package, or several that depend on each other
 struct FCompilationUnit
 {
-	TArray<FCompilationUnitPackage> Packages;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FCompilationUnitPackage> Packages;
 };
 NESS_REFLECT_STRUCT(, FCompilationUnit, void, Packages);
 
@@ -161,24 +176,26 @@ void SetPackageVersions(FDesugaredPackage& Package, const VerseLegacy::CSourcePa
 // Packages of those it depends on. A name no package has is a glitch, at the package's place in Whences if given, unless the
 // package is a constraint.
 TArray<TArray<int32>> ResolvePackageDependencies(TArray<FCompilationUnitPackage>& Packages, TConstArrayView<TQueryHandle<FDesugaredPackage>> EarlierPackages,
-	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches);
+	TConstArrayView<uLang::STextRange> Whences, TOffsetArray<FGlitchRecord>& OutGlitches);
 
 // The compilation units of Packages, as DesugarProject of the legacy desugarer makes them: a unit comes after the units it
 // depends on. Dependencies has, for each package, the indices in Packages of those it depends on. Packages of one unit that
 // have different roles, or of which one allows native definitions, are glitches, at the place in Whences of the unit's first
 // package if given.
 TArray<TQueryHandle<FCompilationUnit>> MakeCompilationUnits(IQueryContext& Context, TArray<FCompilationUnitPackage>&& Packages, const TArray<TArray<int32>>& Dependencies,
-	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches);
+	TConstArrayView<uLang::STextRange> Whences, TOffsetArray<FGlitchRecord>& OutGlitches);
 
 struct FDesugaredProject
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 
 	// A unit comes after the units it depends on
-	TArray<TQueryHandle<FCompilationUnit>> CompilationUnits;
+	TOffsetArray<TQueryHandle<FCompilationUnit>> CompilationUnits;
 
 	// Those of the project file, then the desugarer's. Not those of the packages.
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 
 	// As SBuildParams::_CurrentFNVersion: the release a use of a deprecated definition is tracked against
 	uint32 CurrentFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest;

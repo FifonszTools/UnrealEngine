@@ -122,7 +122,7 @@ FBuildRecord FLegacyBuild::Build(const uLang::CUTF8String& ProjectPath, const FB
 	{
 		Record.Glitches.Add(MakeGlitchRecord(*Glitch));
 	}
-	Impl->Glitches = Record.Glitches;
+	Impl->Glitches = Record.Glitches.ToArray();
 	Impl->bHasErrors = Record.NumErrors > 0;
 	Impl->Dialect = Settings.Dialect;
 	return Record;

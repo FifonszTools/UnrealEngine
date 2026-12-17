@@ -9,6 +9,7 @@
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -32,6 +33,8 @@ NESS_REFLECT_ENUM(, EDefinitionAccessLevelKind, NotHandled, HasLevel);
 // Who can access a definition
 struct FDefinitionAccessLevel
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EDefinitionAccessLevelKind Kind = EDefinitionAccessLevelKind::NotHandled;
 
 	// As CDefinition::DerivedAccessLevel of the legacy compiler
@@ -41,10 +44,10 @@ struct FDefinitionAccessLevel
 	bool bStated = false;
 
 	/** Modules a scoped level allows, each once, in the order written */
-	TArray<TQueryHandle<FModuleParts>> Scopes;
+	TOffsetArray<TQueryHandle<FModuleParts>> Scopes;
 
 	// As SAccessLevel::_UnresolvedScopePaths: paths of a scoped level that name no module of the program, each once, as written
-	TArray<uLang::CUTF8String> UnresolvedScopePaths;
+	TOffsetArray<FOffsetString> UnresolvedScopePaths;
 };
 NESS_REFLECT_STRUCT(, FDefinitionAccessLevel, void, Kind, Level, bStated, Scopes, UnresolvedScopePaths);
 
@@ -52,7 +55,7 @@ NESS_REFLECT_STRUCT(, FDefinitionAccessLevel, void, Kind, Level, bStated, Scopes
 uLang::CUTF8String GetLevelCode(const FDefinitionAccessLevel& Level);
 
 // As CScopedAccessLevelDefinition::AsCodeRecursive (LegacyScopedAccessLevelType.cpp:51-69): `scoped{..}` with its modules
-uLang::CUTF8String GetScopedLevelCode(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<uLang::CUTF8String> UnresolvedScopePaths);
+uLang::CUTF8String GetScopedLevelCode(TConstArrayView<TQueryHandle<FModuleParts>> Scopes, TConstArrayView<FOffsetString> UnresolvedScopePaths);
 
 // The access level of Definition, a definition a lookup in Project gives: a member of a snippet or of the body of a `module{..}`,
 // a member of a class, struct or interface, an enumerator, a parameter or type variable of a function, a built-in definition,
@@ -69,11 +72,13 @@ void DefinitionAccessLevelQuery(IQueryContext& Context, TOutputHandle<FDefinitio
 
 struct FScopedAccessLevelDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	/** Modules it allows, each once, in the order written */
-	TArray<TQueryHandle<FModuleParts>> Scopes;
+	TOffsetArray<TQueryHandle<FModuleParts>> Scopes;
 
 	// As _UnresolvedScopePaths of the legacy compiler: paths that name no module of the program, each once, as written
-	TArray<uLang::CUTF8String> UnresolvedScopePaths;
+	TOffsetArray<FOffsetString> UnresolvedScopePaths;
 
 	// The value of the definition is `scoped{..}` and its modules are not handled
 	bool bNotHandled = false;
@@ -200,6 +205,8 @@ bool HasAccessLevelWithNoLookup(IQueryContext& Context, const TQueryHandle<FDesu
 // One attribute of a definition, as SAttribute of the legacy compiler once AnalyzeAttributes has analyzed it
 struct FDefinitionAttribute
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The attribute's expression, in the definition's top-level member
 	VerseInc::SAstNodeId Node;
 
@@ -219,10 +226,10 @@ struct FDefinitionAttribute
 
 	// `scoped{..}`, with its modules as written
 	bool bScoped = false;
-	TArray<TQueryHandle<FModuleParts>> Scopes;
+	TOffsetArray<TQueryHandle<FModuleParts>> Scopes;
 
 	// Of `scoped{..}`: its paths that name no module of the program, each once, as written
-	TArray<uLang::CUTF8String> UnresolvedScopePaths;
+	TOffsetArray<FOffsetString> UnresolvedScopePaths;
 
 	// Which class it is is not handled, or it is none
 	bool bNotHandled = false;
@@ -247,17 +254,19 @@ bool IsAttributeClass(const FDefinitionAttribute& Attribute, const TQueryHandle<
 // The attributes of a definition, each with the class it is
 struct FDefinitionAttributes
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As CDefinition::GetAttributes: those of the name, then those of the definition
-	TArray<FDefinitionAttribute> Attributes;
+	TOffsetArray<FDefinitionAttribute> Attributes;
 
 	// As _EffectAttributable of a class, struct, interface, enumeration or union: those of the macro's name
-	TArray<FDefinitionAttribute> MacroAttributes;
+	TOffsetArray<FDefinitionAttribute> MacroAttributes;
 
 	// Those of the `var` of a data definition
-	TArray<FDefinitionAttribute> VarAttributes;
+	TOffsetArray<FDefinitionAttribute> VarAttributes;
 
 	// Of the function of a parametric type: its first `native` and `predicts_compatible`, which its class gets. Attributes has no `native`.
-	TArray<FDefinitionAttribute> MovedAttributes;
+	TOffsetArray<FDefinitionAttribute> MovedAttributes;
 
 	// A definition of a form whose attributes no query reads: the lists are empty
 	bool bNotHandled = false;
@@ -408,8 +417,10 @@ bool DescribeAccessibilityScope(IQueryContext& Context, const FAccessibilityScop
 
 struct FPackageGlitches
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Each with no place, where the legacy compiler reports them on the package, or the place of a directory
-	TArray<FGlitchRecord> Glitches;
+	TOffsetArray<FGlitchRecord> Glitches;
 };
 NESS_REFLECT_STRUCT(, FPackageGlitches, void, Glitches);
 

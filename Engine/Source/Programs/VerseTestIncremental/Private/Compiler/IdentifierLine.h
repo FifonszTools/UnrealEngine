@@ -4,6 +4,7 @@
 #pragma once
 
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 
 #include "Containers/Array.h"
 #include "HAL/Platform.h"
@@ -136,6 +137,8 @@ const char* ToString(EIdentifierLineKind Kind);
 // Both compilers print it, and the lines of one snippet are compared by their place.
 struct FIdentifierLine
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Where the Vst node starts, 1-based
 	int32 Row = 0;
 	int32 Column = 0;
@@ -143,14 +146,14 @@ struct FIdentifierLine
 	EIdentifierLineKind Kind = EIdentifierLineKind::Identifier;
 
 	// The identifier's symbol, with no qualifier. Of an expression "(<Vst element> <end row>:<end column>)".
-	uLang::CUTF8String Text;
+	FOffsetString Text;
 
 	// "class (/p:)c@File.verse:3:1", "type alias (/Verse.org/Verse:)int", and of the Legacy side "error", "unresolved".
 	// Of an expression the analyzed nodes at the place, in pre-order, with how each is under the one before:
 	// "CExprInvokeType type Int(-inf..inf) NegativeType Int(-inf..inf) bIsFallible false > CExprNumber type Int(5..5) IntValue 5".
 	// Of the query side "not accessible" where two or more definitions have the name and none is accessible from the scope.
 	// Of a line not handled as an attribute what it is an attribute of: "class", "var".
-	uLang::CUTF8String Resolution;
+	FOffsetString Resolution;
 
 	// Query side: the lookup chose the definition and the caller makes the identifier an error
 	bool bRejected = false;
@@ -188,7 +191,7 @@ struct FIdentifierLine
 	bool bInstanceOfMethodClass = false;
 
 	// Query side, of such a line: the types the type variables of those methods are instantiated with, as the line prints them
-	TArray<uLang::CUTF8String> MethodVariableTypes;
+	TOffsetArray<FOffsetString> MethodVariableTypes;
 
 	// Query side: a variant of an instance of a parametric union is at the place, whose parameter the two sides may type apart
 	bool bInstanceVariant = false;
@@ -198,16 +201,16 @@ struct FIdentifierLine
 	bool bUntypedBinding = false;
 
 	// Query side, of such an expression: the types of those bindings, as the line prints them
-	TArray<uLang::CUTF8String> UntypedBindingTypes;
+	TOffsetArray<FOffsetString> UntypedBindingTypes;
 
 	// Query side: of an expression whose type may come from a use of a `var` whose type is a weak map, the types of those
 	// `var`s, as the line prints them. The legacy compiler has the type of a type alias the weak map names where another
 	// type has flowed into it.
-	TArray<uLang::CUTF8String> WeakMapTypes;
+	TOffsetArray<FOffsetString> WeakMapTypes;
 
 	// Query side: the callee's type arguments in the call that is the body of a function with no return type and no
 	// parameter. The legacy compiler has what the uses of the function flowed into them.
-	TArray<uLang::CUTF8String> InstanceBodyTypes;
+	TOffsetArray<FOffsetString> InstanceBodyTypes;
 
 	// Query side: the archetype of a call, `c(int){..}`, that is the body of a constructor function with no return
 	// type. The legacy compiler has what the uses of the function's result flowed into the callee's type variables.

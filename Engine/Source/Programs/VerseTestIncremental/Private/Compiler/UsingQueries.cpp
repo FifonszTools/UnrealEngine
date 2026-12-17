@@ -11,6 +11,7 @@
 #include "Compiler/Legacy/Syntax/VstNode.h"
 #include "Compiler/SeveralDefinitionsAnalysis.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Count.h"
@@ -59,8 +60,10 @@ static constexpr uint32 GUsingQueryVersion = 19;
 // A module whose definitions were put behind a gate at an upload version
 struct FModuleGatedAfterUpload
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Verse path
-	uLang::CUTF8String Path;
+	FOffsetString Path;
 
 	// The first upload version the gate holds at
 	uint32 EnforcedAtFNVersion = 0;
@@ -70,37 +73,43 @@ NESS_REFLECT_STRUCT(, FModuleGatedAfterUpload, void, Path, EnforcedAtFNVersion);
 // As GModulesGatedAfterUpload of the legacy analyzer (LSA:218-222)
 struct FModulesGatedAfterUpload
 {
-	TArray<FModuleGatedAfterUpload> Modules;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FModuleGatedAfterUpload> Modules;
 };
 NESS_REFLECT_STRUCT(, FModulesGatedAfterUpload, void, Modules);
 
 // The macros whose definition a path can go through
 struct FPathSegmentWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As MacroSymbols of FindPathSegmentScopes, of the value of a function: `interface`, `class`, `struct`. `module{..}`
 	// and `enum{..}` are errors there, and no macro once analyzed.
-	TArray<uLang::CUTF8String> Macros;
+	TOffsetArray<FOffsetString> Macros;
 };
 NESS_REFLECT_STRUCT(, FPathSegmentWords, void, Macros);
 
 // The names AnalyzeIdentifier of the legacy compiler takes before any lookup (LSA:14556-14775)
 struct FUsingOperandWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// An operand of the name is an error: the `using` uses nothing
-	TArray<uLang::CUTF8String> Nothing;
+	TOffsetArray<FOffsetString> Nothing;
 
 	// `true` and `false`: an operand of the name is a logic literal, and the `using` uses nothing
-	TArray<uLang::CUTF8String> Logic;
+	TOffsetArray<FOffsetString> Logic;
 
 	// Taken or looked up by the upload version or the Verse version of the package
-	TArray<uLang::CUTF8String> NotHandled;
+	TOffsetArray<FOffsetString> NotHandled;
 
 	// The functions the node of an operator calls
 	FOperatorNames Operators;
 
 	// `type` and `option`
-	uLang::CUTF8String TypeMacro;
-	uLang::CUTF8String OptionMacro;
+	FOffsetString TypeMacro;
+	FOffsetString OptionMacro;
 };
 NESS_REFLECT_STRUCT(, FUsingOperandWords, void, Nothing, Logic, NotHandled, Operators, TypeMacro, OptionMacro);
 
@@ -346,7 +355,7 @@ static bool ListPossibleSegments(IQueryContext& Context, const TQueryHandle<FDes
 	};
 	// The root the scope is or is under: its own definitions alone are listed, and the built-in modules are the program's
 	const VerseLegacy::EPackageRole Root = bProgram ? PathRoot : Parent.Definition.Get()->Module.Get()->Root;
-	for (const uLang::CUTF8String* Path : {&BuiltInModule.Path, &BuiltInModule.NativePath})
+	for (const FOffsetString* Path : {&BuiltInModule.Path, &BuiltInModule.NativePath})
 	{
 		const uLang::CUTF8String Name = Root == VerseLegacy::EPackageRole::Source ? GetSegmentAfter(ParentPath, *Path) : uLang::CUTF8String();
 		if (Make(Name))
@@ -363,8 +372,8 @@ static bool ListPossibleSegments(IQueryContext& Context, const TQueryHandle<FDes
 			Packages.Add(Package);
 		}
 	}
-	const TArray<FModulePart> NoParts;
-	const TArray<FModulePart>& Parts = bProgram ? NoParts : Parent.Definition.Get()->Module.Get()->Parts;
+	const TOffsetArray<FModulePart> NoParts;
+	const TOffsetArray<FModulePart>& Parts = bProgram ? NoParts : Parent.Definition.Get()->Module.Get()->Parts;
 	TArray<TArray<uLang::CUTF8String>> MadeByDirectories;
 	MadeByDirectories.SetNum(Packages.Num());
 	for (int32 PackageIndex = 0; PackageIndex < Packages.Num(); ++PackageIndex)
@@ -803,7 +812,7 @@ FIdentifierLookup LookupUsingOperandName(IQueryContext& Context, const TQueryHan
 	}
 
 	// What the access filter of ResolveIdentifierQuery gets
-	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions;
+	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions.ToArray();
 	FilterByPackageVisibility(Context, Scope, Definitions);
 	if (Definitions.Num() > 1)
 	{
@@ -919,7 +928,7 @@ FUsingOperandName AnalyzeUsingOperandName(IQueryContext& Context, const TQueryHa
 		{
 			break;
 		}
-		Name.Ambiguous = Lookup.Resolved.Definitions;
+		Name.Ambiguous = Lookup.Resolved.Definitions.ToArray();
 		Name.Use.Kind = EModuleReferenceKind::Nothing;
 		break;
 	}
@@ -1004,7 +1013,7 @@ bool IsUsingOperandMadeOfLiterals(IQueryContext& Context, const TQueryHandle<FSc
 
 	// The function the node of an operator calls, which has no callee
 	const FOperatorNames& Names = Context.GetQueryData<FUsingOperandWords>()->Operators;
-	const uLang::CUTF8String* OperatorName = nullptr;
+	const FOffsetString* OperatorName = nullptr;
 	if (NodeType == VerseInc::EAstNodeType::Invoke_UnaryArithmetic)
 	{
 		OperatorName = &Names.Negate;

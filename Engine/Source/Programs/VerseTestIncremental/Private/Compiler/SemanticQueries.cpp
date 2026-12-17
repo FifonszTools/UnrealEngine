@@ -35,7 +35,7 @@ static VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet> MakeW
 {
 	using namespace VerseLegacy::Verse::Vst;
 
-	const TNodeRef<Snippet> Whole = TNodeRef<Snippet>::New(Parsed.Path);
+	const TNodeRef<Snippet> Whole = TNodeRef<Snippet>::New(Parsed.Path.ToStringView());
 	Whole->_SnippetVersion = Snippet::AlwaysValidVersion;
 	for (const FParsedSnippetMember& Member : Parsed.Members)
 	{

@@ -8,6 +8,7 @@
 #include "Compiler/EffectSet.h"
 #include "Compiler/ParseQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryHandle.h"
 
 #include "Containers/Array.h"
@@ -37,6 +38,8 @@ struct Node;
 // One node, as a CExpressionBase after analysis
 struct FAnalyzedNode
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A VerseInc::EAstNodeType, as CAstNode::GetNodeType
 	uint8 Type = 0;
 
@@ -69,6 +72,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedNode, void, Type, Source, bMapped, ResultType, Ef
 // As CExprNumber: the literal with the `-` that was folded into it
 struct FAnalyzedNumber
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool bFloat = false;
 	int64 IntValue = 0;
 	double FloatValue = 0.0;
@@ -78,6 +83,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedNumber, void, bFloat, IntValue, FloatValue);
 // As CExprInvokeType
 struct FAnalyzedInvokeType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FType> NegativeType;
 	bool bIsFallible = false;
 
@@ -91,6 +98,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedInvokeType, void, NegativeType, bIsFallible, Type
 // As CExprLogic
 struct FAnalyzedLogic
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	bool Value = false;
 };
 NESS_REFLECT_STRUCT(, FAnalyzedLogic, void, Value);
@@ -98,6 +107,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedLogic, void, Value);
 // As CExprTupleElement
 struct FAnalyzedTupleElement
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _ElemIdx: -1 where the index is no integer literal
 	int64 ElemIdx = -1;
 };
@@ -106,6 +117,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedTupleElement, void, ElemIdx);
 // As a mapped Vst node that no node of the desugarer has: the analyzer maps a node it makes to it
 struct FAnalyzedVstNode
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A node of the tree
 	int32 Node = -1;
 
@@ -116,6 +129,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedVstNode, void, Node, VstNode);
 // As SInstantiatedTypeVariable: the two flow types a call has for a type variable of the function it calls
 struct FInstantiatedTypeVariable
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
 };
@@ -125,6 +140,8 @@ NESS_REFLECT_STRUCT(, FInstantiatedTypeVariable, void, NegativeType, PositiveTyp
 // or type variable of an identifier, the enumeration of a CExprEnumerationType, the enumerator of a CExprEnumLiteral
 struct FAnalyzedIdentifier
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FDefinition> Definition;
 
 	// A node of the tree, which repeats the node's one child: what is on the left of the dot. -1 if nothing is.
@@ -154,6 +171,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedIdentifier, void, Definition, Context, bSuperQual
 // tree where an accessor attribute takes it
 struct FAnalyzedOverloadedFunction
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _FunctionOverloads: FAnalyzedExpression::FunctionOverloads[First .. First + Num), in the lookup's order
 	int32 FirstFunctionOverload = 0;
 	int32 NumFunctionOverloads = 0;
@@ -168,6 +187,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedOverloadedFunction, void, FirstFunctionOverload, 
 // As CExprInvocation, and CExprUnaryArithmetic, CExprBinaryArithmetic and CExprComparison, which are invocations
 struct FAnalyzedInvocation
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A VerseInc::CExprInvocation::EBracketingStyle
 	uint8 CallsiteBracketStyle = 0;
 
@@ -187,6 +208,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedInvocation, void, CallsiteBracketStyle, Op, Resol
 // syntax of the root before it is analyzed.
 struct FAnalyzedScope
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A scope of the tree, -1 of the scope the root is analyzed in
 	int32 Parent = -1;
 
@@ -205,6 +228,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedScope, void, Parent, Source, Function, bType);
 // order they are written: a name is looked up in these, whatever the analysis has reached.
 struct FCollectedLocal
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Its identity: DefinitionQuery of its node with the site Local
 	TQueryHandle<FDefinition> Definition;
 
@@ -220,6 +245,8 @@ NESS_REFLECT_STRUCT(, FCollectedLocal, void, Definition, Scope, Position);
 // What the analysis writes of a local where it reaches its definition
 struct FAnalyzedLocal
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Its CExprDataDefinition or CExprIterationPairDefinition, a node of the tree. -1 until the definition is analyzed.
 	int32 Node = -1;
 
@@ -238,6 +265,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedLocal, void, Node, Type, NegativeType, bNotMade, 
 // A `using` in a scope of the root, collected with the locals
 struct FCollectedUsing
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	int32 Scope = -1;
 	int32 Position = 0;
 
@@ -251,6 +280,8 @@ NESS_REFLECT_STRUCT(, FCollectedUsing, void, Scope, Position, Context);
 // made the local where it analyzes the use, and means what it finds without it.
 struct FUseBeforeLocal
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The desugared node of the use
 	VerseInc::SAstNodeId Source;
 
@@ -262,6 +293,8 @@ NESS_REFLECT_STRUCT(, FUseBeforeLocal, void, Source, Local);
 // As CExprDataDefinition
 struct FAnalyzedDataDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _DataMember: a definition of Locals
 	TQueryHandle<FDefinition> Definition;
 
@@ -278,6 +311,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedDataDefinition, void, Definition, Element, ValueD
 // As CExprIterationPairDefinition: `Key -> Value : Domain` among the filters of an iteration
 struct FAnalyzedIterationPairDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _KeyDefinition and _ValueDefinition: definitions of Locals
 	TQueryHandle<FDefinition> KeyDefinition;
 	TQueryHandle<FDefinition> ValueDefinition;
@@ -293,6 +328,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedIterationPairDefinition, void, KeyDefinition, Val
 // As CExprFunctionDefinition: a function written in a scope of the root
 struct FAnalyzedFunctionDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _Function: a definition of Locals
 	TQueryHandle<FDefinition> Function;
 
@@ -310,6 +347,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedFunctionDefinition, void, Function, Element, Valu
 // As CExprAssignment
 struct FAnalyzedAssignment
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// A VerseInc::CExprAssignment::EOp
 	uint8 Op = 0;
 
@@ -322,6 +361,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedAssignment, void, Op, Lhs, Rhs);
 // As CExprDefinition where the analysis leaves one: `Member := Value`, an argument of an archetype
 struct FAnalyzedDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Of an argument the member's CExprIdentifierData, with no mapping; of a filter of an iteration its arrow. -1 if none.
 	int32 Element = -1;
 
@@ -336,6 +377,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedDefinition, void, Element, ValueDomain, Value);
 // As CExprIf
 struct FAnalyzedIf
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Nodes of the tree, which repeat the node's children. A clause is -1 of an `if` with none.
 	int32 Condition = -1;
 	int32 ThenClause = -1;
@@ -348,6 +391,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedIf, void, Condition, ThenClause, ElseClause);
 // As CExprBreak
 struct FAnalyzedBreak
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _AssociatedControlFlow, by the desugared node of what the `break` leaves; false as a null pointer
 	bool bHasAssociatedControlFlow = false;
 	VerseInc::SAstNodeId AssociatedControlFlow;
@@ -357,6 +402,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedBreak, void, bHasAssociatedControlFlow, Associate
 // As CExprBinaryAwaitOp: a CExprUpon or a CExprWhen
 struct FAnalyzedBinaryAwait
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// How many of the node's children are _DomainExprs, which are first; the rest are _RangeExprs
 	int32 NumDomainExprs = 0;
 
@@ -376,6 +423,8 @@ inline bool IsIdentifierNode(VerseInc::EAstNodeType Type)
 // As CExprArchetypeInstantiation
 struct FAnalyzedArchetypeInstantiation
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _bIsDynamicConcreteType: the archetype of a `concrete_subtype`, whose class is looked up at runtime
 	bool bIsDynamicConcreteType = false;
 };
@@ -384,6 +433,8 @@ NESS_REFLECT_STRUCT(, FAnalyzedArchetypeInstantiation, void, bIsDynamicConcreteT
 // As SAttribute of CAttributable::_Attributes of a node, once AnalyzeAttributes has analyzed it
 struct FAnalyzedAttribute
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The node it is written on
 	int32 Node = -1;
 
@@ -401,56 +452,58 @@ inline bool IsInvocationNode(VerseInc::EAstNodeType Type)
 
 struct FAnalyzedExpression
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The member the Source ids are of
 	TQueryHandle<FDesugaredMember> Member;
 
 	// Children before their parent
-	TArray<FAnalyzedNode> Nodes;
+	TOffsetArray<FAnalyzedNode> Nodes;
 
 	// -1 of no tree. A node that is not reached from it is not in the tree: what an analysis made and then replaced.
 	int32 Root = -1;
 
-	TArray<int32> Children;
+	TOffsetArray<int32> Children;
 
 	// One array per class that adds fields, named as the members of the legacy class
-	TArray<FAnalyzedNumber> Numbers;
-	TArray<FAnalyzedInvokeType> InvokeTypes;
-	TArray<FAnalyzedLogic> Logics;
-	TArray<FAnalyzedTupleElement> TupleElements;
-	TArray<FAnalyzedIdentifier> Identifiers;
-	TArray<FInstantiatedTypeVariable> InstantiatedTypeVariables;
-	TArray<FAnalyzedInvocation> Invocations;
-	TArray<FAnalyzedAssignment> Assignments;
+	TOffsetArray<FAnalyzedNumber> Numbers;
+	TOffsetArray<FAnalyzedInvokeType> InvokeTypes;
+	TOffsetArray<FAnalyzedLogic> Logics;
+	TOffsetArray<FAnalyzedTupleElement> TupleElements;
+	TOffsetArray<FAnalyzedIdentifier> Identifiers;
+	TOffsetArray<FInstantiatedTypeVariable> InstantiatedTypeVariables;
+	TOffsetArray<FAnalyzedInvocation> Invocations;
+	TOffsetArray<FAnalyzedAssignment> Assignments;
 
 	// The nodes whose mapping is not that of their Source
-	TArray<FAnalyzedVstNode> VstNodes;
+	TOffsetArray<FAnalyzedVstNode> VstNodes;
 
 	// The control scopes of the root, and the locals and the `using`s written in them and in the scope of the root
-	TArray<FAnalyzedScope> Scopes;
-	TArray<FCollectedLocal> Locals;
-	TArray<FCollectedUsing> Usings;
+	TOffsetArray<FAnalyzedScope> Scopes;
+	TOffsetArray<FCollectedLocal> Locals;
+	TOffsetArray<FCollectedUsing> Usings;
 
 	// One per local, as Locals
-	TArray<FAnalyzedLocal> AnalyzedLocals;
+	TOffsetArray<FAnalyzedLocal> AnalyzedLocals;
 
-	TArray<FUseBeforeLocal> UsesBeforeLocal;
+	TOffsetArray<FUseBeforeLocal> UsesBeforeLocal;
 
-	TArray<FAnalyzedDataDefinition> DataDefinitions;
-	TArray<FAnalyzedDefinition> Definitions;
-	TArray<FAnalyzedIf> Ifs;
-	TArray<FAnalyzedBreak> Breaks;
-	TArray<FAnalyzedIterationPairDefinition> IterationPairDefinitions;
-	TArray<FAnalyzedArchetypeInstantiation> ArchetypeInstantiations;
-	TArray<FAnalyzedBinaryAwait> BinaryAwaits;
-	TArray<FAnalyzedOverloadedFunction> OverloadedFunctions;
-	TArray<TQueryHandle<FDefinition>> FunctionOverloads;
-	TArray<FAnalyzedFunctionDefinition> FunctionDefinitions;
+	TOffsetArray<FAnalyzedDataDefinition> DataDefinitions;
+	TOffsetArray<FAnalyzedDefinition> Definitions;
+	TOffsetArray<FAnalyzedIf> Ifs;
+	TOffsetArray<FAnalyzedBreak> Breaks;
+	TOffsetArray<FAnalyzedIterationPairDefinition> IterationPairDefinitions;
+	TOffsetArray<FAnalyzedArchetypeInstantiation> ArchetypeInstantiations;
+	TOffsetArray<FAnalyzedBinaryAwait> BinaryAwaits;
+	TOffsetArray<FAnalyzedOverloadedFunction> OverloadedFunctions;
+	TOffsetArray<TQueryHandle<FDefinition>> FunctionOverloads;
+	TOffsetArray<FAnalyzedFunctionDefinition> FunctionDefinitions;
 
 	// The text of each string the analysis made, which no literal of the desugarer has
-	TArray<uLang::CUTF8String> Strings;
+	TOffsetArray<FOffsetString> Strings;
 
 	// The attributes of the nodes that have some
-	TArray<FAnalyzedAttribute> Attributes;
+	TOffsetArray<FAnalyzedAttribute> Attributes;
 
 	// TODO: the scope a node makes (_AssociatedScope of CExprCodeBlock and of the other nodes with one, LSA:11749-11753),
 	// an index into Scopes on the node: with its first reader. CExprNewPointer::_LiveScope with it.
@@ -499,7 +552,7 @@ struct FAnalyzedExpression
 	uint32 GetCodePoint(int32 Node) const;
 
 	// As CExprString::_String
-	const uLang::CUTF8String& GetString(int32 Node) const;
+	uLang::CUTF8String GetString(int32 Node) const;
 
 	// A string the analysis made, of String
 	int32 AddString(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const uLang::CUTF8String& String);

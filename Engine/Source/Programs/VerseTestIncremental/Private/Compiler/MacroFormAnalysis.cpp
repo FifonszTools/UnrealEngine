@@ -10,6 +10,7 @@
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -27,9 +28,11 @@
 // The words AnalyzeMacroCall takes by name
 struct FMacroFormWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As _InnateMacros._let and _InnateMacros._dictate
-	uLang::CUTF8String LetMacro;
-	uLang::CUTF8String DictateMacro;
+	FOffsetString LetMacro;
+	FOffsetString DictateMacro;
 };
 NESS_REFLECT_STRUCT(, FMacroFormWords, void, LetMacro, DictateMacro);
 
@@ -44,12 +47,12 @@ void AddMacroFormAnalysis(FQueryRegistration& Registration)
 	Registration.AddData(MoveTemp(Words));
 }
 
-const uLang::CUTF8String& GetLetMacroWord(IQueryContext& Context)
+const FOffsetString& GetLetMacroWord(IQueryContext& Context)
 {
 	return Context.GetQueryData<FMacroFormWords>()->LetMacro;
 }
 
-const uLang::CUTF8String& GetDictateMacroWord(IQueryContext& Context)
+const FOffsetString& GetDictateMacroWord(IQueryContext& Context)
 {
 	return Context.GetQueryData<FMacroFormWords>()->DictateMacro;
 }

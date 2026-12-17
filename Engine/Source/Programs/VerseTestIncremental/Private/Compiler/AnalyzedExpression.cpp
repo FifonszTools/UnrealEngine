@@ -27,10 +27,10 @@ uint32 FAnalyzedExpression::GetCodePoint(int32 Node) const
 	return static_cast<const VerseInc::CExprChar&>(*GetSource(Node))._CodePoint;
 }
 
-const uLang::CUTF8String& FAnalyzedExpression::GetString(int32 Node) const
+uLang::CUTF8String FAnalyzedExpression::GetString(int32 Node) const
 {
 	check(Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Literal_String);
-	return Nodes[Node].Data != -1 ? Strings[Nodes[Node].Data] : static_cast<const VerseInc::CExprString&>(*GetSource(Node))._String;
+	return Nodes[Node].Data != -1 ? uLang::CUTF8String(Strings[Nodes[Node].Data]) : static_cast<const VerseInc::CExprString&>(*GetSource(Node))._String;
 }
 
 int32 FAnalyzedExpression::AddString(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const uLang::CUTF8String& String)

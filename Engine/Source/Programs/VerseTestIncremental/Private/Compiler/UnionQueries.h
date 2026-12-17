@@ -31,7 +31,7 @@ bool GetUnionTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>
 
 // Adds the variants of the union Type, whose macro is UnionMacro, in the order written: as AnalyzeMacroCall_Union makes them,
 // one of each member of the form `Name : type`. TypeMembersQuery lists them with it.
-void AddUnionVariants(IQueryContext& Context, const TQueryHandle<FDefinition>& Type, const VerseInc::CExprMacroCall& UnionMacro, TArray<FTypeMember>& OutMembers);
+void AddUnionVariants(IQueryContext& Context, const TQueryHandle<FDefinition>& Type, const VerseInc::CExprMacroCall& UnionMacro, TOffsetArray<FTypeMember>& OutMembers);
 
 enum class EUnionVariantTypeKind : uint8
 {
@@ -45,6 +45,8 @@ NESS_REFLECT_ENUM(, EUnionVariantTypeKind, NotHandled, HasType);
 // The types of a variant of a union
 struct FUnionVariantType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EUnionVariantTypeKind Kind = EUnionVariantTypeKind::NotHandled;
 
 	// As _NegativeType and GetType of CUnionVariant::_PayloadField. Null unless HasType.
@@ -80,6 +82,8 @@ NESS_REFLECT_ENUM(, EUnionOpenness, Closed, Open, Invalid, NotHandled);
 
 struct FUnionSpecifiers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// False of a definition the legacy compiler makes no union of, which has nothing else
 	bool bUnion = false;
 

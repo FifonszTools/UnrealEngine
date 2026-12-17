@@ -475,7 +475,7 @@ void ReportMissingEffects(FGlitchList& Glitches, const FBuiltInTable& Table, con
 bool IsInitializerSelf(FExpressionAnalysis& Analysis, const FDefinition& Function);
 
 // As CDefinition::AsNameCString of a function: the name of a built-in function is its built-in definition's
-const uLang::CUTF8String& GetFunctionName(const FDefinition& Function);
+const FOffsetString& GetFunctionName(const FDefinition& Function);
 
 // As ValidateMapKeyType (LSA:15229-15284), of the key type of a map type former or, bIsInferred, the one a map literal
 // infers. ErrorNode has a Vst node. False if not handled.

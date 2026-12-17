@@ -8,6 +8,7 @@
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -23,6 +24,8 @@ struct FClassDefinitions;
 // As SQualifier of the legacy compiler: what `(Qualifier:)` names, and what a definition has where none is written
 struct FQualifier
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	enum class EType : uint8
 	{
 		// `(local:)`
@@ -85,10 +88,12 @@ TQueryHandle<FDefinition> GetEnclosingDefinition(IQueryContext& Context, const T
 // TODO: the context of each, which a `using` of an instance gives (SResolvedDefinition::_Context): `using` of an instance
 struct FResolvedDefinitions
 {
-	TArray<TQueryHandle<FDefinition>> Definitions;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<TQueryHandle<FDefinition>> Definitions;
 
 	// What the definitions found under a compat constraint root constrain, which a scope further out does not find
-	TArray<TQueryHandle<FDefinition>> Constrained;
+	TOffsetArray<TQueryHandle<FDefinition>> Constrained;
 };
 NESS_REFLECT_STRUCT(, FResolvedDefinitions, void, Definitions, Constrained);
 
@@ -172,6 +177,8 @@ NESS_REFLECT_ENUM(, EAccessNotHandled, None, EnclosingMethod, Level);
 
 struct FResolvedIdentifier
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EResolvedKind Kind = EResolvedKind::Nothing;
 
 	// The one definition the name means, null if the kind is not Definition
@@ -180,7 +187,7 @@ struct FResolvedIdentifier
 	// Why, where the kind is AccessNotHandled
 	EAccessNotHandled AccessNotHandled = EAccessNotHandled::None;
 	// The definitions the name means where the kind is MoreThanOne, in the lookup's order: what a use chooses among
-	TArray<TQueryHandle<FDefinition>> Definitions;
+	TOffsetArray<TQueryHandle<FDefinition>> Definitions;
 };
 NESS_REFLECT_STRUCT(, FResolvedIdentifier, void, Kind, Definition, AccessNotHandled, Definitions);
 
@@ -377,7 +384,7 @@ bool HasFunction(const TQueryHandle<FScope>& Scope);
 // As ResolveIdentifierToDefinitions of a qualifier that means Definitions, two or more (LSA:12951-13187, with
 // ResultIsUsedAsQualifier): the one of them it means, and none where it is an error. False if not handled.
 bool ResolveQualifierDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier,
-	const TArray<TQueryHandle<FDefinition>>& Definitions, TQueryHandle<FDefinition>& OutDefinition, FGlitchList* Glitches);
+	TConstArrayView<TQueryHandle<FDefinition>> Definitions, TQueryHandle<FDefinition>& OutDefinition, FGlitchList* Glitches);
 
 // As AnalyzeQualifier of the legacy analyzer: Expression, the qualifier of a name used in Scope, is a use in Scope as any other.
 // With Glitches it reports what AnalyzeQualifier does of a qualifier that is none (3612), the glitches of a path, and

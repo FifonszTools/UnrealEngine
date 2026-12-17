@@ -273,7 +273,7 @@ void SetPackageVersions(FDesugaredPackage& Package, const VerseLegacy::CSourcePa
 
 // As the first half of DesugarProject of the legacy desugarer
 TArray<TArray<int32>> ResolvePackageDependencies(TArray<FCompilationUnitPackage>& Packages, TConstArrayView<TQueryHandle<FDesugaredPackage>> EarlierPackages,
-	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches)
+	TConstArrayView<uLang::STextRange> Whences, TOffsetArray<FGlitchRecord>& OutGlitches)
 {
 	const auto HasName = [](const TQueryHandle<FDesugaredPackage>& Package, const uLang::CUTF8String& Name) { return Package.Get()->Settings.Get()->Name == Name; };
 
@@ -310,7 +310,7 @@ TArray<TArray<int32>> ResolvePackageDependencies(TArray<FCompilationUnitPackage>
 
 // As the second half of DesugarProject of the legacy desugarer
 TArray<TQueryHandle<FCompilationUnit>> MakeCompilationUnits(IQueryContext& Context, TArray<FCompilationUnitPackage>&& Packages, const TArray<TArray<int32>>& Dependencies,
-	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches)
+	TConstArrayView<uLang::STextRange> Whences, TOffsetArray<FGlitchRecord>& OutGlitches)
 {
 	// One per package, for Tarjan's algorithm
 	struct FPackageVertex

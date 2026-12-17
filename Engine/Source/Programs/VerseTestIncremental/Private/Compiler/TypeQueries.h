@@ -5,6 +5,7 @@
 
 #include "Compiler/EffectSet.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -80,6 +81,8 @@ ETypePolarity FlipPolarity(ETypePolarity Polarity);
 // One end of the range of an int type
 struct FIntBound
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// If not, there is no bound at this end
 	bool bFinite = false;
 
@@ -92,6 +95,8 @@ NESS_REFLECT_STRUCT(, FIntBound, void, bFinite, Value);
 // Its handle is its identity, as the pointer is in the legacy compiler. Make one with the query of the kind.
 struct FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	ETypeKind Kind = ETypeKind::Unknown;
 
 	template <typename T>
@@ -105,8 +110,10 @@ NESS_REFLECT_STRUCT(, FType, void, Kind);
 
 struct FTypeList
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Types in order
-	TArray<TQueryHandle<FType>> Types;
+	TOffsetArray<TQueryHandle<FType>> Types;
 };
 NESS_REFLECT_STRUCT(, FTypeList, void, Types);
 
@@ -115,6 +122,8 @@ NESS_REFLECT_STRUCT(, FTypeList, void, Types);
 // As CIntType of the legacy compiler
 struct FIntType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Int;
@@ -129,6 +138,8 @@ NESS_REFLECT_STRUCT(, FIntType, void, Kind, Min, Max);
 // As CFloatType of the legacy compiler
 struct FFloatType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Float;
@@ -144,6 +155,8 @@ NESS_REFLECT_STRUCT(, FFloatType, void, Kind, Min, Max);
 // As CTypeType of the legacy compiler: the types from NegativeType to PositiveType that satisfy Constraints
 struct FTypeType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::TypeType;
@@ -159,6 +172,8 @@ NESS_REFLECT_STRUCT(, FTypeType, void, Kind, NegativeType, PositiveType, Constra
 // As CArrayType of the legacy compiler
 struct FArrayType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Array;
@@ -172,6 +187,8 @@ NESS_REFLECT_STRUCT(, FArrayType, void, Kind, InnerType);
 // As CGeneratorType of the legacy compiler
 struct FGeneratorType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Generator;
@@ -185,6 +202,8 @@ NESS_REFLECT_STRUCT(, FGeneratorType, void, Kind, InnerType);
 // As CMapType of the legacy compiler
 struct FMapType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Map;
@@ -200,6 +219,8 @@ NESS_REFLECT_STRUCT(, FMapType, void, Kind, KeyType, ValueType, bWeak);
 // As CPointerType of the legacy compiler: the type of a `var`
 struct FPointerType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Pointer;
@@ -214,6 +235,8 @@ NESS_REFLECT_STRUCT(, FPointerType, void, Kind, NegativeValueType, PositiveValue
 // As CReferenceType of the legacy compiler
 struct FReferenceType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Reference;
@@ -228,6 +251,8 @@ NESS_REFLECT_STRUCT(, FReferenceType, void, Kind, NegativeValueType, PositiveVal
 // As COptionType of the legacy compiler
 struct FOptionType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Option;
@@ -241,13 +266,15 @@ NESS_REFLECT_STRUCT(, FOptionType, void, Kind, ValueType);
 // As CTupleType of the legacy compiler
 struct FTupleType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Tuple;
 
 	FTupleType() { Kind = StaticKind; }
 
-	TArray<TQueryHandle<FType>> Elements;
+	TOffsetArray<TQueryHandle<FType>> Elements;
 
 	// The elements from here on are named types. The number of elements if none is.
 	int32 FirstNamedIndex = 0;
@@ -257,13 +284,15 @@ NESS_REFLECT_STRUCT(, FTupleType, void, Kind, Elements, FirstNamedIndex);
 // As CNamedType of the legacy compiler: a `?Name:t` parameter
 struct FNamedType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Named;
 
 	FNamedType() { Kind = StaticKind; }
 
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 	TQueryHandle<FType> ValueType;
 	bool bHasValue = false;
 };
@@ -273,13 +302,15 @@ NESS_REFLECT_STRUCT(, FNamedType, void, Kind, Name, ValueType, bHasValue);
 // the query of what owns it makes the handle, with a key (IQueryContext::CreateHandle).
 struct FTypeVariableType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Variable;
 
 	FTypeVariableType() { Kind = StaticKind; }
 
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	// The bounds. A bound may be of this variable or of another of its owner.
 	TQueryHandle<FType> NegativeType;
@@ -297,13 +328,17 @@ NESS_REFLECT_STRUCT(, FTypeVariableType, void, Kind, Name, NegativeType, Positiv
 
 struct FTypeVariableList
 {
-	TArray<TQueryHandle<FTypeVariableType>> Variables;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<TQueryHandle<FTypeVariableType>> Variables;
 };
 NESS_REFLECT_STRUCT(, FTypeVariableList, void, Variables);
 
 // As CFunctionType of the legacy compiler
 struct FFunctionType : FType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	using Super = FType;
 
 	static constexpr ETypeKind StaticKind = ETypeKind::Function;
@@ -314,7 +349,7 @@ struct FFunctionType : FType
 	TQueryHandle<FType> ParamsType;
 	TQueryHandle<FType> ReturnType;
 	FEffectSet Effects;
-	TArray<TQueryHandle<FTypeVariableType>> TypeVariables;
+	TOffsetArray<TQueryHandle<FTypeVariableType>> TypeVariables;
 	bool bImplicitlySpecialized = false;
 	bool bClosed = false;
 };
@@ -323,6 +358,8 @@ NESS_REFLECT_STRUCT(, FFunctionType, void, Kind, ParamsType, ReturnType, Effects
 // As STypeVariableSubstitution of the legacy compiler
 struct FTypeVariableSubstitution
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	TQueryHandle<FTypeVariableType> TypeVariable;
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
@@ -331,7 +368,9 @@ NESS_REFLECT_STRUCT(, FTypeVariableSubstitution, void, TypeVariable, NegativeTyp
 
 struct FTypeVariableSubstitutionList
 {
-	TArray<FTypeVariableSubstitution> Substitutions;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FTypeVariableSubstitution> Substitutions;
 };
 NESS_REFLECT_STRUCT(, FTypeVariableSubstitutionList, void, Substitutions);
 

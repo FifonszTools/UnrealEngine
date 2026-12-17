@@ -29,6 +29,7 @@
 #include "Compiler/UsingAnalysis.h"
 #include "Compiler/WhereAnalysis.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -630,20 +631,22 @@ FExprCtx FExprCtx::WithResultIsUsedAsType(const FEffectSets& EffectSets, uint32 
 // The words of the built-in macros the analysis reads, as _InnateMacros of the legacy analyzer
 struct FExpressionWords
 {
-	uLang::CUTF8String ArrayMacro;
-	uLang::CUTF8String BlockMacro;
-	uLang::CUTF8String DeferMacro;
-	uLang::CUTF8String ExternalMacro;
-	uLang::CUTF8String ForMacro;
-	uLang::CUTF8String LoopMacro;
-	uLang::CUTF8String MapMacro;
-	uLang::CUTF8String OptionMacro;
-	uLang::CUTF8String ScopedMacro;
-	uLang::CUTF8String TypeMacro;
-	uLang::CUTF8String UsingMacro;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString ArrayMacro;
+	FOffsetString BlockMacro;
+	FOffsetString DeferMacro;
+	FOffsetString ExternalMacro;
+	FOffsetString ForMacro;
+	FOffsetString LoopMacro;
+	FOffsetString MapMacro;
+	FOffsetString OptionMacro;
+	FOffsetString ScopedMacro;
+	FOffsetString TypeMacro;
+	FOffsetString UsingMacro;
 
 	// The name of the type `logic`, which is no macro: `logic{..}` is the macro call of a type (IsLogicMacroCall)
-	uLang::CUTF8String LogicType;
+	FOffsetString LogicType;
 
 	// As Verse::Version::MapLiteralKeysHandleIterationAndFailure
 	uint32 MapLiteralKeysHandleIterationAndFailureVersion = 0;
@@ -799,7 +802,7 @@ int32 AddError(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& N
 	return Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Error_, GetSourceId(Analysis, Node), true, TQueryHandle<FType>());
 }
 
-const uLang::CUTF8String& GetFunctionName(const FDefinition& Function)
+const FOffsetString& GetFunctionName(const FDefinition& Function)
 {
 	return IsBuiltIn(Function) ? Function.BuiltIn.Get()->Name : Function.Name;
 }
@@ -1318,7 +1321,7 @@ bool EnterControlScope(FExpressionAnalysis& Analysis, const VerseInc::SAstNodeId
 }
 
 // Whether MacroCall is the call of the built-in macro Word: its name is the word, with no qualifier and no context
-static bool IsMacroCallOf(const VerseInc::CExprMacroCall& MacroCall, const uLang::CUTF8String& Word)
+static bool IsMacroCallOf(const VerseInc::CExprMacroCall& MacroCall, const FOffsetString& Word)
 {
 	const VerseInc::CExpressionBase& Name = *MacroCall.Name();
 	if (Name.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
@@ -2686,7 +2689,7 @@ static bool AnalyzeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExp
 
 		// As the lines of the built-in macros (LSA:20457-20486), one per macro. The rest of these macros cannot have attributes
 		// on the macro name, which is said of the one the name is.
-		const auto IsMacro = [&Analysis, &Identifier](const uLang::CUTF8String& Word)
+		const auto IsMacro = [&Analysis, &Identifier](const FOffsetString& Word)
 		{
 			if (Identifier._Symbol.GetText() != Word.ToStringView())
 			{

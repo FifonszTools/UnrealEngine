@@ -25,6 +25,8 @@ NESS_REFLECT_ENUM(, EDataDefinitionTypeKind, NotHandled, HasType);
 // The type of a data definition
 struct FDataDefinitionType
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EDataDefinitionTypeKind Kind = EDataDefinitionTypeKind::NotHandled;
 
 	// As CDataDefinition::_NegativeType and GetType of the legacy compiler. Null unless HasType.
@@ -73,6 +75,8 @@ NESS_REFLECT_ENUM(, EDataDefinitionValueKind, NotHandled, Error, Analyzed);
 // The value a data definition is initialized with
 struct FDataDefinitionValue
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	EDataDefinitionValueKind Kind = EDataDefinitionValueKind::NotHandled;
 
 	// As CExprDefinition::Value after analysis: the value with the definition's type applied to it, of a `var` the pointer

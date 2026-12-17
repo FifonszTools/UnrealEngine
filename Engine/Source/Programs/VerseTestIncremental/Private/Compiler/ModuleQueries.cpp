@@ -89,7 +89,7 @@ static const FQueryRegistrar GModuleQueriesRegistrar(&RegisterModuleQueries);
 
 
 // Index of the first module that is not before the one of Root at Path, in the order of the table: by root, then by path
-static int32 LowerBoundModule(const TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
+static int32 LowerBoundModule(TConstArrayView<FModuleParts> Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
 {
 	int32 Begin = 0;
 	int32 End = Modules.Num();
@@ -109,13 +109,13 @@ static int32 LowerBoundModule(const TArray<FModuleParts>& Modules, VerseLegacy::
 	return Begin;
 }
 
-static const FModuleParts* FindModule(const TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
+static const FModuleParts* FindModule(TConstArrayView<FModuleParts> Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
 {
 	const int32 Index = LowerBoundModule(Modules, Root, Path);
 	return Modules.IsValidIndex(Index) && Modules[Index].Root == Root && Modules[Index].Path == Path ? &Modules[Index] : nullptr;
 }
 
-static FModuleParts& FindOrAddModule(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
+static FModuleParts& FindOrAddModule(TOffsetArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
 {
 	const int32 Index = LowerBoundModule(Modules, Root, Path);
 	if (!Modules.IsValidIndex(Index) || Modules[Index].Root != Root || !(Modules[Index].Path == Path))
@@ -127,7 +127,7 @@ static FModuleParts& FindOrAddModule(TArray<FModuleParts>& Modules, VerseLegacy:
 	return Modules[Index];
 }
 
-static void AddSubmoduleName(TArray<uLang::CUTF8String>& Names, const uLang::CUTF8String& Name)
+static void AddSubmoduleName(TOffsetArray<FOffsetString>& Names, const uLang::CUTF8String& Name)
 {
 	int32 NameIndex = 0;
 	while (NameIndex < Names.Num() && Names[NameIndex] < Name)
@@ -136,13 +136,14 @@ static void AddSubmoduleName(TArray<uLang::CUTF8String>& Names, const uLang::CUT
 	}
 	if (!Names.IsValidIndex(NameIndex) || !(Names[NameIndex] == Name))
 	{
-		Names.Insert(Name, NameIndex);
+		Names.InsertDefaulted(NameIndex);
+		Names[NameIndex] = Name;
 	}
 }
 
 // As AnalyzeFileModule of the legacy compiler (LSA:4297-4372): the package's part of the module at Path, then of each directory
 // module in it. The root module's part is of FindOrCreateModuleByPath, which has no test.
-static void AddModuleTree(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& ModuleHandle)
+static void AddModuleTree(TOffsetArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& ModuleHandle)
 {
 	FindOrAddModule(Modules, Root, Path).Parts.Add(FModulePart{Package, ModuleHandle});
 
@@ -177,7 +178,7 @@ static void AddModuleTree(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRo
 // As FindOrCreateModuleByPath of the legacy compiler: a module for each segment of the package's Verse path, each with a part of
 // the package and a member of its name in the module before it, under Root (GetRootScope). The last one is the package's
 // root module.
-static void AddPackageModules(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& VersePath, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& RootModule)
+static void AddPackageModules(TOffsetArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& VersePath, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& RootModule)
 {
 	const char* Begin = VersePath.AsCString();
 	for (const char* Slash = *Begin != 0 ? std::strchr(Begin + 1, '/') : nullptr; Slash != nullptr; Slash = std::strchr(Slash + 1, '/'))
@@ -213,7 +214,7 @@ bool IsValidVersePath(const uLang::CUTF8String& Path)
 
 // As MakeBuiltInModule of CSemanticProgram::PopulateCoreAPI (LegacySemanticProgram.cpp:818-833): the module at Path and each
 // module above it, each with one part of the legacy compiler's own package. Called before any package adds a part.
-static void AddBuiltInModules(TArray<FModuleParts>& Modules, const uLang::CUTF8String& Path)
+static void AddBuiltInModules(TOffsetArray<FModuleParts>& Modules, const uLang::CUTF8String& Path)
 {
 	const char* Begin = Path.AsCString();
 	for (const char* Slash = *Begin != 0 ? std::strchr(Begin + 1, '/') : nullptr;; Slash = std::strchr(Slash + 1, '/'))
@@ -543,7 +544,7 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 
 // As DeferredEnsureMultipartModulesHaveSameAvailableVersion (LSA:5308-5335): each part of the module has the version of
 // the module's `@available`, or none where it has none
-static void ReportModulePartVersions(IQueryContext& Context, const TArray<FModulePart>& Parts, FGlitchList& OutGlitches)
+static void ReportModulePartVersions(IQueryContext& Context, TConstArrayView<FModulePart> Parts, FGlitchList& OutGlitches)
 {
 	// The module's attributes are those of its first explicit `module{..}` definition, and the check is queued by each
 	// definition up to that one (AnalyzeMacroCall_Module, LSA:5207-5223)

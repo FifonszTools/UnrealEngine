@@ -104,7 +104,7 @@ int32 GetLastPosition(const FExpressionAnalysis& Analysis, const VerseInc::CExpr
 void AddControlFlowAnalysis(FQueryRegistration& Registration);
 
 // `first`, the name of the macro in a package of a version that has it (EnableFirstMacro)
-const uLang::CUTF8String& GetFirstMacroWord(IQueryContext& Context);
+const FOffsetString& GetFirstMacroWord(IQueryContext& Context);
 
 // As AnalyzeMacroCall_First (LSA:18691-18712). Its scopes and locals are those of a `for` (CollectIterationLocals).
 // False if not handled.

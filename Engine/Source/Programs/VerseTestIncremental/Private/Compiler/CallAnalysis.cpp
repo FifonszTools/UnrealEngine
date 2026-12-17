@@ -24,6 +24,7 @@
 #include "Compiler/TypeRelations.h"
 #include "Compiler/UnknownIdentifierAnalysis.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -50,11 +51,13 @@
 // The names AnalyzeInvocation takes by name
 struct FCallWords
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// What a call of is a type: `tuple`, `subtype`, `castable_subtype`, `concrete_subtype`, `castable_concrete_subtype`, `generator`
-	TArray<uLang::CUTF8String> TypeFormers;
+	TOffsetArray<FOffsetString> TypeFormers;
 
 	// The name of the package of the built-in definitions, as CSemanticProgram::Initialize gives it: `$BuiltIn`
-	uLang::CUTF8String BuiltInPackage;
+	FOffsetString BuiltInPackage;
 };
 NESS_REFLECT_STRUCT(, FCallWords, void, TypeFormers, BuiltInPackage);
 
@@ -130,7 +133,7 @@ static bool FormatOverloadList(FExpressionAnalysis& Analysis, const TArray<FOver
 		{
 			return false;
 		}
-		const uLang::CUTF8String& PackageName = IsBuiltIn(Definition) ? Context.GetQueryData<FCallWords>()->BuiltInPackage : Definition.Scope.Get()->Package.Get()->Settings.Get()->Name;
+		const uLang::CUTF8String& PackageName = IsBuiltIn(Definition) ? uLang::CUTF8String(Context.GetQueryData<FCallWords>()->BuiltInPackage) : Definition.Scope.Get()->Package.Get()->Settings.Get()->Name;
 		StringBuilder.Append("\n    ");
 		StringBuilder.Append(uLang::CUTF8String("%s %s(%s) in package %s", ToString(EDefinitionKind::Function), GetQualifiedName(Definition).AsCString(), ParameterList.AsCString(),
 			PackageName.AsCString()));
@@ -335,7 +338,7 @@ bool ResolveOverloadedCallee(FExpressionAnalysis& Analysis, const VerseInc::CExp
 		{
 			continue;
 		}
-		for (const TArray<TQueryHandle<FDefinition>>* Definitions : {&Member->Declarations, &Member->BuiltInDefinitions})
+		for (const TOffsetArray<TQueryHandle<FDefinition>>* Definitions : {&Member->Declarations, &Member->BuiltInDefinitions})
 		{
 			for (const TQueryHandle<FDefinition>& Definition : *Definitions)
 			{
@@ -846,7 +849,7 @@ static bool IsAccessorFunctionAttribute(FExpressionAnalysis& Analysis, int32 Cal
 // As AnalyzeInvocation (LSA:16482-17004). OperatorName: the function the node of an operator calls, which has no callee
 // until the analysis gives it one. Null of a call, whose callee is written. An invocation with no mapping is the node of an
 // operator, and Analysis.VstNode is not null.
-static bool AnalyzeInvocationNode(FExpressionAnalysis& Analysis, const VerseInc::CExprInvocation& Invocation, const uLang::CUTF8String* OperatorName, const FExprCtx& ExprCtx,
+static bool AnalyzeInvocationNode(FExpressionAnalysis& Analysis, const VerseInc::CExprInvocation& Invocation, const FOffsetString* OperatorName, const FExprCtx& ExprCtx,
 	const FExprArgs& ExprArgs, int32& OutNode)
 {
 	IQueryContext& Context = Analysis.Context;
@@ -940,8 +943,12 @@ static bool AnalyzeInvocationNode(FExpressionAnalysis& Analysis, const VerseInc:
 		if (DecayedCalleeKind == ETypeKind::Tuple)
 		{
 			FTypeList AnyElements;
-			AnyElements.Types.Init(Context.Execute(GlobalTypeQuery, ETypeKind::Any), NormalDecayedCalleeType.Get()->As<FTupleType>()->Elements.Num());
-			const int32 NumAnyElements = AnyElements.Types.Num();
+			const TQueryHandle<FType> AnyType = Context.Execute(GlobalTypeQuery, ETypeKind::Any);
+			const int32 NumAnyElements = NormalDecayedCalleeType.Get()->As<FTupleType>()->Elements.Num();
+			for (int32 ElementIndex = 0; ElementIndex < NumAnyElements; ++ElementIndex)
+			{
+				AnyElements.Types.Add(AnyType);
+			}
 			const TQueryHandle<FType> TupleType = Context.Execute(TupleTypeQuery, MoveTemp(AnyElements), NumAnyElements);
 			FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
 			switch (Constrain(Relation, DecayedCalleeType, TupleType))
@@ -1084,7 +1091,7 @@ static bool AnalyzeInvocationNode(FExpressionAnalysis& Analysis, const VerseInc:
 
 // As AnalyzeInvocationNode. An invocation the desugarer made with no mapping is the `+` between the parts of a string
 // interpolation: the identifier of its operator is on the nearest node around it that has a mapping.
-static bool AnalyzeInvocationImpl(FExpressionAnalysis& Analysis, const VerseInc::CExprInvocation& Invocation, const uLang::CUTF8String* OperatorName, const FExprCtx& ExprCtx,
+static bool AnalyzeInvocationImpl(FExpressionAnalysis& Analysis, const VerseInc::CExprInvocation& Invocation, const FOffsetString* OperatorName, const FExprCtx& ExprCtx,
 	const FExprArgs& ExprArgs, int32& OutNode)
 {
 	if (IsMapped(Invocation))

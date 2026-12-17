@@ -70,7 +70,7 @@ FIoHash HashDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Pa
 	}
 
 	// The content hash DirectoryListingQuery's output gets
-	const TArray64<uint8> Blob = SaveNessBlob(Listing);
+	const TArray64<uint8> Blob = PackData(Listing);
 	return FIoHash::HashBuffer(Blob.GetData(), static_cast<uint64>(Blob.Num()));
 }
 

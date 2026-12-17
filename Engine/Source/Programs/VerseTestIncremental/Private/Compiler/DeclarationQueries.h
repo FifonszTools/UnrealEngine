@@ -8,6 +8,7 @@
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "NessCtti.h"
+#include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
@@ -106,6 +107,8 @@ NESS_REFLECT_ENUM(, EDefinitionSite, Member, Parameter, TypeVariable, ClassMembe
 // Its handle is the definition's identity. A member that defines nothing, as `using`, has one too, which no lookup gives.
 struct FDefinition
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The member. Null of a built-in definition and of a module, as the rest that is of a member.
 	SAstNodeRef Node;
 
@@ -119,7 +122,7 @@ struct FDefinition
 	EDeclarationKind Kind = EDeclarationKind::NotADefinition;
 
 	// Empty if nothing is defined. An extension method `(Lhs).Name(Rhs)` is named `operator'.Name'`.
-	uLang::CUTF8String Name;
+	FOffsetString Name;
 
 	bool bVar = false;
 	bool bLive = false;
@@ -200,25 +203,27 @@ bool IsTooLongSymbol(const uLang::CUTF8StringView& Text);
 // calls. Data of the analysis of an expression, and a member of the names DefinitionNameQuery and a type expression read.
 struct FOperatorNames
 {
-	uLang::CUTF8String OperatorOpNamePrefix;
-	uLang::CUTF8String PrefixOpNamePrefix;
-	uLang::CUTF8String PostfixOpNamePrefix;
-	uLang::CUTF8String OpNameSuffix;
-	TArray<uLang::CUTF8String> OperatorOpNames;
-	TArray<uLang::CUTF8String> PrefixOpNames;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString OperatorOpNamePrefix;
+	FOffsetString PrefixOpNamePrefix;
+	FOffsetString PostfixOpNamePrefix;
+	FOffsetString OpNameSuffix;
+	TOffsetArray<FOffsetString> OperatorOpNames;
+	TOffsetArray<FOffsetString> PrefixOpNames;
 
 	// `prefix'-'`
-	uLang::CUTF8String Negate;
+	FOffsetString Negate;
 
 	// By CExprBinaryArithmetic::EOp, as GetArithmeticOpName: `operator'+'`, `operator'-'`, `operator'*'`, `operator'/'`
-	TArray<uLang::CUTF8String> Arithmetic;
+	TOffsetArray<FOffsetString> Arithmetic;
 
 	// By CExprComparison::EOp, as GetComparisonOpName: `operator'<'`, `'<='`, `'>'`, `'>='`, `'='`, `'<>'`
-	TArray<uLang::CUTF8String> Comparison;
+	TOffsetArray<FOffsetString> Comparison;
 
 	// As _OpNameQuery and _OpNameCall: `operator'?'` and `operator'()'`
-	uLang::CUTF8String Query;
-	uLang::CUTF8String Call;
+	FOffsetString Query;
+	FOffsetString Call;
 };
 NESS_REFLECT_STRUCT(, FOperatorNames, void, OperatorOpNamePrefix, PrefixOpNamePrefix, PostfixOpNamePrefix, OpNameSuffix, OperatorOpNames, PrefixOpNames, Negate, Arithmetic, Comparison, Query,
 	Call);
@@ -243,9 +248,11 @@ uLang::CUTF8String GetScopePath(const TQueryHandle<FScope>& Scope);
 
 struct FSnippetDeclarations
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// DefinitionQuery's output for each member, in source order.
 	// A change to what one member declares is not a change to this.
-	TArray<TQueryHandle<FDefinition>> Declarations;
+	TOffsetArray<TQueryHandle<FDefinition>> Declarations;
 };
 NESS_REFLECT_STRUCT(, FSnippetDeclarations, void, Declarations);
 
@@ -256,6 +263,8 @@ void SnippetDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetDecl
 // As CDefinition::_ParentScopeOrdinal of the legacy compiler: where a definition is written among those of its snippet
 struct FDefinitionOrdinal
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// The member's place among the members of the snippet, and the node's among the nodes of the member
 	int32 Member = INDEX_NONE;
 	int32 Node = INDEX_NONE;
@@ -309,7 +318,9 @@ TQueryHandle<FScope> GetFunctionScope(IQueryContext& Context, const SAstNodeRef&
 // A parameter or type variable of a function
 struct FFunctionMember
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 
 	// Its definition's node, in the function's top-level member
 	VerseInc::SAstNodeId Node;
@@ -321,8 +332,10 @@ NESS_REFLECT_STRUCT(, FFunctionMember, void, Name, Node, Definition);
 
 struct FFunctionMembers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// In the order AddParamDefinitionsFromExpression of the legacy compiler makes them
-	TArray<FFunctionMember> Members;
+	TOffsetArray<FFunctionMember> Members;
 };
 NESS_REFLECT_STRUCT(, FFunctionMembers, void, Members);
 
@@ -337,10 +350,12 @@ void FunctionMemberQuery(IQueryContext& Context, TOutputHandle<FFunctionMembers>
 // What a module has of one name
 struct FModuleMember
 {
-	uLang::CUTF8String Name;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	FOffsetString Name;
 
 	// Every declaration of the name, in the order of the module's parts, and of one part in the order of its snippets, then of the source
-	TArray<TQueryHandle<FDefinition>> Declarations;
+	TOffsetArray<TQueryHandle<FDefinition>> Declarations;
 
 	// A module in this one has the name: the next module of a package's Verse path, or a directory module
 	bool bSubmodule = false;
@@ -352,7 +367,7 @@ struct FModuleMember
 	TQueryHandle<FBuiltInDefinition> BuiltIn;
 
 	// The built-in definitions a lookup of the name finds, as the table has them: one, or each function of a name of functions
-	TArray<TQueryHandle<FDefinition>> BuiltInDefinitions;
+	TOffsetArray<TQueryHandle<FDefinition>> BuiltInDefinitions;
 
 	// Whether one of Declarations is a definition is not known: a lookup of the name that comes to the module is not handled
 	bool bNotHandled = false;
@@ -361,8 +376,10 @@ NESS_REFLECT_STRUCT(, FModuleMember, void, Name, Declarations, bSubmodule, bModu
 
 struct FModuleMembers
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// Sorted by name
-	TArray<FModuleMember> Members;
+	TOffsetArray<FModuleMember> Members;
 };
 NESS_REFLECT_STRUCT(, FModuleMembers, void, Members);
 
@@ -374,16 +391,20 @@ void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> Ou
 
 struct FProjectModulePath
 {
+	static constexpr bool bUsesPackedSerializer = true;
+
 	// As FModuleParts::Root
 	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
 
-	uLang::CUTF8String Path;
+	FOffsetString Path;
 };
 NESS_REFLECT_STRUCT(, FProjectModulePath, void, Root, Path);
 
 struct FProjectModulePaths
 {
-	TArray<FProjectModulePath> Modules;
+	static constexpr bool bUsesPackedSerializer = true;
+
+	TOffsetArray<FProjectModulePath> Modules;
 };
 NESS_REFLECT_STRUCT(, FProjectModulePaths, void, Modules);
 
