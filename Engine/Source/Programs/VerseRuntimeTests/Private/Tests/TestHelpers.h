@@ -54,6 +54,21 @@ struct AUTORTFM_DISABLE FEmptyLocationOpEmitter : FOpEmitter
 		return Fail(EmptyLocation());
 	}
 
+	int32 EndFailureContext(FLabel Done, FFailureContextId Id)
+	{
+		return EmitOp<FOpEndFailureContext>(EmptyLocation(), NoRegister(), Done, Id);
+	}
+
+	int32 EndFastFailureContext(FRegisterIndex OuterLeniencyIndicator, FRegisterIndex LeniencyIndicator, FLabel OnDone)
+	{
+		return EmitOp<FOpEndFastFailureContext>(EmptyLocation(), NoRegister(), OuterLeniencyIndicator, LeniencyIndicator, OnDone);
+	}
+
+	int32 EndBranch(FLabel Done)
+	{
+		return EmitOp<FOpEndBranch>(EmptyLocation(), NoRegister(), FValueOperand(), Done);
+	}
+
 	using FOpEmitter::AllocateRegister;
 
 	FRegisterIndex AllocateRegister()

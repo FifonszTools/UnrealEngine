@@ -50,6 +50,8 @@ struct AUTORTFM_DISABLE VFastFailureContext : VCell
 	VRestValue IncomingEffectToken{0};
 	// This is the effect token we unify with after running the then/else.
 	VRestValue DoneEffectToken{0};
+	// The then/else EndBranch instruction unifies its result here.
+	TWriteBarrier<VValue> DoneDest;
 
 	VFastFailureContext(FAllocationContext Context)
 		: VCell(Context, &GlobalTrivialEmergentType.Get(Context))

@@ -318,6 +318,40 @@ assert:
     CoroUtils.Tick(1)
     Y.Contents = 1 + 1 + 2 + 2 + 3 + 3 + 4 + 4 + 5 + 5
 
+# Ensure EndBranch on an else path trails writes to its DoneDest when merged
+# with a register live across a suspension point resumed inside a transaction.
+LoopingSuspendElseEndBranchInsideTransaction := module:
+    F<public>(X:int_ref, Y:int_ref)<suspends>:void =
+        var I:int = 1
+        loop:
+            if (I > 3):
+                break
+            K := if (I = 1) { 10 } else { 20 } # DoneDest with narrow live range merged with J
+            set Y.Contents += K
+            J := I
+            if (J = 1):
+                await{X.Contents > 0}
+            else if (J = 2):
+                CoroUtils.WaitTicks(1)
+            set Y.Contents += J
+            set I += 1
+
+assert:
+    X := int_ref{}
+    Y:int_ref = int_ref{}
+    spawn:
+        LoopingSuspendElseEndBranchInsideTransaction.F(X, Y)
+    if:
+        set X.Contents = 2
+        false?
+    Y.Contents = 10
+    CoroUtils.Tick(1)
+    Y.Contents = 10
+    set X.Contents = 2
+    Y.Contents = 10 + 1 + 20
+    CoroUtils.Tick(1)
+    Y.Contents = 10 + 1 + 20 + 2 + 20 + 3
+
 LoopingSuspendWithDeferInsideTransaction := module:
     F<public>(X:int_ref, Y:int_ref)<suspends>:void =
         var I:int = 1

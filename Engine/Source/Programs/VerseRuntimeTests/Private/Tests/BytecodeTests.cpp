@@ -8003,15 +8003,13 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(OnFail, Id); // Where to go on failure
 				Emitter.Reset(NeqResult);                // if condition
 				Emitter.Neq(NeqResult, ContainerReg1, ArrayReg);
-				Emitter.EndFailureContext(Done, Id); // Where to go on suspension
-				{                                    // then body
-					Emitter.Move(Return, ZeroConstant);
-					Emitter.EndBranch(Done);
+				Emitter.EndFailureContext(Return, Done, Id); // Where to go on suspension
+				{                                            // then body
+					Emitter.EndBranch(Return, ZeroConstant, Done);
 				}
 				Emitter.BindLabel(OnFail);
 				{ // else body
-					Emitter.Move(Return, OneConstant);
-					Emitter.EndBranch(Done);
+					Emitter.EndBranch(Return, OneConstant, Done);
 				}
 				Emitter.BindLabel(Done);
 
@@ -8331,8 +8329,8 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter,
 					Emitter.AllocateRegister(),
 					[&](auto Token, auto Fail) { Emitter.NeqFastFail(Emitter.AllocateRegister(), Token, TestValue, ZeroConstant, Fail); },
-					[&] { Emitter.Move(SetValue, OneConstant); },
-					[&] { Emitter.Move(SetValue, TwoConstant); });
+					[&] { Emitter.Unify(SetValue, OneConstant); },
+					[&] { Emitter.Unify(SetValue, TwoConstant); });
 
 				// unsuspend
 				Emitter.Unify(TestValue, Emitter.Argument(0));
@@ -8422,12 +8420,12 @@ void FVerseVMBytecodeTestFixture::Define()
 							[&](auto Token, auto Fail) {
 								Emitter.NeqFastFail(Emitter.AllocateRegister(), Token, TestValue, ZeroConstant, Fail);
 							},
-							[&] { Emitter.Move(Query, True); },
-							[&] { Emitter.Move(Query, False); });
+							[&] { Emitter.Unify(Query, True); },
+							[&] { Emitter.Unify(Query, False); });
 						Emitter.QueryFastFail(Emitter.AllocateRegister(), Token, Query, Fail);
 					},
-					[&] { Emitter.Move(SetValue, OneConstant); },
-					[&] { Emitter.Move(SetValue, TwoConstant); });
+					[&] { Emitter.Unify(SetValue, OneConstant); },
+					[&] { Emitter.Unify(SetValue, TwoConstant); });
 
 				// unsuspend
 				Emitter.Unify(TestValue, Emitter.Argument(0));

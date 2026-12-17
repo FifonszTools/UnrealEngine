@@ -145,8 +145,8 @@ assert_bytecode:
     Instance := lenient_method_test{Value := 42}
     Instance.ValueDuringBlock = 42
 
-    # CHECK: [[METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[INSTANCE:r[0-9]+]], Name: {{.*}}lenient_method_test:)GetValue{{.*}})
-    # CHECK: [[RESULT:r[0-9]+]] = CallWithSelf(Callee: [[METHOD]], Self: [[INSTANCE]], Arguments: (){{.*}})
+    # CHECK: [[METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[INSTANCE:r[0-9]+]], Name: {{.*}}lenient_method_test:)GetValue{{.*}})
+    # CHECK: [[RESULT:r[0-9]+]] <- CallWithSelf(Callee: [[METHOD]], Self: [[INSTANCE]], Arguments: (){{.*}})
     Instance.GetValue() = 42
 
 lenient_deferred_receiver_test := class:
@@ -166,12 +166,12 @@ lenient_method_arguments_test := class:
 
 assert_bytecode:
     Instance := lenient_method_arguments_test{}
-    # CHECK: [[POSITIONAL_METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[POSITIONAL_SELF:r[0-9]+]], Name: {{.*}}lenient_method_arguments_test:)Combine{{.*}})
-    # CHECK: {{.*}} = CallWithSelf(Callee: [[POSITIONAL_METHOD]], Self: [[POSITIONAL_SELF]], Arguments: {{.*}})
+    # CHECK: [[POSITIONAL_METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[POSITIONAL_SELF:r[0-9]+]], Name: {{.*}}lenient_method_arguments_test:)Combine{{.*}})
+    # CHECK: {{.*}} <- CallWithSelf(Callee: [[POSITIONAL_METHOD]], Self: [[POSITIONAL_SELF]], Arguments: {{.*}})
     Instance.Combine(3, 7) = 37
 
-    # CHECK: [[NAMED_METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[NAMED_SELF:r[0-9]+]], Name: {{.*}}lenient_method_arguments_test:)Combine{{.*}})
-    # CHECK: {{.*}} = CallWithSelf(Callee: [[NAMED_METHOD]], Self: [[NAMED_SELF]], Arguments: {{.*}})
+    # CHECK: [[NAMED_METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[NAMED_SELF:r[0-9]+]], Name: {{.*}}lenient_method_arguments_test:)Combine{{.*}})
+    # CHECK: {{.*}} <- CallWithSelf(Callee: [[NAMED_METHOD]], Self: [[NAMED_SELF]], Arguments: {{.*}})
     Instance.Combine(3, 7, ?Scale := 2, ?Offset := 5) = 79
     Instance.Combine(3, 7, ?Offset := 5, ?Scale := 2) = 79
     Instance.Combine(3, 7, ?Offset := 5) = 42
@@ -185,13 +185,13 @@ lenient_deciding_method_test := class:
 
 assert_bytecode:
     Instance := lenient_deciding_method_test{}
-    # CHECK: [[SUCCESS_METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[SUCCESS_SELF:r[0-9]+]], Name: {{.*}}lenient_deciding_method_test:)AddPositive{{.*}})
-    # CHECK: {{.*}} = CallWithSelf(Callee: [[SUCCESS_METHOD]], Self: [[SUCCESS_SELF]], Arguments: {{.*}})
+    # CHECK: [[SUCCESS_METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[SUCCESS_SELF:r[0-9]+]], Name: {{.*}}lenient_deciding_method_test:)AddPositive{{.*}})
+    # CHECK: {{.*}} <- CallWithSelf(Callee: [[SUCCESS_METHOD]], Self: [[SUCCESS_SELF]], Arguments: {{.*}})
     Instance.AddPositive[5] = 15
     Instance.Value = 15
 
-    # CHECK: [[FAILURE_METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[FAILURE_SELF:r[0-9]+]], Name: {{.*}}lenient_deciding_method_test:)AddPositive{{.*}})
-    # CHECK: {{.*}} = CallWithSelf(Callee: [[FAILURE_METHOD]], Self: [[FAILURE_SELF]], Arguments: {{.*}})
+    # CHECK: [[FAILURE_METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[FAILURE_SELF:r[0-9]+]], Name: {{.*}}lenient_deciding_method_test:)AddPositive{{.*}})
+    # CHECK: {{.*}} <- CallWithSelf(Callee: [[FAILURE_METHOD]], Self: [[FAILURE_SELF]], Arguments: {{.*}})
     if:
         Instance.AddPositive[-20]
     then:
@@ -209,8 +209,8 @@ lenient_dispatch_derived := class(lenient_dispatch_base):
 
 assert_bytecode:
     Instance:lenient_dispatch_base = lenient_dispatch_derived{}
-    # CHECK: [[METHOD:r[0-9]+]] = LoadFieldForCall(Object: [[SELF:r[0-9]+]], Name: {{.*}}lenient_dispatch_base:)GetValue{{.*}})
-    # CHECK: [[RESULT:r[0-9]+]] = CallWithSelf(Callee: [[METHOD]], Self: [[SELF]], Arguments: (){{.*}})
+    # CHECK: [[METHOD:r[0-9]+]] <- LoadFieldForCall(Object: [[SELF:r[0-9]+]], Name: {{.*}}lenient_dispatch_base:)GetValue{{.*}})
+    # CHECK: [[RESULT:r[0-9]+]] <- CallWithSelf(Callee: [[METHOD]], Self: [[SELF]], Arguments: (){{.*}})
     Instance.GetValue() = 11
 
 lenient_native_method_self_test := class(native_uobject):

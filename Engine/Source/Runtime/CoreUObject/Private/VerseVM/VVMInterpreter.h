@@ -370,6 +370,29 @@ AUTORTFM_DISABLE static void CopyArguments(
 	CopyNamedArguments(Context, NumNamedParams, NamedParams, NamedArgs, GetNamedArg, StoreNamedArg);
 }
 
+// Never used as an actual instruction operand- just for CallSetter to ignore a return value.
+AUTORTFM_DISABLE static VRestValue* MakeOperandReturnSlot(VFrame*, VRestValue* Dest)
+{
+	return Dest;
+}
+
+AUTORTFM_DISABLE static VRestValue* MakeOperandReturnSlot(VFrame* CallerFrame, FRegisterIndex Dest)
+{
+	return &CallerFrame->GetRegisters()[Dest.Index];
+}
+
+AUTORTFM_DISABLE static VValue MakeOperandReturnSlot(VFrame*, const TWriteBarrier<VValue>& Dest)
+{
+	return Dest.Get().Follow();
+}
+
+AUTORTFM_DISABLE V_FORCEINLINE static void ResetOperandReturnSlot(VFrame*, VRestValue*) {}
+AUTORTFM_DISABLE V_FORCEINLINE static void ResetOperandReturnSlot(VFrame*, const TWriteBarrier<VValue>&) {}
+AUTORTFM_DISABLE V_FORCEINLINE static void ResetOperandReturnSlot(VFrame* CallerFrame, FRegisterIndex Dest)
+{
+	CallerFrame->GetRegisters()[Dest.Index].Reset(0);
+}
+
 template <typename ReturnSlotType>
 AUTORTFM_DISABLE V_FORCEINLINE static VFrame* TryMakeFrameForCallee(
 	FRunningContext Context,
@@ -380,7 +403,7 @@ AUTORTFM_DISABLE V_FORCEINLINE static VFrame* TryMakeFrameForCallee(
 	VValue Self,
 	VScope* Scope)
 {
-	VFrame* Frame = TryMakeFrameForProcedure(Context, CallerPC, CallerFrame, ReturnSlot, Procedure);
+	VFrame* Frame = TryMakeFrameForProcedure(Context, CallerPC, CallerFrame, MakeOperandReturnSlot(CallerFrame, ReturnSlot), Procedure);
 	if (UNLIKELY(!Frame))
 	{
 		return nullptr;
@@ -422,6 +445,7 @@ AUTORTFM_DISABLE V_FORCEINLINE static VFrame* TryMakeFrameForCallee(
 		[&](uint32 Param, VValue Value) {
 			V_PGO_CALLSITE_FORCEINLINE Frame->GetRegisters()[FRegisterIndex::PARAMETER_START + Param].Set(Context, Value);
 		});
+	ResetOperandReturnSlot(CallerFrame, ReturnSlot);
 
 	return Frame;
 }
@@ -456,6 +480,7 @@ AUTORTFM_DISABLE V_FORCEINLINE static VFrame* TryMakeFrameForCallee(
 		[&](uint32 NamedParam, VValue Value) {
 			Frame->GetRegisters()[Procedure.GetNamedParamsBegin()[NamedParam].Index.Index].Set(Context, Value);
 		});
+	ResetOperandReturnSlot(CallerFrame, ReturnSlot);
 
 	return Frame;
 }
@@ -527,6 +552,7 @@ class AUTORTFM_DISABLE FInterpreter
 	VTask* OutermostTask;
 	// When a failure context is finished leniently, this marks the end of its `then`/`else` block.
 	FOp* OutermostEndPC;
+	VValue OutermostDoneDest;
 
 	FInterpreter* PreviousInterpreter;
 
@@ -709,6 +735,17 @@ class AUTORTFM_DISABLE FInterpreter
 		return TArrayView<FLabelOffset>(State.Labels + Constants.Index, Constants.Num);
 	}
 
+	VValue MakeClobberedDestCapture(FTrail& Trail, FRegisterIndex Dest)
+	{
+		if (Dest.Index == FRegisterIndex::UNINITIALIZED)
+		{
+			return VValue();
+		}
+		VRestValue& Register = State.Registers[Dest.Index];
+		Register.ResetTrailed(Context, Trail, 0);
+		return Register.Get(Context);
+	}
+
 	template <typename OpType, typename = void>
 	struct HasDest : std::false_type
 	{
@@ -734,23 +771,8 @@ class AUTORTFM_DISABLE FInterpreter
 	template <typename OpType>
 	auto MakeReturnSlot(OpType& Op, std::true_type)
 	{
-		return MakeOperandReturnSlot(Op.Dest);
-	}
-
-	// Never used as an actual instruction operand- just for CallSetter to ignore a return value.
-	VRestValue* MakeOperandReturnSlot(VRestValue* Dest)
-	{
-		return Dest;
-	}
-
-	VRestValue* MakeOperandReturnSlot(FRegisterIndex Dest)
-	{
-		return &State.Frame->GetRegisters()[Dest.Index];
-	}
-
-	VValue MakeOperandReturnSlot(const TWriteBarrier<VValue>& Dest)
-	{
-		return GetOperand(Dest);
+		ResetOperandReturnSlot(State.Frame, Op.Dest);
+		return MakeOperandReturnSlot(State.Frame, Op.Dest);
 	}
 
 	// The live task for "Op" if it is a `Live` op, otherwise null.
@@ -1162,9 +1184,8 @@ class AUTORTFM_DISABLE FInterpreter
 
 	V_FORCEINLINE ECompares Def(FTrail& Trail, VRestValue& ResultSlot, VValue Value)
 	{
-		// Note: once `Move` no longer immediately follows `Reset`, this
-		// `UnifyNonTrailed` will need to be `Unify`.
-		return UnifyNonTrailed(Trail, ResultSlot, Value);
+		ResultSlot.Set(Context, Value);
+		return ECompares::Eq;
 	}
 
 	V_FORCEINLINE ECompares Def(FTrail& Trail, FRegisterIndex ResultSlot, VValue Value)
@@ -1270,7 +1291,8 @@ class AUTORTFM_DISABLE FInterpreter
 				ParentFailure,
 				FailureContext.Task.Get(),
 				FailureContext.BatchedRefs.Get(),
-				EndPC);
+				EndPC,
+				FailureContext.DoneDest.Get());
 			Result = Interpreter.Execute(Context.GetStackPointer());
 			if (Result == FOpResult::Error)
 			{
@@ -1815,7 +1837,8 @@ class AUTORTFM_DISABLE FInterpreter
 				EnclosingFailureContext,
 				Task,
 				FastFailureContext.BatchedRefs.Get(),
-				FastFailureContext.DonePC);
+				FastFailureContext.DonePC,
+				FastFailureContext.DoneDest.Get());
 			FOpResult::EKind Result = Interpreter.Execute(Context.GetStackPointer());
 			if (Result == FOpResult::Error)
 			{
@@ -2802,7 +2825,7 @@ class AUTORTFM_DISABLE FInterpreter
 			if (NextPC)
 			{
 				VFrame* NewFrame = TryMakeFrameForCallee(
-					Context, NextPC, State.Frame, MakeOperandReturnSlot(Dest), *Procedure, Self, Function.ParentScope.Get(),
+					Context, NextPC, State.Frame, Dest, *Procedure, Self, Function.ParentScope.Get(),
 					Arguments.Num(), NamedArguments,
 					[&](uint32 Arg) { return GetOperand(Arguments[Arg]); },
 					[&](uint32 NamedArg) { return GetOperand(NamedArgumentValues[NamedArg]); });
@@ -2823,7 +2846,7 @@ class AUTORTFM_DISABLE FInterpreter
 				VFrame* CallerFrame = nullptr;
 				void* const StackPointer = Context.GetStackPointer();
 				VFrame* NewFrame = TryMakeFrameForCallee(
-					Context, CallerPC, CallerFrame, MakeOperandReturnSlot(Dest), *Procedure, Self, Function.ParentScope.Get(),
+					Context, CallerPC, CallerFrame, Dest, *Procedure, Self, Function.ParentScope.Get(),
 					Arguments.Num(), NamedArguments,
 					[&](uint32 Arg) { return GetOperand(Arguments[Arg]); },
 					[&](uint32 NamedArg) { return GetOperand(NamedArgumentValues[NamedArg]); });
@@ -5835,9 +5858,6 @@ class AUTORTFM_DISABLE FInterpreter
 
 	BEGIN_OP_CASE(Move)
 	{
-		// TODO SOL-4459: This doesn't work with leniency and failure. For example,
-		// if both Dest/Source are placeholders of split depth not of the current
-		// context, a suspension should be enqueued on both `Dest` and `Source`.
 		DEF(Op.Dest, GetOperand(Op.Source));
 	}
 	END_OP_CASE(Move)
@@ -5967,6 +5987,10 @@ class AUTORTFM_DISABLE FInterpreter
 			EffectToken.Set(Context, _FailureContext->DoneEffectToken.Get(Context));
 			NextPC = ClampToOutermostEndPC(Op.Done.GetLabeledPC());
 			_FailureContext->Frame.Set(Context, &_FailureContext->Frame.Get()->CloneAsHeapFrameWithoutCallerInfo(Context));
+			if (Op.Dest)
+			{
+				_FailureContext->DoneDest.Set(Context, MakeClobberedDestCapture(_FailureContext->Parent->Trail, Op.Dest));
+			}
 		}
 		else
 		{
@@ -6012,11 +6036,16 @@ class AUTORTFM_DISABLE FInterpreter
 				FastFailureContext.ThenPC = NextPC;
 				FastFailureContext.DonePC = Op.OnDone.GetLabeledPC();
 				NextPC = ClampToOutermostEndPC(FastFailureContext.DonePC);
-				FastFailureContext.LenientFrame.Set(Context, State.Frame->CloneAsHeapFrameWithoutCallerInfo(Context));
-				FastFailureContext.EnclosingFailureContext.Set(Context, FailureContext());
 
 				VFastFailureContext& Parent = UpdateIndicatorForSuspend(_FailureContext->Trail, Op.OuterLeniencyIndicator, nullptr);
 				FastFailureContext.Parent.Set(Context, &Parent);
+
+				FastFailureContext.LenientFrame.Set(Context, State.Frame->CloneAsHeapFrameWithoutCallerInfo(Context));
+				FastFailureContext.EnclosingFailureContext.Set(Context, FailureContext());
+				if (Op.Dest)
+				{
+					FastFailureContext.DoneDest.Set(Context, MakeClobberedDestCapture(_FailureContext->Trail, Op.Dest));
+				}
 
 				EffectToken.Set(Context, FastFailureContext.DoneEffectToken.Get(Context));
 			}
@@ -6026,6 +6055,19 @@ class AUTORTFM_DISABLE FInterpreter
 
 	BEGIN_OP_CASE(EndBranch)
 	{
+		if (Op.Dest)
+		{
+			FOp* TargetPC = Op.Done.GetLabeledPC();
+			if (UNLIKELY(OutermostEndPC && !State.Frame->CallerFrame && TargetPC >= OutermostEndPC))
+			{
+				V_DIE_UNLESS(OutermostDoneDest);
+				UNIFY(OutermostDoneDest.Follow(), GetOperand(Op.Source));
+			}
+			else
+			{
+				DEF(Op.Dest, GetOperand(Op.Source));
+			}
+		}
 		NextPC = ClampToOutermostEndPC(Op.Done.GetLabeledPC());
 	}
 	END_OP_CASE(EndBranch)
@@ -6063,7 +6105,7 @@ class AUTORTFM_DISABLE FInterpreter
 		VProcedure& Procedure = Callee.Procedure.Get().StaticCast<VProcedure>();
 		V_DIE_UNLESS(Procedure.bNeedsHeapFrame);
 		VFrame* Frame = TryMakeFrameForCallee(
-			Context, /*CallerPC*/ nullptr, /*CallerFrame*/ nullptr, /*ReturnSlot*/ VValue{}, Procedure, Callee.Self.Follow(), Callee.ParentScope.Get(),
+			Context, /*CallerPC*/ nullptr, /*CallerFrame*/ nullptr, /*ReturnSlot*/ nullptr, Procedure, Callee.Self.Follow(), Callee.ParentScope.Get(),
 			[&](uint32 Arg) { return GetOperand(Arguments[Arg]); });
 		if (UNLIKELY(!Frame))
 		{
@@ -6113,6 +6155,10 @@ class AUTORTFM_DISABLE FInterpreter
 			Result = GetOperand(Op.Value);
 			Task->Result.SetTransactionally(Context, Result);
 
+			// Read all Use operands before writing any ClobberDef operands; they may overlap.
+			VValue WhichValue = GetOperand(Op.Which);
+			VValue SignalValue = GetOperand(Op.Signal);
+
 			// Communicate the result to the parent task, if there is one.
 			if (Op.Write.Index < FRegisterIndex::UNINITIALIZED)
 			{
@@ -6124,13 +6170,13 @@ class AUTORTFM_DISABLE FInterpreter
 					if (Op.Switch.Index < FRegisterIndex::UNINITIALIZED)
 					{
 						V_DIE_UNLESS(State.Registers[Op.Switch.Index].Get(Context).IsUninitialized());
-						State.Registers[Op.Switch.Index].SetTrailed(Context, _FailureContext->Trail, GetOperand(Op.Which));
+						State.Registers[Op.Switch.Index].SetTrailed(Context, _FailureContext->Trail, WhichValue);
 					}
 				}
 			}
 			if (Op.Signal.IsRegister())
 			{
-				VSemaphore& Semaphore = GetOperand(Op.Signal).StaticCast<VSemaphore>();
+				VSemaphore& Semaphore = SignalValue.StaticCast<VSemaphore>();
 				if (Semaphore.IncrementCount(Context, 1) == 0)
 				{
 					V_DIE_UNLESS(Semaphore.Await.Get());
@@ -6455,12 +6501,12 @@ class AUTORTFM_DISABLE FInterpreter
 
 		TArrayView<FValueOperand> Arguments{GetOperands(Op.Arguments)};
 
-		VFrame* NewFrame{TryMakeFrameForCallee(
-			Context, NextPC, State.Frame, MakeOperandReturnSlot(Op.Dest), *Procedure, Self,
+		VFrame* NewFrame = TryMakeFrameForCallee(
+			Context, NextPC, State.Frame, Op.Dest, *Procedure, Self,
 			Function->ParentScope.Get(),
 			[this, Arguments](uint32 ArgumentIndex) V_LAMBDA_FORCEINLINE {
 				return GetOperand(Arguments[ArgumentIndex]);
-			})};
+			});
 		if (UNLIKELY(!NewFrame))
 		{
 			return RaiseStackOverflow(Context);
@@ -6889,13 +6935,15 @@ public:
 		VFailureContext* FailureContext,
 		VTask* Task,
 		VBatchedRefs* BatchedRefs,
-		FOp* EndPC = nullptr)
+		FOp* EndPC = nullptr,
+		VValue DoneDest = VValue())
 		: Context(Context)
 		, State(State)
 		, EffectToken(Context, IncomingEffectToken)
 		, OutermostFailureContext(FailureContext)
 		, OutermostTask(Task)
 		, OutermostEndPC(EndPC)
+		, OutermostDoneDest(DoneDest)
 		, PreviousInterpreter(Context.PushInterpreter(this))
 		, Task(Task)
 		, BatchedRefs(BatchedRefs)

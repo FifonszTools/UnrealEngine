@@ -28,6 +28,7 @@ void VFailureContext::VisitReferencesImpl(TVisitor& Visitor)
 	Visitor.Visit(BatchedRefs, TEXT("BatchedRefs"));
 	Visitor.Visit(BeforeThenEffectToken, TEXT("BeforeThenEffectToken"));
 	Visitor.Visit(DoneEffectToken, TEXT("DoneEffectToken"));
+	Visitor.Visit(DoneDest, TEXT("DoneDest"));
 }
 
 } // namespace Verse

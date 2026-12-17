@@ -26,6 +26,7 @@ void VFastFailureContext::VisitReferencesImpl(TVisitor& Visitor)
 	Visitor.Visit(EnclosingFailureContext, TEXT("EnclosingFailureContext"));
 	Visitor.Visit(IncomingEffectToken, TEXT("IncomingEffectToken"));
 	Visitor.Visit(DoneEffectToken, TEXT("DoneEffectToken"));
+	Visitor.Visit(DoneDest, TEXT("DoneDest"));
 }
 
 } // namespace Verse

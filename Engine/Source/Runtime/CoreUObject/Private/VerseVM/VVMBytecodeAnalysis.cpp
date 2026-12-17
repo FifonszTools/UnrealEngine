@@ -701,6 +701,14 @@ struct AUTORTFM_DISABLE FRegisterAllocator
 				});
 
 				LocalCalc.Step(Op);
+
+				// ClobberDefs can write placeholders before implicit successor branches are taken.
+				// These writes interfere with the instruction's live-in set.
+				ForEachDef(Procedure, Op, [&](FRegisterIndex Register) {
+					LocalCalc.Live.ForEach([&](FRegisterIndex LiveRegister) {
+						InterferenceGraph.AddEdge(Register, LiveRegister);
+					});
+				});
 			}
 		}
 
@@ -718,6 +726,8 @@ struct AUTORTFM_DISABLE FRegisterAllocator
 		}
 #endif
 
+		// Registers used in inline task bodies interfere with everything, because the CFG doesn't model concurrency.
+		// EndTask's Write and Switch operands are also not strictly ClobberDef, because they are read as well as written.
 		if (bUsesTasks)
 		{
 			TSet<FRegisterIndex> RegistersUsedInTasks;

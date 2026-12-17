@@ -1,0 +1,334 @@
+# Copyright Epic Games, Inc. All Rights Reserved.
+# Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+# Lenient execution of failure contexts (fast and normal) and their then/else branches via EndBranch:
+# - branches that unify placeholders other than the `if`'s result,
+# - reverse dataflow (unifying `if`'s result or another placeholder before the condition resolves),
+# - void `if` branches unifying outer placeholders,
+# - nested fast/normal failure contexts and failure contexts inside conditions,
+# - `option{}`, `or`, `defer`, `set Arr += ...`, `for`, and class construction with lenient conditions.
+
+verse_vm_only {
+using { /Verse.org/Tests/VerseTestScriptCmd }
+
+DecidesPositive(X:int)<decides><transacts>:int =
+    X > 0
+    X
+
+# Fast failure context: then/else unifies another placeholder besides the `if`'s result.
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (Cond > 0):
+        Out = 10
+        100
+    else:
+        Out = 20
+        200
+    Cond = 1
+    R = 100
+    Out = 10
+
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (Cond > 0):
+        Out = 10
+        100
+    else:
+        Out = 20
+        200
+    Cond = -1
+    R = 200
+    Out = 20
+
+# Normal failure context: then/else unifies another placeholder besides the `if`'s result.
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (DecidesPositive[Cond]):
+        Out = 10
+        100
+    else:
+        Out = 20
+        200
+    Cond = 1
+    R = 100
+    Out = 10
+
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (DecidesPositive[Cond]):
+        Out = 10
+        100
+    else:
+        Out = 20
+        200
+    Cond = -1
+    R = 200
+    Out = 20
+
+# Reverse dataflow: Out and R unified before Cond resolves.
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (Cond > 0):
+        Out = 10
+        100
+    else:
+        Out = 20
+        200
+    Out = 10
+    R = 100
+    Cond = 1
+
+# Reverse dataflow mismatch on normal failure context join register fails the enclosing context.
+assert:
+    not block:
+        Cond := MakePlaceholder(int)
+        R := if (DecidesPositive[Cond]):
+            100
+        else:
+            200
+        R = 200
+        Cond = 1
+
+# Unify R = Out before Cond resolves.
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    R := if (Cond > 0):
+        Out = 10
+        10
+    else:
+        Out = 20
+        20
+    R = Out
+    Cond = 1
+    R = 10
+    Out = 10
+
+# Void `if` (no join Dest on EndBranch) whose then/else unifies an outer placeholder.
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    if (Cond > 0):
+        Out = 42
+    else:
+        Out = 99
+    Cond = 1
+    Out = 42
+
+assert:
+    Cond := MakePlaceholder(int)
+    Out := MakePlaceholder(int)
+    if (DecidesPositive[Cond]):
+        Out = 42
+    else:
+        Out = 99
+    Cond = -5
+    Out = 99
+
+# Nested fast/normal failure contexts, resolving in both orders.
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if (A > 0):
+        if (B > 0) then 1 else 2
+    else:
+        3
+    B = -1
+    A = 1
+    R = 2
+
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if (A > 0):
+        if (DecidesPositive[B]) then 1 else 2
+    else:
+        3
+    A = 1
+    B = 5
+    R = 1
+
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if (DecidesPositive[A]):
+        if (B > 0) then 1 else 2
+    else:
+        3
+    B = 5
+    A = 1
+    R = 1
+
+# Inner fast/normal `if` inside outer normal `if`'s condition (both succeeding and failing/rolling back).
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if:
+        X := if (A > 0) then 10 else 20
+        X = B
+    then:
+        100
+    else:
+        200
+    B = 20
+    A = -1
+    R = 100
+
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if:
+        X := if (A > 0) then 10 else 20
+        X = B
+    then:
+        100
+    else:
+        200
+    B = 10
+    A = -1
+    R = 200
+
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := if:
+        X := if (DecidesPositive[A]) then 10 else 20
+        X = B
+    then:
+        100
+    else:
+        200
+    B = 10
+    A = -1
+    R = 200
+
+# Fast failure context where first op suspends and second fails strictly, standalone & nested.
+assert:
+    A := MakePlaceholder(int)
+    B : int = -1
+    R := if (A > 0, B > 0):
+        10
+    else:
+        20
+    A = 1
+    R = 20
+
+assert:
+    Outer := MakePlaceholder(int)
+    A := MakePlaceholder(int)
+    B : int = -1
+    R := if (Outer > 0):
+        if (A > 0, B > 0):
+            10
+        else:
+            20
+    else:
+        30
+    Outer = 1
+    A = 1
+    R = 20
+
+# `option{}` with fast and normal lenient expressions + reverse unification.
+assert:
+    A := MakePlaceholder(int)
+    Opt := option{A > 0}
+    A = 5
+    Opt = option{5}
+
+assert:
+    A := MakePlaceholder(int)
+    Opt := option{DecidesPositive[A]}
+    Opt = option{7}
+    A = 7
+
+assert:
+    A := MakePlaceholder(int)
+    Opt := option{DecidesPositive[A]}
+    A = -3
+    Opt = false
+
+# `or` with lenient LHS and lenient RHS.
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := (A > 0) or (B > 0) or 99
+    A = -1
+    B = 5
+    R = 5
+
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    R := DecidesPositive[A] or DecidesPositive[B] or 99
+    B = -2
+    A = -1
+    R = 99
+
+# `defer` inside lenient `if` with `var` and `set Trace += ...`.
+assert:
+    var Trace : []int = array{}
+    A := MakePlaceholder(int)
+    R := if (A > 0):
+        defer:
+            set Trace += array{2}
+        set Trace += array{1}
+        10
+    else:
+        set Trace += array{3}
+        20
+    A = 1
+    R = 10
+    Trace = array{1, 2}
+
+# `set Arr += ...` (`CompileArrayAppend`) inside lenient `if`.
+assert:
+    var Arr : []int = array{1}
+    A := MakePlaceholder(int)
+    R := if (A > 0):
+        set Arr += array{2}
+    else:
+        set Arr += array{3}
+    A = 1
+    R = array{1, 2}
+    Arr = array{1, 2}
+
+# Lenient `if` inside `for` expression.
+assert:
+    P := MakePlaceholder(int)
+    Arr := for (X := 1..4):
+        if (X > P) then X * 10 else 0
+    P = 2
+    Arr = array{0, 0, 30, 40}
+
+# Sequential lenient `if`s with else-only locals (exercises register allocation & MakeClobberedDestCapture).
+assert:
+    A := MakePlaceholder(int)
+    B := MakePlaceholder(int)
+    ElseOnly1 := 111
+    ElseOnly2 := 222
+    R1 := if (A > 0) then 1 else ElseOnly1
+    R2 := if (B > 0) then 2 else ElseOnly2
+    A = -1
+    B = -1
+    R1 = 111
+    R2 = 222
+
+# Class construction with placeholder fields and `if`.
+lenient_box := class:
+    A : int
+    B : int = 10
+    var C : int = 20
+
+assert:
+    P := MakePlaceholder(int)
+    Box := lenient_box{A := if (P > 0) then 1 else 2}
+    P = 5
+    Box.A = 1
+    Box.B = 10
+    Box.C = 20
+}

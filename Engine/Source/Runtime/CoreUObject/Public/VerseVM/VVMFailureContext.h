@@ -48,6 +48,7 @@ struct AUTORTFM_DISABLE VFailureContext : VCell
 	// These fields are used during lenient execution.
 	VRestValue BeforeThenEffectToken{0};
 	VRestValue DoneEffectToken{0};
+	TWriteBarrier<VValue> DoneDest;
 	FOp* ThenPC{nullptr};
 	FOp* DonePC{nullptr};
 

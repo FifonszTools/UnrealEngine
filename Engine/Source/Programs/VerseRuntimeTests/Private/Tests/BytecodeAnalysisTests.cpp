@@ -112,7 +112,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				FLiveSet LiveBeforeAdd = LiveIn(Procedure, Emitter.GetOffsetForLabel(BeforeAdd), *Liveness);
 				V_DIE_IF(LiveBeforeAdd[ArgumentRegister]);
 				V_DIE_UNLESS(LiveBeforeAdd[RHSRegister]);
-				V_DIE_UNLESS(LiveBeforeAdd[ResultRegister]); // Live because it's a unification
+				V_DIE_IF(LiveBeforeAdd[ResultRegister]); // Not live because Add clobbers its destination
 
 				FLiveSet LiveBeforeReturn = LiveIn(Procedure, Emitter.GetOffsetForLabel(BeforeReturn), *Liveness);
 				V_DIE_IF(LiveBeforeReturn[ArgumentRegister]);
@@ -162,7 +162,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 
 				FLiveSet LiveBeforeMove = LiveIn(Procedure, Emitter.GetOffsetForLabel(BeforeMove), *Liveness);
 				V_DIE_UNLESS(LiveBeforeMove[Arg]);
-				V_DIE_UNLESS(LiveBeforeMove[ArgCopy]);
+				V_DIE_IF(LiveBeforeMove[ArgCopy]); // Not live because Move clobbers its destination
 
 				FLiveSet LiveBeforeFailureContext = LiveIn(Procedure, Emitter.GetOffsetForLabel(BeforeBeginFailureContext), *Liveness);
 				V_DIE_UNLESS(LiveBeforeFailureContext[Arg]);
@@ -175,6 +175,54 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 		});
 	});
 
+	Describe("Register Allocation Tests", [&] {
+		It("does not coalesce ClobberDef before EndFailureContext with else-only register", [&] {
+			WithRunningContextAndFrankenGC([&](FRunningContext Context) {
+				auto TurnOnRegAllocGuard = TurnOnRegAlloc();
+
+				FEmptyLocationOpEmitter FailingCalleeEmitter(Context, 0, 0);
+				FailingCalleeEmitter.Fail();
+				FailingCalleeEmitter.Return(FailingCalleeEmitter.AllocateConstant(GlobalFalse()));
+				VFunction& FailingCallee = MakeFunction(Context, FailingCalleeEmitter);
+
+				FEmptyLocationOpEmitter Emitter(Context, 1, 0);
+				const FRegisterIndex Arg = Emitter.Argument(0);
+				const FRegisterIndex ElseOnly = Emitter.AllocateRegisterNoReset();
+				const FRegisterIndex CallDest = Emitter.AllocateRegisterNoReset();
+				const FConstantIndex CalleeConst = Emitter.AllocateConstant(FailingCallee);
+
+				Emitter.Move(ElseOnly, Arg);
+
+				FFailureContextId Id = Emitter.GetNextFailureContextId();
+				const FOpEmitter::FLabel OnFail = Emitter.AllocateLabel();
+				const FOpEmitter::FLabel DoneLabel = Emitter.AllocateLabel();
+				Emitter.BeginFailureContext(OnFail, Id);
+				const FOpEmitter::FLabel CallLabel = Emitter.AllocateAndBindLabel();
+				Emitter.Call(CallDest, CalleeConst, TArray<FValueOperand>{}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
+				Emitter.EndFailureContext(DoneLabel, Id);
+				Emitter.Return(CallDest);
+
+				Emitter.BindLabel(OnFail);
+				const FOpEmitter::FLabel ReturnElseLabel = Emitter.AllocateAndBindLabel();
+				Emitter.Return(ElseOnly);
+
+				Emitter.BindLabel(DoneLabel);
+				Emitter.Return(Arg);
+
+				VProcedure& Procedure = Emitter.MakeProcedure(Context);
+
+				FOpCall* CallOp = static_cast<FOpCall*>(Procedure.GetPCForOffset(Emitter.GetOffsetForLabel(CallLabel)));
+				FOpReturn* ReturnElseOp = static_cast<FOpReturn*>(Procedure.GetPCForOffset(Emitter.GetOffsetForLabel(ReturnElseLabel)));
+				V_DIE_IF(CallOp->Dest == ReturnElseOp->Value.AsRegister());
+
+				VFunction& Function = VFunction::New(Context, Procedure, GlobalFalse());
+				FOpResult Result = TransactThenInvoke(Context, Function, VValue::FromInt32(42));
+				V_DIE_UNLESS(Result.IsReturn());
+				V_DIE_UNLESS(Result.Value == VValue::FromInt32(42));
+			});
+		});
+	});
+
 	Describe("Reset transform", [&] {
 		It("rewrites Reset to ResetNonTrailed if no resumptions", [&] {
 			FRunningContext::Create([&](FRunningContext Context) {
@@ -183,7 +231,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				FRegisterIndex Arg = Emitter.Argument(0);
 				FOpEmitter::FLabel ResetLabel = Emitter.AllocateAndBindLabel();
 				FRegisterIndex Local = Emitter.AllocateRegister(); // Emits `Reset`.
-				Emitter.Move(Local, Arg);
+				Emitter.Unify(Local, Arg);
 				Emitter.Return(Local);
 
 				VProcedure& Procedure = Emitter.MakeProcedure(Context);
@@ -207,7 +255,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				Emitter.BindLabel(ResumeLabel);
 				FOpEmitter::FLabel ResetLabel = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local);
-				Emitter.Move(Local, Arg);
+				Emitter.Unify(Local, Arg);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(ReturnLabel);
 				Emitter.Return(Local);
@@ -230,13 +278,13 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				FRegisterIndex Local1 = Emitter.AllocateRegisterNoReset();
 				FOpEmitter::FLabel ResetLabel0 = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local0);
-				Emitter.Move(Local0, Arg);
+				Emitter.Unify(Local0, Arg);
 				FOpEmitter::FLabel ResetLabel1 = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local1);
 				FOpEmitter::FLabel ResumeLabel = Emitter.AllocateLabel();
 				Emitter.Yield(ResumeLabel);
 				Emitter.BindLabel(ResumeLabel);
-				Emitter.Move(Local1, Arg);
+				Emitter.Unify(Local1, Arg);
 				Emitter.JumpIfInitialized(Local1, LoopLabel);
 				Emitter.Return(Arg);
 
@@ -262,7 +310,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				Emitter.BindLabel(ResumeLabel);
 				FOpEmitter::FLabel ResetLabel = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local);
-				Emitter.Move(Local, Arg);
+				Emitter.Unify(Local, Arg);
 				Emitter.Return(Local);
 
 				VProcedure& Procedure = Emitter.MakeProcedure(Context);
@@ -284,7 +332,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				Emitter.BindLabel(ResumeLabel);
 				FOpEmitter::FLabel ResetLabel = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local);
-				Emitter.Move(Local, Arg);
+				Emitter.Unify(Local, Arg);
 				Emitter.Return(Local);
 
 				VProcedure& Procedure = Emitter.MakeProcedure(Context);
@@ -310,7 +358,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 					Emitter.Yield(ResumeLabel);
 					Emitter.BindLabel(ResumeLabel);
 				}
-				Emitter.Move(Local, Arg0);
+				Emitter.Unify(Local, Arg0);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(AfterLabel);
 				{
@@ -344,7 +392,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 					FRegisterIndex Result = Emitter.AllocateRegister();
 					Emitter.Call(Result, Function, TArray<FValueOperand>{}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ true);
 				}
-				Emitter.Move(Local, Arg0);
+				Emitter.Unify(Local, Arg0);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(AfterLabel);
 				{
@@ -466,7 +514,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				}
 				FOpEmitter::FLabel ResetLabel = Emitter.AllocateAndBindLabel();
 				Emitter.Reset(Local);
-				Emitter.Move(Local, Arg);
+				Emitter.Unify(Local, Arg);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(ReturnLabel);
 				Emitter.Return(Local);

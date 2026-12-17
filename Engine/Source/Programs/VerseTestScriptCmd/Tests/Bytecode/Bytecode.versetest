@@ -17,9 +17,9 @@ using { /Verse.org/Tests/VerseTestScriptCmd }
 
 # Adding two integer literals and comparing the result against zero.
 assert_bytecode:
-    # CHECK: [[ADD:r[0-9]+]] = Add(LeftSource: c{{[0-9]+}}=1, RightSource: c{{[0-9]+}}=2)
-    # CHECK: [[XREG:r[0-9]+]] = Move(Source: [[ADD]])
+    # CHECK: [[ADD:r[0-9]+]] <- Add(LeftSource: c{{[0-9]+}}=1, RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[XREG:r[0-9]+]] <- Move(Source: [[ADD]])
     X := 1 + 2
 
-    # CHECK: r{{[0-9]+}} = Gt(LeftSource: [[XREG]], RightSource: c{{[0-9]+}}=0)
+    # CHECK: r{{[0-9]+}} <- Gt(LeftSource: [[XREG]], RightSource: c{{[0-9]+}}=0)
     X > 0

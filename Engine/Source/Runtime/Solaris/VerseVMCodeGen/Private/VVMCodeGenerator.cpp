@@ -2466,9 +2466,9 @@ public:
 		return Id;
 	}
 
-	void PopFailureContext(FLocation Location, FFailureContextId Id, FOpEmitter::FLabel OnDone)
+	void PopFailureContext(FLocation Location, FFailureContextId Id, FOpEmitter::FLabel OnDone, FRegisterIndex DoneDest)
 	{
-		Emitter.EndFailureContext(Location, OnDone, Id);
+		Emitter.EndFailureContext(Location, DoneDest, OnDone, Id);
 	}
 
 	TOptional<FFastFailureContext> PushFastFailureContext(FLocation Location, FOpEmitter::FLabel OnFail)
@@ -2479,7 +2479,7 @@ public:
 		return OldContext;
 	}
 
-	void PopFastFailureContext(FLocation Location, TOptional<FFastFailureContext> OldContext, FOpEmitter::FLabel OnDone)
+	void PopFastFailureContext(FLocation Location, TOptional<FFastFailureContext> OldContext, FOpEmitter::FLabel OnDone, FRegisterIndex DoneDest)
 	{
 		V_DIE_UNLESS_MSG(FastFailureContext.IsSet(), "`PopFastFailureContext` called without a failure context pushed");
 
@@ -2488,40 +2488,49 @@ public:
 		if (FFastFailureContext* Context = FastFailureContext.GetPtrOrNull())
 		{
 			FRegisterIndex OuterLeniencyToken = Context->LeniencyIndicator;
-			Emitter.EndFastFailureContext(Location, OuterLeniencyToken, LeniencyToken, OnDone);
+			Emitter.EndFastFailureContext(Location, DoneDest, OuterLeniencyToken, LeniencyToken, OnDone);
 		}
 		else
 		{
 			FRegisterIndex OuterLeniencyToken = Emitter.AllocateRegister(Location);
-			Emitter.EndFastFailureContext(Location, OuterLeniencyToken, LeniencyToken, OnDone);
+			Emitter.EndFastFailureContext(Location, DoneDest, OuterLeniencyToken, LeniencyToken, OnDone);
 		}
 	}
 
+	void EmitEndBranch(FLocation Location, FRegisterIndex DoneDest, FValueOperand Source, FOpEmitter::FLabel OnDone)
+	{
+		if (DoneDest)
+		{
+			Emitter.Reset(Location, DoneDest);
+		}
+		Emitter.EndBranch(Location, DoneDest, Source, OnDone);
+	}
+
 	template <typename FuncType>
-	CCodeResult CompileExprInFailureContext(FLocation Location, const uLang::CExpressionBase& Expr, FuncType&& Compile, FOpEmitter::FLabel OnFail, FOpEmitter::FLabel OnDone, EFailureContextScope Scope = EFailureContextScope::Expression)
+	CCodeResult CompileExprInFailureContext(FLocation Location, const uLang::CExpressionBase& Expr, FuncType&& Compile, FOpEmitter::FLabel OnFail, FOpEmitter::FLabel OnDone, FRegisterIndex DoneDest, EFailureContextScope Scope = EFailureContextScope::Expression)
 	{
 		CCodeResult Value;
 		if (DoesExpressionNeedFailureContext(Expr, Scope))
 		{
 			FFailureContextId Id = PushFailureContext(Location, OnFail);
 			Value = Compile(Id, Expr);
-			PopFailureContext(Location, Id, OnDone);
+			PopFailureContext(Location, Id, OnDone, DoneDest);
 		}
 		else
 		{
 			TOptional<FFastFailureContext> OldContext = PushFastFailureContext(Location, OnFail);
 			Value = Compile(NullOpt, Expr);
-			PopFastFailureContext(Location, OldContext, OnDone);
+			PopFastFailureContext(Location, OldContext, OnDone, DoneDest);
 		}
 		return Value;
 	}
 
-	CCodeResult ExprInFailureContext(FLocation Location, const uLang::CExpressionBase& Expr, FOpEmitter::FLabel OnFail, FOpEmitter::FLabel OnDone)
+	CCodeResult ExprInFailureContext(FLocation Location, const uLang::CExpressionBase& Expr, FOpEmitter::FLabel OnFail, FOpEmitter::FLabel OnDone, FRegisterIndex DoneDest)
 	{
 		auto Compile = [this](TOptional<FFailureContextId> Id, const uLang::CExpressionBase& Expr) {
 			return CompileExpression(Expr);
 		};
-		return CompileExprInFailureContext(Location, Expr, Compile, OnFail, OnDone);
+		return CompileExprInFailureContext(Location, Expr, Compile, OnFail, OnDone, DoneDest);
 	}
 
 	CCodeResult CompileQueryValue(const uLang::CExprQueryValue& IrNode)
@@ -2545,21 +2554,21 @@ public:
 		if (IrNode.Operand())
 		{
 			FLocation Location = GetLocation(IrNode);
-			const FRegisterIndex Option = Emitter.AllocateRegister(Location);
+			const FRegisterIndex Result = Emitter.AllocateRegisterNoReset();
 			const FOpEmitter::FLabel OnFailureLabel = Emitter.AllocateLabel();
 			const FOpEmitter::FLabel Done = Emitter.AllocateLabel();
 
-			CCodeResult Value = ExprInFailureContext(Location, *IrNode.Operand(), OnFailureLabel, Done);
+			CCodeResult Value = ExprInFailureContext(Location, *IrNode.Operand(), OnFailureLabel, Done, Result);
 
+			const FRegisterIndex Option = Emitter.AllocateRegister(Location);
 			Emitter.NewOption(Location, Option, AsValueOperand(Value));
-			Emitter.EndBranch(Location, Done);
+			EmitEndBranch(Location, Result, Option, Done);
 
 			Emitter.BindLabel(OnFailureLabel);
-			Emitter.Move(Location, Option, Emitter.AllocateConstant(GlobalFalse()));
-			Emitter.EndBranch(Location, Done);
+			EmitEndBranch(Location, Result, Emitter.AllocateConstant(GlobalFalse()), Done);
 
 			Emitter.BindLabel(Done);
-			return CCodeResult(Option);
+			return CCodeResult(Result);
 		}
 		else
 		{
@@ -2607,18 +2616,17 @@ public:
 	{
 		FLocation Location = GetLocation(IrNode);
 
-		const FRegisterIndex Register = Emitter.AllocateRegister(Location);
+		const FRegisterIndex Register = Emitter.AllocateRegisterNoReset();
 		const FOpEmitter::FLabel RhsLabel = Emitter.AllocateLabel();
 		const FOpEmitter::FLabel EndOrLabel = Emitter.AllocateLabel();
 
-		CCodeResult Lhs = ExprInFailureContext(Location, *IrNode.Lhs(), RhsLabel, EndOrLabel);
-		Emitter.Move(Location, Register, AsValueOperand(Lhs));
-		Emitter.EndBranch(Location, EndOrLabel);
+		CCodeResult Lhs = ExprInFailureContext(Location, *IrNode.Lhs(), RhsLabel, EndOrLabel, Register);
+		EmitEndBranch(Location, Register, AsValueOperand(Lhs), EndOrLabel);
 
 		Emitter.BindLabel(RhsLabel);
-		CompileEndBranchScope(Location, EndOrLabel, [&] {
+		CompileEndBranchScope(Location, EndOrLabel, Register, [&] {
 			CCodeResult Rhs = CompileExpression(*IrNode.Rhs());
-			Emitter.Unify(Location, Register, AsValueOperand(Rhs));
+			return AsValueOperand(Rhs);
 		});
 
 		Emitter.BindLabel(EndOrLabel);
@@ -2630,7 +2638,7 @@ public:
 		FLocation Location = GetLocation(IrNode);
 
 		const FOpEmitter::FLabel DoneLabel = Emitter.AllocateLabel();
-		ExprInFailureContext(Location, *IrNode.Operand(), DoneLabel, DoneLabel);
+		ExprInFailureContext(Location, *IrNode.Operand(), DoneLabel, DoneLabel, Emitter.NoRegister());
 
 		if (FFastFailureContext* Context = FastFailureContext.GetPtrOrNull())
 		{
@@ -3016,10 +3024,10 @@ public:
 			auto OldContext = PushFailureContext(Location, ElseLabel);
 			CCodeResult Result = Body();
 			Emitter.AwaitSuccess(Location, /*bArmAndFail*/ bArmAndSuspend);
-			PopFailureContext(Location, OldContext, EndLabel);
+			PopFailureContext(Location, OldContext, EndLabel, Emitter.NoRegister());
 			return Result;
 		});
-		Emitter.EndBranch(Location, EndLabel);
+		EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), EndLabel);
 		Emitter.BindLabel(ElseLabel);
 		Emitter.EndAwait(Location);
 		Emitter.Yield(Location, BeginLabel);
@@ -3108,12 +3116,12 @@ public:
 					{
 						LoopCodeGenerator.CompileExpression(*SubExpr);
 					}
-					LoopCodeGenerator.PopFailureContext(Location, OldContext, GuardEndLabel);
+					LoopCodeGenerator.PopFailureContext(Location, OldContext, GuardEndLabel, LoopCodeGenerator.Emitter.NoRegister());
 					LoopCodeGenerator.Emitter.Unify(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalTrue()));
-					LoopCodeGenerator.Emitter.EndBranch(Location, GuardEndLabel);
+					LoopCodeGenerator.EmitEndBranch(Location, LoopCodeGenerator.Emitter.NoRegister(), FValueOperand(), GuardEndLabel);
 					LoopCodeGenerator.Emitter.BindLabel(DomainFailedLabel);
 					LoopCodeGenerator.Emitter.Unify(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalFalse()));
-					LoopCodeGenerator.Emitter.EndBranch(Location, GuardEndLabel);
+					LoopCodeGenerator.EmitEndBranch(Location, LoopCodeGenerator.Emitter.NoRegister(), FValueOperand(), GuardEndLabel);
 					LoopCodeGenerator.Emitter.BindLabel(GuardEndLabel);
 					return CCodeResult{};
 				});
@@ -3129,16 +3137,16 @@ public:
 				FOpEmitter::FLabel EndLabel = LoopCodeGenerator.Emitter.AllocateLabel();
 				auto OldContext = LoopCodeGenerator.PushFailureContext(Location, FalsePhaseLabel);
 				LoopCodeGenerator.Emitter.Query(Location, LoopCodeGenerator.Emitter.AllocateRegister(Location), LoopCodeGenerator.Emitter.Argument(2));
-				LoopCodeGenerator.PopFailureContext(Location, OldContext, EndLabel);
+				LoopCodeGenerator.PopFailureContext(Location, OldContext, EndLabel, LoopCodeGenerator.Emitter.NoRegister());
 				SpawnSuccessor(GlobalFalse());
 				for (const auto& SubExpr : IrNode.GetRangeExprs())
 				{
 					LoopCodeGenerator.CompileExpression(*SubExpr);
 				}
-				LoopCodeGenerator.Emitter.EndBranch(Location, EndLabel);
+				LoopCodeGenerator.EmitEndBranch(Location, LoopCodeGenerator.Emitter.NoRegister(), FValueOperand(), EndLabel);
 				LoopCodeGenerator.Emitter.BindLabel(FalsePhaseLabel);
 				SpawnSuccessor(GlobalTrue());
-				LoopCodeGenerator.Emitter.EndBranch(Location, EndLabel);
+				LoopCodeGenerator.EmitEndBranch(Location, LoopCodeGenerator.Emitter.NoRegister(), FValueOperand(), EndLabel);
 				LoopCodeGenerator.Emitter.BindLabel(EndLabel);
 				return CCodeResult{};
 			});
@@ -3544,13 +3552,13 @@ public:
 		auto OldContext = PushFailureContext(Location, ElseLabel);
 		Emitter.UnifyNonComparable(Location, FrozenLeft, AsValueOperand(FrozenRight));
 		FOpEmitter::FLabel EndLabel = Emitter.AllocateLabel();
-		PopFailureContext(Location, OldContext, EndLabel);
+		PopFailureContext(Location, OldContext, EndLabel, Emitter.NoRegister());
 		Emitter.Jump(Location, BeginLabel);
 		Emitter.BindLabel(ElseLabel);
 		FRegisterIndex MeltedRight = Emitter.AllocateRegister(Location);
 		Emitter.Melt(Location, MeltedRight, AsValueOperand(FrozenRight));
 		CompileSet(MeltedRight);
-		Emitter.EndBranch(Location, EndLabel);
+		EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), EndLabel);
 		Emitter.BindLabel(EndLabel);
 		return CCodeResult{};
 	}
@@ -3845,26 +3853,28 @@ public:
 	template <typename StoreType, typename CallDomainType>
 	CCodeResult CompileArrayAppend(FLocation Location, FValueOperand Ref, FRegisterIndex MeltedArray, FValueOperand Right, bool bResultUsed, StoreType Store, CallDomainType CallDomain)
 	{
-		FRegisterIndex Result = bResultUsed ? Emitter.AllocateRegister(Location) : FRegisterIndex{};
+		FRegisterIndex Result = bResultUsed ? Emitter.AllocateRegisterNoReset() : Emitter.NoRegister();
 
 		FOpEmitter::FLabel SlowPathLabel = Emitter.AllocateLabel();
 		FOpEmitter::FLabel DoneLabel = Emitter.AllocateLabel();
 		auto OldContext = PushFastFailureContext(Location, SlowPathLabel);
 		Emitter.CanFastAppendToArrayFastFail(Location, FastFailureContext->LeniencyIndicator, Ref, MeltedArray, SlowPathLabel);
-		PopFastFailureContext(Location, OldContext, DoneLabel);
+		PopFastFailureContext(Location, OldContext, DoneLabel, Result);
 
 		Emitter.FastAppendToArray(Location, MeltedArray, Right);
 		// The result is the array this append produced, so it is frozen before the store, which can resume tasks
 		// awaiting A that change the array before the store returns.
+		FRegisterIndex FrozenResult;
 		if (bResultUsed)
 		{
-			Emitter.Freeze(Location, Result, MeltedArray);
+			FrozenResult = Emitter.AllocateRegister(Location);
+			Emitter.Freeze(Location, FrozenResult, MeltedArray);
 		}
 		// We need this to fire off the live variable awaiters codepath
 		// and cancel any live task.
 		// TODO: We can create a specialized opcode just for that.
 		Store(MeltedArray);
-		Emitter.EndBranch(Location, DoneLabel);
+		EmitEndBranch(Location, Result, bResultUsed ? FValueOperand(FrozenResult) : FValueOperand(), DoneLabel);
 
 		Emitter.BindLabel(SlowPathLabel);
 
@@ -3876,11 +3886,7 @@ public:
 		FRegisterIndex MeltedResult = Emitter.AllocateRegister(Location);
 		Emitter.Melt(Location, MeltedResult, NewArray);
 		Store(MeltedResult);
-		if (bResultUsed)
-		{
-			Emitter.Move(Location, Result, NewArray);
-		}
-		Emitter.EndBranch(Location, DoneLabel);
+		EmitEndBranch(Location, Result, bResultUsed ? NewArray : FValueOperand(), DoneLabel);
 
 		Emitter.BindLabel(DoneLabel);
 		return bResultUsed ? CCodeResult(Result) : CCodeResult(GlobalFalse());
@@ -4362,14 +4368,13 @@ public:
 
 		FRegisterIndex IncomingToken = Emitter.AllocateRegister(Location);
 		Emitter.Move(Location, IncomingToken, CreateFieldToken);
-		Emitter.Reset(Location, CreateFieldToken);
 
 		// If the field is already initialized, jump past the initialization block.
 		const FOpEmitter::FLabel ElseLabel = Emitter.AllocateLabel();
 		const FOpEmitter::FLabel AfterDefinitionLabel = Emitter.AllocateLabel();
 		auto OldContext = PushFastFailureContext(Location, ElseLabel);
 		Emitter.CreateField(Location, Config.Context, FastFailureContext->LeniencyIndicator, IncomingToken, ObjectRegister, FieldName, ElseLabel);
-		PopFastFailureContext(Location, OldContext, AfterDefinitionLabel);
+		PopFastFailureContext(Location, OldContext, AfterDefinitionLabel, CreateFieldToken);
 
 		const uLang::TSPtr<uLang::CExpressionBase>& DefaultValue = DefinitionExpr.Value();
 		V_DIE_UNLESS_MSG(DefaultValue, "Constructor definitions should have default values; they cannot introduce new fields into the archetype!");
@@ -4380,6 +4385,7 @@ public:
 		// and/or update assignment codegen to track l-expressions and avoid the separate VRef.
 		CCodeResult ValueResult = CompileCallValueDomain(Location, ValueDomainOperand, CompileExpression(*DefaultValue));
 
+		FRegisterIndex ThenToken = IncomingToken;
 		if (DataDefinition.IsVar() || DataDefinition.IsLiveValueDomain())
 		{
 			FLocation ValueLocation = GetLocation(*DefaultValue);
@@ -4390,23 +4396,21 @@ public:
 			if (GUObjectLeniency)
 			{
 				Emitter.InitializeVar(Location, Config.Context, Emitter.AllocateRegister(Location), IncomingToken, ObjectRegister, FieldName, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
-				Emitter.Move(Location, CreateFieldToken, IncomingToken);
 			}
 			else
 			{
-				Emitter.InitializeVar(Location, Config.Context, CreateFieldToken, IncomingToken, ObjectRegister, FieldName, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
+				ThenToken = Emitter.AllocateRegister(Location);
+				Emitter.InitializeVar(Location, Config.Context, ThenToken, IncomingToken, ObjectRegister, FieldName, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
 			}
 		}
 		else
 		{
 			Emitter.UnifyField(Location, Config.Context, ObjectRegister, FieldName, AsValueOperand(ValueResult));
-			Emitter.Move(Location, CreateFieldToken, IncomingToken);
 		}
 
-		Emitter.EndBranch(Location, AfterDefinitionLabel);
+		EmitEndBranch(Location, CreateFieldToken, ThenToken, AfterDefinitionLabel);
 		Emitter.BindLabel(ElseLabel);
-		Emitter.Move(Location, CreateFieldToken, IncomingToken);
-		Emitter.EndBranch(Location, AfterDefinitionLabel);
+		EmitEndBranch(Location, CreateFieldToken, IncomingToken, AfterDefinitionLabel);
 
 		Emitter.BindLabel(AfterDefinitionLabel);
 		return VArchetype::VEntry::ObjectField(Config.Context, FieldName);
@@ -4671,9 +4675,9 @@ public:
 	}
 
 	// Wraps a failure context's then/else branch so early exits (break/return/cancel) pass through
-	// an EndBranch thunk, and normal exits emit EndBranch(DoneLabel).
+	// an EndBranch thunk, and normal exits emit EndBranch(DoneDest, BranchValue, DoneLabel).
 	template <typename FuncType>
-	void CompileEndBranchScope(FLocation Location, FOpEmitter::FLabel DoneLabel, FuncType&& CompileBody)
+	void CompileEndBranchScope(FLocation Location, FOpEmitter::FLabel DoneLabel, FRegisterIndex DoneDest, FuncType&& CompileBody)
 	{
 		uLang::TOptional<FDeferThunk> OuterBreakThunk = BreakDeferThunk;
 		uLang::TOptional<FDeferThunk> OuterReturnThunk = ReturnDeferThunk;
@@ -4687,14 +4691,14 @@ public:
 		CancelDeferThunk = FDeferThunk(Emitter.AllocateLabel());
 		Emitter.EnterUnwindRegion(CancelDeferThunk->ThunkLabel);
 
-		CompileBody();
+		FValueOperand BranchValue = CompileBody();
 
 		if (Emitter.LeaveUnwindRegion())
 		{
 			CancelDeferThunk->bInvoked = true;
 		}
 
-		Emitter.EndBranch(Location, DoneLabel);
+		EmitEndBranch(Location, DoneDest, BranchValue, DoneLabel);
 
 		auto EmitThunk = [&](FDeferThunk& Thunk, uLang::TOptional<FDeferThunk>& NextThunk, auto&& CompileExit) {
 			if (Thunk.bInvoked)
@@ -4702,7 +4706,7 @@ public:
 				Emitter.BindLabel(Thunk.ThunkLabel);
 				if (NextThunk)
 				{
-					Emitter.EndBranch(Location, NextThunk->ThunkLabel);
+					EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), NextThunk->ThunkLabel);
 					NextThunk->bInvoked = true;
 				}
 				else
@@ -4711,7 +4715,7 @@ public:
 				}
 			}
 		};
-		EmitThunk(*BreakDeferThunk, OuterBreakThunk, [&] { Emitter.EndBranch(Location, *LoopBreakLabel); });
+		EmitThunk(*BreakDeferThunk, OuterBreakThunk, [&] { EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), *LoopBreakLabel); });
 		EmitThunk(*ReturnDeferThunk, OuterReturnThunk, [&] { EmitReturn(Location, ReturnDeferThunk->ThunkParam); });
 		EmitThunk(*CancelDeferThunk, OuterCancelThunk, [&] { Emitter.ResumeUnwind(Location); });
 
@@ -4728,12 +4732,13 @@ public:
 		const FOpEmitter::FLabel ElseLabel = HasElse ? Emitter.AllocateLabel() : EndIfLabel;
 		bool bHasResult = !IrNode.GetResultType(Config.InProgram)->GetNormalType().IsA<uLang::CVoidType>();
 		FLocation Location = GetLocation(IrNode);
-		CCodeResult Result = bHasResult ? CCodeResult(Emitter.AllocateRegister(Location)) : CCodeResult();
+		FRegisterIndex ResultRegister = bHasResult ? Emitter.AllocateRegisterNoReset() : Emitter.NoRegister();
 		const uLang::CExpressionBase& Condition = *IrNode.GetCondition();
 
 		// The expression tree is not shaped this way, but the condition clause should wrap the `then` clause,
 		// so that defer blocks in the condition clause run after the `then` clause.
-		CompileEndBranchScope(Location, EndIfLabel, [&] {
+		CompileEndBranchScope(Location, EndIfLabel, ResultRegister, [&]() -> FValueOperand {
+			FValueOperand ThenValue;
 			CompileDeferScope(Location, [&] {
 				auto Compile = [&](TOptional<FFailureContextId> Id, const uLang::CExpressionBase& Condition) {
 					using namespace uLang;
@@ -4753,32 +4758,30 @@ public:
 					}
 					return CCodeResult();
 				};
-				CompileExprInFailureContext(Location, Condition, Compile, ElseLabel, EndIfLabel);
+				CompileExprInFailureContext(Location, Condition, Compile, ElseLabel, EndIfLabel, ResultRegister);
 
 				if (IrNode.GetThenClause())
 				{
 					CCodeResult Then = CompileExpression(*IrNode.GetThenClause());
 					if (bHasResult)
 					{
-						Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Then));
+						ThenValue = AsValueOperand(Then);
 					}
 				}
 				return CCodeResult();
 			});
+			return ThenValue;
 		});
 		if (HasElse)
 		{
 			Emitter.BindLabel(ElseLabel);
-			CompileEndBranchScope(Location, EndIfLabel, [&] {
+			CompileEndBranchScope(Location, EndIfLabel, ResultRegister, [&]() -> FValueOperand {
 				CCodeResult Else = CompileExpression(*IrNode.GetElseClause());
-				if (bHasResult)
-				{
-					Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Else));
-				}
+				return bHasResult ? AsValueOperand(Else) : FValueOperand();
 			});
 		}
 		Emitter.BindLabel(EndIfLabel);
-		return Result;
+		return bHasResult ? CCodeResult(ResultRegister) : CCodeResult();
 	}
 
 	CCodeResult CompileLoop(const uLang::CExprLoop& IrNode)
@@ -4936,7 +4939,7 @@ public:
 			ForFailLabels.Emplace(LoopExitLabel, Id);
 			return CompileExpression(Expr);
 		};
-		CompileExprInFailureContext(Location, *IrNode._Iteration, Compile, LoopExitLabel, LoopDoneLabel, EFailureContextScope::IterationHeader);
+		CompileExprInFailureContext(Location, *IrNode._Iteration, Compile, LoopExitLabel, LoopDoneLabel, Emitter.NoRegister(), EFailureContextScope::IterationHeader);
 		V_DIE_UNLESS(ForFailLabels.Num() >= 1);
 		V_DIE_UNLESS(!IrNode._bAll || IteratedBody);
 
@@ -4945,8 +4948,9 @@ public:
 		{
 			FOpEmitter::FLabel AfterBodyLabel = Emitter.AllocateLabel();
 			CCodeResult Value;
-			CompileEndBranchScope(Location, AfterBodyLabel, [&] {
+			CompileEndBranchScope(Location, AfterBodyLabel, Emitter.NoRegister(), [&] {
 				Value = IteratedBody ? CompileExpression(*IteratedBody) : CCodeResult();
+				return FValueOperand();
 			});
 			Emitter.BindLabel(AfterBodyLabel);
 
@@ -4975,12 +4979,13 @@ public:
 		}
 		else
 		{
-			CompileEndBranchScope(Location, LoopDoneLabel, [&] {
+			CompileEndBranchScope(Location, LoopDoneLabel, Emitter.NoRegister(), [&] {
 				CCodeResult Value = IteratedBody ? CompileExpression(*IteratedBody) : CCodeResult();
 				if (!Value.IsVoid())
 				{
 					Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Value));
 				}
+				return FValueOperand();
 			});
 		}
 
@@ -4990,7 +4995,7 @@ public:
 			FRegisterIndex ImmutableResult = Emitter.AllocateRegister(Location);
 			Emitter.InPlaceMakeImmutable(Location, ImmutableResult, MutableResult);
 			Emitter.Unify(Location, ResultRegister, ImmutableResult);
-			Emitter.EndBranch(Location, LoopDoneLabel);
+			EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), LoopDoneLabel);
 		}
 		else
 		{
@@ -5044,8 +5049,8 @@ public:
 				ForFailLabels.Emplace(LoopExitLabel, Id);
 				return CompileExpression(Expr);
 			};
-			CompileExprInFailureContext(Location, *IrNode._Body, Compile, LoopExitLabel, LoopDoneLabel, EFailureContextScope::IterationHeader);
-			Emitter.EndBranch(Location, LoopDoneLabel);
+			CompileExprInFailureContext(Location, *IrNode._Body, Compile, LoopExitLabel, LoopDoneLabel, Emitter.NoRegister(), EFailureContextScope::IterationHeader);
+			EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), LoopDoneLabel);
 
 			// Continue this loop if any nested generator or filter fails.
 			// Wrap the index increment in a failure context to ensure the index is concrete before the jump.
@@ -5058,10 +5063,10 @@ public:
 			FFailureContextId Id = PushFailureContext(Location, AddDoneLabel);
 			Emitter.Reset(Location, IncomingIndex);
 			Emitter.Add(Location, IncomingIndex, Index, Emitter.AllocateConstant(VInt(1)));
-			PopFailureContext(Location, Id, AddDoneLabel);
+			PopFailureContext(Location, Id, AddDoneLabel, Emitter.NoRegister());
 			Emitter.Jump(Location, LoopCondLabel);
 			Emitter.BindLabel(AddDoneLabel);
-			Emitter.EndBranch(Location, LoopDoneLabel);
+			EmitEndBranch(Location, Emitter.NoRegister(), FValueOperand(), LoopDoneLabel);
 			Emitter.BindLabel(LoopDoneLabel);
 		};
 
@@ -5942,19 +5947,16 @@ public:
 
 			FRegisterIndex IncomingToken = Emitter.AllocateRegister(Location);
 			Emitter.Move(Location, IncomingToken, CreateFieldToken);
-			Emitter.Reset(Location, CreateFieldToken);
 
 			const FOpEmitter::FLabel ElseLabel = Emitter.AllocateLabel();
 			const FOpEmitter::FLabel AfterDefinitionLabel = Emitter.AllocateLabel();
 			auto OldContext = PushFastFailureContext(Location, ElseLabel);
 			Emitter.CreateField(Location, Config.Context, FastFailureContext->LeniencyIndicator, IncomingToken, AsValueOperand(Emitter.Self()), Name, ElseLabel);
-			PopFastFailureContext(Location, OldContext, AfterDefinitionLabel);
-			Emitter.Move(Location, CreateFieldToken, IncomingToken);
+			PopFastFailureContext(Location, OldContext, AfterDefinitionLabel, CreateFieldToken);
 
-			Emitter.EndBranch(Location, AfterDefinitionLabel);
+			EmitEndBranch(Location, CreateFieldToken, IncomingToken, AfterDefinitionLabel);
 			Emitter.BindLabel(ElseLabel);
-			Emitter.Move(Location, CreateFieldToken, IncomingToken);
-			Emitter.EndBranch(Location, AfterDefinitionLabel);
+			EmitEndBranch(Location, CreateFieldToken, IncomingToken, AfterDefinitionLabel);
 
 			Emitter.BindLabel(AfterDefinitionLabel);
 
@@ -5979,17 +5981,17 @@ public:
 
 			FRegisterIndex IncomingToken = Emitter.AllocateRegister(Location);
 			Emitter.Move(Location, IncomingToken, CreateFieldToken);
-			Emitter.Reset(Location, CreateFieldToken);
 
 			const FOpEmitter::FLabel ElseLabel = Emitter.AllocateLabel();
 			const FOpEmitter::FLabel AfterDefinitionLabel = Emitter.AllocateLabel();
 			auto OldContext = PushFastFailureContext(Location, ElseLabel);
 			Emitter.CreateField(Location, Config.Context, FastFailureContext->LeniencyIndicator, IncomingToken, AsValueOperand(Emitter.Self()), Name, ElseLabel);
-			PopFastFailureContext(Location, OldContext, AfterDefinitionLabel);
+			PopFastFailureContext(Location, OldContext, AfterDefinitionLabel, CreateFieldToken);
 
 			FValueOperand ValueDomainOperand = CompileValueDomain(*DataMember);
 
 			CCodeResult Result;
+			FRegisterIndex ThenToken = IncomingToken;
 			if (DataMember->IsVar() || DataMember->IsLiveValueDomain())
 			{
 				V_DIE_UNLESS(DefaultValue->GetNodeType() == uLang::EAstNodeType::Invoke_NewPointer);
@@ -6006,11 +6008,11 @@ public:
 				if (GUObjectLeniency)
 				{
 					Emitter.InitializeVar(Location, Config.Context, Emitter.AllocateRegister(Location), IncomingToken, Emitter.Self(), Name, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
-					Emitter.Move(Location, CreateFieldToken, IncomingToken);
 				}
 				else
 				{
-					Emitter.InitializeVar(Location, Config.Context, CreateFieldToken, IncomingToken, Emitter.Self(), Name, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
+					ThenToken = Emitter.AllocateRegister(Location);
+					Emitter.InitializeVar(Location, Config.Context, ThenToken, IncomingToken, Emitter.Self(), Name, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
 				}
 
 				Result = MeltedValue;
@@ -6024,15 +6026,13 @@ public:
 				CCodeResult ValueResult = CompileCallValueDomain(Location, ValueDomainOperand, CompileExpression(*DefaultValue));
 
 				Emitter.UnifyField(Location, Config.Context, Emitter.Self(), Name, AsValueOperand(ValueResult));
-				Emitter.Move(Location, CreateFieldToken, IncomingToken);
 
 				Result = ValueResult;
 			}
 
-			Emitter.EndBranch(Location, AfterDefinitionLabel);
+			EmitEndBranch(Location, CreateFieldToken, ThenToken, AfterDefinitionLabel);
 			Emitter.BindLabel(ElseLabel);
-			Emitter.Move(Location, CreateFieldToken, IncomingToken);
-			Emitter.EndBranch(Location, AfterDefinitionLabel);
+			EmitEndBranch(Location, CreateFieldToken, IncomingToken, AfterDefinitionLabel);
 
 			Emitter.BindLabel(AfterDefinitionLabel);
 

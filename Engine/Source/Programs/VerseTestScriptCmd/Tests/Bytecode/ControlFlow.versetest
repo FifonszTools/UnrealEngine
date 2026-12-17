@@ -13,10 +13,10 @@ using { /Verse.org/Tests/VerseTestScriptCmd }
 # failure context (here capturing the leniency register and the on-failure label), followed by the matching
 # EndFastFailureContext and the failure label itself.
 assert_bytecode:
-    # CHECK: [[X:r[0-9]+]] = Move(Source: c{{[0-9]+}}=5)
-    # CHECK: r{{[0-9]+}} = [[LEN:r[0-9]+]] = GtFastFail(Lhs: [[X]], Rhs: c{{[0-9]+}}=0, OnFailure: [[LEND:L[0-9]+]])
+    # CHECK: [[X:r[0-9]+]] <- Move(Source: c{{[0-9]+}}=5)
+    # CHECK: r{{[0-9]+}} <- [[LEN:r[0-9]+]] = GtFastFail(Lhs: [[X]], Rhs: c{{[0-9]+}}=0, OnFailure: [[LEND:L[0-9]+]])
     # CHECK: EndFastFailureContext(LeniencyIndicator: [[LEN]], OnDone: [[LEND]])
-    # CHECK: EndBranch(Done: [[LEND]])
+    # CHECK: EndBranch(Source: Empty, Done: [[LEND]])
     # CHECK: [[LEND]]:
     X := 5
     if (X > 0):
@@ -30,33 +30,33 @@ assert_bytecode:
 #   * on exit (LEXIT:) freezes the result (InPlaceMakeImmutable) and unifies it out (Unify),
 #   * then `Squares.Length > 0` reads the length and compares it.
 assert_bytecode:
-    # CHECK: [[RESULT:r[0-9]+]] = NewMutableArray(Values: ())
+    # CHECK: [[RESULT:r[0-9]+]] <- NewMutableArray(Values: ())
     # CHECK: BeginFailureContext(OnFailure: [[LEXIT:L[0-9]+]])
-    # CHECK: [[ITER:r[0-9]+]] = Move(Source: c{{[0-9]+}}=0)
+    # CHECK: [[ITER:r[0-9]+]] <- Move(Source: c{{[0-9]+}}=0)
     # CHECK: [[LTOP:L[0-9]+]]:
-    # CHECK: [[I:r[0-9]+]] = Lte(LeftSource: [[ITER]], RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[I:r[0-9]+]] <- Lte(LeftSource: [[ITER]], RightSource: c{{[0-9]+}}=2)
     # CHECK: EndFastFailureContext(LeniencyIndicator: r{{[0-9]+}}, OnDone: [[LBODY:L[0-9]+]])
-    # CHECK: EndBranch(Done: [[LBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[LBODY]])
     # CHECK: [[LADV:L[0-9]+]]:
     # CHECK: BeginFailureContext(OnFailure: [[LADDDONE:L[0-9]+]])
-    # CHECK: [[ITER]] = Add(LeftSource: [[I]], RightSource: c{{[0-9]+}}=1)
+    # CHECK: [[ITER]] <- Add(LeftSource: [[I]], RightSource: c{{[0-9]+}}=1)
     # CHECK: EndFailureContext(Done: [[LADDDONE]])
     # CHECK: Jump(JumpOffset: [[LTOP]])
     # CHECK: [[LADDDONE]]:
-    # CHECK: EndBranch(Done: [[LBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[LBODY]])
     # CHECK: [[LBODY]]:
     # CHECK: EndFailureContext(Done: [[LDONE:L[0-9]+]])
-    # CHECK: [[BODY:r[0-9]+]] = Mul(LeftSource: [[I]], RightSource: [[I]])
-    # CHECK: r{{[0-9]+}} = Move(Source: [[RESULT]])
-    # CHECK: [[RESULT]] = ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[BODY]])
+    # CHECK: [[BODY:r[0-9]+]] <- Mul(LeftSource: [[I]], RightSource: [[I]])
+    # CHECK: r{{[0-9]+}} <- Move(Source: [[RESULT]])
+    # CHECK: [[RESULT]] <- ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[BODY]])
     # CHECK: BeginFailureContext(OnFailure: [[LEXIT]])
     # CHECK: Jump(JumpOffset: [[LADV]])
     # CHECK: [[LEXIT]]:
-    # CHECK: [[FROZEN:r[0-9]+]] = InPlaceMakeImmutable(Container: [[RESULT]])
+    # CHECK: [[FROZEN:r[0-9]+]] <- InPlaceMakeImmutable(Container: [[RESULT]])
     # CHECK: Unify(Left: r{{[0-9]+}}, Right: [[FROZEN]])
     # CHECK: [[LDONE]]:
-    # CHECK: [[SQUARES:r[0-9]+]] = Move(Source: r{{[0-9]+}})
-    # CHECK: [[LENGTH:r[0-9]+]] = Length(Container: [[SQUARES]])
+    # CHECK: [[SQUARES:r[0-9]+]] <- Move(Source: r{{[0-9]+}})
+    # CHECK: [[LENGTH:r[0-9]+]] <- Length(Container: [[SQUARES]])
     # CHECK: Gt(LeftSource: [[LENGTH]], RightSource: c{{[0-9]+}}=0)
     # CHECK: Return(Value: {{.*}})
     Squares := for (I := 0..2) { I * I }
@@ -71,47 +71,47 @@ assert_bytecode:
     Values := for (Value := 0..3, Value > 1) { Value * Value }
 
 assert_bytecode:
-    # CHECK: [[OUTERRESULT:r[0-9]+]] = NewMutableArray(Values: ())
+    # CHECK: [[OUTERRESULT:r[0-9]+]] <- NewMutableArray(Values: ())
     # CHECK: BeginFailureContext(OnFailure: [[OUTEREXIT:L[0-9]+]])
-    # CHECK: [[OUTERITER:r[0-9]+]] = Move(Source: c{{[0-9]+}}=1)
+    # CHECK: [[OUTERITER:r[0-9]+]] <- Move(Source: c{{[0-9]+}}=1)
     # CHECK: [[OUTERTOP:L[0-9]+]]:
-    # CHECK: [[OUTER:r[0-9]+]] = Lte(LeftSource: [[OUTERITER]], RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[OUTER:r[0-9]+]] <- Lte(LeftSource: [[OUTERITER]], RightSource: c{{[0-9]+}}=2)
     # CHECK: BeginFailureContext(OnFailure: [[OUTERADV:L[0-9]+]])
-    # CHECK: [[INNERRESULT:r[0-9]+]] = NewMutableArray(Values: ())
+    # CHECK: [[INNERRESULT:r[0-9]+]] <- NewMutableArray(Values: ())
     # CHECK: BeginFailureContext(OnFailure: [[INNEREXIT:L[0-9]+]])
-    # CHECK: [[INNERITER:r[0-9]+]] = Move(Source: c{{[0-9]+}}=1)
+    # CHECK: [[INNERITER:r[0-9]+]] <- Move(Source: c{{[0-9]+}}=1)
     # CHECK: [[INNERTOP:L[0-9]+]]:
-    # CHECK: [[INNER:r[0-9]+]] = Lte(LeftSource: [[INNERITER]], RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[INNER:r[0-9]+]] <- Lte(LeftSource: [[INNERITER]], RightSource: c{{[0-9]+}}=2)
     # CHECK: EndFastFailureContext(LeniencyIndicator: r{{[0-9]+}}, OnDone: [[INNERBODY:L[0-9]+]])
-    # CHECK: EndBranch(Done: [[INNERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[INNERBODY]])
     # CHECK: [[INNERADV:L[0-9]+]]:
     # CHECK: BeginFailureContext(OnFailure: [[INNERADDDONE:L[0-9]+]])
-    # CHECK: [[INNERITER]] = Add(LeftSource: [[INNER]], RightSource: c{{[0-9]+}}=1)
+    # CHECK: [[INNERITER]] <- Add(LeftSource: [[INNER]], RightSource: c{{[0-9]+}}=1)
     # CHECK: EndFailureContext(Done: [[INNERADDDONE]])
     # CHECK: Jump(JumpOffset: [[INNERTOP]])
     # CHECK: [[INNERADDDONE]]:
-    # CHECK: EndBranch(Done: [[INNERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[INNERBODY]])
     # CHECK: [[INNERBODY]]:
     # CHECK: EndFailureContext(Done: [[INNERDONE:L[0-9]+]])
     # CHECK: Gt(LeftSource: [[OUTER]], RightSource: c{{[0-9]+}}=1)
-    # CHECK: [[INNERRESULT]] = ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[INNER]])
+    # CHECK: [[INNERRESULT]] <- ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[INNER]])
     # CHECK: BeginFailureContext(OnFailure: [[INNEREXIT]])
     # CHECK: Jump(JumpOffset: [[INNERADV]])
     # CHECK: [[INNEREXIT]]:
     # CHECK: InPlaceMakeImmutable(Container: [[INNERRESULT]])
     # CHECK: [[INNERDONE]]:
     # CHECK: EndFailureContext(Done: [[OUTERBODY:L[0-9]+]])
-    # CHECK: EndBranch(Done: [[OUTERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[OUTERBODY]])
     # CHECK: [[OUTERADV]]:
     # CHECK: BeginFailureContext(OnFailure: [[OUTERADDDONE:L[0-9]+]])
-    # CHECK: [[OUTERITER]] = Add(LeftSource: [[OUTER]], RightSource: c{{[0-9]+}}=1)
+    # CHECK: [[OUTERITER]] <- Add(LeftSource: [[OUTER]], RightSource: c{{[0-9]+}}=1)
     # CHECK: EndFailureContext(Done: [[OUTERADDDONE]])
     # CHECK: Jump(JumpOffset: [[OUTERTOP]])
     # CHECK: [[OUTERADDDONE]]:
-    # CHECK: EndBranch(Done: [[OUTERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[OUTERBODY]])
     # CHECK: [[OUTERBODY]]:
     # CHECK: EndFailureContext(Done: [[OUTERDONE:L[0-9]+]])
-    # CHECK: [[OUTERRESULT]] = ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[OUTER]])
+    # CHECK: [[OUTERRESULT]] <- ArrayAdd(Container: r{{[0-9]+}}, ValueToAdd: [[OUTER]])
     # CHECK: BeginFailureContext(OnFailure: [[OUTEREXIT]])
     # CHECK: Jump(JumpOffset: [[OUTERADV]])
     # CHECK: [[OUTEREXIT]]:
@@ -134,15 +134,15 @@ assert_bytecode:
     Total = 2
 
 assert_bytecode:
-    # CHECK: [[OUTER:r[0-9]+]] = Lte(LeftSource: r{{[0-9]+}}, RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[OUTER:r[0-9]+]] <- Lte(LeftSource: r{{[0-9]+}}, RightSource: c{{[0-9]+}}=2)
     # CHECK: BeginFailureContext(OnFailure: [[OUTERADV:L[0-9]+]])
-    # CHECK: [[INNERRESULT:r[0-9]+]] = NewMutableArray(Values: ())
+    # CHECK: [[INNERRESULT:r[0-9]+]] <- NewMutableArray(Values: ())
     # CHECK: QueryFastFail(
     # CHECK: EndFastFailureContext(
     # CHECK: Gt(LeftSource: [[OUTER]], RightSource: c{{[0-9]+}}=1)
     # CHECK: InPlaceMakeImmutable(Container: [[INNERRESULT]])
     # CHECK: EndFailureContext(Done: [[OUTERBODY:L[0-9]+]])
-    # CHECK: EndBranch(Done: [[OUTERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[OUTERBODY]])
     # CHECK: [[OUTERADV]]:
     var Total:int = 0
     Results :=
@@ -161,14 +161,14 @@ assert_bytecode:
     Total = 1
 
 assert_bytecode:
-    # CHECK: [[OUTER:r[0-9]+]] = Lte(LeftSource: r{{[0-9]+}}, RightSource: c{{[0-9]+}}=2)
-    # CHECK: [[INNERRESULT:r[0-9]+]] = NewMutableArray(Values: ())
+    # CHECK: [[OUTER:r[0-9]+]] <- Lte(LeftSource: r{{[0-9]+}}, RightSource: c{{[0-9]+}}=2)
+    # CHECK: [[INNERRESULT:r[0-9]+]] <- NewMutableArray(Values: ())
     # CHECK: QueryFastFail(
     # CHECK: EndFastFailureContext(
     # CHECK: [[LEN:r[0-9]+]] = GtFastFail(Lhs: [[OUTER]], Rhs: c{{[0-9]+}}=1, OnFailure: [[OUTERADV:L[0-9]+]])
     # CHECK: InPlaceMakeImmutable(Container: [[INNERRESULT]])
     # CHECK: EndFastFailureContext(LeniencyIndicator: [[LEN]], OnDone: [[OUTERBODY:L[0-9]+]])
-    # CHECK: EndBranch(Done: [[OUTERBODY]])
+    # CHECK: EndBranch(Source: Empty, Done: [[OUTERBODY]])
     # CHECK: [[OUTERADV]]:
     Results :=
         for:

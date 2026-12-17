@@ -727,6 +727,15 @@ namespace UnrealBuildTool
 						s.Append($"    }}\n");
 					}
 				}
+				// Save Use operands before writing a placeholder to ClobberDef operands.
+				foreach (Argument arg in inst.Args.Where(a => a.Arity != Arity.Variadic && a.Role != Role.Immediate && a.Role != Role.ClobberDef))
+				{
+					s.Append($"    VValue Captured{arg.Name} = GetOperand(Op.{arg.Name});\n");
+				}
+				foreach (Argument arg in inst.Args.Where(a => a.Arity != Arity.Variadic && a.Role == Role.ClobberDef))
+				{
+					s.Append($"    VValue Captured{arg.Name} = MakeClobberedDestCapture(_FailureContext->Trail, Op.{arg.Name});\n");
+				}
 				s.Append($"    return {inst.CppCapturesName}(Context");
 				foreach (Argument arg in inst.Args)
 				{
@@ -751,7 +760,7 @@ namespace UnrealBuildTool
 							}
 							else
 							{
-								s.Append($", GetOperand(Op.{arg.Name})");
+								s.Append($", Captured{arg.Name}");
 							}
 							break;
 						case Arity.Variadic:
@@ -847,7 +856,7 @@ namespace UnrealBuildTool
 			foreach (string op in binOps)
 			{
 				Inst(op)
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("LeftSource", Role.Use)
 					.Arg("RightSource", Role.Use)
 					.Suspends();
@@ -867,7 +876,7 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("MutableAdd")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("LeftSource", Role.Use)
 				.Arg("RightSource", Role.Use)
 				.Suspends();
@@ -880,7 +889,7 @@ namespace UnrealBuildTool
 			foreach (string op in unaryOps)
 			{
 				Inst(op)
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("Source", Role.Use)
 					.Suspends();
 			}
@@ -890,7 +899,7 @@ namespace UnrealBuildTool
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString");  // Essentially a no-op but allows for inserting debug markers in the bytecode.
 
 			Inst("Move")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Source", Role.Use);
 
 			Inst("Unify")
@@ -931,7 +940,7 @@ namespace UnrealBuildTool
 			foreach (string op in fastFailBinaryOps)
 			{
 				Inst(op)
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("LeniencyIndicator", Role.UnifyDef)
 					.Arg("Lhs", Role.Use)
 					.Arg("Rhs", Role.Use)
@@ -940,7 +949,7 @@ namespace UnrealBuildTool
 			}
 
 			Inst("ArrayIndexFastFail")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("LeniencyIndicator", Role.UnifyDef)
 				.Arg("Array", Role.Use)
 				.Arg("Index", Role.Use)
@@ -948,7 +957,7 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("TypeCastFastFail")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("LeniencyIndicator", Role.UnifyDef)
 				.Arg("Type", Role.Use)
 				.Arg("Value", Role.Use)
@@ -956,13 +965,14 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("QueryFastFail")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("LeniencyIndicator", Role.UnifyDef)
 				.Arg("Source", Role.Use)
 				.Jump("OnFailure")
 				.Suspends();
 
 			Inst("EndFastFailureContext")
+				.Arg("Dest", Role.ClobberDef, Arity.Optional)
 				.Arg("OuterLeniencyIndicator", Role.UnifyDef)
 				.Arg("LeniencyIndicator", Role.Use)
 				.Jump("OnDone");
@@ -976,24 +986,27 @@ namespace UnrealBuildTool
 				.Jump("OnFailure")
 				.Const("Id", "FFailureContextId");
 			Inst("EndFailureContext")
+				.Arg("Dest", Role.ClobberDef, Arity.Optional)
 				.Jump("Done")
 				.Const("Id", "FFailureContextId");
 
-			// Exits a failure context's then/else region.
+			// Exits a failure context's then/else branch.
 			// Jumps to Done unless the failure context finished leniently.
 			Inst("EndBranch")
+				.Arg("Dest", Role.ClobberDef, Arity.Optional)
+				.Arg("Source", Role.Use, Arity.Optional)
 				.Jump("Done");
 
 			Inst("SelfTask")
-				.Arg("Dest", Role.UnifyDef);
+				.Arg("Dest", Role.ClobberDef);
 
 			Inst("BeginTask")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Parent", Role.Use)
 				.Const("bAddToTaskGroup", "bool")
 				.Jump("OnYield");
 			Inst("CallTask")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Parent", Role.Use)
 				.Arg("Callee", Role.Use)
 				.Arg("Arguments", Role.Use, Arity.Variadic);
@@ -1028,14 +1041,14 @@ namespace UnrealBuildTool
 				.Yields();
 
 			Inst("NewSemaphore")
-				.Arg("Dest", Role.UnifyDef);
+				.Arg("Dest", Role.ClobberDef);
 			Inst("WaitSemaphore")
 				.Arg("Source", Role.Use)
 				.Const("Count", "int32")
 				.Yields();
 
 			Inst("Call")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Callee", Role.Use)
 				.Arg("Arguments", Role.Use, Arity.Variadic)
 				.Arg("NamedArguments", Role.Immediate, Arity.Variadic, "VUniqueString")
@@ -1045,7 +1058,7 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("CallWithSelf")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Callee", Role.Use)
 				.Arg("Self", Role.Use)
 				.Arg("Arguments", Role.Use, Arity.Variadic)
@@ -1062,13 +1075,13 @@ namespace UnrealBuildTool
 			Inst("ResumeUnwind");
 
 			Inst("NewRef")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Domain", Role.Use, Arity.Optional);
 			Inst("NewPersistentOrSessionWeakMapRef")
-				.Arg("Dest", Role.UnifyDef);
+				.Arg("Dest", Role.ClobberDef);
 
 			Inst("RefGet")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Ref", Role.Use)
 				.CapturesReturnEffectToken()
 				.Suspends();
@@ -1087,36 +1100,36 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("RefCallDomain")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Ref", Role.Use)
 				.Arg("Argument", Role.Use)
 				.CapturesEffectTokens()
 				.Suspends();
 
 			Inst("Freeze")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Value", Role.Use)
 				.CapturesEffectTokens()
 				.Suspends();
 
 			Inst("FreezeIfAccessor")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Value", Role.Use)
 				.CapturesEffectTokens()
 				.Suspends();
 
 			Inst("Melt")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Value", Role.Use)
 				.Suspends();
 
 			Inst("Length")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Container", Role.Use)
 				.Suspends();
 
 			Inst("LengthWithEffects")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Container", Role.Use)
 				.CapturesEffectTokens()
 				.Suspends();
@@ -1144,23 +1157,23 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("NewArray")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Values", Role.Use, Arity.Variadic)
 				.Suspends();
 
 			Inst("NewMutableArray")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Values", Role.Use, Arity.Variadic)
 				.Suspends();
 
 			Inst("NewMutableArrayWithCapacity")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Size", Role.Use)
 				.Suspends();
 
 			// This is used by for loops to populate their resulting array.
 			Inst("ArrayAdd")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Container", Role.Use)
 				.Arg("ValueToAdd", Role.Use)
 				.Const("bTransactional", "bool")
@@ -1171,55 +1184,55 @@ namespace UnrealBuildTool
 			// call it on data structures before they become observable
 			// to user code.
 			Inst("InPlaceMakeImmutable")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Container", Role.Use)
 				.Suspends();
 
 			Inst("NewOption")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Value", Role.Use)
 				.Suspends();
 
 			Inst("NewUnionVariant")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Tag", Role.Use)
 				.Arg("Payload", Role.Use)
 				.Suspends();
 
 			Inst("GetUnionVariantPayload")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Source", Role.Use)
 				.Suspends();
 
 			Inst("GetUnionVariantTag")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Source", Role.Use)
 				.Suspends();
 
 			Inst("NewMap")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Keys", Role.Use, Arity.Variadic)
 				.Arg("Values", Role.Use, Arity.Variadic)
 				.Suspends();
 
 			Inst("MapKey")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Map", Role.Use)
 				.Arg("Index", Role.Use)
 				.Suspends();
 
 			Inst("MapValue")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Map", Role.Use)
 				.Arg("Index", Role.Use)
 				.Suspends();
 
 			Inst("NewClass")
-				.Arg("ClassDest", Role.UnifyDef)
-				.Arg("ScopeDest", Role.UnifyDef)
-				.Arg("ArchetypeDest", Role.UnifyDef)
-				.Arg("ConstructorDest", Role.UnifyDef)
-				.Arg("BlocksDest", Role.UnifyDef)
+				.Arg("ClassDest", Role.ClobberDef)
+				.Arg("ScopeDest", Role.ClobberDef)
+				.Arg("ArchetypeDest", Role.ClobberDef)
+				.Arg("ConstructorDest", Role.ClobberDef)
+				.Arg("BlocksDest", Role.ClobberDef)
 				.Arg("Package", Role.Immediate, Arity.Fixed, "VPackage")
 				.Arg("RelativePath", Role.Immediate, Arity.Fixed, "VArray")
 				.Arg("ClassName", Role.Immediate, Arity.Fixed, "VArray")
@@ -1251,7 +1264,7 @@ namespace UnrealBuildTool
 				.Arg("Object", Role.Use)
 				.Jump("OnDefaultSubObject");
 			Inst("BeginModule")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Package", Role.Use)
 				.Arg("ModuleName", Role.Immediate, Arity.Fixed, "VUniqueString");
 			Inst("EndModule")
@@ -1266,7 +1279,7 @@ namespace UnrealBuildTool
 			{
 				Inst(op)
 					.Cached("NewObject")
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("Archetype", Role.Use)
 					.Arg("Class", Role.Use)
 					.InlineCache("CachedEmergentType", "VEmergentType*")
@@ -1290,7 +1303,7 @@ namespace UnrealBuildTool
 			{
 				Inst(op)
 					.Cached(uncachedOp, kind.Length > 0 ? $"FLoadFieldCacheCase::EKind::{kind}" : "")
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("Object", Role.Use)
 					.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 					.InlineCache("Cache", "const VLoadFieldCacheEntry*")
@@ -1298,7 +1311,7 @@ namespace UnrealBuildTool
 			}
 
 			Inst("LoadFieldFromSuper")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Scope", Role.Use)
 				.Arg("Self", Role.Use)
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
@@ -1327,7 +1340,7 @@ namespace UnrealBuildTool
 				.CapturesReturnEffectToken()
 				.Suspends();
 			Inst("InitializeVar")
-				.Arg("TokenDest", Role.UnifyDef)
+				.Arg("TokenDest", Role.ClobberDef)
 				.Arg("Token", Role.Use)
 				.Arg("Object", Role.Use)
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
@@ -1358,40 +1371,40 @@ namespace UnrealBuildTool
 				.CapturesEffectTokens()
 				.Suspends();
 			Inst("UnwrapNativeConstructorWrapper")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Object", Role.Use)
 				.Suspends();
 			Inst("InitializerSelf")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Object", Role.Use)
 				.Suspends();
 
 			Inst("NewScope")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("ParentScope", Role.Use)
 				.Arg("Captures", Role.Use, Arity.Variadic)
 				.Suspends();
 
 			Inst("NewFunction")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Procedure", Role.Use)
 				.Arg("Self", Role.Use)
 				.Arg("ParentScope", Role.Use)
 				.Suspends();
 
 			Inst("LoadParentScope")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Scope", Role.Use)
 				.Suspends();
 
 			Inst("LoadCapture")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Scope", Role.Use)
 				.Const("Index", "uint32")
 				.Suspends();
 
 			Inst("BeginProfileBlock")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Suspends();
 			Inst("EndProfileBlock")
 				.Arg("WallTimeStart", Role.Use)
@@ -1404,7 +1417,7 @@ namespace UnrealBuildTool
 				.Arg("EndColumn", Role.Use)
 				.Suspends();
 			Inst("LoadConstructor")
-				.Arg("Dest", Role.UnifyDef)
+				.Arg("Dest", Role.ClobberDef)
 				.Arg("Class", Role.Use)
 				.Suspends();
 
@@ -1415,7 +1428,7 @@ namespace UnrealBuildTool
 			foreach (string op in comparisonOps)
 			{
 				Inst(op)
-					.Arg("Dest", Role.UnifyDef)
+					.Arg("Dest", Role.ClobberDef)
 					.Arg("LeftSource", Role.Use)
 					.Arg("RightSource", Role.Use)
 					.Suspends();
