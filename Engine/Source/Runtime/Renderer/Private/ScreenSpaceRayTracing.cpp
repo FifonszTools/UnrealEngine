@@ -36,7 +36,6 @@
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
 #include "ShaderParameterStruct.h"
-#include "ShowFlags.h"
 #include "Stats/Stats.h"
 #include "Substrate/Substrate.h"
 #include "SystemTextures.h"

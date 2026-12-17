@@ -35,7 +35,6 @@
 #include "ShaderParameterStruct.h"
 #include "ShaderPrintParameters.h"
 #include "ShadingEnergyConservation.h"
-#include "ShowFlags.h"
 #include "Stats/Stats.h"
 #include "Substrate/Substrate.h"
 #include "SubstrateVisualizationData.h"

@@ -78,7 +78,6 @@
 #include "SceneView.h"
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
-#include "ShowFlags.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
 #include "Stats/Stats.h"
 #include "StereoRendering.h"

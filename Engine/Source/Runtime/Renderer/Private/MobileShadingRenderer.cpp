@@ -142,7 +142,6 @@
 #include "ShaderParameterMacros.h"
 #include "ShaderPrint.h"
 #include "ShadingEnergyConservation.h"
-#include "ShowFlags.h"
 #include "SingleLayerWaterRendering.h"
 #include "SkyAtmosphereRendering.h"
 #include "Stats/Stats.h"

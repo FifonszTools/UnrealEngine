@@ -30,6 +30,7 @@
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
 #include "ShadingModelVisualization.h"
+#include "ShowFlags.h"
 #include "SkyAtmosphereVisualization.h"
 #include "SparseVolumeTextureStreamingVisualization.h"
 #include "StationaryLightOverlapVisualization.h"

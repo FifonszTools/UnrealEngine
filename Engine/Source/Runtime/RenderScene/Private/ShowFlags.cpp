@@ -211,7 +211,7 @@ bool DisableOnScreenDebugVisualizations(FEngineShowFlags& EngineShowFlags)
 	auto Disable = [&EngineShowFlags, &bAnyEnabled](uint32 Index)
 	{
 		bAnyEnabled |= EngineShowFlags.GetSingleFlag(Index);
-		EngineShowFlags.SetSingleFlag(Index, false);
+		EngineShowFlags.SetSingleFlag(Index, false /*bSet*/);
 	};
 
 	// Debug view modes.
@@ -273,9 +273,10 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 		// the lit view mode for it would only undo the caller's own show flags.
 		if (IsOnScreenDebugViewMode(ViewModeIndex))
 		{
-			ApplyViewMode(VMI_Lit, true, EngineShowFlags);
+			ApplyViewMode(VMI_Lit, true /*bPerspective*/, EngineShowFlags);
 			ViewModeIndex = VMI_Lit;
 		}
+
 		DisableOnScreenDebugVisualizations(EngineShowFlags);
 	}
 
@@ -337,9 +338,9 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 
 	{
 		static const auto ICVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.AlphaInvertPass"));
-		if (ICVar->GetValueOnGameThread())
+		if (ICVar && ICVar->GetValueOnGameThread())
 		{
-			EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetAlphaInvert(true); 
+			EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetAlphaInvert(true);
 		}
 	}
 
@@ -525,6 +526,7 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 		{
 			EngineShowFlags.AsMutable<FEditorShowFlags>().SetMeshEdges(true);
 		}
+
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
@@ -858,5 +860,6 @@ const TCHAR* GetViewModeName(EViewModeIndex ViewModeIndex)
 		case VMI_StreamingMeshLODDeficit:	return TEXT("StreamingMeshLODDeficit");
 		case VMI_StreamingMeshLODResidency:	return TEXT("StreamingMeshLODResidency");
 	}
+
 	return TEXT("");
 }

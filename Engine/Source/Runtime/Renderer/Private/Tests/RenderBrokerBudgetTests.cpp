@@ -12,7 +12,6 @@
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
 #include "SceneView.h"
-#include "ShowFlags.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRenderBrokerOfferBudgetTest, "System.Renderer.RenderResourceBudget.OfferPreservesUnbudgetedRequests",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)

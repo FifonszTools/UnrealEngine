@@ -56,7 +56,6 @@
 #include "ShaderParameterMacros.h"
 #include "ShaderParameterStruct.h"
 #include "ShaderPlatformCachedIniValue.h"
-#include "ShowFlags.h"
 #include "Substrate/Substrate.h"
 #include "SystemTextures.h"
 #include "TranslucencyPass.h"
