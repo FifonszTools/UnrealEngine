@@ -936,8 +936,8 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 				Sample.IntegratedSpecularValue *= CommonTerm;
 			}
 
-			Sample.SpecularPDF = PDF * Sample.SpecularPathProbability;
-			Sample.SpecularHazePDF = HazePDF * Sample.SpecularHazePathProbability;
+			Sample.SpecularPDF = PDF;
+			Sample.SpecularHazePDF = HazePDF;
 
 
 			////
@@ -1521,11 +1521,12 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 			const float SafeRoughness   = MakeRoughnessSafe(SLAB_ROUGHNESS(BSDFContext.BSDF));
 
 			// Pick diffuse/specular lobe
-			float TermPDF = Out.Term == SHADING_TERM_DIFFUSE ? 1 : 0;
+			float TermPDF = (InTermMask == SHADING_TERM_DIFFUSE) ? 1.0f : 0.0f;
 			Out.Term = InTermMask;
 			if (Out.Term == (SHADING_TERM_DIFFUSE | SHADING_TERM_SPECULAR))
 			{
 				// Use (main) specular lobe as a heuristic to pick select between specular/diffuse lobe
+				// TODO: include haziness in this decision?
 				const FBxDFEnergyTerms SpecEnergyTerms = ComputeGGXSpecEnergyTerms(SafeRoughness, BSDFContext.Context.NoV, F0, F90);
 
 				// Probability of picking diffuse lobe vs. specular lobe
@@ -1538,7 +1539,8 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 			float SpecularRoughness = SafeRoughness;
 			if (Out.Term == SHADING_TERM_SPECULAR && bHaziness)
 			{
-				FHaziness Haziness = UnpackHaziness(SLAB_HAZINESS(BSDFContext.BSDF));
+			    // TODO: add support for legacy clear-coat
+				const FHaziness Haziness = UnpackHaziness(SLAB_HAZINESS(BSDFContext.BSDF));
 				const float HazeWeight = Haziness.Weight;
 				const float HazeSafeRoughness = MakeRoughnessSafe(Haziness.Roughness);
 
@@ -1586,10 +1588,10 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 
 			if (InTermMask & SHADING_TERM_SPECULAR)
 			{
-				AddLobeWithMIS(Out.Weight, Out.PDF, Evaluate.SpecularPathValue / Evaluate.SpecularPDF, Evaluate.SpecularPDF, (1-TermPDF) * SpecularLobePDF);
+				AddLobeWithMIS(Out.Weight, Out.PDF, Evaluate.SpecularPathValue / Evaluate.SpecularPDF, Evaluate.SpecularPDF, (1 - TermPDF) * SpecularLobePDF);
 				if (bHaziness)
 				{
-					AddLobeWithMIS(Out.Weight, Out.PDF, Evaluate.SpecularHazePathValue / Evaluate.SpecularHazePDF, Evaluate.SpecularPDF, (1 - TermPDF) * (1-SpecularLobePDF));
+					AddLobeWithMIS(Out.Weight, Out.PDF, Evaluate.SpecularHazePathValue / Evaluate.SpecularHazePDF, Evaluate.SpecularHazePDF, (1 - TermPDF) * (1 - SpecularLobePDF));
 				}
 			}
 
@@ -1649,7 +1651,7 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 			const float SafeRoughness   = MakeRoughnessSafe(EYE_ROUGHNESS(BSDFContext.BSDF));
 
 			// Pick diffuse/specular lobe
-			float TermPDF = Out.Term == SHADING_TERM_DIFFUSE ? 1 : 0;
+			float TermPDF = (InTermMask == SHADING_TERM_DIFFUSE) ? 1.0f : 0.0f;
 			Out.Term = InTermMask;
 			if (Out.Term == (SHADING_TERM_DIFFUSE | SHADING_TERM_SPECULAR))
 			{
@@ -1709,7 +1711,7 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 			const float SafeRoughness						= MakeRoughnessSafe(TOON_ROUGHNESS(BSDFContext.BSDF));
 
 			// Pick diffuse/specular lobe
-			float TermPDF = Out.Term == SHADING_TERM_DIFFUSE ? 1 : 0;
+			float TermPDF = (InTermMask == SHADING_TERM_DIFFUSE) ? 1.0f : 0.0f;
 			Out.Term = InTermMask;
 			if (Out.Term == (SHADING_TERM_DIFFUSE | SHADING_TERM_SPECULAR))
 			{
