@@ -91,6 +91,15 @@
 // Sky does not write to depth and must not overwrite GBuffer
 #define MOBILE_USE_GBUFFER (MOBILE_DEFERRED_SHADING && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !(MATERIAL_SHADINGMODEL_SINGLELAYERWATER && MOBILE_SINGLELAYERWATER_FALLBACK) && !MATERIAL_IS_SKY))
 
+// Single layer water is either drawn as opaque and composited with the scene behind it, or blended over the scene as translucency (the fallback).
+// The fallback blends with the RGB water transmittance where dual source blending is available, otherwise with a grey transmittance through alpha blending.
+// Must be evaluated before the blending defines are cleared below
+#if MATERIAL_SHADINGMODEL_SINGLELAYERWATER && MOBILE_SINGLELAYERWATER_FALLBACK && MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING
+	#define MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE 1
+#else
+	#define MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE 0
+#endif
+
 // SUBSTRATE_ENABLED is 0 here for materials compiled as legacy, which render colored transmittance as plain translucency
 #if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT || (SUBSTRATE_ENABLED && SUBSTRATE_BLENDING_TRANSLUCENT_COLOREDTRANSMITTANCE)
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE 1
@@ -393,7 +402,7 @@ void Main(
 	, out HALF4_TYPE OutGBufferD : SV_Target4
 	#endif
 #else
-	#if MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING
+	#if MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_DUAL_SRC_BLENDING || MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE
 	, out HALF4_TYPE OutColor DUAL_SOURCE_BLENDING_SLOT(0) : SV_Target0
 	, out HALF4_TYPE OutColor1 DUAL_SOURCE_BLENDING_SLOT(1) : SV_Target1
 	#else
@@ -1212,6 +1221,9 @@ void Main(
 #endif
 
 #if MATERIAL_SHADINGMODEL_SINGLELAYERWATER
+#if MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE
+	half3 WaterSceneTransmittance = 1.0f;
+#endif
 	{
 		const bool bSeparateMainDirLightLuminance = false;
 		float3 SeparatedWaterMainDirLightLuminance = float3(0, 0, 0);
@@ -1254,6 +1266,10 @@ void Main(
 #if !MOBILE_SINGLELAYERWATER_FALLBACK
 		Opacity = 1.0f;
 #else
+		// Opacity is the coverage of the surface material on top of the water (foam, debris). The scene shows through the rest, attenuated by the water
+#if MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE
+		WaterSceneTransmittance = (1.0 - Opacity) * WaterLighting.WaterToSceneToLightTransmittance;
+#endif
 		Opacity = 1.0 - ((1.0 - Opacity) * dot(WaterLighting.WaterToSceneToLightTransmittance, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
 #endif
 #if MOBILE_EMULATION
@@ -1343,7 +1359,13 @@ void Main(
 			OutColor = half4(AdjustedDualBlendAdd, 0.0);
 			OutColor1 = half4(AdjustedDualBlendMul, 1.0);
 		#endif
-	// On mobile, water (an opaque material) is rendered as trnaslucent with forced premultiplied alpha blending (see MobileBasePass::SetTranslucentRenderState)
+	#elif MOBILE_SINGLELAYERWATER_COLOR_TRANSMITTANCE
+		// Scene color is already fogged, including the fog in front of the water. Blending keeps T of that in-scattering, so only (1 - T) is added here.
+		// Same as Fog.rgb * Opacity in the grey path below
+		OutColor = half4(Color * Fog.a + Fog.rgb * (1.0f - WaterSceneTransmittance), 0.0);
+		// Scene alpha is scaled by the grey transmittance, same as in the grey path below
+		OutColor1 = half4(WaterSceneTransmittance, 1.0f - Opacity);
+	// The single layer water fallback with a grey transmittance is blended with premultiplied alpha (see MobileBasePass::SetTranslucentRenderState)
 	#elif MATERIALBLENDING_ALPHACOMPOSITE || MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 		OutColor = half4(Color * Fog.a + Fog.rgb * Opacity, Opacity);
 	#elif MATERIALBLENDING_ALPHAHOLDOUT
