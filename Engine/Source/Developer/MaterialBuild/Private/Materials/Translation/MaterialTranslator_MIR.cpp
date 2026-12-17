@@ -31,6 +31,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialSourceTemplate.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
+#include "Materials/Translation/MaterialLayerTranslationPrivate.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialFrontend.h"
 #include "Materials/Translation/MaterialGraph.h"
@@ -93,6 +94,7 @@ static FMaterialModuleParams MakeMaterialModuleParams(const FTranslateMaterialPa
 		.bBreakLoopsPerOutput = bCompatibilityMode,
 		.bIsPreviewMaterial = Material->IsPreview(),
 		.bValidationMode = Params.bValidationMode,
+		.bForceMaterialLayerDispatch = Params.bForceMaterialLayerDispatch,
 		.TargetInsights = Params.TargetInsights,
 	};
 	Material->GatherCustomOutputExpressions(ModuleParams.CustomOutputExpressions);
@@ -1108,6 +1110,11 @@ static bool BuildMaterialModule(FTranslation& T)
 		return false;
 	}
 
+	if (!MaterialTranslation::Private::CheckMaterialLayerPaletteBuilt(T))
+	{
+		return false;
+	}
+
 	return EmitSetMaterialPropertyInstructions(T);
 }
 
@@ -1414,6 +1421,11 @@ static FString DescribeValueOrigin(const FMaterialInsights::FValueOriginInsight&
 			}
 			AppendExpressionDescription(Context->SubgraphExpression, Out);
 		}
+		else if (!Context->ScopeName.IsNone())
+		{
+			// A scope the translator declares, such as a layer of a material layer palette, has no expression declaring it.
+			Out.Appendf(TEXT("\"%s\"\n"), *Context->ScopeName.ToString());
+		}
 		else
 		{
 			Out.Append(TEXT("<null>\n"));
@@ -1481,12 +1493,16 @@ static bool AnalyzeMaterialModule(FTranslation& T)
 	const MIR::FModuleAnalysisParams AnalysisParams = MakeModuleAnalysisParams(T);
 
 	MIR::FModuleAnalysisResult Result;
-	if (!MIR::AnalyzeModule(AnalysisParams, Result))
+	const bool bAnalyzed = MIR::AnalyzeModule(AnalysisParams, Result);
+	if (bAnalyzed)
+	{
+		MaterialTranslation::RegisterMaterialUniforms(*T.Module, Result, T.Frontend);
+	}
+	MaterialTranslation::Private::CheckMaterialLayerPalette(T, bAnalyzed);
+	if (!bAnalyzed)
 	{
 		return false;
 	}
-
-	MaterialTranslation::RegisterMaterialUniforms(*T.Module, Result, T.Frontend);
 
 	CheckRootOutputs(T);
 	if (T.Frontend.HasErrors())
@@ -1507,7 +1523,7 @@ static bool AnalyzeMaterialModule(FTranslation& T)
 // Appends a "Called from: outer -> ... -> inner" trail tracing Subgraph back to root.
 static void AppendSubgraphCallstack(const FMaterialSubgraphContext* Subgraph, FString& OutString)
 {
-	if (!Subgraph || !Subgraph->SubgraphExpression)
+	if (!Subgraph || !MaterialTranslation::IsSubgraphCall(*Subgraph))
 	{
 		return;
 	}

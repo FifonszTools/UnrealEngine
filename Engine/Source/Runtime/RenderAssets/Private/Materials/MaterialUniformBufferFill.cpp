@@ -8,6 +8,7 @@
 #include "IndirectVirtualTextureDefinitions.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialHost.h"
+#include "Materials/MaterialLayerSlotTable.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialUniformBuffer.h"
@@ -613,6 +614,13 @@ RENDERASSETS_API void FillMaterialUniformBuffer(const FMaterialRenderContext& Co
 			{
 				const FUintVector4 PackedTableUniform = UE::Materials::GetMaterialHost().GetMaterialCacheTagUniformData(UniformTable.MaterialCacheTagStacks[SourceIndex].TagGuid);
 				Buffer.WriteWords(Offset, &PackedTableUniform, 4);
+				break;
+			}
+
+			case EMaterialUniformValue::MaterialLayerSlotTable:
+			{
+				const FUintVector4 EmptyVector(UE::MaterialLayers::EmptySlotWord, UE::MaterialLayers::EmptySlotWord, UE::MaterialLayers::EmptySlotWord, UE::MaterialLayers::EmptySlotWord);
+				Buffer.WriteWords(Offset, &EmptyVector, 4);
 				break;
 			}
 

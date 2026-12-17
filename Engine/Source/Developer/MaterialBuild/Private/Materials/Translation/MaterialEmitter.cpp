@@ -633,13 +633,13 @@ bool FMaterialEmitter::IsSubgraphInputConnected(int32 InputIndex) const
 		return false;
 	}
 	const FMaterialSubgraphContext::FInput& Input = Context->Inputs[InputIndex];
-	return Input.NestedScope || IsInputConnected(Input.Connection);
+	return Input.BoundValue || Input.NestedScope || IsInputConnected(Input.Connection);
 }
 
 const UMaterialFunctionInterface* FMaterialEmitter::GetSubgraphFunction() const
 {
 	const FMaterialSubgraphContext* Context = Graph->Current.Context;
-	return Context->SubgraphExpression ? Context->Function : nullptr;
+	return Context->Function;
 }
 
 MIR::EPrecisionFlags FMaterialEmitter::GetSubgraphOutputPrecision() const
@@ -3677,9 +3677,10 @@ bool FMaterialEmitter::IsStaticSwitchBranchDynamic(FName ParameterName, bool bDy
 		return true;
 	}
 
+	// The material forces its own switches dynamic, not the ones of a material layer (see ApplyParameterOverrides).
 	const UMaterial* Material = GetBaseMaterial();
 	const FStaticParameterSet* StaticParameters = GetStaticParameterSet();
-	if (!Material || !StaticParameters)
+	if (!Material || !StaticParameters || Graph->IsInScopeOwningStaticParameters())
 	{
 		return false;
 	}
@@ -3730,8 +3731,10 @@ void FMaterialEmitter::ApplyParameterOverrides(FName ParameterName, FMaterialPar
 		InOutMetadata.Value = DefaultValue;
 	}
 
+	// A material layer is final: its own static parameters are the ones its code is identified by, so a material
+	// parameter of the same name must not replace them.
 	const FStaticParameterSet* StaticParameters = GetStaticParameterSet();
-	if (!StaticParameters)
+	if (!StaticParameters || Graph->IsInScopeOwningStaticParameters())
 	{
 		return;
 	}

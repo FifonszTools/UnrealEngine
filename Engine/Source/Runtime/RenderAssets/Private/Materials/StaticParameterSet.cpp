@@ -80,6 +80,7 @@ FStaticParameterSet& FStaticParameterSet::operator=(const FStaticParameterSet& I
 		EditorOnly.MaterialLayers = InValue.EditorOnly.MaterialLayers;
 #endif
 	}
+	MaterialLayerPalette = InValue.MaterialLayerPalette;
 	return *this;
 }
 
@@ -200,6 +201,11 @@ void FStaticParameterSet::Validate(const FStaticParameterSetRuntimeData& Runtime
 bool FStaticParameterSet::operator==(const FStaticParameterSet& ReferenceSet) const
 {
 	if (bHasMaterialLayers != ReferenceSet.bHasMaterialLayers)
+	{
+		return false;
+	}
+
+	if (MaterialLayerPalette != ReferenceSet.MaterialLayerPalette)
 	{
 		return false;
 	}

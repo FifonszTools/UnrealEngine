@@ -79,6 +79,10 @@ namespace UE::MaterialTranslationTests
 		MaterialInterface.Reset(&Material);
 		Resource.SetMaterial(Material.GetMaterial(), Cast<UMaterialInstance>(&Material), ShaderPlatform, EMaterialQualityLevel::High);
 		Resource.GetStaticParameterSet(StaticParameters);
+		if (ModifyStaticParameters)
+		{
+			ModifyStaticParameters(StaticParameters);
+		}
 
 		FTranslateMaterialParams Params;
 		Params.Material = &Resource;
@@ -90,6 +94,7 @@ namespace UE::MaterialTranslationTests
 		Params.OutCompileErrors = &Errors;
 		Params.OutErrorExpressions = &ErrorExpressions;
 		Params.bForceDisableTranslationDDC = true;
+		Params.bForceMaterialLayerDispatch = bForceMaterialLayerDispatch;
 
 		const bool bSucceeded = MaterialTranslation::TranslateMaterialToMIR(Params, Module, CompilationOutput) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 		if (!bSucceeded && Errors.IsEmpty())

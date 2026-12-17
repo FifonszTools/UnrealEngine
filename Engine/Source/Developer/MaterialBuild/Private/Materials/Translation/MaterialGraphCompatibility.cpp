@@ -284,6 +284,13 @@ TOptional<MIR::FValue*> ReadMaterialAttributesInPrimitiveSocket(FMaterialGraph& 
 		return Value;
 	}
 
+	// A scope the translator declares is built whole, with no attribute slice to read and no attribute pin of the
+	// material to split up to, so the value stays as it is for its reader to handle, as in the Standard profile.
+	if (Graph.IsInTranslatorScope())
+	{
+		return Value;
+	}
+
 	int32 AttributeIndex = AttributePinIndex != INDEX_NONE ? AttributePinIndex : int32(Graph.Current.Variant) - 1;
 	if (AttributeIndex == INDEX_NONE)
 	{

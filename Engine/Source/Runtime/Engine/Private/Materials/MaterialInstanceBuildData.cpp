@@ -97,6 +97,12 @@ FMaterialInstanceParameterUpdateContext::FMaterialInstanceParameterUpdateContext
 	{
 		// If we ask to clear static parameters, simply avoid copying them
 		Flags &= ~EMaterialInstanceClearParameterFlag::Static;
+
+		// The material layer palette is not a parameter, callers that set every parameter again do not set it. It stays.
+		if (FMaterialLayerPalette const* OwnPalette = InInstance->GetOwnMaterialLayerPalette())
+		{
+			StaticParameters.MaterialLayerPalette = *OwnPalette;
+		}
 	}
 	else
 	{

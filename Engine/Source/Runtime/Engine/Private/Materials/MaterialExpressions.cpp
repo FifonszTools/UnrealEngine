@@ -54,7 +54,9 @@
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialInstanceSupport.h"
+#if WITH_EDITOR
 #include "Materials/MaterialLayerSignature.h"
+#endif // WITH_EDITOR
 #include "Materials/MaterialParameterCollection.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
@@ -4106,65 +4108,10 @@ UMaterialExpressionMaterialAttributeLayers::FBlendCallerMAInputs UMaterialExpres
 
 UMaterialExpressionMaterialAttributeLayers::FBlendCallerMAInputs UMaterialExpressionMaterialAttributeLayers::ResolveBlendCallerMAInputs(TArrayView<FFunctionExpressionInput> BlendFunctionInputs)
 {
+	const UE::MaterialLayers::FBlendPayloadInputs Inputs = UE::MaterialLayers::ResolveBlendPayloadInputs(BlendFunctionInputs);
 	FBlendCallerMAInputs Result;
-
-	// Bottom and Top carry the payload, MaterialAttributes or an aggregate. The read-only input is never one of them.
-	auto IsPayloadInput = [](FFunctionExpressionInput const& InInput)
-	{
-		UMaterialExpressionFunctionInput const* Expression = InInput.ExpressionInput;
-		if (!Expression || Expression->BlendInputRelevance == EBlendInputRelevance::ReadOnly)
-		{
-			return false;
-		}
-		return Expression->InputType == FunctionInput_MaterialAttributes || Expression->InputType == FunctionInput_Aggregate;
-	};
-
-	// Pass 1: explicit BlendInputRelevance tags.
-	for (FFunctionExpressionInput& Input : BlendFunctionInputs)
-	{
-		if (!IsPayloadInput(Input))
-		{
-			continue;
-		}
-		EBlendInputRelevance const Rel = Input.ExpressionInput->BlendInputRelevance;
-		if (!Result.Bottom && Rel == EBlendInputRelevance::Bottom)
-		{
-			Result.Bottom = &Input;
-		}
-		else if (!Result.Top && Rel == EBlendInputRelevance::Top)
-		{
-			Result.Top = &Input;
-		}
-	}
-
-	if (Result.Bottom && Result.Top)
-	{
-		return Result;
-	}
-
-	// Pass 2: positional fallback over payload inputs with General relevance.
-	for (FFunctionExpressionInput& Input : BlendFunctionInputs)
-	{
-		if (!IsPayloadInput(Input))
-		{
-			continue;
-		}
-		EBlendInputRelevance const Rel = Input.ExpressionInput->BlendInputRelevance;
-		if (Rel == EBlendInputRelevance::Bottom || Rel == EBlendInputRelevance::Top)
-		{
-			continue;
-		}
-		if (!Result.Bottom)
-		{
-			Result.Bottom = &Input;
-		}
-		else if (!Result.Top)
-		{
-			Result.Top = &Input;
-			return Result;
-		}
-	}
-
+	Result.Bottom = Inputs.Bottom;
+	Result.Top = Inputs.Top;
 	return Result;
 }
 

@@ -122,6 +122,70 @@ namespace UE::MaterialLayers
 		return nullptr;
 	}
 
+	FBlendPayloadInputs ResolveBlendPayloadInputs(TArrayView<FFunctionExpressionInput> InOutFunctionInputs)
+	{
+		FBlendPayloadInputs Result;
+
+		// Bottom and Top carry the payload, MaterialAttributes or an aggregate. The read-only input is never one of them.
+		auto IsPayloadInput = [](FFunctionExpressionInput const& InInput)
+		{
+			UMaterialExpressionFunctionInput const* Expression = InInput.ExpressionInput;
+			if (!Expression || Expression->BlendInputRelevance == EBlendInputRelevance::ReadOnly)
+			{
+				return false;
+			}
+			return Expression->InputType == FunctionInput_MaterialAttributes || Expression->InputType == FunctionInput_Aggregate;
+		};
+
+		// Pass 1: explicit BlendInputRelevance tags.
+		for (FFunctionExpressionInput& Input : InOutFunctionInputs)
+		{
+			if (!IsPayloadInput(Input))
+			{
+				continue;
+			}
+			EBlendInputRelevance const Rel = Input.ExpressionInput->BlendInputRelevance;
+			if (!Result.Bottom && Rel == EBlendInputRelevance::Bottom)
+			{
+				Result.Bottom = &Input;
+			}
+			else if (!Result.Top && Rel == EBlendInputRelevance::Top)
+			{
+				Result.Top = &Input;
+			}
+		}
+
+		if (Result.Bottom && Result.Top)
+		{
+			return Result;
+		}
+
+		// Pass 2: positional fallback over payload inputs with General relevance.
+		for (FFunctionExpressionInput& Input : InOutFunctionInputs)
+		{
+			if (!IsPayloadInput(Input))
+			{
+				continue;
+			}
+			EBlendInputRelevance const Rel = Input.ExpressionInput->BlendInputRelevance;
+			if (Rel == EBlendInputRelevance::Bottom || Rel == EBlendInputRelevance::Top)
+			{
+				continue;
+			}
+			if (!Result.Bottom)
+			{
+				Result.Bottom = &Input;
+			}
+			else if (!Result.Top)
+			{
+				Result.Top = &Input;
+				return Result;
+			}
+		}
+
+		return Result;
+	}
+
 	bool MatchesSignature(UMaterialFunctionInterface* InFunction, FLayerSignature const& InSignature, bool bInIsBlend, FText& OutError)
 	{
 		OutError = FText::GetEmpty();

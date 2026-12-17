@@ -2979,6 +2979,11 @@ void UMaterialInterface::GetStaticParameterValues(FStaticParameterSet& OutStatic
 		OutStaticParameters.EditorOnly.MaterialLayers = MoveTemp(MaterialLayers.EditorOnly);
 	}
 
+	// Only the palette the instance itself declares, parents do not hand theirs down.
+	UMaterialInstance const* PaletteInstance = Cast<UMaterialInstance>(this);
+	FMaterialLayerPalette const* OwnPalette = PaletteInstance ? PaletteInstance->GetOwnMaterialLayerPalette() : nullptr;
+	OutStaticParameters.MaterialLayerPalette = OwnPalette ? *OwnPalette : FMaterialLayerPalette();
+
 #if WITH_EDITOR
 	OutStaticParameters.Validate();
 
@@ -3082,6 +3087,12 @@ bool UMaterialInstance::IterateDependentFunctions(TFunctionRef<bool(UMaterialFun
 				}
 			}
 		}
+	}
+
+	// An edit of a palette entry or of a function it calls must recompile this instance.
+	if (!StaticParametersRuntime.MaterialLayerPalette.IterateDependentFunctions(Predicate))
+	{
+		return false;
 	}
 
 	return Parent ? Parent->IterateDependentFunctions(Predicate) : true;
@@ -4380,6 +4391,9 @@ void UMaterialInstance::PostLoad()
 			}
 		}
 	}
+
+	// And the entries of its material layer palette
+	StaticParametersRuntime.MaterialLayerPalette.ConditionalPostLoadEntries();
 
 #if WITH_EDITOR
 	{

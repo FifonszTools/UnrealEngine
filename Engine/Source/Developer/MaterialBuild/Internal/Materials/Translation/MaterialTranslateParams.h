@@ -68,6 +68,10 @@ struct FTranslateMaterialParams
 	// Forces the translation DDC off for this call.
 	bool bForceDisableTranslationDDC = false;
 
+	// Translates the material layer palette of the material whether the shader platform can run it or not.
+	// Only used for tests.
+	bool bForceMaterialLayerDispatch = false;
+
 	// Runs the legacy compatibility pass even when the material has no unsaved edits. Set by data validation.
 	bool bForceLegacyCompatibilityValidation = false;
 

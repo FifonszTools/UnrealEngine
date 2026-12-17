@@ -66,6 +66,13 @@ namespace UE::MaterialTranslationTests
 
 		// Optional settings, read by Translate.
 		UMaterialExpression* PreviewExpression = nullptr;
+
+		// Translates the material layer palette of the material whether the shader platform can run it or not.
+		bool bForceMaterialLayerDispatch = false;
+
+		// Changes the static parameters the material is translated with, once they are read from the material.
+		TFunction<void(FStaticParameterSet&)> ModifyStaticParameters;
+
 		FMaterialInsights* Insights = nullptr;
 
 		// The translated material, kept alive as long as Resource refers to it.

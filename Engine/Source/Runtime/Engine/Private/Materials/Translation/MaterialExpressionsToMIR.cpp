@@ -61,6 +61,7 @@
 #include "Materials/MaterialExpressionCrossProduct.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionDynamicLayers.h"
 #include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
@@ -201,6 +202,7 @@
 #include "Materials/Translation/VirtualTextureTranslation.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialGraph.h"
+#include "Materials/Translation/MaterialLayerTranslation.h"
 #include "MaterialShared.h"
 #include "MIR/MIRModule.h"
 #include "MIR/MIRExtern.h"
@@ -311,7 +313,7 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 {
 	// The layer stack belongs to the material: inside a material function, the Input and ReadOnly pins would not read
 	// what the function is called with.
-	if (Em.GetSubgraphExpression())
+	if (Em.GetSubgraphExpression() || Em.GetSubgraphFunction())
 	{
 		UE_MIR_ERROR(Em, TEXT("MaterialAttributeLayers: Layer expressions cannot be used within a material function."));
 	}
@@ -466,6 +468,68 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 	Declaration.OutputNestedScopes = MakeArrayView(&TerminalScope, 1);
 	Declaration.NestedScopes = NestedDeclarations;
 	Em.Subgraph(Declaration);
+}
+
+void UMaterialExpressionDynamicLayers::Build(FMaterialEmitter& Em)
+{
+	// The stack belongs to the material: inside a material function, the pins would not read what the function is
+	// called with, and a layer cannot stack layers.
+	if (Em.GetSubgraphExpression() || Em.GetSubgraphFunction())
+	{
+		UE_MIR_ERROR(Em, TEXT("Dynamic Layers: the expression cannot be used within a material function."));
+	}
+
+	// Record the expression before checking compatibility mode or reading inputs, so the post-build palette check knows
+	// the material has a Dynamic Layers expression even if this build reports an error or defers.
+	if (!MaterialTranslation::RegisterDynamicLayersExpression(Em, *this))
+	{
+		UE_MIR_ERROR(Em, TEXT("The material has more than one Dynamic Layers expression. Only one is allowed."));
+	}
+
+	// A layer is translated on its own with the Standard profile, and its body here must read its uniforms the same way.
+	if (Em.IsCompatibilityMode())
+	{
+		UE_MIR_ERROR(Em, TEXT("Materials with a Dynamic Layers expression require the Standard translator profile."));
+	}
+
+	MIR::FAggregate const* MIRPayloadAggregate = Em.GetMaterialAttributesAggregate();
+	const bool bIsMaterialAttributesPayload = !PayloadAggregate || PayloadAggregate == MaterialAttributesAggregate::Get();
+	if (!bIsMaterialAttributesPayload)
+	{
+		MIR::FValueRef Error;
+		MIRPayloadAggregate = Em.DeclareMaterialAggregate(PayloadAggregate, Error);
+		UE_MIR_CHECK(Em, Error);
+	}
+
+	MIR::FValueRef InputValue = Em.TryInput(&Input);
+	UE_MIR_CHECK(Em, InputValue);
+	if (InputValue)
+	{
+		InputValue = Em.CheckIsAggregate(InputValue, MIRPayloadAggregate);
+	}
+	else
+	{
+		InputValue = bIsMaterialAttributesPayload ? Em.DefaultMaterialAttributes() : Em.Aggregate(MIRPayloadAggregate);
+	}
+	UE_MIR_CHECK(Em, InputValue);
+
+	MIR::FAggregate const* MIRReadOnlyAggregate = nullptr;
+	MIR::FValueRef ReadOnlyValue;
+	if (ReadOnlyAggregate)
+	{
+		MIR::FValueRef Error;
+		MIRReadOnlyAggregate = Em.DeclareMaterialAggregate(ReadOnlyAggregate, Error);
+		UE_MIR_CHECK(Em, Error);
+
+		ReadOnlyValue = Em.TryInput(&ReadOnly);
+		UE_MIR_CHECK(Em, ReadOnlyValue);
+		ReadOnlyValue = ReadOnlyValue ? Em.CheckIsAggregate(ReadOnlyValue, MIRReadOnlyAggregate) : Em.Aggregate(MIRReadOnlyAggregate);
+		UE_MIR_CHECK(Em, ReadOnlyValue);
+	}
+
+	const MIR::FValueRef Stacked = MaterialTranslation::EmitMaterialLayerDispatch(Em, GetSignature(), MIRPayloadAggregate, InputValue, ReadOnlyValue, MIRReadOnlyAggregate);
+	UE_MIR_CHECK(Em, Stacked);
+	Em.Output(0, Stacked ? Stacked : InputValue);
 }
 
 void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)

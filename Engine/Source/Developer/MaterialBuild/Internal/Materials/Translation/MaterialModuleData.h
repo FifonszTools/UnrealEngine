@@ -99,6 +99,9 @@ struct FMaterialModuleParams
 	// Type-checks all quality branches instead of only the selected quality level.
 	bool bValidationMode = false;
 
+	// Translates the material layer palette of the material whether the shader platform can run it or not.
+	bool bForceMaterialLayerDispatch = false;
+
 	// Custom output expressions to build into the module.
 	TArray<UMaterialExpressionCustomOutput*> CustomOutputExpressions;
 

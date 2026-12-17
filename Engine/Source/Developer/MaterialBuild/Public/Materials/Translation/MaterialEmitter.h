@@ -92,6 +92,9 @@ enum class EMaterialUniformSourceKind : uint8
 
 	// One of the uniforms the renderer packs for a material cache field.
 	MaterialCacheField,
+
+	// One of the vectors of the material layer slot table of the material.
+	MaterialLayerSlotTable,
 };
 
 // Whether a material output is computed per-vertex or per-pixel.
@@ -445,12 +448,12 @@ public:
 	int32 FindSubgraphInput(const UMaterialExpression* Reader) const;
 
 	// Whether the input of the current subgraph scope at the given index has something connected: a connection that
-	// leads to an expression, or a nested scope.
+	// leads to an expression, a nested scope, or a bound value.
 	bool IsSubgraphInputConnected(int32 InputIndex) const;
 
 	// Returns the material function the current subgraph scope was declared for, null at root level and in a scope
 	// declared without one.
-	const UMaterialFunctionInterface* GetSubgraphFunction() const;
+	UE_API const UMaterialFunctionInterface* GetSubgraphFunction() const;
 
 	// Returns the precision requested for the values the function outputs of the current subgraph scope produce. For a
 	// material function call this is the precision set on the call.
@@ -989,6 +992,12 @@ public:
 
 	// Sets the expression graph inputs, outputs and subgraph scopes resolve against, null when none is being built.
 	UE_API void SetGraph(FMaterialGraph* InGraph);
+
+	// Returns the expression graph currently being built, null when none is being built.
+	FMaterialGraph* GetGraph() const { return Graph; }
+
+	// Returns the settings the module is translated with, see Initialize().
+	const FMaterialModuleParams& GetModuleParams() const { return *ModuleParams; }
 
 	/*---------------------------------- Error handling --------------------------------*/
 

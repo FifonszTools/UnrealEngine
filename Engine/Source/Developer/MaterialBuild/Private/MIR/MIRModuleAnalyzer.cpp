@@ -2731,9 +2731,9 @@ struct MIR::Internal::FModuleAnalyzer
 		}
 
 		// Entry points are tracked in 64 bit masks.
-		if (Module->GetNumEntryPoints() > 64)
+		if (Module->GetNumEntryPoints() > MaxEntryPoints)
 		{
-			ReportError(nullptr, FString::Printf(TEXT("The module has %d entry points, more than the 64 supported."), Module->GetNumEntryPoints()));
+			ReportError(nullptr, FString::Printf(TEXT("The module has %d entry points, more than the %d supported."), Module->GetNumEntryPoints(), MaxEntryPoints));
 			return false;
 		}
 

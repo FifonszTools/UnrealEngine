@@ -258,7 +258,7 @@ static constexpr EShaderPlatform LayerTestShaderPlatform = SP_PCD3D_SM6;
 // Emits a float4 value of the root or of the body of the layer function.
 using FLayerTestBuildFunction = TFunction<MIR::FValueRef(FMaterialEmitter&)>;
 
-// Adds a test output that builds the material layer "float4 L(int Slot)", the compute graph function returning what
+// Adds a test output that builds the material layer "float4 L(int Buffer)", the compute graph function returning what
 // InBuildBody emits, and outputs L(0) from the compute stage only.
 static void BuildMaterialWithLayer(UMaterial& InOutMaterial, FLayerTestBuildFunction InBuildBody)
 {
@@ -791,7 +791,7 @@ bool FMaterialLayerTranslationReadsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-// The table data of a layer prints its reads as dynamic layer accessor calls on the Slot parameter of the graph function they are in.
+// The table data of a layer prints its reads as dynamic layer accessor calls on the Buffer parameter of the graph function they are in.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialLayerTranslationLoweringTest, "System.Engine.Materials.LayerTranslation.Lowering", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMaterialLayerTranslationLoweringTest::RunTest(const FString& Parameters)
@@ -836,11 +836,11 @@ bool FMaterialLayerTranslationLoweringTest::RunTest(const FString& Parameters)
 	UTEST_TRUE("the body is printed", BodyStart != INDEX_NONE && BodyEnd != INDEX_NONE);
 	const FString BodyText = Functions.Mid(BodyStart, BodyEnd - BodyStart);
 
-	UTEST_TRUE("inout context", Functions.Contains(TEXT("C1_L(inout FMaterialPixelParameters Parameters, int Slot)")));
-	UTEST_TRUE("numeric through DL_Load", Functions.Contains(TEXT("DL_Load(Slot, 0)")));
-	UTEST_TRUE("double through DL_Load", Functions.Contains(TEXT("MakeDFVector3(DL_Load(Slot, ")));
-	UTEST_TRUE("bool through DL_Load", Functions.Contains(TEXT("UnpackUniform_bool(asuint(DL_Load(Slot, ")));
-	UTEST_TRUE("texture", Functions.Contains(TEXT("DL_Texture2D(Slot, 0)")) && Functions.Contains(TEXT("DL_Texture2DSampler(Slot, 0)")));
+	UTEST_TRUE("inout context", Functions.Contains(TEXT("C1_L(inout FMaterialPixelParameters Parameters, int Buffer)")));
+	UTEST_TRUE("numeric through DL_Load", Functions.Contains(TEXT("DL_Load(Buffer, 0)")));
+	UTEST_TRUE("double through DL_Load", Functions.Contains(TEXT("MakeDFVector3(DL_Load(Buffer, ")));
+	UTEST_TRUE("bool through DL_Load", Functions.Contains(TEXT("UnpackUniform_bool(asuint(DL_Load(Buffer, ")));
+	UTEST_TRUE("texture", Functions.Contains(TEXT("DL_Texture2D(Buffer, 0)")) && Functions.Contains(TEXT("DL_Texture2DSampler(Buffer, 0)")));
 	UTEST_FALSE("no material buffer read in the body", BodyText.Contains(MaterialTranslation::GetMaterialUBName(MIR::Stage_Compute)));
 	UTEST_FALSE("no half region", Functions.Contains(TEXT("PreshaderHalf")));
 
@@ -854,7 +854,7 @@ bool FMaterialLayerTranslationLoweringTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-// A material layer cannot declare graph functions, their code would have no Slot parameter to select the layer with.
+// A material layer cannot declare graph functions, their code would have no Buffer parameter to read the layer buffer with.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialLayerTranslationGraphFunctionInLayerTest, "System.Engine.Materials.LayerTranslation.GraphFunctionInLayer", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMaterialLayerTranslationGraphFunctionInLayerTest::RunTest(const FString& Parameters)
@@ -886,7 +886,7 @@ bool FMaterialLayerTranslationGraphFunctionInLayerTest::RunTest(const FString& P
 	return true;
 }
 
-// Material layers do not nest, and the name of the Slot parameter is reserved whatever its case.
+// Material layers do not nest, and the name of the Buffer parameter is reserved whatever its case.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialLayerTranslationLayerApiErrorsTest, "System.Engine.Materials.LayerTranslation.LayerApiErrors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMaterialLayerTranslationLayerApiErrorsTest::RunTest(const FString& Parameters)
@@ -917,13 +917,13 @@ bool FMaterialLayerTranslationLayerApiErrorsTest::RunTest(const FString& Paramet
 		FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 		{
 			const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
-			const MIR::FFunctionParameter Parameters[] = { { .Name = FName(TEXT("slot")), .Type = Float4 } };
+			const MIR::FFunctionParameter Parameters[] = { { .Name = FName(TEXT("buffer")), .Type = Float4 } };
 			(void)MaterialTranslation::BeginMaterialLayer(Em, TEXTVIEW("L"), Float4, Parameters);
 		});
 
 		FTranslation Translation{ LayerTestShaderPlatform };
 		UTEST_FALSE("Reserved name, the material fails to translate", Translation.Translate(*Material));
-		UTEST_TRUE("Reserved name, the parameter is reported", Translation.HasError(TEXT("the name is reserved for its slot")));
+		UTEST_TRUE("Reserved name, the parameter is reported", Translation.HasError(TEXT("the name is reserved for its buffer index")));
 	}
 	return true;
 }

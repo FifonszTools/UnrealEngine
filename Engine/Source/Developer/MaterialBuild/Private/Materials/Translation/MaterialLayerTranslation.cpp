@@ -5,6 +5,8 @@
 
 #if WITH_EDITOR
 
+#include "Materials/Translation/MaterialLayerTranslationPrivate.h"
+
 #include "DataDrivenShaderPlatformInfo.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -12,7 +14,10 @@
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialFunctionInterface.h"
+#include "Materials/MaterialLayerSignature.h"
+#include "Materials/MaterialLayerSlotTable.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialModuleData.h"
@@ -30,12 +35,12 @@
 namespace MaterialTranslation::Private
 {
 
-// The name of the int parameter the graph function of a material layer selects its layer with. Reads of the uniforms
-// of the layer are printed as dynamic layer accessor calls on it.
-static constexpr TCHAR const* MaterialLayerSlotParameterName = TEXT("Slot");
+// The name of the int parameter of the graph function of a material layer holding the bindless index of the layer buffer
+// the layer reads its uniforms from. Reads of the uniforms of the layer are printed as dynamic layer accessor calls on it.
+static constexpr TCHAR const* MaterialLayerBufferParameterName = TEXT("Buffer");
 
 // The table data of a material layer: owns its uniform table and its texture index space, and prints reads as dynamic
-// layer accessor calls on the Slot parameter of the enclosing graph function, for instance "DL_Load(Slot, 3)".
+// layer accessor calls on the Buffer parameter of the enclosing graph function, for instance "DL_Load(Buffer, 3)".
 // The table of a layer has no half precision regions.
 class FMaterialLayerUniformTableData final : public FMaterialUniformTableData
 {
@@ -46,36 +51,39 @@ public:
 		OwnedReferencedTextures.Emplace();
 	}
 
-	// "DL_Load(Slot, 3)". The region must be the full one.
+	// "DL_Load(Buffer, 3)". The region must be the full one.
 	virtual void AppendPreshaderSlotHLSL(FString& OutHLSL, MIR::EStage InStage, EMaterialPreshaderRegion InRegion, uint32 InSlotIndex) const override;
 
-	// "DL_Texture2D(Slot, 0)".
+	// "DL_Texture2D(Buffer, 0)".
 	virtual void AppendTextureHLSL(FString& OutHLSL, MIR::EStage InStage, FStringView InTypeName, int32 InUniformIndex) const override;
 
-	// "DL_Texture2DSampler(Slot, 0)".
+	// "DL_Texture2DSampler(Buffer, 0)".
 	virtual void AppendTextureSamplerHLSL(FString& OutHLSL, MIR::EStage InStage, FStringView InTypeName, int32 InUniformIndex) const override;
 
-	// "DL_TextureCollection(Slot, 0)".
+	// "DL_TextureCollection(Buffer, 0)".
 	virtual void AppendTextureCollectionHLSL(FString& OutHLSL, MIR::EStage InStage, int32 InUniformIndex) const override;
 
-	// "DL_VTPhysical(Slot, 0)", "DL_VTPhysicalSampler(Slot, 0)", "DL_VTPageTable0(Slot, 0)", "DL_VTPageTable1(Slot, 0)",
-	// "DL_VTPageTableIndirection(Slot, 0)", "DL_VTCollection(Slot, 0)", "DL_SVTPageTable(Slot, 0)" and so on, see
+	// "DL_VTPhysical(Buffer, 0)", "DL_VTPhysicalSampler(Buffer, 0)", "DL_VTPageTable0(Buffer, 0)", "DL_VTPageTable1(Buffer, 0)",
+	// "DL_VTPageTableIndirection(Buffer, 0)", "DL_VTCollection(Buffer, 0)", "DL_SVTPageTable(Buffer, 0)" and so on, see
 	// EMaterialTableResource.
 	virtual void AppendResourceHLSL(FString& OutHLSL, MIR::EStage InStage, EMaterialTableResource InResource, int32 InIndex) const override;
+
+	// The dynamic layer accessors.
+	virtual TCHAR const* GetShaderIncludePath() const override { return UE::MaterialLayers::AccessorShaderFilePath; }
 };
 
-// Appends "DL_<InName><InSuffix>(Slot, " for the dynamic layer accessor named by InName and InSuffix.
+// Appends "DL_<InName><InSuffix>(Buffer, " for the dynamic layer accessor named by InName and InSuffix.
 static void AppendLayerAccessorHLSL(FString& OutHLSL, FStringView InName, FStringView InSuffix = FStringView())
 {
 	OutHLSL += TEXTVIEW("DL_");
 	OutHLSL += InName;
 	OutHLSL += InSuffix;
 	OutHLSL += TEXTVIEW("(");
-	OutHLSL += MaterialLayerSlotParameterName;
+	OutHLSL += MaterialLayerBufferParameterName;
 	OutHLSL += TEXTVIEW(", ");
 }
 
-// Appends "DL_<InName>(Slot, <InIndex>)".
+// Appends "DL_<InName>(Buffer, <InIndex>)".
 static void AppendLayerIndexedAccessorHLSL(FString& OutHLSL, FStringView InName, int32 InIndex)
 {
 	AppendLayerAccessorHLSL(OutHLSL, InName);
@@ -176,19 +184,19 @@ MIR::FFunction* MaterialTranslation::BeginMaterialLayer(FMaterialEmitter& InOutE
 		return nullptr;
 	}
 
-	// The reads of the uniforms of the layer are printed on its Slot parameter.
+	// The reads of the uniforms of the layer are printed on its Buffer parameter.
 	MIR::FFunctionGraphDesc Desc;
 	Desc.Name = InName;
 	Desc.ReturnType = InReturnType;
 	Desc.BodyStage = MIR::Stage_Compute;
-	const FName SlotName(MaterialLayerSlotParameterName);
-	Desc.PushInputOnlyParameter(SlotName, MIR::FType::MakeIntScalar());
+	const FName BufferName(MaterialLayerBufferParameterName);
+	Desc.PushInputOnlyParameter(BufferName, MIR::FType::MakeIntScalar());
 	for (MIR::FFunctionParameter const& Parameter : InParameters)
 	{
 		// Compared ignoring case, so that no parameter of the layer can be mistaken for its selector.
-		if (Parameter.Name == SlotName)
+		if (Parameter.Name == BufferName)
 		{
-			InOutEm.ReportImmediateError(FString::Printf(TEXT("Material layer '%.*s' cannot have a parameter named '%s', the name is reserved for its slot."), InName.Len(), InName.GetData(), MaterialLayerSlotParameterName));
+			InOutEm.ReportImmediateError(FString::Printf(TEXT("Material layer '%.*s' cannot have a parameter named '%s', the name is reserved for its buffer index."), InName.Len(), InName.GetData(), MaterialLayerBufferParameterName));
 			return nullptr;
 		}
 		if (!Desc.PushInputOnlyParameter(Parameter.Name, Parameter.Type))
@@ -232,7 +240,7 @@ bool MaterialTranslation::EndMaterialLayer(FMaterialEmitter& InOutEm, MIR::FFunc
 
 	bool bReturned = InReturnValue && !InReturnValue.IsPoison() && InOutEm.EndFunctionGraph(InLayer, InReturnValue);
 
-	// The reads of the uniforms of the layer select it with the Slot parameter of the layer, which a graph function
+	// The reads of the uniforms of the layer select it with the Buffer parameter of the layer, which a graph function
 	// declared inside the layer does not have. Graph functions are added to the module in the order they are begun.
 	MIR::FModule& Module = InOutEm.GetModule();
 	if (Module.GetFunctionGraphs().Last() != &Layer)
@@ -250,11 +258,12 @@ namespace MaterialTranslation::Private
 
 // Returns the settings the module of a layer root is generated with: the translation target of InParams, and the
 // settings of the default surface material for what expressions read from the material being translated. A layer is
-// translated the same way whatever material it ends up in, so no material of the caller takes part.
+// translated the same way whatever material it ends up in, so no material of the caller takes part. It always uses the
+// Standard profile, the only one a material with a Dynamic Layers expression translates with (see
+// BuildMaterialLayerPalette), so that its body reads its uniforms the same way in the material.
 static FMaterialModuleParams MakeLayerModuleParams(FTranslateMaterialLayerParams const& InParams)
 {
 	UMaterial* const SettingsMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
-	const bool bCompatibilityMode = SettingsMaterial->GetTranslatorProfile() == EMaterialTranslatorProfile::Compatibility;
 
 	return {
 		.MaterialInterface = SettingsMaterial,
@@ -266,67 +275,9 @@ static FMaterialModuleParams MakeLayerModuleParams(FTranslateMaterialLayerParams
 		.MaterialDomain = SettingsMaterial->MaterialDomain,
 		.ShadingModels = SettingsMaterial->GetShadingModels(),
 		.bIsShadingModelFromMaterialExpression = SettingsMaterial->IsShadingModelFromMaterialExpression(),
-		.bCompatibilityMode = bCompatibilityMode,
-		.bBreakLoopsPerOutput = bCompatibilityMode,
+		.bCompatibilityMode = false,
+		.bBreakLoopsPerOutput = false,
 	};
-}
-
-// Crawls the expression graph of the layer root from its output, calling Build() on each expression, and returns the
-// MaterialAttributes value it produces. A poison value is returned as is, it carries its own deferred error.
-// Returns null after reporting an error.
-static MIR::FValue* BuildLayerAttributes(FTranslation& InOutT, UMaterialFunctionInterface& InLayerRoot, FExpressionInput& OutLayerRootInput)
-{
-	TArray<FFunctionExpressionInput> FunctionInputs;
-	TArray<FFunctionExpressionOutput> FunctionOutputs;
-	InLayerRoot.GetInputsAndOutputs(FunctionInputs, FunctionOutputs);
-	if (FunctionOutputs.Num() != 1)
-	{
-		InOutT.Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' must have exactly one output (it has %d)."), *InLayerRoot.GetName(), FunctionOutputs.Num()));
-		return nullptr;
-	}
-
-	// A function output expression has a single bypass output.
-	OutLayerRootInput.Connect(0, FunctionOutputs[0].ExpressionOutput.Get());
-
-	// Like the material outputs, the root output is requested again after each drain of the build stack, as subgraphs
-	// declared meanwhile change how it resolves.
-	InOutT.Graph->ResetToRootScope();
-	TOptional<MIR::FValue*> RootValue = InOutT.Graph->RequestInputValue(&OutLayerRootInput);
-	do
-	{
-		BuildExpressionStack(InOutT);
-		InOutT.Graph->ResetToRootScope();
-		RootValue = InOutT.Graph->RequestInputValue(&OutLayerRootInput);
-	}
-	while (!InOutT.Frontend.HasErrors() && !InOutT.Graph->ExpressionStack.IsEmpty());
-
-	if (InOutT.Frontend.HasErrors())
-	{
-		return nullptr;
-	}
-
-	// The Material Cache tag and field stacks, and the outputs its write nodes defer, belong to the material being
-	// rendered, a palette has no way to merge them across layers yet.
-	if (MaterialTranslation::GetTextureKindTranslator().UsesMaterialCache(*InOutT.Module))
-	{
-		InOutT.Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' uses the Material Cache, which layers do not support."), *InLayerRoot.GetName()));
-		return nullptr;
-	}
-
-	MIR::FValue* const MaterialAttributesValue = RootValue.Get(nullptr);
-	if (!MaterialAttributesValue)
-	{
-		InOutT.Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' has no value connected to its output."), *InLayerRoot.GetName()));
-		return nullptr;
-	}
-
-	if (!MaterialAttributesValue->Type.IsPoison() && !InOutT.Emitter.IsMaterialAttributes(MaterialAttributesValue->Type))
-	{
-		InOutT.Frontend.AddError(nullptr, FString::Printf(TEXT("The output of layer root '%s' is not a MaterialAttributes value (it is a '%s' instead)."), *InLayerRoot.GetName(), *MaterialAttributesValue->Type.GetSpelling()));
-		return nullptr;
-	}
-
-	return MaterialAttributesValue;
 }
 
 // Returns whether the palette of one outputs the attribute of a material property. The front material is built from the
@@ -363,16 +314,292 @@ static MIR::FValueRef MakeLayerReturnValue(FMaterialEmitter& InOutEm, MIR::FValu
 	return InOutEm.Aggregate(Aggregate, InAttributes, ZeroedAttributes);
 }
 
-// Builds the IR graph implementing a layer as a palette of one. The layer root is built as the body of the compute
-// stage graph function "MaterialLayer(int Slot)", returning the MaterialAttributes value it produces.
-// The root calls it with Slot 0 and outputs each attribute of the result from the compute stage. Unlike a
-// material, a layer has no property pins, no Substrate tree and no custom outputs, and nothing the host material would
-// add to its outputs. OutLayerTableData is the layer table data. OutLayerBody is the body of the layer function, or null
-// when the layer attributes are a poison value and no body was completed. Returns whether the module is still valid.
-static bool BuildLayerModule(FTranslation& T, UMaterialFunctionInterface& InLayerRoot, FExpressionInput& OutLayerRootInput, FMaterialUniformTableData*& OutLayerTableData, MIR::FFunctionGraph const*& OutLayerBody)
+// Builds the expressions on InOutGraph's build stack until it is empty.
+static void DrainExpressionStack(FMaterialEmitter& InOutEm, FMaterialGraph& InOutGraph)
 {
-	OutLayerBody = nullptr;
+	while (!InOutGraph.ExpressionStack.IsEmpty())
+	{
+		FMemMark MemMark{ FMemStack::Get() };
+		if (UMaterialExpression* const Expression = InOutGraph.BeginTopExpression())
+		{
+			Expression->Build(InOutEm);
+			InOutGraph.EndTopExpression();
+		}
+	}
+}
 
+bool BuildMaterialLayerBody(FMaterialEmitter& InOutEm, UMaterialFunctionInterface& InLayerRoot, FStringView InName, FMaterialLayerBody& OutBody)
+{
+	FMaterialGraph* const Graph = InOutEm.GetGraph();
+	check(Graph && Graph->Frontend);
+	FMaterialFrontend& Frontend = *Graph->Frontend;
+	FMaterialModuleData& ModuleData = FMaterialModuleData::Get(InOutEm.GetModule());
+	const FString LayerRootName = InLayerRoot.GetName();
+
+	TArray<FFunctionExpressionInput> FunctionInputs;
+	TArray<FFunctionExpressionOutput> FunctionOutputs;
+	InLayerRoot.GetInputsAndOutputs(FunctionInputs, FunctionOutputs);
+	if (FunctionOutputs.Num() != 1)
+	{
+		Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' must have exactly one output (it has %d)."), *LayerRootName, FunctionOutputs.Num()));
+		return false;
+	}
+
+	// The inputs the material passes a value to. A layer reads the payload, a blend the bottom and top ones, and either
+	// can read the read-only value.
+	OutBody.bIsBlend = InLayerRoot.GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend;
+	FFunctionExpressionInput const* PayloadInputs[2] = {};
+	TCHAR const* PayloadNames[2] = {};
+	int32 NumPayloads = 0;
+	if (OutBody.bIsBlend)
+	{
+		const UE::MaterialLayers::FBlendPayloadInputs BlendInputs = UE::MaterialLayers::ResolveBlendPayloadInputs(FunctionInputs);
+		PayloadInputs[0] = BlendInputs.Bottom;
+		PayloadInputs[1] = BlendInputs.Top;
+		PayloadNames[0] = TEXT("Bottom");
+		PayloadNames[1] = TEXT("Top");
+		NumPayloads = 2;
+	}
+	else
+	{
+		PayloadInputs[0] = UE::MaterialLayers::FindLayerPayloadInput(FunctionInputs);
+		PayloadNames[0] = TEXT("Payload");
+		NumPayloads = 1;
+	}
+	FFunctionExpressionInput const* const ReadOnlyInput = UE::MaterialLayers::FindReadOnlyInput(FunctionInputs);
+
+	// The function declares the type of each value it is passed and of the one it returns, so the parameters of the
+	// layer do not depend on the material it ends up in. Its output declares the aggregate of the payload, and a null
+	// asset stands for MaterialAttributes from here on.
+	UMaterialExpressionFunctionOutput const* const OutputExpression = FunctionOutputs[0].ExpressionOutput.Get();
+	UMaterialAggregate const* PayloadAsset = OutputExpression ? OutputExpression->OutputAggregate.Get() : nullptr;
+	if (PayloadAsset == MaterialAttributesAggregate::Get())
+	{
+		PayloadAsset = nullptr;
+	}
+
+	// The aggregates are set on OutBody once the layer is begun.
+	MIR::FAggregate const* PayloadAggregate = InOutEm.GetMaterialAttributesAggregate();
+	if (PayloadAsset)
+	{
+		MIR::FValueRef DeclareError;
+		PayloadAggregate = InOutEm.DeclareMaterialAggregate(PayloadAsset, DeclareError);
+		if (!PayloadAggregate)
+		{
+			Frontend.AddError(nullptr, FString::Printf(TEXT("The aggregate '%s' the output of layer root '%s' declares cannot be used."), *PayloadAsset->GetName(), *LayerRootName));
+			return false;
+		}
+	}
+	const bool bIsMaterialAttributesPayload = !PayloadAsset;
+	const MIR::FType PayloadType = MIR::FType::MakeAggregate(PayloadAggregate);
+	const FString PayloadName = PayloadAsset ? PayloadAsset->GetName() : FString(TEXT("MaterialAttributes"));
+
+	// A payload the function has no input for is still a parameter, so that every layer is called the same way.
+	TArray<MIR::FFunctionParameter, TInlineAllocator<3>> Parameters;
+	for (int32 PayloadIndex = 0; PayloadIndex < NumPayloads; ++PayloadIndex)
+	{
+		FFunctionExpressionInput const* const PayloadInput = PayloadInputs[PayloadIndex];
+		if (UMaterialExpressionFunctionInput const* const PayloadExpression = PayloadInput ? ToRawPtr(PayloadInput->ExpressionInput) : nullptr)
+		{
+			UMaterialAggregate const* InputAsset = PayloadExpression->GetInputAggregate();
+			const bool bIsAggregate = PayloadExpression->InputType == FunctionInput_MaterialAttributes || InputAsset;
+			if (InputAsset == MaterialAttributesAggregate::Get())
+			{
+				InputAsset = nullptr;
+			}
+			if (!bIsAggregate || InputAsset != PayloadAsset)
+			{
+				Frontend.AddError(nullptr, FString::Printf(TEXT("Input '%s' of layer root '%s' is not a %s value, the aggregate the output of the layer declares."), *PayloadExpression->InputName.ToString(), *LayerRootName, *PayloadName));
+				return false;
+			}
+		}
+		Parameters.Add({ .Name = FName(PayloadNames[PayloadIndex]), .Type = PayloadType });
+	}
+
+	MIR::FAggregate const* ReadOnlyAggregate = nullptr;
+	if (ReadOnlyInput && ReadOnlyInput->ExpressionInput)
+	{
+		UMaterialExpressionFunctionInput const* const ReadOnlyExpression = ReadOnlyInput->ExpressionInput;
+		if (ReadOnlyExpression->InputType == FunctionInput_MaterialAttributes)
+		{
+			ReadOnlyAggregate = InOutEm.GetMaterialAttributesAggregate();
+		}
+		else if (ReadOnlyExpression->InputType == FunctionInput_Aggregate && ReadOnlyExpression->InputAggregate)
+		{
+			MIR::FValueRef DeclareError;
+			ReadOnlyAggregate = InOutEm.DeclareMaterialAggregate(ReadOnlyExpression->InputAggregate, DeclareError);
+		}
+
+		if (!ReadOnlyAggregate)
+		{
+			Frontend.AddError(nullptr, FString::Printf(TEXT("The read-only input '%s' of layer root '%s' is not an aggregate."), *ReadOnlyExpression->InputName.ToString(), *LayerRootName));
+			return false;
+		}
+		Parameters.Add({ .Name = FName(TEXT("ReadOnly")), .Type = MIR::FType::MakeAggregate(ReadOnlyAggregate) });
+	}
+
+	// Run the layer build in a scoped traversal so any outer expression build remains intact and the layer function, its
+	// parameters and its return value are attributed to the layer scope rather than to an outer expression.
+	FMaterialGraph::FScopedTraversal ScopedTraversal(*Graph);
+
+	// Material Cache use is tracked per module, so a layer using it shows as the module starting to use it while the
+	// layer builds. Where the material already uses it, the Material Cache reads of a layer are DisabledInLayers values,
+	// which CheckMaterialLayerBodyReads reports.
+	const bool bModuleUsedMaterialCache = MaterialTranslation::GetTextureKindTranslator().UsesMaterialCache(InOutEm.GetModule());
+
+	MIR::FFunction* const LayerFunction = BeginMaterialLayer(InOutEm, InName, PayloadType, Parameters);
+	if (!LayerFunction)
+	{
+		return false;
+	}
+	OutBody.TableData = &ModuleData.GetActiveUniformTableData();
+	OutBody.PayloadAggregate = PayloadAggregate;
+	OutBody.ReadOnlyAggregate = ReadOnlyAggregate;
+
+	// Parameter 0 is the slot, see BeginMaterialLayer. The function inputs the material passes no value to read their preview or default value.
+	TArray<FMaterialSubgraphInput, TInlineAllocator<8>> ScopeInputs;
+	ScopeInputs.Reserve(FunctionInputs.Num());
+	for (FFunctionExpressionInput const& FunctionInput : FunctionInputs)
+	{
+		FMaterialSubgraphInput& ScopeInput = ScopeInputs.AddDefaulted_GetRef();
+		ScopeInput.Reader = FunctionInput.ExpressionInput;
+		for (int32 PayloadIndex = 0; PayloadIndex < NumPayloads; ++PayloadIndex)
+		{
+			if (&FunctionInput == PayloadInputs[PayloadIndex])
+			{
+				ScopeInput.BoundValue = InOutEm.FunctionParameter(LayerFunction, 1 + PayloadIndex);
+			}
+		}
+		if (&FunctionInput == ReadOnlyInput)
+		{
+			ScopeInput.BoundValue = InOutEm.FunctionParameter(LayerFunction, 1 + NumPayloads);
+		}
+	}
+
+	// Every expression of the layer graph is built in a scope of its own while the layer is being built, so no
+	// expression output the graph caches is shared with the root or with another layer. The parameter overrides of the
+	// function apply in it, and a material layer is final: its own static parameters are the ones its code is identified
+	// by, so the static parameters of the material do not reach it.
+	FMaterialSubgraphDeclaration ScopeDeclaration;
+	ScopeDeclaration.Name = InLayerRoot.GetFName();
+	ScopeDeclaration.Inputs = ScopeInputs;
+	ScopeDeclaration.Function = &InLayerRoot;
+	ScopeDeclaration.bOwnsStaticParameters = true;
+	FMaterialSubgraphContext* const Scope = Graph->DeclareScope(ScopeDeclaration);
+
+	// A function output expression has a single bypass output.
+	OutBody.RootInput.Connect(0, FunctionOutputs[0].ExpressionOutput.Get());
+
+	// Like the material outputs, the output of the layer is requested again after each drain of the build stack, as
+	// subgraphs declared meanwhile change how it resolves.
+	Graph->EnterScope(Scope);
+	TOptional<MIR::FValue*> RootValue = Graph->RequestInputValue(&OutBody.RootInput);
+	do
+	{
+		DrainExpressionStack(InOutEm, *Graph);
+		Graph->EnterScope(Scope);
+		RootValue = Graph->RequestInputValue(&OutBody.RootInput);
+	}
+	while (!Frontend.HasErrors() && !Graph->ExpressionStack.IsEmpty());
+	Graph->ResetToRootScope();
+
+	MIR::FValueRef LayerAttributes;
+	if (!Frontend.HasErrors())
+	{
+		// The Material Cache tag and field stacks, and the outputs its write nodes defer, belong to the material being
+		// rendered, a palette has no way to merge them across layers yet.
+		if (!bModuleUsedMaterialCache && MaterialTranslation::GetTextureKindTranslator().UsesMaterialCache(InOutEm.GetModule()))
+		{
+			Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' uses the Material Cache, which layers do not support."), *LayerRootName));
+		}
+		else if (!RootValue.Get(nullptr))
+		{
+			Frontend.AddError(nullptr, FString::Printf(TEXT("Layer root '%s' has no value connected to its output."), *LayerRootName));
+		}
+		else if (!RootValue.GetValue()->Type.IsPoison() && RootValue.GetValue()->Type.AsAggregate() != OutBody.PayloadAggregate)
+		{
+			Frontend.AddError(nullptr, FString::Printf(TEXT("The output of layer root '%s' is not a %s value (it is a '%s' instead)."), *LayerRootName, *PayloadName, *RootValue.GetValue()->Type.GetSpelling()));
+		}
+		else
+		{
+			LayerAttributes = RootValue.GetValue();
+		}
+	}
+
+	// A poison value carries its own deferred error, which reports when what reads it is analyzed.
+	MIR::FValueRef ReturnValue;
+	if (LayerAttributes && !LayerAttributes.IsPoison())
+	{
+		ReturnValue = bIsMaterialAttributesPayload ? MakeLayerReturnValue(InOutEm, LayerAttributes) : LayerAttributes;
+	}
+	const bool bReturned = EndMaterialLayer(InOutEm, LayerFunction, ReturnValue);
+	if (bReturned)
+	{
+		OutBody.Function = LayerFunction;
+	}
+	else if (LayerAttributes && LayerAttributes.IsPoison())
+	{
+		OutBody.PoisonValue = LayerAttributes;
+	}
+
+	return (OutBody.Function || OutBody.PoisonValue) && !Frontend.HasErrors();
+}
+
+MIR::FValueRef CallMaterialLayerWithDefaults(FMaterialEmitter& InOutEm, FMaterialLayerBody const& InBody, MIR::FValueRef InBuffer)
+{
+	TArray<MIR::FValueRef, TInlineAllocator<4>> Arguments;
+	const bool bIsMaterialAttributesPayload = InBody.PayloadAggregate == InOutEm.GetMaterialAttributesAggregate();
+	const int32 NumPayloads = InBody.bIsBlend ? 2 : 1;
+	Arguments.Add(InBuffer);
+	for (int32 PayloadIndex = 0; PayloadIndex < NumPayloads; ++PayloadIndex)
+	{
+		Arguments.Add(bIsMaterialAttributesPayload ? InOutEm.DefaultMaterialAttributes() : InOutEm.Aggregate(InBody.PayloadAggregate));
+	}
+	if (InBody.ReadOnlyAggregate)
+	{
+		Arguments.Add(InOutEm.Aggregate(InBody.ReadOnlyAggregate));
+	}
+	return InOutEm.Call(InBody.Function, Arguments);
+}
+
+// Outputs every attribute of the aggregate value InValue from the entry point InEntryPoint, named by its path in the
+// aggregate after InPrefix. The attributes of a nested aggregate are output one by one.
+static void OutputLayerAttributes(FMaterialEmitter& InOutEm, const int32 InEntryPoint, MIR::FValueRef InValue, FString const& InPrefix)
+{
+	MIR::FAggregate const* const Aggregate = InValue ? InValue->Type.AsAggregate() : nullptr;
+	if (!Aggregate)
+	{
+		return;
+	}
+
+	for (int32 AttributeIndex = 0; AttributeIndex < Aggregate->Attributes.Num(); ++AttributeIndex)
+	{
+		// An optional attribute nothing set has no value.
+		const MIR::FValueRef AttributeValue = InOutEm.Subscript(InValue, AttributeIndex);
+		if (!AttributeValue)
+		{
+			continue;
+		}
+
+		const FString Name = InPrefix + Aggregate->Attributes[AttributeIndex].Name.ToString();
+		if (AttributeValue->Type.AsAggregate())
+		{
+			OutputLayerAttributes(InOutEm, InEntryPoint, AttributeValue, Name + TEXT("."));
+		}
+		else
+		{
+			InOutEm.RootOutput(InEntryPoint, Name, AttributeValue);
+		}
+	}
+}
+
+// Builds the IR graph implementing a layer as a palette of one. The layer root is built as the body of the compute
+// stage graph function "MaterialLayer", see BuildMaterialLayerBody. The root calls it with Buffer 0 and the default value
+// of each of its other parameters, and outputs each attribute of the result from the compute stage. Unlike a material,
+// a layer has no property pins, no Substrate tree and no custom outputs, and nothing the host material would add to its
+// outputs. Returns whether the module is still valid.
+static bool BuildLayerModule(FTranslation& T, UMaterialFunctionInterface& InLayerRoot, FMaterialLayerBody& OutBody)
+{
 	if (!CanInitializeEmitter(T))
 	{
 		return false;
@@ -381,7 +608,7 @@ static bool BuildLayerModule(FTranslation& T, UMaterialFunctionInterface& InLaye
 	T.Emitter.Initialize(T.Params, T.BuildUserData);
 
 	FMemMark MemMark { FMemStack::Get() };
-	T.Graph.Emplace(T.Emitter, T.Frontend, T.Params.bBreakLoopsPerOutput, /*bInUsesMaterialAttributes*/ true, &InLayerRoot);
+	T.Graph.Emplace(T.Emitter, T.Frontend, T.Params.bBreakLoopsPerOutput, /*bInUsesMaterialAttributes*/ true);
 	T.Emitter.SetGraph(&T.Graph.GetValue());
 	ON_SCOPE_EXIT
 	{
@@ -392,35 +619,30 @@ static bool BuildLayerModule(FTranslation& T, UMaterialFunctionInterface& InLaye
 	InitializeBuild(T);
 	MaterialTranslation::GetSubstrateTranslator().Initialize(T.Emitter, T.Params);
 
-	// Every expression of the layer graph is built while the layer is being built, and the root builds none, so no
-	// expression output the graph caches is shared between the body and the root.
-	MIR::FFunction* const LayerFunction = BeginMaterialLayer(T.Emitter, TEXTVIEW("MaterialLayer"), T.Emitter.GetMaterialAttributesType());
-	if (!LayerFunction)
-	{
-		return false;
-	}
-	OutLayerTableData = &T.ModuleData.GetActiveUniformTableData();
-
-	const MIR::FValueRef LayerAttributes = BuildLayerAttributes(T, InLayerRoot, OutLayerRootInput);
-	const bool bLayerAttributesValid = LayerAttributes && !LayerAttributes.IsPoison();
-	const bool bReturned = EndMaterialLayer(T.Emitter, LayerFunction, bLayerAttributesValid ? MakeLayerReturnValue(T.Emitter, LayerAttributes) : MIR::FValueRef{});
-
-	if (bReturned)
-	{
-		OutLayerBody = static_cast<MIR::FFunctionGraph const*>(LayerFunction);
-	}
-
-	if (!LayerAttributes || (!LayerAttributes.IsPoison() && !bReturned) || T.Frontend.HasErrors())
+	if (!BuildMaterialLayerBody(T.Emitter, InLayerRoot, TEXTVIEW("MaterialLayer"), OutBody))
 	{
 		return false;
 	}
 
 	// A poison value carries its own deferred error, which reports when the root outputs are analyzed, so the root
 	// outputs it in place of the call.
-	const MIR::FValueRef LayerValue = bReturned ? T.Emitter.Call(LayerFunction, { T.Emitter.ConstantInt(0) }) : LayerAttributes;
+	const MIR::FValueRef LayerValue = OutBody.Function ? CallMaterialLayerWithDefaults(T.Emitter, OutBody, T.Emitter.ConstantInt(0)) : OutBody.PoisonValue;
 
 	// A body is only called from the stage it is built for, so the attributes are output from the compute stage only.
 	const int32 ComputeStageEntryPoint = T.ModuleData.EntryPoints.GetStageEntryPoint(MIR::Stage_Compute);
+	if (OutBody.PayloadAggregate != T.Emitter.GetMaterialAttributesAggregate())
+	{
+		if (LayerValue.IsPoison())
+		{
+			T.Emitter.RootOutput(ComputeStageEntryPoint, TEXTVIEW("Payload"), LayerValue);
+		}
+		else
+		{
+			OutputLayerAttributes(T.Emitter, ComputeStageEntryPoint, LayerValue, FString());
+		}
+		return !T.Frontend.HasErrors();
+	}
+
 	for (const EMaterialProperty Property : MaterialAttributesAggregate::GetMaterialProperties())
 	{
 		if (!IsLayerOutputProperty(Property))
@@ -562,12 +784,66 @@ static bool AnalyzeLayerModule(FTranslation& T, FMaterialUniformTableData& InOut
 	return true;
 }
 
+bool HaveSameMaterialLayerUniformLayout(FMaterialUniformTable const& InA, FMaterialUniformTable const& InB)
+{
+	if (InA.NumPrimitiveFloat4s != InB.NumPrimitiveFloat4s
+		|| InA.NumericParameters != InB.NumericParameters
+		|| InA.NumericParameterSlots.Num() != InB.NumericParameterSlots.Num()
+		|| InA.TextureCollectionParameters.Num() != InB.TextureCollectionParameters.Num()
+		|| InA.TextureValues.Num() != InB.TextureValues.Num()
+		|| InA.VTStacks.Num() != InB.VTStacks.Num()
+		|| InA.UniformValues.Num() != InB.UniformValues.Num())
+	{
+		return false;
+	}
+
+	for (int32 SlotIndex = 0; SlotIndex < InA.NumericParameterSlots.Num(); ++SlotIndex)
+	{
+		FMaterialUniformParameterEvaluation const& A = InA.NumericParameterSlots[SlotIndex];
+		FMaterialUniformParameterEvaluation const& B = InB.NumericParameterSlots[SlotIndex];
+		if (A.ParameterIndex != B.ParameterIndex || A.BufferOffset != B.BufferOffset || A.ComponentCount != B.ComponentCount)
+		{
+			return false;
+		}
+	}
+
+	for (uint32 TypeIndex = 0; TypeIndex < NumMaterialTextureParameterTypes; ++TypeIndex)
+	{
+		if (InA.TextureParameters[TypeIndex] != InB.TextureParameters[TypeIndex])
+		{
+			return false;
+		}
+	}
+
+	for (int32 ValueIndex = 0; ValueIndex < InA.UniformValues.Num(); ++ValueIndex)
+	{
+		FMaterialUniformValueInfo const& A = InA.UniformValues[ValueIndex];
+		FMaterialUniformValueInfo const& B = InB.UniformValues[ValueIndex];
+		if (A.Value != B.Value || A.Element != B.Element || A.SourceIndex != B.SourceIndex || A.BufferOffset != B.BufferOffset)
+		{
+			return false;
+		}
+	}
+
+	return InA.PreshaderData == InB.PreshaderData;
+}
+
+void CheckMaterialLayerBodyReads(FTranslation& InOutT, FMaterialLayerBody const& InBody)
+{
+	if (InBody.Function)
+	{
+		CheckLayerBodyReads(InOutT, *static_cast<MIR::FFunctionGraph const*>(InBody.Function));
+	}
+}
+
 } // namespace MaterialTranslation::Private
 
 bool MaterialTranslation::TranslateMaterialLayer(FTranslateMaterialLayerParams const& InParams, FMaterialLayerTranslation& OutTranslation)
 {
 	using namespace MaterialTranslation::Private;
 
+	// The palette layout check (CheckMaterialLayerPaletteLayouts) also translates layers from inside the translation of a material.
+	// When material translation moves off the game thread, this must become thread safe first, or that check asserts here.
 	check(IsInGameThread());
 	check(InParams.LayerRoot);
 
@@ -588,12 +864,9 @@ bool MaterialTranslation::TranslateMaterialLayer(FTranslateMaterialLayerParams c
 	MIR::FModule Module;
 	FTranslation T{ MakeLayerModuleParams(InParams), Module };
 
-	// Plays the part the property pins of a material play, the graph refers to it until the translation ends.
-	FExpressionInput LayerRootInput;
-	FMaterialUniformTableData* LayerTableData = nullptr;
-	MIR::FFunctionGraph const* LayerBody = nullptr;
-	const bool bTranslated = BuildLayerModule(T, *InParams.LayerRoot, LayerRootInput, LayerTableData, LayerBody)
-		&& AnalyzeLayerModule(T, *LayerTableData, LayerBody, Translation);
+	FMaterialLayerBody LayerBody;
+	const bool bTranslated = BuildLayerModule(T, *InParams.LayerRoot, LayerBody)
+		&& AnalyzeLayerModule(T, *LayerBody.TableData, static_cast<MIR::FFunctionGraph const*>(LayerBody.Function), Translation);
 	if (bTranslated)
 	{
 		OutTranslation = MoveTemp(Translation);

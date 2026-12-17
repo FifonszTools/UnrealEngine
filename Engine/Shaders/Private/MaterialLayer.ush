@@ -1,0 +1,231 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+/*=============================================================================
+	MaterialLayer.ush: slot table and layer buffer accessors of dynamic material layers.
+
+	Included by the generated code of a material that holds material layers, see MaterialLayerTranslation.cpp. The
+	layers of the material are functions taking an "int Buffer", the bindless index of the layer buffer they read their
+	uniforms from, and every uniform read of a layer is one of the DL_ accessors below on that buffer index.
+
+	Slot table, see MaterialLayerSlotTable.h. Its vectors are separate uniforms of the material uniform buffer, each
+	holding two slots of two words:
+		Vector[i / 2]     { LayerWord, BlendWord } of slot i when i is even, then of slot i when it is odd
+		LayerWord         LayerCase in the high bits, LayerBuffer in the low DL_SLOT_BUFFER_INDEX_BITS bits
+		BlendWord         BlendCase and BlendBuffer, packed the same way
+
+	Layer buffer, a bindless uniform buffer of uint4 vectors:
+		Data[0 .. DL_HEADER_VECTORS)      the vector each resource section starts at, one word per section (DL_SECTION_)
+		Data[DL_HEADER_VECTORS ..)        the primitive values of the layer, DL_Load(Buffer, Index) is vector Index of them
+		then the resource sections, each a list of bindless indices, one every two words
+
+	A shader that cannot reach bindless uniform buffers runs no layer: DL_SelectSlot selects none there, and the
+	accessors only have to compile.
+=============================================================================*/
+
+#pragma once
+
+#include "/Engine/Public/BindlessResources.ush"
+
+#define DL_DISPATCH (UE_BINDLESS_ENABLED && SUPPORTS_BINDLESS_UNIFORM_BUFFER)
+
+// Number of slots of the slot table, UE::MaterialLayers::MaxSlots.
+#define DL_MAX_SLOTS 8
+
+// Number of low bits of a word of the slot table holding a layer buffer, UE::MaterialLayers::SlotBufferIndexBits. The
+// bits above hold a case.
+#define DL_SLOT_BUFFER_INDEX_BITS 24
+
+// The case selecting no layer or blend, UE::MaterialLayers::InvalidCase.
+#define DL_INVALID_CASE 0xFF
+
+// Size of the header of a layer buffer in vectors, one word per section.
+#define DL_HEADER_VECTORS 4
+
+// The resource sections of a layer buffer. A texture section holds an (SRV, sampler) pair per texture.
+#define DL_SECTION_TEXTURE2D			0
+#define DL_SECTION_TEXTURECUBE			1
+#define DL_SECTION_TEXTURE2DARRAY		2
+#define DL_SECTION_TEXTURECUBEARRAY		3
+#define DL_SECTION_VOLUMETEXTURE		4
+#define DL_SECTION_EXTERNALTEXTURE		5
+// One resource collection per entry.
+#define DL_SECTION_TEXTURECOLLECTION	6
+// (physical texture, sampler) per virtual texture.
+#define DL_SECTION_VT					7
+// (page table 0, page table 1, indirection, unused) per virtual texture stack.
+#define DL_SECTION_VTSTACK				8
+// (collection, page table, physical texture, sampler) per virtual texture collection.
+#define DL_SECTION_VTCOLLECTION			9
+// (page table, physical texture A, physical texture B, sampler) per sparse volume texture.
+#define DL_SECTION_SVT					10
+
+// Largest constant buffer view, a layer buffer never exceeds it.
+#define DL_MAX_BUFFER_VECTORS 4096
+
+/*-----------------------------------------------------------------------------
+	Slot table
+-----------------------------------------------------------------------------*/
+
+// Slot SlotIndex of the vectors of the slot table, as { LayerCase, LayerBuffer, BlendCase, BlendBuffer }.
+int4 DL_SelectSlot(int SlotIndex, uint4 Slots01, uint4 Slots23, uint4 Slots45, uint4 Slots67)
+{
+#if DL_DISPATCH
+	const uint4 Vectors[DL_MAX_SLOTS / 2] = { Slots01, Slots23, Slots45, Slots67 };
+	const uint Slot = (uint)clamp(SlotIndex, 0, DL_MAX_SLOTS - 1);
+	const uint4 Vector = Vectors[Slot >> 1];
+	const uint2 Words = (Slot & 1) != 0 ? Vector.zw : Vector.xy;
+	const uint2 Cases = Words >> DL_SLOT_BUFFER_INDEX_BITS;
+	const uint2 Buffers = Words & ((1u << DL_SLOT_BUFFER_INDEX_BITS) - 1);
+	return int4(Cases.x, Buffers.x, Cases.y, Buffers.y);
+#else
+	return int4(DL_INVALID_CASE, 0, DL_INVALID_CASE, 0);
+#endif
+}
+
+/*-----------------------------------------------------------------------------
+	Layer buffer
+-----------------------------------------------------------------------------*/
+
+#if DL_DISPATCH
+
+struct FDynamicLayerBufferConstants
+{
+	uint4 Data[DL_MAX_BUFFER_VECTORS];
+};
+
+// Declares GetDynamicLayerBufferConstants(uint Index).
+UB_BINDLESS_DECL(FDynamicLayerBufferConstants, DynamicLayerBuffer)
+
+uint4 DL_LoadVector(int Buffer, uint VectorIndex)
+{
+	return GetDynamicLayerBufferConstants((uint)Buffer).Data[VectorIndex];
+}
+
+#else
+
+uint4 DL_LoadVector(int Buffer, uint VectorIndex)
+{
+	return 0;
+}
+
+#endif // DL_DISPATCH
+
+float4 DL_Load(int Buffer, uint Index)
+{
+	return asfloat(DL_LoadVector(Buffer, DL_HEADER_VECTORS + Index));
+}
+
+// The bindless index of resource ResourceIndex of a section.
+uint DL_LoadResourceIndex(int Buffer, uint Section, uint ResourceIndex)
+{
+	const uint SectionStart = DL_LoadVector(Buffer, Section >> 2)[Section & 3];
+	const uint Word = SectionStart * 4 + ResourceIndex * 2;
+	return DL_LoadVector(Buffer, Word >> 2)[Word & 3];
+}
+
+typedef Texture2D FDynamicLayerTexture2D;
+typedef TextureCube FDynamicLayerTextureCube;
+typedef Texture2DArray FDynamicLayerTexture2DArray;
+typedef TextureCubeArray FDynamicLayerTextureCubeArray;
+typedef Texture3D FDynamicLayerTexture3D;
+typedef Texture2D<uint4> FDynamicLayerTexture2DUint4;
+typedef Texture2D<uint> FDynamicLayerTexture2DUint;
+typedef Texture3D<uint> FDynamicLayerTexture3DUint;
+typedef SamplerState FDynamicLayerSampler;
+
+#if UE_BINDLESS_ENABLED
+
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture2D);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTextureCube);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture2DArray);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTextureCubeArray);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture3D);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture2DUint4);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture2DUint);
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerTexture3DUint);
+UE_BINDLESS_SAMPLER_HEAP_DECL(FDynamicLayerSampler);
+
+#define DL_GET_SRV(Type, Index) GetSRVFromHeap(Type, Index)
+#define DL_GET_SAMPLER(Index) GetSamplerFromHeap(FDynamicLayerSampler, Index)
+
+#else
+
+// Never read: without bindless resources no layer runs, see DL_SelectSlot.
+FDynamicLayerTexture2D DL_NullFDynamicLayerTexture2D;
+FDynamicLayerTextureCube DL_NullFDynamicLayerTextureCube;
+FDynamicLayerTexture2DArray DL_NullFDynamicLayerTexture2DArray;
+FDynamicLayerTextureCubeArray DL_NullFDynamicLayerTextureCubeArray;
+FDynamicLayerTexture3D DL_NullFDynamicLayerTexture3D;
+FDynamicLayerTexture2DUint4 DL_NullFDynamicLayerTexture2DUint4;
+FDynamicLayerTexture2DUint DL_NullFDynamicLayerTexture2DUint;
+FDynamicLayerTexture3DUint DL_NullFDynamicLayerTexture3DUint;
+FDynamicLayerSampler DL_NullSampler;
+
+#define DL_GET_SRV(Type, Index) DL_Null##Type
+#define DL_GET_SAMPLER(Index) DL_NullSampler
+
+#endif // UE_BINDLESS_ENABLED
+
+// Declares "ReturnType DL_<Name>(int Buffer, uint Index)", resource Resource of entry Index of a section whose entries
+// hold ResourcesPerEntry resources.
+#define DL_DECLARE_SRV_ACCESSOR(ReturnType, HeapType, Name, Section, ResourcesPerEntry, Resource) \
+	ReturnType DL_##Name(int Buffer, uint Index) \
+	{ \
+		return DL_GET_SRV(HeapType, DL_LoadResourceIndex(Buffer, Section, Index * ResourcesPerEntry + Resource)); \
+	}
+
+#define DL_DECLARE_SAMPLER_ACCESSOR(Name, Section, ResourcesPerEntry, Resource) \
+	SamplerState DL_##Name(int Buffer, uint Index) \
+	{ \
+		return DL_GET_SAMPLER(DL_LoadResourceIndex(Buffer, Section, Index * ResourcesPerEntry + Resource)); \
+	}
+
+// Textures and their samplers.
+DL_DECLARE_SRV_ACCESSOR(Texture2D, FDynamicLayerTexture2D, Texture2D, DL_SECTION_TEXTURE2D, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(Texture2DSampler, DL_SECTION_TEXTURE2D, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(TextureCube, FDynamicLayerTextureCube, TextureCube, DL_SECTION_TEXTURECUBE, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(TextureCubeSampler, DL_SECTION_TEXTURECUBE, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture2DArray, FDynamicLayerTexture2DArray, Texture2DArray, DL_SECTION_TEXTURE2DARRAY, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(Texture2DArraySampler, DL_SECTION_TEXTURE2DARRAY, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(TextureCubeArray, FDynamicLayerTextureCubeArray, TextureCubeArray, DL_SECTION_TEXTURECUBEARRAY, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(TextureCubeArraySampler, DL_SECTION_TEXTURECUBEARRAY, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture3D, FDynamicLayerTexture3D, VolumeTexture, DL_SECTION_VOLUMETEXTURE, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(VolumeTextureSampler, DL_SECTION_VOLUMETEXTURE, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(TextureExternal, FDynamicLayerTexture2D, ExternalTexture, DL_SECTION_EXTERNALTEXTURE, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(ExternalTextureSampler, DL_SECTION_EXTERNALTEXTURE, 2, 1)
+
+// Texture collections, which only exist with bindless resources, as the code reading them does.
+#if UE_BINDLESS_ENABLED
+typedef FResourceCollection FDynamicLayerResourceCollection;
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerResourceCollection);
+DL_DECLARE_SRV_ACCESSOR(FResourceCollection, FDynamicLayerResourceCollection, TextureCollection, DL_SECTION_TEXTURECOLLECTION, 1, 0)
+#endif
+
+// Virtual textures and their stacks.
+DL_DECLARE_SRV_ACCESSOR(Texture2D, FDynamicLayerTexture2D, VTPhysical, DL_SECTION_VT, 2, 0)
+DL_DECLARE_SAMPLER_ACCESSOR(VTPhysicalSampler, DL_SECTION_VT, 2, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture2D<uint4>, FDynamicLayerTexture2DUint4, VTPageTable0, DL_SECTION_VTSTACK, 4, 0)
+DL_DECLARE_SRV_ACCESSOR(Texture2D<uint4>, FDynamicLayerTexture2DUint4, VTPageTable1, DL_SECTION_VTSTACK, 4, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture2D<uint>, FDynamicLayerTexture2DUint, VTPageTableIndirection, DL_SECTION_VTSTACK, 4, 2)
+
+// Virtual texture collections. The collection itself is declared by the virtual texture code, which a shader with no
+// virtual texture sample does not include.
+#if NUM_VIRTUALTEXTURE_SAMPLES || LIGHTMAP_VT_ENABLED
+typedef FIndirectVirtualTexture FDynamicLayerIndirectVirtualTexture;
+#if UE_BINDLESS_ENABLED
+UE_BINDLESS_SRV_HEAP_DECL(FDynamicLayerIndirectVirtualTexture);
+#else
+FDynamicLayerIndirectVirtualTexture DL_NullFDynamicLayerIndirectVirtualTexture;
+#endif
+DL_DECLARE_SRV_ACCESSOR(FIndirectVirtualTexture, FDynamicLayerIndirectVirtualTexture, VTCollection, DL_SECTION_VTCOLLECTION, 4, 0)
+#endif
+DL_DECLARE_SRV_ACCESSOR(Texture2D<uint4>, FDynamicLayerTexture2DUint4, VTCollectionPageTable, DL_SECTION_VTCOLLECTION, 4, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture2D, FDynamicLayerTexture2D, VTCollectionPhysical, DL_SECTION_VTCOLLECTION, 4, 2)
+DL_DECLARE_SAMPLER_ACCESSOR(VTCollectionSampler, DL_SECTION_VTCOLLECTION, 4, 3)
+
+// Sparse volume textures.
+DL_DECLARE_SRV_ACCESSOR(Texture3D<uint>, FDynamicLayerTexture3DUint, SVTPageTable, DL_SECTION_SVT, 4, 0)
+DL_DECLARE_SRV_ACCESSOR(Texture3D, FDynamicLayerTexture3D, SVTPhysicalA, DL_SECTION_SVT, 4, 1)
+DL_DECLARE_SRV_ACCESSOR(Texture3D, FDynamicLayerTexture3D, SVTPhysicalB, DL_SECTION_SVT, 4, 2)
+DL_DECLARE_SAMPLER_ACCESSOR(SVTPhysicalSampler, DL_SECTION_SVT, 4, 3)

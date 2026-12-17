@@ -111,7 +111,7 @@ int32 GetMaxNumParameterCollectionsPerMaterial(EShaderPlatform ShaderPlatform)
 
 // MIR translator DDC versioning: an MIR-specific cache invalidation lever, independent of MaterialTranslationDDCVersion.
 // When MIR is no longer experimental, promote this to FDevSystemGuids::MaterialIRTranslationDDCVersion for branch-overridable versioning.
-const FGuid GMaterialIRTranslationDDCVersion(0x3DD45562, 0xA35A4E53, 0x8E894811, 0xA053E8A9);
+const FGuid GMaterialIRTranslationDDCVersion(0x9BF9651E, 0x67154179, 0x9B3B2DBA, 0x300D7FBA);
 
 static const FGuid& GetMaterialShaderMapDDCGuid()
 {

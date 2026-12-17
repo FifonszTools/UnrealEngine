@@ -1034,6 +1034,8 @@ enum class EMaterialUniformValue : uint8
 	MaterialCacheTag,
 	/** Of the field of a material cache field stack. Eight vectors. */
 	MaterialCacheField,
+	/** Of the material layer slot table of the material, see UE::MaterialLayers::SlotTableNumVectors. */
+	MaterialLayerSlotTable,
 };
 DECLARE_INTRINSIC_TYPE_LAYOUT(EMaterialUniformValue);
 

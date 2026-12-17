@@ -217,6 +217,12 @@ void FMaterialResource::BuildShaderMapIdOverride(const FBuildShaderMapIdArgs& Ar
 			Material->GetPartial<FMaterialInterfaceEditorEvents>().RemoveForcedDynamicStaticSwitches(CompositedStaticParameters, Args.Platform);
 		}
 		OutId.UpdateFromParameterSet(CompositedStaticParameters);
+
+		// Each palette entry is a case of the dispatch code, so what identifies its code is part of the id.
+		if (!CompositedStaticParameters.MaterialLayerPalette.IsEmpty())
+		{
+			UE::Materials::GetMaterialBuildHost().AppendMaterialLayerPaletteToShaderMapId(CompositedStaticParameters.MaterialLayerPalette, OutId);
+		}
 	}
 	else
 	{

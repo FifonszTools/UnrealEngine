@@ -26,6 +26,7 @@ class FMaterialEmitter;
 class ITargetPlatform;
 class UMaterialExpression;
 class UMaterialFunctionInterface;
+namespace UE::MaterialLayers { struct FLayerSignature; }
 
 #if WITH_EDITORONLY_DATA
 
@@ -95,13 +96,28 @@ namespace MaterialTranslation
 // Exported for Engine's layer translation tests.
 UE_API bool TranslateMaterialLayer(FTranslateMaterialLayerParams const& InParams, FMaterialLayerTranslation& OutTranslation);
 
-// Begins the body of a material layer, the compute stage graph function "InName(int Slot, InParameters...)".
+// Begins the body of a material layer, the compute stage graph function "InName(int Buffer, InParameters...)".
 // The uniforms emitted until EndMaterialLayer go to the uniform table of the layer, and their reads print as dynamic
-// layer accessor calls on Slot. Layers do not nest and cannot declare graph functions. Returns null after reporting an error.
+// layer accessor calls on Buffer. Layers do not nest and cannot declare graph functions. Returns null after reporting an error.
 UE_API MIR::FFunction* BeginMaterialLayer(FMaterialEmitter& InOutEm, FStringView InName, MIR::FType InReturnType, TConstArrayView<MIR::FFunctionParameter> InParameters = {});
 
 // Ends the layer InLayer, returning InReturnValue when it is set and not poison. Returns whether the body returned.
 UE_API bool EndMaterialLayer(FMaterialEmitter& InOutEm, MIR::FFunction* InLayer, MIR::FValueRef InReturnValue);
+
+// Returns whether a material translated for InShaderPlatform can run the layers of a material layer palette. Layers
+// reach their uniform buffer and their textures through bindless indices, so the platform must use bindless resources
+// for its materials. Exported for Engine's palette translation tests.
+UE_API bool SupportsMaterialLayerDispatch(EShaderPlatform InShaderPlatform);
+
+// Records the root-scope Dynamic Layers expression of the material. Returns false when a different Dynamic Layers
+// expression already registered in this translation. Exported for the Dynamic Layers expression, which builds in Engine.
+UE_API bool RegisterDynamicLayersExpression(FMaterialEmitter& InOutEm, UMaterialExpression const& InExpression);
+
+// Returns the value of the stack of layers of the material layer palette over InInput, a value of the aggregate
+// InPayloadAggregate, passing InReadOnly to the layers that read a value of InReadOnlyAggregate. Builds the palette
+// entries on demand against InSignature. Returns null when the material has no palette to dispatch to, or a poison value
+// on error. Exported for the Dynamic Layers expression, which builds in Engine.
+UE_API MIR::FValueRef EmitMaterialLayerDispatch(FMaterialEmitter& InOutEm, UE::MaterialLayers::FLayerSignature const& InSignature, MIR::FAggregate const* InPayloadAggregate, MIR::FValueRef InInput, MIR::FValueRef InReadOnly, MIR::FAggregate const* InReadOnlyAggregate);
 
 } // namespace MaterialTranslation
 

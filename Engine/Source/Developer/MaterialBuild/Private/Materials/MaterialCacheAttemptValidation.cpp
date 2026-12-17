@@ -114,6 +114,8 @@ static void MaterialCacheAttemptHashStaticParameters(FXxHash64Builder& Hash, con
 		MaterialCacheAttemptHashArray(Hash, Parameters.EditorOnly.MaterialLayers.LayerLinkStates);
 		MaterialCacheAttemptHashArray(Hash, Parameters.EditorOnly.MaterialLayers.DeletedParentLayerGuids);
 	}
+	MaterialCacheAttemptHashObjects(Hash, Parameters.MaterialLayerPalette.Layers);
+	MaterialCacheAttemptHashObjects(Hash, Parameters.MaterialLayerPalette.Blends);
 }
 template<typename T>
 static FString MaterialCacheAttemptDescribe(const TWeakObjectPtr<T>& Object)

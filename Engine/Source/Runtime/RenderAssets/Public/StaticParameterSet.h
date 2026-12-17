@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Hash/xxhash.h"
+#include "Materials/MaterialLayerPalette.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialLayersFunctions.h"
 #include "Misc/Guid.h"
@@ -417,16 +418,21 @@ struct FStaticParameterSetRuntimeData
 	UPROPERTY()
 	uint8 bHasMaterialLayers : 1;
 
+	/** The material layer palette of this set, empty when it has none. */
+	UPROPERTY()
+	FMaterialLayerPalette MaterialLayerPalette;
+
 	void Empty()
 	{
 		StaticSwitchParameters.Empty();
 		MaterialLayers.Empty();
 		bHasMaterialLayers = false;
+		MaterialLayerPalette = FMaterialLayerPalette();
 	}
 
 	bool IsEmpty() const
 	{
-		return  StaticSwitchParameters.Num() == 0 && !bHasMaterialLayers;
+		return  StaticSwitchParameters.Num() == 0 && !bHasMaterialLayers && MaterialLayerPalette.IsEmpty();
 	}
 };
 

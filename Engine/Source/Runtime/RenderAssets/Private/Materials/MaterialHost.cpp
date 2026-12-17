@@ -134,6 +134,7 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual bool FMaterialResource_CheckInValidStateForCompilation(const FMaterialResource&, FMaterialCompiler*) override { return true; }
 	virtual int32 FMaterialResource_CompilePropertyAndSetMaterialProperty(const FMaterialResource&, EMaterialProperty, FMaterialCompiler*, EShaderFrequency, bool) override { return INDEX_NONE; }
 	virtual int32 FMaterialResource_CompileCustomAttribute(const FMaterialResource&, const FGuid&, FMaterialCompiler*) override { return INDEX_NONE; }
+	virtual void AppendMaterialLayerPaletteToShaderMapId(FMaterialLayerPalette const&, FMaterialShaderMapId&) override {}
 
 	virtual void AsyncCache_FinishPendingFor(const UMaterialInterface&) override {}
 	virtual bool AsyncCache_HasPendingShaderMaps(const UMaterialInterface&) override { return false; }

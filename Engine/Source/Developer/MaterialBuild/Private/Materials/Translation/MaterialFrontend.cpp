@@ -26,6 +26,7 @@ const FMaterialInsights::FValueContextInsight* FMaterialFrontend::InternContext(
 	Prototype.Parent = Parent;
 	Prototype.SubgraphExpression = SubgraphExpression;
 	Prototype.ScopeIndex = ScopeIndex;
+	Prototype.ScopeName = ScopeName;
 
 	if (const FValueContextInsight* const* Existing = ValueContextInsightSet.Find(&Prototype))
 	{
@@ -79,9 +80,9 @@ void FMaterialFrontend::OnSubgraphContextCreated(const FMaterialSubgraphContext*
 
 	const FValueContextInsight* ParentInsight = ContextKeyToInsight.FindRef(ParentContext);
 
-	// A null SubgraphExpression means "not a real scope", so we skip creating a node and just reuse the parent's.
-	// That way chains stay clean and equivalent origins dedupe to the same entry.
-	const FValueContextInsight* ContextInsight = SubgraphExpression ? InternContext(ParentInsight, SubgraphExpression, ScopeIndex, ScopeName) : ParentInsight;
+	// The root scope has no node. Every other scope has one, a scope the translator declares too (null SubgraphExpression,
+	// see FMaterialGraph::DeclareScope), told apart from its siblings by its name.
+	const FValueContextInsight* ContextInsight = ParentContext ? InternContext(ParentInsight, SubgraphExpression, ScopeIndex, ScopeName) : nullptr;
 
 	ContextKeyToInsight.Add(Context, ContextInsight);
 }
@@ -388,12 +389,12 @@ uint32 FMaterialFrontend::FValueOriginInsightKeyFuncs::GetKeyHash(KeyInitType Ke
 
 bool FMaterialFrontend::FValueContextInsightKeyFuncs::Matches(KeyInitType A, KeyInitType B)
 {
-	return A->Parent == B->Parent && A->SubgraphExpression == B->SubgraphExpression && A->ScopeIndex == B->ScopeIndex;
+	return A->Parent == B->Parent && A->SubgraphExpression == B->SubgraphExpression && A->ScopeIndex == B->ScopeIndex && A->ScopeName == B->ScopeName;
 }
 
 uint32 FMaterialFrontend::FValueContextInsightKeyFuncs::GetKeyHash(KeyInitType Key)
 {
-	return HashCombineFast(HashCombineFast(GetTypeHash(Key->Parent), GetTypeHash(Key->SubgraphExpression)), GetTypeHash(Key->ScopeIndex));
+	return HashCombineFast(HashCombineFast(HashCombineFast(GetTypeHash(Key->Parent), GetTypeHash(Key->SubgraphExpression)), GetTypeHash(Key->ScopeIndex)), GetTypeHash(Key->ScopeName));
 }
 
 

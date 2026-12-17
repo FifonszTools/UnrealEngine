@@ -60,11 +60,13 @@ static FMaterialSubgraphContext* CreateSubgraphContext(FMemStackBase& Allocator,
 	Ctx->ParameterOwner = Declaration.ParameterOwner;
 	Ctx->Function = Declaration.Function;
 	Ctx->OutputPrecision = Declaration.OutputPrecision;
+	Ctx->bOwnsStaticParameters = Declaration.bOwnsStaticParameters;
 
 	for (int32 InputIndex = 0; InputIndex < Declaration.Inputs.Num(); ++InputIndex)
 	{
 		Ctx->Inputs[InputIndex].Connection = Declaration.Inputs[InputIndex].Connection;
 		Ctx->Inputs[InputIndex].Reader = Declaration.Inputs[InputIndex].Reader;
+		Ctx->Inputs[InputIndex].BoundValue = Declaration.Inputs[InputIndex].BoundValue;
 	}
 
 	for (int32 OutputIndex = 0; OutputIndex < Declaration.Outputs.Num(); ++OutputIndex)
@@ -76,13 +78,18 @@ static FMaterialSubgraphContext* CreateSubgraphContext(FMemStackBase& Allocator,
 	return Ctx;
 }
 
+bool MaterialTranslation::IsSubgraphCall(const FMaterialSubgraphContext& Subgraph)
+{
+	return Subgraph.Parent != nullptr;
+}
+
 FString MaterialTranslation::FormatSubgraphCallChain(const FMaterialSubgraphContext* Subgraph)
 {
 	// Collect the subgraph calls inner-most first, then print them in reverse to get the call sequence.
 	TArray<const FMaterialSubgraphContext*, TInlineAllocator<8>> Chain;
 	for (const FMaterialSubgraphContext* Context = Subgraph; Context; Context = Context->Parent)
 	{
-		if (Context->SubgraphExpression)
+		if (IsSubgraphCall(*Context))
 		{
 			Chain.Add(Context);
 		}
@@ -95,7 +102,8 @@ FString MaterialTranslation::FormatSubgraphCallChain(const FMaterialSubgraphCont
 		{
 			Result.Append(TEXT(" -> "));
 		}
-		Result.Append(Chain[Index]->Name.IsNone() ? Chain[Index]->SubgraphExpression->GetName() : Chain[Index]->Name.ToString());
+		FMaterialSubgraphContext const* const Call = Chain[Index];
+		Result.Append(Call->Name.IsNone() && Call->SubgraphExpression ? Call->SubgraphExpression->GetName() : Call->Name.ToString());
 	}
 	return Result;
 }
@@ -341,7 +349,7 @@ static void PushExpressionConnectionInsights(FMaterialGraph& Graph, UMaterialExp
 	}
 }
 
-FMaterialGraph::FMaterialGraph(MIR::FEmitter& InEmitter, FMaterialFrontend& InFrontend, bool bInBreakLoopsPerOutput, bool bInUsesMaterialAttributes, UMaterialFunctionInterface* InRootFunction)
+FMaterialGraph::FMaterialGraph(MIR::FEmitter& InEmitter, FMaterialFrontend& InFrontend, bool bInBreakLoopsPerOutput, bool bInUsesMaterialAttributes)
 	: Emitter(InEmitter)
 	, Module(&InEmitter.GetModule())
 	, ContextAllocator(InEmitter.GetModule().GetAllocator())
@@ -351,16 +359,57 @@ FMaterialGraph::FMaterialGraph(MIR::FEmitter& InEmitter, FMaterialFrontend& InFr
 {
 	// Root scope for values emitted at the material level.
 	RootContext = CreateSubgraphContext(ContextAllocator, nullptr, nullptr, NAME_None, 0, 0);
-	RootContext->Function = InRootFunction;
 	Frontend->OnSubgraphContextCreated(RootContext, nullptr, nullptr, 0, NAME_None);
 	Current.Context = RootContext;
 }
 
 void FMaterialGraph::ResetToRootScope()
 {
-	Current = FExpressionKey{ nullptr, RootContext };
+	EnterScope(RootContext);
+}
+
+void FMaterialGraph::EnterScope(FMaterialSubgraphContext* InScope)
+{
+	Current = FExpressionKey{ nullptr, InScope };
 	CurrentBuild = INDEX_NONE;
-	Frontend->SetCurrentSource(Frontend->FindOrAddSource(nullptr, RootContext));
+	Frontend->SetCurrentSource(Frontend->FindOrAddSource(nullptr, InScope));
+}
+
+FMaterialGraph::FScopedTraversal::FScopedTraversal(FMaterialGraph& InGraph)
+	: Graph(InGraph)
+	, SavedCurrent(InGraph.Current)
+	, SavedCurrentBuild(InGraph.CurrentBuild)
+	, bSavedRequestsInputsOnDemand(InGraph.bCurrentRequestsInputsOnDemand)
+	, SavedBuiltInputValues(MoveTemp(InGraph.BuiltInputValues))
+	, SavedExpressionStack(MoveTemp(InGraph.ExpressionStack))
+	, SavedSource(InGraph.Frontend->GetCurrentSource())
+{
+	InGraph.BuiltInputValues.Reset();
+	InGraph.ExpressionStack.Reset();
+	InGraph.bCurrentRequestsInputsOnDemand = false;
+	InGraph.ResetToRootScope();
+}
+
+FMaterialGraph::FScopedTraversal::~FScopedTraversal()
+{
+	Graph.Current = SavedCurrent;
+	Graph.CurrentBuild = SavedCurrentBuild;
+	Graph.bCurrentRequestsInputsOnDemand = bSavedRequestsInputsOnDemand;
+	Graph.BuiltInputValues = MoveTemp(SavedBuiltInputValues);
+	Graph.ExpressionStack = MoveTemp(SavedExpressionStack);
+	Graph.Frontend->SetCurrentSource(SavedSource);
+	Graph.Emitter.ResetState();
+}
+
+FMaterialSubgraphContext* FMaterialGraph::DeclareScope(const FMaterialSubgraphDeclaration& Declaration, FMaterialSubgraphContext* InParent)
+{
+	checkf(Declaration.NestedScopes.IsEmpty() && Declaration.OutputNestedScopes.IsEmpty(),
+		TEXT("Subgraph scope '%s' is declared by the translator and declares nested scopes."), *Declaration.Name.ToString());
+
+	FMaterialSubgraphContext* const Parent = InParent ? InParent : RootContext;
+	FMaterialSubgraphContext* const Scope = CreateSubgraphContext(ContextAllocator, nullptr, Parent, Declaration);
+	Frontend->OnSubgraphContextCreated(Scope, Parent, nullptr, 0, Declaration.Name);
+	return Scope;
 }
 
 void FMaterialGraph::BindOutput(const FExpressionOutput* Output, MIR::FValue* Value)
@@ -609,20 +658,49 @@ FMaterialParameterInfo FMaterialGraph::GetCurrentParameterOwner() const
 	return FMaterialParameterInfo{};
 }
 
+bool FMaterialGraph::IsInScopeOwningStaticParameters() const
+{
+	for (FMaterialSubgraphContext const* Ctx = Current.Context; Ctx; Ctx = Ctx->Parent)
+	{
+		if (Ctx->bOwnsStaticParameters)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FMaterialGraph::IsInTranslatorScope() const
+{
+	for (FMaterialSubgraphContext const* Ctx = Current.Context; Ctx && Ctx->Parent; Ctx = Ctx->Parent)
+	{
+		if (!Ctx->SubgraphExpression)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 TOptional<MIR::FValue*> FMaterialGraph::RequestSubgraphInputValue(int32 InputIndex, uint64 Variant)
 {
 	FMaterialSubgraphContext* SubgraphCtx = Current.Context;
-	if (!SubgraphCtx->SubgraphExpression)
-	{
-		return nullptr; // Not inside a subgraph scope.
-	}
-
 	if (InputIndex < 0 || InputIndex >= SubgraphCtx->NumInputs)
 	{
-		return nullptr; // Invalid index.
+		return nullptr; // Invalid index, or not inside a subgraph scope.
 	}
 
 	const FMaterialSubgraphContext::FInput& ContextInput = SubgraphCtx->Inputs[InputIndex];
+	if (ContextInput.BoundValue)
+	{
+		return ContextInput.BoundValue; // The value is bound, there is nothing to resolve in the parent scope.
+	}
+
+	if (!SubgraphCtx->SubgraphExpression)
+	{
+		return nullptr; // A scope the translator declares reads bound values only.
+	}
+
 	const FExpressionInput* SubgraphInput = ContextInput.Connection;
 	if (!SubgraphInput && !ContextInput.NestedScope)
 	{

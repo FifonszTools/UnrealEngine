@@ -384,6 +384,10 @@ struct FMaterialUniformTableBuilder
 			case EMaterialUniformSourceKind::MaterialCacheField:
 				AddUniformValue(Uniform, EMaterialUniformValue::MaterialCacheField, Source.Id, Source.Element);
 				break;
+
+			case EMaterialUniformSourceKind::MaterialLayerSlotTable:
+				AddUniformValue(Uniform, EMaterialUniformValue::MaterialLayerSlotTable, 0, Source.Element);
+				break;
 		}
 	}
 

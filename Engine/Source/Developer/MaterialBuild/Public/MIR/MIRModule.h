@@ -15,6 +15,9 @@
 
 namespace MIR {
 
+// The most entry points a module can have: the analysis tracks them in 64 bit masks.
+inline constexpr int32 MaxEntryPoints = 64;
+
 // The frontend a module is built for, given to the emitter and the analysis. MIR doesn't know what the module is built
 // from: the frontend tracks that, records the errors MIR hands it and decides how things are named. Every method is pure
 // virtual so that each frontend, including the forwarding FFrontendOverrideScope, handles new ones.
@@ -131,7 +134,7 @@ public:
 
 	// Returns whether the module analyzer analyzed the entry point. Only an analyzed entry point has its instructions
 	// linked into its root block and its per-entry-point storage allocated. The analyzer skips the body of a graph function nothing calls.
-	bool IsEntryPointAnalyzed(int32 InIndex) const { return InIndex >= 0 && InIndex < 64 && (AnalyzedEntryPointsMask & (1ull << InIndex)) != 0; }
+	bool IsEntryPointAnalyzed(int32 InIndex) const { return InIndex >= 0 && InIndex < MaxEntryPoints && (AnalyzedEntryPointsMask & (1ull << InIndex)) != 0; }
 
 	// Returns the indices of the entry points the module analyzer analyzed, see IsEntryPointAnalyzed(). Code reading the
 	// per-entry-point storage of instructions iterates these rather than every entry point.
@@ -190,10 +193,10 @@ private:
 	// The module analyzer is the only one marking entry points analyzed.
 	friend Internal::FModuleAnalyzer;
 
-	// Marks the entry point as analyzed. Called by the module analyzer, which supports up to 64 entry points.
+	// Marks the entry point as analyzed. Called by the module analyzer, which supports up to MaxEntryPoints entry points.
 	void MarkEntryPointAnalyzed(int32 InIndex)
 	{
-		check(InIndex >= 0 && InIndex < 64);
+		check(InIndex >= 0 && InIndex < MaxEntryPoints);
 		AnalyzedEntryPointsMask |= 1ull << InIndex;
 	}
 

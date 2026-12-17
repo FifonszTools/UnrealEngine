@@ -87,6 +87,9 @@ public:
 	virtual EMaterialFunctionUsage GetMaterialFunctionUsage()
 		PURE_VIRTUAL(UMaterialFunctionInterface::GetMaterialFunctionUsage,return EMaterialFunctionUsage::Default;);
 
+	/** Returns whether this function is a final function instance whose static parameters cannot be overridden by descendants. */
+	virtual bool IsFinal() const { return false; }
+
 #if WITH_EDITOR
 	virtual void UpdateFromFunctionResource()
 		PURE_VIRTUAL(UMaterialFunctionInterface::UpdateFromFunctionResource,);

@@ -12,6 +12,7 @@
 
 class UMaterial;
 class UMaterialExpression;
+class UMaterialFunctionInterface;
 class UMaterialInterface;
 struct FMaterialCachedExpressionData;
 struct FMaterialLayersFunctions;
@@ -27,6 +28,13 @@ namespace UE::MaterialBuild
 
 	/** Fills CachedData from Material's graph: the connected material properties, then the analysis of its expressions above. */
 	UE_API void AnalyzeMaterialGraphCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides);
+
+	/**
+	 * Adds to CachedData what Functions reference, and the functions they call: the functions, parameter collections and
+	 * external code, as for functions a material calls. Not the parameters they declare, for functions that are not part
+	 * of a material graph.
+	 */
+	UE_API void AnalyzeFunctionReferences(FMaterialCachedExpressionData& CachedData, TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Functions);
 
 	/** Checks the consistency of CachedData, and drops the include file paths that name no shader source file. Material names the material in warnings. */
 	UE_API void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material);

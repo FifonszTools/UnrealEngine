@@ -149,6 +149,7 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 #endif // WITH_EDITOR
 
 	//~ Begin UMaterialFunctionInterface interface
+	virtual bool IsFinal() const override { return bFinal != 0; }
 #if WITH_EDITOR
 	virtual void UpdateFromFunctionResource() override;
 	virtual void GetInputsAndOutputs(TArray<struct FFunctionExpressionInput>& OutInputs, TArray<struct FFunctionExpressionOutput>& OutOutputs) const override;

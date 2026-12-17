@@ -751,6 +751,12 @@ class UMaterialInstance : public UMaterialInterface
 	UE_API bool HasStaticParameters() const;
 	UE_API FStaticParameterSet GetStaticParameters() const;
 
+	/** Returns the material layer palette this instance declares itself, or null when it declares none. */
+	FMaterialLayerPalette const* GetOwnMaterialLayerPalette() const
+	{
+		return StaticParametersRuntime.MaterialLayerPalette.IsEmpty() ? nullptr : &StaticParametersRuntime.MaterialLayerPalette;
+	}
+
 	const FMaterialInstanceCachedData& GetCachedInstanceData() const { return CachedData ? *CachedData : FMaterialInstanceCachedData::EmptyData; }
 
 	/**

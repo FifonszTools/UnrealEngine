@@ -29,7 +29,7 @@ namespace MIR { class FEmitter; }
 struct FMaterialSubgraphInput
 {
 	// The connection the input reads, resolved in the scope the subgraph is declared in. Null when the input reads a
-	// nested scope or nothing.
+	// nested scope, a bound value or nothing.
 	const FExpressionInput* Connection = nullptr;
 
 	// For an input of a nested scope (see FMaterialSubgraphDeclaration::NestedScopes): when not INDEX_NONE, the input reads
@@ -40,6 +40,9 @@ struct FMaterialSubgraphInput
 	// The expression inside the scope that reads this input, e.g. the function input expression of a material function.
 	// See FMaterialEmitter::FindSubgraphInput.
 	const UMaterialExpression* Reader = nullptr;
+
+	// When not null, the value the input reads, and Connection and NestedScope are ignored.
+	MIR::FValue* BoundValue = nullptr;
 };
 
 // Describes a subgraph scope, see FMaterialEmitter::Subgraph.
@@ -68,19 +71,23 @@ struct FMaterialSubgraphDeclaration
 	// Precision requested for the values the function outputs of the scope produce, see FMaterialEmitter::GetSubgraphOutputPrecision.
 	MIR::EPrecisionFlags OutputPrecision = MIR::EPrecisionFlags::None;
 
+	// Whether Function owns the static parameters built in the scope and in the scopes nested in it, so that the static
+	// parameters of the material do not reach them.
+	bool bOwnsStaticParameters = false;
+
 	// Scopes declared by the same expression inside this one, e.g. the layers and blends of a layer stack. Their inputs
 	// and the outputs of this scope refer to them by index. A nested scope has no nested scopes of its own.
 	TConstArrayView<FMaterialSubgraphDeclaration> NestedScopes;
 };
 
-// Tracks a subgraph scope opened by a UMaterialExpression. Chains form via Parent up to the root
-// (which carries a null SubgraphExpression). An expression declares one scope per scope it is built in, found by the
-// (SubgraphExpression, Parent) pair, and can declare further scopes nested in that one (see
+// Tracks a subgraph scope, opened by a UMaterialExpression or by the translator (see FMaterialGraph::DeclareScope).
+// Chains form via Parent up to the root, the only scope without a parent. An expression declares one scope per scope it
+// is built in, found by the (SubgraphExpression, Parent) pair, and can declare further scopes nested in that one (see
 // FMaterialSubgraphDeclaration::NestedScopes), which are only reached through the inputs and outputs that name them.
 struct FMaterialSubgraphContext
 {
 	// Where an input of the scope gets its value: a connection resolved in the parent scope, an output of a scope
-	// nested in the same parent, or nothing.
+	// nested in the same parent, a bound value, or nothing.
 	struct FInput
 	{
 		const FExpressionInput* Connection{};
@@ -89,6 +96,9 @@ struct FMaterialSubgraphContext
 
 		// The expression inside the scope that reads the input, see FMaterialSubgraphInput::Reader.
 		const UMaterialExpression* Reader{};
+
+		// The value the input reads.
+		MIR::FValue* BoundValue{};
 	};
 
 	// An expression output producing an output of the scope, and the scope the expression builds in: this one, or one
@@ -100,7 +110,7 @@ struct FMaterialSubgraphContext
 		FMaterialSubgraphContext* Context{};
 	};
 
-	// The expression that declared this subgraph scope (null for root).
+	// The expression that declared this subgraph scope, null for the root and for a scope the translator declares.
 	UMaterialExpression* SubgraphExpression{};
 
 	// Parent scope from which this subgraph was instantiated (null for root).
@@ -129,10 +139,16 @@ struct FMaterialSubgraphContext
 
 	// Precision requested for the values the function outputs of the scope produce.
 	MIR::EPrecisionFlags OutputPrecision = MIR::EPrecisionFlags::None;
+
+	// Whether material function owns the static parameters built in the scope.
+	bool bOwnsStaticParameters = false;
 };
 
 namespace MaterialTranslation
 {
+
+// Whether Subgraph is a call: any scope but the root.
+bool IsSubgraphCall(const FMaterialSubgraphContext& Subgraph);
 
 // Returns the "outer -> ... -> inner" chain of the subgraph calls Subgraph was instantiated through, empty at root.
 FString FormatSubgraphCallChain(const FMaterialSubgraphContext* Subgraph);
@@ -163,15 +179,38 @@ struct FMaterialGraph
 		}
 	};
 
-	// bInUsesMaterialAttributes is whether the root scope outputs a MaterialAttributes value rather than one value per
-	// property pin.
-	// InRootFunction is the material function whose expressions build in the root scope, null when the root scope holds
-	// the expressions of a material. Its function inputs read their preview or default value.
-	FMaterialGraph(MIR::FEmitter& InEmitter, FMaterialFrontend& InFrontend, bool bInBreakLoopsPerOutput, bool bInUsesMaterialAttributes, UMaterialFunctionInterface* InRootFunction = nullptr);
+	// bInUsesMaterialAttributes is whether the root scope outputs a MaterialAttributes value rather than one value per property pin.
+	FMaterialGraph(MIR::FEmitter& InEmitter, FMaterialFrontend& InFrontend, bool bInBreakLoopsPerOutput, bool bInUsesMaterialAttributes);
 
 	// Returns to the root material scope: no current expression, root subgraph context and no variant. New values are
 	// attributed to the material itself.
 	void ResetToRootScope();
+
+	// Declares the scope Declaration describes under InParent, the root scope when null. No expression declares it: whoever
+	// drives the traversal enters it with EnterScope to request what is built in it. Its inputs read bound values, see
+	// FMaterialSubgraphInput::BoundValue, and it has no nested scope. Two scopes declared this way share no expression build.
+	FMaterialSubgraphContext* DeclareScope(const FMaterialSubgraphDeclaration& Declaration, FMaterialSubgraphContext* InParent = nullptr);
+
+	// Enters InScope with no current expression and no variant, as ResetToRootScope does for the root scope.
+	void EnterScope(FMaterialSubgraphContext* InScope);
+
+	// Saves the in-flight expression traversal state and opens a clean stack for a nested traversal (such as building a
+	// translator-declared scope on demand while another expression is building), restoring the outer traversal on exit.
+	struct FScopedTraversal
+	{
+		explicit FScopedTraversal(FMaterialGraph& InGraph);
+		~FScopedTraversal();
+		UE_NONCOPYABLE(FScopedTraversal);
+
+	private:
+		FMaterialGraph& Graph;
+		FExpressionKey SavedCurrent;
+		int32 SavedCurrentBuild = INDEX_NONE;
+		bool bSavedRequestsInputsOnDemand = false;
+		TMap<FExpressionInput const*, MIR::FValue*> SavedBuiltInputValues;
+		TArray<int32> SavedExpressionStack;
+		FMaterialValueSource const* SavedSource = nullptr;
+	};
 
 	// Queues Expression for building in the current scope, as a root of the traversal.
 	void QueueExpression(UMaterialExpression* Expression);
@@ -215,6 +254,13 @@ struct FMaterialGraph
 	// Returns the parameter owner of the nearest ancestor subgraph context with a non-global association,
 	// or a default GlobalParameter FMaterialParameterInfo if no layer/blend scope is active.
 	FMaterialParameterInfo GetCurrentParameterOwner() const;
+
+	// Returns whether the current scope or one it is nested in owns its static parameters.
+	bool IsInScopeOwningStaticParameters() const;
+
+	// Returns whether the current scope or one it is nested in was declared by the translator (see DeclareScope), so it is
+	// built whole and not reached from the property pins of the material.
+	bool IsInTranslatorScope() const;
 
 	// Applies a parameter override from the active subgraph chain to InOutMeta, if the function of any enclosing scope
 	// overrides the given parameter (see FMaterialSubgraphContext::Function). The outermost scope wins.

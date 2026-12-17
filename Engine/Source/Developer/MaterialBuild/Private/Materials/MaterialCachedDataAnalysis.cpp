@@ -672,6 +672,16 @@ void AnalyzeMaterialGraphCachedExpressionData(FMaterialCachedExpressionData& Cac
 	AnalyzeMaterialCachedExpressionData(CachedData, BuildData.GetExpressions(), LayersOverrides);
 }
 
+void AnalyzeFunctionReferences(FMaterialCachedExpressionData& CachedData, TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Functions)
+{
+	FMaterialCachedExpressionDataBuilder Builder(CachedData);
+	const FMaterialCachedExpressionContext Context;
+	for (TObjectPtr<UMaterialFunctionInterface> const& Function : Functions)
+	{
+		Builder.UpdateForFunction(Context, Function.Get(), EMaterialParameterAssociation::GlobalParameter, INDEX_NONE);
+	}
+}
+
 void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material)
 {
 	if (CachedData.EditorOnlyData)
