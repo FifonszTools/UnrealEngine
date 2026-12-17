@@ -42,7 +42,11 @@ namespace UE::RealtimeRecorder
 		/** Target video bitrate in kbps. */
 		int32 VideoBitrateKbps = 12000;
 		/** Video codec to encode with. */
+#if UE_BUILD_SHIPPING
+		EVideoCodec VideoCodec = EVideoCodec::VP9;
+#else
 		EVideoCodec VideoCodec = EVideoCodec::H264;
+#endif
 		/** Whether frames are paced by wall clock or stamped with producer-provided sample times. */
 		ETimingMode TimingMode = ETimingMode::WallClock;
 		/** Seconds to wait for a hardware copy slot or CPU readback and encode-queue space with ETimingMode::Provided; 0 drops without waiting. After a timeout, fail fast until a slot is available again. */

@@ -89,10 +89,21 @@ namespace UE::RealtimeRecorder
 				Settings.AudioCodec = AudioCodecName.Equals(TEXT("Opus"), ESearchCase::IgnoreCase) ? EAudioCodec::Opus
 					: AudioCodecName.Equals(TEXT("AAC"), ESearchCase::IgnoreCase) ? EAudioCodec::AAC : EAudioCodec::Auto;
 			}
-			FString CodecName;
-			if (FParse::Value(*Joined, TEXT("Codec="), CodecName) && CodecName.Equals(TEXT("VP9"), ESearchCase::IgnoreCase))
+			for (const FString& Arg : Args)
 			{
-				Settings.VideoCodec = EVideoCodec::VP9;
+				constexpr int32 PrefixLen = 6; // "Codec="
+				if (Arg.StartsWith(TEXT("Codec="), ESearchCase::IgnoreCase))
+				{
+					const FString CodecName = Arg.Mid(PrefixLen);
+					if (CodecName.Equals(TEXT("VP9"), ESearchCase::IgnoreCase))
+					{
+						Settings.VideoCodec = EVideoCodec::VP9;
+					}
+					else if (CodecName.Equals(TEXT("H264"), ESearchCase::IgnoreCase))
+					{
+						Settings.VideoCodec = EVideoCodec::H264;
+					}
+				}
 			}
 
 			if (ConsoleRecordings.Contains(Name))

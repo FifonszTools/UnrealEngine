@@ -72,6 +72,13 @@ namespace UE::RealtimeRecorder
 
 			virtual bool Begin(const FVideoStreamInfo& InVideoInfo, FString& OutError) override
 			{
+#if UE_BUILD_SHIPPING
+				if (InVideoInfo.Codec != EVideoCodec::VP9)
+				{
+					OutError = TEXT("only VP9 video is supported in Shipping builds");
+					return false;
+				}
+#endif
 				VideoInfo = InVideoInfo;
 				WritingPath = Options.bWritePartialFile ? FilePath + PartialSuffix : FilePath;
 				if (!Reservation.TryReserve(FilePath, WritingPath, OutError))
@@ -100,6 +107,13 @@ namespace UE::RealtimeRecorder
 
 			virtual bool BeginAudio(const FAudioStreamInfo& InAudioInfo, FString& OutError) override
 			{
+#if UE_BUILD_SHIPPING
+				if (InAudioInfo.Codec != EAudioCodec::Opus)
+				{
+					OutError = TEXT("only Opus audio is supported in Shipping builds");
+					return false;
+				}
+#endif
 				AudioInfo = InAudioInfo;
 				bHasAudio = true;
 				return true;
@@ -253,17 +267,28 @@ namespace UE::RealtimeRecorder
 				VideoProperties.DisplayHeight = static_cast<uint32>(VideoInfo.Size.Y);
 				switch (FirstPacket.Codec)
 				{
+#if !UE_BUILD_SHIPPING
 				case EVideoCodec::H264:
 					Spec.SampleEntryFormat = MP4Utilities::MakeBoxAtom('a', 'v', 'c', '1');
 					Spec.SampleEntryBoxes.Add(IMP4RawMuxer::WrapDataInBox(MP4Utilities::MakeBoxAtom('a', 'v', 'c', 'C'), FirstPacket.CodecConfiguration));
 					VideoProperties.CompressorName = TEXT("RealtimeRecorder H.264");
 					break;
+#endif
 				case EVideoCodec::VP9:
 					Spec.SampleEntryFormat = MP4Utilities::MakeBoxAtom('v', 'p', '0', '9');
 					// vpcC is a full box, version 1 (VP Codec ISO Media File Format Binding 2.3).
 					Spec.SampleEntryBoxes.Add(IMP4RawMuxer::WrapDataInBox(MP4Utilities::MakeBoxAtom('v', 'p', 'c', 'C'), 1, 0, FirstPacket.CodecConfiguration));
 					VideoProperties.CompressorName = TEXT("RealtimeRecorder VP9");
 					break;
+#if UE_BUILD_SHIPPING
+				default:
+					UE_LOGF(LogRealtimeRecorder, Error, "Unsupported video codec %ls in Shipping build", LexToString(FirstPacket.Codec));
+					{
+						FScopeLock Lock(&WriterStateLock);
+						bOpenFailed = true;
+					}
+					return;
+#endif
 				}
 				Spec.Properties.Set<IMP4RawMuxer::FTrackSpec::FVideo>(MoveTemp(VideoProperties));
 				// No Spec.Name: ffmpeg cannot parse the `udta`/`name` box the muxer writes for it and warns on every open.
@@ -330,6 +355,7 @@ namespace UE::RealtimeRecorder
 					Spec.SampleEntryFormat = MP4Utilities::MakeBoxAtom('O', 'p', 'u', 's');
 					Spec.SampleEntryBoxes.Add(IMP4RawMuxer::WrapDataInBox(MP4Utilities::MakeBoxAtom('d', 'O', 'p', 's'), OpusSpecific));
 				}
+#if !UE_BUILD_SHIPPING
 				else
 				{
 					// ES_Descriptor with a DecoderConfigDescriptor for AAC (ISO/IEC 14496-1 7.2.6, 14496-14 5.6).
@@ -344,6 +370,7 @@ namespace UE::RealtimeRecorder
 					Spec.SampleEntryFormat = MP4Utilities::MakeBoxAtom('m', 'p', '4', 'a');
 					Spec.SampleEntryBoxes.Add(IMP4RawMuxer::WrapDataInBox(MP4Utilities::MakeBoxAtom('e', 's', 'd', 's'), 0, 0, Es));
 				}
+#endif
 				return Spec;
 			}
 

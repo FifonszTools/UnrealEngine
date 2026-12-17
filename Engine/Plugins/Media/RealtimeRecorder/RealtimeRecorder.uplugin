@@ -17,8 +17,7 @@
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
 			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ],
-			"TargetDenyList": [ "Server" ],
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"TargetDenyList": [ "Server" ]
 		},
 		{
 			"Name": "RealtimeRecorderEditor",
@@ -30,18 +29,15 @@
 	"Plugins": [
 		{
 			"Name": "AVCodecsCore",
-			"Enabled": true,
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"Enabled": true
 		},
 		{
 			"Name": "PixelCapture",
-			"Enabled": true,
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"Enabled": true
 		},
 		{
 			"Name": "MP4Utilities",
-			"Enabled": true,
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"Enabled": true
 		},
 		{
 			"Name": "NVCodecs",
@@ -69,14 +65,12 @@
 		},
 		{
 			"Name": "LibVpxCodecs",
-			"Enabled": true,
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"Enabled": true
 		},
 		{
 			"Name": "OpusCodecs",
 			"Enabled": true,
-			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ],
-			"TargetConfigurationDenyList": [ "Shipping" ]
+			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ]
 		}
 	],
 	"SupportedTargetPlatforms": [

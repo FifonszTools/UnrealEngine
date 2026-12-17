@@ -3,6 +3,8 @@
 
 #include "RecorderH264.h"
 
+#if !UE_BUILD_SHIPPING
+
 #include "Templates/Tuple.h"
 
 namespace UE::RealtimeRecorder::H264
@@ -196,3 +198,5 @@ namespace UE::RealtimeRecorder::H264
 		return Record;
 	}
 }
+
+#endif // !UE_BUILD_SHIPPING

@@ -65,6 +65,12 @@ enum class ERealtimeRecordingCodec : uint8
 	VP9,
 };
 
+#if UE_BUILD_SHIPPING
+inline constexpr ERealtimeRecordingCodec DefaultRealtimeRecordingCodec = ERealtimeRecordingCodec::VP9;
+#else
+inline constexpr ERealtimeRecordingCodec DefaultRealtimeRecordingCodec = ERealtimeRecordingCodec::H264;
+#endif
+
 /** Audio codec used when capturing audio into a fragmented MP4. */
 UENUM()
 enum class ERealtimeRecordingAudioCodec : uint8
@@ -159,7 +165,7 @@ struct FRealtimeRecordingRequest
 
 	/** Video codec to encode with. */
 	UPROPERTY()
-	ERealtimeRecordingCodec Codec = ERealtimeRecordingCodec::H264;
+	ERealtimeRecordingCodec Codec = DefaultRealtimeRecordingCodec;
 
 	/** Whether to capture and mux audio alongside video (ignored for RenderTarget). */
 	UPROPERTY()

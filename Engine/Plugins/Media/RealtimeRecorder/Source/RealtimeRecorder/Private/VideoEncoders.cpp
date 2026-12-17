@@ -2,45 +2,49 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AVDevice.h"
-#include "AVInstance.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
-#include "HAL/PlatformProcess.h"
-#include "HAL/PlatformTime.h"
 #include "Misc/ScopeExit.h"
 #include "PixelCaptureBufferI420.h"
 #include "PixelCaptureOutputFrameI420.h"
-#include "PixelCaptureOutputFrameRHI.h"
 #include "RealtimeRecorderLog.h"
-#include "RecorderH264.h"
 #include "RecorderVideoEncoder.h"
+#include "Video/Encoders/Configs/VideoEncoderConfigVP9.h"
+#include "Video/Resources/VideoResourceCPU.h"
+#include "Video/VideoEncoder.h"
+
+#if !UE_BUILD_SHIPPING
+#include "AVInstance.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
+#include "PixelCaptureOutputFrameRHI.h"
+#include "RecorderH264.h"
 #include "RenderCommandFence.h"
 #include "RenderingThread.h"
 #include "RHI.h"
 #include "RHICommandList.h"
 #include "Video/Encoders/Configs/VideoEncoderConfigH264.h"
-#include "Video/Encoders/Configs/VideoEncoderConfigVP9.h"
 #include "Video/Resources/D3D/VideoResourceD3D.h"
-#include "Video/Resources/VideoResourceCPU.h"
 #include "Video/Resources/VideoResourceRHI.h"
 #include "Video/Resources/Vulkan/VideoResourceVulkan.h"
-#include "Video/VideoEncoder.h"
 
 #include <atomic>
+#endif
 
 namespace UE::RealtimeRecorder
 {
 	namespace Private
 	{
-		TAutoConsoleVariable<int32> CVarForceCpuVideoEncoder(
-			TEXT("RealtimeRecorder.ForceCpuVideoEncoder"),
-			0,
-			TEXT("1 skips hardware H.264 and records VP9 with libvpx on the CPU, as on a machine without a hardware encoder."));
-
 		TAutoConsoleVariable<int32> CVarForceEncoderUnavailable(
 			TEXT("RealtimeRecorder.Debug.ForceEncoderUnavailable"),
 			0,
 			TEXT("1 makes every video encoder fail to open, to test the Unavailable path."));
+
+#if !UE_BUILD_SHIPPING
+		TAutoConsoleVariable<int32> CVarForceCpuVideoEncoder(
+			TEXT("RealtimeRecorder.ForceCpuVideoEncoder"),
+			0,
+			TEXT("1 skips hardware H.264 and records VP9 with libvpx on the CPU, as on a machine without a hardware encoder."));
 
 		TAutoConsoleVariable<int32> CVarMaxSharedContextHardwareSessions(
 			TEXT("RealtimeRecorder.MaxSharedContextHardwareSessions"),
@@ -384,6 +388,7 @@ namespace UE::RealtimeRecorder
 			/** Ensures the first real frame after the startup probe is always an independently decodable keyframe. */
 			bool bNeedInitialKeyframe = true;
 		};
+#endif // !UE_BUILD_SHIPPING
 
 		/** VP9 through AVCodecs' libvpx on the CPU, from I420 read back from the GPU; the fallback without a hardware encoder. */
 		class FAVCodecsVP9Encoder : public IVideoEncoder
@@ -556,6 +561,9 @@ namespace UE::RealtimeRecorder
 
 	bool HasHardwareH264Encoder()
 	{
+#if UE_BUILD_SHIPPING
+		return false;
+#else
 		if (GDynamicRHI == nullptr)
 		{
 			return false;
@@ -583,6 +591,7 @@ namespace UE::RealtimeRecorder
 			// Metal's resource header needs Objective-C++; VideoToolbox is the only encoder registered there.
 			return FVideoEncoder::IsSupported<FVideoResourceRHI, FVideoEncoderConfigH264>();
 		}
+#endif // UE_BUILD_SHIPPING
 	}
 
 	TSharedPtr<IVideoEncoder, ESPMode::ThreadSafe> CreateVideoEncoder(const FVideoEncoderSettings& Settings, FString& OutError, EVideoEncoderOpenFailure* OutFailure)
@@ -606,6 +615,14 @@ namespace UE::RealtimeRecorder
 			return nullptr;
 		}
 
+#if UE_BUILD_SHIPPING
+		if (Settings.Codec == EVideoCodec::H264)
+		{
+			Failure = EVideoEncoderOpenFailure::NoHardwareH264;
+			OutError = TEXT("H.264 encoding is disabled in Shipping builds; request VP9 instead");
+			return nullptr;
+		}
+#else
 		// H.264 means hardware H.264: a missing encoder or an exhausted session pool is the caller's to handle (it can ask
 		// for VP9), not something to hide behind a CPU encoder that may not keep up.
 		if (Settings.Codec == EVideoCodec::H264 && Private::CVarForceCpuVideoEncoder.GetValueOnGameThread() == 0)
@@ -621,6 +638,7 @@ namespace UE::RealtimeRecorder
 			OutError = FString::Printf(TEXT("no hardware H.264 encoder could open (%s); request VP9 to encode on the CPU"), *H264Error);
 			return nullptr;
 		}
+#endif // UE_BUILD_SHIPPING
 
 		TSharedRef<Private::FAVCodecsVP9Encoder, ESPMode::ThreadSafe> Encoder = MakeShared<Private::FAVCodecsVP9Encoder, ESPMode::ThreadSafe>();
 		if (Encoder->Open(Settings, OutError))

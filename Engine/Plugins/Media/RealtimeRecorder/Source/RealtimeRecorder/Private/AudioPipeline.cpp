@@ -3,7 +3,9 @@
 
 #include "AudioPipeline.h"
 
+#if !UE_BUILD_SHIPPING
 #include "Audio/Encoders/Configs/AudioEncoderConfigAAC.h"
+#endif
 #include "Audio/Encoders/Configs/AudioEncoderConfigOpus.h"
 #include "AVDevice.h"
 #include "HAL/Event.h"
@@ -33,6 +35,7 @@ namespace UE::RealtimeRecorder
 		/** libopus at 48 kHz delays its output by 2.5 ms of look-ahead plus 4 ms of delay compensation (OPUS_GET_LOOKAHEAD). */
 		constexpr int32 OpusPreSkip = 312;
 
+#if !UE_BUILD_SHIPPING
 		int32 ClosestAacBitrate(int32 BitrateKbps)
 		{
 			// The Media Foundation AAC encoder accepts only these rates.
@@ -47,6 +50,7 @@ namespace UE::RealtimeRecorder
 			}
 			return Best;
 		}
+#endif
 	}
 
 	TSharedPtr<FAudioPipeline, ESPMode::ThreadSafe> FAudioPipeline::Create(EAudioCodec Codec, int32 BitrateKbps, FString& OutError)
@@ -56,12 +60,24 @@ namespace UE::RealtimeRecorder
 		Info.SampleRate = SampleRate;
 		Info.NumChannels = NumChannels;
 
+#if UE_BUILD_SHIPPING
+		if (Codec == EAudioCodec::AAC)
+		{
+			OutError = TEXT("AAC audio encoding is disabled in Shipping builds; request Opus or Auto instead");
+			return nullptr;
+		}
+		if (Codec == EAudioCodec::Auto)
+		{
+			Codec = EAudioCodec::Opus;
+		}
+#else
 		const bool bAutoCodec = Codec == EAudioCodec::Auto;
 		const bool bAacAvailable = FAudioEncoder::IsSupported<FAudioResourceCPU, FAudioEncoderConfigAAC>();
 		if (bAutoCodec)
 		{
 			Codec = bAacAvailable ? EAudioCodec::AAC : EAudioCodec::Opus;
 		}
+#endif
 		auto TryOpenOpus = [&]()
 		{
 			Info.Codec = EAudioCodec::Opus;
@@ -78,6 +94,7 @@ namespace UE::RealtimeRecorder
 			// as ffmpeg trim only by the edit list (measured: 312 samples, 6.5 ms, late without it).
 			Pipeline->PrimingSamples = Private::OpusPreSkip;
 		};
+#if !UE_BUILD_SHIPPING
 		if (Codec == EAudioCodec::AAC)
 		{
 			Info.Codec = EAudioCodec::AAC;
@@ -106,6 +123,7 @@ namespace UE::RealtimeRecorder
 			}
 		}
 		else
+#endif
 		{
 			TryOpenOpus();
 		}

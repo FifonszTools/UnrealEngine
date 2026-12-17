@@ -28,7 +28,11 @@ namespace UE::RealtimeRecorder
 	struct FVideoEncoderSettings
 	{
 		/** Video codec to encode with. */
+#if UE_BUILD_SHIPPING
+		EVideoCodec Codec = EVideoCodec::VP9;
+#else
 		EVideoCodec Codec = EVideoCodec::H264;
+#endif
 		/** Encoded frame dimensions in pixels (must be even). */
 		FIntPoint Size = FIntPoint::ZeroValue;
 		/** Target frame rate in frames per second. */
