@@ -272,11 +272,17 @@ namespace EpicGame
 					}
 				}
 
-				// Default to the first address with a valid prefix
-				var LocalAddress = Dns.GetHostEntry(Dns.GetHostName()).AddressList
+				// Default to the first address with a valid prefix, preferring non-loopback: on macOS the hostname
+				// commonly resolves to 127.0.0.1 via /etc/hosts, unlike Windows which typically resolves the
+				// real LAN IP directly - without this, -multihome ends up bound to loopback and unreachable
+				// from another machine (e.g. a physical client device trying to connect to a local server).
+				// Fall back to loopback only if it's the sole candidate, so a -serverip/-clientip override
+				// below still works instead of this throwing "Could not find local IP address" first.
+				List<IPAddress> CandidateAddresses = Dns.GetHostEntry(Dns.GetHostName()).AddressList
 					.Where(o => o.AddressFamily == AddressFamily.InterNetwork
 						&& o.GetAddressBytes()[0] != 169)
-					.FirstOrDefault();
+					.ToList();
+				var LocalAddress = CandidateAddresses.FirstOrDefault(o => !IPAddress.IsLoopback(o)) ?? CandidateAddresses.FirstOrDefault();
 
 				var ActiveInterfaces = NetworkInterface.GetAllNetworkInterfaces()
 					.Where(I => I.OperationalStatus == OperationalStatus.Up);
@@ -285,9 +291,12 @@ namespace EpicGame
 
 				if (MultipleInterfaces)
 				{
-					// Now, lots of Epic PCs have virtual adapters etc, so see if there's one that's on our network and if so use that IP
+					// Now, lots of Epic PCs have virtual adapters etc, so see if there's one that's on our network and if so use that IP.
+					// On macOS the loopback interface also reports the same DnsSuffix as the real adapter (unlike Windows,
+					// where loopback typically reports none), so this must explicitly skip loopback or it matches lo0 first.
 					var PreferredInterface = ActiveInterfaces
-						.Where(I => I.GetIPProperties().DnsSuffix.Equals("epicgames.net", StringComparison.OrdinalIgnoreCase))
+						.Where(I => I.NetworkInterfaceType != NetworkInterfaceType.Loopback
+							&& I.GetIPProperties().DnsSuffix.Equals("epicgames.net", StringComparison.OrdinalIgnoreCase))
 						.SelectMany(I => I.GetIPProperties().UnicastAddresses)
 						.Where(A => A.Address.AddressFamily == AddressFamily.InterNetwork)
 						.FirstOrDefault();
