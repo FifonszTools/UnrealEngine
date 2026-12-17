@@ -647,7 +647,7 @@ namespace UE::Cadence::VD
 
 		void AddResimRaises(uint8 ResimKind, uint64 CadenceFrameNumber, TFunctionRef<void(uint64 Frame, FRecordedVerseInputVisitor Visit)> ForEachRecorded, TArray<FCadenceVDInputRaise>& OutRaises)
 		{
-			/** Only a replay frame re-raises local input; a partial step steps the restored state without any. */
+			/** Only a replay frame re-raises local input; an alignment step steps the restored state without any. */
 			if (ResimKind != FCadenceVDFrameInfo::ResimKindResimFrame)
 			{
 				return;
@@ -927,7 +927,7 @@ namespace UE::Cadence::VD
 
 					/**
 					 * The stamp of the server state the slot holds: the source's own when one was noted for it, else the slot's, as
-					 * RunPartialPredictedStep aligns it. A slot holding prediction only has none.
+					 * RunAlignmentStep aligns it. A slot holding prediction only has none.
 					 */
 					FCadenceAuthoritativeSlot Slot;
 					if (ClientCache->ReadAuthoritativeSlot(&VarsObject, LeavingSlot, Slot) && (Slot.bSummaryAuthoritative || Slot.bOpaqueAuthoritative))
@@ -978,7 +978,7 @@ namespace UE::Cadence::VD
 		 * Files, for every tracked object with cacheable <predicts> vars, their values as the frame that just closed left them. A client reads the
 		 * state cache's slot the frame leaves, which is what its prediction holds there (or the server state, once consumed into it); an object
 		 * the cache holds no opaque state for, and every object on a server, is read live, so the entry says which it was. The vars of a
-		 * PartialStep frame are the slot the step starts from, as nothing recaptures after it.
+		 * AlignmentStep frame are the slot the step starts from, as nothing recaptures after it.
 		 */
 		static void FilePredictsVarsFrames(const UWorld& World, const FCadenceVDFrameInfo& FrameInfo, FWorldRecords& Records, FCadenceVDStats& Stats)
 		{

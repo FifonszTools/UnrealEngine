@@ -25,12 +25,12 @@ namespace UE::Cadence::Tests::Private::SharedSlotSpec
 		FVector Velocity = FVector::ZeroVector;
 		FDelegateHandle ResimHandle;
 
-		/** Forward from the tick manager, replayed from OnPredictedStep; a partial step moves only the objects it restored. */
+		/** Forward from the tick manager, replayed from OnPredictedStep; an alignment step moves only the objects it restored. */
 		void Step(float DeltaTime)
 		{
 			AActor* Moved = Actor.Get();
 			const UCadenceSubsystem* Driver = Cadence.Get();
-			if (Moved == nullptr || (Driver != nullptr && Driver->IsPartialStepActive() && !Driver->GetPartialStepObjects().Contains(Moved)))
+			if (Moved == nullptr || (Driver != nullptr && Driver->IsAlignmentStepActive() && !Driver->GetAlignmentStepObjects().Contains(Moved)))
 			{
 				return;
 			}

@@ -74,7 +74,7 @@ namespace UE::CadenceSceneGraphTests::PredictedTransformTargets
 // One access of the probe's <predicts> handler: the target, whether its frame was a resimulation,
 // that world's Cadence frame, the global X it read or wrote,
 // the scale's X for a scale write and the Up the pickup was hidden at for the collect,
-// and the delta time the handler ran with, a fraction of a frame when the variable frame's partial step ran it.
+// and the delta time the handler ran with, a fraction of a frame when the variable frame's alignment step ran it.
 struct FPredictedTransformAccess
 {
 	EPredictedTransformTarget Target = EPredictedTransformTarget::Read;

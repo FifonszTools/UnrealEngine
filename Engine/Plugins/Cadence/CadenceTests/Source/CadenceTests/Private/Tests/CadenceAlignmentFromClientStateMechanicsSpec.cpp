@@ -58,7 +58,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		TWeakObjectPtr<AActor> Actor;
 	};
 
-	/** A predicted tick that moves Target at a constant velocity; forward from the tick manager, replayed from OnPredictedStep. It is Owner's handler: a partial step runs it only for Owner, as it runs an entity's handler. */
+	/** A predicted tick that moves Target at a constant velocity; forward from the tick manager, replayed from OnPredictedStep. It is Owner's handler: an alignment step runs it only for Owner, as it runs an entity's handler. */
 	struct FMoveTick : public FTickFunction
 	{
 		TWeakObjectPtr<AActor> Owner;
@@ -71,7 +71,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		/** Not zero: the tick moves Target by this much every time it runs, whatever time the run is given. */
 		FVector PerRunStep = FVector::ZeroVector;
 		FDelegateHandle ResimHandle;
-		/** Runs made while a frame was resimulated or a partial step ran. */
+		/** Runs made while a frame was resimulated or an alignment step ran. */
 		int32 NumResimulatedRuns = 0;
 		/** What the last forward frame stepped by, s. */
 		double LastForwardSeconds = 0.0;
@@ -80,7 +80,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		{
 			AActor* Moved = Target.Get();
 			const UCadenceSubsystem* Driver = Cadence.Get();
-			if (Moved == nullptr || Driver == nullptr || (Driver->IsPartialStepActive() && !Driver->GetPartialStepObjects().Contains(Owner.Get())))
+			if (Moved == nullptr || Driver == nullptr || (Driver->IsAlignmentStepActive() && !Driver->GetAlignmentStepObjects().Contains(Owner.Get())))
 			{
 				return;
 			}
@@ -1039,7 +1039,7 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		/** The capture before holds nothing of the late actor, so a rewind to it would leave that actor out: the resim starts at the landing capture, aligned by the partial step, and runs in parts from there. */
+		/** The capture before holds nothing of the late actor, so a rewind to it would leave that actor out: the resim starts at the landing capture, after the alignment step, and runs in parts from there. */
 		TestEqual(TEXT("FromClientState resims that started at the landing capture"), FromClientState.NumWithoutCaptureBefore, static_cast<uint64>(1));
 		TestEqual(TEXT("FromClientState resims"), FromClientState.NumFromClientStateResims, static_cast<uint64>(1));
 		TestEqual(TEXT("Resims dropped"), FromClientState.NumAborted, static_cast<uint64>(0));

@@ -56,7 +56,7 @@ namespace Chaos { enum class EThreadingModeTemp : uint8; enum class EPhysicsSolv
 namespace UE::Cadence::VD { struct FCadenceVDStats; }
 
 /**
- * The predicted step of a replayed frame or a partial step: fired once per step after the input re-fire,
+ * The predicted step of a replayed frame or an alignment step: fired once per step after the input re-fire,
  * with the world marked in-tick at PrePhysics.
  * Whoever owns predicted work runs it from here, in its own order.
  * A forward frame has no step of its own, the engine tick is it.
@@ -226,14 +226,14 @@ public:
 	/** Sub-step input (cadence.VariableFrame.SubStepInput) as this process runs it: the cvar, or the server's value while a client world of the process follows a server's config. */
 	static CADENCE_API bool IsSubStepInputEnabled();
 
-	/** True while the partial step that aligns restored server state with its slot's instant runs; only the objects in GetPartialStepObjects may step. */
-	bool IsPartialStepActive() const
+	/** True while the alignment step runs, the step that brings restored server state to its slot's instant; only the objects in GetAlignmentStepObjects may step. */
+	bool IsAlignmentStepActive() const
 	{
-		return bPartialStepActive;
+		return bAlignmentStepActive;
 	}
-	const TSet<UObject*>& GetPartialStepObjects() const
+	const TSet<UObject*>& GetAlignmentStepObjects() const
 	{
-		return PartialStepObjects;
+		return AlignmentStepObjects;
 	}
 
 	/** Per-world simulation frame, 1:1 with the physics step: the frame being simulated inside a sub-tick or replayed inside a resim, else the last simulated frame (flat across render-only frames); use this, never GFrameCounter. */
@@ -297,7 +297,7 @@ public:
 
 		/**
 		 * Game-thread resims whose earliest divergence was the live slot (head + 1): restored with nothing to replay, and not counted in
-		 * TotalGameThreadResims. It moves under both frame models; only under the variable frame does such a restore also run a partial step.
+		 * TotalGameThreadResims. It moves under both frame models; only under the variable frame does such a restore also run an alignment step.
 		 */
 		uint64 TotalHeadGameThreadResims = 0;
 
@@ -366,7 +366,7 @@ public:
 		/** Frames spent in the slow-client relaxation (cadence.Perf.*), whether it is engaged now, and the game thread's own time for the last frame without the resim it ran, what the relaxation judges a slow frame by. */
 		uint64 TotalSlowModeFrames = 0;
 		bool bSlowMode = false;
-		/** FromClientState alignment, the variable frame model's: resims that ran in parts, the parts their steps ran beyond one each, and resims with no capture before the server's state to start from, which aligned it with the partial step instead. */
+		/** FromClientState alignment, the variable frame model's: resims that ran in parts, the parts their steps ran beyond one each, and resims with no capture before the server's state to start from, which ran the alignment step instead. */
 		uint64 TotalFromClientStateResims = 0;
 		uint64 TotalFromClientStateParts = 0;
 		uint64 TotalFromClientStateResimsWithoutCaptureBefore = 0;
@@ -605,13 +605,13 @@ private:
 	struct FCadenceFromClientStateCompare;
 
 	/**
-	 * Run the predicted step of a replayed frame or a partial step outside the tick manager:
-	 * re-fire Resim's input, none from a partial step, then broadcast OnPredictedStep.
+	 * Run the predicted step of a replayed frame or an alignment step outside the tick manager:
+	 * re-fire Resim's input, none from an alignment step, then broadcast OnPredictedStep.
 	 */
 	void ExecutePredictedStep(UWorld* World, float DeltaTime, const FCadenceActiveResim* Resim);
 
 	/** Variable frame: integrate those of MovedObjects restored to server state at RewindFrame from the server's instant to the slot's own, so the recorded frames continue from aligned time. */
-	void RunPartialPredictedStep(UWorld* World, UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame, TConstArrayView<UObject*> MovedObjects);
+	void RunAlignmentStep(UWorld* World, UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame, TConstArrayView<UObject*> MovedObjects);
 
 	/** Variable frame: execute again the local recorders' delegates of FirstFrame..LastFrame that fed the controller, its player state or a resimulated object; a group of frames (FrameWeights their dts) fires each binding once, as the server resolves a frame over its span. */
 	void RefireRecordedInput(UWorld* World, uint64 FirstFrame, uint64 LastFrame, const TSet<const UObject*>& ResimObjects, TConstArrayView<double> FrameWeights) const;
@@ -670,8 +670,8 @@ public:
 private:
 
 	ECadenceFrameModel EngagedFrameModel = ECadenceFrameModel::FixedSubTick;
-	bool bPartialStepActive = false;
-	TSet<UObject*> PartialStepObjects;
+	bool bAlignmentStepActive = false;
+	TSet<UObject*> AlignmentStepObjects;
 
 	/** Whether this world's driver is engaged: what IsRunning reports, owned by TryEngage and Disengage. Per-world, because single-process PIE engages and disengages each world separately. */
 	bool bRunning = false;
@@ -814,7 +814,7 @@ private:
 
 	/** Variable frame: the dt the last forward frame ran with, the fallback for a slot with no record. */
 	double LastVariableFrameDt = 0.0;
-	/** How far before its slot a server state can lie and still be aligned: the partial step's bound, and how far back a resim's first frame re-fires the edges of that gap. */
+	/** How far before its slot a server state can lie and still be aligned: the alignment step's bound, and how far back a resim's first frame re-fires the edges of that gap. */
 	double MaxAlignmentGapSeconds(const FCadenceFrameMeta& SlotMeta, const FCadenceFrameMeta* MetaBefore, double StepSeconds) const;
 	/** The offset-move Warning fired this engagement; the later moves log at Log. */
 	bool bWarnedOffsetMovePastWindow = false;
@@ -960,7 +960,7 @@ private:
 		bool bVariableFrame = false;
 		/** The resim rewound to the client's own state and applies each received state at the server's instant: the variable frame model's resim. */
 		bool bFromClientState = false;
-		/** FromClientState alignment: with no capture before the landing one to start from, the resim's first frame stands on the states a partial step aligned there. */
+		/** FromClientState alignment: with no capture before the landing one to start from, the resim's first frame stands on the states an alignment step aligned there. */
 		bool bToClientStateStart = false;
 		/** Per-step body re-assert totals, summarised in one log line per resim. */
 		int32 NumReassertedBodies = 0;

@@ -636,7 +636,7 @@ bool FCadenceVDFrameNumberFromStampTest::RunTest(const FString& Parameters)
 }
 
 /**
- * A partial-step frame's correction at the rewind slot is the largest distance between an object's predicted state at the slot and its aligned
+ * An alignment-step frame's correction at the rewind slot is the largest distance between an object's predicted state at the slot and its aligned
  * server state, named after that object; an object with only one of the two has nothing to compare and is left out.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceVDMaxSlotCorrectionTest, "Cadence.Unit.VD.MaxSlotCorrection",

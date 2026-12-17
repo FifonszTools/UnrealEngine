@@ -355,7 +355,7 @@ namespace
 	FAutoConsoleVariableRef CVarSkipVarFractionTolerance(
 		TEXT("cadence.Resim.SkipVarFractionTolerance"),
 		GSkipVarFractionTolerance,
-		TEXT("Variable frame, client: how far a <predicts> var the server landed may differ from the prediction, once the partial step integrated it to the slot's instant, and still skip the resim:\n")
+		TEXT("Variable frame, client: how far a <predicts> var the server landed may differ from the prediction, once the alignment step integrated it to the slot's instant, and still skip the resim:\n")
 		TEXT("this fraction of what the server moved the var by per step since its previous landing, on top of the var type's own tolerance. A var the server did not move is compared exactly. Default 0.1; 0 judges every float as it landed, before alignment, so a float the server moves resims."),
 		ECVF_Default);
 
@@ -1554,10 +1554,10 @@ double UCadenceSubsystem::MaxAlignmentGapSeconds(const FCadenceFrameMeta& SlotMe
 	return 2.0 * StepSeconds + FMath::Max3(SlotMeta.FrameDt, (MetaBefore != nullptr) ? MetaBefore->FrameDt : 0.0, LastVariableFrameDt);
 }
 
-void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame, TConstArrayView<UObject*> MovedObjects)
+void UCadenceSubsystem::RunAlignmentStep(UWorld* World, UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame, TConstArrayView<UObject*> MovedObjects)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(Cadence_ResimPartialStep);
-	UE::Cadence::FCadencePerfScope PartialStepScope(&PerfCounters, UE::Cadence::EPerfPhase::PartialStep);
+	TRACE_CPUPROFILER_EVENT_SCOPE(Cadence_ResimAlignmentStep);
+	UE::Cadence::FCadencePerfScope AlignmentStepScope(&PerfCounters, UE::Cadence::EPerfPhase::AlignmentStep);
 	const FCadenceFrameMeta* Meta = StateCache.FindFrameMeta(RewindFrame);
 	if (Meta == nullptr || Meta->AuthoritativeStamp == INDEX_NONE)
 	{
@@ -1606,7 +1606,7 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 	{
 		return;
 	}
-	ON_SCOPE_EXIT{ PartialStepObjects.Reset(); };
+	ON_SCOPE_EXIT{ AlignmentStepObjects.Reset(); };
 
 	/** Only the server's part of a slot needs the gap: the client-predicted part already sits at the slot's instant. */
 	StateCache.SavePredictedOpaqueForAlignment(RewindFrame, MovedObjects);
@@ -1615,7 +1615,7 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 	/** The tail of the frame before the slot: that is where the server's instant lies. */
 	TGuardValue<uint64> FrameGuard(CadenceFrameNumber, (RewindFrame > 0) ? RewindFrame - 1 : 0);
 	TGuardValue<bool> ResimulatingGuard(bResimulatingFrame, true);
-	TGuardValue<bool> PartialGuard(bPartialStepActive, true);
+	TGuardValue<bool> AlignmentGuard(bAlignmentStepActive, true);
 	/** The slot's stamp is where the step ends; the driver reports it as the simulation frame while the step runs. */
 	TGuardValue<int64> ResimulatedStampGuard(ResimulatedFrameStamp, (StepSeconds > 0.0) ? EncodeStamp(SlotStamp, SlotCarrySeconds / StepSeconds) : static_cast<int64>(INDEX_NONE));
 
@@ -1639,15 +1639,15 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 
 	/** Bounded by what one slot can span: more means the stamps disagree, and no step is better than a wrong one. */
 	const FCadenceFrameMeta* MetaBefore = (RewindFrame > 0) ? StateCache.FindFrameMeta(RewindFrame - 1) : nullptr;
-	const double MaxPartialDt = MaxAlignmentGapSeconds(*Meta, MetaBefore, StepSeconds);
+	const double MaxAlignmentDt = MaxAlignmentGapSeconds(*Meta, MetaBefore, StepSeconds);
 
 	/**
-	 * The partial step's clock on its CVD frame info, when the frame open on the track is this partial step's (not a replay's, which can run
+	 * The alignment step's clock on its CVD frame info, when the frame open on the track is this alignment step's (not a replay's, which can run
 	 * the alignment step inside its own frame): it starts at the slot's server instant and steps to the slot's. Each distinct source stamp
 	 * below steps on its own; the info carries the slot's stamp and, as its handler delta, the last step's dt.
 	 */
 	FCadenceVDFrameInfo* TrackFrameInfo = UE::Cadence::VD::GetOpenFrameInfo(*World);
-	if (TrackFrameInfo != nullptr && TrackFrameInfo->ResimKind != FCadenceVDFrameInfo::ResimKindPartialStep)
+	if (TrackFrameInfo != nullptr && TrackFrameInfo->ResimKind != FCadenceVDFrameInfo::ResimKindAlignmentStep)
 	{
 		TrackFrameInfo = nullptr;
 	}
@@ -1680,15 +1680,15 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 		int64 ServerStep = 0;
 		double ServerFraction = 0.0;
 		DecodeStamp(Stamp, ServerStep, ServerFraction);
-		const double PartialDt = static_cast<double>(SlotStamp - ServerStep) * StepSeconds + SlotCarrySeconds - ServerFraction * StepSeconds;
-		if (PartialDt <= UE_DOUBLE_SMALL_NUMBER || PartialDt > MaxPartialDt)
+		const double AlignmentDt = static_cast<double>(SlotStamp - ServerStep) * StepSeconds + SlotCarrySeconds - ServerFraction * StepSeconds;
+		if (AlignmentDt <= UE_DOUBLE_SMALL_NUMBER || AlignmentDt > MaxAlignmentDt)
 		{
-			UE_CLOGF(PartialDt > MaxPartialDt, LogCadence, Verbose, "Partial step skipped at lf=%llu: %.4f s exceeds %.4f s (slot stamp %lld, server %lld)",
-				(unsigned long long)RewindFrame, PartialDt, MaxPartialDt, (long long)SlotStamp, (long long)ServerStep);
+			UE_CLOGF(AlignmentDt > MaxAlignmentDt, LogCadence, Verbose, "Alignment step skipped at lf=%llu: %.4f s exceeds %.4f s (slot stamp %lld, server %lld)",
+				(unsigned long long)RewindFrame, AlignmentDt, MaxAlignmentDt, (long long)SlotStamp, (long long)ServerStep);
 			SkippedStamps.Add(Stamp);
 			continue;
 		}
-		SteppingGroups.Emplace(Stamp, PartialDt);
+		SteppingGroups.Emplace(Stamp, AlignmentDt);
 	}
 	/** Oldest first: the widest gap steps first. */
 	SteppingGroups.Sort([](const TPair<int64, double>& A, const TPair<int64, double>& B) { return A.Value > B.Value; });
@@ -1706,7 +1706,7 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 				const int64 OtherStamp = (SourceStamps[Other] != INDEX_NONE) ? SourceStamps[Other] : Meta->AuthoritativeStamp;
 				if (OtherStamp == Stamp)
 				{
-					PartialStepObjects.Add(SlotObjects[Other]);
+					AlignmentStepObjects.Add(SlotObjects[Other]);
 				}
 			}
 		}
@@ -1721,7 +1721,7 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 		Later.Reset();
 		for (UObject* Object : SlotObjects)
 		{
-			if (!PartialStepObjects.Contains(Object))
+			if (!AlignmentStepObjects.Contains(Object))
 			{
 				Later.Add(Object);
 			}
@@ -1746,8 +1746,8 @@ void UCadenceSubsystem::RunPartialPredictedStep(UWorld* World, UCadenceStateCach
 			int64 ServerStep = 0;
 			double ServerFraction = 0.0;
 			DecodeStamp(Stamp, ServerStep, ServerFraction);
-			UE_CADENCE_LOG(Log, "Partial step at lf=%llu: segment %.4f s of %.4f s for %d object(s), %d held (slot stamp %lld, server %lld + %.3f, carry %.4f)",
-				(unsigned long long)RewindFrame, SegmentDt, SteppingGroups[GroupIndex].Value, PartialStepObjects.Num(), Held.Num(), (long long)SlotStamp, (long long)ServerStep, ServerFraction, SlotCarrySeconds);
+			UE_CADENCE_LOG(Log, "Alignment step at lf=%llu: segment %.4f s of %.4f s for %d object(s), %d held (slot stamp %lld, server %lld + %.3f, carry %.4f)",
+				(unsigned long long)RewindFrame, SegmentDt, SteppingGroups[GroupIndex].Value, AlignmentStepObjects.Num(), Held.Num(), (long long)SlotStamp, (long long)ServerStep, ServerFraction, SlotCarrySeconds);
 		}
 	}
 }
@@ -2257,7 +2257,7 @@ void UCadenceSubsystem::GetMemoryFootprint(UE::Cadence::FCadenceMemoryFootprint&
 		ObservedBytes += Frame.Bodies.GetAllocatedSize();
 	}
 	OutFootprint.Add(TEXT("Driver.ObservedInputFrames"), ObservedBytes, ObservedInputFrames.Num());
-	OutFootprint.Add(TEXT("Driver.Scratch"), SubTickTraceScratch.GetAllocatedSize() + (ResimReportScratch.IsValid() ? sizeof(FCadenceResimReportScratch) + ResimReportScratch->GetAllocatedSize() : 0) + PartialStepObjects.GetAllocatedSize() + DeclaredFullResimObjects.GetAllocatedSize() + InputOrderedTicks.GetAllocatedSize());
+	OutFootprint.Add(TEXT("Driver.Scratch"), SubTickTraceScratch.GetAllocatedSize() + (ResimReportScratch.IsValid() ? sizeof(FCadenceResimReportScratch) + ResimReportScratch->GetAllocatedSize() : 0) + AlignmentStepObjects.GetAllocatedSize() + DeclaredFullResimObjects.GetAllocatedSize() + InputOrderedTicks.GetAllocatedSize());
 
 	const UWorld* World = GetWorld();
 	if (const UCadenceStateCacheSubsystem* StateCache = World ? World->GetSubsystem<UCadenceStateCacheSubsystem>() : nullptr)
@@ -3036,10 +3036,10 @@ void UCadenceSubsystem::LogBudgetFrame(const UWorld* World, const verse::FClient
 		S.bResimSpreadInFlight ? S.ResimSpreadFramesUsed : ((Resims > 0) ? S.LastResimSpreadFrames : 0), S.bResimSpreadInFlight ? S.ResimSpreadSlicesAllowed : ((Resims > 0) ? S.LastResimSpreadSlicesAllowed : 0), FramesLeft,
 		S.bLastSliceWasLast ? 1 : 0, LexToString(S.LastSliceStop), (Resims > 0 && S.LastResimSlices > 1) ? LexToString(S.LastResimSpreadFinish) : TEXT("-"), Delta(Now.SpreadsPastLimit, Prev.SpreadsPastLimit));
 #if CADENCE_PERF_COUNTERS
-	/** Where the frame's resim time went, beside the line above: the rewind, the partial step, the state cache's compare, the head restore of a slice, the resimulated steps and their recaptures; the not-cheaper counts are totals. */
+	/** Where the frame's resim time went, beside the line above: the rewind, the alignment step, the state cache's compare, the head restore of a slice, the resimulated steps and their recaptures; the not-cheaper counts are totals. */
 	auto PhaseMs = [this](UE::Cadence::EPerfPhase Phase) { return UE::Cadence::FCadencePerfCounters::CyclesToMilliseconds(PerfCounters.Frame[static_cast<int32>(Phase)].Cycles); };
-	UE_LOGF(LogCadence, Display, "CADENCEPHASES|f=%llu|rewindMs=%.4f|partialStepMs=%.4f|compareMs=%.4f|headRestoreMs=%.4f|stepsMs=%.4f|recaptureMs=%.4f|notCheaperStarts=%llu|notCheaperFinishes=%llu|",
-		(unsigned long long)CadenceFrameNumber, PhaseMs(UE::Cadence::EPerfPhase::Rewind), PhaseMs(UE::Cadence::EPerfPhase::PartialStep), PhaseMs(UE::Cadence::EPerfPhase::Judge), PhaseMs(UE::Cadence::EPerfPhase::HeadRestore),
+	UE_LOGF(LogCadence, Display, "CADENCEPHASES|f=%llu|rewindMs=%.4f|alignmentStepMs=%.4f|compareMs=%.4f|headRestoreMs=%.4f|stepsMs=%.4f|recaptureMs=%.4f|notCheaperStarts=%llu|notCheaperFinishes=%llu|",
+		(unsigned long long)CadenceFrameNumber, PhaseMs(UE::Cadence::EPerfPhase::Rewind), PhaseMs(UE::Cadence::EPerfPhase::AlignmentStep), PhaseMs(UE::Cadence::EPerfPhase::Judge), PhaseMs(UE::Cadence::EPerfPhase::HeadRestore),
 		PhaseMs(UE::Cadence::EPerfPhase::ResimFrame), PhaseMs(UE::Cadence::EPerfPhase::Recapture), (unsigned long long)S.TotalResimSpreadsNotCheaper, (unsigned long long)S.TotalResimSpreadNotCheaperFinishes);
 #endif
 }
@@ -4071,7 +4071,7 @@ void UCadenceSubsystem::FireRemoteResimInputOverFrames(const FCadenceActiveResim
 		/** The first resimulated frame starts from server states older than the slot by the alignment gap; an edge in that gap is in the ring but not in the restored state, so it fires here. A FromClientState resim starts on the client's own state at the capture's instant, with no such gap, unless it had no capture before the landing one to start from. */
 		if (bHasSpan && FirstFrame == ResimContext.FirstResimFrame && Resim.FramePart == 0 && (!ResimContext.bFromClientState || ResimContext.bToClientStateStart))
 		{
-			/** As far back as the partial step aligns a state: an edge older than that has no restored state to follow. */
+			/** As far back as the alignment step aligns a state: an edge older than that has no restored state to follow. */
 			const FCadenceFrameMeta* MetaBefore = ResimContext.StateCache->FindFrameMeta(FirstFrame - 1);
 			const double GapSteps = MaxAlignmentGapSeconds(*Meta, MetaBefore, StepSeconds) / StepSeconds;
 			TArray<UObject*> AuthoritativeObjects;
@@ -5297,12 +5297,12 @@ void UCadenceSubsystem::ResimGameThreadFrames(const FCadenceGameThreadResimConte
 namespace
 {
 	/**
-	 * Opens the CVD game-thread frame of a partial step from RewindFrame when the track is traced. It is numbered with the instant the step
-	 * starts from, the server's: the slot's authoritative stamp. INDEX_NONE when no server state landed in the slot (the partial step then
+	 * Opens the CVD game-thread frame of an alignment step from RewindFrame when the track is traced. It is numbered with the instant the step
+	 * starts from, the server's: the slot's authoritative stamp. INDEX_NONE when no server state landed in the slot (the alignment step then
 	 * does nothing). The frame stays open through the skip decision: after a skip its particles show the restored prediction pose, traced as
-	 * it closes, while the correction the skip judged is in the frame info (UE::Cadence::VD::SetPartialStepOutcome).
+	 * it closes, while the correction the skip judged is in the frame info (UE::Cadence::VD::SetAlignmentStepOutcome).
 	 */
-	void OpenPartialStepTrackFrame(TOptional<UE::Cadence::VD::FScopedGameThreadFrame>& OutFrame, const UWorld& World, const UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame)
+	void OpenAlignmentStepTrackFrame(TOptional<UE::Cadence::VD::FScopedGameThreadFrame>& OutFrame, const UWorld& World, const UCadenceStateCacheSubsystem& StateCache, uint64 RewindFrame)
 	{
 		if (!UE::Cadence::VD::IsGameThreadTrackEnabled())
 		{
@@ -5311,9 +5311,9 @@ namespace
 
 		const FCadenceFrameMeta* Meta = StateCache.FindFrameMeta(RewindFrame);
 		const int64 TrackStamp = (Meta != nullptr && (Meta->AuthoritativeStamp >> UCadenceSubsystem::GetStampFractionBits()) > 0) ? Meta->AuthoritativeStamp : static_cast<int64>(INDEX_NONE);
-		OutFrame.Emplace(World, TrackStamp, UE::Cadence::VD::EGameThreadFrameKind::PartialStep);
+		OutFrame.Emplace(World, TrackStamp, UE::Cadence::VD::EGameThreadFrameKind::AlignmentStep);
 
-		/** The frame RunPartialPredictedStep runs as (the tail of the frame before the slot), set here so a step that returns early still carries it. */
+		/** The frame RunAlignmentStep runs as (the tail of the frame before the slot), set here so a step that returns early still carries it. */
 		if (FCadenceVDFrameInfo* TrackFrameInfo = UE::Cadence::VD::GetOpenFrameInfo(World))
 		{
 			TrackFrameInfo->CadenceFrameNumber = (RewindFrame > 0) ? RewindFrame - 1 : 0;
@@ -5321,16 +5321,16 @@ namespace
 	}
 
 	/**
-	 * Reads, once the partial step has aligned them, the states the correction at RewindFrame compares for each of the Restored objects whose
+	 * Reads, once the alignment step has aligned them, the states the correction at RewindFrame compares for each of the Restored objects whose
 	 * slot holds a server summary over a prediction: the client's prediction at the slot (FCadenceAuthoritativeSlot::PredictedSummary) into
 	 * OutPredicted and the aligned current state into OutAligned, the pair AlignedStateMatchesPrediction judges. An object without a predicted
-	 * summary is skipped. For the partial step's frame (UE::Cadence::VD::SetPartialStepOutcome); reads only while that frame is open and traced,
+	 * summary is skipped. For the alignment step's frame (UE::Cadence::VD::SetAlignmentStepOutcome); reads only while that frame is open and traced,
 	 * so a resim the track does not record reads nothing.
 	 */
-	void ReadPartialStepCorrection(const TOptional<UE::Cadence::VD::FScopedGameThreadFrame>& PartialStepTrackFrame, const UWorld& World, const UCadenceStateCacheSubsystem& StateCache,
+	void ReadAlignmentStepCorrection(const TOptional<UE::Cadence::VD::FScopedGameThreadFrame>& AlignmentStepTrackFrame, const UWorld& World, const UCadenceStateCacheSubsystem& StateCache,
 		uint64 RewindFrame, TConstArrayView<UObject*> Restored, TArray<FCadenceTrackedState>& OutPredicted, TArray<FCadenceTrackedState>& OutAligned)
 	{
-		if (!PartialStepTrackFrame.IsSet() || UE::Cadence::VD::GetOpenFrameInfo(World) == nullptr)
+		if (!AlignmentStepTrackFrame.IsSet() || UE::Cadence::VD::GetOpenFrameInfo(World) == nullptr)
 		{
 			return;
 		}
@@ -5609,7 +5609,7 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 				NotJudgeable += bLog ? FString::Printf(TEXT(" %ls(no server state)"), *GetNameSafe(Object)) : FString();
 				bJudgeable = false;
 			}
-			/** An opaque state the landing found different is judged here, integrated to the slot's instant by the partial step; one the source cannot judge keeps the resim. */
+			/** An opaque state the landing found different is judged here, integrated to the slot's instant by the alignment step; one the source cannot judge keeps the resim. */
 			const bool bVarsDiffered = Slot.bOpaqueAuthoritative && !Slot.bOpaqueMatched && !Slot.bTimeoutCorrected;
 			/** Vars that agreed at the server's instant are judged again at the capture, where input that arrived after the frame first ran shows; a source that cannot be judged there keeps the instant's verdict. */
 			const bool bVarsAgreedAtInstant = bCaptureAfterInstant && Slot.bOpaqueAuthoritative && Slot.bOpaqueMatched && !Slot.bTimeoutCorrected;
@@ -5686,7 +5686,7 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 		return true;
 	};
 
-	/** Variable frame: the resim applies each received state at the server's instant, and starts at the capture before the rewind slot's, on the client's own state; with no such capture it starts at the rewind slot, aligned by the partial step. */
+	/** Variable frame: the resim applies each received state at the server's instant, and starts at the capture before the rewind slot's, on the client's own state; with no such capture it starts at the rewind slot, after the alignment step. */
 	const bool bFromClientState = EngagedFrameModel == ECadenceFrameModel::VariableFrame;
 	bool bNoCaptureBefore = false;
 	const uint64 ResimStartFrame = bFromClientState ? StateCache->FindFromClientStateResimStartFrame(RewindFrame, StateCache->GetOldestRestorableFrame(NextFrame), bNoCaptureBefore) : RewindFrame;
@@ -5743,18 +5743,18 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 		TArray<UObject*> Skipped;
 		StateCache->RewindAllToFrame(RewindFrame, Restored, Skipped, NextFrame);
 		{
-			/** The partial step's frame stays open through the skip decision, so it carries the outcome and the correction at the rewind slot. */
-			TOptional<UE::Cadence::VD::FScopedGameThreadFrame> PartialStepTrackFrame;
+			/** The alignment step's frame stays open through the skip decision, so it carries the outcome and the correction at the rewind slot. */
+			TOptional<UE::Cadence::VD::FScopedGameThreadFrame> AlignmentStepTrackFrame;
 			TArray<FCadenceTrackedState> PredictedAtSlot;
 			TArray<FCadenceTrackedState> AlignedAtSlot;
 			if (EngagedFrameModel == ECadenceFrameModel::VariableFrame)
 			{
-				OpenPartialStepTrackFrame(PartialStepTrackFrame, *World, *StateCache, RewindFrame);
+				OpenAlignmentStepTrackFrame(AlignmentStepTrackFrame, *World, *StateCache, RewindFrame);
 				{
-					const UE::Cadence::VD::FScopedGameThreadStage PartialStepStage(TEXT("PartialStep"));
-					RunPartialPredictedStep(World, *StateCache, RewindFrame, Restored);
+					const UE::Cadence::VD::FScopedGameThreadStage AlignmentStepStage(TEXT("AlignmentStep"));
+					RunAlignmentStep(World, *StateCache, RewindFrame, Restored);
 				}
-				ReadPartialStepCorrection(PartialStepTrackFrame, *World, *StateCache, RewindFrame, Restored, PredictedAtSlot, AlignedAtSlot);
+				ReadAlignmentStepCorrection(AlignmentStepTrackFrame, *World, *StateCache, RewindFrame, Restored, PredictedAtSlot, AlignedAtSlot);
 			}
 			if (AlignedStateMatchesPrediction())
 			{
@@ -5764,9 +5764,9 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 				++DriverStats.TotalSkippedGameThreadResims;
 				++DriverStats.SkippedGameThreadResims;
 			}
-			if (PartialStepTrackFrame.IsSet())
+			if (AlignmentStepTrackFrame.IsSet())
 			{
-				UE::Cadence::VD::SetPartialStepOutcome(*World, bSkipped, PredictedAtSlot, AlignedAtSlot);
+				UE::Cadence::VD::SetAlignmentStepOutcome(*World, bSkipped, PredictedAtSlot, AlignedAtSlot);
 			}
 		}
 		if (bFromClientState && !bSkipped)
@@ -5927,7 +5927,7 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 		}
 	}
 
-	/** The aligned judge, the partial step's: under the fixed frame model, and under the variable one where the resim starts at the rewind slot, with no capture before it to start from or no state in it an instant places. */
+	/** The aligned judge, the alignment step's: under the fixed frame model, and under the variable one where the resim starts at the rewind slot, with no capture before it to start from or no state in it an instant places. */
 	const bool bToClientStateCompare = !bFromClientState || bNoCaptureBefore || ResimStartFrame == RewindFrame;
 	/** The judge at the server's instant starts over with every target: the history check used its list up. */
 	if (bFromClientState && bHistoryCompared)
@@ -6013,20 +6013,20 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 
 	if (bToClientStateCompare)
 	{
-		/** The partial step's frame stays open through the skip decision, so it carries the outcome and the correction at the rewind slot; it closes before the replay opens its own. */
-		TOptional<UE::Cadence::VD::FScopedGameThreadFrame> PartialStepTrackFrame;
+		/** The alignment step's frame stays open through the skip decision, so it carries the outcome and the correction at the rewind slot; it closes before the replay opens its own. */
+		TOptional<UE::Cadence::VD::FScopedGameThreadFrame> AlignmentStepTrackFrame;
 		TArray<FCadenceTrackedState> PredictedAtSlot;
 		TArray<FCadenceTrackedState> AlignedAtSlot;
 
 		/** The server's state sits before the slot's instant; the recorded frames assume the slot's. */
 		if (ResimContext.bVariableFrame)
 		{
-			OpenPartialStepTrackFrame(PartialStepTrackFrame, *World, *StateCache, RewindFrame);
+			OpenAlignmentStepTrackFrame(AlignmentStepTrackFrame, *World, *StateCache, RewindFrame);
 			{
-				const UE::Cadence::VD::FScopedGameThreadStage PartialStepStage(TEXT("PartialStep"));
-				RunPartialPredictedStep(World, *StateCache, RewindFrame, ResimContext.ResimObjects);
+				const UE::Cadence::VD::FScopedGameThreadStage AlignmentStepStage(TEXT("AlignmentStep"));
+				RunAlignmentStep(World, *StateCache, RewindFrame, ResimContext.ResimObjects);
 			}
-			ReadPartialStepCorrection(PartialStepTrackFrame, *World, *StateCache, RewindFrame, ResimContext.ResimObjects, PredictedAtSlot, AlignedAtSlot);
+			ReadAlignmentStepCorrection(AlignmentStepTrackFrame, *World, *StateCache, RewindFrame, ResimContext.ResimObjects, PredictedAtSlot, AlignedAtSlot);
 		}
 
 		/** Aligned, the server state may agree with the prediction within tolerance: the head stands and nothing replays. */
@@ -6035,9 +6035,9 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 			StateCache->RestorePredictedAtFrame(NextFrame, ResimContext.ResimObjects);
 			bSkipped = true;
 		}
-		if (PartialStepTrackFrame.IsSet())
+		if (AlignmentStepTrackFrame.IsSet())
 		{
-			UE::Cadence::VD::SetPartialStepOutcome(*World, bSkipped, PredictedAtSlot, AlignedAtSlot);
+			UE::Cadence::VD::SetAlignmentStepOutcome(*World, bSkipped, PredictedAtSlot, AlignedAtSlot);
 		}
 	}
 
@@ -6047,7 +6047,7 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 	{
 		if (bToClientStateCompare)
 		{
-			/** No capture before to start over from, or no state the rewind slot places at an instant: the resim goes on from the slot as the partial step left it, which is the client's own state there from here on. */
+			/** No capture before to start over from, or no state the rewind slot places at an instant: the resim goes on from the slot as the alignment step left it, which is the client's own state there from here on. */
 			ResimContext.bFromClientState = true;
 			ResimContext.bToClientStateStart = true;
 			StateCache->RecaptureFrame(RewindFrame, ResimContext.ResimObjects, NextFrame, ECadenceCaptureView::ClientAtCapture);
@@ -6082,7 +6082,7 @@ void UCadenceSubsystem::DriveGameThreadResim(UWorld* World)
 		++DriverStats.TotalSkippedGameThreadResims;
 		++DriverStats.SkippedGameThreadResims;
 		CadenceFrameNumber = ResimContext.LiveHeadFrame;
-		/** The judging's rewind and partial step moved the sources it left out as a resim would. */
+		/** The judging's rewind and alignment step moved the sources it left out as a resim would. */
 		StateCache->RestoreLiveStatesAtHead(LeftOutLiveStates);
 		StateCache->RequeueGTResimsAtFreshCaptures(LeftOutTargets);
 		EndGameThreadResim(ResimContext);
@@ -6625,7 +6625,7 @@ void UCadenceSubsystem::ContinueResimSpread(UWorld* World, UCadenceStateCacheSub
 		Spread.Finish = ECadenceResimSpreadFinish::HeadNotRestorable;
 		DriverStats.bLastSliceWasLast = true;
 	}
-	/** What the rewind left out, a source tracked since the resume slot was captured for instance, is moved all the same by every handler the resimulated frames run. A slice that suspends puts it back on the live frame's capture; one that reaches the head, planned as the last or not, puts it back on the live state read here, as a partial step holds still the objects its segment is not for. */
+	/** What the rewind left out, a source tracked since the resume slot was captured for instance, is moved all the same by every handler the resimulated frames run. A slice that suspends puts it back on the live frame's capture; one that reaches the head, planned as the last or not, puts it back on the live state read here, as an alignment step holds still the objects its segment is not for. */
 	TArray<FCadenceLiveState> LeftOutLiveStates;
 	StateCache.SaveLiveStatesOfSourcesNotIn(ResimContext.ResimObjectSet, LeftOutLiveStates);
 	ResimContext.ResimSpreadSlice = Spread.SlicesRun + 1;
@@ -8286,7 +8286,7 @@ void FCadenceWorldTickDriver::TickWorld(UWorld* World, ELevelTick TickType, floa
 			Cadence->RunFixedTicks(World, DeltaSeconds);
 		}
 
-		/** After every game-thread frame of the engine frame (forward, partial step and replay run inside the frame driver, under either model). */
+		/** After every game-thread frame of the engine frame (forward, alignment step and replay run inside the frame driver, under either model). */
 		UE::Cadence::VD::EndEngineFrameRecords(*World);
 		return;
 	}

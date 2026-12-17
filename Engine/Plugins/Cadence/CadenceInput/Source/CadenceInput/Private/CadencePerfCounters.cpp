@@ -15,7 +15,7 @@ DECLARE_CYCLE_STAT(TEXT("Receive"), STAT_Cadence_Receive, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Judge"), STAT_Cadence_Judge, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Rewind"), STAT_Cadence_Rewind, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("HeadRestore"), STAT_Cadence_HeadRestore, STATGROUP_Cadence);
-DECLARE_CYCLE_STAT(TEXT("PartialStep"), STAT_Cadence_PartialStep, STATGROUP_Cadence);
+DECLARE_CYCLE_STAT(TEXT("AlignmentStep"), STAT_Cadence_AlignmentStep, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("ResimFrame"), STAT_Cadence_ResimFrame, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Recapture"), STAT_Cadence_Recapture, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("PhysicsResim"), STAT_Cadence_PhysicsResim, STATGROUP_Cadence);
@@ -47,7 +47,7 @@ namespace UE::Cadence
 			{ TEXT("Judge"), "Judge" },
 			{ TEXT("Rewind"), "Rewind" },
 			{ TEXT("HeadRestore"), "HeadRestore" },
-			{ TEXT("PartialStep"), "PartialStep" },
+			{ TEXT("AlignmentStep"), "AlignmentStep" },
 			{ TEXT("ResimFrame"), "ResimFrame" },
 			{ TEXT("Recapture"), "Recapture" },
 			{ TEXT("PhysicsResim"), "PhysicsResim" },
@@ -74,7 +74,7 @@ namespace UE::Cadence
 			case EPerfPhase::Judge: return GET_STATID(STAT_Cadence_Judge);
 			case EPerfPhase::Rewind: return GET_STATID(STAT_Cadence_Rewind);
 			case EPerfPhase::HeadRestore: return GET_STATID(STAT_Cadence_HeadRestore);
-			case EPerfPhase::PartialStep: return GET_STATID(STAT_Cadence_PartialStep);
+			case EPerfPhase::AlignmentStep: return GET_STATID(STAT_Cadence_AlignmentStep);
 			case EPerfPhase::ResimFrame: return GET_STATID(STAT_Cadence_ResimFrame);
 			case EPerfPhase::Recapture: return GET_STATID(STAT_Cadence_Recapture);
 			case EPerfPhase::PhysicsResim: return GET_STATID(STAT_Cadence_PhysicsResim);

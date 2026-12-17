@@ -3165,7 +3165,7 @@ void FBridgeTransformPolicyTests::Define()
 				IConsoleVariable* PoseCache = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.ExternalPoseCache"));
 				UCadenceSubsystem* Cadence = World->GetSubsystem<UCadenceSubsystem>();
 				if (!TestTrue(TEXT("paused-capture regression starts in an enabled forward frame"), PoseCache && PoseCache->GetInt() == 1
-					&& Cadence && !Cadence->IsPartialStepActive() && !UCadenceSubsystem::IsResimulatingFrame(World)) || !PoseCache || !Cadence)
+					&& Cadence && !Cadence->IsAlignmentStepActive() && !UCadenceSubsystem::IsResimulatingFrame(World)) || !PoseCache || !Cadence)
 				{
 					return;
 				}

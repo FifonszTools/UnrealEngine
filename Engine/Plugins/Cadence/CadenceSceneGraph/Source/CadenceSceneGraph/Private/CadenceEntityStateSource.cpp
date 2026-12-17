@@ -37,7 +37,7 @@ namespace
 	};
 
 	// Mapping selects the first slot at or past the server instant; contiguous stamped history normally brackets it with the preceding slot. Stop if history cannot bracket it.
-	constexpr int32 MaxPartialStepSlotsBack = 8;
+	constexpr int32 MaxAlignmentStepSlotsBack = 8;
 	/** How far back a part of a resimulated step looks for the capture before its instant: captures are sparser than frames on a fast client. */
 	constexpr uint64 MaxPartStepFramesBack = 64;
 
@@ -425,19 +425,19 @@ void FCadenceEntityTransformStateSource::HandlePhaseHandlersBegin(ETickingGroup 
 		return;
 	}
 
-	if (Cadence->IsPartialStepActive())
+	if (Cadence->IsAlignmentStepActive())
 	{
 		// The step's handlers read the pose at the server's instant; HandlePhaseHandlersEnd puts the pose the phase found back.
-		if (!Movement->PartialStepEntryPose.IsSet())
+		if (!Movement->AlignmentStepEntryPose.IsSet())
 		{
 			const FTransform Local = TransformComponent->GetLocalFTransform();
-			FMovementPose& Entry = Movement->PartialStepEntryPose.Emplace();
+			FMovementPose& Entry = Movement->AlignmentStepEntryPose.Emplace();
 			Entry.Location = Local.GetLocation();
 			Entry.Rotation = Local.GetRotation();
 		}
-		if (!PosePartialStep())
+		if (!PoseAlignmentStep())
 		{
-			Movement->PartialStepEntryPose.Reset();
+			Movement->AlignmentStepEntryPose.Reset();
 		}
 	}
 	else if (UCadenceSubsystem::IsResimulatingFrame(World))
@@ -474,10 +474,10 @@ void FCadenceEntityTransformStateSource::HandlePhaseHandlersBegin(ETickingGroup 
 // Keyed to the saved pose alone: whatever gates changed while the handlers ran, a pose that was moved for the step goes back.
 void FCadenceEntityTransformStateSource::HandlePhaseHandlersEnd(ETickingGroup Phase) const
 {
-	if (Movement && Movement->PartialStepEntryPose.IsSet())
+	if (Movement && Movement->AlignmentStepEntryPose.IsSet())
 	{
-		SetLocalPose(Movement->PartialStepEntryPose->Location, Movement->PartialStepEntryPose->Rotation);
-		Movement->PartialStepEntryPose.Reset();
+		SetLocalPose(Movement->AlignmentStepEntryPose->Location, Movement->AlignmentStepEntryPose->Rotation);
+		Movement->AlignmentStepEntryPose.Reset();
 	}
 }
 
@@ -487,7 +487,7 @@ void FCadenceEntityTransformStateSource::PoseResimulatedPhase(ETickingGroup Phas
 	const verse::transform_component* TransformComponent = Transform.Get();
 	const UWorld* World = TransformComponent->GetWorld();
 	const uint64 Frame = UCadenceSubsystem::GetCadenceFrameNumber(World);
-	/** A part that ends at a server's instant reads the pose at that instant, between the captures either side of it, as the partial step's handlers do; the part that ends the step reads the phase's. */
+	/** A part that ends at a server's instant reads the pose at that instant, between the captures either side of it, as the alignment step's handlers do; the part that ends the step reads the phase's. */
 	const UCadenceSubsystem* Cadence = World->GetSubsystem<UCadenceSubsystem>();
 	const double PartEndInstant = (Cadence != nullptr) ? Cadence->GetResimulatedPartEndInstant() : -1.0;
 	const UCadenceStateCacheSubsystem* PartStateCache = (PartEndInstant >= 0.0) ? UCadenceStateCacheSubsystem::GetActiveFor(World) : nullptr;
@@ -498,7 +498,7 @@ void FCadenceEntityTransformStateSource::PoseResimulatedPhase(ETickingGroup Phas
 		const uint64 AfterFrame = PartStateCache->SnapToCaptureFrame(Frame + 1);
 		const FCadenceFrameMeta* AfterMeta = PartStateCache->FindFrameMeta(AfterFrame);
 		const bool bAfterStamped = AfterMeta != nullptr && AfterMeta->ServerStamp != INDEX_NONE;
-		/** The live slot is stamped only when its frame ends: until then its instant is its frame's start plus that frame's length, as the partial step reads it. */
+		/** The live slot is stamped only when its frame ends: until then its instant is its frame's start plus that frame's length, as the alignment step reads it. */
 		const FCadenceFrameMeta* AfterStartMeta = (!bAfterStamped && AfterFrame > 0) ? PartStateCache->FindFrameMeta(AfterFrame - 1) : nullptr;
 		const bool bAfterInstantKnown = bAfterStamped || (AfterStartMeta != nullptr && AfterStartMeta->ServerStamp != INDEX_NONE);
 		FCadenceSourceState Before;
@@ -556,7 +556,7 @@ void FCadenceEntityTransformStateSource::PoseResimulatedPhase(ETickingGroup Phas
 }
 
 // The step runs from the server's instant to the slot it aligns, with the world delta as its length; the transform takes the pose between the slots bracketing that instant. False when no slot brackets it.
-bool FCadenceEntityTransformStateSource::PosePartialStep() const
+bool FCadenceEntityTransformStateSource::PoseAlignmentStep() const
 {
 	const verse::transform_component* TransformComponent = Transform.Get();
 	const UWorld* World = TransformComponent->GetWorld();
@@ -577,7 +577,7 @@ bool FCadenceEntityTransformStateSource::PosePartialStep() const
 		return false;
 	}
 
-	// The partial delta ends at the raw physics clock, not the packed stamp; the live slot's end is its start plus the measured clock advance.
+	// The alignment step's delta ends at the raw physics clock, not the packed stamp; the live slot's end is its start plus the measured clock advance.
 	const double EndSteps = (EndMeta != nullptr && EndMeta->ServerStamp != INDEX_NONE)
 		? static_cast<double>(EndMeta->ServerStamp) + EndMeta->CarrySeconds / StepSeconds
 		: static_cast<double>(FrameMeta->ServerStamp) + (FrameMeta->CarrySeconds + FrameMeta->FrameDt) / StepSeconds;
@@ -593,7 +593,7 @@ bool FCadenceEntityTransformStateSource::PosePartialStep() const
 	FCadenceSourceState Before;
 	double BeforeSteps = 0.0;
 	bool bBracketed = false;
-	for (int32 Back = 1; Back <= MaxPartialStepSlotsBack && static_cast<uint64>(Back) <= SlotFrame; ++Back)
+	for (int32 Back = 1; Back <= MaxAlignmentStepSlotsBack && static_cast<uint64>(Back) <= SlotFrame; ++Back)
 	{
 		const uint64 Frame = SlotFrame - Back;
 		const FCadenceFrameMeta* Meta = StateCache->FindFrameMeta(Frame);
@@ -616,7 +616,7 @@ bool FCadenceEntityTransformStateSource::PosePartialStep() const
 	}
 	if (!bBracketed)
 	{
-		UE_LOGF(LogCadenceExternalPose, Verbose, "%ls has no captured pose before the partial step's instant %.3f (slot %llu).", *GetDebugName(), StartSteps,
+		UE_LOGF(LogCadenceExternalPose, Verbose, "%ls has no captured pose before the alignment step's instant %.3f (slot %llu).", *GetDebugName(), StartSteps,
 			static_cast<unsigned long long>(SlotFrame));
 		return false;
 	}

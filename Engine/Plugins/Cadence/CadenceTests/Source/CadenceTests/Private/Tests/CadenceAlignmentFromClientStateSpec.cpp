@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 // Where a client's predicted objects stand against the server's, instant for instant, when a variable-frame resim takes each server state at its own instant
-// (the FromClientState alignment), for predicted code written the ways a partial step of the server's objects alone cannot serve.
+// (the FromClientState alignment), for predicted code written the ways an alignment step of the server's objects alone cannot serve.
 
 #include "CadenceProxyMeasures.h"
 #include "CadenceTestPawn.h"
@@ -197,7 +197,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 	};
 }
 
-/** Predicted code written the ways a partial step of the server's objects alone cannot serve, run on a real server and client. */
+/** Predicted code written the ways an alignment step of the server's objects alone cannot serve, run on a real server and client. */
 BEGIN_DEFINE_SPEC(FCadenceAlignmentFromClientStateSpec, "Cadence.Tests.VariableFrame.Alignment.FromClientState", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	UE::Cadence::Tests::FFixture Fixture;
 	UE::Cadence::Tests::Proxy::FProbe Probe;

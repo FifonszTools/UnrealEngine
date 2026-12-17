@@ -62,7 +62,7 @@ void UCadencePredictsTickSubsystem::Initialize(FSubsystemCollectionBase& Collect
 		return;
 	}
 
-	/** Replayed frames and partial steps come from Cadence's predicted step. */
+	/** Replayed frames and alignment steps come from Cadence's predicted step. */
 	Cadence->OnPredictedStep().AddUObject(this, &UCadencePredictsTickSubsystem::StepPhases);
 
 	/** A forward frame: one node per phase, in the phase's own window, where the server runs its subscriptions. */
@@ -154,30 +154,30 @@ void UCadencePredictsTickSubsystem::RunDeliveredFunctions(float DeltaTime, ETick
 		return;
 	}
 
-	/** A partial step integrates only the objects the server's state restored, segment by segment: a handler runs for its own object or for its entity's transform. */
+	/** An alignment step integrates only the objects the server's state restored, segment by segment: a handler runs for its own object or for its entity's transform. */
 	UCadenceSubsystem* Cadence = UCadenceSubsystem::GetActiveFor(World);
-	const bool bPartialStep = Cadence->IsPartialStepActive();
-	const TSet<UObject*>& PartialStepObjects = Cadence->GetPartialStepObjects();
-	/** Timed as the Verse resim while a resimulated frame or a partial step runs the handlers; a forward frame's handlers are the engine tick's. */
+	const bool bAlignmentStep = Cadence->IsAlignmentStepActive();
+	const TSet<UObject*>& AlignmentStepObjects = Cadence->GetAlignmentStepObjects();
+	/** Timed as the Verse resim while a resimulated frame or an alignment step runs the handlers; a forward frame's handlers are the engine tick's. */
 	TOptional<UE::Cadence::FCadencePerfScope> VerseResimScope;
 	if (UCadenceSubsystem::IsResimulatingFrame(World))
 	{
 		VerseResimScope.Emplace(&Cadence->GetPerfCountersMutable(), UE::Cadence::EPerfPhase::VerseResim);
 	}
-	if (bPartialStep && PartialStepObjects.IsEmpty())
+	if (bAlignmentStep && AlignmentStepObjects.IsEmpty())
 	{
 		return;
 	}
 
 	/** Forward predicted work: the forces it applies count as input-driven, as the old predicted ticks' did. */
 	/** The capture opens at the first function that runs, so an empty phase costs none. */
-	/** A forward frame steps by what the physics clock advances, dilation included, so the state keeps to the instant its stamp names; a replay or partial step brings its own delta. */
+	/** A forward frame steps by what the physics clock advances, dilation included, so the state keeps to the instant its stamp names; a replay or alignment step brings its own delta. */
 	const double StepDeltaSeconds = static_cast<double>(Cadence->HasForwardFrameDelta() ? Cadence->GetForwardFrameDeltaSeconds() : DeltaTime);
 	TOptional<UCadenceSubsystem::FInputDispatchCaptureScope> Capture;
-	Listenable->InvokePredictsHandlers(StepDeltaSeconds, [this, World, Group, bPartialStep, &PartialStepObjects, &Capture](UObject* Self)
+	Listenable->InvokePredictsHandlers(StepDeltaSeconds, [this, World, Group, bAlignmentStep, &AlignmentStepObjects, &Capture](UObject* Self)
 	{
-		/** In a partial step a handler runs in each segment that holds its own object or its entity's transform; the step holds the states of the objects a segment is not for, and a flag or count a run flips is judged as it landed. */
-		if (bPartialStep && !PartialStepObjects.Contains(Self) && !PartialStepObjects.Contains(PredictedStateOwnerOf(Self)))
+		/** In an alignment step a handler runs in each segment that holds its own object or its entity's transform; the step holds the states of the objects a segment is not for, and a flag or count a run flips is judged as it landed. */
+		if (bAlignmentStep && !AlignmentStepObjects.Contains(Self) && !AlignmentStepObjects.Contains(PredictedStateOwnerOf(Self)))
 		{
 			return false;
 		}

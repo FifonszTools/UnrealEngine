@@ -19,7 +19,7 @@ class UCadenceSubsystem;
  */
 DECLARE_DELEGATE_RetVal_OneParam(UObject*, FCadencePredictedStateOwner, UObject* /*HandlerObject*/);
 
-// Client: a phase's <predicts> handlers are about to run, in a forward frame, a resimulated frame or a partial step. Not raised when no handler runs.
+// Client: a phase's <predicts> handlers are about to run, in a forward frame, a resimulated frame or an alignment step. Not raised when no handler runs.
 DECLARE_MULTICAST_DELEGATE_OneParam(FCadencePredictsPhaseHandlersBegin, ETickingGroup /*Phase*/);
 
 // Client: the phase's handlers have run. Raised once after each FCadencePredictsPhaseHandlersBegin.
@@ -60,7 +60,7 @@ public:
 	 */
 	void GetResimulatedHandlerObjects(TArray<UObject*>& OutObjects) const;
 
-	/** Installs the mapping a partial step filters by: it invokes only the handlers whose tracked object it restored. */
+	/** Installs the mapping an alignment step filters by: it invokes only the handlers whose tracked object it restored. */
 	void SetPredictedStateOwnerResolver(FCadencePredictedStateOwner Resolver);
 
 	FCadencePredictsPhaseHandlersBegin& OnPhaseHandlersBegin()
@@ -78,7 +78,7 @@ private:
 	static constexpr int32 NumPhaseKeys = TG_MAX;
 
 	/**
-	 * Cadence's predicted step of a replayed frame or a partial step:
+	 * Cadence's predicted step of a replayed frame or an alignment step:
 	 * run every phase's delivered functions in the engine's order.
 	 */
 	void StepPhases(float DeltaTime);
@@ -86,7 +86,7 @@ private:
 	/**
 	 * Invoke the functions Predicts delivered to this client for the phase, in Predicts' delivery order:
 	 * on a forward frame from the phase's own window, on a replayed frame from StepPhases.
-	 * A partial step invokes only those whose tracked object it restored.
+	 * An alignment step invokes only those whose tracked object it restored.
 	 * Nothing while cadence.PredictsTick or cadence.Enable is off.
 	 * Nothing on the server, whose handlers are subscriptions the phase runs itself.
 	 */

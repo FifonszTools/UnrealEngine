@@ -67,10 +67,10 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 
 	/** ResimKind values. */
 	static constexpr uint8 ResimKindForward = 0;
-	static constexpr uint8 ResimKindPartialStep = 1;
+	static constexpr uint8 ResimKindAlignmentStep = 1;
 	static constexpr uint8 ResimKindResimFrame = 2;
 
-	/** CompareResult values: a partial step whose state the frame driver compared with the prediction, and whether that skipped the replay. */
+	/** CompareResult values: an alignment step whose state the frame driver compared with the prediction, and whether that skipped the replay. */
 	static constexpr uint8 CompareNotRun = 0;
 	static constexpr uint8 CompareSkipped = 1;
 	static constexpr uint8 CompareResimulated = 2;
@@ -111,7 +111,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
 	double TimeSeconds = 0.0;
 
-	/** A replay or partial-step frame, traced with the Resimulated attribute. */
+	/** A replay or alignment-step frame, traced with the Resimulated attribute. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	bool bResimulated = false;
 
@@ -119,7 +119,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	int64 RewindSlotStamp = INDEX_NONE;
 
-	/** ResimKindForward, ResimKindPartialStep or ResimKindResimFrame. */
+	/** ResimKindForward, ResimKindAlignmentStep or ResimKindResimFrame. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 ResimKind = ResimKindForward;
 
@@ -127,20 +127,20 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 ResimMode = 0;
 
-	/** CompareNotRun, CompareSkipped or CompareResimulated; set on the partial-step frame of a resim whose frame driver compares before it replays. */
+	/** CompareNotRun, CompareSkipped or CompareResimulated; set on the alignment-step frame of a resim whose frame driver compares before it replays. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 CompareResult = CompareNotRun;
 
 	/**
 	 * The Cadence frame number the frame ran as, which is the key the input recorder files the frame's local input under: a replay's is the
-	 * replayed frame's, a partial step's the frame before its rewind slot. 0 in a version 1 payload.
+	 * replayed frame's, an alignment step's the frame before its rewind slot. 0 in a version 1 payload.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
 	uint64 CadenceFrameNumber = 0;
 
 	/**
 	 * How many physics steps behind the stamp the displayed bodies' results are: the solver's async interpolation multiplier (p.AsyncInterpolationMultiplier)
-	 * when it uses async results with interpolation, else 0. Not set in a replay or partial-step frame, which pull no results.
+	 * when it uses async results with interpolation, else 0. Not set in a replay or alignment-step frame, which pull no results.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Results")
 	float ResultsLagSteps = 0.0f;
@@ -149,7 +149,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	 * The physics step, numbered like Step, whose interval the state this frame drew was interpolated in. Read after the frame's tick, with StepAfter =
 	 * Step + PhysicsStepsDispatched and Carry the seconds the clock holds past its last dispatched step then (not CarrySeconds, which is the stamp's, from
 	 * before the tick): StepAfter + floor(Carry / StepSeconds - ResultsLagSteps) when results are interpolated, StepAfter - 1, the latest completed step,
-	 * when they are not (Step under Fixed Tick). INDEX_NONE without a stamp, and in a replay or partial-step frame.
+	 * when they are not (Step under Fixed Tick). INDEX_NONE without a stamp, and in a replay or alignment-step frame.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Results")
 	int64 ResultsStep = INDEX_NONE;
@@ -166,7 +166,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
 	int32 StampFractionBits = 6;
 
-	/** Server forward frame: the stamp the frame's state was written with, predicted before the tick as the step the tick ends on. INDEX_NONE on clients, replays and partial steps. */
+	/** Server forward frame: the stamp the frame's state was written with, predicted before the tick as the step the tick ends on. INDEX_NONE on clients, replays and alignment steps. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
 	int64 FrameEndStamp = INDEX_NONE;
 
@@ -180,17 +180,17 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 
 	/**
 	 * The delta the predicted handlers stepped by this frame: the physics clock's advance when cadence.VariableFrame.StepWithPhysicsClock is on and
-	 * the world has a clock, otherwise the world delta; a replay or partial step records the delta Cadence passed.
+	 * the world has a clock, otherwise the world delta; a replay or alignment step records the delta Cadence passed.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
 	float HandlerDeltaSeconds = 0.0f;
 
-	/** Partial step: the resim ended here because the aligned server state was within cadence.Resim.SkipWithinCm / Deg / Scale of the prediction; no resim frames follow. */
+	/** Alignment step: the resim ended here because the aligned server state was within cadence.Resim.SkipWithinCm / Deg / Scale of the prediction; no resim frames follow. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	bool bResimSkipped = false;
 
 	/**
-	 * Partial step: the largest distance the alignment moved a tracked object's rewind-slot pose from the client's prediction at that slot, cm, and
+	 * Alignment step: the largest distance the alignment moved a tracked object's rewind-slot pose from the client's prediction at that slot, cm, and
 	 * that object; what cadence.Resim.SkipWithinCm judges. Only objects whose slot holds a server summary over a prediction count;
 	 * 0 and empty when none does or none moved.
 	 */
@@ -235,7 +235,7 @@ CVD_IMPLEMENT_SERIALIZER(FCadenceVDFrameInfo)
 
 /**
  * What a game-thread frame did in a resim, as the viewer's details panel shows it; the values are FCadenceVDFrameInfo::ResimKind's. Not the
- * numbering of UE::Cadence::VD::EGameThreadFrameKind, which has ResimFrame before PartialStep.
+ * numbering of UE::Cadence::VD::EGameThreadFrameKind, which has ResimFrame before AlignmentStep.
  */
 UENUM()
 enum class ECadenceVDResimKind : uint8
@@ -243,15 +243,15 @@ enum class ECadenceVDResimKind : uint8
 	/** The frame driver's own frame, not part of a resim. */
 	Forward = 0,
 
-	/** The partial predicted step that carries restored server state to a slot's instant. */
-	PartialStep = 1,
+	/** The alignment step that carries restored server state to a slot's instant. */
+	AlignmentStep = 1,
 
 	/** A frame a resim re-ran. */
 	ResimFrame = 2,
 };
 
 static_assert(static_cast<uint8>(ECadenceVDResimKind::Forward) == FCadenceVDFrameInfo::ResimKindForward, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
-static_assert(static_cast<uint8>(ECadenceVDResimKind::PartialStep) == FCadenceVDFrameInfo::ResimKindPartialStep, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
+static_assert(static_cast<uint8>(ECadenceVDResimKind::AlignmentStep) == FCadenceVDFrameInfo::ResimKindAlignmentStep, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
 static_assert(static_cast<uint8>(ECadenceVDResimKind::ResimFrame) == FCadenceVDFrameInfo::ResimKindResimFrame, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
 
 /** Which of Cadence's Verse input paths an FCadenceVDInputRaise came from, stored in its Role. */
@@ -263,7 +263,7 @@ enum class ECadenceVDInputRole : uint8
 
 	/**
 	 * Owning client without UCadencePlayerInput: an input a resim's replay frame re-raises, read from the Verse inputs CadenceSceneGraph
-	 * recorded for that frame. A partial step re-raises nothing, so it has none.
+	 * recorded for that frame. An alignment step re-raises nothing, so it has none.
 	 */
 	ClientResim,
 
@@ -354,7 +354,7 @@ struct FCadenceVDInputRaise
  * One game-thread frame of one entity a player drives, filed in the viewer under the entity's particles: the frame, and the Verse inputs the
  * player raised in it, none when it raised none (see UE::Cadence::VD::EndGameThreadFrameRecords). The game-thread particle's payload holds
  * the one of its own frame; the physics particle's holds one per game-thread frame since its last payload, in the order the frames ran:
- * forward frames, and a resim's partial step and replays, which ResimKind tells apart.
+ * forward frames, and a resim's alignment step and replays, which ResimKind tells apart.
  * Recorded field by field, the nested FCadenceVDInputRaise too (see Chaos::VisualDebugger::WriteStruct).
  * A recording made before a field was added, removed or retyped still reads: fields are matched by name, and a field the recording doesn't
  * have, or holds as a type that can't take its value, keeps its default.
@@ -500,7 +500,7 @@ struct FCadenceVDPredictsVarsFrame
 	/**
 	 * True when the values are the state cache's slot the frame leaves, false when they were read from the live object (every entry on a server,
 	 * and on a client an object the cache holds no opaque state for). A slot is the client's prediction, or the server state once consumed into
-	 * it; for a PartialStep frame it is the slot the step starts from (the consumed server state), as nothing recaptures after the step.
+	 * it; for an AlignmentStep frame it is the slot the step starts from (the consumed server state), as nothing recaptures after the step.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Predicts Vars Frame")
 	bool bFromStateCache = false;
@@ -511,7 +511,7 @@ struct FCadenceVDPredictsVarsFrame
 
 	/**
 	 * The stamp of the server state this record's source holds in the slot: its own payload stamp when the slot noted one for it (the slot
-	 * alignment keeps one per source), else the slot's authoritative stamp, as the partial step aligns it. INDEX_NONE only when the slot holds
+	 * alignment keeps one per source), else the slot's authoritative stamp, as the alignment step aligns it. INDEX_NONE only when the slot holds
 	 * no server state, for values read live, and on the server.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Predicts Vars Frame")
@@ -537,11 +537,11 @@ namespace UE::Cadence::VD
 		ResimFrame,
 
 		/**
-		 * The partial predicted step that carries restored server state to a slot's instant; traced with the Resimulated attribute. One frame per
+		 * The alignment step that carries restored server state to a slot's instant; traced with the Resimulated attribute. One frame per
 		 * call: a call that returns before stepping (no authoritative stamp or clock, a delta time out of range, nothing to step) still traces
-		 * its frame, with zero clock fields and RewindSlotStamp INDEX_NONE, and counts in FCadenceVDStats::PartialStepFrames.
+		 * its frame, with zero clock fields and RewindSlotStamp INDEX_NONE, and counts in FCadenceVDStats::AlignmentStepFrames.
 		 */
-		PartialStep,
+		AlignmentStep,
 	};
 
 	/**
@@ -552,7 +552,7 @@ namespace UE::Cadence::VD
 	inline constexpr const TCHAR* GameThreadStageNames[NumGameThreadStageNames] = {
 		TEXT("ServerInput"), TEXT("SimProxyInput"), TEXT("WorldTick"), TEXT("CaptureInput"), TEXT("PredictedStep"), TEXT("SnapshotPush"), TEXT("CaptureFrame"),
 		TEXT("RefireInput"), TEXT("ResimPredictedStep"), TEXT("Recapture"),
-		TEXT("PartialStep"), TEXT("ForwardCompare"),
+		TEXT("AlignmentStep"), TEXT("ForwardCompare"),
 		TEXT("ServerStateCompare"), TEXT("ServerStateApply"),
 	};
 
@@ -584,8 +584,8 @@ namespace UE::Cadence::VD
 		/** Replay frames whose start event reached the recording. */
 		int32 ResimFrames = 0;
 
-		/** Partial-step frames whose start event reached the recording. */
-		int32 PartialStepFrames = 0;
+		/** Alignment-step frames whose start event reached the recording. */
+		int32 AlignmentStepFrames = 0;
 
 		/** Game-thread particles traced (TraceTrackedSourceParticles): one per tracked source with a world pose per game-thread frame. */
 		int32 ParticlesTraced = 0;
@@ -602,7 +602,7 @@ namespace UE::Cadence::VD
 		/** Frame infos traced: one as each traced frame closes, unless tracing stopped or the channel was switched off in between. */
 		int32 FrameInfos = 0;
 
-		/** Of FrameInfos: those of replay and partial-step frames. */
+		/** Of FrameInfos: those of replay and alignment-step frames. */
 		int32 ResimulatedFrameInfos = 0;
 
 		/** The sum of PhysicsStepsDispatched over FrameInfos. */
@@ -666,7 +666,7 @@ namespace UE::Cadence::VD
 		int32 LastFrameNumber = INDEX_NONE;
 
 		/**
-		 * Replay or partial-step frames that were not traced because a forward frame was still open when they began: a resim must start after
+		 * Replay or alignment-step frames that were not traced because a forward frame was still open when they began: a resim must start after
 		 * the forward frame of its engine frame has closed, so anything above 0 is a frame driver bug.
 		 */
 		int32 ForwardFrameOpenDuringResim = 0;
@@ -722,11 +722,11 @@ namespace UE::Cadence::VD
 	 * The frame number is the Cadence step, which is the physics solver frame number in the server timeline, so the viewer's NetworkTick sync
 	 * should align the game-thread track with the physics tracks: the solver asserts PushData.InternalStep == CurrentFrame, so the step Cadence
 	 * reads from GetInternalStep_External is the frame number the physics track traces. Several game-thread frames may share a number
-	 * (zero-step frames, replays, the partial step); the fraction is in the frame info.
+	 * (zero-step frames, replays, the alignment step); the fraction is in the frame info.
 	 *
 	 * A client frame before its network tick offset is known stays INDEX_NONE, which NetworkTick sync does not place meaningfully (it maps to
 	 * the first frame of the other track). The viewer finds a frame by lower-bound search over the numbers, which assumes they never decrease,
-	 * but replays and the partial step repeat earlier numbers, so a sync that lands inside a correction picks one of the repeated frames.
+	 * but replays and the alignment step repeat earlier numbers, so a sync that lands inside a correction picks one of the repeated frames.
 	 */
 	CADENCE_API int32 FrameNumberFromStamp(int64 EncodedStamp);
 
@@ -797,7 +797,7 @@ namespace UE::Cadence::VD
 	/**
 	 * Traces every tracked source of Cache, World's state cache, into World's open game-thread frame as a selectable, kinematic CVD particle of
 	 * World's track, so the viewer files it under that solver frame. Call it where the frame's state is final: after the forward frame's capture,
-	 * and in a replay frame's Recapture stage, so a replay shows the replayed pose. A frame that closes without having called it (a partial step)
+	 * and in a replay frame's Recapture stage, so a replay shows the replayed pose. A frame that closes without having called it (an alignment step)
 	 * calls it as it closes: the viewer deactivates a particle a keyframe does not trace, and every game-thread frame is a keyframe.
 	 *
 	 * - Particle index: the body's (UE::Cadence::VD::FindRecordsBody, the rule the records use: an actor's root primitive's, else the first
@@ -830,7 +830,7 @@ namespace UE::Cadence::VD
 	/**
 	 * One explicit stage of the open game-thread frame, named from GameThreadStageNames: the frame driver's steps in a forward frame (ServerInput,
 	 * WorldTick, CaptureFrame and the like), RefireInput, ResimPredictedStep and Recapture in a replay frame, ServerStateCompare and
-	 * ServerStateApply between the parts of a FromClientState resim's step, and the partial step's own steps in a partial-step frame. CVD stages do not nest (the viewer ensures on a stage started inside an open explicit one), so stages are siblings within a
+	 * ServerStateApply between the parts of a FromClientState resim's step, and the alignment step's own steps in an alignment-step frame. CVD stages do not nest (the viewer ensures on a stage started inside an open explicit one), so stages are siblings within a
 	 * frame, and a stage that started is always ended, even if the channel was switched off in between. No-op when no game-thread frame is open.
 	 */
 	struct FScopedGameThreadStage
@@ -931,7 +931,7 @@ namespace UE::Cadence::VD
 	 * Called as World's game-thread frame closes, before its FrameInfo is traced. With the CadenceInputs channel on, files one
 	 * FCadenceVDInputFrame per tracked entity a player drives (ICadenceStateSource::GetDrivingPlayer_GameThread) under that entity's particle,
 	 * with the frame fields from FrameInfo and the raises that player made in the frame. In a Resimulated frame, a local player without
-	 * UCadencePlayerInput also gets the inputs the replay re-raised for it (FRecordedVerseInputReader), as ClientResim raises. A PartialStep
+	 * UCadencePlayerInput also gets the inputs the replay re-raised for it (FRecordedVerseInputReader), as ClientResim raises. An AlignmentStep
 	 * frame re-raises no input, so it gets none; and under the fixed sub-tick model Cadence re-raises only for the players in the resim's replay
 	 * set, which the records do not see, so a Resimulated entry can show raises for a player that resim skipped (rare: the player's own entity is
 	 * normally why the resim runs). A player with UCadencePlayerInput gets no replay raises: its recorder's re-fire reaches Verse through
@@ -958,7 +958,7 @@ namespace UE::Cadence::VD
 	 * track; each game-thread frame files its entries as it closes (EndGameThreadFrameRecords), and the physics-keyed ones pend here until a
 	 * flush. The viewer keeps one payload per particle per physics frame, the last traced, so a flush happens only once a physics step was
 	 * dispatched since the last one (the solver's internal step moved): it traces one payload per particle on World's physics solver, holding every entry since the last flush in frame
-	 * order, so engine frames that share a physics frame, and a resim's partial step and replays, share a payload instead of overwriting each
+	 * order, so engine frames that share a physics frame, and a resim's alignment step and replays, share a payload instead of overwriting each
 	 * other. Otherwise the entries are kept (FCadenceVDStats::FlushesSkipped), however long physics stalls: no second payload is ever traced for
 	 * a physics frame. The payload lands on the physics frame open in the trace stream when it is traced, which may be one after the game-thread
 	 * frames it holds; each entry carries its own stamp and Cadence frame number. A category is cut to its newest MaxEntriesPerCategory entries,

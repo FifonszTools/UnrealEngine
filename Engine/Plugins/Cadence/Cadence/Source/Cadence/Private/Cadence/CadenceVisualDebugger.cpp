@@ -331,8 +331,8 @@ namespace UE::Cadence::VD
 			{
 			case EGameThreadFrameKind::ResimFrame:
 				return FCadenceVDFrameInfo::ResimKindResimFrame;
-			case EGameThreadFrameKind::PartialStep:
-				return FCadenceVDFrameInfo::ResimKindPartialStep;
+			case EGameThreadFrameKind::AlignmentStep:
+				return FCadenceVDFrameInfo::ResimKindAlignmentStep;
 			default:
 				return FCadenceVDFrameInfo::ResimKindForward;
 			}
@@ -774,10 +774,10 @@ namespace UE::Cadence::VD
 		return MaxCm;
 	}
 
-	void SetPartialStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned)
+	void SetAlignmentStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned)
 	{
 		FCadenceVDFrameInfo* FrameInfo = GetOpenFrameInfo(World);
-		if (FrameInfo == nullptr || FrameInfo->ResimKind != FCadenceVDFrameInfo::ResimKindPartialStep)
+		if (FrameInfo == nullptr || FrameInfo->ResimKind != FCadenceVDFrameInfo::ResimKindAlignmentStep)
 		{
 			return;
 		}
@@ -847,8 +847,8 @@ namespace UE::Cadence::VD
 		case EGameThreadFrameKind::ResimFrame:
 			++Track.Stats.ResimFrames;
 			break;
-		case EGameThreadFrameKind::PartialStep:
-			++Track.Stats.PartialStepFrames;
+		case EGameThreadFrameKind::AlignmentStep:
+			++Track.Stats.AlignmentStepFrames;
 			break;
 		default:
 			++Track.Stats.ForwardFrames;
@@ -882,7 +882,7 @@ namespace UE::Cadence::VD
 		}
 
 		LLM_SCOPE_BYTAG(Cadence_VisualDebugger);
-		/** A frame whose driver traced no particles (a partial step, a replay without a state cache) traces them now, while it is still open: the viewer deactivates a particle a keyframe does not trace. */
+		/** A frame whose driver traced no particles (an alignment step, a replay without a state cache) traces them now, while it is still open: the viewer deactivates a particle a keyframe does not trace. */
 		Private::FGameThreadTrack* Track = Private::FindTrack(*World);
 		if (Track != nullptr && Track->ParticlesFrameSerial != Track->FrameSerial)
 		{

@@ -126,7 +126,7 @@ namespace UE::CadenceSceneGraph
  * A client's CMC root, the owning client's or a simulated proxy's, can play back its captures while no predicted write lies within the ring.
  * Beyond the summary, each slot of such a transform records the poses the frame's <predicts>
  * phases read and where the CMC was: a replayed frame poses the transform per phase as it read in the forward
- * frame, and a partial step interpolates between slots. On the owning client it also records the CMC move they belong to, and a CMC
+ * frame, and an alignment step interpolates between slots. On the owning client it also records the CMC move they belong to, and a CMC
  * correction shifts the recorded history onto the corrected moves.
  */
 class FCadenceEntityTransformStateSource : public ICadenceStateSource
@@ -386,7 +386,7 @@ public:
 	}
 
 private:
-	/** The scale stays: a phase pose and a partial step's interpolation record location and rotation only. */
+	/** The scale stays: a phase pose and an alignment step's interpolation record location and rotation only. */
 	bool SetLocalPose(const FVector& Location, const FQuat& Rotation) const
 	{
 		verse::transform_component* TransformComponent = Transform.Get();
@@ -437,8 +437,8 @@ private:
 		FDelegateHandle PhaseHandlersBeginHandle;
 		FDelegateHandle PhaseHandlersEndHandle;
 
-		// The local pose a partial step's phase found the transform in, put back when the phase's handlers are done: the step aligns server state, and the transform holds none.
-		TOptional<FMovementPose> PartialStepEntryPose;
+		// The local pose an alignment step's phase found the transform in, put back when the phase's handlers are done: the step aligns server state, and the transform holds none.
+		TOptional<FMovementPose> AlignmentStepEntryPose;
 
 		TArray<FMovementPose, TInlineAllocator<2>> PendingPhasePoses;
 		uint64 PendingFrame = TNumericLimits<uint64>::Max();
@@ -457,7 +457,7 @@ private:
 	void HandlePhaseHandlersBegin(ETickingGroup Phase) const;
 	void HandlePhaseHandlersEnd(ETickingGroup Phase) const;
 	void PoseResimulatedPhase(ETickingGroup Phase) const;
-	bool PosePartialStep() const;
+	bool PoseAlignmentStep() const;
 	void HandleCorrectionApplied(const FCadenceCharacterMovementPredictor::FCorrection& Correction) const;
 
 	/** The entity's own mesh body only: child entities with bodies are not tracked through this source. */

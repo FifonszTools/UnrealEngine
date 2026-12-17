@@ -28,7 +28,7 @@ namespace UE::Cadence::Tests::Private::AlignEverySlotSpec
 		{
 			AActor* Moved = Actor.Get();
 			const UCadenceSubsystem* Driver = Cadence.Get();
-			if (Moved == nullptr || (Driver != nullptr && Driver->IsPartialStepActive() && !Driver->GetPartialStepObjects().Contains(Moved)))
+			if (Moved == nullptr || (Driver != nullptr && Driver->IsAlignmentStepActive() && !Driver->GetAlignmentStepObjects().Contains(Moved)))
 			{
 				return;
 			}

@@ -131,7 +131,7 @@ bool UCadencePredictsVarsSubsystem::IsRunning() const
 bool UCadencePredictsVarsSubsystem::IsAligningServerState() const
 {
 	const UCadenceSubsystem* CadenceSubsystem = Cadence.Get();
-	return CadenceSubsystem != nullptr && CadenceSubsystem->IsPartialStepActive();
+	return CadenceSubsystem != nullptr && CadenceSubsystem->IsAlignmentStepActive();
 }
 
 uint64 UCadencePredictsVarsSubsystem::GetFrame() const

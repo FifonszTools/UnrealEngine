@@ -162,7 +162,7 @@ private:
 	void Integrate(float DeltaTime);
 	/** Link Index's own tick: its drift, and for link 0 the pull it gives link 1. */
 	void StepLink(int32 Index, float DeltaTime);
-	/** A replayed frame or a partial step (UCadenceSubsystem::OnPredictedStep): the tick's integration again, the pawn's and each link's only while a partial step restored it, as a handler runs for its own object. */
+	/** A replayed frame or an alignment step (UCadenceSubsystem::OnPredictedStep): the tick's integration again, the pawn's and each link's only while an alignment step restored it, as a handler runs for its own object. */
 	void ResimStep(float DeltaTime);
 	/** Server, after the frame's predicted step: the frame's state to the owner and, with bPushToProxies, to the other clients. */
 	void PushServerState();

@@ -37,7 +37,7 @@ namespace UE::Cadence
 		Judge,
 		Rewind,
 		HeadRestore,
-		PartialStep,
+		AlignmentStep,
 		ResimFrame,
 		Recapture,
 		PhysicsResim,

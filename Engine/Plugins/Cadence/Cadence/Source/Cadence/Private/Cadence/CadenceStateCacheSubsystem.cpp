@@ -4866,7 +4866,7 @@ uint64 UCadenceStateCacheSubsystem::FindFromClientStateResimStartFrame(uint64 Ta
 			continue;
 		}
 		bHoldsLanded |= (IsLandedSlot(*Slot) || IsOpaquePlacedAtInstant(*Reg.Source, *Slot)) && Reg.Source->HasPredictedWriteSince_GameThread(OldestHeld);
-		/** A replicated state older than the frames the capture stands for has no instant in them: the resim starts at the capture, where the partial step integrates it from its own stamp. */
+		/** A replicated state older than the frames the capture stands for has no instant in them: the resim starts at the capture, where the alignment step integrates it from its own stamp. */
 		bHoldsStateBeforeSpan |= IsLandedSlot(*Slot) && Slot->bSummaryBeforeSpan && Reg.Source->HasPredictedWriteSince_GameThread(OldestHeld);
 		/** An object first captured here has no state at the capture before, and one whose received state there lost the prediction kept beside it has none of its own: a rewind to this capture restores both. */
 		const FStateFrameEntry* BeforeSlot = (Before != nullptr) ? SlotAtOrdinal(const_cast<FSourceRing&>(Reg.Ring), BeforeOrdinal, Before->Frame) : nullptr;

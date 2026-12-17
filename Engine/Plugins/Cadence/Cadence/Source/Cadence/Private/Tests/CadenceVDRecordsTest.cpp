@@ -1693,7 +1693,7 @@ bool FCadenceVDInputRaiseFieldsTest::RunTest(const FString& Parameters)
 
 /**
  * A replay frame's ClientResim raises come from what the replay re-raised for the frame (the recorded inputs), one per input in order, resimulating
- * and recorded under the replayed frame; a forward frame and a partial step, which re-raise nothing, ask for nothing and yield none.
+ * and recorded under the replayed frame; a forward frame and an alignment step, which re-raise nothing, ask for nothing and yield none.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceVDReplayRaisesFromRecordTest, "Cadence.Unit.VD.ReplayRaisesFromRecord",
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -1746,8 +1746,8 @@ bool FCadenceVDReplayRaisesFromRecordTest::RunTest(const FString& Parameters)
 	AskedFrames.Reset();
 	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindForward, ResimulatedFrame, ForEachRecorded, Raises);
 	TestEqual(TEXT("a forward frame yields none"), Raises.Num(), 0);
-	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindPartialStep, ResimulatedFrame, ForEachRecorded, Raises);
-	TestEqual(TEXT("a partial step yields none"), Raises.Num(), 0);
+	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindAlignmentStep, ResimulatedFrame, ForEachRecorded, Raises);
+	TestEqual(TEXT("an alignment step yields none"), Raises.Num(), 0);
 	TestEqual(TEXT("and neither asks for the record"), AskedFrames.Num(), 0);
 
 	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindResimFrame, ResimulatedFrame + 1, ForEachRecorded, Raises);

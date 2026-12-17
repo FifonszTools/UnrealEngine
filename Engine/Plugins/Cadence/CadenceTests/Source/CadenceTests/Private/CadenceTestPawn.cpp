@@ -272,16 +272,16 @@ void ACadenceTestPawn::FPredictedTick::ExecuteTick(float DeltaTime, ELevelTick T
 
 void ACadenceTestPawn::ResimStep(float DeltaTime)
 {
-	/** During a partial step only the step's objects move, as an entity's predicted handler does: the pawn's tick and each link's are handlers of their own. */
+	/** During an alignment step only the step's objects move, as an entity's predicted handler does: the pawn's tick and each link's are handlers of their own. */
 	const UCadenceSubsystem* Cadence = EnrolledWith.Get();
-	const bool bPartialStep = Cadence != nullptr && Cadence->IsPartialStepActive();
-	if (!bPartialStep || Cadence->GetPartialStepObjects().Contains(this))
+	const bool bAlignmentStep = Cadence != nullptr && Cadence->IsAlignmentStepActive();
+	if (!bAlignmentStep || Cadence->GetAlignmentStepObjects().Contains(this))
 	{
 		Integrate(DeltaTime);
 	}
 	for (int32 Index = 0; Params.bChain && Index < FCadenceTestPawnParams::NumLinks; ++Index)
 	{
-		if (!bPartialStep || Cadence->GetPartialStepObjects().Contains(Links[Index].Get()))
+		if (!bAlignmentStep || Cadence->GetAlignmentStepObjects().Contains(Links[Index].Get()))
 		{
 			StepLink(Index, DeltaTime);
 		}
@@ -424,10 +424,18 @@ void ACadenceTestPawn::MulticastReceiveProxyState_Implementation(FVector Locatio
 void ACadenceTestPawn::ConsumeServerState(const FVector& Location, const FQuat& Rotation, int32 ServerFrame, const TArray<uint8>& Opaque)
 {
 	UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(GetWorld());
-	const FVector Scale = GetActorScale3D();
-	/** A state the cache declines is dropped here: the pawn has no stock path that applies one. */
-	if (StateCache == nullptr || !StateCache->TryConsumeAuthoritativeState(this, ServerFrame, Location, Rotation, &Scale, nullptr, nullptr, nullptr))
+	if (StateCache == nullptr)
 	{
+		return;
+	}
+	const FVector Scale = GetActorScale3D();
+	if (!StateCache->TryConsumeAuthoritativeState(this, ServerFrame, Location, Rotation, &Scale, nullptr, nullptr, nullptr))
+	{
+		/** A state the cache declines is the caller's to apply, as the stock path applies one; the stick and velocity stay the pawn's own. */
+		if (USceneComponent* Root = GetRootComponent())
+		{
+			Root->SetWorldLocationAndRotationNoPhysics(Location, Rotation.Rotator());
+		}
 		return;
 	}
 	/** The same slot as the summary, so a rewind restores position, rotation, stick and velocity from one instant. */
@@ -460,7 +468,11 @@ void ACadenceTestPawn::ConsumeLinkState(int32 LinkIndex, const FVector& Location
 	UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(GetWorld());
 	if (UCadenceTestLink* Link = (StateCache != nullptr) ? GetLink(LinkIndex) : nullptr)
 	{
-		StateCache->TryConsumeAuthoritativeState(Link, ServerFrame, Location, FQuat::Identity, &FVector::OneVector, nullptr, nullptr, nullptr);
+		/** A state the cache declines is the caller's to apply, as the stock path applies one. */
+		if (!StateCache->TryConsumeAuthoritativeState(Link, ServerFrame, Location, FQuat::Identity, &FVector::OneVector, nullptr, nullptr, nullptr))
+		{
+			Link->Location = Location;
+		}
 	}
 }
 
@@ -529,7 +541,7 @@ void ACadenceTestPawn::EnsureEnrolled()
 
 	if (!EnrolledWith.IsValid())
 	{
-		/** A forward frame ticks in PrePhysics after the player's input; replayed frames and partial steps come from Cadence's predicted step. */
+		/** A forward frame ticks in PrePhysics after the player's input; replayed frames and alignment steps come from Cadence's predicted step. */
 		if (!PredictedTick.IsTickFunctionRegistered())
 		{
 			PredictedTick.RegisterTickFunction(GetLevel());

@@ -136,7 +136,7 @@ struct FCadenceTrackedState
 	FCadenceBodyState State;
 };
 
-/** An object's live state as its source reads it, held across a partial step segment that must not move it (UCadenceStateCacheSubsystem::SaveLiveStates). */
+/** An object's live state as its source reads it, held across an alignment step segment that must not move it (UCadenceStateCacheSubsystem::SaveLiveStates). */
 struct FCadenceLiveState
 {
 	TWeakObjectPtr<UObject> Object;
@@ -331,7 +331,7 @@ public:
 		return false;
 	}
 
-	/** Whether JudgeAlignedOpaqueState_GameThread can judge this source's opaque state once the partial step integrated it; false, the default, leaves the landing's verdict standing. */
+	/** Whether JudgeAlignedOpaqueState_GameThread can judge this source's opaque state once the alignment step integrated it; false, the default, leaves the landing's verdict standing. */
 	virtual bool CanJudgeAlignedOpaqueState_GameThread() const
 	{
 		return false;
@@ -343,7 +343,7 @@ public:
 		LoadOpaqueState_GameThread(Landed);
 	}
 
-	/** Whether the partial step's handler run integrates this source's state to the instant of a slot that received ReceivedOpaque; false for a source of flags and counts alone, which the step then leaves out, its handler running only through its entity's transform as before. */
+	/** Whether the alignment step's handler run integrates this source's state to the instant of a slot that received ReceivedOpaque; false for a source of flags and counts alone, which the step then leaves out, its handler running only through its entity's transform as before. */
 	virtual bool HasStateToAlign_GameThread(TConstArrayView<uint8> ReceivedOpaque) const
 	{
 		return true;
@@ -812,7 +812,7 @@ public:
 	/** Render smoothing: read what every drawing source shows before a correction, so the jump the correction makes can be faded out of view instead of snapping. */
 	CADENCE_API void BeginVisualCorrection();
 
-	/** Render smoothing: after the correction, the difference between what was shown and what is now simulated becomes a render-only offset that decays by cadence.RenderSmoothing.*; a source whose correction landed in the live slot, with nothing resimulated, shows its state at once and loses the offset it had. */
+	/** Render smoothing: after the correction, the difference between what was shown and what is now simulated becomes a render-only offset that decays by cadence.RenderSmoothing.*; an offset below cadence.RenderSmoothing.MinError* or above MaxErrorCm is dropped and the source shows its state at once. */
 	CADENCE_API void EndVisualCorrection();
 
 	/** Render smoothing: age every render offset by DeltaSeconds and push what remains, clearing those that have faded; once per frame on the client. */
@@ -846,10 +846,10 @@ public:
 	/** The clock recorded for Frame, or null. GT. */
 	CADENCE_API const FCadenceFrameMeta* FindFrameMeta(uint64 Frame) const;
 
-	/** Remember which server frame's state was consumed into LocalFrame, so the partial step knows the instant it starts from. GT. */
+	/** Remember which server frame's state was consumed into LocalFrame, so the alignment step knows the instant it starts from. GT. */
 	CADENCE_API void NoteAuthoritativeStamp(uint64 LocalFrame, int64 ServerFrame);
 
-	/** The same for the server state consumed into Object's slot, so a partial step aligns each source from its own instant when two server frames land in one slot. GT. */
+	/** The same for the server state consumed into Object's slot, so an alignment step aligns each source from its own instant when two server frames land in one slot. GT. */
 	CADENCE_API void NoteAuthoritativeStamp(const UObject* Object, uint64 LocalFrame, int64 ServerFrame);
 
 	/**
@@ -868,7 +868,7 @@ public:
 	/** Put back what SavePredictedOpaqueForAlignment kept, after the alignment step. GT. */
 	CADENCE_API void RestorePredictedOpaqueAfterAlignment();
 
-	/** Reads each tracked object's live state through its source into OutStates, for RestoreLiveStates to put back after a partial step segment that must not move them. GT. */
+	/** Reads each tracked object's live state through its source into OutStates, for RestoreLiveStates to put back after an alignment step segment that must not move them. GT. */
 	CADENCE_API void SaveLiveStates(TConstArrayView<UObject*> Objects, TArray<FCadenceLiveState>& OutStates) const;
 
 	/** Puts back what SaveLiveStates read, through each source. GT. */
@@ -880,7 +880,7 @@ public:
 
 	/** What Object's slot at Frame holds of server state and the prediction it replaced; false if untracked or not at Frame. GT. */
 	CADENCE_API bool ReadAuthoritativeSlot(const UObject* Object, uint64 Frame, FCadenceAuthoritativeSlot& OutSlot) const;
-	/** Judges Object's opaque state at Frame after the partial step aligned it: the live state against the prediction the landing replaced, through the source; the verdict replaces the slot's bOpaqueMatched. Unset without a kept prediction, for a timeout-corrected slot, or when the source has nothing to read. GT. */
+	/** Judges Object's opaque state at Frame after the alignment step aligned it: the live state against the prediction the landing replaced, through the source; the verdict replaces the slot's bOpaqueMatched. Unset without a kept prediction, for a timeout-corrected slot, or when the source has nothing to read. GT. */
 	CADENCE_API TOptional<bool> JudgeAlignedOpaqueState(const UObject* Object, uint64 Frame, double FractionTolerance, FString* OutDifferences = nullptr);
 	/** FromClientState alignment: the capture a resim for the states received at TargetFrame's capture starts from, the fresh capture before it; TargetFrame itself when its capture holds no received state of a recomputed source, or, with bOutNoCaptureBefore set, when it holds one and no capture before it is fresh, at or past OldestRestorableFrame and holding every object TargetFrame's holds. GT. */
 	CADENCE_API uint64 FindFromClientStateResimStartFrame(uint64 TargetFrame, uint64 OldestRestorableFrame, bool& bOutNoCaptureBefore) const;
@@ -1034,7 +1034,7 @@ private:
 		bool bPredictedOpaqueCorrected = false;
 		/** The fields the channel carried when the summary landed, None when the landing did not say: a FromClientState step that applies the state at the server's instant leaves the others as the resim has them. */
 		ECadenceStateFields SummaryCarried = ECadenceStateFields::None;
-		/** The summary is a replicated state older than the frames this capture stands for, landed here because no resim starts before the payload it is queued with: the partial step integrates it from its own stamp. */
+		/** The summary is a replicated state older than the frames this capture stands for, landed here because no resim starts before the payload it is queued with: the alignment step integrates it from its own stamp. */
 		bool bSummaryBeforeSpan = false;
 
 		/** The stamp of the server state this slot holds for the source, the last consumed; INDEX_NONE while it holds prediction only. */
@@ -1217,7 +1217,7 @@ private:
 		return Slot.OpaqueProvenance != ECadenceProvenance::Predicted && Slot.OpaqueProvenance != ECadenceProvenance::TimeoutCorrected;
 	}
 
-	/** FromClientState alignment: whether the opaque state Slot received for Source takes its place at the server's instant; a source of flags and counts alone has nothing an instant places, and takes it at the capture, as the partial step leaves such a source out. */
+	/** FromClientState alignment: whether the opaque state Slot received for Source takes its place at the server's instant; a source of flags and counts alone has nothing an instant places, and takes it at the capture, as the alignment step leaves such a source out. */
 	static bool IsOpaquePlacedAtInstant(const ICadenceStateSource& Source, const FStateFrameEntry& Slot)
 	{
 		return IsLandedOpaque(Slot) && Source.HasStateToAlign_GameThread(Slot.State.Opaque);

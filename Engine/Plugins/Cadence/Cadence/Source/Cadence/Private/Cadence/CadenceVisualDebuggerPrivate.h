@@ -55,19 +55,19 @@ namespace UE::Cadence::VD
 
 	/**
 	 * The correction at a rewind slot: the largest distance, cm, between an object's state in Predicted (the client's prediction at the slot) and
-	 * its state in Aligned (the server's state once the partial step aligned it), FCadenceTrackedState::State.X, with that object's name in
+	 * its state in Aligned (the server's state once the alignment step aligned it), FCadenceTrackedState::State.X, with that object's name in
 	 * OutObjectName. An object in only one of them has nothing to compare and is left out. 0 and an empty name when no object is in both or
 	 * none moved. Pure.
 	 */
 	float MaxSlotCorrection(const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned, FString& OutObjectName);
 
 	/**
-	 * Writes a game-thread resim's outcome onto World's open partial-step frame: bResimSkipped from bSkipped, and the correction at the rewind
-	 * slot (MaxSlotCorrection) between Predicted, the client's predictions at the slot, and Aligned, the same objects' states once the partial
-	 * step aligned them: what cadence.Resim.SkipWithinCm judges. No-op unless a PartialStep frame of World's track is open and
+	 * Writes a game-thread resim's outcome onto World's open alignment-step frame: bResimSkipped from bSkipped, and the correction at the rewind
+	 * slot (MaxSlotCorrection) between Predicted, the client's predictions at the slot, and Aligned, the same objects' states once the alignment
+	 * step aligned them: what cadence.Resim.SkipWithinCm judges. No-op unless an AlignmentStep frame of World's track is open and
 	 * traced. Game thread.
 	 */
-	void SetPartialStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned);
+	void SetAlignmentStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned);
 }
 
 /** What the input records (CadenceVDRecords.cpp) share with the game-thread track (CadenceVisualDebugger.cpp). */
@@ -183,7 +183,7 @@ namespace UE::Cadence::VD
 		return 0.0f;
 	}
 
-	inline void SetPartialStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned)
+	inline void SetAlignmentStepOutcome(const UWorld& World, bool bSkipped, const TArray<FCadenceTrackedState>& Predicted, const TArray<FCadenceTrackedState>& Aligned)
 	{
 	}
 }

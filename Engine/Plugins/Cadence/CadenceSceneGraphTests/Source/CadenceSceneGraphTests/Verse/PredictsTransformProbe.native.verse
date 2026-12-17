@@ -214,7 +214,7 @@ predicts_transform_probe<native><epic_internal> := class<final_super>(component)
 
     # Moves the target forward by the delta time's share of Speed through the <predicts> setter,
     # read then written, as a mover would.
-    # The variable frame's partial step then moves the fraction it integrates.
+    # The variable frame's alignment step then moves the fraction it integrates.
     # Returns the forward position asked for.
     Move(Target:entity, DeltaTime:float)<predicts><transacts>:float =
         Current := Target.GetGlobalTransform()
@@ -318,5 +318,5 @@ predicts_transform_probe<native><epic_internal> := class<final_super>(component)
     # 13 the probe's own entity hidden by the collect, X being the Up it was hidden at,
     # 14 the entity whose sound the handler played, X being unused,
     # 15 the entity whose mesh the handler asked for its bounds, X being the forward end of the box.
-    # DeltaTime tells a run of the variable frame's partial step, a fraction of a frame, from a whole frame's run.
+    # DeltaTime tells a run of the variable frame's alignment step, a fraction of a frame, from a whole frame's run.
     RecordAccess<private><native>(Target:int, X:float, DeltaTime:float)<predicts><transacts>:void
