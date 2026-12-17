@@ -8,7 +8,9 @@
 #include "Algo/Reverse.h"
 #include "AutoRTFM/Defines.h"
 #include "Misc/CoreMisc.h"
+#include "Misc/StructBuilder.h"
 #include "HAL/IConsoleManager.h"
+#include "UObject/Script.h"
 #include "SolarisArrayLibrary.h"
 #include "SolarisClassGenerator.h"
 #include "SolarisCoroutineLibrary.h"
@@ -1131,28 +1133,164 @@ void FCodeGenerator::EmitFunctionBody(const uLang::CFunction* Function)
 	WorkingEmitResult = EmitImplicitOrExplicitReturn(Function->GetBodyIr());
 }
 
-FCodeGenerator::EDestinationRequirement FCodeGenerator::DestinationRequirementForType(const uLang::CTypeBase* Type) const
+bool FCodeGenerator::TryGetScratchBufferLayout(const uLang::CTypeBase* Type, FScratchBufferLayout& OutLayout) const
 {
 	using namespace uLang;
+
+	static constexpr int32 MaxScratchAlignment = 16;
+	static_assert(sizeof(EVerseFalse) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(EVerseFalse) <= MaxScratchAlignment);
+	static_assert(sizeof(EVerseTrue) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(EVerseTrue) <= MaxScratchAlignment);
+	static_assert(sizeof(int64) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(int64) <= MaxScratchAlignment);
+	static_assert(sizeof(double) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(double) <= MaxScratchAlignment);
+	static_assert(sizeof(FVerseRational) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(FVerseRational) <= MaxScratchAlignment);
+	static_assert(sizeof(FVerseIntRange) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(FVerseIntRange) <= MaxScratchAlignment);
+	static_assert(sizeof(TObjectPtr<UObject>) <= MAX_SIMPLE_RETURN_VALUE_SIZE && alignof(TObjectPtr<UObject>) <= MaxScratchAlignment);
+
 	const CNormalType& NormalType = Type->GetNormalType();
+
 	switch (NormalType.GetKind())
 	{
 	case ETypeKind::False:
+		OutLayout = { static_cast<int32>(sizeof(EVerseFalse)), static_cast<int32>(alignof(EVerseFalse)) };
+		return true;
 	case ETypeKind::True:
 	case ETypeKind::Void:
+		OutLayout = { static_cast<int32>(sizeof(EVerseTrue)), static_cast<int32>(alignof(EVerseTrue)) };
+		return true;
 	case ETypeKind::Logic:
-	case ETypeKind::Int:
-	case ETypeKind::Rational:
-	case ETypeKind::Float:
+		OutLayout = { static_cast<int32>(sizeof(bool)), static_cast<int32>(alignof(bool)) };
+		return true;
 	case ETypeKind::Char8:
+		OutLayout = { static_cast<int32>(sizeof(UTF8CHAR)), static_cast<int32>(alignof(UTF8CHAR)) };
+		return true;
 	case ETypeKind::Char32:
+		OutLayout = { static_cast<int32>(sizeof(UTF32CHAR)), static_cast<int32>(alignof(UTF32CHAR)) };
+		return true;
+	case ETypeKind::Int:
+		OutLayout = { static_cast<int32>(sizeof(int64)), static_cast<int32>(alignof(int64)) };
+		return true;
+	case ETypeKind::Float:
+		OutLayout = { static_cast<int32>(sizeof(double)), static_cast<int32>(alignof(double)) };
+		return true;
+	case ETypeKind::Rational:
+		OutLayout = { static_cast<int32>(sizeof(FVerseRational)), static_cast<int32>(alignof(FVerseRational)) };
+		return true;
 	case ETypeKind::Range:
-	case ETypeKind::Type:
+		OutLayout = { static_cast<int32>(sizeof(FVerseIntRange)), static_cast<int32>(alignof(FVerseIntRange)) };
+		return true;
 	case ETypeKind::Enumeration:
+		OutLayout = { static_cast<int32>(sizeof(uint8)), static_cast<int32>(alignof(uint8)) };
+		return true;
+	case ETypeKind::Type:
+	case ETypeKind::Object:
+		OutLayout = { static_cast<int32>(sizeof(TObjectPtr<UObject>)), static_cast<int32>(alignof(TObjectPtr<UObject>)) };
+		return true;
+	case ETypeKind::Option:
+	{
+		FScratchBufferLayout InnerLayout;
+		if (!TryGetScratchBufferLayout(NormalType.AsChecked<COptionType>().GetValueType(), InnerLayout))
+		{
+			return false;
+		}
+
+		// Conservative size matches non-intrusive FOptionalPropertyLayout::CalcSize(); intrusive optionals are smaller.
+		const int32 OptionSize = Align(InnerLayout.Size + 1, InnerLayout.Alignment);
+		if (OptionSize > MAX_SIMPLE_RETURN_VALUE_SIZE || InnerLayout.Alignment > MaxScratchAlignment)
+		{
+			return false;
+		}
+		OutLayout = { OptionSize, InnerLayout.Alignment };
+		return true;
+	}
+	case ETypeKind::Class:
+	{
+		const CClass& Class = NormalType.AsChecked<CClass>();
+		if (!Class.IsStruct())
+		{
+			OutLayout = { static_cast<int32>(sizeof(TObjectPtr<UObject>)), static_cast<int32>(alignof(TObjectPtr<UObject>)) };
+			return true;
+		}
+
+		const CClass& GeneralizedClass = *Class._Generalized;
+		if (GeneralizedClass.IsNative())
+		{
+			const FSolarisScopeBindingData* BindingData = ClassDatabase.FindBindingDataForScope(&GeneralizedClass);
+			const UScriptStruct* ScriptStruct = BindingData ? Cast<UScriptStruct>(BindingData->UEObject) : nullptr;
+			if (!ScriptStruct || ScriptStruct->PropertiesSize <= 0)
+			{
+				return false;
+			}
+			const EStructFlags RequiredFlags = static_cast<EStructFlags>(STRUCT_IsPlainOldData | STRUCT_NoDestructor);
+			if ((ScriptStruct->StructFlags & RequiredFlags) != RequiredFlags)
+			{
+				return false;
+			}
+			const int32 StructSize = ScriptStruct->GetStructureSize();
+			const int32 StructAlignment = ScriptStruct->GetMinAlignment();
+			if (StructSize <= 0 || StructSize > MAX_SIMPLE_RETURN_VALUE_SIZE || StructAlignment <= 0 || StructAlignment > MaxScratchAlignment)
+			{
+				return false;
+			}
+			OutLayout = { StructSize, StructAlignment };
+			return true;
+		}
+
+		// Newly generated Verse structs are not StaticLinked until after codegen, so compute their layout directly.
+		FStructBuilder StructBuilder;
+		bool bHasMembers = false;
+		for (const CDataDefinition* DataMember : GeneralizedClass.GetDefinitionsOfKind<CDataDefinition>())
+		{
+			FScratchBufferLayout MemberLayout;
+			if (!TryGetScratchBufferLayout(&SemanticTypeUtils::Canonicalize(*DataMember->GetType()), MemberLayout))
+			{
+				return false;
+			}
+			StructBuilder.AddMember(MemberLayout.Size, MemberLayout.Alignment);
+			bHasMembers = true;
+			if (StructBuilder.GetSize() > MAX_SIMPLE_RETURN_VALUE_SIZE || StructBuilder.GetAlignment() > MaxScratchAlignment)
+			{
+				return false;
+			}
+		}
+
+		if (!bHasMembers)
+		{
+			OutLayout = { 1, 1 };
+			return true;
+		}
+		OutLayout = { StructBuilder.GetSize(), StructBuilder.GetAlignment() };
+		return true;
+	}
+	case ETypeKind::Tuple:
+	{
+		const CTupleType& TupleType = NormalType.AsChecked<CTupleType>();
+		if (TupleType.Num() == 0)
+		{
+			OutLayout = { 1, 1 };
+			return true;
+		}
+
+		// Newly generated tuple structs are not StaticLinked until after codegen, so compute their layout directly.
+		FStructBuilder StructBuilder;
+		for (const CTypeBase* ElementType : TupleType.GetElements())
+		{
+			FScratchBufferLayout ElementLayout;
+			if (!TryGetScratchBufferLayout(ElementType, ElementLayout))
+			{
+				return false;
+			}
+			StructBuilder.AddMember(ElementLayout.Size, ElementLayout.Alignment);
+			if (StructBuilder.GetSize() > MAX_SIMPLE_RETURN_VALUE_SIZE || StructBuilder.GetAlignment() > MaxScratchAlignment)
+			{
+				return false;
+			}
+		}
+
+		OutLayout = { StructBuilder.GetSize(), StructBuilder.GetAlignment() };
+		return true;
+	}
 	case ETypeKind::Pointer:
-	case ETypeKind::Reference:
-	case ETypeKind::Function:
-		return EDestinationRequirement::Uninitialized;
+		return TryGetScratchBufferLayout(NormalType.AsChecked<CPointerType>().PositiveValueType(), OutLayout);
 	case ETypeKind::Array:
 	case ETypeKind::Generator:
 	case ETypeKind::Map:
@@ -1160,47 +1298,32 @@ FCodeGenerator::EDestinationRequirement FCodeGenerator::DestinationRequirementFo
 	case ETypeKind::Comparable:
 	case ETypeKind::Persistable:
 	case ETypeKind::Variable:
-		return EDestinationRequirement::InitializedLocal;
-	case ETypeKind::Option:
-		return DestinationRequirementForType(NormalType.AsChecked<COptionType>().GetValueType());
+	case ETypeKind::Reference:
+	case ETypeKind::Function:
 	case ETypeKind::Named:
-		return DestinationRequirementForType(NormalType.AsChecked<CNamedType>().GetValueType());
-	case ETypeKind::Object:
-		return EDestinationRequirement::Uninitialized;
-	case ETypeKind::Class:
-	{
-		const CClass& Class = NormalType.AsChecked<CClass>();
-		if (Class.IsStruct())
-		{
-			for (const CDataDefinition* DataMember : Class.GetDefinitionsOfKind<CDataDefinition>())
-			{
-				if (DestinationRequirementForType(DataMember->GetType()) == EDestinationRequirement::InitializedLocal)
-				{
-					return EDestinationRequirement::InitializedLocal;
-				}
-			}
-		}
-		return EDestinationRequirement::Uninitialized;
-	}
-	case ETypeKind::Tuple:
-	{
-		const CTupleType& TupleType = NormalType.AsChecked<CTupleType>();
-		for(const CTypeBase* ElementType : TupleType.GetElements())
-		{
-			if (DestinationRequirementForType(ElementType) == EDestinationRequirement::InitializedLocal)
-			{
-				return EDestinationRequirement::InitializedLocal;
-			}
-		}
-		return EDestinationRequirement::Uninitialized;
-	}
-
+	case ETypeKind::Union:
+		return false;
 	case ETypeKind::Unknown:
 	case ETypeKind::Path:
 	case ETypeKind::Module:
 	default:
 		ULANG_UNREACHABLE();
-	};
+	}
+}
+
+FCodeGenerator::EDestinationRequirement FCodeGenerator::DestinationRequirementForType(const uLang::CTypeBase* Type) const
+{
+	if (Type->GetNormalType().GetKind() == uLang::ETypeKind::Reference)
+	{
+		// Top-level references are never materialized as an FReferencePropertyValue into the statement scratch buffer:
+		// discarded EmitIrDataOfDynamic emits only its operand, and fallible reference calls allocate a local.
+		return EDestinationRequirement::Uninitialized;
+	}
+
+	FScratchBufferLayout Layout;
+	return TryGetScratchBufferLayout(&uLang::SemanticTypeUtils::Canonicalize(*Type), Layout)
+		? EDestinationRequirement::Uninitialized
+		: EDestinationRequirement::InitializedLocal;
 }
 
 FCodeGenerator::EEmitResult FCodeGenerator::EmitExpression_Internal(
@@ -4416,6 +4539,10 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationFunctionSure(
 
 		if (CalleeFunction.HasAttributeClass(Program->_intrinsicClass, *Program))
 		{
+			if (!ResultDestination && &CalleeFunction == Program->_UnsafeCast)
+			{
+				ResultDestination = CreateLocalTemp(VarNameInvokeResultDummy, &Program->_anyType, Expr);
+			}
 			if (ResultDestination > (FProperty*)EResultDestination::Stack)
 			{
 				EmitLetLocal(ResultDestination);

@@ -136,3 +136,22 @@ assert_semantic_error(3506):
 assert_valid:
      Foo():void =
          x:?int = option{42}
+
+# Discarded deeply nested option results and element reads
+deep_option_16 := ????????????????int
+
+discarded_deep_option_holder := class:
+    var Count:int = 0
+
+    MakeDeepOption()<transacts>:deep_option_16 =
+        set Count += 1
+        option{option{option{option{option{option{option{option{option{option{option{option{option{option{option{option{42}}}}}}}}}}}}}}}}
+
+    Run()<transacts>:int =
+        MakeDeepOption()
+        (MakeDeepOption(), 0)(0)
+        Count
+
+assert:
+    Holder := discarded_deep_option_holder{}
+    Holder.Run() = 2

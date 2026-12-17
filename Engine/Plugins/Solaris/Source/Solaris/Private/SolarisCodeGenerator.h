@@ -214,6 +214,12 @@ private:
 	};
 
 	EDestinationRequirement DestinationRequirementForType(const uLang::CTypeBase* Type) const;
+	struct FScratchBufferLayout
+	{
+		int32 Size = 0;
+		int32 Alignment = 1;
+	};
+	bool TryGetScratchBufferLayout(const uLang::CTypeBase* Type, FScratchBufferLayout& OutLayout) const;
 
 	enum class EResultDestination : PTRINT
 	{

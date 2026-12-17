@@ -12,19 +12,19 @@
 # - FlowControl/defer.versetest establishes 3567 for a `defer` that is not a statement of a code block,
 #   for example a `defer` passed as an argument.
 
-assert_semantic_error(3512, 3547):
+assert_semantic_error(3512, 3512, 3512, 3547):
     G()<suspends><computes>:void = {}
     F(X:(sync{G(); G()})):void = {}
 
-assert_semantic_error(3512, 3547):
+assert_semantic_error(3512, 3512, 3512, 3547):
     G()<suspends><computes>:void = {}
     F(X:(race{G(); G()})):void = {}
 
-assert_semantic_error(3512, 3547):
+assert_semantic_error(3512, 3512, 3512, 3547):
     G()<suspends><computes>:void = {}
     F(X:(rush{G(); G()})):void = {}
 
-assert_semantic_error(3512, 3547):
+assert_semantic_error(3512, 3512, 3547):
     G()<suspends><computes>:void = {}
     F(X:(branch{G()})):void = {}
 
