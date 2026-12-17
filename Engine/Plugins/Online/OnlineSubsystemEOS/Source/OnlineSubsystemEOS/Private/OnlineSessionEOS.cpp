@@ -5,6 +5,7 @@
 
 #if WITH_EOS_SDK
 
+#include "Containers/Utf8String.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Guid.h"
 #include "Online/OnlineBase.h"
@@ -118,8 +119,10 @@ EOS_EOnlineComparisonOp ToEOSSearchOp(EOnlineComparisonOp::Type Op)
 struct FAttributeOptions :
 	public EOS_Sessions_AttributeData
 {
+	UE_NONCOPYABLE(FAttributeOptions);
+
 	char KeyAnsi[EOS_OSS_STRING_BUFFER_LENGTH];
-	char ValueAnsi[EOS_OSS_STRING_BUFFER_LENGTH];
+	FUtf8String ValueUtf8;
 
 	FAttributeOptions(const char* InKey, const char* InValue) :
 		EOS_Sessions_AttributeData()
@@ -127,10 +130,10 @@ struct FAttributeOptions :
 		ApiVersion = 1;
 		UE_EOS_CHECK_API_MISMATCH(EOS_SESSIONS_SESSIONATTRIBUTEDATA_API_LATEST, 1);
 		ValueType = EOS_ESessionAttributeType::EOS_SAT_String;
-		Value.AsUtf8 = ValueAnsi;
+		ValueUtf8 = reinterpret_cast<const UTF8CHAR*>(InValue);
+		Value.AsUtf8 = reinterpret_cast<const char*>(*ValueUtf8);
 		Key = KeyAnsi;
 		FCStringAnsi::Strncpy(KeyAnsi, InKey, EOS_OSS_STRING_BUFFER_LENGTH);
-		FCStringAnsi::Strncpy(ValueAnsi, InValue, EOS_OSS_STRING_BUFFER_LENGTH);
 	}
 
 	FAttributeOptions(const char* InKey, bool InValue) :
@@ -225,11 +228,10 @@ struct FAttributeOptions :
 			case EOnlineKeyValuePairDataType::String:
 			{
 				ValueType = EOS_ESessionAttributeType::EOS_SAT_String;
-				Value.AsUtf8 = ValueAnsi;
-				Key = KeyAnsi;
 				FString OutString;
 				InValue.GetValue(OutString);
-				FCStringAnsi::Strncpy(ValueAnsi, TCHAR_TO_UTF8(*OutString), EOS_OSS_STRING_BUFFER_LENGTH);
+				ValueUtf8 = StringCast<UTF8CHAR>(*OutString).Get();
+				Value.AsUtf8 = reinterpret_cast<const char*>(*ValueUtf8);
 				break;
 			}
 		}
@@ -241,8 +243,10 @@ struct FAttributeOptions :
 struct FLobbyAttributeOptions :
 	public EOS_Lobby_AttributeData
 {
+	UE_NONCOPYABLE(FLobbyAttributeOptions);
+
 	char KeyAnsi[EOS_OSS_STRING_BUFFER_LENGTH];
-	char ValueAnsi[EOS_OSS_STRING_BUFFER_LENGTH];
+	FUtf8String ValueUtf8;
 
 	FLobbyAttributeOptions(const char* InKey, const char* InValue) :
 		EOS_Lobby_AttributeData()
@@ -250,10 +254,10 @@ struct FLobbyAttributeOptions :
 		ApiVersion = 1;
 		UE_EOS_CHECK_API_MISMATCH(EOS_LOBBY_ATTRIBUTEDATA_API_LATEST, 1);
 		ValueType = EOS_ELobbyAttributeType::EOS_SAT_String;
-		Value.AsUtf8 = ValueAnsi;
+		ValueUtf8 = reinterpret_cast<const UTF8CHAR*>(InValue);
+		Value.AsUtf8 = reinterpret_cast<const char*>(*ValueUtf8);
 		Key = KeyAnsi;
 		FCStringAnsi::Strncpy(KeyAnsi, InKey, EOS_OSS_STRING_BUFFER_LENGTH);
-		FCStringAnsi::Strncpy(ValueAnsi, InValue, EOS_OSS_STRING_BUFFER_LENGTH);
 	}
 
 	FLobbyAttributeOptions(const char* InKey, bool InValue) :
@@ -349,11 +353,10 @@ struct FLobbyAttributeOptions :
 		case EOnlineKeyValuePairDataType::Json:
 		{
 			ValueType = EOS_ELobbyAttributeType::EOS_SAT_String;
-			Value.AsUtf8 = ValueAnsi;
-			Key = KeyAnsi;
 			FString OutString;
 			InValue.GetValue(OutString);
-			FCStringAnsi::Strncpy(ValueAnsi, TCHAR_TO_UTF8(*OutString), EOS_OSS_STRING_BUFFER_LENGTH);
+			ValueUtf8 = StringCast<UTF8CHAR>(*OutString).Get();
+			Value.AsUtf8 = reinterpret_cast<const char*>(*ValueUtf8);
 			break;
 		}
 		}
