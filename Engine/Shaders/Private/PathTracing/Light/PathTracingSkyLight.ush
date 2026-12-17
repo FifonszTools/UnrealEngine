@@ -36,8 +36,7 @@ FLightHit SkyLight_TraceLight(FRayDesc Ray, int LightId)
 {
 	if (Ray.TMax == RAY_DEFAULT_T_MAX)
 	{
-		// NOTE: assumes direction is normalized
-		float2 UV = InverseEquiAreaSphericalMapping(Ray.Direction.yzx);
+		float2 UV = InverseEquiAreaSphericalMapping(normalize(Ray.Direction.yzx));
 		float4 Result = SkylightTexture.SampleLevel(SkylightTextureSampler, UV, 0);
 		float3 Radiance = Result.xyz;
 #if USE_HIERARCHICAL_IMPORTANCE_SAMPLING
