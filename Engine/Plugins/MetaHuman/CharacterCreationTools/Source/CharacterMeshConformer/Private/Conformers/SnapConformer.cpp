@@ -16,6 +16,7 @@
 
 // CharacterMeshConformer
 #include "CharacterMeshConformerLog.h"
+#include "Conformers/SnapConformerRigid.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SnapConformer)
 
@@ -25,7 +26,8 @@ namespace
 		TEXT("MeshConformer.SnapConformer.DebugDraw"),
 		false,
 		TEXT("Enable debug drawing for USnapConformer. In place: reference vertices (green) and bind-time vertices, snapped (red) or not (blue). ")
-		TEXT("Offset along X: target vertices (white) and conformed vertices, snapped (magenta) or not (yellow), with a silver line from each bind-time position."),
+		TEXT("Offset along X: target vertices (white) and conformed vertices, snapped (magenta) or not (yellow), with a silver line from each bind-time position, ")
+		TEXT("and each root frame on the target, one per card or strip root (tangent red, bitangent green, normal blue)."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<bool> CVarSnapConformerDebugDrawGrid(
@@ -50,6 +52,7 @@ void FSnapConformerDebugData::ResetUpdateData()
 {
 	TargetVertices.Empty();
 	ConformedVertices.Empty();
+	CardFrames.Empty();
 }
 
 void USnapConformer::BeginDestroy()
@@ -99,6 +102,7 @@ bool USnapConformer::Bind(USkeletalMesh* InConformerMesh, USkeletalMesh* InRefer
 
 	VertexMapping.Empty();
 	OriginalVertices.Reset();
+	RigidBinding.Reset();
 	DebugData.Reset();
 	ReferenceMesh = InReferenceMesh;
 	LastTargetMesh.Reset();
@@ -147,35 +151,43 @@ bool USnapConformer::Bind(USkeletalMesh* InConformerMesh, USkeletalMesh* InRefer
 		}
 	}
 
-	// Precompute the nearest mapped vertex for each unmapped vertex
-	NearestMappedNeighbour.Empty();
-	NearestMappedNeighbour.Reserve(OriginalVertices.Num() - VertexMapping.Num());
-
-	for (int32 Index = 0; Index < OriginalVertices.Num(); ++Index)
+	// Split the conformer mesh into islands (cards, or strips with many roots) and bind them to the frames of their roots' reference triangles.
+	// Without triangles the binding falls back to the original rule (each unmapped vertex takes its nearest mapped vertex's translation).
+	TArray<FIntVector3> ConformerTriangles;
+	TArray<FIntVector3> ReferenceTriangles;
+	if (!GetMeshDescriptionTriangles(InConformerMesh, ConformerTriangles) || !GetMeshDescriptionTriangles(InReferenceMesh, ReferenceTriangles))
 	{
-		if (VertexMapping.Contains(Index))
-		{
-			continue;
-		}
+		UE_LOGF(LogCharacterMeshConformer, Warning, "USnapConformer::Bind could not read the triangles of %ls or %ls: cards only translate",
+			*InConformerMesh->GetName(), *InReferenceMesh->GetName());
+		ConformerTriangles.Reset();
+		ReferenceTriangles.Reset();
+	}
+	else if (ConformerTriangles.IsEmpty() || ReferenceTriangles.IsEmpty())
+	{
+		// Islands without root frames would move by their roots' mean translation, which is not the original rule
+		ConformerTriangles.Reset();
+		ReferenceTriangles.Reset();
+	}
 
-		const FVector3f& UnmappedPosition = OriginalVertices[Index];
-		float MinDistSqr = TNumericLimits<float>::Max();
-		int32 NearestMappedIndex = INDEX_NONE;
+	TArray<int32> ReferenceIndexByVertex;
+	ReferenceIndexByVertex.Init(INDEX_NONE, OriginalVertices.Num());
+	for (const TPair<int32, int32>& Pair : VertexMapping)
+	{
+		ReferenceIndexByVertex[Pair.Key] = Pair.Value;
+	}
 
-		for (const TPair<int32, int32>& MappedPair : VertexMapping)
-		{
-			const float DistSqr = FVector3f::DistSquared(UnmappedPosition, OriginalVertices[MappedPair.Key]);
-			if (DistSqr < MinDistSqr)
-			{
-				MinDistSqr = DistSqr;
-				NearestMappedIndex = MappedPair.Key;
-			}
-		}
-
-		if (NearestMappedIndex != INDEX_NONE)
-		{
-			NearestMappedNeighbour.Add(Index, NearestMappedIndex);
-		}
+	RigidBinding = MakePimpl<UE::CharacterMeshConformer::Private::FSnapRigidBinding>();
+	const UE::CharacterMeshConformer::Private::FSnapRigidBinding::FBindParams BindParams
+	{
+		.ConformerPositions = OriginalVertices,
+		.ConformerTriangles = ConformerTriangles,
+		.ReferencePositions = ReferenceMeshVertices,
+		.ReferenceTriangles = ReferenceTriangles,
+		.ReferenceIndexByVertex = ReferenceIndexByVertex,
+	};
+	if (!RigidBinding->Bind(BindParams))
+	{
+		RigidBinding.Reset();
 	}
 
 	if (IsAnyDebugViewEnabled())
@@ -191,7 +203,7 @@ bool USnapConformer::Bind(USkeletalMesh* InConformerMesh, USkeletalMesh* InRefer
 
 bool USnapConformer::IsBound() const
 {
-	return ConformerMesh != nullptr && !VertexMapping.IsEmpty() && !OriginalVertices.IsEmpty();
+	return ConformerMesh != nullptr && !VertexMapping.IsEmpty() && !OriginalVertices.IsEmpty() && RigidBinding.IsValid() && RigidBinding->IsBound();
 }
 
 void USnapConformer::Update(USkeletalMesh* InTargetMesh, bool bInRebuildRenderData)
@@ -253,10 +265,12 @@ void USnapConformer::UpdateInternal(USkeletalMesh* InTargetMesh, bool bInRebuild
 		return;
 	}
 
-	// Collect the reference mesh description indices we actually need from the target
+	// Collect the reference mesh description indices we actually need from the target: the snapped vertices, and the cards' root
+	// triangles with the triangles around them (their normals)
+	const TConstArrayView<int32> RequiredReferenceVertices = RigidBinding->GetRequiredReferenceVertices();
 	TSet<int32> RequiredReferenceIndices;
-	RequiredReferenceIndices.Reserve(VertexMapping.Num());
-	Algo::Transform(VertexMapping, RequiredReferenceIndices, &TPair<int32, int32>::Value);
+	RequiredReferenceIndices.Reserve(RequiredReferenceVertices.Num());
+	RequiredReferenceIndices.Append(RequiredReferenceVertices);
 
 	// Read only the needed target vertices from the import model, mapped to mesh description order.
 	// Bail on failure rather than proceeding, which would write the original bind-time positions
@@ -268,56 +282,33 @@ void USnapConformer::UpdateInternal(USkeletalMesh* InTargetMesh, bool bInRebuild
 		return;
 	}
 
-	// Compute per-mapped-vertex offsets from the original undeformed positions to the target face
-	TMap<int32, FVector3f> MappedOffsets;
-	for (const TPair<int32, int32>& Pair : VertexMapping)
+	// The driver in reference order; only the required vertices are read
+	TArray<FVector3f> DriverVertices;
+	DriverVertices.SetNumZeroed(RigidBinding->GetMaxReferenceIndex() + 1);
+	for (const int32 ReferenceIndex : RequiredReferenceVertices)
 	{
-		const int32 ConformerVertexIndex = Pair.Key;
-		const int32 ReferenceVertexIndex = Pair.Value;
-		if (const FVector3f* TargetVertex = TargetFaceVertices.Find(ReferenceVertexIndex))
+		const FVector3f* TargetVertex = TargetFaceVertices.Find(ReferenceIndex);
+		if (!TargetVertex)
 		{
-			const FVector3f Offset = *TargetVertex - OriginalVertices[ConformerVertexIndex];
-			MappedOffsets.Add(ConformerVertexIndex, Offset);
+			UE_LOGF(LogCharacterMeshConformer, Error, "USnapConformer::Update: %ls has no vertex %d", *InTargetMesh->GetName(), ReferenceIndex);
+			return;
 		}
+		DriverVertices[ReferenceIndex] = *TargetVertex;
 	}
 
-	// Snap/offset algorithm:
-	// For each vertex in the conformer mesh we need to decide how it moves to follow the target face.
-	//
-	// - Mapped vertices (ones that had an exact positional match with the reference mesh during Bind)
-	//   are snapped directly to the corresponding target face vertex position. These are the "anchors"
-	//   that drive the deformation.
-	//
-	// - Unmapped vertices (ones that didn't coincide with any reference vertex) are displaced by the
-	//   offset of their nearest mapped neighbour. This propagates the deformation to surrounding
-	//   vertices without requiring a full spatial deformer — each unmapped vertex simply inherits
-	//   the translation of the closest anchor point.
-	//
-	// The result is that the conformer mesh follows the target face exactly where they overlap,
-	// and moves rigidly elsewhere based on the nearest overlap point's displacement.
-	TArray<FVector3f> ConformedVertices = OriginalVertices;
-
-	for (int32 Index = 0; Index < ConformedVertices.Num(); ++Index)
+	// Snap/rigid algorithm:
+	// - Mapped vertices (ones that had an exact positional match with the reference mesh during Bind) are snapped directly to the
+	//   corresponding target face vertex position. These are the card roots.
+	// - Every other vertex moves rigidly with the frame of its root: rotated from the frame of the root on its reference triangle to
+	//   the frame of that triangle on the target. A card (connected island with its roots close together) turns as one body and is
+	//   translated so its snapped roots keep their centroid; each lash of a strip (roots spread along the lid) turns with the roots
+	//   at its foot. This is MetaHuman's rule for groom cards (HairCardsDeformation.usf with a skinned binding): a sculpt that tilts
+	//   or curls the lid turns the lashes, so their tips follow, and a card never shears.
+	TArray<FVector3f> ConformedVertices;
+	if (!RigidBinding->Evaluate(DriverVertices, ConformedVertices))
 	{
-		if (const int32* ReferenceIndex = VertexMapping.Find(Index))
-		{
-			// Mapped vertex: snap directly to the target face position
-			if (const FVector3f* TargetVertex = TargetFaceVertices.Find(*ReferenceIndex))
-			{
-				ConformedVertices[Index] = *TargetVertex;
-			}
-		}
-		else
-		{
-			// Unmapped vertex: apply the offset of the nearest mapped neighbour (precomputed at bind time)
-			if (const int32* NearestMappedIndex = NearestMappedNeighbour.Find(Index))
-			{
-				if (const FVector3f* Offset = MappedOffsets.Find(*NearestMappedIndex))
-				{
-					ConformedVertices[Index] += *Offset;
-				}
-			}
-		}
+		UE_LOGF(LogCharacterMeshConformer, Error, "USnapConformer::Update could not evaluate the binding against %ls", *InTargetMesh->GetName());
+		return;
 	}
 
 	if (!bInDebugRefreshOnly)
@@ -336,6 +327,19 @@ void USnapConformer::UpdateInternal(USkeletalMesh* InTargetMesh, bool bInRebuild
 
 		DebugData->TargetVertices = MoveTemp(TargetFaceVertices);
 		DebugData->ConformedVertices = MoveTemp(ConformedVertices);
+		DebugData->CardFrames.Reset();
+		for (int32 FrameIndex = 0; FrameIndex < RigidBinding->GetNumFrames(); ++FrameIndex)
+		{
+			UE::Geometry::FFrame3f Frame;
+			if (RigidBinding->ComputeDrivenFrame(FrameIndex, DriverVertices, Frame))
+			{
+				FVector3f Tangent;
+				FVector3f Bitangent;
+				FVector3f Normal;
+				Frame.GetAxes(Tangent, Bitangent, Normal);
+				DebugData->CardFrames.Append({ Frame.Origin, Tangent, Bitangent, Normal });
+			}
+		}
 	}
 	else if (DebugData)
 	{
@@ -421,5 +425,16 @@ void USnapConformer::DrawDebug(FPrimitiveDrawInterface* PDI, const FTransform& I
 		const FVector OriginalPos = ToWorld(FVector(OriginalVertices[Index]) + DebugOffset);
 		PDI->DrawPoint(ConformedPos, Color, PointSize, SDPG_Foreground);
 		PDI->DrawLine(OriginalPos, ConformedPos, LineColor, SDPG_Foreground);
+	}
+
+	// Each root frame on the target (one per card, one per strip root): the rotation its unmapped vertices take
+	constexpr float AxisLength = 0.3f;
+	for (int32 Index = 0; Index + 3 < Debug.CardFrames.Num(); Index += 4)
+	{
+		const FVector3f& Origin = Debug.CardFrames[Index];
+		const FVector WorldOrigin = ToWorld(FVector(Origin) + DebugOffset);
+		PDI->DrawLine(WorldOrigin, ToWorld(FVector(Origin + Debug.CardFrames[Index + 1] * AxisLength) + DebugOffset), FLinearColor::Red, SDPG_Foreground);
+		PDI->DrawLine(WorldOrigin, ToWorld(FVector(Origin + Debug.CardFrames[Index + 2] * AxisLength) + DebugOffset), FLinearColor::Green, SDPG_Foreground);
+		PDI->DrawLine(WorldOrigin, ToWorld(FVector(Origin + Debug.CardFrames[Index + 3] * AxisLength) + DebugOffset), FLinearColor::Blue, SDPG_Foreground);
 	}
 }

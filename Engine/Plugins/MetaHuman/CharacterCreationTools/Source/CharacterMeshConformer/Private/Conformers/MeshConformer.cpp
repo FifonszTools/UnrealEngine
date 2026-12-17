@@ -51,11 +51,20 @@ bool UMeshConformer::GetMeshDescriptionTriangles(TNotNull<USkeletalMesh*> InSkel
 		return false;
 	}
 
+	// Vertex IDs can have gaps, and GetMeshDescriptionVertices packs the positions in ID order: index the triangles the same way
+	TArray<int32> VertexIndexByID;
+	VertexIndexByID.Init(INDEX_NONE, MeshDesc->Vertices().GetArraySize());
+	int32 VertexIndex = 0;
+	for (FVertexID VertexID : MeshDesc->Vertices().GetElementIDs())
+	{
+		VertexIndexByID[VertexID.GetValue()] = VertexIndex++;
+	}
+
 	OutTriangles.Reserve(MeshDesc->Triangles().Num());
 	for (FTriangleID TriangleID : MeshDesc->Triangles().GetElementIDs())
 	{
 		TConstArrayView<FVertexID> TriVerts = MeshDesc->GetTriangleVertices(TriangleID);
-		OutTriangles.Add(FIntVector3(TriVerts[0].GetValue(), TriVerts[1].GetValue(), TriVerts[2].GetValue()));
+		OutTriangles.Add(FIntVector3(VertexIndexByID[TriVerts[0].GetValue()], VertexIndexByID[TriVerts[1].GetValue()], VertexIndexByID[TriVerts[2].GetValue()]));
 	}
 
 	return true;

@@ -5,9 +5,16 @@
 
 #include "MeshConformer.h"
 
+#include "Templates/PimplPtr.h"
+
 #include "SnapConformer.generated.h"
 
 class IConsoleVariable;
+
+namespace UE::CharacterMeshConformer::Private
+{
+	class FSnapRigidBinding;
+}
 
 /** Data USnapConformer keeps only for DrawDebug. It exists only while a debug view is enabled. */
 struct FSnapConformerDebugData
@@ -25,6 +32,9 @@ struct FSnapConformerDebugData
 	/** Conformed vertex positions computed by the last Update. */
 	TArray<FVector3f> ConformedVertices;
 
+	/** Each root frame on the target at the last Update (one per card or strip root): origin, tangent, bitangent and normal, four entries per frame. */
+	TArray<FVector3f> CardFrames;
+
 	/** Releases only what Update() captured. */
 	void ResetUpdateData();
 };
@@ -32,9 +42,12 @@ struct FSnapConformerDebugData
 /**
  * Conforms a skeletal mesh to a face mesh by snapping overlapping vertices.
  *
- * Vertices that coincide with the reference face archetype are snapped directly to
- * the target face position. All other vertices are offset by the displacement of
- * their nearest matched neighbour.
+ * Vertices that coincide with the reference face archetype (e.g. eyelash roots) are snapped directly to the target face
+ * position. Every other vertex moves rigidly with the frame of its root on the face, from the reference to the target, as
+ * MetaHuman moves groom cards with the face (HairCardsDeformation.usf), so lash tips follow a sculpted lid:
+ * - a card (connected island whose roots sit close together) turns as one rigid body with the frame of its root;
+ * - a strip (connected island whose roots spread along the lid, as the Fort lashes) has a frame per root, and each lash
+ *   turns with the roots at its foot (SnapConformerRigid.h).
  */
 UCLASS()
 class USnapConformer : public UMeshConformer
@@ -73,8 +86,8 @@ private:
 	// Original undeformed vertex positions in mesh description order, captured at bind time
 	TArray<FVector3f> OriginalVertices;
 
-	// For each unmapped vertex, the index of the nearest mapped vertex (precomputed at bind time)
-	TMap<int32, int32> NearestMappedNeighbour;
+	// Islands, their root frames on the reference and the motion of the unmapped vertices (SnapConformerRigid.h)
+	TPimplPtr<UE::CharacterMeshConformer::Private::FSnapRigidBinding> RigidBinding;
 
 	// Only allocated while a debug view is enabled
 	TUniquePtr<FSnapConformerDebugData> DebugData;
