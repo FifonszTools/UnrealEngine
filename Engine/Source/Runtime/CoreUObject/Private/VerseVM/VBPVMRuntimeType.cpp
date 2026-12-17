@@ -3,10 +3,19 @@
 
 #include "VerseVM/VBPVMRuntimeType.h"
 #include "VerseVM/VVMEngineEnvironment.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerse.h"
 
 namespace UE::Verse
 {
+
+void FRuntimeType::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+{
+	if (!TryInitializeValueFrom(DestData, SourceData, SourceType))
+	{
+		RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+	}
+}
 
 bool AreEquivalent(const FRuntimeType& TypeA, const void* DataA, const FDynamicallyTypedValue& ValueB)
 {
@@ -50,10 +59,17 @@ void FRuntimeTypeDynamic::InitializeValue(void* Data) const
 	new (Data) FDynamicallyTypedValue();
 }
 
-void FRuntimeTypeDynamic::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeDynamic::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-	new (DestData) FDynamicallyTypedValue(*SourceValue);
+	if (SourceType.Kind == EKind::Dynamic)
+	{
+		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
+		new (DestData) FDynamicallyTypedValue(*SourceValue);
+		return true;
+	}
+
+	FDynamicallyTypedValue* DestValue = new (DestData) FDynamicallyTypedValue();
+	return DestValue->TryInitializeFrom(const_cast<FRuntimeType&>(SourceType), SourceData, SourceType);
 }
 
 #if WITH_VERSE_VM
