@@ -7,5 +7,5 @@
 
 FString ISpeechAnimationSolver::GetLatestModelAssetPath()
 {
-	return "/StreamingADA/xsada_face_base_fp32_v2_0_0.xsada_face_base_fp32_v2_0_0";
+	return "/StreamingADA/xsada_face_base_fp32_v2_1_0.xsada_face_base_fp32_v2_1_0";
 }
