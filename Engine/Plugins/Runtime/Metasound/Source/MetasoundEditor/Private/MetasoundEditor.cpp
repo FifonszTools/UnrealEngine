@@ -103,6 +103,7 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "SWarningOrErrorBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -329,10 +330,12 @@ namespace Metasound
 			return AssetEditorPrivate::bEnforceMetaverseCompliancePublicLock;
 		}
 
-		// A non-Private MetaSound (Public or EpicInternal) may already be referenced cross-plugin by a cooked
-		// consumer that never recooks, so its graph, pages and members must go read-only the moment the asset
-		// leaves Private. EpicInternal is narrower than Public but still externally referenceable, so it carries
-		// the identical desync risk.
+		// A Public MetaSound may already be referenced cross-plugin by a cooked consumer that never recooks, so
+		// its graph, pages and members must go read-only the moment the asset becomes Public. EpicInternal is
+		// narrower (referenceable only by Epic-internal plugins, not externally) and carries the same cook-time
+		// desync risk in principle, but is deliberately NOT locked here: that's an accepted scope decision (see
+		// IsMetaSoundAssetSharedAcrossProjects below for the softer, banner-only treatment it gets instead), not
+		// an oversight. Do not widen this check back to "non-Private" - that was this lock's original bug.
 		//
 		// The raw specifier alone isn't trustworthy for content that predates this lock: UPackage::
 		// GetAssetAccessSpecifier() returns Public when no package flags have ever been set, which is exactly
@@ -352,7 +355,7 @@ namespace Metasound
 			}
 
 			const UPackage* Package = InMetaSoundObject ? InMetaSoundObject->GetPackage() : nullptr;
-			if (!Package || Package->GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private)
+			if (!Package || Package->GetAssetAccessSpecifier() != EAssetAccessSpecifier::Public)
 			{
 				return false;
 			}
@@ -407,6 +410,38 @@ namespace Metasound
 				AssetBase->GetModifyContext().SetForceRefreshViews();
 			}
 			return MakeValue();
+		}
+
+		// Broader than IsMetaSoundAssetExternallyReferenceable: true for Public (which is also locked) and for
+		// EpicInternal (which isn't locked, but is still shared outside this asset's own plugin and carries the
+		// same cook-time desync risk, just accepted at that narrower scope). Used only to decide whether to show
+		// the persistent "this asset is shared" warning banner, never to gate editing.
+		//
+		// No HasBeenExplicitlyPublished() disambiguation is needed for the EpicInternal branch: that trick exists
+		// solely because GetAssetAccessSpecifier() defaults to Public on legacy content with no flags ever set,
+		// which is a Public-only ambiguity. EpicInternal has no equivalent implicit default.
+		bool IsMetaSoundAssetSharedAcrossProjects(const UObject* InMetaSoundObject)
+		{
+			if (IsMetaSoundAssetExternallyReferenceable(InMetaSoundObject))
+			{
+				return true;
+			}
+
+			if (!IsMetaSoundMetaverseCompliancePublicLockEnforced())
+			{
+				return false;
+			}
+
+			const UPackage* Package = InMetaSoundObject ? InMetaSoundObject->GetPackage() : nullptr;
+			if (!Package || Package->GetAssetAccessSpecifier() != EAssetAccessSpecifier::EpicInternal)
+			{
+				return false;
+			}
+
+			const FAssetData MetaSoundAssetData(InMetaSoundObject);
+			const UE::AssetTools::FAssetAccessParams Params(MetaSoundAssetData);
+			IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+			return AssetTools.IsAssetAccessRelevant(Params);
 		}
 
 		bool IsPageGraphEditingEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasLocalPageValues)
@@ -1383,7 +1418,51 @@ namespace Metasound
 						Overlay
 					];
 
-				SpawnedTab->SetContent(GraphBorder);
+				TSharedRef<SVerticalBox> GraphCanvasContent = SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					[
+						SNew(SWarningOrErrorBox)
+						.MessageStyle(EMessageStyle::Warning)
+						.Visibility_Lambda([WeakEditor]() -> EVisibility
+						{
+							// Reads the cache FEditor refreshes once per Tick()/Init/Undo/Redo rather than
+							// recomputing IsMetaSoundAssetSharedAcrossProjects() on every attribute pull, which
+							// for a Visibility/Message Slate attribute is effectively every frame this tab is open.
+							if (TSharedPtr<FEditor> PinnedEditor = WeakEditor.Pin())
+							{
+								if (PinnedEditor->bCachedIsSharedAcrossProjects)
+								{
+									return EVisibility::Visible;
+								}
+							}
+							return EVisibility::Collapsed;
+						})
+						.Message_Lambda([WeakEditor]() -> FText
+						{
+							// Same cache as Visibility_Lambda above. Public vs EpicInternal is derived from
+							// bCachedIsExternallyReferenceable (true only for Public) rather than caching the
+							// raw specifier separately, since bCachedIsSharedAcrossProjects being true already
+							// means it's one of exactly those two tiers.
+							if (TSharedPtr<FEditor> PinnedEditor = WeakEditor.Pin())
+							{
+								if (PinnedEditor->bCachedIsSharedAcrossProjects)
+								{
+									return PinnedEditor->bCachedIsExternallyReferenceable
+										? LOCTEXT("MetaSoundPublicBannerText", "This MetaSound is Public: its graph is locked for editing, and it can be referenced by other plugins and projects.")
+										: LOCTEXT("MetaSoundEpicInternalBannerText", "This MetaSound is Epic Internal: it can be referenced by other Epic-internal plugins and projects. Editing it can affect those references, since they won't pick up the change until they recook.");
+								}
+							}
+							return FText::GetEmpty();
+						})
+					]
+					+ SVerticalBox::Slot()
+					.FillHeight(1.0f)
+					[
+						GraphBorder
+					];
+
+				SpawnedTab->SetContent(GraphCanvasContent);
 				return SpawnedTab;
 			}))
 			.SetDisplayName(LOCTEXT("GraphCanvasTab", "Viewport"))
@@ -1716,6 +1795,7 @@ namespace Metasound
 			// Computed here rather than left at its false default so the menu/tab construction below
 			// (which calls IsGraphEditable()) doesn't briefly see an already-Public asset as editable.
 			bCachedIsExternallyReferenceable = IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject());
+			bCachedIsSharedAcrossProjects = IsMetaSoundAssetSharedAcrossProjects(GetMetasoundObject());
 
 			FMetaSoundAssetManager& AssetManager = FMetaSoundAssetManager::GetChecked();
 			const bool bAssetScanComplete = AssetManager.IsInitialAssetScanComplete();
@@ -1929,6 +2009,7 @@ namespace Metasound
 			// Covers PostRedo too (it forwards here) - the real undo/redo hook regardless of entry
 			// point, unlike UndoGraphAction()/RedoGraphAction()'s ToolkitCommands-only path.
 			bCachedIsExternallyReferenceable = IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject());
+			bCachedIsSharedAcrossProjects = IsMetaSoundAssetSharedAcrossProjects(GetMetasoundObject());
 
 			if (MetasoundGraphEditor.IsValid())
 			{
@@ -2054,20 +2135,11 @@ namespace Metasound
 		{
 			if (MetasoundGraphEditor.IsValid())
 			{
-				// EpicInternal locks the graph too (see IsMetaSoundAssetExternallyReferenceable), so the
-				// message names whichever specifier actually triggered the lock instead of assuming Public.
-				EAssetAccessSpecifier Specifier = EAssetAccessSpecifier::Public;
-				if (const UObject* MetaSoundObject = GetMetasoundObject())
-				{
-					if (const UPackage* Package = MetaSoundObject->GetPackage())
-					{
-						Specifier = Package->GetAssetAccessSpecifier();
-					}
-				}
-
+				// Only ever called when IsMetaSoundAssetExternallyReferenceable() is true (see call site in
+				// InitMetasoundEditor), which is Public-only, so the specifier is always Public here.
 				const FText Message = FText::Format(
 					LOCTEXT("MetaSoundAssetIsPublicNotificationFormat", "This MetaSound is {0}, so its graph is locked. Duplicate this asset to create an editable version."),
-					AssetAccessSpecifierAsText(Specifier));
+					AssetAccessSpecifierAsText(EAssetAccessSpecifier::Public));
 				FNotificationInfo Info(Message);
 				Info.bFireAndForget = true;
 				Info.bUseSuccessFailIcons = false;
@@ -4998,6 +5070,7 @@ namespace Metasound
 			// Undo can cross the Public/Private boundary (see the known limitation above); refresh
 			// immediately rather than waiting for the next Tick() to pick it up.
 			bCachedIsExternallyReferenceable = IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject());
+			bCachedIsSharedAcrossProjects = IsMetaSoundAssetSharedAcrossProjects(GetMetasoundObject());
 		}
 
 		void FEditor::RedoGraphAction()
@@ -5017,6 +5090,7 @@ namespace Metasound
 			// Redo can cross the Public/Private boundary (see the known limitation above); refresh
 			// immediately rather than waiting for the next Tick() to pick it up.
 			bCachedIsExternallyReferenceable = IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject());
+			bCachedIsSharedAcrossProjects = IsMetaSoundAssetSharedAcrossProjects(GetMetasoundObject());
 		}
 
 		void FEditor::CollectAllActions(FGraphActionListBuilderBase& OutAllActions)
@@ -5495,6 +5569,7 @@ namespace Metasound
 			}
 
 			bCachedIsExternallyReferenceable = IsMetaSoundAssetExternallyReferenceable(MetaSound);
+			bCachedIsSharedAcrossProjects = IsMetaSoundAssetSharedAcrossProjects(MetaSound);
 
 			RefreshEditorContext(*MetaSound);
 

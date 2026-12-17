@@ -109,6 +109,7 @@ namespace Metasound::Editor
 	bool IsMetaSoundMetaverseCompliancePublicLockEnforced();
 	bool IsMetaSoundAssetExternallyReferenceable(const UObject* InMetaSoundObject);
 	TValueOrError<void, FString> ConvertFromTemplate(FMetaSoundFrontendDocumentBuilder& Builder);
+	bool IsMetaSoundAssetSharedAcrossProjects(const UObject* InMetaSoundObject);
 
 	bool IsPageAuditioningEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasProjectPageValues);
 	bool IsPageGraphEditingEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasProjectPageValues);
@@ -718,6 +719,12 @@ namespace Metasound::Editor
 		// Refreshed once per Tick() rather than recomputed by IsGraphEditable() on every per-node
 		// IsEditable() query the graph panel makes each frame.
 		bool bCachedIsExternallyReferenceable = false;
+
+		// Same reasoning as bCachedIsExternallyReferenceable, for the "this asset is shared" banner's
+		// Visibility/Message attributes, which Slate would otherwise re-evaluate every frame the Graph
+		// Canvas tab is visible. Public vs EpicInternal for the banner text is derived from this combined
+		// with bCachedIsExternallyReferenceable, rather than caching the specifier separately.
+		bool bCachedIsSharedAcrossProjects = false;
 
 		class FDocumentListener : public Frontend::IDocumentBuilderTransactionListener
 		{

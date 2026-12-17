@@ -2886,6 +2886,36 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			TestEqual(TEXT("Input type"), ReadInputDataType(InputName), FName("Float"));
 			TestEqual(TEXT("Output type"), ReadOutputDataType("Level"), FName("Float"));
 		});
+
+		It(TEXT("does not raise on a MetaSound shared as Epic Internal"), [this]()
+		{
+			// Regression guard: Epic Internal must stay editable even with the Public lock enforced. A prior
+			// version of the lock treated any non-Private specifier as locked, which wrongly caught this case
+			// too - see "raise on a MetaSound locked as externally referenceable" above for the Public case,
+			// which must keep raising.
+			IConsoleVariable* LockCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("au.MetaSound.Editor.EnforceMetaverseCompliancePublicLock"));
+			if (!TestNotNull(TEXT("Lock console variable"), LockCVar))
+			{
+				return;
+			}
+			const bool bWasLockEnforced = LockCVar->GetBool();
+			UPackage* MetaSoundPackage = MetaSound->GetPackage();
+			const EAssetAccessSpecifier PreviousSpecifier = MetaSoundPackage->GetAssetAccessSpecifier();
+			IMetaSoundDocumentInterface* DocInterface = CastChecked<IMetaSoundDocumentInterface>(MetaSound.Get());
+			const bool bWasPublished = DocInterface->HasBeenExplicitlyPublished();
+			LockCVar->Set(true, ECVF_SetByCode);
+			MetaSoundPackage->SetAssetAccessSpecifier(EAssetAccessSpecifier::EpicInternal);
+			DocInterface->SetHasBeenExplicitlyPublished(true);
+			ON_SCOPE_EXIT
+			{
+				DocInterface->SetHasBeenExplicitlyPublished(bWasPublished);
+				MetaSoundPackage->SetAssetAccessSpecifier(PreviousSpecifier);
+				LockCVar->Set(bWasLockEnforced, ECVF_SetByCode);
+			};
+
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Int32"); });
+			TestEqual(TEXT("Input type"), ReadInputDataType(InputName), FName("Int32"));
+		});
 	});
 
 	Describe(TEXT("Graph variables"), [this]()

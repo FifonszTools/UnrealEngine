@@ -1200,8 +1200,12 @@ namespace Metasound::Editor
 		}
 
 		// Private < EpicInternal < Public, matching FAssetContextMenu::CompareAssetAccessSpecifiers' ordering
-		// (AssetContextMenu.cpp). EpicInternal is narrower than Public but still externally referenceable, so a
-		// MetaSound exposed to it carries the same cross-plugin desync risk as one made fully Public.
+		// (AssetContextMenu.cpp). EpicInternal is narrower than Public but still shared outside this asset's own
+		// plugin, so it is still a one-way door: CanSetMetaSoundAssetAccessTo below refuses to lower either of
+		// them back toward Private. That is a *separate* rule from the editing lock
+		// (IsMetaSoundAssetExternallyReferenceable in MetasoundEditor.cpp), which is Public-only by design.
+		// Conflating the two is exactly what caused EpicInternal assets to wrongly lose editing - don't widen
+		// the lock back to cover EpicInternal just because this lowering rule treats the two specifiers alike.
 		static int32 GetAssetAccessSpecifierRank(EAssetAccessSpecifier InAccessSpecifier)
 		{
 			switch (InAccessSpecifier)
@@ -1275,10 +1279,18 @@ namespace Metasound::Editor
 				return true;
 			}
 
-			const FText Message = FText::Format(
-				LOCTEXT("MetaSoundConfirmSetAccessFormat", "Making '{0}' {1} cannot be undone. Once set, its graph can no longer be edited and it can never be made more private again. "
-					"To change it later, duplicate this asset (the duplicate always starts Private), edit the duplicate, and publish it alongside this one. Continue?"),
-				FText::FromName(Params.AssetPath.GetAssetName()), AssetAccessSpecifierAsText(Specifier));
+			// Public's graph lock (IsMetaSoundAssetExternallyReferenceable in MetasoundEditor.cpp) is the only
+			// case that actually loses editability here, so only its message claims that; EpicInternal only
+			// warns about the one-way door (see GetAssetAccessSpecifierRank above for why that applies to both).
+			const FText Message = Specifier == EAssetAccessSpecifier::Public
+				? FText::Format(
+					LOCTEXT("MetaSoundConfirmSetAccessPublicFormat", "Making '{0}' {1} cannot be undone. Once set, its graph can no longer be edited and it can never be made more private again. "
+						"To change it later, duplicate this asset (the duplicate always starts Private), edit the duplicate, and publish it alongside this one. Continue?"),
+					FText::FromName(Params.AssetPath.GetAssetName()), AssetAccessSpecifierAsText(Specifier))
+				: FText::Format(
+					LOCTEXT("MetaSoundConfirmSetAccessEpicInternalFormat", "Making '{0}' {1} cannot be undone. It can never be made more private again, though its graph remains editable. "
+						"Other Epic-internal plugins and projects may reference it, and won't pick up later edits until they recook, so changes here can affect them. Continue?"),
+					FText::FromName(Params.AssetPath.GetAssetName()), AssetAccessSpecifierAsText(Specifier));
 			if (FMessageDialog::Open(EAppMsgType::YesNo, Message) != EAppReturnType::Yes)
 			{
 				return false;
