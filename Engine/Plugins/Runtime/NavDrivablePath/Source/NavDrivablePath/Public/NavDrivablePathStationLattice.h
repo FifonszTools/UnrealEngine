@@ -9,6 +9,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "CoreTypes.h"
+#include "HAL/PlatformTime.h"
 #include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector2D.h"
@@ -16,6 +17,7 @@
 #include "Misc/Optional.h"
 #include "NavDrivablePathArcPath.h"
 #include "NavDrivablePathDubins.h"
+#include "NavDrivablePathModule.h"
 #include "NavDrivablePathPlanarGeometry.h"
 #include "NavDrivablePathTypes.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -149,8 +151,10 @@ namespace UE::NavDrivablePath
 		UE_API void Reset(const FDirectedLocation2D& Start, const FDirectedLocation2D& Goal, double InRouteLength);
 
 		/**
-		 * Appends the station and its junctions: PositionsPerStation positions over the inset cross-section times HeadingsPerStation
-		 * headings, plus one heading parallel to each wall (bWallHeadings) unless already sampled. Append in increasing arc length.
+		 * Appends the station and its junctions: PositionsPerStation positions over the inset cross-section (on a station the start has an edge to,
+		 * StartStationPositions when more, rounded up so the station's own positions stay) times HeadingsPerStation headings, plus one heading
+		 * parallel to each wall (bWallHeadings) unless already sampled.
+		 * Append in increasing arc length.
 		 */
 		UE_API void AddStation(const FStation& Station);
 
@@ -274,6 +278,8 @@ namespace UE::NavDrivablePath
 		CornerRejected,
 		/** Returned when the route is too short, the search ran out or spent its budget, or the chain could not be built. */
 		NoChain,
+		/** Returned only after SetPause: the search reached the pause's limit before an end, and Resume goes on from there. */
+		Paused,
 	};
 
 	/**
@@ -305,6 +311,7 @@ namespace UE::NavDrivablePath
 			, Stats(InStats)
 			, Radius(InParams.MinTurnRadius)
 			, HeuristicScale(FMath::Max(1., static_cast<double>(InParams.HeuristicScale)))
+			, TurnLimits(InParams.GetWordTurnLimits())
 			, Lattice(InParams)
 		{
 		}
@@ -313,16 +320,49 @@ namespace UE::NavDrivablePath
 		 * Plans from Start to Goal along Route, which needs MinRoutePointCount distinct points; calls Stats.ResetAttemptCounters first.
 		 * Returns CornerRejected when the corner check rejects a route corner before any solve, NoChain when the search found none. On
 		 * failure GetBlockedLocation names the rejected route vertex or the station next to where the search ran out; it stays unset when
-		 * the solve budget ended the search or the route has no station.
+		 * the solve budget ended the search, the route has no station, or a found chain failed after the search (GetReachedLocation then).
 		 * EarlierEmptiedFront, valid as FEmptiedFront states, leads the search after the backward front's opening run: it advances alone
 		 * until it empties again, meets the other front, closes a junction farther than it did then, or has spent as many solves as the
-		 * budget has left. A stale one costs at most that many solves, and the chain found may differ within HeuristicScale.
+		 * budget has left. A stale one costs at most that many solves, and the chain found may differ within HeuristicScale. A paused
+		 * search keeps it for Resume.
 		 */
 		EStationLatticePlanResult Plan(TConstArrayView<FVector2D> Route
 			, const FDirectedLocation2D& Start
 			, const FDirectedLocation2D& Goal
 			, FJunctionChain& OutChain
 			, TOptional<FEmptiedFront> EarlierEmptiedFront = {});
+
+		/**
+		 * Lets Plan and Resume stop the search between two open-list pops, returning Paused, once that call's search spent SolvesPerCall
+		 * solves or the clock passed AtSeconds (FPlatformTime::Seconds, looked at every few pops); 0 turns either off. The search state is
+		 * kept, so a caller can spread one attempt over several frames; the free space, the params and the stats must stay alive in between.
+		 * The shortcut and refinement passes after a found chain run whole. A deadline in the stats (PlanDeadlineSeconds) is a time of day and
+		 * runs on while the search is paused.
+		 */
+		void SetPause(const int32 SolvesPerCall, const double AtSeconds)
+		{
+			PauseSolvesPerCall = FMath::Max(SolvesPerCall, 0);
+			PauseAtSeconds = AtSeconds;
+		}
+
+		/** Goes on with a search Plan or Resume paused; NoChain when none is paused. Returns as Plan does. */
+		EStationLatticePlanResult Resume(FJunctionChain& OutChain);
+
+		/** Ends a paused search as one out of solves ends: no chain, GetReachedLocation set from how far it got. Nothing when none is paused. */
+		void EndPausedSearch()
+		{
+			if (Search.IsSet())
+			{
+				ReachedLocation = FindReachedLocation(Search->Forward);
+				Search.Reset();
+			}
+		}
+
+		/** True between a Paused result and the end of the search. */
+		bool IsPaused() const
+		{
+			return Search.IsSet();
+		}
 
 		const FStationLattice& GetLattice() const
 		{
@@ -334,7 +374,39 @@ namespace UE::NavDrivablePath
 			return BlockedLocation;
 		}
 
-		/** Returns the front that emptied when the last Plan's search proved no chain; unset after a plan, a corner rejection or a spent budget. */
+		/**
+		 * After a NoChain that names no blocked place (the solve budget or the plan's time ended the search, or the chain the search found still
+		 * looped after its passes, FNavDrivablePathPlanStats::NumWordLoopChains): a junction the search from the start closed at the farthest
+		 * station, the first in lattice order. For a found chain that is where the fronts met. Unset otherwise, and when that search closed
+		 * nothing past the start.
+		 */
+		const TOptional<FDirectedLocation2D>& GetReachedLocation() const
+		{
+			return ReachedLocation;
+		}
+
+		/**
+		 * After a NoChain whose found chain still looped after its passes (FNavDrivablePathPlanStats::NumWordLoopChains): where the first word
+		 * past the turn limits starts, facing its heading there. Unset otherwise.
+		 */
+		const TOptional<FDirectedLocation2D>& GetLoopWordStart() const
+		{
+			return LoopWordStart;
+		}
+
+		/**
+		 * That word's net turn in radians, positive where the heading increases, a right turn in world space, as Dubins::FWordSet::GetNetTurn
+		 * counts it; 0 when GetLoopWordStart is unset.
+		 */
+		double GetLoopWordTurn() const
+		{
+			return LoopWordTurn;
+		}
+
+		/**
+		 * Returns the front that emptied when the last Plan's search proved no chain; unset after a plan, a corner rejection, a spent budget,
+		 * a spent plan time or an ended paused search.
+		 */
 		const TOptional<FEmptiedFront>& GetEmptiedFront() const
 		{
 			return LastEmptiedFront;
@@ -490,6 +562,29 @@ namespace UE::NavDrivablePath
 			}
 		};
 
+		/** One search of SearchLattice, kept while it is paused: its two fronts, the best meeting so far, and whether the backward front's opening run is over. */
+		struct FSearch
+		{
+			FSearch(const int32 NumJunctions, const int32 BackwardReserve)
+				: Forward(NumJunctions, FStationLattice::StartIndex, NumJunctions)
+				, Backward(NumJunctions, FStationLattice::GoalIndex, BackwardReserve)
+			{
+			}
+
+			FSearchFront Forward;
+			FSearchFront Backward;
+			FMeetingEdge Best;
+			bool bOpeningDone = false;
+		};
+
+		/** How SearchLattice ended its call. */
+		enum class ESearchStatus : uint8
+		{
+			Found,
+			NotFound,
+			Paused,
+		};
+
 		/**
 		 * The first route corner none of the sampled arcs through its vertex can turn, a pre-check at the base radius: consecutive
 		 * same-direction turns within one radius form one corner of their summed angle. A corner it accepts may still fail the lattice.
@@ -522,12 +617,21 @@ namespace UE::NavDrivablePath
 
 		/**
 		 * Best-first search over the lattice from both ends at once, keyed by GetEstimatedTotalCost; the fronts meet over an edge whose far
-		 * junction the other front closed. False when no chain was found; OutEmptiedFront is then the front whose open list emptied with
-		 * solve budget left, and unset when a spent budget ended the search. EarlierEmptiedFront, when set, advances alone first (Plan).
+		 * junction the other front closed. NotFound when no chain was found; OutEmptiedFront is then the front whose open list emptied with
+		 * solve budget left, and unset when a spent budget or the plan's time ended the search. LeadingEmptiedFront, when set, advances alone
+		 * first (Plan). Starts the search when none is paused (Search), and returns Paused at SetPause's limit with the search kept for the
+		 * next call.
 		 */
-		bool SearchLattice(TOptional<FEmptiedFront> EarlierEmptiedFront
-			, TArray<int32>& OutJunctionIndices
-			, TOptional<FEmptiedFront>& OutEmptiedFront) const;
+		ESearchStatus SearchLattice(TArray<int32>& OutJunctionIndices, TOptional<FEmptiedFront>& OutEmptiedFront);
+
+		/** True when SetPause's limit is reached: this call's search solves, or the clock looked at every PauseCheckPops pops (Pops counts this call's). */
+		bool IsPauseDue(int32 Pops) const;
+
+		/** The rest of Plan once the stations are placed, and Resume: the search, then on success the chain and its passes. */
+		EStationLatticePlanResult RunSearch(FJunctionChain& OutChain);
+
+		/** The forward front's closed junction at the farthest station (GetReachedLocation); unset when it closed none past the start. */
+		TOptional<FDirectedLocation2D> FindReachedLocation(const FSearchFront& Forward) const;
 
 		/**
 		 * Returns the bound Front keys Entry with: the forward front's GetCostToGoalLowerBound; the backward front's GetCostFromStartLowerBound
@@ -560,20 +664,54 @@ namespace UE::NavDrivablePath
 		 */
 		int32 GetBlockedStation(const FEmptiedFront& EmptiedFront) const;
 
-		/** Search, shortcut and refinement solves of this attempt stay under MaxSolves. */
+		/**
+		 * Search, shortcut and refinement solves of this attempt stay under MaxSolves, and the plan's time (Stats.PlanDeadlineSeconds, from
+		 * MaxPlanMilliseconds) is not spent. Not a pure query: every PlanTimeCheckSolves solves it looks at the clock, and a time found spent
+		 * latches Stats.bPlanTimeSpent for the rest of the call.
+		 */
 		bool HasSolveBudget() const
 		{
-			return Stats.NumSolves + Stats.NumShortcutSolves + Stats.NumRefineSolves < Params.MaxSolves;
+			const int32 Spent = Stats.NumSolves + Stats.NumShortcutSolves + Stats.NumRefineSolves;
+			if (Spent >= Params.MaxSolves)
+			{
+				return false;
+			}
+
+			if (Stats.PlanDeadlineSeconds > 0. && Spent >= NextDeadlineCheckSolves)
+			{
+				// Under the call's floor of solves, the next look is when it reaches it.
+				const int32 CallSolves = Stats.NumFailedAttemptSolves + Spent;
+				const int32 ToFloor = Params.PlanTimeMinSolves - CallSolves;
+				NextDeadlineCheckSolves = Spent + (ToFloor > 0 ? ToFloor : FNavDrivablePathPlanParams::PlanTimeCheckSolves);
+				Params.IsPlanTimeSpent(Stats, CallSolves);
+			}
+
+			return !Stats.bPlanTimeSpent;
+		}
+
+		/**
+		 * HasSolveBudget's answer without a look at the clock: for the checks that tell a proven block from a search that ran out, which a clock
+		 * look must not turn.
+		 */
+		bool IsWithinBudget() const
+		{
+			return Stats.NumSolves + Stats.NumShortcutSolves + Stats.NumRefineSolves < Params.MaxSolves && !Stats.bPlanTimeSpent;
 		}
 
 		/**
 		 * One Dubins solve at Radius, solved again at the slope-corrected radius of the result when that is larger, and
-		 * rejected when the second word needs a larger radius still. Counts each solve in InOutCounter.
+		 * rejected when the second word needs a larger radius still; both skip words past Limits. Counts each solve in InOutCounter.
 		 */
-		bool SolveWord(const FDirectedLocation2D& From, const FDirectedLocation2D& To, int32& InOutCounter, FArcPath& OutWord) const;
+		bool SolveWord(const FDirectedLocation2D& From, const FDirectedLocation2D& To, const FWordTurnLimits& Limits, int32& InOutCounter, FArcPath& OutWord) const;
 
 		/** SolveWord with the words at Radius already solved, for a caller that read their lengths before the containment tests. */
-		bool SolveWord(const Dubins::FWordSet& WordsAtRadius, int32& InOutCounter, FArcPath& OutWord) const;
+		bool SolveWord(const Dubins::FWordSet& WordsAtRadius, const FWordTurnLimits& Limits, int32& InOutCounter, FArcPath& OutWord) const;
+
+		/**
+		 * False when a word of Chain turns past TurnLimits: net, or in any one arc. OutWordIndex and OutNetTurn, when given, get the first such
+		 * word's index and its net turn (radians, positive right).
+		 */
+		bool AreWordsWithinTurnLimits(const FJunctionChain& Chain, int32* OutWordIndex = nullptr, double* OutNetTurn = nullptr) const;
 
 		/**
 		 * Copies the junctions and solves the word between each consecutive pair again. Fails only if a word the search accepted no longer solves.
@@ -598,10 +736,32 @@ namespace UE::NavDrivablePath
 		const double Radius;
 		/** The setting clamped to 1, since the setting's own clamp guards only the editor; below 1 the ordering is no faster. */
 		const double HeuristicScale;
+		/**
+		 * The search may step through a loop that the shortcut pass then cuts out, such as one round a wall's end, so only the shortcut and refinement
+		 * passes skip words past these; a chain that still holds one after them fails the attempt.
+		 * By design its word is not solved again within them between the same two junctions (MaxWordNetTurnInDegrees says why); the caller plans
+		 * to another goal instead.
+		 */
+		const FWordTurnLimits TurnLimits;
 		FStationLattice Lattice;
 		TOptional<FVector2D> BlockedLocation;
 		/** Holds the front the last Plan's search emptied with solve budget left; unset otherwise. */
 		TOptional<FEmptiedFront> LastEmptiedFront;
+		/** Holds the EarlierEmptiedFront the last Plan got, which leads its search and the Resume calls that go on with it. */
+		TOptional<FEmptiedFront> LeadingEmptiedFront;
+		TOptional<FDirectedLocation2D> ReachedLocation;
+		TOptional<FDirectedLocation2D> LoopWordStart;
+		double LoopWordTurn = 0.;
+		/** The search a Paused result left, for Resume; unset otherwise. */
+		TOptional<FSearch> Search;
+		/** SetPause's limits, and the search solves when the current call began. */
+		int32 PauseSolvesPerCall = 0;
+		double PauseAtSeconds = 0.;
+		int32 CallStartSolves = 0;
+		/** The attempt's solve count at which HasSolveBudget next looks at the clock. */
+		mutable int32 NextDeadlineCheckSolves = 0;
+		/** Open-list pops between two looks at the clock against PauseAtSeconds. */
+		static constexpr int32 PauseCheckPops = 16;
 	};
 
 	template <typename FreeSpaceType>
@@ -614,6 +774,12 @@ namespace UE::NavDrivablePath
 		Stats.ResetAttemptCounters();
 		BlockedLocation.Reset();
 		LastEmptiedFront.Reset();
+		LeadingEmptiedFront = EarlierEmptiedFront;
+		ReachedLocation.Reset();
+		LoopWordStart.Reset();
+		LoopWordTurn = 0.;
+		Search.Reset();
+		NextDeadlineCheckSolves = 0;
 		OutChain.Junctions.Reset();
 		OutChain.Words.Reset();
 		if (Route.Num() < MinRoutePointCount || Radius <= 0.)
@@ -653,31 +819,72 @@ namespace UE::NavDrivablePath
 
 		Stats.NumStations = Lattice.GetStations().Num();
 		Stats.NumJunctions = Lattice.GetJunctions().Num();
+		return RunSearch(OutChain);
+	}
 
-		TArray<int32> JunctionIndices;
-		bool bFoundChain = false;
+	template <typename FreeSpaceType>
+	EStationLatticePlanResult TStationLatticePlanner<FreeSpaceType>::Resume(FJunctionChain& OutChain)
+	{
+		OutChain.Junctions.Reset();
+		OutChain.Words.Reset();
+		if (!Search.IsSet())
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(NavDrivablePath::LatticeSearch);
-			bFoundChain = SearchLattice(EarlierEmptiedFront, JunctionIndices, LastEmptiedFront);
+			return EStationLatticePlanResult::NoChain;
 		}
 
-		if (!bFoundChain)
+		return RunSearch(OutChain);
+	}
+
+	template <typename FreeSpaceType>
+	EStationLatticePlanResult TStationLatticePlanner<FreeSpaceType>::RunSearch(FJunctionChain& OutChain)
+	{
+		CallStartSolves = Stats.NumSolves;
+		TArray<int32> JunctionIndices;
+		ESearchStatus Status = ESearchStatus::NotFound;
 		{
-			// The search names no emptied front, and so no block, when a spent budget ended it short of one.
+			TRACE_CPUPROFILER_EVENT_SCOPE(NavDrivablePath::LatticeSearch);
+			Status = SearchLattice(JunctionIndices, LastEmptiedFront);
+		}
+
+		if (Status == ESearchStatus::Paused)
+		{
+			return EStationLatticePlanResult::Paused;
+		}
+
+		if (Status == ESearchStatus::NotFound)
+		{
+			// The search names no emptied front, and so no block, when a spent budget or the plan's time ended it short of one, and no block
+			// when it has no station to name; it names how far it got instead. SearchLattice keeps its search until here.
 			const int32 BlockedStation = LastEmptiedFront.IsSet() ? GetBlockedStation(LastEmptiedFront.GetValue()) : INDEX_NONE;
 			if (BlockedStation != INDEX_NONE)
 			{
 				BlockedLocation = Lattice.GetStations()[BlockedStation].CrossSection.RouteLocation;
 			}
+			else
+			{
+				ReachedLocation = FindReachedLocation(Search->Forward);
+			}
 
+			Search.Reset();
 			return EStationLatticePlanResult::NoChain;
 		}
+
+		// A found chain that fails below names no block either: the search from the start's farthest junction stands in for it, so the search
+		// is kept until the chain stands.
+		const auto FailFoundChain = [this, &OutChain]()
+		{
+			ReachedLocation = FindReachedLocation(Search->Forward);
+			Search.Reset();
+			OutChain.Junctions.Reset();
+			OutChain.Words.Reset();
+			return EStationLatticePlanResult::NoChain;
+		};
 
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(NavDrivablePath::BuildChain);
 			if (!BuildChain(JunctionIndices, OutChain))
 			{
-				return EStationLatticePlanResult::NoChain;
+				return FailFoundChain();
 			}
 		}
 
@@ -693,6 +900,21 @@ namespace UE::NavDrivablePath
 			RefineJunctions(OutChain);
 		}
 
+		// A search that spent its budget leaves its passes no solves to cut its loops out; the next attempt or corridor plans instead of a loop
+		// being driven.
+		int32 LoopWord = INDEX_NONE;
+		double LoopTurn = 0.;
+		if (!AreWordsWithinTurnLimits(OutChain, &LoopWord, &LoopTurn))
+		{
+			UE_LOGF(LogNavDrivablePath, Verbose, "A lattice chain still loops after its shortcut and refinement passes; the attempt fails.");
+			++Stats.NumWordLoopChains;
+			// Where the loop is, for the caller's log: the chain reached the goal, so GetReachedLocation, where the fronts met, does not place it.
+			LoopWordStart = OutChain.Junctions[LoopWord].Location;
+			LoopWordTurn = LoopTurn;
+			return FailFoundChain();
+		}
+
+		Search.Reset();
 		return EStationLatticePlanResult::Planned;
 	}
 
@@ -739,26 +961,42 @@ namespace UE::NavDrivablePath
 	}
 
 	template <typename FreeSpaceType>
-	bool TStationLatticePlanner<FreeSpaceType>::SearchLattice(const TOptional<FEmptiedFront> EarlierEmptiedFront
-		, TArray<int32>& OutJunctionIndices
-		, TOptional<FEmptiedFront>& OutEmptiedFront) const
+	typename TStationLatticePlanner<FreeSpaceType>::ESearchStatus TStationLatticePlanner<FreeSpaceType>::SearchLattice(TArray<int32>& OutJunctionIndices
+		, TOptional<FEmptiedFront>& OutEmptiedFront)
 	{
-		const int32 NumJunctions = Lattice.GetJunctions().Num();
 		constexpr double OriginCost = 0.;
 		// A front with nothing left reports a top below every key, so the other front's top alone decides the stop rule.
 		constexpr double EmptyTop = -TNumericLimits<double>::Max();
-		// The backward front's opening run pushes about the goal's predecessors; the forward front may walk the whole lattice.
-		FSearchFront Forward(NumJunctions, FStationLattice::StartIndex, NumJunctions);
-		FSearchFront Backward(NumJunctions, FStationLattice::GoalIndex, Lattice.GetPredecessors(FStationLattice::GoalIndex).Num());
-		Expand(Forward, Backward, Forward.Origin, OriginCost);
-		Expand(Backward, Forward, Backward.Origin, OriginCost);
-		FMeetingEdge Best;
+		if (!Search.IsSet())
+		{
+			// The backward front's opening run pushes about the goal's predecessors; the forward front may walk the whole lattice.
+			Search.Emplace(Lattice.GetJunctions().Num(), Lattice.GetPredecessors(FStationLattice::GoalIndex).Num());
+			Expand(Search->Forward, Search->Backward, Search->Forward.Origin, OriginCost);
+			Expand(Search->Backward, Search->Forward, Search->Backward.Origin, OriginCost);
+		}
+
+		FSearchFront& Forward = Search->Forward;
+		FSearchFront& Backward = Search->Backward;
+		FMeetingEdge& Best = Search->Best;
 		OutEmptiedFront.Reset();
+		int32 Pops = 0;
 		// The backward front's opening run proves an edge into the goal fits before the forward front spends anything: it advances
 		// alone until it expands a junction beyond the goal, meets the forward front, or empties, which fails a goal blocked within its
-		// own junction's edges.
-		while (!Backward.Open.IsEmpty() && !Backward.bExpandedBeyondOrigin && !Best.IsSet())
+		// own junction's edges. A pause between two pops keeps every list as it was, so the search goes on from there.
+		while (!Search->bOpeningDone)
 		{
+			// The plan's time spent ends the search at once: draining the fronts would only cost more time (MaxPlanMilliseconds).
+			if (Backward.Open.IsEmpty() || Backward.bExpandedBeyondOrigin || Best.IsSet() || Stats.bPlanTimeSpent)
+			{
+				Search->bOpeningDone = true;
+				break;
+			}
+
+			if (IsPauseDue(++Pops))
+			{
+				return ESearchStatus::Paused;
+			}
+
 			AdvanceFront(Backward, Forward, Best);
 		}
 
@@ -770,8 +1008,8 @@ namespace UE::NavDrivablePath
 			// out of that set, so no chain exists. Past the budget the lists drain unsolved, so an empty front proves nothing and the
 			// other front runs on: its fitting words still meet without a solve. After a meeting, the other front may still hold a cheaper one.
 			const bool bBothEmpty = bForwardEmpty && bBackwardEmpty;
-			const bool bOneEmptyBeforeAnyMeeting = (bForwardEmpty || bBackwardEmpty) && !Best.IsSet() && HasSolveBudget();
-			if (bBothEmpty || bOneEmptyBeforeAnyMeeting)
+			const bool bOneEmptyBeforeAnyMeeting = (bForwardEmpty || bBackwardEmpty) && !Best.IsSet() && IsWithinBudget();
+			if (bBothEmpty || bOneEmptyBeforeAnyMeeting || Stats.bPlanTimeSpent)
 			{
 				break;
 			}
@@ -785,6 +1023,11 @@ namespace UE::NavDrivablePath
 				break;
 			}
 
+			if (IsPauseDue(++Pops))
+			{
+				return ESearchStatus::Paused;
+			}
+
 			// The forward front advances alone until it spent ForwardSolvesBeforeFrontsTakeTurns, so a plan it can finish costs what it
 			// alone costs; then the fronts take turns, the one with fewer solves next, so a block near either end empties that front after
 			// about one layer of edges.
@@ -793,14 +1036,14 @@ namespace UE::NavDrivablePath
 			// The front an earlier search over these stations emptied goes first: while the corridor is still blocked it empties again
 			// at the cost of one front. It gives the turn back once it meets the other front, gets farther than it did then, or has spent
 			// as many solves as the budget has left, so the other front can still spend as many.
-			if (EarlierEmptiedFront.IsSet() && !Best.IsSet())
+			if (LeadingEmptiedFront.IsSet() && !Best.IsSet())
 			{
-				const FSearchFront& Leading = EarlierEmptiedFront->bBackward ? Backward : Forward;
+				const FSearchFront& Leading = LeadingEmptiedFront->bBackward ? Backward : Forward;
 				const bool bBudgetLeftCoversLeadingSolves = Leading.NumSolves < Params.MaxSolves - Stats.NumSolves;
 				if (!Leading.Open.IsEmpty() && bBudgetLeftCoversLeadingSolves
-					&& !Leading.HasClosedBeyond(EarlierEmptiedFront->FarthestClosedStation))
+					&& !Leading.HasClosedBeyond(LeadingEmptiedFront->FarthestClosedStation))
 				{
-					bForwardTurn = !EarlierEmptiedFront->bBackward;
+					bForwardTurn = !LeadingEmptiedFront->bBackward;
 				}
 			}
 
@@ -816,14 +1059,15 @@ namespace UE::NavDrivablePath
 
 		if (!Best.IsSet())
 		{
-			// Past the budget the lists drained unsolved, so an empty front proves nothing and none is named.
-			if (HasSolveBudget())
+			// Past the budget, or once the plan's time ended the search, the lists drained unsolved or were left, so an empty front proves
+			// nothing and none is named. No look at the clock here: it must not turn a proven block into a search that ran out.
+			if (IsWithinBudget())
 			{
 				const FSearchFront& Emptied = Forward.Open.IsEmpty() ? Forward : Backward;
 				OutEmptiedFront = FEmptiedFront{ Emptied.bBackward, Emptied.FarthestClosedStation };
 			}
 
-			return false;
+			return ESearchStatus::NotFound;
 		}
 
 		// Forward parents lead from the edge back to the start; backward parents lead from it on to the goal.
@@ -839,7 +1083,40 @@ namespace UE::NavDrivablePath
 			OutJunctionIndices.Add(JunctionIndex);
 		}
 
-		return true;
+		return ESearchStatus::Found;
+	}
+
+	template <typename FreeSpaceType>
+	bool TStationLatticePlanner<FreeSpaceType>::IsPauseDue(const int32 Pops) const
+	{
+		if (PauseSolvesPerCall > 0 && Stats.NumSolves - CallStartSolves >= PauseSolvesPerCall)
+		{
+			return true;
+		}
+
+		return PauseAtSeconds > 0. && Pops % PauseCheckPops == 0 && FPlatformTime::Seconds() >= PauseAtSeconds;
+	}
+
+	template <typename FreeSpaceType>
+	TOptional<FDirectedLocation2D> TStationLatticePlanner<FreeSpaceType>::FindReachedLocation(const FSearchFront& Forward) const
+	{
+		const TConstArrayView<FJunction> Junctions = Lattice.GetJunctions();
+		int32 Best = INDEX_NONE;
+		for (int32 JunctionIndex = 0; JunctionIndex < Junctions.Num(); ++JunctionIndex)
+		{
+			const int32 Station = Junctions[JunctionIndex].Station;
+			if (Station == INDEX_NONE || !Forward.HasClosed(JunctionIndex))
+			{
+				continue;
+			}
+
+			if (Best == INDEX_NONE || Station > Junctions[Best].Station)
+			{
+				Best = JunctionIndex;
+			}
+		}
+
+		return Best == INDEX_NONE ? TOptional<FDirectedLocation2D>() : TOptional<FDirectedLocation2D>(Junctions[Best].Location);
 	}
 
 	template <typename FreeSpaceType>
@@ -933,7 +1210,7 @@ namespace UE::NavDrivablePath
 
 			FArcPath Word;
 			const int32 SolvesBefore = Stats.NumSolves;
-			const bool bFits = SolveWord(Front.WordSets[Entry.WordSet], Stats.NumSolves, Word);
+			const bool bFits = SolveWord(Front.WordSets[Entry.WordSet], FWordTurnLimits(), Stats.NumSolves, Word);
 			Front.NumSolves += Stats.NumSolves - SolvesBefore;
 			if (!bFits)
 			{
@@ -1139,20 +1416,24 @@ namespace UE::NavDrivablePath
 	template <typename FreeSpaceType>
 	bool TStationLatticePlanner<FreeSpaceType>::SolveWord(const FDirectedLocation2D& From
 		, const FDirectedLocation2D& To
+		, const FWordTurnLimits& Limits
 		, int32& InOutCounter
 		, FArcPath& OutWord) const
 	{
-		return SolveWord(Dubins::FWordSet(From, To, Radius), InOutCounter, OutWord);
+		return SolveWord(Dubins::FWordSet(From, To, Radius), Limits, InOutCounter, OutWord);
 	}
 
 	template <typename FreeSpaceType>
-	bool TStationLatticePlanner<FreeSpaceType>::SolveWord(const Dubins::FWordSet& WordsAtRadius, int32& InOutCounter, FArcPath& OutWord) const
+	bool TStationLatticePlanner<FreeSpaceType>::SolveWord(const Dubins::FWordSet& WordsAtRadius
+		, const FWordTurnLimits& Limits
+		, int32& InOutCounter
+		, FArcPath& OutWord) const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(NavDrivablePath::SolveWord);
 		checkSlow(WordsAtRadius.GetRadius() == Radius);
 		constexpr double RadiusGrowth = 1. + NegligibleRadiusGrowth;
 		++InOutCounter;
-		if (!Dubins::FindFirstWordInside(WordsAtRadius, FreeSpace, OutWord))
+		if (!Dubins::FindFirstWordInside(WordsAtRadius, FreeSpace, OutWord, Limits))
 		{
 			return false;
 		}
@@ -1165,7 +1446,7 @@ namespace UE::NavDrivablePath
 
 		// The second word sweeps a different box; a steeper polygon under it would need a third radius, so it is rejected instead.
 		++InOutCounter;
-		if (!Dubins::SolveShortestPathInside(WordsAtRadius.GetFrom(), WordsAtRadius.GetTo(), SlopeRadius, FreeSpace, OutWord))
+		if (!Dubins::SolveShortestPathInside(WordsAtRadius.GetFrom(), WordsAtRadius.GetTo(), SlopeRadius, FreeSpace, OutWord, Limits))
 		{
 			return false;
 		}
@@ -1186,8 +1467,47 @@ namespace UE::NavDrivablePath
 		for (int32 Index = 0; Index + 1 < OutChain.Junctions.Num(); ++Index)
 		{
 			FArcPath& Word = OutChain.Words.AddDefaulted_GetRef();
-			if (!SolveWord(OutChain.Junctions[Index].Location, OutChain.Junctions[Index + 1].Location, Stats.NumSolves, Word))
+			// Unbounded, as the search solved it.
+			if (!SolveWord(OutChain.Junctions[Index].Location, OutChain.Junctions[Index + 1].Location, FWordTurnLimits(), Stats.NumSolves, Word))
 			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	template <typename FreeSpaceType>
+	bool TStationLatticePlanner<FreeSpaceType>::AreWordsWithinTurnLimits(const FJunctionChain& Chain, int32* const OutWordIndex, double* const OutNetTurn) const
+	{
+		for (int32 WordIndex = 0; WordIndex < Chain.Words.Num(); ++WordIndex)
+		{
+			const FArcPath& Word = Chain.Words[WordIndex];
+			double NetTurn = 0.;
+			double LargestArcTurn = 0.;
+			for (const FArcPath::FPrimitive& Primitive : Word.Primitives)
+			{
+				if (Primitive.Type == EArcPathPrimitive::Straight || Primitive.Radius <= 0.)
+				{
+					continue;
+				}
+
+				// An increasing heading is a right turn in world space.
+				const double ArcTurn = Primitive.Length / Primitive.Radius;
+				NetTurn += Primitive.Type == EArcPathPrimitive::TurnRight ? ArcTurn : -ArcTurn;
+				LargestArcTurn = FMath::Max(LargestArcTurn, ArcTurn);
+			}
+
+			if (FMath::Abs(NetTurn) > TurnLimits.MaxNetTurn || LargestArcTurn > TurnLimits.MaxArcTurn)
+			{
+				if (OutWordIndex)
+				{
+					*OutWordIndex = WordIndex;
+				}
+				if (OutNetTurn)
+				{
+					*OutNetTurn = NetTurn;
+				}
 				return false;
 			}
 		}
@@ -1291,8 +1611,9 @@ namespace UE::NavDrivablePath
 					}
 				}
 
+				// A shortcut word skips words past TurnLimits, so a loop the search stepped through is cut out; the chain's own words are kept as they are.
 				FArcPath& Word = FittingWords[Entry.WordSet];
-				if (!SolveWord(WordSets[Entry.WordSet], Stats.NumShortcutSolves, Word))
+				if (!SolveWord(WordSets[Entry.WordSet], TurnLimits, Stats.NumShortcutSolves, Word))
 				{
 					continue;
 				}
@@ -1396,13 +1717,13 @@ namespace UE::NavDrivablePath
 						, Current.Location.GetHeadingInRadians() + Move[1] * HeadingStep);
 
 					FArcPath Before;
-					if (!SolveWord(InOutChain.Junctions[Index - 1].Location, Candidate.Location, Stats.NumRefineSolves, Before))
+					if (!SolveWord(InOutChain.Junctions[Index - 1].Location, Candidate.Location, TurnLimits, Stats.NumRefineSolves, Before))
 					{
 						continue;
 					}
 
 					FArcPath After;
-					if (!SolveWord(Candidate.Location, InOutChain.Junctions[Index + 1].Location, Stats.NumRefineSolves, After))
+					if (!SolveWord(Candidate.Location, InOutChain.Junctions[Index + 1].Location, TurnLimits, Stats.NumRefineSolves, After))
 					{
 						continue;
 					}

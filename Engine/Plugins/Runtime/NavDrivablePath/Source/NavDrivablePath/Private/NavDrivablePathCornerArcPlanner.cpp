@@ -156,6 +156,16 @@ namespace UE::NavDrivablePath
 			int32 SecondCorner = INDEX_NONE;
 		};
 
+		/**
+		 * Returns the blame of an end circle that swept Sweep past the word turn limits. The short way round, at most a half turn, its sweep
+		 * follows the tangent to its corner's circle, which a smaller circle tilts less, so CornerBlame shrinks that corner. No shrink helps the
+		 * long way round, which the other sign avoids, so it blames no corner.
+		 */
+		FPrimitiveBlame EndCircleBlame(const double Sweep, const FPrimitiveBlame& CornerBlame)
+		{
+			return Sweep <= UE_DOUBLE_PI ? CornerBlame : FPrimitiveBlame();
+		}
+
 		/** Holds a chain under construction: the path and one blame per primitive, kept in step by Append. */
 		struct FBlamedChain
 		{
@@ -210,7 +220,7 @@ namespace UE::NavDrivablePath
 			 * them has no tangent either, so the word has no arrival state.
 			 */
 			NoJoin,
-			/** A corner arc swept more than its turn plus CornerLoopSlackInRadians. */
+			/** A corner arc swept more than its turn plus CornerLoopSlackInRadians, or the start or goal circle more than the word turn limits allow one arc. */
 			Loop,
 		};
 
@@ -222,6 +232,8 @@ namespace UE::NavDrivablePath
 			FDirectedLocation2D Start;
 			FDirectedLocation2D Goal;
 			double Radius = 0.;
+			/** Bounds the Dubins joins, and the sweep of the start and goal circles, each one arc, by the lesser limit. */
+			FWordTurnLimits TurnLimits;
 		};
 
 		/** Holds what one MakeChain call writes: the chain when it returns true, else why it failed and the corners to blame. */
@@ -273,6 +285,7 @@ namespace UE::NavDrivablePath
 			, FCornerArcPlanner::FStats& InOutStats)
 		{
 			const double VertexMargin = VertexMarginInRadii * Input.Radius;
+			const double MaxEndCircleSweep = FMath::Min(Input.TurnLimits.MaxNetTurn, Input.TurnLimits.MaxArcTurn);
 			TArray<FTurningCircle, TInlineAllocator<InlineCircles>> Circles;
 			Circles.Add(FTurningCircle::FromState(Input.Start, Input.Radius, StartSign));
 			for (const FCorner& Corner : Corners)
@@ -312,6 +325,14 @@ namespace UE::NavDrivablePath
 						return false;
 					}
 
+					// The start circle turned past the limits: the long way round, or the short way past a limit under a half turn.
+					if (!bIsCorner && Sweep > MaxEndCircleSweep)
+					{
+						OutResult.FailedBlame = EndCircleBlame(Sweep, ArcBlame);
+						OutResult.Failure = EChainFailure::Loop;
+						return false;
+					}
+
 					Chain.AppendArc(Circle.Sign, Circle.Radius, Sweep, ArcBlame);
 					Chain.AppendStraight(StraightLength, JoinBlame);
 					Heading = DepartureHeading;
@@ -333,7 +354,7 @@ namespace UE::NavDrivablePath
 				const FTurningCircle& Next = Circles[Index + 1];
 				const double Radius = FMath::Min(Circle.Radius, Next.Radius);
 				if (!Dubins::SolveShortestPathInside(Circle.GetStateAtHeading(Heading), Next.GetStateAtHeading(NextDepartureHeading), Radius
-					, Input.FreeSpace, Word))
+					, Input.FreeSpace, Word, Input.TurnLimits))
 				{
 					OutResult.FailedBlame = JoinBlame;
 					OutResult.Failure = EChainFailure::NoJoin;
@@ -351,6 +372,14 @@ namespace UE::NavDrivablePath
 
 			const FTurningCircle& Goal = Circles[GoalCircle];
 			const double GoalSweep = Planar::WrapToTwoPi(Goal.Sign * (GoalHeading - Heading));
+			// The goal circle turned past the limits, as the start circle may.
+			if (GoalSweep > MaxEndCircleSweep)
+			{
+				OutResult.FailedBlame = EndCircleBlame(GoalSweep, FPrimitiveBlame{ CornerOfCircle(GoalCircle), INDEX_NONE });
+				OutResult.Failure = EChainFailure::Loop;
+				return false;
+			}
+
 			Chain.AppendArc(Goal.Sign, Goal.Radius, GoalSweep, FPrimitiveBlame{ CornerOfCircle(GoalCircle), INDEX_NONE });
 			return true;
 		}
@@ -457,7 +486,7 @@ namespace UE::NavDrivablePath
 		CollectCorners(Route, Radius, Corners);
 		Stats.NumCorners = Corners.Num();
 		const double MinCornerRadius = Params.GetCornerArcMinRadiusFraction() * Radius;
-		const TChainInput<FreeSpaceType> Input{ InFreeSpace, Start, Goal, Radius };
+		const TChainInput<FreeSpaceType> Input{ InFreeSpace, Start, Goal, Radius, Params.GetWordTurnLimits() };
 		constexpr double Signs[2] = { 1., -1. };
 		FChainResult Candidates[UE_ARRAY_COUNT(Signs) * UE_ARRAY_COUNT(Signs)];
 		double Lengths[UE_ARRAY_COUNT(Candidates)] = {};

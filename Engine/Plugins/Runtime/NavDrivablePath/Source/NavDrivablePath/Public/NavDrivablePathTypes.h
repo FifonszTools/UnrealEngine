@@ -5,6 +5,7 @@
 
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
+#include "HAL/PlatformTime.h"
 #include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector.h"
@@ -13,6 +14,8 @@
 #include "Misc/Optional.h"
 #include "UObject/ObjectMacros.h"
 #include "NavDrivablePathTypes.generated.h"
+
+struct FNavDrivablePathPlanStats;
 
 namespace UE::NavDrivablePath
 {
@@ -117,6 +120,21 @@ namespace UE::NavDrivablePath
 		FVector2D Left = FVector2D::ZeroVector;
 		FVector2D Right = FVector2D::ZeroVector;
 	};
+
+	/** How much a Dubins word may turn, in radians; a word past either bound is skipped as if it left the free space. The defaults bound nothing. */
+	struct FWordTurnLimits
+	{
+		/** Most net heading change: no two headings need more than pi, so a word past this goes the long way round or loops. */
+		double MaxNetTurn = TNumericLimits<double>::Max();
+		/** Most one arc of the word may sweep: past this it circles, even when its net turn is right. */
+		double MaxArcTurn = TNumericLimits<double>::Max();
+
+		/** False for the defaults, so a word search with no limit set skips the check. */
+		bool IsBounded() const
+		{
+			return MaxNetTurn < TNumericLimits<double>::Max() || MaxArcTurn < TNumericLimits<double>::Max();
+		}
+	};
 }
 
 /**
@@ -186,6 +204,36 @@ struct FNavDrivablePathPlanParams
 	 */
 	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "1"))
 	int32 MaxSolves = 20000;
+
+	/**
+	 * Dubins solves one Plan call may spend over all of its attempts and corridors; 0 sets no limit. Each lattice attempt gets at most what
+	 * the earlier ones left, which it overshoots as it does MaxSolves, by its chain's re-solves and the junction being refined. Once they spent
+	 * it no further attempt or corridor search runs: the plan fails, and BlockedLocation is the last place an attempt named, or unset. The corner arcs' word
+	 * searches count toward it but are not capped.
+	 * An attempt short of solves may still plan, with its smoothing passes cut short. A capped attempt's search hands the turn back from a
+	 * leading emptied front sooner, so it may find another chain than an uncapped one even when it does not spend its cap.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0"))
+	int32 MaxPlanSolves = 0;
+
+	/**
+	 * Wall time one Plan call may take, in milliseconds, from its start (free-space builds included); 0 sets no limit. Past it the call stops as it
+	 * does once MaxPlanSolves is spent: the lattice looks at the clock every PlanTimeCheckSolves solves and ends its search at once, an attempt it
+	 * ended names no place, and no further attempt or corridor search runs. A solve's cost can rise inside a call, which a solve budget alone does
+	 * not bound. Some work is not stopped, so a call can run past it by about one of these: the corner arcs, the corridor searches of a retry
+	 * already begun and the build of the next free space; a search's drain of its lists once it spent MaxSolves, which solves nothing and so never
+	 * looks at the clock; a found chain's rebuild, a solve per word; and its loop check (MaxChainExtraTurnInDegrees). A found chain's shortcut and refinement passes run but solve no more once
+	 * the time is spent, keeping the words they have. Not before the call spent PlanTimeMinSolves: a hitch before the first solves never ends a call.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0.0"))
+	float MaxPlanMilliseconds = 0.f;
+
+	/** Solves a Plan call spends, over all its attempts, before MaxPlanMilliseconds may stop it, so every call gets a first try however slow its builds. */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0"))
+	int32 PlanTimeMinSolves = 0;
+
+	/** Lattice solves between two looks at the clock against MaxPlanMilliseconds. */
+	static constexpr int32 PlanTimeCheckSolves = 16;
 
 	/**
 	 * Polygons within this many radii of the route form the free space; wider than the probe range, since a word bulges past the probed
@@ -262,6 +310,17 @@ struct FNavDrivablePathPlanParams
 	UPROPERTY(EditAnywhere, Category = "Drivable Path|Lattice")
 	bool bWallHeadings = true;
 
+	/**
+	 * Positions sampled across each station the start has an edge to, when more than PositionsPerStation; 0 (the default) samples them as any other.
+	 * Near the start only a junction close to the start's own line is reachable with a word that turns less than a circle, and a station's few positions
+	 * may leave none there: the search then steps through a loop its passes may not cut out (FNavDrivablePathPlanStats::NumWordLoopChains).
+	 * The count is absolute: the sparse attempt (GetSparseParams) keeps it as it is, so a caller with a sparse lattice sets it for the attempt it runs.
+	 * It is rounded up to the next k (N - 1) + 1 for N positions per station (to the next odd count for N = 1), so the station keeps every position
+	 * it samples otherwise, the middle one of an odd N included; 2N - 1 adds one between each two.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path|Lattice", meta = (ClampMin = "0"))
+	int32 StartStationPositions = 0;
+
 	/** Stations within this arc length ahead, in radii, are edge targets. */
 	UPROPERTY(EditAnywhere, Category = "Drivable Path|Lattice", meta = (ClampMin = "0.0"))
 	float EdgeReachInRadii = 1.5f;
@@ -331,6 +390,55 @@ struct FNavDrivablePathPlanParams
 	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0.0"))
 	float PlanTimeWarningSeconds = 0.005f;
 
+	/**
+	 * Most a lattice or corner-arc word may turn its heading by, net, in degrees; 0 turns the check off, and below 180 it rejects words that turn
+	 * the short way. No two headings need more than 180, so a word past this goes the long way round or loops. The lattice's search may still
+	 * step through one, its shortcut and refinement passes skip them, and a chain left holding one fails the attempt; the corner arcs try another
+	 * circle. Such a word can turn 285 degrees one way into a join that needs 75 the other. Off by default: a dead end's turnaround and the
+	 * corner arcs' tight joins can need such words; a caller that wants no loops at its minimum radius may set about 225.
+	 * By design the chain fails even when a longer word within both word limits fits between the same two junctions, such as a
+	 * direct start-to-goal chain's: such a word turned more in total than the loop it would replace in every pair of ends sampled, so a caller
+	 * that wants a path there moves its goal instead.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0.0"))
+	float MaxWordNetTurnInDegrees = 0.f;
+
+	/**
+	 * Most one arc of a lattice or corner-arc word may sweep, in degrees; 0 turns the check off. An arc past this circles even when the word's
+	 * net turn is right, such as an RLR of 166, 330 and 89 degrees for a 75 degree turn. The arcs are not summed: a word round an obstacle's end
+	 * turns one way and back by more than this in all, and a narrow U-turn's middle arc sweeps about 263. The corner arcs' start and goal
+	 * circles, one arc each, keep to the lesser of this and MaxWordNetTurnInDegrees. Off by default; about 270 keeps the narrow U-turn.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0.0"))
+	float MaxWordArcTurnInDegrees = 0.f;
+
+	/**
+	 * Most a whole planned path may turn past the least turn its route and its start and goal headings need, in degrees; 0 turns the check
+	 * off. The heading is measured against the route's own corners (FArcPath::GetTurnAlongRoute), so a route round a block needs its 360
+	 * degrees; on a route without corners the measure is FArcPath::GetExtraTurn. The word limits judge each word alone, so a loop split
+	 * across words, or a figure-eight whose arcs cancel inside one word, passes them; a chain past this fails its lattice or corner-arc
+	 * attempt, and the next attempt plans. A figure-eight that turns 248 degrees one way, then 266 the other, where its ends need 36, turns
+	 * 213 extra; a wide entry turn a car drives well turns about 135 extra. With the check on, a chain whose heading span reaches a full turn
+	 * fails too, at any setting, as a circle split evenly about the route's heading stays within the extra turn. Off by default: a dead
+	 * end's turnaround, which some callers plan on purpose, can circle; about 180 rejects full circles and keeps every turn a car needs.
+	 * The check judges turning, not where the path goes: a path whose heading spans more than 180 can cross its own track and pass, such as a
+	 * 200 degree turn between two long straights (40 extra). A car can drive such a path, and the free-space checks still apply to it.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Drivable Path", meta = (ClampMin = "0.0"))
+	float MaxChainExtraTurnInDegrees = 0.f;
+
+	/**
+	 * True when MaxChainExtraTurnInDegrees is set and a path's extra turn is past it or its heading span reaches a full turn; both in radians,
+	 * as FArcPath::GetTurnAlongRoute measures them (on a route without corners, FArcPath::GetExtraTurn and FArcPath::GetHeadingSpan).
+	 * A span rounding leaves just under a full turn still reaches it.
+	 */
+	bool IsLoopChain(const double ExtraTurnInRadians, const double HeadingSpanInRadians) const
+	{
+		return MaxChainExtraTurnInDegrees > 0.f
+			&& (ExtraTurnInRadians > FMath::DegreesToRadians(static_cast<double>(MaxChainExtraTurnInDegrees))
+				|| HeadingSpanInRadians >= UE_DOUBLE_TWO_PI - UE_DOUBLE_SMALL_NUMBER);
+	}
+
 	double GetFreeSpaceRange() const
 	{
 		return FreeSpaceRangeInRadii * MinTurnRadius;
@@ -347,6 +455,23 @@ struct FNavDrivablePathPlanParams
 		return FMath::Max(LowestCornerArcMinRadiusFraction, CornerArcMinRadiusFraction);
 	}
 
+	/** MaxWordNetTurnInDegrees and MaxWordArcTurnInDegrees in radians, a non-positive setting bounding nothing. */
+	UE::NavDrivablePath::FWordTurnLimits GetWordTurnLimits() const
+	{
+		UE::NavDrivablePath::FWordTurnLimits Limits;
+		if (MaxWordNetTurnInDegrees > 0.f)
+		{
+			Limits.MaxNetTurn = FMath::DegreesToRadians(static_cast<double>(MaxWordNetTurnInDegrees));
+		}
+
+		if (MaxWordArcTurnInDegrees > 0.f)
+		{
+			Limits.MaxArcTurn = FMath::DegreesToRadians(static_cast<double>(MaxWordArcTurnInDegrees));
+		}
+
+		return Limits;
+	}
+
 	/** True when bCornerArcFirstAttempt asks for a free space of its own, narrower than the lattice's. */
 	bool HasCornerArcFreeSpace() const
 	{
@@ -358,6 +483,24 @@ struct FNavDrivablePathPlanParams
 	{
 		return MinTurnRadius;
 	}
+
+	/** Solves a lattice attempt may spend after the call's earlier attempts spent SpentSolves: MaxSolves, or what MaxPlanSolves leaves when that is less. */
+	int32 GetAttemptMaxSolves(const int32 SpentSolves) const
+	{
+		return MaxPlanSolves > 0 ? FMath::Clamp(MaxPlanSolves - SpentSolves, 0, MaxSolves) : MaxSolves;
+	}
+
+	/** True when MaxPlanSolves is set and SpentSolves reached it. */
+	bool IsPlanSolveBudgetSpent(const int32 SpentSolves) const
+	{
+		return MaxPlanSolves > 0 && SpentSolves >= MaxPlanSolves;
+	}
+
+	/**
+	 * True once the call's time is spent (FNavDrivablePathPlanStats::bPlanTimeSpent, from MaxPlanMilliseconds): looks at the clock, and latches
+	 * the stats, only once the call spent CallSolves of at least PlanTimeMinSolves.
+	 */
+	bool IsPlanTimeSpent(FNavDrivablePathPlanStats& InOutStats, const int32 CallSolves) const;
 
 	/** True when bSparseFirstAttempt asks for a sparse lattice that is coarser than the dense one in some setting and denser in none. */
 	bool HasSparseLattice() const
@@ -459,6 +602,17 @@ struct FNavDrivablePathPlanStats
 	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
 	int32 NumRejectedBandChains = 0;
 
+	/** Chains a lattice or corner-arc attempt found that turned past MaxChainExtraTurnInDegrees, over every corridor; the next attempt then plans. */
+	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
+	int32 NumLoopChains = 0;
+
+	/**
+	 * Chains a lattice search found whose words still turned past MaxWordNetTurnInDegrees or MaxWordArcTurnInDegrees after the shortcut and
+	 * refinement passes, over every attempt; each fails its attempt, naming how far the search got (TStationLatticePlanner::GetReachedLocation).
+	 */
+	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
+	int32 NumWordLoopChains = 0;
+
 	/** Sparse lattice attempts over every free space and corridor. */
 	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
 	int32 NumSparseAttempts = 0;
@@ -473,6 +627,30 @@ struct FNavDrivablePathPlanStats
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
 	int32 NumFailedAttemptSolves = 0;
+
+	/** Set once the call ran past FNavDrivablePathPlanParams::MaxPlanMilliseconds: its attempts stopped as they do with MaxPlanSolves spent. */
+	UPROPERTY(VisibleAnywhere, Category = "Drivable Path")
+	bool bPlanTimeSpent = false;
+
+	/**
+	 * FPlatformTime::Seconds() at which the call's MaxPlanMilliseconds runs out, 0 with no limit: FPlanner::Plan sets it, as a caller of a
+	 * lattice planner of its own may.
+	 */
+	double PlanDeadlineSeconds = 0.;
+
+	/**
+	 * True once the clock reaches PlanDeadlineSeconds. The first such call sets bPlanTimeSpent, and every later call then returns true
+	 * without looking at the clock, even with the deadline cleared. No deadline (0) never passes, unless an earlier call already latched.
+	 */
+	bool IsPastPlanDeadline()
+	{
+		if (!bPlanTimeSpent && PlanDeadlineSeconds > 0. && FPlatformTime::Seconds() >= PlanDeadlineSeconds)
+		{
+			bPlanTimeSpent = true;
+		}
+
+		return bPlanTimeSpent;
+	}
 
 	/** Search, shortcut and refinement solves of the attempt the counters describe. */
 	int32 NumAttemptSolves() const
@@ -501,3 +679,8 @@ struct FNavDrivablePathPlanStats
 		NumOpenListPops = 0;
 	}
 };
+
+inline bool FNavDrivablePathPlanParams::IsPlanTimeSpent(FNavDrivablePathPlanStats& InOutStats, const int32 CallSolves) const
+{
+	return InOutStats.bPlanTimeSpent || (CallSolves >= PlanTimeMinSolves && InOutStats.IsPastPlanDeadline());
+}

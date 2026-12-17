@@ -44,6 +44,16 @@ namespace UE::NavDrivablePath
 			double ArcLength = 0.;
 			bool bAtVertex = false;
 		};
+
+		/**
+		 * FinerPositions rounded up to the next k (Positions - 1) + 1, the counts whose even spread holds every one of Positions evenly spread
+		 * positions; for a lone position, which sits in the middle, the next odd count. Positions is at least 1, and FinerPositions is above it.
+		 */
+		constexpr int32 GetFinerPositionCount(const int32 Positions, const int32 FinerPositions)
+		{
+			const int32 Intervals = Positions > 1 ? Positions - 1 : 2;
+			return FMath::DivideAndRoundUp(FMath::Max(FinerPositions - 1, 0), Intervals) * Intervals + 1;
+		}
 	}
 
 	double FJunctionChain::GetLength() const
@@ -223,7 +233,16 @@ namespace UE::NavDrivablePath
 		const double Inset = Width > UE_DOUBLE_SMALL_NUMBER ? Margin / Width : 0.;
 		const FVector2D SlideStart = FMath::Lerp(Station.CrossSection.Left, Station.CrossSection.Right, Inset);
 		const FVector2D SlideEnd = FMath::Lerp(Station.CrossSection.Left, Station.CrossSection.Right, 1. - Inset);
-		const int32 NumPositions = Width <= UE_DOUBLE_SMALL_NUMBER ? 1 : FMath::Max(1, Params.PositionsPerStation);
+		// A station the start has an edge to may sample its positions more finely (StartStationPositions): near the start few of them lie on a
+		// word under a circle. The start's edges reach the stations so far as they reach the final list's, since its successors are a prefix of
+		// the stations. The count is rounded up so the finer positions keep the station's own. The refinement still steps by the lattice's own
+		// PositionStep.
+		const bool bFinerStartStation = Params.StartStationPositions > Params.PositionsPerStation
+			&& StationIndex < GetSuccessorStations(INDEX_NONE).Num;
+		const int32 StationPositions = FMath::Max(1, Params.PositionsPerStation);
+		const int32 NumPositions = Width <= UE_DOUBLE_SMALL_NUMBER ? 1
+			: (bFinerStartStation ? GetFinerPositionCount(StationPositions, Params.StartStationPositions) : StationPositions);
+		const double StationPositionStep = bFinerStartStation && NumPositions > 1 ? 1. / (NumPositions - 1) : PositionStep;
 		const int32 NumHeadings = FMath::Max(1, Params.HeadingsPerStation);
 		// The sampled headings are centered on the station heading, so the middle index is fractional for an even count.
 		const double MiddleHeadingIndex = 0.5 * (NumHeadings - 1);
@@ -234,7 +253,7 @@ namespace UE::NavDrivablePath
 
 		for (int32 PositionIndex = 0; PositionIndex < NumPositions; ++PositionIndex)
 		{
-			const double SlideParameter = NumPositions == 1 ? MiddleSlideParameter : PositionIndex * PositionStep;
+			const double SlideParameter = NumPositions == 1 ? MiddleSlideParameter : PositionIndex * StationPositionStep;
 			for (int32 HeadingIndex = 0; HeadingIndex < NumHeadings; ++HeadingIndex)
 			{
 				Junctions.Emplace(StationIndex, SlideStart, SlideEnd, SlideParameter, SampledHeading(HeadingIndex));

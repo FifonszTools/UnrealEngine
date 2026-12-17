@@ -189,6 +189,129 @@ namespace UE::NavDrivablePath::Test
 			// The last junction matched the chain's last when no chain junction is left.
 			return NextChainIndex == Chain.Junctions.Num();
 		}
+
+		/** Word turn limits the hand-built checks plan with, in degrees: no loop, and the arc of a U-turn narrower than the circle. */
+		constexpr float LatticeTestMaxWordNetTurnInDegrees = 225.f;
+		constexpr float LatticeTestMaxWordArcTurnInDegrees = 270.f;
+
+		/** A word limit no chain of the bend can keep to, in degrees. */
+		constexpr float LatticeTestTightWordTurnInDegrees = 10.f;
+
+		/** Caps the Resume calls of a paused search, so a search that never ends fails its test instead of hanging it. */
+		constexpr int32 LatticeTestMaxResumes = 100000;
+
+		/** The plan's floor of solves the deadline checks use, fewer than either hand-built search spends. */
+		constexpr int32 LatticeTestPlanTimeMinSolves = 5;
+
+		/** Solves one lattice solve call may add past a budget: the solve at the slope-corrected radius. */
+		constexpr int32 LatticeTestSolveOvershoot = 2;
+
+		/** Junctions a lattice holds before its first station's: the start and the goal. */
+		constexpr int32 LatticeTestNumEndJunctions = FStationLattice::GoalIndex + 1;
+
+		/** A clock time long past, in FPlatformTime::Seconds, which starts far above it. */
+		constexpr double LatticeTestPastSeconds = 1.;
+
+		/** True when the chains hold the same junctions, within the rounding slack, and words of the same lengths. */
+		bool AreLatticeTestChainsEqual(const FJunctionChain& A, const FJunctionChain& B)
+		{
+			if (A.Junctions.Num() != B.Junctions.Num() || A.Words.Num() != B.Words.Num())
+			{
+				return false;
+			}
+
+			for (int32 Index = 0; Index < A.Junctions.Num(); ++Index)
+			{
+				if (!A.Junctions[Index].Location.Equals(B.Junctions[Index].Location, LatticeTestRoundingSlack, LatticeTestRoundingSlack))
+				{
+					return false;
+				}
+			}
+
+			for (int32 Index = 0; Index < A.Words.Num(); ++Index)
+			{
+				if (!FMath::IsNearlyEqual(A.Words[Index].GetLength(), B.Words[Index].GetLength(), LatticeTestRoundingSlack))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		/** True when no word of Chain turns past Limits: net, or in any one arc. */
+		bool AreLatticeTestWordsWithinTurnLimits(const FJunctionChain& Chain, const FWordTurnLimits& Limits)
+		{
+			for (const FArcPath& Word : Chain.Words)
+			{
+				double NetTurn = 0.;
+				for (const FArcPath::FPrimitive& Primitive : Word.Primitives)
+				{
+					if (Primitive.Type == EArcPathPrimitive::Straight || Primitive.Radius <= 0.)
+					{
+						continue;
+					}
+
+					const double ArcTurn = Primitive.Length / Primitive.Radius;
+					NetTurn += Primitive.Type == EArcPathPrimitive::TurnRight ? ArcTurn : -ArcTurn;
+					if (ArcTurn > Limits.MaxArcTurn)
+					{
+						return false;
+					}
+				}
+
+				if (FMath::Abs(NetTurn) > Limits.MaxNetTurn)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		/** True when Location is one the lattice sampled. */
+		bool IsLatticeTestJunction(const FStationLattice& Lattice, const FDirectedLocation2D& Location)
+		{
+			for (const FJunction& Junction : Lattice.GetJunctions())
+			{
+				if (Junction.Location.Equals(Location, LatticeTestRoundingSlack, LatticeTestRoundingSlack))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		/** Resumes a search Plan or Resume paused until it ends, counting the pauses; Paused again after LatticeTestMaxResumes calls. */
+		EStationLatticePlanResult ResumeLatticeTestSearch(TStationLatticePlanner<FPolygonFreeSpace>& Planner
+			, const EStationLatticePlanResult FirstResult
+			, FJunctionChain& OutChain
+			, int32& OutPauses)
+		{
+			EStationLatticePlanResult Result = FirstResult;
+			OutPauses = 0;
+			while (Result == EStationLatticePlanResult::Paused && OutPauses < LatticeTestMaxResumes)
+			{
+				++OutPauses;
+				Result = Planner.Resume(OutChain);
+			}
+
+			return Result;
+		}
+
+		/** A station across a 12 m wide space at X along a route on the X axis, facing along it, with no wall normal. */
+		FStation MakeLatticeTestStationAcross(const double X)
+		{
+			constexpr double HalfWidth = 600.;
+			FStation Station;
+			Station.ArcLength = X;
+			Station.HeadingInRadians = 0.;
+			Station.CrossSection.RouteLocation = FVector2D(X, 0.);
+			Station.CrossSection.Left = FVector2D(X, HalfWidth);
+			Station.CrossSection.Right = FVector2D(X, -HalfWidth);
+			return Station;
+		}
 	}
 
 	struct FNavDrivablePathTest_StationLatticeStationsSitEverySpacingAndAtTheCorner : FAITestBase
@@ -866,6 +989,130 @@ namespace UE::NavDrivablePath::Test
 	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeHeuristicScaleOneFindsShortestChain
 		, "System.AI.NavDrivablePath.StationLattice.HeuristicScaleOneFindsShortestChain");
 
+	struct FNavDrivablePathTest_StationLatticeStartStationPositions : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// Two stations across a 12 m wide space, 12 and 24 m ahead of a start at the origin. Both lie past the 6 m edge reach, so the start's
+			// edges go to the next station only, which is always a successor.
+			// With StartStationPositions over PositionsPerStation the first samples that many positions, evenly across its inset cross-section; the second as before.
+			FNavDrivablePathPlanParams Params;
+			Params.MinTurnRadius = 400.f;
+			// The junctions each station got, and the slide parameters of the first's.
+			const auto CountStationJunctions = [&Params](const int32 StartPositions, int32& OutSecond, TArray<double>& OutFirstSlides)
+			{
+				FNavDrivablePathPlanParams LatticeParams = Params;
+				LatticeParams.StartStationPositions = StartPositions;
+				FStationLattice Lattice(LatticeParams);
+				Lattice.Reset(FDirectedLocation2D(FVector2D::ZeroVector, 0.), FDirectedLocation2D(FVector2D(3600., 0.), 0.), 3600.);
+				Lattice.AddStation(MakeLatticeTestStationAcross(1200.));
+				const int32 First = Lattice.GetJunctions().Num() - LatticeTestNumEndJunctions;
+				OutFirstSlides.Reset();
+				for (const FJunction& Junction : Lattice.GetJunctions().RightChop(LatticeTestNumEndJunctions))
+				{
+					OutFirstSlides.AddUnique(Junction.SlideParameter);
+				}
+
+				Lattice.AddStation(MakeLatticeTestStationAcross(2400.));
+				OutSecond = Lattice.GetJunctions().Num() - LatticeTestNumEndJunctions - First;
+				return First;
+			};
+
+			const int32 NumSampled = Params.PositionsPerStation * Params.HeadingsPerStation;
+			int32 Second = 0;
+			TArray<double> Slides;
+			AITEST_EQUAL("off: the sampled junctions", CountStationJunctions(0, Second, Slides), NumSampled);
+			AITEST_EQUAL("... on every station", Second, NumSampled);
+			const int32 Finer = 2 * Params.PositionsPerStation - 1;
+			AITEST_EQUAL("finer: the first station samples that many positions", CountStationJunctions(Finer, Second, Slides), Finer * Params.HeadingsPerStation);
+			AITEST_EQUAL("... at as many slide parameters", Slides.Num(), Finer);
+			bool bEven = true;
+			for (int32 Index = 0; Index < Slides.Num(); ++Index)
+			{
+				bEven &= FMath::IsNearlyEqual(Slides[Index], static_cast<double>(Index) / (Finer - 1), LatticeTestRoundingSlack);
+			}
+
+			AITEST_TRUE("... evenly across the inset cross-section, its ends included", bEven);
+			AITEST_EQUAL("... and the second station, which the start has no edge to, as before", Second, NumSampled);
+			AITEST_EQUAL("no more than PositionsPerStation changes nothing", CountStationJunctions(Params.PositionsPerStation, Second, Slides), NumSampled);
+			AITEST_EQUAL("... nor fewer", CountStationJunctions(Params.PositionsPerStation - 2, Second, Slides), NumSampled);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeStartStationPositions
+		, "System.AI.NavDrivablePath.StationLattice.StartStationPositions");
+
+	struct FNavDrivablePathTest_StationLatticeFinerStartStationKeepsItsOwnPositions : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// Six positions where the station samples five would lie 0.2 apart and lose 0.25, 0.5 and 0.75, the middle one on the route included.
+			// The count is rounded up to k (N - 1) + 1, or to an odd one for a lone middle position, so every one of them stays.
+			struct FCase
+			{
+				int32 PositionsPerStation;
+				int32 StartStationPositions;
+				int32 ExpectedPositions;
+			};
+
+			const FCase Cases[] =
+			{
+				{ 5, 6, 9 },
+				{ 5, 9, 9 },
+				{ 5, 10, 13 },
+				{ 3, 4, 5 },
+				{ 3, 5, 5 },
+				{ 2, 3, 3 },
+				{ 1, 2, 3 },
+				{ 1, 3, 3 },
+			};
+
+			// The slide parameters the first station, which the start has an edge to, samples.
+			const auto GetFirstStationSlides = [](const int32 PositionsPerStation, const int32 StartStationPositions)
+			{
+				FNavDrivablePathPlanParams Params;
+				Params.MinTurnRadius = 400.f;
+				Params.PositionsPerStation = PositionsPerStation;
+				Params.StartStationPositions = StartStationPositions;
+				FStationLattice Lattice(Params);
+				Lattice.Reset(FDirectedLocation2D(FVector2D::ZeroVector, 0.), FDirectedLocation2D(FVector2D(3600., 0.), 0.), 3600.);
+				Lattice.AddStation(MakeLatticeTestStationAcross(1200.));
+				TArray<double> Slides;
+				for (const FJunction& Junction : Lattice.GetJunctions().RightChop(LatticeTestNumEndJunctions))
+				{
+					Slides.AddUnique(Junction.SlideParameter);
+				}
+
+				return Slides;
+			};
+
+			for (const FCase& Case : Cases)
+			{
+				const TArray<double> Own = GetFirstStationSlides(Case.PositionsPerStation, 0);
+				const TArray<double> Finer = GetFirstStationSlides(Case.PositionsPerStation, Case.StartStationPositions);
+				AITEST_INFO(FString::Printf(TEXT("%d positions per station, %d asked at the start's: %d sampled"), Case.PositionsPerStation
+					, Case.StartStationPositions, Finer.Num()));
+				AITEST_EQUAL("the station samples its own count without the setting", Own.Num(), Case.PositionsPerStation);
+				for (const double OwnSlide : Own)
+				{
+					const bool bKept = Finer.ContainsByPredicate([OwnSlide](const double Slide)
+					{
+						return FMath::IsNearlyEqual(Slide, OwnSlide, LatticeTestRoundingSlack);
+					});
+					AITEST_TRUE(*FString::Printf(TEXT("with the setting it keeps its own position at %.3f"), OwnSlide), bKept);
+				}
+
+				AITEST_EQUAL("... at the rounded-up count", Finer.Num(), Case.ExpectedPositions);
+			}
+
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeFinerStartStationKeepsItsOwnPositions
+		, "System.AI.NavDrivablePath.StationLattice.FinerStartStationKeepsItsOwnPositions");
+
 	struct FNavDrivablePathTest_StationLatticeShortcutPassStaysWithinItsScaleOfTheLeastChain : FAITestBase
 	{
 		virtual bool InstantTest() override
@@ -925,4 +1172,345 @@ namespace UE::NavDrivablePath::Test
 
 	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeShortcutPassStaysWithinItsScaleOfTheLeastChain
 		, "System.AI.NavDrivablePath.StationLattice.ShortcutPassStaysWithinItsScaleOfTheLeastChain");
+
+	struct FNavDrivablePathTest_StationLatticeWordTurnLimitsFailAChainThatStillLoopsAfterItsPasses : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// The search solves its words unbounded; the shortcut and refinement passes keep to the limits, and a chain left past them fails.
+			FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			Params.bSparseFirstAttempt = false;
+			FHandBuiltCase Bend(Params);
+			MakeHandBuiltBend(Bend);
+
+			FNavDrivablePathPlanStats OpenStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Open(Bend.FreeSpace, Params, OpenStats);
+			FJunctionChain OpenChain;
+			AITEST_TRUE("unbounded, the bend plans", Open.Plan(Bend.Route, Bend.Start, Bend.Goal, OpenChain) == EStationLatticePlanResult::Planned);
+			AITEST_EQUAL("... with no chain that still loops", OpenStats.NumWordLoopChains, 0);
+			AITEST_TRUE("... and no loop word named", !Open.GetLoopWordStart().IsSet() && Open.GetLoopWordTurn() == 0.);
+
+			FNavDrivablePathPlanParams Bounded = Params;
+			Bounded.MaxWordNetTurnInDegrees = LatticeTestMaxWordNetTurnInDegrees;
+			Bounded.MaxWordArcTurnInDegrees = LatticeTestMaxWordArcTurnInDegrees;
+			FNavDrivablePathPlanStats BoundedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Within(Bend.FreeSpace, Bounded, BoundedStats);
+			FJunctionChain BoundedChain;
+			AITEST_TRUE("within limits a car keeps to, the bend plans", Within.Plan(Bend.Route, Bend.Start, Bend.Goal, BoundedChain) == EStationLatticePlanResult::Planned);
+			AITEST_TRUE("... a chain of words between its junctions", !BoundedChain.Words.IsEmpty() && BoundedChain.Junctions.Num() == BoundedChain.Words.Num() + 1);
+			AITEST_TRUE("... every word within them", AreLatticeTestWordsWithinTurnLimits(BoundedChain, Bounded.GetWordTurnLimits()));
+			AITEST_EQUAL("... and no chain that still loops", BoundedStats.NumWordLoopChains, 0);
+
+			FNavDrivablePathPlanParams Tight = Params;
+			Tight.MaxWordNetTurnInDegrees = LatticeTestTightWordTurnInDegrees;
+			Tight.MaxWordArcTurnInDegrees = LatticeTestTightWordTurnInDegrees;
+			FNavDrivablePathPlanStats TightStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Past(Bend.FreeSpace, Tight, TightStats);
+			FJunctionChain TightChain;
+			AITEST_TRUE("words of at most 10 degrees cannot turn the bend: NoChain"
+				, Past.Plan(Bend.Route, Bend.Start, Bend.Goal, TightChain) == EStationLatticePlanResult::NoChain);
+			AITEST_TRUE("... with solves and time left", TightStats.NumAttemptSolves() < Tight.MaxSolves && !TightStats.bPlanTimeSpent);
+			AITEST_EQUAL("... the found chain counted as one that still loops", TightStats.NumWordLoopChains, 1);
+			AITEST_TRUE("... and returned empty", TightChain.Junctions.IsEmpty() && TightChain.Words.IsEmpty());
+			AITEST_FALSE("... naming no blocked place", Past.GetBlockedLocation().IsSet());
+			AITEST_TRUE("... but how far the search from the start got", Past.GetReachedLocation().IsSet() && Past.GetReachedLocation()->Location.X > Bend.Start.Location.X);
+			AITEST_TRUE("... and where the first word past the limits starts, at a sampled junction"
+				, Past.GetLoopWordStart().IsSet() && IsLatticeTestJunction(Past.GetLattice(), Past.GetLoopWordStart().GetValue()));
+			AITEST_TRUE("... that word turning past them", FMath::Abs(Past.GetLoopWordTurn()) > FMath::DegreesToRadians(static_cast<double>(LatticeTestTightWordTurnInDegrees)));
+
+			// The planner passes them on, its one attempt being this lattice's.
+			FPlanResult Result;
+			AITEST_FALSE("the planner fails the bend too", FPlanner().Plan(Bend.FreeSpace, Bend.Route, ToDirectedLocation(Bend.Start), ToDirectedLocation(Bend.Goal), Tight, Result));
+			AITEST_TRUE("... with ReachedLocation and no BlockedLocation", Result.ReachedLocation.IsSet() && !Result.BlockedLocation.IsSet());
+			AITEST_TRUE("... the chain counted", Result.Stats.NumWordLoopChains >= 1);
+			AITEST_TRUE("... and the loop word named, as the lattice's", Result.LoopWordStart.IsSet()
+				&& Result.LoopWordStart->Equals(Past.GetLoopWordStart().GetValue(), LatticeTestEqualityTolerance, LatticeTestEqualityTolerance)
+				&& FMath::IsNearlyEqual(Result.LoopWordTurn, Past.GetLoopWordTurn(), LatticeTestEqualityTolerance));
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeWordTurnLimitsFailAChainThatStillLoopsAfterItsPasses
+		, "System.AI.NavDrivablePath.StationLattice.WordTurnLimitsFailAChainThatStillLoopsAfterItsPasses");
+
+	struct FNavDrivablePathTest_StationLatticeDirectChainPastTheTurnLimitsFailsThoughALongerWordFits : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// A goal 16 m behind the start, facing across, in open space. Its shortest word turns 270 degrees the long way round; a longer one turns
+			// the 90 the goal needs the other way. The stations lie farther apart than the route is long, so the chain is the start-to-goal word
+			// alone, which neither pass can replace. The longer word fits, but it swings and turns more in total than the loop, so the chain fails.
+			FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			Params.bSparseFirstAttempt = false;
+			Params.StationSpacingInRadii = 10.f;
+			FHandBuiltCase Behind(Params);
+			AddRectangle(Behind.FreeSpace, -3000., -2000., 1500., 2000.);
+			Behind.Start = FDirectedLocation2D(FVector2D(0., 0.), 0.);
+			Behind.Goal = FDirectedLocation2D(FVector2D(-1600., 0.), -UE_DOUBLE_HALF_PI);
+			Behind.Route = { Behind.Start.Location, Behind.Goal.Location };
+
+			FNavDrivablePathPlanParams Bounded = Params;
+			Bounded.MaxWordNetTurnInDegrees = LatticeTestMaxWordNetTurnInDegrees;
+			Bounded.MaxWordArcTurnInDegrees = LatticeTestMaxWordArcTurnInDegrees;
+			const FWordTurnLimits Limits = Bounded.GetWordTurnLimits();
+			const Dubins::FWordSet Words(Behind.Start, Behind.Goal, Params.MinTurnRadius);
+			int32 FirstWithin = INDEX_NONE;
+			for (int32 Index = 0; Index < Words.NumWords() && FirstWithin == INDEX_NONE; ++Index)
+			{
+				FirstWithin = Words.IsWithinTurnLimits(Index, Limits) ? Index : INDEX_NONE;
+			}
+
+			AITEST_FALSE("the shortest word turns past the limits", Words.NumWords() == 0 || Words.IsWithinTurnLimits(0, Limits));
+			AITEST_TRUE("... and a longer one keeps to them", FirstWithin > 0);
+			const auto GetTotalTurn = [](const FArcPath& Path)
+			{
+				double TotalTurn = 0.;
+				for (const FArcPath::FPrimitive& Primitive : Path.Primitives)
+				{
+					TotalTurn += Primitive.Type == EArcPathPrimitive::Straight || Primitive.Radius <= 0. ? 0. : Primitive.Length / Primitive.Radius;
+				}
+
+				return TotalTurn;
+			};
+
+			FArcPath Loop;
+			Words.BuildPath(0, Loop);
+			FArcPath Swing;
+			AITEST_TRUE("... and fits", Dubins::FindFirstWordInside(Words, Behind.FreeSpace, Swing, Limits)
+				&& FMath::IsNearlyEqual(Swing.GetLength(), Words.GetLength(FirstWithin), LatticeTestEqualityTolerance));
+			AITEST_TRUE(*FString::Printf(TEXT("... yet turns more in total than the loop (%.0f against %.0f degrees)"), FMath::RadiansToDegrees(GetTotalTurn(Swing))
+				, FMath::RadiansToDegrees(GetTotalTurn(Loop))), GetTotalTurn(Swing) > GetTotalTurn(Loop));
+
+			FNavDrivablePathPlanStats OpenStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Open(Behind.FreeSpace, Params, OpenStats);
+			FJunctionChain OpenChain;
+			AITEST_TRUE("unbounded, the lattice plans", Open.Plan(Behind.Route, Behind.Start, Behind.Goal, OpenChain) == EStationLatticePlanResult::Planned);
+			AITEST_TRUE("... on no station: one word from the start to the goal", Open.GetLattice().GetStations().IsEmpty() && OpenChain.Words.Num() == 1);
+			AITEST_TRUE("... the shortest", FMath::IsNearlyEqual(OpenChain.Words[0].GetLength(), Words.GetLength(0), LatticeTestEqualityTolerance));
+
+			FNavDrivablePathPlanStats BoundedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Within(Behind.FreeSpace, Bounded, BoundedStats);
+			FJunctionChain BoundedChain;
+			AITEST_TRUE("within the limits the chain fails", Within.Plan(Behind.Route, Behind.Start, Behind.Goal, BoundedChain) == EStationLatticePlanResult::NoChain);
+			AITEST_EQUAL("... as one that still loops", BoundedStats.NumWordLoopChains, 1);
+			AITEST_TRUE("... its loop word the start's", Within.GetLoopWordStart().IsSet()
+				&& Within.GetLoopWordStart()->Equals(Behind.Start, LatticeTestRoundingSlack, LatticeTestRoundingSlack));
+			AITEST_TRUE("... with no chain", BoundedChain.Words.IsEmpty());
+			AITEST_EQUAL("... after the solves of the unbounded attempt alone", BoundedStats.NumAttemptSolves(), OpenStats.NumAttemptSolves());
+
+			// The loop's side walled off 6 m from the route, where the longer word still fits: unbounded, the search itself takes that word.
+			FHandBuiltCase Walled(Params);
+			AddRectangle(Walled.FreeSpace, -3000., -2000., 1500., 600.);
+			Walled.Start = Behind.Start;
+			Walled.Goal = Behind.Goal;
+			Walled.Route = Behind.Route;
+			FNavDrivablePathPlanStats WalledStats;
+			TStationLatticePlanner<FPolygonFreeSpace> WalledOpen(Walled.FreeSpace, Params, WalledStats);
+			FJunctionChain WalledChain;
+			AITEST_TRUE("walled off, the unbounded lattice plans the longer word"
+				, WalledOpen.Plan(Walled.Route, Walled.Start, Walled.Goal, WalledChain) == EStationLatticePlanResult::Planned
+				&& WalledChain.Words.Num() == 1
+				&& FMath::IsNearlyEqual(WalledChain.Words[0].GetLength(), Words.GetLength(FirstWithin), LatticeTestEqualityTolerance));
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeDirectChainPastTheTurnLimitsFailsThoughALongerWordFits
+		, "System.AI.NavDrivablePath.StationLattice.DirectChainPastTheTurnLimitsFailsThoughALongerWordFits");
+
+	struct FNavDrivablePathTest_StationLatticePausedSearchEndsWithTheChainOfAnUnpausedOne : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Bend(Params);
+			MakeHandBuiltBend(Bend);
+			FNavDrivablePathPlanStats WholeStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Whole(Bend.FreeSpace, Params, WholeStats);
+			FJunctionChain WholeChain;
+			AITEST_TRUE("unpaused, the bend plans", Whole.Plan(Bend.Route, Bend.Start, Bend.Goal, WholeChain) == EStationLatticePlanResult::Planned);
+			AITEST_FALSE("... and keeps no search", Whole.IsPaused());
+
+			// Paused after every solve: each call goes on where the last stopped.
+			FNavDrivablePathPlanStats PausedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Paused(Bend.FreeSpace, Params, PausedStats);
+			Paused.SetPause(1, 0.);
+			FJunctionChain PausedChain;
+			const EStationLatticePlanResult FirstResult = Paused.Plan(Bend.Route, Bend.Start, Bend.Goal, PausedChain);
+			AITEST_TRUE("paused after a solve, Plan returns Paused", FirstResult == EStationLatticePlanResult::Paused && Paused.IsPaused());
+			// Every call that pauses solved once: it looks before each pop, and one pop's solve may count its slope-corrected second solve.
+			int32 FewestPausedCallSolves = PausedStats.NumSolves;
+			int32 MostPausedCallSolves = PausedStats.NumSolves;
+			int32 Pauses = 0;
+			EStationLatticePlanResult PausedResult = FirstResult;
+			while (PausedResult == EStationLatticePlanResult::Paused && Pauses < LatticeTestMaxResumes)
+			{
+				++Pauses;
+				const int32 SolvesBefore = PausedStats.NumSolves;
+				PausedResult = Paused.Resume(PausedChain);
+				if (PausedResult == EStationLatticePlanResult::Paused)
+				{
+					FewestPausedCallSolves = FMath::Min(FewestPausedCallSolves, PausedStats.NumSolves - SolvesBefore);
+					MostPausedCallSolves = FMath::Max(MostPausedCallSolves, PausedStats.NumSolves - SolvesBefore);
+				}
+			}
+
+			AITEST_INFO(FString::Printf(TEXT("%d pauses over %d search solves, %d to %d per paused call"), Pauses, WholeStats.NumSolves
+				, FewestPausedCallSolves, MostPausedCallSolves));
+			AITEST_TRUE("each paused call kept to its one solve", FewestPausedCallSolves >= 1 && MostPausedCallSolves <= LatticeTestSolveOvershoot);
+			AITEST_TRUE("the resumed search plans", PausedResult == EStationLatticePlanResult::Planned && Pauses >= 2);
+			AITEST_FALSE("... keeping no search", Paused.IsPaused());
+			AITEST_TRUE("... the unpaused chain", AreLatticeTestChainsEqual(PausedChain, WholeChain));
+			AITEST_EQUAL("... after the same search solves", PausedStats.NumSolves, WholeStats.NumSolves);
+			FJunctionChain None;
+			AITEST_TRUE("Resume with no search paused: NoChain", Paused.Resume(None) == EStationLatticePlanResult::NoChain);
+
+			// Paused at a clock time long past: a call still advances some pops before it looks at the clock.
+			FNavDrivablePathPlanStats TimedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Timed(Bend.FreeSpace, Params, TimedStats);
+			Timed.SetPause(0, LatticeTestPastSeconds);
+			FJunctionChain TimedChain;
+			int32 TimedPauses = 0;
+			const EStationLatticePlanResult TimedResult = ResumeLatticeTestSearch(Timed, Timed.Plan(Bend.Route, Bend.Start, Bend.Goal, TimedChain), TimedChain, TimedPauses);
+			AITEST_TRUE("paused by a clock time long past, it pauses and plans the unpaused chain"
+				, TimedPauses >= 1 && TimedResult == EStationLatticePlanResult::Planned && AreLatticeTestChainsEqual(TimedChain, WholeChain));
+
+			// A blocked U-turn: paused, the search ends as it does unpaused, with the same solves and the same blocked place.
+			FHandBuiltCase Street(Params);
+			MakeHandBuiltNarrowUTurn(Street);
+			FNavDrivablePathPlanStats UTurnStats;
+			TStationLatticePlanner<FPolygonFreeSpace> UTurn(Street.FreeSpace, Params, UTurnStats);
+			FJunctionChain UTurnChain;
+			AITEST_TRUE("unpaused, the narrow U-turn finds no chain", UTurn.Plan(Street.Route, Street.Start, Street.Goal, UTurnChain) == EStationLatticePlanResult::NoChain);
+			FNavDrivablePathPlanStats PausedUTurnStats;
+			TStationLatticePlanner<FPolygonFreeSpace> PausedUTurn(Street.FreeSpace, Params, PausedUTurnStats);
+			PausedUTurn.SetPause(LatticeTestPlanTimeMinSolves, 0.);
+			int32 UTurnPauses = 0;
+			const EStationLatticePlanResult PausedUTurnResult = ResumeLatticeTestSearch(PausedUTurn
+				, PausedUTurn.Plan(Street.Route, Street.Start, Street.Goal, UTurnChain), UTurnChain, UTurnPauses);
+			AITEST_TRUE("paused, it ends the same", UTurnPauses >= 2 && PausedUTurnResult == EStationLatticePlanResult::NoChain);
+			AITEST_EQUAL("... after the same solves", PausedUTurnStats.NumSolves, UTurnStats.NumSolves);
+			AITEST_TRUE("... naming the same blocked place", PausedUTurn.GetBlockedLocation().IsSet() == UTurn.GetBlockedLocation().IsSet()
+				&& (!UTurn.GetBlockedLocation().IsSet() || PausedUTurn.GetBlockedLocation()->Equals(UTurn.GetBlockedLocation().GetValue(), LatticeTestRoundingSlack)));
+
+			// A paused search ended early fails as one out of solves: no chain and no block, but how far it got.
+			FNavDrivablePathPlanStats EndedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Ended(Bend.FreeSpace, Params, EndedStats);
+			Ended.SetPause(FMath::Max(WholeStats.NumSolves / 2, 1), 0.);
+			FJunctionChain EndedChain;
+			AITEST_TRUE("paused half way through the bend's search", Ended.Plan(Bend.Route, Bend.Start, Bend.Goal, EndedChain) == EStationLatticePlanResult::Paused);
+			Ended.EndPausedSearch();
+			AITEST_FALSE("ended, it keeps no search", Ended.IsPaused());
+			AITEST_FALSE("... names no blocked place", Ended.GetBlockedLocation().IsSet());
+			AITEST_TRUE("... but how far the search from the start got", Ended.GetReachedLocation().IsSet() && Ended.GetReachedLocation()->Location.X > Bend.Start.Location.X);
+			AITEST_TRUE("... and Resume has nothing to go on with", Ended.Resume(EndedChain) == EStationLatticePlanResult::NoChain);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticePausedSearchEndsWithTheChainOfAnUnpausedOne
+		, "System.AI.NavDrivablePath.StationLattice.PausedSearchEndsWithTheChainOfAnUnpausedOne");
+
+	struct FNavDrivablePathTest_StationLatticeSearchOutOfSolvesNamesHowFarItGot : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Bend(Params);
+			MakeHandBuiltBend(Bend);
+			FNavDrivablePathPlanStats WholeStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Whole(Bend.FreeSpace, Params, WholeStats);
+			FJunctionChain Chain;
+			AITEST_TRUE("with its budget the bend plans", Whole.Plan(Bend.Route, Bend.Start, Bend.Goal, Chain) == EStationLatticePlanResult::Planned);
+			AITEST_FALSE("... and a plan names no reached place", Whole.GetReachedLocation().IsSet());
+
+			// Half the solves its search spent: out of solves, nothing names a block, so the farthest junction the search from the start closed stands in.
+			FNavDrivablePathPlanParams Starved = Params;
+			Starved.MaxSolves = FMath::Max(WholeStats.NumSolves / 2, LatticeTestTinySolveBudget);
+			FNavDrivablePathPlanStats StarvedStats;
+			TStationLatticePlanner<FPolygonFreeSpace> Short(Bend.FreeSpace, Starved, StarvedStats);
+			AITEST_TRUE("with half its solves the bend finds no chain", Short.Plan(Bend.Route, Bend.Start, Bend.Goal, Chain) == EStationLatticePlanResult::NoChain);
+			AITEST_FALSE("... names no blocked place", Short.GetBlockedLocation().IsSet());
+			AITEST_TRUE("... but how far the search from the start got", Short.GetReachedLocation().IsSet());
+			AITEST_TRUE("... past the start, at a sampled junction", Short.GetReachedLocation()->Location.X > Bend.Start.Location.X
+				&& IsLatticeTestJunction(Short.GetLattice(), Short.GetReachedLocation().GetValue()));
+			AITEST_FALSE("... and no loop word", Short.GetLoopWordStart().IsSet());
+
+			// A failed search names the block it proved or, short of one, how far it got; never both.
+			FHandBuiltCase Street(Params);
+			MakeHandBuiltNarrowUTurn(Street);
+			FNavDrivablePathPlanStats UTurnStats;
+			TStationLatticePlanner<FPolygonFreeSpace> UTurn(Street.FreeSpace, Params, UTurnStats);
+			AITEST_TRUE("the narrow U-turn finds no chain", UTurn.Plan(Street.Route, Street.Start, Street.Goal, Chain) == EStationLatticePlanResult::NoChain);
+			AITEST_INFO(FString::Printf(TEXT("the narrow U-turn: %d solves, blocked place %d, reached place %d"), UTurnStats.NumSolves
+				, UTurn.GetBlockedLocation().IsSet() ? 1 : 0, UTurn.GetReachedLocation().IsSet() ? 1 : 0));
+			AITEST_TRUE("... it names one of the two places", UTurn.GetBlockedLocation().IsSet() != UTurn.GetReachedLocation().IsSet());
+
+			// The planner passes the reached place on, its one attempt being this lattice's.
+			FNavDrivablePathPlanParams StarvedDense = Starved;
+			StarvedDense.bSparseFirstAttempt = false;
+			FPlanResult Result;
+			AITEST_FALSE("the planner fails the starved bend", FPlanner().Plan(Bend.FreeSpace, Bend.Route, ToDirectedLocation(Bend.Start), ToDirectedLocation(Bend.Goal), StarvedDense, Result));
+			AITEST_TRUE("... with ReachedLocation and no BlockedLocation", Result.ReachedLocation.IsSet() && !Result.BlockedLocation.IsSet());
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticeSearchOutOfSolvesNamesHowFarItGot
+		, "System.AI.NavDrivablePath.StationLattice.SearchOutOfSolvesNamesHowFarItGot");
+
+	struct FNavDrivablePathTest_StationLatticePlanDeadlineEndsTheSearchOnceItsFloorOfSolvesIsSpent : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// The stats' clock: no deadline is never spent; a deadline long past is, and stays spent.
+			FNavDrivablePathPlanStats Clock;
+			AITEST_FALSE("no deadline: never spent", Clock.IsPastPlanDeadline() || Clock.bPlanTimeSpent);
+			Clock.PlanDeadlineSeconds = LatticeTestPastSeconds;
+			AITEST_TRUE("a deadline long past: spent", Clock.IsPastPlanDeadline() && Clock.bPlanTimeSpent);
+			Clock.PlanDeadlineSeconds = 0.;
+			AITEST_TRUE("... and latched", Clock.IsPastPlanDeadline());
+
+			// The params look at the clock only once the call spent its floor of solves.
+			FNavDrivablePathPlanParams Floored = MakeHandBuiltParams();
+			Floored.PlanTimeMinSolves = LatticeTestPlanTimeMinSolves;
+			FNavDrivablePathPlanStats Early;
+			Early.PlanDeadlineSeconds = LatticeTestPastSeconds;
+			AITEST_FALSE("under the floor, a deadline long past is not looked at", Floored.IsPlanTimeSpent(Early, LatticeTestPlanTimeMinSolves - 1) || Early.bPlanTimeSpent);
+			AITEST_TRUE("at the floor it is, and spent", Floored.IsPlanTimeSpent(Early, LatticeTestPlanTimeMinSolves) && Early.bPlanTimeSpent);
+
+			// A blocked U-turn's search, free, then with a deadline long past: it stops at its first look at the clock past the floor, naming no place.
+			FHandBuiltCase Street(Floored);
+			MakeHandBuiltNarrowUTurn(Street);
+			const FLatticeOutcome Free = RunLattice(Street.FreeSpace, Street.Route, Street.Start, Street.Goal, Floored);
+			AITEST_TRUE("free, the narrow U-turn searches past the floor and finds no chain"
+				, !Free.bPlanned && !Free.Stats.bPlanTimeSpent && Free.Stats.NumSolves > LatticeTestPlanTimeMinSolves + LatticeTestSolveOvershoot);
+			FNavDrivablePathPlanStats LateStats;
+			LateStats.PlanDeadlineSeconds = LatticeTestPastSeconds;
+			TStationLatticePlanner<FPolygonFreeSpace> Late(Street.FreeSpace, Floored, LateStats);
+			FJunctionChain Chain;
+			AITEST_TRUE("past its deadline: NoChain", Late.Plan(Street.Route, Street.Start, Street.Goal, Chain) == EStationLatticePlanResult::NoChain);
+			AITEST_TRUE("... its time spent", LateStats.bPlanTimeSpent);
+			AITEST_INFO(FString::Printf(TEXT("%d solves past the deadline, %d free"), LateStats.NumSolves, Free.Stats.NumSolves));
+			AITEST_TRUE("... after its floor of solves and no more than a solve past it"
+				, LateStats.NumSolves >= LatticeTestPlanTimeMinSolves && LateStats.NumSolves <= LatticeTestPlanTimeMinSolves + LatticeTestSolveOvershoot);
+			AITEST_FALSE("... naming no blocked place", Late.GetBlockedLocation().IsSet());
+			AITEST_FALSE("... and no emptied front, which only a search with time left proves", Late.GetEmptiedFront().IsSet());
+
+			// A floor above what the search spends never looks at the clock: the search runs whole.
+			FNavDrivablePathPlanParams HighFloor = Floored;
+			HighFloor.PlanTimeMinSolves = Free.Stats.NumAttemptSolves() + 1;
+			FNavDrivablePathPlanStats HighStats;
+			HighStats.PlanDeadlineSeconds = LatticeTestPastSeconds;
+			TStationLatticePlanner<FPolygonFreeSpace> Whole(Street.FreeSpace, HighFloor, HighStats);
+			AITEST_TRUE("a floor above the search's solves: it runs whole", Whole.Plan(Street.Route, Street.Start, Street.Goal, Chain) == EStationLatticePlanResult::NoChain
+				&& !HighStats.bPlanTimeSpent && HighStats.NumSolves == Free.Stats.NumSolves);
+			AITEST_TRUE("... naming the free search's blocked place", Free.BlockedLocation.IsSet() && Whole.GetBlockedLocation().IsSet()
+				&& Whole.GetBlockedLocation()->Equals(Free.BlockedLocation.GetValue(), LatticeTestRoundingSlack));
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_StationLatticePlanDeadlineEndsTheSearchOnceItsFloorOfSolvesIsSpent
+		, "System.AI.NavDrivablePath.StationLattice.PlanDeadlineEndsTheSearchOnceItsFloorOfSolvesIsSpent");
 }

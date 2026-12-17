@@ -4,12 +4,15 @@
 #include "AITestsCommon.h"
 #include "Containers/Array.h"
 #include "Containers/ContainerAllocationPolicies.h"
+#include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector2D.h"
 #include "NavDrivablePathArcPath.h"
 #include "NavDrivablePathDubins.h"
 #include "NavDrivablePathFreeSpace.h"
+#include "NavDrivablePathPlanarGeometry.h"
 #include "NavDrivablePathTestsCommon.h"
+#include "NavDrivablePathTypes.h"
 
 namespace UE::NavDrivablePath::Test
 {
@@ -42,6 +45,37 @@ namespace UE::NavDrivablePath::Test
 
 		/** Share of the arc length the polyline at DubinsChordTolerance keeps at least. */
 		constexpr double DubinsMinChordLengthFraction = 0.99;
+
+		/** Random pairs the turn-limit sweep solves, each searched in the open box too. */
+		constexpr int32 DubinsNumTurnLimitPairs = 500;
+
+		/** Words the turn-limit sweep must have checked. */
+		constexpr int32 DubinsMinTurnLimitWords = 1000;
+
+		/** Turn limits the turn-limit tests set, in degrees: no loop, and the arc of a U-turn narrower than the circle. */
+		constexpr float DubinsTestMaxNetTurnInDegrees = 225.f;
+		constexpr float DubinsTestMaxArcTurnInDegrees = 270.f;
+
+		/** Half extent of the open box the turn-limit sweep searches in, which holds every word of the sweep's pairs. */
+		constexpr double DubinsOpenBoxHalfExtent = 100.;
+
+		/** Net turn and largest arc of Path in radians, the net positive where the heading increases, a right turn in world space. */
+		void GetDubinsTestPathTurns(const FArcPath& Path, double& OutNetTurn, double& OutLargestArcTurn)
+		{
+			OutNetTurn = 0.;
+			OutLargestArcTurn = 0.;
+			for (const FArcPath::FPrimitive& Primitive : Path.Primitives)
+			{
+				if (Primitive.Type == EArcPathPrimitive::Straight || Primitive.Radius <= 0.)
+				{
+					continue;
+				}
+
+				const double ArcTurn = Primitive.Length / Primitive.Radius;
+				OutNetTurn += Primitive.Type == EArcPathPrimitive::TurnRight ? ArcTurn : -ArcTurn;
+				OutLargestArcTurn = FMath::Max(OutLargestArcTurn, ArcTurn);
+			}
+		}
 
 		FDirectedLocation2D DrawSampleState(FDeterministicRandom& InOutRandom)
 		{
@@ -219,4 +253,104 @@ namespace UE::NavDrivablePath::Test
 
 	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_DubinsShortestPathInsideFallsBackToALongerWord
 		, "System.AI.NavDrivablePath.Dubins.ShortestPathInsideFallsBackToALongerWord");
+
+	/**
+	 * A word's net turn and largest arc are its built path's, the net positive to the right as EArcPathPrimitive::TurnRight turns, and the
+	 * turn limits pass exactly the words within both; the search inside a free space skips the others.
+	 */
+	struct FNavDrivablePathTest_DubinsTurnLimitsPassOnlyTheWordsWithinThem : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FNavDrivablePathPlanParams Off;
+			const FWordTurnLimits Unbounded = Off.GetWordTurnLimits();
+			AITEST_TRUE("the limits are off by default", Off.MaxWordNetTurnInDegrees == 0.f && Off.MaxWordArcTurnInDegrees == 0.f);
+			AITEST_TRUE("... and then bound nothing", Unbounded.MaxNetTurn == TNumericLimits<double>::Max() && Unbounded.MaxArcTurn == TNumericLimits<double>::Max());
+			FNavDrivablePathPlanParams Params;
+			Params.MaxWordNetTurnInDegrees = DubinsTestMaxNetTurnInDegrees;
+			Params.MaxWordArcTurnInDegrees = DubinsTestMaxArcTurnInDegrees;
+			const FWordTurnLimits Limits = Params.GetWordTurnLimits();
+			AITEST_TRUE("the settings come in radians"
+				, FMath::IsNearlyEqual(Limits.MaxNetTurn, FMath::DegreesToRadians(static_cast<double>(DubinsTestMaxNetTurnInDegrees)), DubinsFineTolerance)
+					&& FMath::IsNearlyEqual(Limits.MaxArcTurn, FMath::DegreesToRadians(static_cast<double>(DubinsTestMaxArcTurnInDegrees)), DubinsFineTolerance));
+			AITEST_TRUE("... which bound the words, as the defaults do not", Limits.IsBounded() && !Unbounded.IsBounded());
+
+			FPolygonFreeSpace Open(DubinsOpenBoxHalfExtent, DubinsBoxContainmentTolerance);
+			AddRectangle(Open, -DubinsOpenBoxHalfExtent, -DubinsOpenBoxHalfExtent, DubinsOpenBoxHalfExtent, DubinsOpenBoxHalfExtent);
+			constexpr uint32 Seed = 11;
+			FDeterministicRandom Random(Seed);
+			int32 NumChecked = 0;
+			int32 NumPastTheLimits = 0;
+			FArcPath Path;
+			FArcPath Found;
+			for (int32 Pair = 0; Pair < DubinsNumTurnLimitPairs; ++Pair)
+			{
+				const FDirectedLocation2D From = DrawSampleState(Random);
+				const FDirectedLocation2D To = DrawSampleState(Random);
+				const double Radius = DrawSampleRadius(Random);
+				const Dubins::FWordSet Words(From, To, Radius);
+				const double HeadingChange = Planar::WrapToPi(To.GetHeadingInRadians() - From.GetHeadingInRadians());
+				AITEST_TRUE("the least turn is the heading change the pair needs, at most a half turn"
+					, FMath::IsNearlyEqual(Words.GetLeastTurn(), FMath::Abs(HeadingChange), DubinsCoarseTolerance));
+				int32 FirstWithin = INDEX_NONE;
+				for (int32 Index = 0; Index < Words.NumWords(); ++Index)
+				{
+					Words.BuildPath(Index, Path);
+					double NetTurn = 0.;
+					double LargestArcTurn = 0.;
+					GetDubinsTestPathTurns(Path, NetTurn, LargestArcTurn);
+					AITEST_TRUE("the net turn is the built path's, positive to the right", FMath::IsNearlyEqual(Words.GetNetTurn(Index), NetTurn, DubinsCoarseTolerance));
+					AITEST_TRUE("... the heading change the pair needs, give or take whole turns"
+						, FMath::IsNearlyZero(Planar::WrapToPi(NetTurn - HeadingChange), DubinsCoarseTolerance));
+					AITEST_TRUE("the largest arc is the built path's", FMath::IsNearlyEqual(Words.GetLargestArcTurn(Index), LargestArcTurn, DubinsCoarseTolerance));
+					const bool bWithin = FMath::Abs(Words.GetNetTurn(Index)) <= Limits.MaxNetTurn && Words.GetLargestArcTurn(Index) <= Limits.MaxArcTurn;
+					AITEST_TRUE("the limits pass a word within both, and no other", Words.IsWithinTurnLimits(Index, Limits) == bWithin);
+					AITEST_TRUE("unbounded limits pass every word", Words.IsWithinTurnLimits(Index, Unbounded));
+					NumPastTheLimits += bWithin ? 0 : 1;
+					if (bWithin && FirstWithin == INDEX_NONE)
+					{
+						FirstWithin = Index;
+					}
+
+					++NumChecked;
+				}
+
+				// Every word fits the open box, so the search returns the first word within the limits, and none when all turn past them.
+				const bool bFound = Dubins::FindFirstWordInside(Words, Open, Found, Limits);
+				AITEST_TRUE("the bounded search finds a word when one is within the limits", bFound == (FirstWithin != INDEX_NONE));
+				AITEST_TRUE("... the shortest of them", !bFound || FMath::IsNearlyEqual(Found.GetLength(), Words.GetLength(FirstWithin), DubinsFineTolerance));
+			}
+
+			AITEST_TRUE("enough words existed to mean anything", NumChecked > DubinsMinTurnLimitWords);
+			AITEST_TRUE("some turned past the limits", NumPastTheLimits > 0);
+
+			// A pair whose ends need 75 degrees one way, too close for any word to turn the short way: the shortest word turns 285 the other way.
+			constexpr double JoinRadius = 358.8;
+			const Dubins::FWordSet Join(FDirectedLocation2D(FVector2D(0., 0.), FMath::DegreesToRadians(-129.2))
+				, FDirectedLocation2D(FVector2D(-225., 153.), FMath::DegreesToRadians(-54.1)), JoinRadius);
+			AITEST_TRUE("the join pair has words", Join.NumWords() > 0);
+			AITEST_TRUE("... it needs 75 degrees, a right turn", FMath::IsNearlyEqual(FMath::RadiansToDegrees(Join.GetLeastTurn()), 75.1, 0.5));
+			AITEST_TRUE("... its shortest word turns 285 to the left", FMath::IsNearlyEqual(FMath::RadiansToDegrees(Join.GetNetTurn(0)), -284.9, 1.));
+			int32 NumJoinWithin = 0;
+			for (int32 Index = 0; Index < Join.NumWords(); ++Index)
+			{
+				NumJoinWithin += Join.IsWithinTurnLimits(Index, Limits) ? 1 : 0;
+			}
+
+			AITEST_EQUAL("... and no word of it is within the limits", NumJoinWithin, 0);
+			FPolygonFreeSpace Wide(JoinRadius * 10., DubinsBoxContainmentTolerance);
+			AddRectangle(Wide, -JoinRadius * 10., -JoinRadius * 10., JoinRadius * 10., JoinRadius * 10.);
+			AITEST_TRUE("unbounded, the search takes the long way round", Dubins::FindFirstWordInside(Join, Wide, Found));
+			AITEST_FALSE("bounded, it finds no word", Dubins::FindFirstWordInside(Join, Wide, Found, Limits));
+			AITEST_FALSE("... nor does the shortest-path search", Dubins::SolveShortestPathInside(Join.GetFrom(), Join.GetTo(), JoinRadius, Wide, Found, Limits));
+
+			// A U-turn narrower than the circle sweeps about 263 degrees in its middle arc, which the arc limit keeps.
+			const Dubins::FWordSet Omega(FDirectedLocation2D(FVector2D(0., 0.), 0.), FDirectedLocation2D(FVector2D(0., 400.), UE_DOUBLE_PI), 400.);
+			AITEST_TRUE("a narrow U-turn's shortest word is within the limits", Omega.NumWords() > 0 && Omega.IsWithinTurnLimits(0, Limits));
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_DubinsTurnLimitsPassOnlyTheWordsWithinThem
+		, "System.AI.NavDrivablePath.Dubins.TurnLimitsPassOnlyTheWordsWithinThem");
 }

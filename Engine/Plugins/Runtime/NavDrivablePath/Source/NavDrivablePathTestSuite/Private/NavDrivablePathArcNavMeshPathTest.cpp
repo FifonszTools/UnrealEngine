@@ -11,6 +11,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Set.h"
+#include "Containers/UnrealString.h"
 #include "Engine/World.h"
 #include "Math/NumericLimits.h"
 #include "NavDrivablePathArcNavMeshPath.h"
@@ -337,6 +338,74 @@ namespace UE::NavDrivablePath::Test
 
 	IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FNavDrivablePathTest_PathRetriesThroughTheHairpin
 		, "System.AI.NavDrivablePath.Path.RetriesThroughTheHairpin"
+		, EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
+
+	/** One call's solve and time budgets cover its corridor retries: once either is spent, the hairpin's detour is never searched. */
+	struct FNavDrivablePathTest_PathCallBudgetsEndTheCorridorRetries : FAITestBase
+	{
+		/** A call time far below what the first corridor's attempts take, in milliseconds. */
+		static constexpr float TinyPlanMilliseconds = 1.e-6f;
+
+		virtual bool InstantTest() override
+		{
+			FTestRecastWorld World(MakeWorldMap(Maps::MakeHairpinTrap()));
+			AITEST_TRUE("the navmesh world builds", World.Setup(GetTestRunner()));
+			// Searches and plans the hairpin's path with Params; bOutSearched is false when the corridor search itself failed.
+			const auto PlanHairpin = [&World](const FNavDrivablePathPlanParams& Params, bool& bOutSearched, FPlanResult& OutResult, FPlanDebugGeometry& OutDebug)
+			{
+				FPathFindingResult Result;
+				const FArcNavMeshPathSharedPtr Path = FindMapArcPath(World, Params, Result);
+				bOutSearched = Result.IsSuccessful() && Path.IsValid();
+				const bool bPlanned = bOutSearched && Path->PlanArcPath(&OutDebug);
+				OutResult = bOutSearched ? Path->GetPlanResult() : FPlanResult();
+				return bPlanned;
+			};
+
+			bool bSearched = false;
+			FPlanResult Free;
+			FPlanDebugGeometry FreeDebug;
+			AITEST_TRUE("unbudgeted, the hairpin plans", PlanHairpin(MakeWorldParams(), bSearched, Free, FreeDebug));
+			AITEST_TRUE("... on a retried corridor", Free.Stats.NumRetries >= 1);
+
+			FNavDrivablePathPlanParams FirstOnly = MakeWorldParams();
+			FirstOnly.MaxRetries = 0;
+			FPlanResult First;
+			FPlanDebugGeometry FirstDebug;
+			AITEST_FALSE("the first corridor alone does not plan", PlanHairpin(FirstOnly, bSearched, First, FirstDebug));
+			AITEST_TRUE("... the search having found it", bSearched);
+			const int32 FirstSolves = First.Stats.NumFailedAttemptSolves;
+			AITEST_INFO(FString::Printf(TEXT("the first corridor's attempts spend %d solves, the planned call %d"), FirstSolves, Free.Stats.NumPlanSolves()));
+			AITEST_TRUE("... its attempts spending solves", FirstSolves >= 1);
+
+			// A budget the first corridor spends: no retry runs.
+			FNavDrivablePathPlanParams Budgeted = MakeWorldParams();
+			Budgeted.MaxPlanSolves = FirstSolves;
+			FPlanResult BudgetedResult;
+			FPlanDebugGeometry BudgetedDebug;
+			AITEST_FALSE("a budget the first corridor spends: no plan", PlanHairpin(Budgeted, bSearched, BudgetedResult, BudgetedDebug));
+			AITEST_TRUE("... no retry searched", BudgetedResult.Stats.NumRetries == 0 && BudgetedDebug.RejectedCorridors.Num() == 1);
+			Budgeted.MaxPlanSolves = Free.Stats.NumPlanSolves() + 1;
+			AITEST_TRUE("a budget above the planned call's solves plans as unbudgeted", PlanHairpin(Budgeted, bSearched, BudgetedResult, BudgetedDebug)
+				&& BudgetedResult.Stats.NumRetries == Free.Stats.NumRetries && BudgetedResult.Stats.Stage == Free.Stats.Stage);
+
+			// A call time below a solve's, with no floor of solves: the first corridor's attempts end it, and no retry runs.
+			FNavDrivablePathPlanParams Timed = MakeWorldParams();
+			Timed.MaxPlanMilliseconds = TinyPlanMilliseconds;
+			FPlanResult TimedResult;
+			FPlanDebugGeometry TimedDebug;
+			AITEST_FALSE("a call time below a solve's: no plan", PlanHairpin(Timed, bSearched, TimedResult, TimedDebug));
+			AITEST_TRUE("... its time spent", TimedResult.Stats.bPlanTimeSpent);
+			AITEST_TRUE("... no retry searched", TimedResult.Stats.NumRetries == 0 && TimedDebug.RejectedCorridors.Num() == 1);
+			// A floor above the planned call's solves never looks at the clock, so the call plans as unbudgeted.
+			Timed.PlanTimeMinSolves = Free.Stats.NumPlanSolves() + 1;
+			AITEST_TRUE("a floor above the call's solves plans as unbudgeted", PlanHairpin(Timed, bSearched, TimedResult, TimedDebug)
+				&& TimedResult.Stats.NumRetries == Free.Stats.NumRetries && !TimedResult.Stats.bPlanTimeSpent);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FNavDrivablePathTest_PathCallBudgetsEndTheCorridorRetries
+		, "System.AI.NavDrivablePath.Path.CallBudgetsEndTheCorridorRetries"
 		, EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
 
 	/** A second search on the same instance, as a repath runs one, refills the string-pulled points and leaves the plan pending. */

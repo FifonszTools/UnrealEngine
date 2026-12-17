@@ -80,6 +80,18 @@ namespace UE::NavDrivablePath
 			 */
 			UE_API void BuildPath(int32 Index, FArcPath& OutPath) const;
 
+			/**
+			 * Signed heading change of word Index in radians, positive where the heading increases (L): a right turn in world space, as the built
+			 * path's EArcPathPrimitive::TurnRight and TStationLatticePlanner::GetLoopWordTurn count it.
+			 */
+			UE_API double GetNetTurn(int32 Index) const;
+
+			/** Sweep of word Index's largest arc, in radians. */
+			UE_API double GetLargestArcTurn(int32 Index) const;
+
+			/** False when word Index turns past either of Limits: net, or in any one arc. */
+			UE_API bool IsWithinTurnLimits(int32 Index, const FWordTurnLimits& Limits) const;
+
 			const FDirectedLocation2D& GetFrom() const
 			{
 				return From;
@@ -95,6 +107,9 @@ namespace UE::NavDrivablePath
 				return Radius;
 			}
 
+			/** The least heading change from From to To, from 0 to pi radians: what a word's net turn is measured against. */
+			UE_API double GetLeastTurn() const;
+
 		private:
 			FNormalizedWord Words[MaxWords];
 			int32 Num = 0;
@@ -103,12 +118,21 @@ namespace UE::NavDrivablePath
 			double Radius = 0.;
 		};
 
-		/** Builds the words in order into OutPath until FreeSpace.IsArcPathInside accepts one; false when none does, OutPath then scratch. */
+		/**
+		 * Builds the words in order into OutPath until FreeSpace.IsArcPathInside accepts one, skipping a word past TurnLimits; false when none
+		 * does, OutPath then scratch.
+		 */
 		template <typename FreeSpaceType>
-		bool FindFirstWordInside(const FWordSet& Words, const FreeSpaceType& FreeSpace, FArcPath& OutPath)
+		bool FindFirstWordInside(const FWordSet& Words, const FreeSpaceType& FreeSpace, FArcPath& OutPath, const FWordTurnLimits& TurnLimits = FWordTurnLimits())
 		{
+			const bool bBounded = TurnLimits.IsBounded();
 			for (int32 Index = 0; Index < Words.NumWords(); ++Index)
 			{
+				if (bBounded && !Words.IsWithinTurnLimits(Index, TurnLimits))
+				{
+					continue;
+				}
+
 				Words.BuildPath(Index, OutPath);
 				if (FreeSpace.IsArcPathInside(OutPath))
 				{
@@ -119,15 +143,19 @@ namespace UE::NavDrivablePath
 			return false;
 		}
 
-		/** Shortest word that FreeSpace.IsArcPathInside accepts, words tried shortest first; false when none does, OutPath then scratch. */
+		/**
+		 * Shortest word within TurnLimits that FreeSpace.IsArcPathInside accepts, words tried shortest first; false when none does, OutPath then
+		 * scratch.
+		 */
 		template <typename FreeSpaceType>
 		bool SolveShortestPathInside(const FDirectedLocation2D& From
 			, const FDirectedLocation2D& To
 			, const double Radius
 			, const FreeSpaceType& FreeSpace
-			, FArcPath& OutPath)
+			, FArcPath& OutPath
+			, const FWordTurnLimits& TurnLimits = FWordTurnLimits())
 		{
-			return FindFirstWordInside(FWordSet(From, To, Radius), FreeSpace, OutPath);
+			return FindFirstWordInside(FWordSet(From, To, Radius), FreeSpace, OutPath, TurnLimits);
 		}
 	}
 }

@@ -327,4 +327,158 @@ namespace UE::NavDrivablePath::Test
 
 	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_CornerArcPlannerPresetMapResultsKeepTheRadiusAndStayOnTheMesh
 		, "System.AI.NavDrivablePath.CornerArcPlanner.PresetMapResultsKeepTheRadiusAndStayOnTheMesh");
+
+	/** A start facing away from a straight route: its circle turns about a half turn either way, which a net or arc limit below that forbids. */
+	struct FNavDrivablePathTest_CornerArcPlannerWordTurnLimitsFailAStartCircleThatTurnsPastThem : FAITestBase
+	{
+		/** Limits below and above the half turn the start circle sweeps, in degrees. */
+		static constexpr float BelowTheTurnInDegrees = 90.f;
+		static constexpr float AboveTheTurnInDegrees = 200.f;
+
+		virtual bool InstantTest() override
+		{
+			FNavDrivablePathPlanParams Params = MakeCornerArcParams(Maps::TurnRadiusInCells);
+			FPolygonFreeSpace FreeSpace(Params);
+			AddRectangle(FreeSpace, 0., 0., 100., 40.);
+			const FVector2D Route[] = { FVector2D(30., 20.), FVector2D(90., 20.) };
+			const FDirectedLocation2D Start(Route[0], UE_DOUBLE_PI);
+			const FDirectedLocation2D Goal(Route[1], 0.);
+			FArcPath Path;
+			FCornerArcPlanner Open(FreeSpace, Params);
+			AITEST_TRUE("unbounded, the turnaround plans", Open.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... from the start to the goal, inside the free space", IsContinuous(Path, Start, Goal) && FreeSpace.IsArcPathInside(Path));
+			AITEST_TRUE("... its start circle turning about a half turn", Path.GetLargestHeadingExcursion() > UE_DOUBLE_HALF_PI
+				&& Path.GetLargestHeadingExcursion() < FMath::DegreesToRadians(static_cast<double>(AboveTheTurnInDegrees)));
+			AITEST_EQUAL("... with no loop failure", Open.GetStats().NumLoopFailures, 0);
+
+			Params.MaxWordNetTurnInDegrees = BelowTheTurnInDegrees;
+			FCornerArcPlanner Below(FreeSpace, Params);
+			AITEST_FALSE("a limit below the half turn: no chain", Below.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... every chain failed as a loop", Below.GetStats().NumLoopFailures > 0 && Below.GetStats().NumContainmentFailures == 0);
+
+			Params.MaxWordNetTurnInDegrees = AboveTheTurnInDegrees;
+			FCornerArcPlanner Above(FreeSpace, Params);
+			AITEST_TRUE("a limit above it: the turnaround plans", Above.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... turning no more than it", Path.GetLargestHeadingExcursion() <= FMath::DegreesToRadians(static_cast<double>(AboveTheTurnInDegrees)));
+
+			// The start circle is one arc, so the arc limit bounds it too.
+			Params.MaxWordNetTurnInDegrees = 0.f;
+			Params.MaxWordArcTurnInDegrees = BelowTheTurnInDegrees;
+			FCornerArcPlanner ArcBelow(FreeSpace, Params);
+			AITEST_FALSE("an arc limit below the half turn: no chain either", ArcBelow.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... every chain failed as a loop", ArcBelow.GetStats().NumLoopFailures > 0 && ArcBelow.GetStats().NumContainmentFailures == 0);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_CornerArcPlannerWordTurnLimitsFailAStartCircleThatTurnsPastThem
+		, "System.AI.NavDrivablePath.CornerArcPlanner.WordTurnLimitsFailAStartCircleThatTurnsPastThem");
+
+	/**
+	 * An L with legs of two radii, the start and goal on them: the end circles' tangents to the corner circle tilt, so even the short way
+	 * round each sweeps about 17 degrees at the radius, and about 10 once the corner shrinks to three quarters of it.
+	 */
+	struct FNavDrivablePathTest_CornerArcPlannerEndCircleLoopShrinksTheCornerNextToIt : FAITestBase
+	{
+		/** A limit between the two sweeps, in degrees. */
+		static constexpr float EndCircleLimitInDegrees = 15.f;
+
+		virtual bool InstantTest() override
+		{
+			FNavDrivablePathPlanParams Params = MakeCornerArcParams(Maps::TurnRadiusInCells, CornerArcHalfRadiusFraction);
+			FPolygonFreeSpace FreeSpace(Params);
+			AddRectangle(FreeSpace, 0., 0., 100., 60.);
+			const FVector2D Route[] = { FVector2D(38., 30.), FVector2D(50., 30.), FVector2D(50., 42.) };
+			const FDirectedLocation2D Start(Route[0], 0.);
+			const FDirectedLocation2D Goal(Route[2], UE_DOUBLE_HALF_PI);
+			FArcPath Path;
+			FCornerArcPlanner Open(FreeSpace, Params);
+			AITEST_TRUE("unbounded, the L plans", Open.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... in one round, with no loop", Open.GetStats().NumRounds == 1 && Open.GetStats().NumLoopFailures == 0);
+
+			Params.MaxWordNetTurnInDegrees = EndCircleLimitInDegrees;
+			FCornerArcPlanner Bounded(FreeSpace, Params);
+			AITEST_TRUE("with the limit between the sweeps, it plans", Bounded.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... from the start to the goal, inside the free space", IsContinuous(Path, Start, Goal) && FreeSpace.IsArcPathInside(Path));
+			const FCornerArcPlanner::FStats& Stats = Bounded.GetStats();
+			AITEST_TRUE("... after a round whose every chain looped at an end circle", Stats.NumRounds == 2 && Stats.NumLoopFailures >= 4
+				&& Stats.NumContainmentFailures == 0 && Stats.NumJoinFailures == 0);
+			AITEST_TRUE("... on the shrunk corner", GetMinArcRadius(Path) < Maps::TurnRadiusInCells);
+			AITEST_FALSE("... with primitives", Path.Primitives.IsEmpty());
+			const double Limit = FMath::DegreesToRadians(static_cast<double>(EndCircleLimitInDegrees));
+			for (const FArcPath::FPrimitive* const End : { &Path.Primitives[0], &Path.Primitives.Last() })
+			{
+				AITEST_TRUE("... each end arc within the limit", End->Type == EArcPathPrimitive::Straight || End->Length / End->Radius <= Limit + RadiusTolerance);
+			}
+
+			// With shrinking off the corner is at the floor already, which ends the run.
+			Params.CornerArcMinRadiusFraction = 1.f;
+			FCornerArcPlanner Unshrunk(FreeSpace, Params);
+			AITEST_FALSE("with shrinking off, no chain", Unshrunk.Plan(Route, Start, Goal, Path));
+			AITEST_EQUAL("... the corner at the radius floor", Unshrunk.GetStats().NumRadiusFloorFailures, 1);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_CornerArcPlannerEndCircleLoopShrinksTheCornerNextToIt
+		, "System.AI.NavDrivablePath.CornerArcPlanner.EndCircleLoopShrinksTheCornerNextToIt");
+
+	/**
+	 * The same L with a first leg of six radii: the start circle's tangent to the corner circle barely tilts, so the start sweeps about
+	 * 3 degrees, while the goal circle still sweeps about 17 at the radius and about 10 once the corner shrinks. Only the goal circle fails.
+	 */
+	struct FNavDrivablePathTest_CornerArcPlannerGoalCircleLoopShrinksTheCornerBeforeIt : FAITestBase
+	{
+		/** A limit between the goal circle's two sweeps and above the start circle's, in degrees. */
+		static constexpr float EndCircleLimitInDegrees = 15.f;
+
+		virtual bool InstantTest() override
+		{
+			FNavDrivablePathPlanParams Params = MakeCornerArcParams(Maps::TurnRadiusInCells, CornerArcHalfRadiusFraction);
+			FPolygonFreeSpace FreeSpace(Params);
+			AddRectangle(FreeSpace, 0., 0., 100., 60.);
+			const FVector2D Route[] = { FVector2D(14., 30.), FVector2D(50., 30.), FVector2D(50., 42.) };
+			const FDirectedLocation2D Start(Route[0], 0.);
+			const FDirectedLocation2D Goal(Route[2], UE_DOUBLE_HALF_PI);
+			const double Limit = FMath::DegreesToRadians(static_cast<double>(EndCircleLimitInDegrees));
+			const auto GetSweep = [](const FArcPath::FPrimitive& Primitive)
+			{
+				return Primitive.Type == EArcPathPrimitive::Straight ? 0. : Primitive.Length / Primitive.Radius;
+			};
+
+			FArcPath Path;
+			FCornerArcPlanner Open(FreeSpace, Params);
+			AITEST_TRUE("unbounded, the L plans", Open.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... in one round, with no loop", Open.GetStats().NumRounds == 1 && Open.GetStats().NumLoopFailures == 0);
+			AITEST_FALSE("... with primitives", Path.Primitives.IsEmpty());
+			AITEST_INFO(FString::Printf(TEXT("unbounded: the start arc sweeps %.2f degrees, the goal arc %.2f")
+				, FMath::RadiansToDegrees(GetSweep(Path.Primitives[0])), FMath::RadiansToDegrees(GetSweep(Path.Primitives.Last()))));
+			AITEST_TRUE("... its start arc within the limit and its goal arc past it", GetSweep(Path.Primitives[0]) <= Limit
+				&& GetSweep(Path.Primitives.Last()) > Limit);
+
+			Params.MaxWordNetTurnInDegrees = EndCircleLimitInDegrees;
+			FCornerArcPlanner Bounded(FreeSpace, Params);
+			AITEST_TRUE("with the limit between the goal circle's sweeps, it plans", Bounded.Plan(Route, Start, Goal, Path));
+			AITEST_TRUE("... from the start to the goal, inside the free space", IsContinuous(Path, Start, Goal) && FreeSpace.IsArcPathInside(Path));
+			const FCornerArcPlanner::FStats& Stats = Bounded.GetStats();
+			AITEST_TRUE("... after a round whose every chain looped at an end circle", Stats.NumRounds == 2 && Stats.NumLoopFailures >= 4
+				&& Stats.NumContainmentFailures == 0 && Stats.NumJoinFailures == 0);
+			AITEST_TRUE("... on the shrunk corner", GetMinArcRadius(Path) < Maps::TurnRadiusInCells);
+			AITEST_FALSE("... with primitives", Path.Primitives.IsEmpty());
+			for (const FArcPath::FPrimitive* const End : { &Path.Primitives[0], &Path.Primitives.Last() })
+			{
+				AITEST_TRUE("... each end arc within the limit", GetSweep(*End) <= Limit + RadiusTolerance);
+			}
+
+			// With shrinking off the corner is at the floor already, which ends the run.
+			Params.CornerArcMinRadiusFraction = 1.f;
+			FCornerArcPlanner Unshrunk(FreeSpace, Params);
+			AITEST_FALSE("with shrinking off, no chain", Unshrunk.Plan(Route, Start, Goal, Path));
+			AITEST_EQUAL("... the corner at the radius floor", Unshrunk.GetStats().NumRadiusFloorFailures, 1);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_CornerArcPlannerGoalCircleLoopShrinksTheCornerBeforeIt
+		, "System.AI.NavDrivablePath.CornerArcPlanner.GoalCircleLoopShrinksTheCornerBeforeIt");
 }

@@ -8,10 +8,12 @@
 #include "Containers/UnrealString.h"
 #include "Logging/LogVerbosity.h"
 #include "Math/Box2D.h"
+#include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector.h"
 #include "Math/Vector2D.h"
 #include "Misc/Optional.h"
+#include "NavDrivablePathArcPath.h"
 #include "NavDrivablePathFreeSpace.h"
 #include "NavDrivablePathPlanarGeometry.h"
 #include "NavDrivablePathPlanner.h"
@@ -43,6 +45,63 @@ namespace UE::NavDrivablePath::Test
 		/** Columns and rows of the doorway hairpin map, which is shallower than the preset maps. */
 		constexpr int32 DoorwayHairpinColumns = 120;
 		constexpr int32 DoorwayHairpinRows = 42;
+
+		/** Solves an attempt may spend past its budget: the solve in flight, and its slope-corrected second solve. */
+		constexpr int32 PipelineSolveOvershoot = 2;
+
+		/** A call time far below what any solve takes, in milliseconds, so only the floor of solves keeps a call going. */
+		constexpr float PipelineTinyPlanMilliseconds = 1.e-6f;
+
+		/** A call time no test plan comes near, in milliseconds. */
+		constexpr float PipelineRoomyPlanMilliseconds = 60000.f;
+
+		/** The call's floor of solves the time-budget test sets, fewer than the narrow U-turn's call spends. */
+		constexpr int32 PipelinePlanTimeMinSolves = 10;
+
+		/** Solves the U-turn's attempts must each spend for a budget to fall inside one of them. */
+		constexpr int32 PipelineMinAttemptSolves = 10;
+
+		/** Settings of the new limits that never bind: a budget no plan spends and word turns no word reaches, in degrees. */
+		constexpr int32 PipelineUnboundPlanSolves = 1 << 30;
+		constexpr float PipelineUnboundPlanMilliseconds = 1.e7f;
+		constexpr float PipelineUnboundWordTurnInDegrees = 1.e6f;
+
+		/** The chain check the loop test sets, in degrees: no loop, and every turn a car needs. */
+		constexpr float PipelineMaxChainExtraTurnInDegrees = 180.f;
+
+		/** Width of the street round the block, under the twice HandBuiltTurnRadiusInCm a turn on the spot needs: the goal behind is reached round the block. */
+		constexpr double PipelineBlockStreetWidthInCm = 700.;
+
+		/** Plans a hand-built case through the prebuilt overload. */
+		bool PlanHandBuiltCase(const FHandBuiltCase& Case, const FNavDrivablePathPlanParams& Params, FPlanResult& OutResult)
+		{
+			return FPlanner().Plan(Case.FreeSpace, Case.Route, ToDirectedLocation(Case.Start), ToDirectedLocation(Case.Goal), Params, OutResult);
+		}
+
+		/**
+		 * True when the paths start at the same state and hold the same primitives, type, radius and length, within PipelineLengthTolerance,
+		 * which also bounds the start headings' difference in radians.
+		 */
+		bool ArePipelineTestPathsEqual(const FArcPath& A, const FArcPath& B)
+		{
+			if (A.Primitives.Num() != B.Primitives.Num() || !A.Start.Equals(B.Start, PipelineLengthTolerance, PipelineLengthTolerance))
+			{
+				return false;
+			}
+
+			for (int32 Index = 0; Index < A.Primitives.Num(); ++Index)
+			{
+				const FArcPath::FPrimitive& PrimitiveA = A.Primitives[Index];
+				const FArcPath::FPrimitive& PrimitiveB = B.Primitives[Index];
+				if (PrimitiveA.Type != PrimitiveB.Type || !FMath::IsNearlyEqual(PrimitiveA.Radius, PrimitiveB.Radius, PipelineLengthTolerance)
+					|| !FMath::IsNearlyEqual(PrimitiveA.Length, PrimitiveB.Length, PipelineLengthTolerance))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
 
 		/** Returns true when the center of some corridor polygon lies in Box. */
 		bool DoesCorridorEnter(const FTestNavMesh& Mesh, const FTestCorridor& Corridor, const FBox2D& Box)
@@ -482,4 +541,306 @@ namespace UE::NavDrivablePath::Test
 
 	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineBandRunsFirstAndThePolygonsFollow
 		, "System.AI.NavDrivablePath.Pipeline.BandRunsFirstAndThePolygonsFollow");
+
+	struct FNavDrivablePathTest_PipelineCallSolveBudgetIsSharedByTheAttemptsOfOneCall : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// The share: an attempt gets what the call's earlier attempts left, never more than MaxSolves; 0 sets no budget.
+			FNavDrivablePathPlanParams Shares;
+			Shares.MaxSolves = 8000;
+			AITEST_EQUAL("no budget: every attempt gets MaxSolves", Shares.GetAttemptMaxSolves(50000), 8000);
+			AITEST_FALSE("... and none is ever spent", Shares.IsPlanSolveBudgetSpent(50000));
+			Shares.MaxPlanSolves = 2000;
+			AITEST_EQUAL("the first attempt gets the whole budget", Shares.GetAttemptMaxSolves(0), 2000);
+			AITEST_EQUAL("a later one what the earlier ones left", Shares.GetAttemptMaxSolves(1500), 500);
+			AITEST_EQUAL("none once it is spent, or past it", Shares.GetAttemptMaxSolves(2300), 0);
+			AITEST_TRUE("spent at the budget, not under it", Shares.IsPlanSolveBudgetSpent(2000) && !Shares.IsPlanSolveBudgetSpent(1999));
+			Shares.MaxPlanSolves = 20000;
+			AITEST_EQUAL("a budget over MaxSolves still caps each attempt at MaxSolves", Shares.GetAttemptMaxSolves(0), 8000);
+
+			// A U-turn in a street too narrow for it: the sparse attempt and the dense one after it both fail, and one budget bounds the two.
+			const FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Street(Params);
+			MakeHandBuiltNarrowUTurn(Street);
+			FPlanResult SparseOnly;
+			const bool bSparseOnlyPlanned = PlanHandBuiltCase(Street, Params.GetSparseParams(), SparseOnly);
+			FPlanResult Free;
+			const bool bFreePlanned = PlanHandBuiltCase(Street, Params, Free);
+			const int32 SparseSolves = SparseOnly.Stats.NumFailedAttemptSolves;
+			const int32 FreeSolves = Free.Stats.NumFailedAttemptSolves;
+			AITEST_INFO(FString::Printf(TEXT("the narrow U-turn's sparse attempt spends %d solves, the call %d"), SparseSolves, FreeSolves));
+			AITEST_FALSE("unbudgeted, the narrow U-turn plans neither sparse nor dense", bSparseOnlyPlanned || bFreePlanned);
+			AITEST_TRUE("... both attempts spending solves", Free.Stats.NumSparseAttempts == 1 && SparseSolves >= PipelineMinAttemptSolves
+				&& FreeSolves >= SparseSolves + PipelineMinAttemptSolves);
+			AITEST_TRUE("... the sparse one naming where it was blocked", SparseOnly.BlockedLocation.IsSet());
+
+			// A budget the dense attempt runs out of: the call stops there and keeps the place the sparse attempt named.
+			FNavDrivablePathPlanParams PastSparse = Params;
+			PastSparse.MaxPlanSolves = SparseSolves + (FreeSolves - SparseSolves) / 2;
+			FPlanResult DenseCut;
+			AITEST_FALSE("a budget past the sparse attempt: no plan", PlanHandBuiltCase(Street, PastSparse, DenseCut));
+			AITEST_TRUE("... the call spending its budget and no more than a solve past it", DenseCut.Stats.NumFailedAttemptSolves >= PastSparse.MaxPlanSolves
+				&& DenseCut.Stats.NumFailedAttemptSolves <= PastSparse.MaxPlanSolves + PipelineSolveOvershoot);
+			AITEST_TRUE("... keeping the place the sparse attempt was blocked at", DenseCut.BlockedLocation.IsSet()
+				&& DenseCut.BlockedLocation->Equals(SparseOnly.BlockedLocation.GetValue(), PipelineDistanceTolerance));
+
+			// The same with a MaxSolves of just what the sparse attempt leaves: the dense attempt is not capped, yet it spends the call's budget.
+			FNavDrivablePathPlanParams EvenShare = Params;
+			EvenShare.MaxSolves = (FreeSolves - SparseSolves) / 2;
+			EvenShare.MaxPlanSolves = SparseSolves + EvenShare.MaxSolves;
+			AITEST_TRUE("a MaxSolves above the sparse attempt's solves", EvenShare.MaxSolves > SparseSolves + PipelineSolveOvershoot);
+			AITEST_EQUAL("... is all the dense attempt gets", EvenShare.GetAttemptMaxSolves(SparseSolves), EvenShare.MaxSolves);
+			FPlanResult EvenCut;
+			AITEST_FALSE("... no plan", PlanHandBuiltCase(Street, EvenShare, EvenCut));
+			AITEST_TRUE("... the call spending its budget and no more than a solve past it", EvenCut.Stats.NumFailedAttemptSolves >= EvenShare.MaxPlanSolves
+				&& EvenCut.Stats.NumFailedAttemptSolves <= EvenShare.MaxPlanSolves + PipelineSolveOvershoot);
+			AITEST_TRUE("... keeping the place the sparse attempt was blocked at", EvenCut.BlockedLocation.IsSet()
+				&& EvenCut.BlockedLocation->Equals(SparseOnly.BlockedLocation.GetValue(), PipelineDistanceTolerance));
+
+			// A budget inside the sparse attempt: it runs out before it is blocked anywhere, and the dense attempt never runs.
+			FNavDrivablePathPlanParams InSparse = Params;
+			InSparse.MaxPlanSolves = SparseSolves / 2;
+			FPlanResult SparseCut;
+			AITEST_FALSE("a budget inside the sparse attempt: no plan", PlanHandBuiltCase(Street, InSparse, SparseCut));
+			AITEST_TRUE("... the sparse attempt spending the budget, the dense one never run", SparseCut.Stats.NumSparseAttempts == 1
+				&& SparseCut.Stats.NumFailedAttemptSolves >= InSparse.MaxPlanSolves
+				&& SparseCut.Stats.NumFailedAttemptSolves <= InSparse.MaxPlanSolves + PipelineSolveOvershoot);
+			AITEST_FALSE("... and no place named", SparseCut.BlockedLocation.IsSet());
+
+			// A bend the lattice plans: a budget above what the call spends plans the same path; a budget of one solve plans nothing.
+			FHandBuiltCase Bend(Params);
+			MakeHandBuiltBend(Bend);
+			FPlanResult Unbudgeted;
+			AITEST_TRUE("unbudgeted, the bend plans", PlanHandBuiltCase(Bend, Params, Unbudgeted));
+			FNavDrivablePathPlanParams Roomy = Params;
+			Roomy.MaxPlanSolves = Unbudgeted.Stats.NumPlanSolves() + 1;
+			FPlanResult RoomyResult;
+			AITEST_TRUE("a budget above the call's solves plans", PlanHandBuiltCase(Bend, Roomy, RoomyResult));
+			AITEST_TRUE("... the unbudgeted path", RoomyResult.Stats.Stage == Unbudgeted.Stats.Stage
+				&& FMath::IsNearlyEqual(RoomyResult.ArcPath.GetLength(), Unbudgeted.ArcPath.GetLength(), PipelineLengthTolerance));
+			FNavDrivablePathPlanParams Starved = Params;
+			Starved.MaxPlanSolves = 1;
+			FPlanResult StarvedResult;
+			AITEST_FALSE("a budget of one solve: no plan", PlanHandBuiltCase(Bend, Starved, StarvedResult));
+			AITEST_TRUE("... the sparse attempt ran out and the dense one never ran", StarvedResult.Stats.NumSparseAttempts == 1
+				&& StarvedResult.Stats.NumFailedAttemptSolves <= Starved.MaxPlanSolves + PipelineSolveOvershoot);
+			AITEST_FALSE("... naming no place", StarvedResult.BlockedLocation.IsSet());
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineCallSolveBudgetIsSharedByTheAttemptsOfOneCall
+		, "System.AI.NavDrivablePath.Pipeline.CallSolveBudgetIsSharedByTheAttemptsOfOneCall");
+
+	struct FNavDrivablePathTest_PipelineCallTimeEndsTheCallOnceItsFloorOfSolvesIsSpent : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// The narrow U-turn: every attempt searches to its end. A call time far below a solve's ends the call at its floor of solves, which
+			// keeps the test from racing the clock.
+			const FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Street(Params);
+			MakeHandBuiltNarrowUTurn(Street);
+			FPlanResult Free;
+			AITEST_FALSE("no time limit: no plan", PlanHandBuiltCase(Street, Params, Free));
+			AITEST_TRUE("... no deadline, and the time never spent", Free.Stats.PlanDeadlineSeconds == 0. && !Free.Stats.bPlanTimeSpent);
+			AITEST_TRUE("... after more solves than the floor", Free.Stats.NumFailedAttemptSolves > PipelinePlanTimeMinSolves + PipelineSolveOvershoot);
+
+			FNavDrivablePathPlanParams Timed = Params;
+			Timed.MaxPlanMilliseconds = PipelineTinyPlanMilliseconds;
+			Timed.PlanTimeMinSolves = PipelinePlanTimeMinSolves;
+			FPlanResult TimedResult;
+			AITEST_FALSE("a call time below a solve's: no plan", PlanHandBuiltCase(Street, Timed, TimedResult));
+			AITEST_TRUE("... with a deadline, its time spent", TimedResult.Stats.PlanDeadlineSeconds > 0. && TimedResult.Stats.bPlanTimeSpent);
+			AITEST_INFO(FString::Printf(TEXT("%d solves with the call time spent, %d free"), TimedResult.Stats.NumFailedAttemptSolves, Free.Stats.NumFailedAttemptSolves));
+			AITEST_TRUE("... after its floor of solves and no more than a solve past it, the dense attempt skipped"
+				, TimedResult.Stats.NumFailedAttemptSolves >= PipelinePlanTimeMinSolves
+					&& TimedResult.Stats.NumFailedAttemptSolves <= PipelinePlanTimeMinSolves + PipelineSolveOvershoot);
+			AITEST_FALSE("... naming no place, as a call out of budget", TimedResult.BlockedLocation.IsSet());
+
+			// A floor above what the call spends never looks at the clock, however short the time; a time the call never reaches changes nothing.
+			FNavDrivablePathPlanParams HighFloor = Timed;
+			HighFloor.PlanTimeMinSolves = Free.Stats.NumFailedAttemptSolves + 1;
+			FPlanResult HighFloorResult;
+			AITEST_FALSE("a floor above the call's solves: the same failure", PlanHandBuiltCase(Street, HighFloor, HighFloorResult));
+			AITEST_TRUE("... after the same solves, the time not spent", HighFloorResult.Stats.NumFailedAttemptSolves == Free.Stats.NumFailedAttemptSolves
+				&& !HighFloorResult.Stats.bPlanTimeSpent);
+			FNavDrivablePathPlanParams Roomy = Params;
+			Roomy.MaxPlanMilliseconds = PipelineRoomyPlanMilliseconds;
+			FPlanResult RoomyResult;
+			AITEST_FALSE("a minute: the same failure", PlanHandBuiltCase(Street, Roomy, RoomyResult));
+			AITEST_TRUE("... after the same solves, the time not spent", RoomyResult.Stats.NumFailedAttemptSolves == Free.Stats.NumFailedAttemptSolves
+				&& !RoomyResult.Stats.bPlanTimeSpent);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineCallTimeEndsTheCallOnceItsFloorOfSolvesIsSpent
+		, "System.AI.NavDrivablePath.Pipeline.CallTimeEndsTheCallOnceItsFloorOfSolvesIsSpent");
+
+	struct FNavDrivablePathTest_PipelineChainLoopCheckFailsAPathThatCirclesPastItsEndsNeed : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// A goal one radius behind the start, facing the same way, in an open box: every path to it circles once.
+			FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Behind(Params);
+			const FVector Box[4] = { FVector(0., 0., 0.), FVector(8000., 0., 0.), FVector(8000., 4000., 0.), FVector(0., 4000., 0.) };
+			Behind.FreeSpace.AddPoly(Box);
+			Behind.Start = FDirectedLocation2D(FVector2D(4000., 2000.), 0.);
+			Behind.Goal = FDirectedLocation2D(FVector2D(4000. - Params.MinTurnRadius, 2000.), 0.);
+			Behind.Route = { Behind.Start.Location, Behind.Goal.Location };
+			int32 LatticeLoopChains = 0;
+			for (const bool bCornerArcs : { false, true })
+			{
+				Params.bCornerArcFirstAttempt = bCornerArcs;
+				AITEST_INFO(bCornerArcs ? TEXT("the corner arcs first") : TEXT("the lattice alone"));
+				FPlanResult Open;
+				AITEST_TRUE("with the check off, a circle plans", PlanHandBuiltCase(Behind, Params, Open));
+				AITEST_TRUE("... the corner arcs' when they run first", !bCornerArcs || Open.Stats.Stage == ENavDrivablePathPlanStage::CornerArcs);
+				const double ExtraTurn = Open.ArcPath.GetExtraTurn(Behind.Goal.GetHeadingInRadians());
+				AITEST_INFO(FString::Printf(TEXT("the circle turns %.1f degrees past its ends' need"), FMath::RadiansToDegrees(ExtraTurn)));
+				AITEST_TRUE("... turning past the check's limit", ExtraTurn > FMath::DegreesToRadians(static_cast<double>(PipelineMaxChainExtraTurnInDegrees)));
+				AITEST_EQUAL("... and counting no loop", Open.Stats.NumLoopChains, 0);
+
+				FNavDrivablePathPlanParams Checked = Params;
+				Checked.MaxChainExtraTurnInDegrees = PipelineMaxChainExtraTurnInDegrees;
+				FPlanResult Rejected;
+				AITEST_FALSE("with the check on, no attempt plans the circle", PlanHandBuiltCase(Behind, Checked, Rejected));
+				AITEST_FALSE("... naming no place", Rejected.BlockedLocation.IsSet());
+				if (bCornerArcs)
+				{
+					AITEST_EQUAL("... the corner arcs' circle counted as one more loop than the lattice's", Rejected.Stats.NumLoopChains, LatticeLoopChains + 1);
+				}
+				else
+				{
+					LatticeLoopChains = Rejected.Stats.NumLoopChains;
+					AITEST_TRUE("... each lattice circle counted as a loop", LatticeLoopChains >= 1);
+				}
+			}
+
+			// A bend's path turns no more than its ends need, so the check keeps it.
+			Params.bCornerArcFirstAttempt = false;
+			FHandBuiltCase Bend(Params);
+			MakeHandBuiltBend(Bend);
+			FPlanResult Unchecked;
+			AITEST_TRUE("the bend plans with the check off", PlanHandBuiltCase(Bend, Params, Unchecked));
+			FNavDrivablePathPlanParams Checked = Params;
+			Checked.MaxChainExtraTurnInDegrees = PipelineMaxChainExtraTurnInDegrees;
+			FPlanResult CheckedResult;
+			AITEST_TRUE("... and the same path with it on", PlanHandBuiltCase(Bend, Checked, CheckedResult)
+				&& FMath::IsNearlyEqual(CheckedResult.ArcPath.GetLength(), Unchecked.ArcPath.GetLength(), PipelineLengthTolerance));
+			AITEST_EQUAL("... counting no loop", CheckedResult.Stats.NumLoopChains, 0);
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineChainLoopCheckFailsAPathThatCirclesPastItsEndsNeed
+		, "System.AI.NavDrivablePath.Pipeline.ChainLoopCheckFailsAPathThatCirclesPastItsEndsNeed");
+
+	struct FNavDrivablePathTest_PipelineChainLoopCheckKeepsARouteRoundABlock : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// A street round a block, built as four non-overlapping strips; the route turns right at each of the four corners to a goal 10 m
+			// behind the start, facing the same way. The street is too narrow to turn round in, so every path drives round the block and
+			// follows the route's own 360 degrees, which the check does not count.
+			FNavDrivablePathPlanParams Params = MakeHandBuiltParams();
+			FHandBuiltCase Block(Params);
+			constexpr double Outer = 6000.;
+			constexpr double Width = PipelineBlockStreetWidthInCm;
+			constexpr double Middle = 0.5 * Width;
+			AddRectangle(Block.FreeSpace, 0., 0., Outer - Width, Width);
+			AddRectangle(Block.FreeSpace, Outer - Width, 0., Outer, Outer - Width);
+			AddRectangle(Block.FreeSpace, Width, Outer - Width, Outer, Outer);
+			AddRectangle(Block.FreeSpace, 0., Width, Width, Outer);
+			Block.Start = FDirectedLocation2D(FVector2D(3000., Middle), 0.);
+			Block.Goal = FDirectedLocation2D(FVector2D(2000., Middle), 0.);
+			Block.Route = { Block.Start.Location, FVector2D(Outer - Middle, Middle), FVector2D(Outer - Middle, Outer - Middle), FVector2D(Middle, Outer - Middle)
+				, FVector2D(Middle, Middle), Block.Goal.Location };
+			for (const bool bCornerArcs : { false, true })
+			{
+				Params.bCornerArcFirstAttempt = bCornerArcs;
+				AITEST_INFO(bCornerArcs ? TEXT("the corner arcs first") : TEXT("the lattice alone"));
+				FPlanResult Unchecked;
+				AITEST_TRUE("with the check off, the drive round the block plans", PlanHandBuiltCase(Block, Params, Unchecked));
+				const double EndsExtraTurn = Unchecked.ArcPath.GetExtraTurn(Block.Goal.GetHeadingInRadians());
+				const FArcPath::FTurnAlongRoute Along = Unchecked.ArcPath.GetTurnAlongRoute(Block.Route, Block.Goal.GetHeadingInRadians());
+				AITEST_INFO(FString::Printf(TEXT("a %.0f cm path: from its ends alone it turns %.1f degrees extra; against its route %.1f, over a span of %.1f")
+					, Unchecked.ArcPath.GetLength(), FMath::RadiansToDegrees(EndsExtraTurn), FMath::RadiansToDegrees(Along.GetExtraTurn())
+					, FMath::RadiansToDegrees(Along.HeadingSpan)));
+				AITEST_TRUE("... round the block, longer than the three sides it must drive", Unchecked.ArcPath.GetLength() > 3. * (Outer - Width));
+				AITEST_TRUE("... turning past the check's limit from its ends alone", EndsExtraTurn > FMath::DegreesToRadians(static_cast<double>(PipelineMaxChainExtraTurnInDegrees)));
+
+				FNavDrivablePathPlanParams Checked = Params;
+				Checked.MaxChainExtraTurnInDegrees = PipelineMaxChainExtraTurnInDegrees;
+				FPlanResult CheckedResult;
+				AITEST_TRUE("with the check on, the same path plans", PlanHandBuiltCase(Block, Checked, CheckedResult)
+					&& ArePipelineTestPathsEqual(CheckedResult.ArcPath, Unchecked.ArcPath));
+				AITEST_EQUAL("... counting no loop", CheckedResult.Stats.NumLoopChains, 0);
+			}
+
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineChainLoopCheckKeepsARouteRoundABlock
+		, "System.AI.NavDrivablePath.Pipeline.ChainLoopCheckKeepsARouteRoundABlock");
+
+	struct FNavDrivablePathTest_PipelineNewLimitsAtTheirDefaultsPlanAsBefore : FAITestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FNavDrivablePathPlanParams Defaults;
+			AITEST_TRUE("the call budgets are off by default", Defaults.MaxPlanSolves == 0 && Defaults.MaxPlanMilliseconds == 0.f && Defaults.PlanTimeMinSolves == 0);
+			AITEST_TRUE("... so are the word limits and the chain check"
+				, Defaults.MaxWordNetTurnInDegrees == 0.f && Defaults.MaxWordArcTurnInDegrees == 0.f && Defaults.MaxChainExtraTurnInDegrees == 0.f);
+			AITEST_EQUAL("... and the start stations sample as any other", Defaults.StartStationPositions, 0);
+			AITEST_TRUE("off, the budget leaves every attempt MaxSolves and is never spent"
+				, Defaults.GetAttemptMaxSolves(TNumericLimits<int32>::Max() / 2) == Defaults.MaxSolves && !Defaults.IsPlanSolveBudgetSpent(TNumericLimits<int32>::Max()));
+			FNavDrivablePathPlanStats Stats;
+			AITEST_FALSE("... the call time never spent", Defaults.IsPlanTimeSpent(Stats, TNumericLimits<int32>::Max()));
+			AITEST_FALSE("... and no chain a loop", Defaults.IsLoopChain(UE_DOUBLE_TWO_PI * 2., UE_DOUBLE_TWO_PI * 2.));
+
+			// Every preset map plans the same with the limits off as with limits no plan reaches, on the lattice and with the corner arcs first;
+			// the suite's other tests hold the limits-off plans to what they were before the limits.
+			for (const Maps::FNamedMap& NamedMap : Maps::NamedMaps)
+			{
+				FTestScenario Scenario;
+				AITEST_TRUE("a corridor exists", TryBuildScenario(NamedMap.Make(), Maps::AgentRadiusInCells, nullptr, Scenario));
+				for (const bool bCornerArcs : { false, true })
+				{
+					const FNavDrivablePathPlanParams Off = bCornerArcs ? MakeCornerArcParams(Maps::TurnRadiusInCells) : MakeCellUnitParams(Maps::TurnRadiusInCells);
+					FNavDrivablePathPlanParams Unbound = Off;
+					Unbound.MaxPlanSolves = PipelineUnboundPlanSolves;
+					Unbound.MaxPlanMilliseconds = PipelineUnboundPlanMilliseconds;
+					Unbound.MaxWordNetTurnInDegrees = PipelineUnboundWordTurnInDegrees;
+					Unbound.MaxWordArcTurnInDegrees = PipelineUnboundWordTurnInDegrees;
+					const FPlanOutcome OffOutcome = PlanAlongRoute(Scenario, Off);
+					const FPlanOutcome UnboundOutcome = PlanAlongRoute(Scenario, Unbound);
+					const FNavDrivablePathPlanStats& OffStats = OffOutcome.Result.Stats;
+					const FNavDrivablePathPlanStats& UnboundStats = UnboundOutcome.Result.Stats;
+					AITEST_INFO(FString::Printf(TEXT("%ls%ls: planned %d, %d solves"), NamedMap.Name, bCornerArcs ? TEXT(", corner arcs first") : TEXT("")
+						, OffOutcome.bPlanned ? 1 : 0, OffStats.NumPlanSolves()));
+					AITEST_TRUE("the same outcome and stage", OffOutcome.bPlanned == UnboundOutcome.bPlanned && OffStats.Stage == UnboundStats.Stage);
+					AITEST_TRUE("... the same path, primitive for primitive", ArePipelineTestPathsEqual(OffOutcome.Result.ArcPath, UnboundOutcome.Result.ArcPath));
+					AITEST_TRUE("... after the same solves", OffStats.NumSolves == UnboundStats.NumSolves && OffStats.NumShortcutSolves == UnboundStats.NumShortcutSolves
+						&& OffStats.NumRefineSolves == UnboundStats.NumRefineSolves && OffStats.NumFailedAttemptSolves == UnboundStats.NumFailedAttemptSolves
+						&& OffStats.NumSparseAttempts == UnboundStats.NumSparseAttempts);
+					AITEST_TRUE("... naming the same blocked place", OffOutcome.Result.BlockedLocation.IsSet() == UnboundOutcome.Result.BlockedLocation.IsSet()
+						&& (!OffOutcome.Result.BlockedLocation.IsSet()
+							|| OffOutcome.Result.BlockedLocation->Equals(UnboundOutcome.Result.BlockedLocation.GetValue(), PipelineDistanceTolerance)));
+					AITEST_TRUE("... with no loop counted and the time never spent", OffStats.NumLoopChains == 0 && OffStats.NumWordLoopChains == 0
+						&& UnboundStats.NumLoopChains == 0 && UnboundStats.NumWordLoopChains == 0 && !OffStats.bPlanTimeSpent && !UnboundStats.bPlanTimeSpent);
+					AITEST_TRUE("... and no deadline when the time is off", OffStats.PlanDeadlineSeconds == 0.);
+				}
+			}
+
+			return true;
+		}
+	};
+
+	IMPLEMENT_AI_INSTANT_TEST(FNavDrivablePathTest_PipelineNewLimitsAtTheirDefaultsPlanAsBefore
+		, "System.AI.NavDrivablePath.Pipeline.NewLimitsAtTheirDefaultsPlanAsBefore");
 }

@@ -225,4 +225,47 @@ namespace UE::NavDrivablePath::Dubins
 			Added.Radius = Added.Type == Straight ? 0. : Radius;
 		}
 	}
+
+	double FWordSet::GetNetTurn(const int32 Index) const
+	{
+		checkSlow(Index >= 0 && Index < Num);
+		const FNormalizedWord& Word = Words[Index];
+		const int32 WordIndex = static_cast<int32>(Word.Word);
+		double NetTurn = 0.;
+		for (int32 Primitive = 0; Primitive < PrimitivesPerWord; ++Primitive)
+		{
+			// At unit radius an arc's length is its angle.
+			const EArcPathPrimitive Type = WordPrimitives[WordIndex][Primitive];
+			NetTurn += Type == Left ? Word.LengthsInRadii[Primitive] : (Type == Right ? -Word.LengthsInRadii[Primitive] : 0.);
+		}
+
+		return NetTurn;
+	}
+
+	double FWordSet::GetLargestArcTurn(const int32 Index) const
+	{
+		checkSlow(Index >= 0 && Index < Num);
+		const FNormalizedWord& Word = Words[Index];
+		const int32 WordIndex = static_cast<int32>(Word.Word);
+		double LargestArcTurn = 0.;
+		for (int32 Primitive = 0; Primitive < PrimitivesPerWord; ++Primitive)
+		{
+			if (WordPrimitives[WordIndex][Primitive] != Straight)
+			{
+				LargestArcTurn = FMath::Max(LargestArcTurn, Word.LengthsInRadii[Primitive]);
+			}
+		}
+
+		return LargestArcTurn;
+	}
+
+	bool FWordSet::IsWithinTurnLimits(const int32 Index, const FWordTurnLimits& Limits) const
+	{
+		return FMath::Abs(GetNetTurn(Index)) <= Limits.MaxNetTurn && GetLargestArcTurn(Index) <= Limits.MaxArcTurn;
+	}
+
+	double FWordSet::GetLeastTurn() const
+	{
+		return FMath::Abs(FMath::FindDeltaAngleRadians(From.GetHeadingInRadians(), To.GetHeadingInRadians()));
+	}
 }

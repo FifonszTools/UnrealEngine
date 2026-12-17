@@ -41,9 +41,24 @@ namespace UE::NavDrivablePath
 		FNavDrivablePathPlanStats Stats;
 		/**
 		 * Where the last attempt failed: the rejected route corner, or the station the search ran out at. Unset when nothing names a
-		 * place: success, a spent solve budget, a route without stations, a corridor without free space.
+		 * place: success, a spent solve budget, a route without stations, a corridor without free space, a lattice chain that still looped
+		 * after its passes. A spent MaxPlanSolves or plan time keeps the place an earlier attempt of the call named, and so does a chain the
+		 * loop check (MaxChainExtraTurnInDegrees) or, found on the band, the polygons rejected.
 		 */
 		TOptional<FVector2D> BlockedLocation;
+		/**
+		 * When the last lattice attempt failed naming no place (out of solves or of the call's time, or a chain that still looped after its
+		 * passes; an earlier attempt's BlockedLocation may still be set): a junction its search from the start closed at the farthest station
+		 * (TStationLatticePlanner::GetReachedLocation). Unset otherwise.
+		 */
+		TOptional<FDirectedLocation2D> ReachedLocation;
+		/**
+		 * When the last lattice attempt's chain still looped after its passes (FNavDrivablePathPlanStats::NumWordLoopChains): where its first
+		 * word past the turn limits starts (TStationLatticePlanner::GetLoopWordStart), and that word's net turn in radians, positive right (the
+		 * heading increases), as Dubins::FWordSet::GetNetTurn counts it. Unset, and 0, otherwise.
+		 */
+		TOptional<FDirectedLocation2D> LoopWordStart;
+		double LoopWordTurn = 0.;
 	};
 
 	/** What the last attempt passed through, for drawing. Filled only when a caller asks for it. */

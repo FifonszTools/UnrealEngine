@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NavDrivablePathArcPath.h"
+#include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "NavDrivablePathModule.h"
 
@@ -22,6 +23,24 @@ namespace UE::NavDrivablePath
 				return 0.;
 			}
 		}
+
+		/** A route leg shorter than this has no direction, so it turns nothing. */
+		constexpr double DegenerateRouteLegLength = UE_DOUBLE_SMALL_NUMBER;
+
+		/** Spacing of GetTurnAlongRoute's samples, in the path's least arc radius: several per quarter turn. */
+		constexpr double RouteSampleSpacingInRadii = 0.25;
+
+		/** How far along the route past the end of a sample's segment the next sample may move, in sample spacings. */
+		constexpr double RouteLookAheadInSamples = 8.;
+
+		/** A route corner that turns within this of a half turn reverses, in radians: its side is the path's. */
+		constexpr double RouteReversalTolerance = UE_KINDA_SMALL_NUMBER;
+
+		/** Two route segments whose distances from a sample differ by at most this, in sample spacings, tie: a route that retraces itself lies on itself. */
+		constexpr double RouteTieToleranceInSamples = 1e-6;
+
+		/** Span of a route's turning past which the route lends the path's own heading span the rest, in radians: three quarters of a turn. */
+		constexpr double RouteSpanLentPastInRadians = 1.5 * UE_DOUBLE_PI;
 	}
 
 	double FArcPath::GetLength() const
@@ -126,6 +145,188 @@ namespace UE::NavDrivablePath
 		}
 
 		return Bounds;
+	}
+
+	double FArcPath::GetLargestHeadingExcursion() const
+	{
+		double Heading = 0.;
+		double Largest = 0.;
+		for (const FPrimitive& Primitive : Primitives)
+		{
+			if (Primitive.Radius > 0.)
+			{
+				Heading += GetTurnSign(Primitive.Type) * Primitive.Length / Primitive.Radius;
+				Largest = FMath::Max(Largest, FMath::Abs(Heading));
+			}
+		}
+
+		return Largest;
+	}
+
+	double FArcPath::GetHeadingSpan() const
+	{
+		double Heading = 0.;
+		double Lowest = 0.;
+		double Highest = 0.;
+		for (const FPrimitive& Primitive : Primitives)
+		{
+			if (Primitive.Radius > 0.)
+			{
+				Heading += GetTurnSign(Primitive.Type) * Primitive.Length / Primitive.Radius;
+				Lowest = FMath::Min(Lowest, Heading);
+				Highest = FMath::Max(Highest, Heading);
+			}
+		}
+
+		return Highest - Lowest;
+	}
+
+	double FArcPath::GetExtraTurn(const double GoalHeadingInRadians) const
+	{
+		const double LeastTurn = FMath::Abs(Planar::WrapToPi(GoalHeadingInRadians - Start.GetHeadingInRadians()));
+		return GetLargestHeadingExcursion() - LeastTurn;
+	}
+
+	FArcPath::FTurnAlongRoute FArcPath::GetTurnAlongRoute(const TConstArrayView<FVector2D> Route, const double GoalHeadingInRadians) const
+	{
+		FTurnAlongRoute Turn;
+		const int32 NumSegments = FMath::Max(Route.Num() - 1, 0);
+		const double PathLength = GetLength();
+		if (NumSegments < 2 || PathLength <= 0.)
+		{
+			Turn.LargestExcursion = GetLargestHeadingExcursion();
+			Turn.HeadingSpan = GetHeadingSpan();
+			Turn.LeastTurn = FMath::Abs(Planar::WrapToPi(GoalHeadingInRadians - Start.GetHeadingInRadians()));
+			return Turn;
+		}
+
+		// The turn of the corner each segment starts at, from the last leg with a direction (0 for the first leg and a degenerate one).
+		TArray<double, TInlineAllocator<16>> CornerTurns;
+		TArray<double, TInlineAllocator<16>> SegmentEndArcLengths;
+		CornerTurns.Reserve(NumSegments);
+		SegmentEndArcLengths.Reserve(NumSegments);
+		FVector2D PreviousDirection = FVector2D::ZeroVector;
+		double RouteArcLength = 0.;
+		for (int32 Segment = 0; Segment < NumSegments; ++Segment)
+		{
+			const FVector2D Delta = Route[Segment + 1] - Route[Segment];
+			const double LegLength = Delta.Size();
+			double CornerTurn = 0.;
+			if (LegLength > DegenerateRouteLegLength)
+			{
+				const FVector2D Direction = Delta / LegLength;
+				if (!PreviousDirection.IsZero())
+				{
+					CornerTurn = FMath::Atan2(FVector2D::CrossProduct(PreviousDirection, Direction), FVector2D::DotProduct(PreviousDirection, Direction));
+				}
+
+				PreviousDirection = Direction;
+			}
+
+			RouteArcLength += LegLength;
+			CornerTurns.Add(CornerTurn);
+			SegmentEndArcLengths.Add(RouteArcLength);
+		}
+
+		double LeastRadius = TNumericLimits<double>::Max();
+		for (const FPrimitive& Primitive : Primitives)
+		{
+			if (Primitive.Radius > 0.)
+			{
+				LeastRadius = FMath::Min(LeastRadius, Primitive.Radius);
+			}
+		}
+
+		const double SampleSpacing = FMath::Max(LeastRadius < TNumericLimits<double>::Max() ? RouteSampleSpacingInRadii * LeastRadius : PathLength
+			, PathLength / MaxRouteSamples);
+		const double LookAhead = RouteLookAheadInSamples * SampleSpacing;
+		const double TieTolerance = RouteTieToleranceInSamples * SampleSpacing;
+
+		// The turn of the corner segment Next starts at, for a sample of Heading on a route turned TurnBefore up to it. A route that
+		// reverses turns no side of its own: it takes the side the path has turned to.
+		const auto GetCornerTurn = [&CornerTurns](const int32 Next, const double Heading, const double TurnBefore)
+		{
+			return FMath::Abs(CornerTurns[Next]) >= UE_DOUBLE_PI - RouteReversalTolerance
+				? (Heading >= TurnBefore ? UE_DOUBLE_PI : -UE_DOUBLE_PI)
+				: CornerTurns[Next];
+		};
+
+		// Each sample moves to the nearest route segment within the look-ahead, never back, so a route that comes past itself again
+		// keeps a sample on the part of it the path has reached. RouteTurn is the route's turning on that segment, from its first leg.
+		int32 Segment = 0;
+		double RouteTurn = 0.;
+		double RouteLowest = 0.;
+		double RouteHighest = 0.;
+		double AgainstLowest = 0.;
+		double AgainstHighest = 0.;
+		double OwnLowest = 0.;
+		double OwnHighest = 0.;
+		const auto AddSample = [&](const FVector2D& Location, const double Heading)
+		{
+			double NearestDistanceSquared = FVector2D::DistSquared(Location, FMath::ClosestPointOnSegment2D(Location, Route[Segment], Route[Segment + 1]));
+			const double LookAheadEnd = SegmentEndArcLengths[Segment] + LookAhead;
+			int32 Nearest = Segment;
+			double NearestTurn = RouteTurn;
+			double NextTurn = RouteTurn;
+			for (int32 Next = Segment + 1; Next < NumSegments && SegmentEndArcLengths[Next - 1] <= LookAheadEnd; ++Next)
+			{
+				NextTurn += GetCornerTurn(Next, Heading, NextTurn);
+				const double DistanceSquared = FVector2D::DistSquared(Location, FMath::ClosestPointOnSegment2D(Location, Route[Next], Route[Next + 1]));
+				// Segments the route reverses between tie where it retraces itself; the sample is on the one whose turning its heading follows.
+				// Any other tie keeps the earlier segment, so a corner's legs switch where they always did.
+				const bool bRetraceTie = FMath::Abs(NextTurn - NearestTurn) >= UE_DOUBLE_PI - RouteReversalTolerance
+					&& FMath::IsNearlyEqual(FMath::Sqrt(DistanceSquared), FMath::Sqrt(NearestDistanceSquared), TieTolerance);
+				const bool bNearer = bRetraceTie
+					? FMath::Abs(Planar::WrapToPi(Heading - NextTurn)) < FMath::Abs(Planar::WrapToPi(Heading - NearestTurn))
+					: DistanceSquared < NearestDistanceSquared;
+				if (bNearer)
+				{
+					NearestDistanceSquared = DistanceSquared;
+					Nearest = Next;
+					NearestTurn = NextTurn;
+				}
+			}
+
+			for (int32 Next = Segment + 1; Next <= Nearest; ++Next)
+			{
+				RouteTurn += GetCornerTurn(Next, Heading, RouteTurn);
+				RouteLowest = FMath::Min(RouteLowest, RouteTurn);
+				RouteHighest = FMath::Max(RouteHighest, RouteTurn);
+			}
+
+			Segment = Nearest;
+			const double Against = Heading - RouteTurn;
+			Turn.LargestExcursion = FMath::Max(Turn.LargestExcursion, FMath::Abs(Against));
+			AgainstLowest = FMath::Min(AgainstLowest, Against);
+			AgainstHighest = FMath::Max(AgainstHighest, Against);
+			OwnLowest = FMath::Min(OwnLowest, Heading);
+			OwnHighest = FMath::Max(OwnHighest, Heading);
+		};
+
+		AddSample(Start.Location, 0.);
+		FDirectedLocation2D State = Start;
+		double Heading = 0.;
+		for (const FPrimitive& Primitive : Primitives)
+		{
+			const double HeadingRate = Primitive.Radius > 0. ? GetTurnSign(Primitive.Type) / Primitive.Radius : 0.;
+			const int32 NumSteps = FMath::Max(1, FMath::CeilToInt32(Primitive.Length / SampleSpacing));
+			for (int32 Step = 1; Step <= NumSteps; ++Step)
+			{
+				const double Distance = Primitive.Length * Step / NumSteps;
+				AddSample(Advance(State, Primitive, Distance).Location, Heading + HeadingRate * Distance);
+			}
+
+			Heading += HeadingRate * Primitive.Length;
+			State = Advance(State, Primitive);
+		}
+
+		// Against the route, a loop that straddles a corner is measured partly against each leg and spans less than a full turn. The path's
+		// own span still fails it, less only what a route that winds past three quarters of a turn spans beyond that.
+		const double LentSpan = FMath::Max(0., RouteHighest - RouteLowest - RouteSpanLentPastInRadians);
+		Turn.HeadingSpan = FMath::Max(AgainstHighest - AgainstLowest, OwnHighest - OwnLowest - LentSpan);
+		// The least turn reads the route's turning where the last sample is, which a path that never reached the last segment leaves short.
+		Turn.LeastTurn = FMath::Abs(Planar::WrapToPi(GoalHeadingInRadians - Start.GetHeadingInRadians() - RouteTurn));
+		return Turn;
 	}
 
 	namespace

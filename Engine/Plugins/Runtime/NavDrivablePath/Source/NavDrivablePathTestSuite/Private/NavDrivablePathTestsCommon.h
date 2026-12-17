@@ -137,6 +137,71 @@ namespace UE::NavDrivablePath::Test
 		return InOutFreeSpace.AddPoly(Vertices);
 	}
 
+	/** Turning radius of the hand-built cases, in centimeters. */
+	constexpr float HandBuiltTurnRadiusInCm = 400.f;
+
+	/** Solve budget of one lattice attempt on a hand-built case; the bend plans well within it. */
+	constexpr int32 HandBuiltMaxSolves = 8000;
+
+	/** Width of the hand-built bend's two legs, wide enough for the lattice to plan the bend. */
+	constexpr double HandBuiltBendWidthInCm = 1500.;
+
+	/** Width of the hand-built street, too narrow for a U-turn at HandBuiltTurnRadiusInCm. */
+	constexpr double HandBuiltStreetWidthInCm = 300.;
+
+	/** Holds a free space built by hand in centimeters, with the route and end states a test plans between. */
+	struct FHandBuiltCase
+	{
+		explicit FHandBuiltCase(const FNavDrivablePathPlanParams& Params)
+			: FreeSpace(Params.GetFreeSpaceBucketSize(), Params.ContainmentTolerance)
+		{
+		}
+
+		FPolygonFreeSpace FreeSpace;
+		TArray<FVector2D> Route;
+		FDirectedLocation2D Start;
+		FDirectedLocation2D Goal;
+	};
+
+	/** Params at HandBuiltTurnRadiusInCm that plan on the polygons' lattice alone: no corner arcs, no band and no plan-time warning. */
+	inline FNavDrivablePathPlanParams MakeHandBuiltParams()
+	{
+		FNavDrivablePathPlanParams Params;
+		Params.MinTurnRadius = HandBuiltTurnRadiusInCm;
+		Params.MaxSolves = HandBuiltMaxSolves;
+		Params.bBandFirstAttempt = false;
+		Params.bCornerArcFirstAttempt = false;
+		Params.PlanTimeWarningSeconds = NoPlanTimeWarningSeconds;
+		return Params;
+	}
+
+	/** An L bend: 30 m along X, then 60 m along Y, from facing X near its start to facing Y near its far end. */
+	inline void MakeHandBuiltBend(FHandBuiltCase& OutCase)
+	{
+		constexpr double LegLength = 3000.;
+		constexpr double Middle = 0.5 * HandBuiltBendWidthInCm;
+		const FVector Leg[4] = { FVector(0., 0., 0.), FVector(LegLength, 0., 0.), FVector(LegLength, HandBuiltBendWidthInCm, 0.), FVector(0., HandBuiltBendWidthInCm, 0.) };
+		const FVector Turn[4] = { FVector(LegLength, 0., 0.), FVector(LegLength + HandBuiltBendWidthInCm, 0., 0.), FVector(LegLength + HandBuiltBendWidthInCm, 2. * LegLength, 0.)
+			, FVector(LegLength, 2. * LegLength, 0.) };
+		OutCase.FreeSpace.AddPoly(Leg);
+		OutCase.FreeSpace.AddPoly(Turn);
+		OutCase.Route = { FVector2D(300., Middle), FVector2D(LegLength + Middle, Middle), FVector2D(LegLength + Middle, 5500.) };
+		OutCase.Start = FDirectedLocation2D(OutCase.Route[0], 0.);
+		OutCase.Goal = FDirectedLocation2D(OutCase.Route.Last(), UE_DOUBLE_HALF_PI);
+	}
+
+	/** A straight street HandBuiltStreetWidthInCm wide whose goal faces back the way the start came, a U-turn no word fits, so every search ends blocked or out of solves. */
+	inline void MakeHandBuiltNarrowUTurn(FHandBuiltCase& OutCase)
+	{
+		constexpr double Length = 3000.;
+		constexpr double Middle = 0.5 * HandBuiltStreetWidthInCm;
+		const FVector Street[4] = { FVector(0., 0., 0.), FVector(Length, 0., 0.), FVector(Length, HandBuiltStreetWidthInCm, 0.), FVector(0., HandBuiltStreetWidthInCm, 0.) };
+		OutCase.FreeSpace.AddPoly(Street);
+		OutCase.Route = { FVector2D(300., Middle), FVector2D(Length - 300., Middle) };
+		OutCase.Start = FDirectedLocation2D(OutCase.Route[0], 0.);
+		OutCase.Goal = FDirectedLocation2D(OutCase.Route.Last(), UE_DOUBLE_PI);
+	}
+
 	/** Twice the signed area of the triangle A, B, C; positive when C is counterclockwise of B around A. */
 	inline double TriangleDoubleArea(const FVector2D& A, const FVector2D& B, const FVector2D& C)
 	{
