@@ -22,6 +22,8 @@
 #include "Templates/ValueOrError.h"
 #include "UObject/MetaData.h"
 #include "UObject/ObjectRedirector.h"
+#include "UObject/ObjectSaveContext.h"
+#include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EditorAssetSubsystem)
 
@@ -483,11 +485,14 @@ UEditorAssetSubsystem::UEditorAssetSubsystem()
 void UEditorAssetSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	OnExtractAssetFromFile.AddUObject(this, &UEditorAssetSubsystem::CallOnExtractAssetFromFileDynamicArray);
+	FCoreUObjectDelegates::OnObjectPreSave.AddUObject(this, &UEditorAssetSubsystem::AddSaveTags);
 }
 
 void UEditorAssetSubsystem::Deinitialize()
 {
 	OnExtractAssetFromFile.RemoveAll(this);
+	FCoreUObjectDelegates::OnObjectPreSave.RemoveAll(this);
+	AddSaveTagsRegistrationsByClass.Empty();
 }
 
 // Load operations
@@ -1880,6 +1885,173 @@ void UEditorAssetSubsystem::RemoveMetadataTag(UObject* Object, FName Tag)
 	}
 	Object->Modify();
 	Object->GetPackage()->GetMetaData().RemoveValue(Object, Tag);
+#endif // WITH_EDITORONLY_DATA
+}
+
+bool UEditorAssetSubsystem::RegisterAddSaveTags(TSubclassOf<UObject> AssetClass, const TArray<FName>& Tags, FOnGetAddSaveTagsDynamic Delegate)
+{
+	if (!AssetClass)
+	{
+		UE_LOGF(LogEditorAssetSubsystem, Error, "RegisterAddSaveTags failed: AssetClass is null.");
+		return false;
+	}
+	if (!Delegate.IsBound())
+	{
+		UE_LOGF(LogEditorAssetSubsystem, Error, "RegisterAddSaveTags failed: Delegate is not bound.");
+		return false;
+	}
+
+	TSet<FName> TagSet;
+	for (const FName Tag : Tags)
+	{
+		if (Tag.IsNone())
+		{
+			UE_LOGF(LogEditorAssetSubsystem, Error, "RegisterAddSaveTags failed: A tag for '%ls' is None.", *AssetClass->GetPathName());
+			return false;
+		}
+		TagSet.Add(Tag);
+	}
+	if (TagSet.IsEmpty())
+	{
+		UE_LOGF(LogEditorAssetSubsystem, Error, "RegisterAddSaveTags failed: No tags were given for '%ls'.", *AssetClass->GetPathName());
+		return false;
+	}
+
+	RemoveDeadAddSaveTagsRegistrations();
+
+	FAddSaveTagsRegistration& Registration = AddSaveTagsRegistrationsByClass.FindOrAdd(AssetClass.Get()).Emplace_GetRef();
+	Registration.RegistrationOrder = NextAddSaveTagsRegistrationOrder++;
+	Registration.Tags = MoveTemp(TagSet);
+	Registration.Delegate = MoveTemp(Delegate);
+	return true;
+}
+
+bool UEditorAssetSubsystem::UnregisterAddSaveTags(TSubclassOf<UObject> AssetClass, const TArray<FName>& Tags)
+{
+	TArray<FAddSaveTagsRegistration>* Registrations = AssetClass ? AddSaveTagsRegistrationsByClass.Find(AssetClass.Get()) : nullptr;
+	if (!Registrations)
+	{
+		return false;
+	}
+
+	bool bRemovedAny = false;
+	Registrations->RemoveAll([&Tags, &bRemovedAny](FAddSaveTagsRegistration& Registration)
+	{
+		for (const FName Tag : Tags)
+		{
+			bRemovedAny |= Registration.Tags.Remove(Tag) > 0;
+		}
+		return Registration.Tags.IsEmpty();
+	});
+	if (Registrations->IsEmpty())
+	{
+		AddSaveTagsRegistrationsByClass.Remove(AssetClass.Get());
+	}
+	return bRemovedAny;
+}
+
+namespace UE::EditorAssetSubsystem::Private
+{
+	template <typename RegistrationType>
+	FString JoinTags(const RegistrationType& Registration)
+	{
+		return FString::JoinBy(Registration.Tags, TEXT(", "), [](const FName Tag) { return Tag.ToString(); });
+	}
+
+	template <typename RegistrationType>
+	void RemoveRegistrationsWithDestroyedCallbacks(const UClass& AssetClass, TArray<RegistrationType>& Registrations)
+	{
+		Registrations.RemoveAll([&AssetClass](const RegistrationType& Registration)
+		{
+			if (Registration.Delegate.IsBound())
+			{
+				return false;
+			}
+			UE_LOGF(LogEditorAssetSubsystem, Warning, "RegisterAddSaveTags: Tags '%ls' for '%ls' are no longer added because the callback's object was destroyed.",
+				*JoinTags(Registration), *AssetClass.GetPathName());
+			return true;
+		});
+	}
+}
+
+void UEditorAssetSubsystem::RemoveDeadAddSaveTagsRegistrations()
+{
+	using namespace UE::EditorAssetSubsystem::Private;
+	for (auto It = AddSaveTagsRegistrationsByClass.CreateIterator(); It; ++It)
+	{
+		const UClass* AssetClass = It.Key().ResolveObjectPtr();
+		if (!AssetClass)
+		{
+			for (const FAddSaveTagsRegistration& Registration : It.Value())
+			{
+				UE_LOGF(LogEditorAssetSubsystem, Warning, "RegisterAddSaveTags: Tags '%ls' are no longer added because their asset class was destroyed.", *JoinTags(Registration));
+			}
+			It.RemoveCurrent();
+			continue;
+		}
+		RemoveRegistrationsWithDestroyedCallbacks(*AssetClass, It.Value());
+		if (It.Value().IsEmpty())
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
+void UEditorAssetSubsystem::AddSaveTags(UObject* Object, FObjectPreSaveContext SaveContext)
+{
+#if WITH_EDITORONLY_DATA
+	if (AddSaveTagsRegistrationsByClass.IsEmpty() || SaveContext.IsProceduralSave() || SaveContext.IsFromAutoSave() || !Object || !Object->IsAsset())
+	{
+		return;
+	}
+
+	UPackage* Package = Object->GetPackage();
+	if (FPackageName::IsTempPackage(Package->GetName()))
+	{
+		return;
+	}
+
+	// Copied, as a callback can register or unregister tags. Those changes take effect from the next save.
+	TArray<FAddSaveTagsRegistration, TInlineAllocator<4>> Calls;
+	for (const UClass* Class = Object->GetClass(); Class; Class = Class->GetSuperClass())
+	{
+		TArray<FAddSaveTagsRegistration>* Registrations = AddSaveTagsRegistrationsByClass.Find(Class);
+		if (!Registrations)
+		{
+			continue;
+		}
+		UE::EditorAssetSubsystem::Private::RemoveRegistrationsWithDestroyedCallbacks(*Class, *Registrations);
+		if (Registrations->IsEmpty())
+		{
+			AddSaveTagsRegistrationsByClass.Remove(Class);
+			continue;
+		}
+		Calls.Append(*Registrations);
+	}
+	Calls.Sort([](const FAddSaveTagsRegistration& A, const FAddSaveTagsRegistration& B) { return A.RegistrationOrder < B.RegistrationOrder; });
+
+	FMetaData& MetaData = Package->GetMetaData();
+	for (const FAddSaveTagsRegistration& Call : Calls)
+	{
+		if (!Call.Delegate.IsBound())
+		{
+			continue;
+		}
+		const FEditorAssetAddSaveTags SaveTags = Call.Delegate.Execute(Object);
+
+		for (const TPair<FName, FString>& TagValue : SaveTags.Values)
+		{
+			if (Call.Tags.Contains(TagValue.Key))
+			{
+				MetaData.SetValue(Object, TagValue.Key, *TagValue.Value);
+			}
+			else
+			{
+				UE_LOGF(LogEditorAssetSubsystem, Warning, "RegisterAddSaveTags callback for '%ls' returned tag '%ls', which it did not register. The tag is ignored.",
+					*Object->GetPathName(), *TagValue.Key.ToString());
+			}
+		}
+	}
 #endif // WITH_EDITORONLY_DATA
 }
 

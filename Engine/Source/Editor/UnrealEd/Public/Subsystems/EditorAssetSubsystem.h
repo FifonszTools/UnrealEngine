@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "AssetRegistry/AssetData.h"
 #include "EditorSubsystem.h"
+#include "UObject/ObjectKey.h"
 #include "EditorAssetSubsystem.generated.h"
 
 UENUM(BlueprintType, DisplayName = "Sort Order")
@@ -21,6 +22,19 @@ enum class EEditorAssetMetaDataSortType : uint8
 	String,
 	Numeric,
 	DateTime
+};
+
+class FObjectPreSaveContext;
+
+/** The metadata tags a RegisterAddSaveTags callback wants added to the asset being saved. */
+USTRUCT(BlueprintType)
+struct FEditorAssetAddSaveTags
+{
+	GENERATED_BODY()
+
+	/** Tag values keyed by tag name. Registered tags left out are left as they are on the asset. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Editor Scripting | Asset | Metadata")
+	TMap<FName, FString> Values;
 };
 
 /**
@@ -405,6 +419,7 @@ public:
    
     /**
      * Set the value associated with a given tag of a loaded asset's metadata.
+     * This dirties the asset. For tags computed each time the asset saves, use RegisterAddSaveTags.
      * @param	Object		The object from which to retrieve the metadata.
      * @param	Tag			The tag to set in the metadata.
      * @param	Value		The string value to associate with the tag.
@@ -419,6 +434,45 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset | Metadata")
     UNREALED_API void RemoveMetadataTag(UObject* Object, FName Tag);
+
+	/**
+	 * Supplies the metadata tags to add to an asset while it saves.
+	 * @param	Asset	The asset being saved.
+	 * @return	The tag values to add. Registered tags left out are left as they are on the asset.
+	 */
+	DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(FEditorAssetAddSaveTags, FOnGetAddSaveTagsDynamic, UObject*, Asset);
+
+	/**
+	 * Registers a callback that adds metadata tags to assets of a class, and its subclasses, each time one is saved.
+	 * The tags are written into the package during the save, so the asset is not left dirty and does not need saving again.
+	 * Tags are only added or updated, never removed.
+	 * The callback is called for each saved object that is an asset (UObject::IsAsset). A Blueprint's generated class is an asset too,
+	 * so saving a Blueprint calls a callback registered for a common base class, such as Object, twice.
+	 * It is not called for autosaves, procedural saves (cooking, editor domain), PIE or /Temp packages.
+	 * It runs on every save, so it should be cheap and return the same values for an unchanged asset, or each save changes the file.
+	 * Tags the callback returns that are not registered for it, including tags since unregistered, are ignored with a warning on each save.
+	 * The registration holds the callback's object weakly. From Python, keep the delegate object alive, for example in a module variable.
+	 * The registration is dropped, with a warning, once its object or its asset class is destroyed (for example when a Blueprint is reloaded or deleted).
+	 * Each call adds a registration, even for the same class, tags and callback.
+	 * Callbacks run in the order they were registered. If several return the same tag, the last one's value is saved.
+	 * Registering from a callback takes effect from the next save.
+	 * @param	AssetClass	The class of asset to tag.
+	 * @param	Tags		The tags the callback adds for this class.
+	 * @param	Delegate	The callback that supplies the tag values.
+	 * @return	Whether the callback was registered. Fails if the class is null, the delegate is unbound, or the tags are empty or None.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset | Metadata")
+	UNREALED_API bool RegisterAddSaveTags(TSubclassOf<UObject> AssetClass, const TArray<FName>& Tags, FOnGetAddSaveTagsDynamic Delegate);
+
+	/**
+	 * Stops adding tags registered with RegisterAddSaveTags, for every callback registered for exactly this class.
+	 * Tags already added stay on the assets. Unregistering from a callback takes effect from the next save.
+	 * @param	AssetClass	The class the tags were registered for.
+	 * @param	Tags		The tags to stop adding.
+	 * @return	Whether any of the tags were registered for the class.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset | Metadata")
+	UNREALED_API bool UnregisterAddSaveTags(TSubclassOf<UObject> AssetClass, const TArray<FName>& Tags);
 
 	/**
 	 * Delegate for extracting an asset from a file, for example from a drag and drop operation.
@@ -490,5 +544,18 @@ private:
 	FOnExtractAssetFromFile OnExtractAssetFromFile;
 	/** Array of dynamic delegates for extracting an asset from a file. */
 	TArray<FOnExtractAssetFromFileDynamic> OnExtractAssetFromFileDynamicArray;
+
+	void AddSaveTags(UObject* Object, FObjectPreSaveContext SaveContext);
+	void RemoveDeadAddSaveTagsRegistrations();
+
+	struct FAddSaveTagsRegistration
+	{
+		uint64 RegistrationOrder = 0;
+		TSet<FName> Tags;
+		FOnGetAddSaveTagsDynamic Delegate;
+	};
+
+	TMap<TObjectKey<UClass>, TArray<FAddSaveTagsRegistration>> AddSaveTagsRegistrationsByClass;
+	uint64 NextAddSaveTagsRegistrationOrder = 0;
 
 };
