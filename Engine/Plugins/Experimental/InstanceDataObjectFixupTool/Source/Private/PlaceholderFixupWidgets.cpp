@@ -26,6 +26,7 @@
 #include "Elements/Framework/TypedElementSorter.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityNameHelpers.h"
@@ -561,6 +562,24 @@ namespace UE::InstanceDataObjectFixupTool::Placeholders::Private
 		}
 	}
 
+	// Returns the world that holds the placeholder, or nullptr if the placeholder isn't in a world (e.g. in a prefab or an asset).
+	const UWorld* GetWorldForPlaceholder(const ICoreProvider& DataStorage, RowHandle PlaceholderRow)
+	{
+		const FTypedElementUObjectColumn* PlaceholderObjectColumn =
+			DataStorage.GetColumn<FTypedElementUObjectColumn>(PlaceholderRow);
+		const UObject* PlaceholderObject = PlaceholderObjectColumn ? PlaceholderObjectColumn->Object.Get() : nullptr;
+		const ULevel* Level = PlaceholderObject ? PlaceholderObject->GetTypedOuter<ULevel>() : nullptr;
+
+		return Level ? Level->OwningWorld.Get() : nullptr;
+	}
+
+	// A placeholder in a world can only be navigated to while that world is open in the level editor.
+	bool CanNavigateToPlaceholder(const ICoreProvider& DataStorage, RowHandle PlaceholderRow)
+	{
+		const UWorld* World = GetWorldForPlaceholder(DataStorage, PlaceholderRow);
+		return !World || (GEditor && World == GEditor->GetEditorWorldContext().World());
+	}
+
 	// Opens (or focuses) the prefab editor and selects the given component (if any) and the given entity.
 	void NavigateToPlaceholderInPrefab(verse::entity* EntityToSelect, verse::component* ComponentToSelect = nullptr)
 	{
@@ -639,6 +658,11 @@ namespace UE::InstanceDataObjectFixupTool::Placeholders::Private
 	// Placeholders owned by an asset (e.g. a Character Definition asset holding an npc_behavior) open that asset's editor.
 	void NavigateToPlaceholder(ICoreProvider& DataStorage, RowHandle PlaceholderRow)
 	{
+		if (!CanNavigateToPlaceholder(DataStorage, PlaceholderRow))
+		{
+			return;
+		}
+
 		const FTypedElementUObjectColumn* PlaceholderObjectColumn =
 			DataStorage.GetColumn<FTypedElementUObjectColumn>(PlaceholderRow);
 		if (!PlaceholderObjectColumn)
@@ -1110,7 +1134,16 @@ TSharedPtr<SWidget> FPlaceholderFixupActionButtonsWidgetConstructor::CreateWidge
 				[
 					SNew(SButton)
 					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText(LOCTEXT("NavigateToPlaceholderTooltip", "Navigate to this placeholder"))
+					.IsEnabled_Lambda([DataStorage, TargetRow]()
+					{
+						return UE::InstanceDataObjectFixupTool::Placeholders::Private::CanNavigateToPlaceholder(*DataStorage, TargetRow);
+					})
+					.ToolTipText_Lambda([DataStorage, TargetRow]()
+					{
+						return UE::InstanceDataObjectFixupTool::Placeholders::Private::CanNavigateToPlaceholder(*DataStorage, TargetRow)
+							? LOCTEXT("NavigateToPlaceholderTooltip", "Navigate to this placeholder")
+							: LOCTEXT("NavigateToPlaceholderInInactiveLevelTooltip", "Open this placeholder's level to enable navigation");
+					})
 					.ContentPadding(0.f)
 					.OnClicked_Lambda([DataStorage, TargetRow]()
 					{
