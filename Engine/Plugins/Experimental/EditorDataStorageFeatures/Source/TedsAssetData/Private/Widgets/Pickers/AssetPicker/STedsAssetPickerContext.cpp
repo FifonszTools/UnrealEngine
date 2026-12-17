@@ -107,7 +107,7 @@ namespace UE::Editor::AssetData
 			RowSource = AssetFilterNode;
 		}
 
-		TSharedPtr<QueryStack::IRowNode> ViewerRowsNode = RowSource;
+		ViewerRowsNode = RowSource;
 		if (bSearchingEnabled)
 		{
 			SearchFilterNode = MakeSearchFilterNode(RowSource.ToSharedRef());
@@ -146,6 +146,14 @@ namespace UE::Editor::AssetData
 				.FillHeight(1.0f)
 				[
 					TableViewerWidget
+				]
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(8.0f, 2.0f, 8.0f, 0.0f)
+				[
+					SNew(STextBlock)
+					.Text(this, &STedsAssetPickerContext::GetItemCountText)
 				]
 			];
 	}
@@ -458,6 +466,27 @@ namespace UE::Editor::AssetData
 	EVisibility STedsAssetPickerContext::GetFilterProgressVisibility() const
 	{
 		return bHasProgressBarDelayElapsed ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+	}
+
+	FText STedsAssetPickerContext::GetItemCountText() const
+	{
+		const int32 NumItems = ViewerRowsNode ? ViewerRowsNode->GetRows().Num() : 0;
+
+		int32 NumSelected = 0;
+		if (TableViewer)
+		{
+			TableViewer->ForEachSelectedRow([&NumSelected](RowHandle) { ++NumSelected; });
+		}
+
+		if (NumSelected == 0)
+		{
+			return NumItems == 1
+				? LOCTEXT("ItemCountSingular", "1 item")
+				: FText::Format(LOCTEXT("ItemCountPlural", "{0} items"), FText::AsNumber(NumItems));
+		}
+		return NumItems == 1
+			? FText::Format(LOCTEXT("ItemCountSingularPlusSelection", "1 item ({0} selected)"), FText::AsNumber(NumSelected))
+			: FText::Format(LOCTEXT("ItemCountPluralPlusSelection", "{0} items ({1} selected)"), FText::AsNumber(NumItems), FText::AsNumber(NumSelected));
 	}
 
 	void STedsAssetPickerContext::OnAssetPickerSelectionChanged(RowHandle Row, ESelectInfo::Type SelectInfo)

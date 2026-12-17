@@ -102,6 +102,9 @@ namespace UE::Editor::AssetData
 		TOptional<float> GetFilterProgress() const;
 		EVisibility GetFilterProgressVisibility() const;
 
+		// The number of listed assets, with the number selected when there is a selection.
+		FText GetItemCountText() const;
+
 		// Forwards the table viewer's selection to OnSelectionChanged.
 		void OnAssetPickerSelectionChanged(DataStorage::RowHandle Row, ESelectInfo::Type SelectInfo);
 
@@ -112,6 +115,7 @@ namespace UE::Editor::AssetData
 
 		TSharedPtr<DataStorage::QueryStack::FRowFilterNode> AssetFilterNode;
 		TSharedPtr<DataStorage::QueryStack::FRowFilterNode> SearchFilterNode;
+		TSharedPtr<DataStorage::QueryStack::IRowNode> ViewerRowsNode;
 		// The whitespace-separated search terms, all of which a listed row's virtual path contains.
 		TArray<FString> SearchTokens;
 
