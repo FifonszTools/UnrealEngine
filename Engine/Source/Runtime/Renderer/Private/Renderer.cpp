@@ -104,6 +104,35 @@ static void InitDebugViewExtensions()
 static UE::RenderCore::FOnRenderingAvailableRegistration GDebugViewExtensionsRenderingAvailable;
 #endif // WITH_EDITOR
 
+void FRendererPostEngineInitHooks::Register(bool bPreparePathTracing, bool bInitDebugViewExtensions)
+{
+#if RHI_RAYTRACING && WITH_EDITOR
+	if (bPreparePathTracing)
+	{
+		PreparePathTracingHandle = FCoreDelegates::GetOnPostEngineInit().AddLambda([]() {
+			// We add this step via the PostEngineInit delegate so that it can run after PostInitRHI has run,
+			// and the rendering thread has been started so that we are able to create RTPSOs.
+			// For now, we only attempt to create the PathTracer RTPSO as it is the most expensive to compile by far.
+			// See UE-190955 for example timings.
+			PreparePathTracingRTPSO();
+		});
+	}
+#endif
+
+	if (bInitDebugViewExtensions)
+	{
+		InitDebugViewExtensionsHandle = FCoreDelegates::GetOnPostEngineInit().AddStatic(&InitDebugViewExtensions);
+	}
+}
+
+void FRendererPostEngineInitHooks::Unregister()
+{
+	FCoreDelegates::GetOnPostEngineInit().Remove(PreparePathTracingHandle);
+	FCoreDelegates::GetOnPostEngineInit().Remove(InitDebugViewExtensionsHandle);
+	PreparePathTracingHandle.Reset();
+	InitDebugViewExtensionsHandle.Reset();
+}
+
 void FRendererModule::StartupModule()
 {
 #if MESH_DRAW_COMMAND_STATS
@@ -139,25 +168,10 @@ void FRendererModule::StartupModule()
 	GDistanceCullFadedInUniformBuffer.InitContents();
 	GDitherFadedInUniformBuffer.InitContents();
 
-#if RHI_RAYTRACING && WITH_EDITOR
-	if (FApp::CanEverRender() && !FApp::IsUnattended())
-	{
-		FCoreDelegates::GetOnPostEngineInit().AddLambda([]() {
-			// We add this step via the PostEngineInit delegate so that it can run after PostInitRHI has run,
-			// and the rendering thread has been started so that we are able to create RTPSOs.
-			// For now, we only attempt to create the PathTracer RTPSO as it is the most expensive to compile by far.
-			// See UE-190955 for example timings.
-			PreparePathTracingRTPSO();
-		});
-	}
-#endif
+	PostEngineInitHooks.Register(/*bPreparePathTracing*/ FApp::CanEverRender() && !FApp::IsUnattended(), /*bInitDebugViewExtensions*/ FApp::CanEverRender());
 
-	if (FApp::CanEverRender())
-	{
-		FCoreDelegates::GetOnPostEngineInit().AddStatic(&InitDebugViewExtensions);
-	}
 #if WITH_EDITOR
-	else
+	if (!FApp::CanEverRender())
 	{
 		// A host that brings rendering up late does so after engine init.
 		GDebugViewExtensionsRenderingAvailable.Bind(ERenderingAvailablePhase::Dependents, &InitDebugViewExtensions);
@@ -173,6 +187,7 @@ void FRendererModule::ShutdownModule()
 #if WITH_EDITOR
 	GDebugViewExtensionsRenderingAvailable.Reset();
 #endif // WITH_EDITOR
+	PostEngineInitHooks.Unregister();
 
 	UnregisterStopRenderingThreadDelegate(StopRenderingThreadDelegate);
 

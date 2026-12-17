@@ -508,7 +508,7 @@ FRayTracingGeometryManager::FRayTracingGeometryManager()
 
 #if CSV_PROFILER_STATS
 	// Need to defer until RHI is initialized.
-	FCoreDelegates::GetOnPostEngineInit().AddLambda([]
+	PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddLambda([]
 	{
 		// Processes without an RHI (e.g. commandlet workers) have no ray tracing state to report.
 		if (GIsRHIInitialized)
@@ -521,6 +521,8 @@ FRayTracingGeometryManager::FRayTracingGeometryManager()
 
 FRayTracingGeometryManager::~FRayTracingGeometryManager()
 {
+	FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
+
 	ensure(GeometryBuildRequests.IsEmpty());
 	ensure(OpacityMicromapBuildRequests.IsEmpty());
 	ensure(RegisteredGeometries.IsEmpty());

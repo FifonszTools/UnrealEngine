@@ -7,6 +7,7 @@
 #include "SceneRenderingAllocator.h"
 #include "Containers/SparseArray.h"
 #include "Containers/Map.h"
+#include "Delegates/IDelegateInstance.h"
 #include "IO/IoBuffer.h"
 #include "Serialization/BulkData.h"
 #include "Tasks/Task.h"
@@ -81,6 +82,8 @@ public:
 
 	// Waits for all pending compacted size readbacks and runs compaction. Render thread only, outside of Tick().
 	void FlushCompactionForTest(FRHICommandListImmediate& RHICmdList);
+
+	FDelegateHandle GetPostEngineInitHandleForTest() const { return PostEngineInitHandle; }
 #endif
 
 private:
@@ -382,6 +385,9 @@ private:
 	TPimplPtr<struct FReferenceBasedResidencyState> ReferenceBasedResidencyState;
 
 	UE::Tasks::FTask ReferenceBasedResidencyTask = {};
+
+	// The work the constructor defers to engine init; removed by the destructor.
+	FDelegateHandle PostEngineInitHandle;
 
 	friend struct FReferenceBasedResidencyState;
 };

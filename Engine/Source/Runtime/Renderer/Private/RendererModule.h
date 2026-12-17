@@ -28,6 +28,17 @@ class FInstanceCullingGlobalUniforms;
 
 template<class ResourceType, FRenderResource::EInitPhase> class TGlobalResource;
 
+/** The renderer's work deferred to engine init. The module registers it at startup and removes it at shutdown, so the delegate keeps no callback into the module once it unloads. */
+struct FRendererPostEngineInitHooks
+{
+	/** The path tracing RTPSO is only prepared in a ray tracing editor build. */
+	void Register(bool bPreparePathTracing, bool bInitDebugViewExtensions);
+	void Unregister();
+
+	FDelegateHandle PreparePathTracingHandle;
+	FDelegateHandle InitDebugViewExtensionsHandle;
+};
+
 /** The renderer module implementation. */
 class FRendererModule final : public IRendererModule
 {
@@ -174,6 +185,7 @@ private:
 	FOnResolvedSceneColor PostResolvedSceneColorCallbacks;
 	FSceneRemovedEvent SceneRemovedEvent;
 	FDelegateHandle StopRenderingThreadDelegate;
+	FRendererPostEngineInitHooks PostEngineInitHooks;
 };
 
 extern ICustomCulling* GCustomCullingImpl;

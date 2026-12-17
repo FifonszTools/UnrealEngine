@@ -8,6 +8,7 @@
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "GroomAssetImportData.h"
+#include "GroomAssetPSOPrecache.h"
 #include "GroomBuilder.h"
 #include "HairCardsBuilder.h"
 #include "GroomImportOptions.h"
@@ -1729,7 +1730,7 @@ void UGroomAsset::PostLoad()
 		TArray<FHairVertexFactoryTypesPerMaterialData> VFsPerMaterials = CollectVertexFactoryTypesPerMaterialData(ShaderPlatform);
 
 		TArray<FMaterialPSOPrecacheRequestID> RequestIDs;
-		FPSOPrecacheParams PrecachePSOParams;
+		const FPSOPrecacheParams PrecachePSOParams = UE::Groom::Private::MakeAssetPSOPrecacheParams();
 		for (FHairVertexFactoryTypesPerMaterialData& VFsPerMaterial : VFsPerMaterials)
 		{
 			UMaterialInterface* MaterialInterface = GetHairGroupsMaterials()[VFsPerMaterial.MaterialIndex].Material;
