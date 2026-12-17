@@ -34,7 +34,9 @@ namespace MassRepresentationISMTests
 struct FScopedUseMassEngineISMCVar
 {
 	IConsoleVariable* CVar = nullptr;
+	EConsoleVariableFlags PrevSetBy = ECVF_SetByConstructor;
 	bool bPrevValue = false;
+	bool bHasOverride = false;
 
 	bool Initialize(FAutomationTestBase& Test)
 	{
@@ -45,14 +47,16 @@ struct FScopedUseMassEngineISMCVar
 			return false;
 		}
 		bPrevValue = CVar->GetBool();
+		PrevSetBy = static_cast<EConsoleVariableFlags>(CVar->GetFlags() & ECVF_SetByMask);
 		return true;
 	}
 
-	void Set(const bool bEnable) const
+	void Set(const bool bEnable)
 	{
 		if (CVar != nullptr)
 		{
-			CVar->SetWithCurrentPriority(bEnable);
+			CVar->Set(bEnable, ECVF_SetByConsole);
+			bHasOverride = true;
 		}
 	}
 
@@ -63,9 +67,13 @@ struct FScopedUseMassEngineISMCVar
 
 	~FScopedUseMassEngineISMCVar()
 	{
-		if (CVar != nullptr)
+		if (CVar != nullptr && bHasOverride)
 		{
-			CVar->SetWithCurrentPriority(bPrevValue);
+			CVar->Unset(ECVF_SetByConsole);
+			if (PrevSetBy == ECVF_SetByConsole)
+			{
+				CVar->Set(bPrevValue, ECVF_SetByConsole);
+			}
 		}
 	}
 };
@@ -1348,6 +1356,64 @@ bool FMassRepresentationExternallyDestroyedGroupTest::RunTest(const FString& Par
 	RepSubsystem->RemoveVisualDesc(Handle2);
 	TestWorld.EndOfFrameSubsystem->SendEndOfFrameUpdates();
 	UTEST_FALSE(TEXT("GroupEntity2 destroyed on RemoveVisualDesc(Handle2)"), EntityManager.IsEntityValid(GroupEntity2));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassRepresentationDefaultUseMassEngineISMTest
+	, "System.Mass.Representation.MassEngineISM.DefaultEnabled"
+	, EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FMassRepresentationDefaultUseMassEngineISMTest::RunTest(const FString& Parameters)
+{
+	using namespace MassRepresentationISMTests;
+
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.representation.UseMassEngineISM"));
+	UTEST_NOT_NULL(TEXT("mass.representation.UseMassEngineISM CVar exists"), CVar);
+
+	bool bDefaultEnabled = false;
+	LexFromString(bDefaultEnabled, *CVar->GetDefaultValue());
+	UTEST_TRUE(TEXT("mass.representation.UseMassEngineISM constructor default is true"), bDefaultEnabled);
+
+	if ((CVar->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor)
+	{
+		UTEST_TRUE(TEXT("mass.representation.UseMassEngineISM defaults to true"), CVar->GetBool());
+		UTEST_TRUE(TEXT("ShouldUseMassEngineISM() defaults to true"), UE::Mass::Representation::ShouldUseMassEngineISM());
+	}
+
+	FScopedMassRepresentationTestWorld TestWorld;
+	if (!TestWorld.Initialize(*this))
+	{
+		return false;
+	}
+
+	UMassRepresentationSubsystem* RepSubsystem = TestWorld.RepSubsystem;
+	UMassVisualizationComponent* VisComp = TestWorld.VisComp;
+	UTEST_EQUAL(TEXT("UMassVisualizationComponent latches active UseMassEngineISM state")
+		, VisComp->UsesMassEngineISM()
+		, UE::Mass::Representation::ShouldUseMassEngineISM());
+
+	if (VisComp->UsesMassEngineISM())
+	{
+		UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		UTEST_NOT_NULL(TEXT("Engine cube mesh"), CubeMesh);
+
+		FStaticMeshInstanceVisualizationDesc Desc;
+		FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc = Desc.Meshes.AddDefaulted_GetRef();
+		MeshDesc.Mesh = CubeMesh;
+		MeshDesc.ISMComponentClass = nullptr;
+		MeshDesc.MinLODSignificance = 0.0f;
+		MeshDesc.MaxLODSignificance = 4.0f;
+
+		const FStaticMeshInstanceVisualizationDescHandle DescHandle = RepSubsystem->FindOrAddStaticMeshDesc(Desc);
+		UTEST_TRUE(TEXT("Default MassEngine backend registers null-ISMComponentClass desc"), DescHandle.IsValid());
+
+		VisComp->BeginVisualChanges();
+		UTEST_EQUAL(TEXT("Default MassEngine backend creates zero ISMCs"), CountOwnedISMComponents(VisComp->GetOwner()), 0);
+		VisComp->EndVisualChanges();
+
+		RepSubsystem->RemoveVisualDesc(DescHandle);
+		TestWorld.EndOfFrameSubsystem->SendEndOfFrameUpdates();
+	}
+
 	return true;
 }
 

@@ -9,6 +9,7 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "InstancedStaticMeshDelegates.h"
 #include "MassRepresentationSubsystem.h"
 #include "MassRepresentationTypes.h"
@@ -18,6 +19,41 @@
 
 namespace UE::Mass::Representation::Private::LegacyISMTests
 {
+
+struct FScopedDisableMassEngineISMCVar
+{
+	IConsoleVariable* CVar = nullptr;
+	EConsoleVariableFlags PrevSetBy = ECVF_SetByConstructor;
+	bool bPrevValue = false;
+	bool bHasOverride = false;
+
+	bool Initialize(FAutomationTestBase& Test)
+	{
+		CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.representation.UseMassEngineISM"));
+		if (CVar == nullptr)
+		{
+			Test.AddError(TEXT("mass.representation.UseMassEngineISM CVar not found"));
+			return false;
+		}
+		bPrevValue = CVar->GetBool();
+		PrevSetBy = static_cast<EConsoleVariableFlags>(CVar->GetFlags() & ECVF_SetByMask);
+		CVar->Set(false, ECVF_SetByConsole);
+		bHasOverride = true;
+		return Test.TestFalse(TEXT("mass.representation.UseMassEngineISM disabled for legacy ISMC test"), CVar->GetBool());
+	}
+
+	~FScopedDisableMassEngineISMCVar()
+	{
+		if (CVar != nullptr && bHasOverride)
+		{
+			CVar->Unset(ECVF_SetByConsole);
+			if (PrevSetBy == ECVF_SetByConsole)
+			{
+				CVar->Set(bPrevValue, ECVF_SetByConsole);
+			}
+		}
+	}
+};
 
 struct FScopedMassRepresentationTestWorld
 {
@@ -87,6 +123,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassRepresentationMeshDescBackendKeyTest
 bool FMassRepresentationMeshDescBackendKeyTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Mass::Representation::Private::LegacyISMTests;
+
+	FScopedDisableMassEngineISMCVar ScopedCVar;
+	if (!ScopedCVar.Initialize(*this))
+	{
+		return false;
+	}
 
 	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UTEST_NOT_NULL(TEXT("Cube mesh"), CubeMesh);
@@ -197,6 +239,12 @@ bool FMassRepresentationExternalIDCustomDataStrideTest::RunTest(const FString& P
 {
 	using namespace UE::Mass::Representation::Private::LegacyISMTests;
 
+	FScopedDisableMassEngineISMCVar ScopedCVar;
+	if (!ScopedCVar.Initialize(*this))
+	{
+		return false;
+	}
+
 	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UTEST_NOT_NULL(TEXT("Cube mesh"), CubeMesh);
 
@@ -274,6 +322,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassRepresentationSubInstanceIndexBatchingTest
 bool FMassRepresentationSubInstanceIndexBatchingTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Mass::Representation::Private::LegacyISMTests;
+
+	FScopedDisableMassEngineISMCVar ScopedCVar;
+	if (!ScopedCVar.Initialize(*this))
+	{
+		return false;
+	}
 
 	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UTEST_NOT_NULL(TEXT("Cube mesh"), CubeMesh);

@@ -223,7 +223,7 @@ namespace UE::Mass::Representation
 	int32 GCallUpdateInstances = 1;
 	FAutoConsoleVariableRef  CVarCallUpdateInstances(TEXT("Mass.CallUpdateInstances"), GCallUpdateInstances, TEXT("Toggle between UpdateInstances and BatchUpdateTransform."));
 
-	static bool bUseMassEngineISM = false;
+	static bool bUseMassEngineISM = true;
 	static FAutoConsoleVariableRef CVarUseMassEngineISM(
 		TEXT("mass.representation.UseMassEngineISM")
 		, bUseMassEngineISM
