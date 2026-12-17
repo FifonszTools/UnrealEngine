@@ -30,6 +30,9 @@ namespace UE::Editor::DataStorage
 		/** Delegate that gets the parent row handle for a given row */
 		DECLARE_DELEGATE_RetVal_OneParam(TableViewerItemPtr /** OutParent */, FOnGetParent, TableViewerItemPtr /** InChild */)
 
+		/** Delegate that expands a collapsed row if it should be expanded, for a row whose expansion the tree does not hold */
+		DECLARE_DELEGATE_OneParam(FOnRestoreExpansion, TableViewerItemPtr /** InItem */)
+
 		SLATE_BEGIN_ARGS(STedsTreeView)
 			: _HighlightParentNodesForSelection(false)
 			{}
@@ -51,6 +54,9 @@ namespace UE::Editor::DataStorage
 
 			/** Delegate fired on a request to change expansion on an item and it's children */
 			SLATE_EVENT( FOnSetExpansionRecursive, OnSetExpansionRecursive )
+
+			/** Delegate fired for each collapsed row with children when the tree builds its list of rows to show */
+			SLATE_EVENT( FOnRestoreExpansion, OnRestoreExpansion )
 
 			/** Delegate that decides whether an item can be selected or navigated to (forwarded to the STreeView). Unbound means every item can. */
 			SLATE_EVENT( FIsSelectableOrNavigable, OnIsSelectableOrNavigable )
@@ -91,6 +97,8 @@ namespace UE::Editor::DataStorage
 		protected:
 		
 		FOnGetParent OnGetParent;
+
+		FOnRestoreExpansion OnRestoreExpansion;
 		
 		RowHandle WidgetRow = InvalidRowHandle;
 

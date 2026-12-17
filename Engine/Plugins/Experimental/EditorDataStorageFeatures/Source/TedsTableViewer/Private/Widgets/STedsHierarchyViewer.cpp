@@ -137,6 +137,7 @@ namespace UE::Editor::DataStorage
 			.RowsSource(&Model->GetItems())
 			.OnGenerateRow(this, &SHierarchyViewer::MakeTableRowWidget)
 			.OnExpansionChanged(this, &SHierarchyViewer::OnExpansionChanged)
+			.OnRestoreExpansion(this, &SHierarchyViewer::RestoreItemExpansion)
 			.OnSetExpansionRecursive(this, &SHierarchyViewer::OnSetExpansionRecursive)
 			.OnSelectionChanged(this, &SHierarchyViewer::OnListSelectionChanged)
 			.OnIsSelectableOrNavigable(IsSelectableOrNavigable)
@@ -408,6 +409,24 @@ namespace UE::Editor::DataStorage
 				{
 					Storage->RemoveColumns<FExpandedInUITag>(UIRow);
 				}
+			}
+		}
+	}
+
+	void SHierarchyViewer::RestoreItemExpansion(TableViewerItemPtr InItem) const
+	{
+		if (const ICoreProvider* Storage = Model->GetDataStorageInterface())
+		{
+			FMapKey MappingKey;
+			GetTableViewerRowMapping(TableViewerIdentifier, InItem, MappingKey);
+			if (const RowHandle UiRow = Storage->LookupMappedRow(TableViewerUIRowMappingDomain, MappingKey); !Storage->IsRowAvailable(UiRow))
+			{
+				// Creates the UI row, which applies ExpandNewRows once: a later collapse is then kept on that UI row
+				AddOrFindTableViewerUIRow(InItem);
+			}
+			else if (Storage->HasColumns<FExpandedInUITag>(UiRow))
+			{
+				TreeView->SetItemExpansion(InItem, true);
 			}
 		}
 	}
@@ -803,7 +822,7 @@ namespace UE::Editor::DataStorage
 			return true;
 		}
 		// STreeView forgets the expansion of rows it stops showing (search, filters). Their UI row keeps it, and
-		// AddOrFindTableViewerUIRow re-expands the row from there when it is generated again.
+		// RestoreItemExpansion re-expands the row from there when the tree lists it again.
 		if (const ICoreProvider* Storage = Model->GetDataStorageInterface())
 		{
 			FMapKey MappingKey;

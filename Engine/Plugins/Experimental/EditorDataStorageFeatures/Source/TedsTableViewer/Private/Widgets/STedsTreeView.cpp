@@ -14,6 +14,7 @@ namespace UE::Editor::DataStorage
 		checkf(InArgs._RowsSource, TEXT("Must provide a source for the rows to be displayed."));
 
 		OnGetParent = InOnGetParent;
+		OnRestoreExpansion = InArgs._OnRestoreExpansion;
 		RowsSource = InArgs._RowsSource;
 		WidgetRow = InWidgetRow;
 		
@@ -104,6 +105,13 @@ namespace UE::Editor::DataStorage
 		if (TArray<TableViewerItemPtr>* FoundArray = TreeMap.Find(InParent))
 		{
 			OutChildren = *FoundArray; 
+
+			// STreeView reads the expansion of a row right after it gathers its children, so a row expanded here shows them in the
+			// same pass. Its widget would be too late: the rows it adds move the ones a scroll was aimed at.
+			if (!IsItemExpanded(InParent))
+			{
+				OnRestoreExpansion.ExecuteIfBound(InParent);
+			}
 		}
 	}
 }

@@ -38,6 +38,7 @@
 #include "AccessSpecifier/VerseAccessUtil.h"
 #include "SceneGraphUtil.h"
 #include "SSubobjectBlueprintEditor.h"
+#include "TedsEditorCompatibility/Public/Factories/TedsEditorHierarchyFactory.h"
 #include "TedsFilter.h"
 #include "TedsRowFilterNode.h"
 #include "TedsTableViewerColumn.h"
@@ -67,6 +68,7 @@
 #include "Widgets/SOverlay.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Containers/Set.h"
 #include "Containers/VersePath.h"
 #include "EntityPrefab.h"
 #include "Widgets/SEntityPrefabClassSettings.h"
@@ -1164,6 +1166,10 @@ void FEntityPrefabToolkit::Tick(float DeltaTime)
 
 		if (Compat && DataStorage && HierarchyViewer)
 		{
+			// Reveals a newly selected entity only. Scrolling to every selected one would reopen the rows the user collapsed over the
+			// others each time the selection is applied again, as on undo.
+			const TSet<TWeakObjectPtr<verse::entity>> PreviousSelection(PreviousFrameSelection);
+			RowHandle RowToReveal = InvalidRowHandle;
 			for (const TWeakObjectPtr<verse::entity>& Entity : NewSelection)
 			{
 				RowHandle Row = Compat->FindRowWithCompatibleObject(Entity.Get());
@@ -1171,8 +1177,21 @@ void FEntityPrefabToolkit::Tick(float DeltaTime)
 				if (DataStorage->IsRowAvailable(Row))
 				{
 					HierarchyViewer->SetSelection(Row, true, ESelectInfo::Direct);
-					HierarchyViewer->ScrollIntoView(Row);
+					if (!PreviousSelection.Contains(Entity))
+					{
+						RowToReveal = Row;
+					}
 				}
+			}
+			if (DataStorage->IsRowAvailable(RowToReveal))
+			{
+				// Its parents only: revealing an entity does not unfold its children
+				const RowHandle ParentRow = DataStorage->GetParentRow(DataStorage->FindHierarchyByName(UTedsEditorHierarchyFactory::EditorObjectHierarchyName), RowToReveal);
+				if (DataStorage->IsRowAvailable(ParentRow))
+				{
+					HierarchyViewer->ExpandWithParents(ParentRow);
+				}
+				HierarchyViewer->ScrollIntoView(RowToReveal);
 			}
 
 			for (const TWeakObjectPtr<verse::component>& Component : NewComponentSelection)

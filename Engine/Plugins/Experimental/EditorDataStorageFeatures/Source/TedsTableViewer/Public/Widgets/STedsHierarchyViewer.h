@@ -335,6 +335,10 @@ namespace UE::Editor::DataStorage
 		void RefreshColumnWidgets();
 
 		void OnExpansionChanged(TableViewerItemPtr Item, bool bExpanded) const;
+
+		// Expands a row the tree holds as collapsed when its UI row says it is expanded. A row with no UI row gets one, which
+		// applies ExpandNewRows.
+		void RestoreItemExpansion(TableViewerItemPtr InItem) const;
 		
 		void OnSetExpansionRecursive(TableViewerItemPtr Item, bool bExpanded) const;
 
