@@ -553,8 +553,6 @@ void UInterchangeFbxTranslator::SetSettings(const UInterchangeTranslatorSettings
 		CacheFbxTranslatorSettings = DuplicateObject<UInterchangeFbxTranslatorSettings>(InterchangeFbxTranslatorSettings, GetTransientPackage());
 		CacheFbxTranslatorSettings->ClearInternalFlags(EInternalObjectFlags::Async);
 		CacheFbxTranslatorSettings->SetFlags(RF_Standalone);
-		// #interchange_debug
-		GetMutableDefault<UInterchangeFbxTranslatorSettings>()->bUseUfbxParser = InterchangeFbxTranslatorSettings->bUseUfbxParser;
 	}
 }
 
