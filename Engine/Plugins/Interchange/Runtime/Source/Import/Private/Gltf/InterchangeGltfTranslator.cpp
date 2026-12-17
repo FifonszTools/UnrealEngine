@@ -3,11 +3,9 @@
 
 #include "Gltf/InterchangeGltfTranslator.h"
 
-#include "GLTFAccessor.h"
 #include "GLTFAnimation.h"
 #include "GLTFAsset.h"
 #include "GLTFMesh.h"
-#include "GLTFMeshFactory.h"
 #include "GLTFNode.h"
 #include "GLTFReader.h"
 #include "GLTFTexture.h"
@@ -18,7 +16,6 @@
 #include "InterchangeImportLog.h"
 #include "InterchangeLightNode.h"
 #include "InterchangeManager.h"
-#include "InterchangeMaterialDefinitions.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangeBoneNode.h"
 #include "InterchangeSceneNode.h"
@@ -30,27 +27,18 @@
 #include "Nodes/InterchangeSourceNode.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
 
-#include "Sections/MovieScene3DTransformSection.h"
 #include "Texture/InterchangeImageWrapperTranslator.h"
 
 #include "Algo/Find.h"
 #include "Async/ParallelFor.h"
 #include "Misc/App.h"
-#include "StaticMeshAttributes.h"
-#include "SkeletalMeshAttributes.h"
 #include "UObject/GCObjectScopeGuard.h"
 
 #include "StaticMeshOperations.h"
-#include "SkeletalMeshOperations.h"
 
 #include "Gltf/InterchangeGltfPrivate.h"
 #include "Gltf/InterchangeGLTFMaterial.h"
-
-#include "EngineAnalytics.h"
 #include "Engine/RendererSettings.h"
-
-#include "IESConverter.h"
-#include "Texture/TextureTranslatorUtilities.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeGltfTranslator)
 
@@ -681,20 +669,23 @@ bool UInterchangeGLTFTranslator::DoTranslate( UInterchangeBaseNodeContainer& Nod
 
 	//Check Normal Textures:
 	TSet<int32> NormalTextureIndices;
+	TSet<int32> AnisotropyTextureIndices;
 	{
-		auto AddTextureIndex = [&](int32 TextureIndex)
+		auto AddTextureIndex = [this](TSet<int32>& OutTextureIndices, int32 TextureIndex)
 		{
 			if (GltfAsset.Textures.IsValidIndex(TextureIndex))
 			{
-				NormalTextureIndices.Add(TextureIndex);
+				OutTextureIndices.Add(TextureIndex);
 			}
 		};
 
 		for (const GLTF::FMaterial& GltfMaterial : GltfAsset.Materials)
 		{
-			AddTextureIndex(GltfMaterial.Normal.TextureIndex);
-			AddTextureIndex(GltfMaterial.ClearCoat.NormalMap.TextureIndex);
-			AddTextureIndex(GltfMaterial.Packing.NormalMap.TextureIndex);
+			AddTextureIndex(NormalTextureIndices, GltfMaterial.Normal.TextureIndex);
+			AddTextureIndex(NormalTextureIndices, GltfMaterial.ClearCoat.NormalMap.TextureIndex);
+			AddTextureIndex(NormalTextureIndices, GltfMaterial.Packing.NormalMap.TextureIndex);
+			// RG holds a direction: BC1 quantizes per 4x4 block which artifacts around the edges, uncompressed gives the best result, BC7 is the world in-between
+			AddTextureIndex(AnisotropyTextureIndices, GltfMaterial.Anisotropy.Texture.TextureIndex);
 		}
 	}
 
@@ -732,9 +723,10 @@ bool UInterchangeGLTFTranslator::DoTranslate( UInterchangeBaseNodeContainer& Nod
 
 			TextureNode->SetCustomFilter(ConvertFilter(GltfTexture.Sampler.MinFilter));
 
-			bool TextureUsedAsNormal = NormalTextureIndices.Contains(TextureIndex);
+			bool bTextureUsedAsNormal = NormalTextureIndices.Contains(TextureIndex);
+			bool bTextureUsedAsAnisotropy = AnisotropyTextureIndices.Contains(TextureIndex);
 
-			if (TextureUsedAsNormal)
+			if (bTextureUsedAsNormal)
 			{
 				//According to GLTF documentation the normal maps are right handed (following OpenGL convention),
 				//however UE expects left handed normal maps, this can be resolved by flipping the green channel of the normal textures:
@@ -742,7 +734,7 @@ bool UInterchangeGLTFTranslator::DoTranslate( UInterchangeBaseNodeContainer& Nod
 				TextureNode->SetCustombFlipGreenChannel(true);
 			}
 
-			FString Payloadkey = LexToString(TextureIndex++) + TEXT(":") + LexToString(TextureUsedAsNormal);
+			FString Payloadkey = LexToString(TextureIndex++) + TEXT(":") + LexToString(bTextureUsedAsNormal)+ TEXT(":") + LexToString(bTextureUsedAsAnisotropy) ;
 			TextureNode->SetPayLoadKey(Payloadkey);
 
 			TextureNode->SetCustomWrapU( UE::Interchange::Gltf::Private::ConvertWrap( GltfTexture.Sampler.WrapS ) );
@@ -823,6 +815,7 @@ bool UInterchangeGLTFTranslator::DoTranslate( UInterchangeBaseNodeContainer& Nod
 			SetTextureSRGB(NodeContainer, GltfMaterial.ClearCoat.ClearCoatMap, false);
 			SetTextureSRGB(NodeContainer, GltfMaterial.ClearCoat.RoughnessMap, false);
 			SetTextureSRGB(NodeContainer, GltfMaterial.Transmission.TransmissionMap, false);
+			SetTextureSRGB(NodeContainer, GltfMaterial.Anisotropy.Texture, false);
 
 			// TODO: Spec specifies linear space, but it seems to give better results in sRGB especially on the Dragon
 			SetTextureSRGB(NodeContainer, GltfMaterial.Volume.ThicknessTexture, true);
@@ -1129,12 +1122,26 @@ TOptional< UE::Interchange::FImportImage > UInterchangeGLTFTranslator::GetTextur
 		TexturePayloadData = TextureTranslator->GetTexturePayloadData(PayloadKey, AlternateTexturePath);
 	}
 
-	if (PayloadKeys.Num() == 2 && TexturePayloadData.IsSet())
+	if (PayloadKeys.Num() >= 2 && TexturePayloadData.IsSet())
 	{
-		bool TextureUsedAsNormal = false;
-		LexFromString(TextureUsedAsNormal, *PayloadKeys[1]);
+		bool bTextureUsedAsNormal = false;
+		LexFromString(bTextureUsedAsNormal, *PayloadKeys[1]);
 
-		TexturePayloadData.GetValue().CompressionSettings = TextureUsedAsNormal ? TC_Normalmap : TC_Default;
+		bool bTextureUsedAsAnisotropy = false;
+		if (PayloadKeys.Num() >= 3)
+		{
+			LexFromString(bTextureUsedAsAnisotropy, *PayloadKeys[2]);
+		}
+
+		if (bTextureUsedAsAnisotropy)
+		{
+			TexturePayloadData.GetValue().bSRGB = false;
+		}
+
+		TexturePayloadData.GetValue().CompressionSettings = 
+			bTextureUsedAsNormal ? TC_Normalmap :
+			bTextureUsedAsAnisotropy ? TC_BC7 :
+			TC_Default;
 	}
 
 	return TexturePayloadData;
