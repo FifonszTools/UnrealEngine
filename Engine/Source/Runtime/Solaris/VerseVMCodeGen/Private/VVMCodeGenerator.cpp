@@ -2081,6 +2081,7 @@ public:
 				{           Config.InProgram._MapLength,            &EmitLength},
 				{  Config.InProgram._MapConcatenateMaps,   &EmitConcatenateMaps},
 				{        Config.InProgram._MapRemoveKey,         &EmitRemoveKey},
+				{    Config.InProgram._WeakMapRemoveKey,         &EmitRemoveKey},
 				{          Config.InProgram._ArrayAddOp,  &EmitBinaryOp<FOpAdd>},
 				{         Config.InProgram._ArrayLength,            &EmitLength},
 				{         Config.InProgram._ArrayCallOp,            &EmitLookup},

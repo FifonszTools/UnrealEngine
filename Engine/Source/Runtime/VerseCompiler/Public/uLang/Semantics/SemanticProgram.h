@@ -593,6 +593,7 @@ public:
 
     CFunction* _WeakMapCallOp{nullptr};
     CFunction* _WeakMapRefCallOp0{nullptr};
+    CFunction* _WeakMapRemoveKey{nullptr};
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
     CFunction* _WeakMapRefCallOp1{nullptr};
 #endif

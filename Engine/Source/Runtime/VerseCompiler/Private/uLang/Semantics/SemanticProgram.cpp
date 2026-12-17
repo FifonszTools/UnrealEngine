@@ -1725,7 +1725,7 @@ void CSemanticProgram::PopulateCoreAPI()
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&MapReferenceType, KeyType.Get()}),
             _voidType,
-            TransactsEffectSet,
+            TransactsPredictsEffectSet,
             /*bClosed*/ false,
             {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
             true);
@@ -1842,6 +1842,40 @@ void CSemanticProgram::PopulateCoreAPI()
         });
         _WeakMapRefCallOp0->SetAccessLevel({ SAccessLevel::EKind::Public });
         _WeakMapRefCallOp0->AddAttributeClass(_intrinsicClass);
+    }
+
+    {
+        // tuple(ref(weak_map(t, u), weak_map(t, v)), t) -> void
+        _WeakMapRemoveKey = VerseModuleBuiltInPart.CreateFunction(_Symbols->AddChecked("RemoveWeakMapKey"));
+        TSRef<CTypeVariable> KeyType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
+            &ComparableSubtypeType);
+        TSRef<CTypeVariable> ValueNegativeType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("u"),
+            _typeType,
+            _typeType);
+        TSRef<CTypeVariable> ValuePositiveType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("v"),
+            _typeType,
+            _typeType);
+        CMapType& WeakMapNegativeType = GetOrCreateWeakMapType(*KeyType, *ValueNegativeType);
+        CMapType& WeakMapPositiveType = GetOrCreateWeakMapType(*KeyType, *ValuePositiveType);
+        CReferenceType& WeakMapReferenceType = GetOrCreateReferenceType(&WeakMapNegativeType, &WeakMapPositiveType);
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&WeakMapReferenceType, KeyType.Get()}),
+            _voidType,
+            TransactsPredictsEffectSet,
+            /*bClosed*/ false,
+            {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
+            true);
+        _WeakMapRemoveKey->_NegativeType = &FunctionType;
+        _WeakMapRemoveKey->_Signature = SSignature(FunctionType, {
+            _WeakMapRemoveKey->CreateDataDefinition(_Symbols->AddChecked("Map"), &WeakMapReferenceType),
+            _WeakMapRemoveKey->CreateDataDefinition(_Symbols->AddChecked("Key"), KeyType.Get())
+        });
+        _WeakMapRemoveKey->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+        _WeakMapRemoveKey->AddAttributeClass(_intrinsicClass);
     }
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)

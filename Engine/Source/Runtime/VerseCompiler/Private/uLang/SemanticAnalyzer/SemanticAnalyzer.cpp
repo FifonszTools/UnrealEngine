@@ -16341,7 +16341,8 @@ private:
             // assignable, so report it the same way `set F[1] = V` does
             const CExprInvocation* Removal = AsNullable<CExprInvocation>(Set->Operand());
             const CExprIdentifierFunction* RemovalCallee = Removal ? AsNullable<CExprIdentifierFunction>(Removal->GetCallee()) : nullptr;
-            if (!RemovalCallee || &RemovalCallee->_Function != _Program->_MapRemoveKey)
+            if (!RemovalCallee
+                || (&RemovalCallee->_Function != _Program->_MapRemoveKey && &RemovalCallee->_Function != _Program->_WeakMapRemoveKey))
             {
                 ValidateReferenceType(*Set->Operand());
                 Set->SetResultType(_Program->GetDefaultUnknownType());
@@ -17159,9 +17160,8 @@ private:
             // construct RemoveKey() callee intrinsic
             if (ExprCtx.bIsMapRemoval)
             {
-                // Removal only applies to non-weak maps. `set SomeArray[0] : false`, removal
-                // from a `weak_map`, and removal from a property_changed_interface class's var
-                // all reach here and have to be rejected
+                // Removal only applies to maps. `set SomeArray[0] : false` and removal from a
+                // property_changed_interface class's var both reach here and have to be rejected
                 const CMapType* RemovalMapType = DecayedCalleeType->GetNormalType().AsNullable<CMapType>();
                 if (!RemovalMapType)
                 {
@@ -17172,34 +17172,15 @@ private:
                             DecayedCalleeType->AsCode().AsCString()));
                     return ReplaceNodeWithError(Invocation);
                 }
-                if (RemovalMapType->IsWeak())
-                {
-                    AppendGlitch(
-                        *Invocation,
-                        EDiagnostic::ErrSemantic_Unsupported,
-                        CUTF8String("Removing a key from a `weak_map` is not supported."));
-                    return ReplaceNodeWithError(Invocation);
-                }
                 // Walk from the map down to the var it's stored in, through lookups (`M[K]`) and
                 // struct fields (`S.F`), since writing the changed map back writes every container
-                // on that path. Removing from a map stored anywhere in a `weak_map` (e.g.
-                // `set W[K][J] : false` or `set W[K].F[J] : false`) is rejected the same way
+                // on that path
                 const CExpressionBase* RemovalMap = static_cast<const CExprMakeTuple&>(*Invocation->GetArgument()).GetSubExprs()[0];
                 const CExpressionBase* RemovalRoot = RemovalMap;
                 for (;;)
                 {
                     if (const CExprInvocation* Subscript = AsSubscriptCall(RemovalRoot, *_Program))
                     {
-                        const CMapType* ContainerType = AsNullable<CExprIdentifierFunction>(Subscript->GetCallee())
-                            ->_Function._Signature.GetParamType(0)->GetNormalType().GetReferenceValueType()->GetNormalType().AsNullable<CMapType>();
-                        if (ContainerType && ContainerType->IsWeak())
-                        {
-                            AppendGlitch(
-                                *Invocation,
-                                EDiagnostic::ErrSemantic_Unsupported,
-                                CUTF8String("Removing a key from a map stored in a `weak_map` is not supported."));
-                            return ReplaceNodeWithError(Invocation);
-                        }
                         RemovalRoot = AsNullable<CExprMakeTuple>(Subscript->GetArgument())->GetSubExprs()[0];
                         continue;
                     }
@@ -17222,6 +17203,26 @@ private:
                     }
                     RemovalRoot = Field->Context().Get();
                 }
+                // A module-scoped `var` is always a persistent or session `weak_map`, and neither
+                // supports removal yet. Checking the root also rejects maps nested inside one
+                {
+                    const CExpressionBase* RootVarExpr = RemovalRoot;
+                    if (const CExprPointerToReference* RootDeref = AsNullable<CExprPointerToReference>(RootVarExpr))
+                    {
+                        RootVarExpr = RootDeref->Operand().Get();
+                    }
+                    const CExprIdentifierData* RootVar = AsNullable<CExprIdentifierData>(RootVarExpr);
+                    if (RootVar && RootVar->_DataDefinition.IsModuleScopedVar())
+                    {
+                        AppendGlitch(
+                            *Invocation,
+                            EDiagnostic::ErrSemantic_Unsupported,
+                            CUTF8String(
+                                "Removing a key from module-scoped `var` `%s` (a persistent or session `weak_map`) is not supported.",
+                                RootVar->_DataDefinition.AsNameCString()));
+                        return ReplaceNodeWithError(Invocation);
+                    }
+                }
                 // Assignments to these vars call OnPropertyChangedFromVerse, but removal doesn't
                 // yet, so reject it rather than silently skip the notification
                 if (TSPtr<CExprIdentifierData> ChangedVar = FindPropertyInterfaceChangedVar(RemovalMap))
@@ -17235,9 +17236,10 @@ private:
                     return ReplaceNodeWithError(Invocation);
                 }
 
-                SInstantiatedFunction InstRemoveKey = Instantiate(*_Program->_MapRemoveKey);
+                CFunction& RemoveKeyFunction = RemovalMapType->IsWeak() ? *_Program->_WeakMapRemoveKey : *_Program->_MapRemoveKey;
+                SInstantiatedFunction InstRemoveKey = Instantiate(RemoveKeyFunction);
                 Invocation->SetCallee(TSRef<CExprIdentifierFunction>::New(
-                    *_Program->_MapRemoveKey,
+                    RemoveKeyFunction,
                     Move(InstRemoveKey._InstantiatedTypeVariables),
                     InstRemoveKey._Type,
                     nullptr,     // ConstructorNegativeReturnType

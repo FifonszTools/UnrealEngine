@@ -83,6 +83,7 @@ SolarisIntrinsicMappings::FSemanticFunctionMap SolarisIntrinsicMappings::MakeSem
 		{ Program._UnsafeCast           , GET_FUNCTION_BY_NAME(USolarisUtilLibrary         , UnsafeCast)     },
 		{ Program._InitializerSelf      , GET_FUNCTION_BY_NAME(USolarisUtilLibrary         , InitializerSelf) },
 		{ Program._MapRemoveKey         , GET_FUNCTION_BY_NAME(USolarisMapLibrary          , Remove)         },
+		{ Program._WeakMapRemoveKey     , GET_FUNCTION_BY_NAME(USolarisMapLibrary          , Remove)         },
 	};
 
 	Result.ArrayFunctionMap = TMap<const uLang::CFunction*, UFunction*>

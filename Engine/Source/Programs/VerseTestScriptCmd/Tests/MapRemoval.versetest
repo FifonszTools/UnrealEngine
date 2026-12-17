@@ -10,8 +10,9 @@ using { /Verse.org/Tests/VerseTestScriptCmd }
 # (flat and nested, including <native>-only and <predicts>-only fields), and vars with
 # custom accessors, which remove through their <remover> (flat, nested, struct fields,
 # and at runtime when only the actual object has the accessors)
-# Also covers targets that removal rejects: arrays, <decides> calls, weak_maps, and
-# property_changed_interface vars (the last two also through nested maps)
+# Also covers non-module-scoped weak_maps (locals, class fields, and maps nested in them)
+# Also covers targets that removal rejects: arrays, <decides> calls, module-scoped weak_maps,
+# and property_changed_interface vars (the last two also through nested maps)
 # Replication of a removal to clients is tested in PredictsVars.versetest
 
 # --- Basic semantics ---
@@ -963,6 +964,44 @@ assert:
     N.Struct.MapMap[0][2] = 20
     N.Struct.MapMap[3][4] = 40
 
+# --- <predicts> functions ---
+
+# Removal is allowed in a <predicts> function, as `set M[K] = V` is
+RemoveInPredicts(M:[int]int, K:int)<transacts><predicts>:[int]int =
+    var Copy:[int]int = M
+    set Copy[K] : false
+    Copy
+
+assert:
+    RemoveInPredicts(map{1 => 10, 2 => 20}, 1) = map{2 => 20}
+
+RemoveWeakInPredicts(W:weak_map(int, int), K:int)<transacts><predicts>:weak_map(int, int) =
+    var Copy:weak_map(int, int) = W
+    set Copy[K] : false
+    Copy
+
+assert:
+    R := RemoveWeakInPredicts(map{1 => 10, 2 => 20}, 1)
+    not R[1]
+    R[2] = 20
+
+RemoveFieldInPredicts(T:map_removal_predicts, K:int)<transacts><predicts>:void =
+    set T.M[K] : false
+
+assert:
+    T := map_removal_predicts{M := map{1 => 10, 2 => 20}}
+    RemoveFieldInPredicts(T, 1)
+    T.M = map{2 => 20}
+
+RemoveThenFailInPredicts(T:map_removal_predicts)<transacts><decides><predicts>:void =
+    set T.M[1] : false
+    false?
+
+assert:
+    T := map_removal_predicts{M := map{1 => 10, 2 => 20}}
+    if (RemoveThenFailInPredicts[T]) {}
+    T.M = map{1 => 10, 2 => 20}
+
 # --- Custom accessors ---
 
 # These check whole maps rather than `not X.Data[K]`: on BPVM without AutoRTFM, a <decides>
@@ -1169,7 +1208,93 @@ assert_semantic_error(3509):
     Main()<transacts><decides>:void =
         set F[1] : false
 
-# Removal from a weak_map is rejected for now
+# --- weak_maps ---
+
+# Removal from a local weak_map. A weak_map can't be iterated or measured, so
+# lookups are the only way to observe the removal
+assert:
+    var W:weak_map(int, string) = map{1=>"a", 2=>"b", 3=>"c"}
+    set W[2] : false
+    not W[2]
+    W[1] = "a"
+    W[3] = "c"
+
+# Removing an absent key from a weak_map is a no-op and must not fail
+assert:
+    var W:weak_map(int, string) = map{1=>"a"}
+    set W[99] : false
+    W[1] = "a"
+
+# A removed key can be re-added
+assert:
+    var W:weak_map(int, string) = map{1=>"a"}
+    set W[1] : false
+    not W[1]
+    set W[1] = "z"
+    W[1] = "z"
+
+# A removal from a weak_map inside a FAILED failure context must be undone
+assert:
+    var W:weak_map(int, string) = map{1=>"a", 2=>"b"}
+    if (set W[1] : false; false?) {}
+    W[1] = "a"
+    W[2] = "b"
+
+# Removal from a weak_map that holds a map value
+assert:
+    var W:weak_map(int, [int]int) = map{1 => map{1 => 10, 2 => 20}}
+    set W[1] : false
+    not W[1]
+
+# Removal from a map stored in a local weak_map writes the changed map back
+assert:
+    var W:weak_map(int, [int]int) = map{1 => map{1 => 10, 2 => 20}}
+    set W[1][1] : false
+    W[1].Length = 1
+    not W[1][1]
+    W[1][2] = 20
+
+# Removal from a map inside an array stored in a local weak_map
+assert:
+    var W:weak_map(int, [][int]int) = map{1 => array{map{1 => 10, 2 => 20}}}
+    set W[1][0][2] : false
+    W[1][0].Length = 1
+    not W[1][0][2]
+
+# Removal from a map in a struct field of a local weak_map's value
+wm_field_value := struct<computes>:
+    Data:[int]int = map{}
+
+assert:
+    var W:weak_map(int, wm_field_value) = map{1 => wm_field_value{Data := map{1 => 10, 2 => 20}}}
+    set W[1].Data[1] : false
+    W[1].Data.Length = 1
+    not W[1].Data[1]
+
+# Removal from a weak_map stored in a class field
+wm_holder := class:
+    var W:weak_map(int, string) = map{1=>"a", 2=>"b"}
+
+assert:
+    H := wm_holder{}
+    set H.W[1] : false
+    not H.W[1]
+    H.W[2] = "b"
+
+# Removal from a local copy of a weak_map parameter leaves the caller's weak_map unchanged
+RemoveFromWeakMap(W:weak_map(int, string), K:int)<transacts>:weak_map(int, string) =
+    var Copy:weak_map(int, string) = W
+    set Copy[K] : false
+    Copy
+
+assert:
+    W:weak_map(int, string) = map{1=>"a", 2=>"b"}
+    R := RemoveFromWeakMap(W, 1)
+    not R[1]
+    R[2] = "b"
+    W[1] = "a"
+
+# Removal from a module-scoped (persistent) weak_map is still rejected
 assert_semantic_error(3552):
     wm_key := class<unique><allocates><computes><persistent><module_scoped_var_weak_map_key> {}
     wm_value := struct<persistable> {}
@@ -1178,8 +1303,16 @@ assert_semantic_error(3552):
         Key1:wm_key = wm_key{}
         set Data[Key1] : false
 
-# Removal from a map stored in a weak_map is rejected too, since it writes the
-# changed map back into the weak_map
+# And from a module-scoped session weak_map (no <persistent> key)
+assert_semantic_error(3552):
+    wm_session_key := class<module_scoped_var_weak_map_key><unique><allocates><computes>{}
+    var SessionData:weak_map(wm_session_key, int) = map{}
+    FWeakSession()<transacts><decides>:void =
+        Key1:wm_session_key = wm_session_key{}
+        set SessionData[Key1] : false
+
+# Removal from a map stored in a module-scoped weak_map is rejected too, since it
+# writes the changed map back into the weak_map
 assert_semantic_error(3552):
     wm_nested_key := class<unique><allocates><computes><persistent><module_scoped_var_weak_map_key> {}
     var NestedData:weak_map(wm_nested_key, [int]int) = map{}
@@ -1187,33 +1320,13 @@ assert_semantic_error(3552):
         Key1:wm_nested_key = wm_nested_key{}
         set NestedData[Key1][1] : false
 
-# The same goes for maps nested deeper inside a weak_map
+# The same goes for maps nested deeper inside a module-scoped weak_map
 assert_semantic_error(3552):
     wm_triple_key := class<unique><allocates><computes><persistent><module_scoped_var_weak_map_key> {}
     var TripleData:weak_map(wm_triple_key, [int][int]int) = map{}
     FWeakTriple()<transacts><decides>:void =
         Key1:wm_triple_key = wm_triple_key{}
         set TripleData[Key1][1][2] : false
-
-# And for a local weak_map
-assert_semantic_error(3552):
-    FWeakLocal()<transacts><decides>:void =
-        var W:weak_map(int, [int]int) = map{}
-        set W[1][1] : false
-
-# And for a map inside an array stored in a weak_map
-assert_semantic_error(3552):
-    FWeakArray()<transacts><decides>:void =
-        var W:weak_map(int, [][int]int) = map{}
-        set W[1][0][2] : false
-
-# And for a map in a struct field of a weak_map's value
-assert_semantic_error(3552):
-    wm_field_value := struct<computes>:
-        Data:[int]int = map{}
-    FWeakField()<transacts><decides>:void =
-        var W:weak_map(int, wm_field_value) = map{}
-        set W[1].Data[1] : false
 
 # A map in a class field reached through a weak_map is allowed, since the weak_map only
 # holds a reference to the object, so removing from the object's field doesn't write into it

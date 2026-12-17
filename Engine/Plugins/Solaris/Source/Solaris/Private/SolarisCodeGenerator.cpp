@@ -5652,7 +5652,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(con
 {
 	using namespace uLang;
 	const CExprIdentifierFunction* CalleeIdentifier = AsNullable<CExprIdentifierFunction>(Expr->GetCallee());
-	const bool bIsMapRemoveKey = CalleeIdentifier && &CalleeIdentifier->_Function == Program->_MapRemoveKey;
+	const bool bIsMapRemoveKey = CalleeIdentifier && (&CalleeIdentifier->_Function == Program->_MapRemoveKey || &CalleeIdentifier->_Function == Program->_WeakMapRemoveKey);
 	const TSPtr<CExpressionBase>& Argument = Expr->GetArgument();
 	if (Argument->GetNodeType() == EAstNodeType::Invoke_MakeTuple)
 	{
@@ -10950,7 +10950,7 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 			// removal would mutate a copy that is then discarded
 			if (auto Callee = AsNullable<CExprIdentifierFunction>(Invocation->GetCallee()))
 			{
-				if (&Callee->_Function == Program->_MapRemoveKey
+				if ((&Callee->_Function == Program->_MapRemoveKey || &Callee->_Function == Program->_WeakMapRemoveKey)
 					&& Invocation->GetArgument()->GetNodeType() == EAstNodeType::Invoke_MakeTuple)
 				{
 					auto& MakeTupleExpr = static_cast<const CExprMakeTuple&>(*Invocation->GetArgument());
