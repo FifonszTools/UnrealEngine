@@ -21,6 +21,7 @@ public class EditorFramework : ModuleRules
 			new string[] {
 				"Analytics",
 				"Core",
+				"Projects",
 				"Slate",
 				"ToolMenus"
 			}

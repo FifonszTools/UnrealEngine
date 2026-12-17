@@ -101,8 +101,8 @@ namespace UE::UniversalSearch
  * can filter on and are shown in the UI as filter buttons. Results can incrementally be added to FSearchResults, which can be used
  * to spread the cost of searching across multiple frames or delay providing results to a later point in time.
  */
-UCLASS()
-class UNIVERSALSEARCH_API UUniversalSearchProviderFactory : public UObject
+UCLASS(MinimalAPI)
+class UUniversalSearchProviderFactory : public UObject
 {
 	GENERATED_BODY()
 
@@ -113,7 +113,7 @@ public:
 	 * Opportunity to initialize the search factory. Not all data may be available when the constructor is called, while this call provides
 	 * better guarantees the search factory is ready to be initialized.
 	 */
-	virtual void Initialize();
+	UNIVERSALSEARCH_API virtual void Initialize();
 
 	/** Disabled providers are never initialized nor shown. */
 	virtual bool IsEnabled() const { return true; }
@@ -122,17 +122,17 @@ public:
 	 * Retrieve the search groups supported by this search factory. Search groups are presented to users as filters so they can limit the
 	 * area of data being searched.
 	 */
-	virtual void GetGroups(TArray<UE::UniversalSearch::FGroupDescription>& Groups);
+	UNIVERSALSEARCH_API virtual void GetGroups(TArray<UE::UniversalSearch::FGroupDescription>& Groups);
 	/**
 	 * Sets up a new search, measures the amount of time it took to process and adds that time to the total search time in the results.
 	 * It's recommended to not perform searches that take a long time here as it locks the UI. Override this function if timing needs to
 	 * be done locally, otherwise implement Search to let this call handle recording the time.
 	 */
-	virtual void TimedSearch(TSharedPtr<UE::UniversalSearch::FSearchResults> Results, TConstArrayView<FName> Groups, FStringView Text);
+	UNIVERSALSEARCH_API virtual void TimedSearch(TSharedPtr<UE::UniversalSearch::FSearchResults> Results, TConstArrayView<FName> Groups, FStringView Text);
 	/** Alerts that the provided results are about be invalidated and no longer used. */
-	virtual void ClearSearch(TSharedPtr<UE::UniversalSearch::FSearchResults> Results);
+	UNIVERSALSEARCH_API virtual void ClearSearch(TSharedPtr<UE::UniversalSearch::FSearchResults> Results);
 
 protected:
 	/** Same as TimedSearch, but does not require recording any time spend processing. */
-	virtual void Search(TSharedPtr<UE::UniversalSearch::FSearchResults> Results, TConstArrayView<FName> Groups, FStringView Text);
+	UNIVERSALSEARCH_API virtual void Search(TSharedPtr<UE::UniversalSearch::FSearchResults> Results, TConstArrayView<FName> Groups, FStringView Text);
 };

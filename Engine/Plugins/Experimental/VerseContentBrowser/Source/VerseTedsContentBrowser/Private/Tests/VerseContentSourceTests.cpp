@@ -3,7 +3,8 @@
 
 #include "Misc/Build.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+// The Verse path staging helpers these tests use only exist with the automation worker.
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER
 
 #include "VerseContentSource.h"
 #include "VerseContextMenu.h"
@@ -765,4 +766,4 @@ void FVerseContentSourceSpec::Define()
 	});
 }
 
-#endif // WITH_DEV_AUTOMATION_TESTS
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER
