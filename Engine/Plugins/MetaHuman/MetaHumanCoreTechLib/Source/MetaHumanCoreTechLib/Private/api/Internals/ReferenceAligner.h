@@ -6,8 +6,8 @@
 #include "Defs.h"
 
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Mesh.h>
+#include <geo/Affine.h>
 
 using namespace TITAN_NAMESPACE;
 

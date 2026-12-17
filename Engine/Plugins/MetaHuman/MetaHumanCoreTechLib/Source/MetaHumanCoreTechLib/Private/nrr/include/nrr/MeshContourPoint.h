@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/geometry/Camera.h>
-#include <nls/math/Math.h>
+#include <geo/Camera.h>
+#include <geo/Math.h>
 
 #include <limits>
 #include <vector>

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #ifdef EIGEN_USE_MKL_ALL
     #include <nls/math/MKLWrapper.h>

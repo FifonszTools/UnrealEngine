@@ -14,7 +14,8 @@
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
-template <class T> class Mesh;
+namespace geo { template <class T> class Mesh; }
+using geo::Mesh;
 template <class T> class LandmarkConstraints2D;
 
 struct Constraint2D;

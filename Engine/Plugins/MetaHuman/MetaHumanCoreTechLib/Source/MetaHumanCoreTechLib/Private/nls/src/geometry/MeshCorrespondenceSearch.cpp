@@ -5,7 +5,7 @@
 
 #include <carbon/geometry/KdTree.h>
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/geometry/Triangle.h>
+#include <geo/Triangle.h>
 
 #include <memory>
 #include <mutex>

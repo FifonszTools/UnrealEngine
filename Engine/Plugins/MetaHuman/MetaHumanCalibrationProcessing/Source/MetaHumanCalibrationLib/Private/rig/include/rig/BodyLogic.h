@@ -5,7 +5,7 @@
 
 #include <nls/Context.h>
 #include <nls/DiffData.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <vector>
 

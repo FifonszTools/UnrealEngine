@@ -6,7 +6,7 @@
 #include "../Defs.h"
 #include "../OpenCVCamera.h"
 
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 
 namespace TITAN_API_NAMESPACE
 {

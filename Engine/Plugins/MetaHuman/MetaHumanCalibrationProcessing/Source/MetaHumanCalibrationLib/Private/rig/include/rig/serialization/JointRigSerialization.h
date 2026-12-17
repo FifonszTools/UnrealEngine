@@ -6,7 +6,7 @@
 #include <carbon/io/JsonIO.h>
 
 #include <rig/JointRig.h>
-#include <nls/serialization/AffineSerialization.h>
+#include <geo/AffineSerialization.h>
 
 #include <carbon/utils/Timer.h>
 

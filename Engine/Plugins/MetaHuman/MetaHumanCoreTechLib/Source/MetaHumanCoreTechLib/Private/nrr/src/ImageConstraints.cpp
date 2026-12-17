@@ -4,6 +4,7 @@
 #include <nrr/ImageConstraints.h>
 
 #include <nls/functions/PointSurfaceConstraintFunction.h>
+#include <nls/geometry/DiffDataCameraProjection.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -46,7 +47,7 @@ Cost<T> ImageConstraints<T>::Evaluate(const DiffDataMatrix<T, 3, -1>& vertices,
         for (auto&& [cameraName, imageConstraintsDataPtr] : m->imageConstraintsData)
         {
             const auto& imageConstraintsData = *imageConstraintsDataPtr;
-            DiffDataMatrix<T, 2, -1> projectedVertices = imageConstraintsData.camera.Project(vertices, /*withExtrinsics=*/true);
+            DiffDataMatrix<T, 2, -1> projectedVertices = Project(imageConstraintsData.camera, vertices, /*withExtrinsics=*/true);
             DiffData<T> residual = PointSurfaceConstraintFunction<T, 2>::Evaluate(projectedVertices,
                                                                                   imageConstraintsData.vertexIndices,
                                                                                   imageConstraintsData.targetPositions,

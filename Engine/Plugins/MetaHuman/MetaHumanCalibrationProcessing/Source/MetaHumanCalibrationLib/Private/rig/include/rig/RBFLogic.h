@@ -9,6 +9,8 @@
 #include <rig/rbfs/RBFSolver.h>
 #include <rig/DriverJointControls.h>
 
+#include <Eigen/Geometry>
+
 #include <vector>
 
 namespace dna
@@ -50,6 +52,25 @@ public:
     const std::vector<SolverPtr>& RBFSolvers() const;
     std::vector<std::uint16_t> SolverRawControlIndices(int solverIndex) const;
     const std::vector<float>& SolverRawTargetValues(int solverIndex) const;
+
+    // Rebase every solver's registered pose-target quaternions to a new
+    // neutral pose and write them to `writer`.
+    //
+    // RBF poses are stored as quaternion orientations of the driving joints
+    // measured relative to the rig's neutral. When a posed body is baked as
+    // the DNA neutral (StateToDna usePosedJoints=true), the driving joints'
+    // neutral local rotations change, so every registered pose quaternion
+    // must be re-expressed relative to the new neutral or the solver blends
+    // at the wrong orientations.
+    //
+    // `jointLocalDelta[jointIndex] = q_newNeutralLocal * q_oldNeutralLocal^-1`
+    // is the local-frame rotation taking the old (rest) neutral to the new
+    // (posed) neutral for each joint. Each stored target quaternion for a
+    // driving joint is left-multiplied by that joint's delta. Identity delta
+    // (no pose change) leaves targets untouched, so a rest neutral is a
+    // no-op. Only `setRBFSolverRawControlValues` is written; the rest of the
+    // RBF setup is left to whatever the writer was seeded with.
+    void RebaseTargetsToNewNeutral(const std::vector<Eigen::Quaternion<T>>& jointLocalDelta, dna::Writer* writer) const;
     const std::vector<std::string>& SolverNames() const;
     const std::vector<std::uint16_t>& SolverPoseIndices(int solverIndex) const;
     const std::vector<std::uint16_t>& PoseOutputControlIndices(int poseIndex) const;

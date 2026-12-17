@@ -5,7 +5,7 @@
 
 #include <carbon/Common.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/DualQuaternion.h>
 #include <carbon/utils/Timer.h>
 

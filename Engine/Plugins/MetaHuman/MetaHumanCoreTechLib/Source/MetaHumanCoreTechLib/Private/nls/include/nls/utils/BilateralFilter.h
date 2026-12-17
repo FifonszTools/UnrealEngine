@@ -3,7 +3,7 @@
 
 #pragma once
 #include <vector>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

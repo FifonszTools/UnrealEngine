@@ -9,10 +9,10 @@
 #include <nrr/deformation_models/DeformationModel.h>
 #include <nrr/IdentityBlendModel.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/EulerAngles.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/geometry/GeometryHelpers.h>
+#include <geo/Affine.h>
+#include <geo/EulerAngles.h>
+#include <geo/Mesh.h>
+#include <geo/GeometryHelpers.h>
 #include <nrr/LinearVertexModel.h>
 #include <dna/Reader.h>
 
@@ -306,10 +306,6 @@ private:
      * rotated = (dR * R) * (scale + dscale) * (base + modes * params) + (T + dt)
      */
     std::vector<rt::LinearVertexModel<T>> transformedRegionModels;
-
-    //! cache size of sparse matrices
-    int numNonZerosVertexJacobian = 0;
-    int numNonZerosSmoothnessJacobian = 0;
 
     //! which region should stay "fixed"
     int fixedRegion = -1;

@@ -10,7 +10,7 @@
 #include <nls/geometry/PCA.h>
 #include <carbon/io/NpyFileFormat.h>
 #include <nls/serialization/QsaSerialization.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 
 #include <charconv>
 #include <filesystem>

@@ -37,6 +37,10 @@ public:
     void SetNumThreads(int numThreads);
     TaskFutureUE AddTask(std::function<void()>&& InFunction);
     void AddTaskRangeAndWait(int numTasks, const std::function<void(int, int)>& processFunction, int numThreadsToUseHint = -1);
+    //! see TaskThreadPoolStd::RunChunksAndWait
+    void RunChunksAndWait(int numChunks, const std::function<void(int)>& chunkFunction);
+    //! see TaskThreadPoolStd::ParallelForRange
+    void ParallelForRange(int numItems, int grainSize, const std::function<void(int, int)>& processFunction);
     void RunTask();
 
 private:
@@ -61,6 +65,9 @@ public:
     void Wait();
 
 private:
+    // AddTask gives the future the failure of its task
+    friend class TaskThreadPoolUE;
+
     struct Data;
     std::unique_ptr<Data> m_data;
 };

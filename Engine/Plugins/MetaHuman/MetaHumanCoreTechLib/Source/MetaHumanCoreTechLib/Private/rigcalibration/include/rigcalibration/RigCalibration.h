@@ -6,7 +6,7 @@
 #include <rigcalibration/ModelData.h>
 #include <rigcalibration/RigCalibrationTools.h>
 #include <rigcalibration/ExpressionRefinement.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <rig/Rig.h>
 #include <pma/ScopedPtr.h>
 #include <rdf/RigDefinitionBinaryStreamReader.h>
@@ -486,62 +486,14 @@ public:
         dnac2::RigDefinitionBinaryStreamReader *rdfReader,
         const std::map<std::string, Eigen::VectorXf> *addendParamsOverride = nullptr);
 
-    //! Default regularization weight (lambda) for ingestion-time PCA fitting. Used by
-    //! @c IngestExpressionStatesFromDna (both @c ProjectPoseDelta and @c RegisterPoseGeometric
-    //! paths) and MUST match the @c projectionLambda passed at IdentityBlendModel build time
-    //! via @c SetBuildProjectionCache. A drift between the two would silently route ProjectPose
-    //! to the non-cached LLT path (slow but correct), and would invalidate the JSON sidecar
-    //! cache signature on every load (correct but wasteful).
+    //! Default regularization weight (lambda) for ingestion-time PCA fitting: the
+    //! @c modelRegularization of the @c SculptFittingParams that @c IngestExpressionStatesFromDna
+    //! fits with.
     //!
     //! Promoted from a hardcoded magic number to a named constant on 2026-06-16. The value
     //! 0.2f was chosen 2026-06-15 to bound pNorms for refinement-displaced expressions (§17.9);
-    //! changing it now invalidates every previously-written PCA sidecar cache.
+    //! changing it now changes the parameters recovered from every DNA ingested afterwards.
     static constexpr float kDefaultIngestionRegularization = 0.2f;
-
-    /**
-     * @brief Fit method selector for @c IngestExpressionStatesFromDna.
-     *
-     * The default @c RegisterPoseGeometric path was made the default on 2026-06-15 to address
-     * the refinement-displacement bug (§17.9): for the 47 expressions the autorigging pipeline
-     * post-processes via lip/eye-closure / collision-avoidance refinement, the stored joint+BS
-     * deltas live outside the per-expression PCA model's reachable delta-subspace. A closed-form
-     * delta-space projection (@c ProjectPoseDelta) returns the in-subspace point nearest to those
-     * off-manifold deltas, but the resulting parameters reconstruct a *mesh* far from the autorig's
-     * intended shape. The vertex-space iterative Gauss-Newton fit (@c RegisterPoseGeometric) is
-     * the same solver calibration runs on artist sculpts — it asks "what params reproduce the
-     * target mesh?" rather than "what params reproduce the target joint values?", which exploits
-     * joint-space redundancy: the refined mesh is on the PCA model's reachable mesh-subspace even
-     * when the refined joints are not.
-     */
-    enum class IngestionFitMethod
-    {
-        //! Closed-form regularized least squares in joint+BS delta space (legacy; pre-2026-06-15
-        //! default). Sub-second total runtime. Catastrophic rawRT (60-100 delta units) on the 47
-        //! refinement-displaced expressions, propagating to visible mesh distortion downstream.
-        //! Kept as a switchable fallback for bisection.
-        ProjectPoseDelta,
-
-        //! Iterative Gauss-Newton in mesh vertex space (default since 2026-06-15). Per expression:
-        //! computes the autorig's target mesh by running joint+BS deltas through @c rigGeometry's
-        //! forward path, then fits @c p so the rig's mesh under @c model->Evaluate(p) matches the
-        //! target mesh. Uses @c SculptFittingOptimization::RegisterPose under the hood. Roughly
-        //! 10-20x slower than @c ProjectPoseDelta; bounded by @c modelRegularization * ||p||^2.
-        //! Resolves the refinement-displacement distortion.
-        RegisterPoseGeometric,
-
-        //! **Not a fit.** Marks a cache file whose parameters were written by the autorigging
-        //! pipeline — the identity it actually used to generate the DNA, pre-refinement — rather
-        //! than recovered from stored deltas. Never a valid argument to
-        //! @c IngestExpressionStatesFromDna, which fails loudly on it; it exists only as a value
-        //! carried in a cache file's signature, so that a reader can tell autorig-authored
-        //! parameters from fitted ones instead of guessing.
-        //!
-        //! Because no fit happened, the signature's @c ingestion_regularization and
-        //! @c ingestion_fit_revision fields are meaningless for this source and are not compared
-        //! (@c IngestionCache::SignaturesMatch). See
-        //! autorigging_docs/notes/design-pca-parameter-provenance.md chapters 6 and 13.
-        AutorigParameters
-    };
 
     /**
      * @brief Recovers per-expression PCA parameters from a loaded DNA by inverse-fitting each
@@ -555,14 +507,21 @@ public:
      *   2. Repacks them into a (3 x modelDim) target matrix matching the IdentityBlendModel
      *      evaluation output layout (joint translations / rotations-in-degrees / scales, followed
      *      by per-mesh blendshape deltas in `GetMeshWithBlendshapeIndices` order).
-     *   3. Depending on @p method :
-     *      - @c ProjectPoseDelta: calls @c ExpressionParametersFittingOptimization<float>::ProjectPose
-     *        for a closed-form regularized least-squares projection in delta space.
-     *      - @c RegisterPoseGeometric (default): runs the delta tensor through @p rigGeometry's
-     *        forward path to obtain a target mesh, copies the per-expression
-     *        @c IdentityBlendModel<float,-1> into an equivalent @c IdentityBlendModel<float,3> view,
-     *        and calls @c SculptFittingOptimization<float>::RegisterPose on the mesh-vertex loss.
-     *        Each worker thread clones @p rigGeometry to avoid GN-internal cache contention.
+     *   3. Runs the delta tensor through @p rigGeometry's forward path to obtain a target mesh,
+     *      copies the per-expression @c IdentityBlendModel<float,-1> into an equivalent
+     *      @c IdentityBlendModel<float,3> view, and fits @c p so that the rig's mesh under
+     *      @c model->Evaluate(p) matches that target. Each worker thread clones @p rigGeometry to
+     *      avoid GN-internal cache contention.
+     *
+     * The fit is in mesh-vertex space, never in delta space. A closed-form projection of the
+     * deltas returns the in-subspace point nearest to them, which for the 47 expressions the
+     * autorigging pipeline post-processes — lip and eye closure, collision avoidance — lies far
+     * from the intended mesh, because those refined deltas are off the model's reachable
+     * delta-subspace while the refined mesh is still on its reachable mesh-subspace (§17.9).
+     *
+     * A model with no blendshape columns is fitted through
+     * @c SculptFittingOptimization::RegisterPoseJointsOnly, which asks the same mesh-space
+     * question using the joints alone; everything else goes through the multi-mesh overload.
      *
      * Per-expression work is parallelized via TaskThreadPoolUtils.
      *
@@ -573,15 +532,10 @@ public:
      * @param dnaCalibRig     Source of joint and corrective-BS deltas (read-only).
      * @param dnaReader       Source of mesh metadata (vertex counts, mesh names, blendshape-mesh list).
      * @param rdfReader       Required to resolve expression-name -> (RDF index, phase).
-     * @param rigGeometry     Source of the rig forward path (skinning + per-mesh blendshapes) for
-     *                        @c RegisterPoseGeometric. Required when @p method is geometric; may
-     *                        be null when @p method is @c ProjectPoseDelta.
-     * @param method          Which fit algorithm to use; default @c RegisterPoseGeometric.
-     * @param regularization  L2 regularization weight (lambda). For @c ProjectPoseDelta this is
-     *                        the closed-form-LS lambda baked into the model's cached LLT factor
-     *                        (must match @c SetBuildProjectionCache(true, lambda) at model load).
-     *                        For @c RegisterPoseGeometric this is the @c modelRegularization
-     *                        of @c SculptFittingParams. Default @c kDefaultIngestionRegularization.
+     * @param rigGeometry     Source of the rig forward path (skinning + per-mesh blendshapes).
+     *                        Required; the fit has no delta-space alternative to fall back to.
+     * @param regularization  L2 regularization weight, the @c modelRegularization of
+     *                        @c SculptFittingParams. Default @c kDefaultIngestionRegularization.
      * @return Map of expressionName -> recovered PCA parameters. Neutral and skinning are excluded.
      *         Where fitting fails, the entry falls back to the model's DefaultParameters.
      */
@@ -591,48 +545,8 @@ public:
         dna::Reader *dnaReader,
         dnac2::RigDefinitionBinaryStreamReader *rdfReader,
         const std::shared_ptr<const RigGeometry<float>> &rigGeometry,
-        IngestionFitMethod method = IngestionFitMethod::RegisterPoseGeometric,
         float regularization = kDefaultIngestionRegularization,
         const std::vector<std::string> &onlyTheseExpressions = {});
-
-    /**
-     * @brief Cache-aware wrapper around @c IngestExpressionStatesFromDna.
-     *
-     * On entry, looks for a JSON sidecar cache at @p cachePath whose signature matches the
-     * current run (database version, DNA content hash, fit method+revision, regularization).
-     * On a match: loads PCA params from the cache file, skips the (expensive) geometric fit
-     * entirely. On a mismatch or absent cache: runs the full ingestion, saves the result.
-     *
-     * The cache hash is supplied by the CALLER as @p dnaContentHash — typically computed
-     * from either the in-memory DNA byte stream (RigState path, via
-     * @c IngestionCache::HashTrioBoundedStream ) or the DNA file on disk (wrapper path,
-     * via @c IngestionCache::HashFile ). Computing the hash at the caller keeps this static
-     * helper free of trio / file-system dependencies and lets each caller hash whatever
-     * representation it owns.
-     *
-     * Must be called only ONCE per "DNA-loaded" event — i.e. right after the initial
-     * SetDna / InitializeDNA path. Repeated calls after calibration writeback would see a
-     * different @p dnaContentHash (because writeback mutates the in-memory DNA) and would
-     * silently invalidate / overwrite the cache file. See the §17 design note for the
-     * 2026-06-24 cache-corruption postmortem that drove this contract.
-     *
-     * @param cachePath        Sidecar path. Empty disables caching (helper degrades to a
-     *                         direct ingestion call, no cache load, no cache save).
-     * @param dnaContentHash   Caller-computed hash of the freshly loaded DNA byte content.
-     *                         Must be stable across processes for the same actor.
-     * @return                 Map of expression-name -> recovered PCA parameters. Same
-     *                         semantics as @c IngestExpressionStatesFromDna.
-     */
-    static std::map<std::string, Eigen::VectorXf> IngestExpressionStatesFromDnaWithCache(
-        const std::string &cachePath,
-        const std::string &dnaContentHash,
-        const std::shared_ptr<const ModelData> &modelData,
-        dnac2::Rig *dnaCalibRig,
-        dna::Reader *dnaReader,
-        dnac2::RigDefinitionBinaryStreamReader *rdfReader,
-        const std::shared_ptr<const RigGeometry<float>> &rigGeometry,
-        IngestionFitMethod method = IngestionFitMethod::RegisterPoseGeometric,
-        float regularization = kDefaultIngestionRegularization);
 
     static void CalculateJointsDeltasAndCBSWithSculptDeltas(JointsAndCBSCalculationInputs &inputs, JointsAndCBSCalculationOutputs &outputs);
 

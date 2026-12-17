@@ -6,9 +6,9 @@
 #include <carbon/Common.h>
 #include <nls/Context.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/MatrixVariable.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 #include <nls/geometry/DiffDataAffine.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

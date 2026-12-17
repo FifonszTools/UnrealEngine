@@ -3,12 +3,15 @@
 
 #pragma once
 
+#include <algorithm>
+#include <iterator>
+
 #include <calib/CameraModel.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
 #include <carbon/utils/StringFormat.h>
 
-#include <nls/serialization/CameraSerialization.h>
+#include <geo/CameraSerialization.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

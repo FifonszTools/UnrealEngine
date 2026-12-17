@@ -6,8 +6,8 @@
 #include <nls/geometry/BarycentricCoordinates.h>
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionVariable.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <rig/RigGeometry.h>
 
 

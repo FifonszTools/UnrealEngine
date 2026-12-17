@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nrr/PatchBlendModel.h>
 #include <nrr/VertexWeights.h>
 

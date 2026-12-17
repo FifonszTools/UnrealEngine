@@ -4,11 +4,11 @@
 #include <rig/serialization/DirectoryMeshReader.h>
 
 #include <carbon/Common.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <rig/RigUtils.h>
 #include <rig/RigLogicDNAResource.h>
-#include <nls/serialization/ObjFileFormat.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/ObjFileFormat.h>
+#include <geo/EulerAngles.h>
 #include <rig/Rig.h>
 
 #include <algorithm>

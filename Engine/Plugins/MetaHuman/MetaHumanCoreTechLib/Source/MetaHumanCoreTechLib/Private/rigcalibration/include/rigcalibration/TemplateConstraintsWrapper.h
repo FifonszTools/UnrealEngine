@@ -5,11 +5,11 @@
 
 #include <carbon/common/Pimpl.h>
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nrr/VertexWeights.h>
 
-#include <nls/math/Math.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Math.h>
+#include <geo/Configuration.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

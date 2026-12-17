@@ -7,11 +7,11 @@
 #include <carbon/io/JsonIO.h>
 #include <carbon/utils/Base64.h>
 #include <carbon/io/Utils.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/Math.h>
+#include <geo/BinarySerialization.h>
 #include <nls/geometry/WrapDeformer.h>
 #include <nls/geometry/SnapConfig.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 #include <filesystem>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

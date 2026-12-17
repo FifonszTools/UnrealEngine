@@ -11,6 +11,7 @@
 #include <nls/functions/PointSurfaceConstraintFunction.h>
 #include <nls/geometry/CatmullRom.h>
 #include <nls/geometry/Polyline.h>
+#include <nls/geometry/DiffDataCameraProjection.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -193,7 +194,7 @@ Cost<T> LandmarkConstraints2D<T>::EvaluateLandmarks(const DiffDataMatrix<T, 3, -
         const DiffDataMatrix<T, 3, -1> meshLandmarkPositions = BarycentricCoordinatesFunction<T, 3>::Evaluate(vertices, barycentricCoordinates);
 
         // project the mesh landmarks into the image
-        DiffDataMatrix<T, 2, -1> projectedPixelPosition = camera.Project(meshLandmarkPositions, /*withExtrinsics=*/true);
+        DiffDataMatrix<T, 2, -1> projectedPixelPosition = Project(camera, meshLandmarkPositions, /*withExtrinsics=*/true);
         Eigen::Matrix<T, 2, -1> targetPixelPositions(2, int(landmarkIndices.size()));
         Eigen::Vector<T, -1> landmarkWeights(int(landmarkIndices.size()));
         for (int k = 0; k < int(targetPixelPositions.cols()); k++)
@@ -250,7 +251,7 @@ Cost<T> LandmarkConstraints2D<T>::EvaluateCurves(const DiffDataMatrix<T, 3, -1>&
                     const int numConstraintsForCurve = meshCurvePositions.Cols();
 
                     // project the mesh points into the image
-                    DiffDataMatrix<T, 2, -1> projectedPixelPosition = camera.Project(meshCurvePositions, /*withExtrinsics=*/true);
+                    DiffDataMatrix<T, 2, -1> projectedPixelPosition = Project(camera, meshCurvePositions, /*withExtrinsics=*/true);
 
                     // find the correspondences in the 2D curve
                     Eigen::Matrix<T, 2, -1> targetPixelPositions(2, numConstraintsForCurve);
@@ -366,7 +367,7 @@ Cost<T> LandmarkConstraints2D<T>::EvaluateContours(const DiffDataMatrix<T, 3, -1
                 const DiffDataMatrix<T, 3, -1> evaluatedMeshContourPoints = BarycentricCoordinatesFunction<T, 3>::Evaluate(vertices, barycentricCoordinates);
 
                 // project the mesh points into the image
-                const DiffDataMatrix<T, 2, -1> projectedPixelPositions = camera.Project(evaluatedMeshContourPoints, /*withExtrinsics=*/true);
+                const DiffDataMatrix<T, 2, -1> projectedPixelPositions = Project(camera, evaluatedMeshContourPoints, /*withExtrinsics=*/true);
                 const int numConstraintsForCurve = projectedPixelPositions.Cols();
 
                 // find the correspondences in the 2D curve
@@ -493,7 +494,7 @@ Cost<T> LandmarkConstraints2D<T>::EvaluateInnerLips(const DiffDataMatrix<T, 3, -
                 const DiffDataMatrix<T, 3, -1> evaluatedMeshContourPoints = BarycentricCoordinatesFunction<T, 3>::Evaluate(vertices, barycentricCoordinates);
 
                 // project the mesh points into the image
-                const DiffDataMatrix<T, 2, -1> projectedPixelPositions = camera.Project(evaluatedMeshContourPoints,
+                const DiffDataMatrix<T, 2, -1> projectedPixelPositions = Project(camera, evaluatedMeshContourPoints,
                                                                                         /*withExtrinsics=*/true);
                 const int numConstraintsForCurve = projectedPixelPositions.Cols();
 

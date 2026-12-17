@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/math/ParallelBLAS.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE::rt)

@@ -6,7 +6,7 @@
 #include <carbon/common/Pimpl.h>
 #include <nls/BoundedVectorVariable.h>
 #include <nrr/deformation_models/DeformationModel.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 
 #include <rig/Rig.h>
 #include <rig/RigLogicSolveControls.h>

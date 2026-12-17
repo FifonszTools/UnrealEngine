@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <nls/DiffDataMatrix.h>
 #include <nls/DiffDataSparseMatrix.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <iostream>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

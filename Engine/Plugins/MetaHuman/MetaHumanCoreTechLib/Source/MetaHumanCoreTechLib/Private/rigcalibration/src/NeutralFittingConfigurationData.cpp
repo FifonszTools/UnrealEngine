@@ -7,7 +7,7 @@
 
 #include "RigCalibrationUtils.h"
 
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 
 #include <carbon/io/Utils.h>
 

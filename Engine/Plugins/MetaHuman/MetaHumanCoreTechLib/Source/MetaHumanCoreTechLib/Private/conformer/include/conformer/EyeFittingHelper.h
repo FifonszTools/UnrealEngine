@@ -5,8 +5,8 @@
 
 #include <carbon/common/Pimpl.h>
 #include <carbon/Common.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Mesh.h>
+#include <geo/Camera.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

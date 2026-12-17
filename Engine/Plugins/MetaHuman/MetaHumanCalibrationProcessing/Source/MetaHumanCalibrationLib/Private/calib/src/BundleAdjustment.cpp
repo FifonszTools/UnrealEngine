@@ -7,7 +7,7 @@
 #include <nls/functions/LengthConstraintFunction.h>
 #include <nls/functions/GatherFunction.h>
 #include <nls/geometry/AffineVariable.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 #include <nls/geometry/QuaternionVariable.h>
 #include <nls/solver/GaussNewtonSolver.h>
 #include <nls/solver/LMSolver.h>

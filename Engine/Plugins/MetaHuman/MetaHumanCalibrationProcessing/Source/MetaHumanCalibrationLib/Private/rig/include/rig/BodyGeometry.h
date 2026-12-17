@@ -4,8 +4,8 @@
 #pragma once
 
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 
 #include <map>
 

@@ -5,8 +5,8 @@
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
 #include <carbon/utils/Base64.h>
-#include <nls/serialization/EigenSerialization.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/EigenSerialization.h>
+#include <geo/ObjFileFormat.h>
 
 #include <sstream>
 

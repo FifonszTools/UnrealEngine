@@ -16,7 +16,7 @@
 #include <nls/geometry/DiffDataAffine.h>
 #include <nls/geometry/QuaternionVariable.h>
 #include <nls/solver/GaussNewtonSolver.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 
 #include <trio/streams/FileStream.h>
 #include <pma/ScopedPtr.h>

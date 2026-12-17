@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/Math.h>
+#include <geo/EulerAngles.h>
 #include <nrr/rt/EulerXYZTransform.h>
 #include <nrr/rt/HeadVertexState.h>
 #include <nrr/rt/RigidBody.h>

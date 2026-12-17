@@ -6,7 +6,7 @@
 #include "Defs.h"
 
 #include <carbon/Math.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 
 #include <map>
 #include <memory>

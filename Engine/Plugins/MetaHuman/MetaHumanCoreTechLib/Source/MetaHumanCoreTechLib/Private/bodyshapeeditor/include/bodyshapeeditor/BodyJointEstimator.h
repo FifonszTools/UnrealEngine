@@ -6,7 +6,7 @@
 #include <arrayview/ArrayView.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/common/Defs.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <rig/BodyGeometry.h>
 
 #include <vector>

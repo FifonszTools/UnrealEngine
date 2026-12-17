@@ -5,7 +5,7 @@
 
 #include <carbon/Common.h>
 #include <carbon/utils/TaskThreadPoolUtils.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/IncrementalPCA.h>
 
 #include <random>

@@ -6,12 +6,12 @@
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/BinarySerialization.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Math.h>
+#include <nls/serialization/TrioBinarySerialization.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/WrapDeformer.h>
 #include <nls/geometry/SnapConfig.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 #include <nrr/EyelashesGenerator.h>
 #include <nrr/EyeAssetGenerator.h>
 #include <filesystem>

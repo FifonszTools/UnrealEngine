@@ -4,7 +4,7 @@
 #pragma once
 #include <carbon/io/JsonIO.h>
 #include <nrr/VertexWeights.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

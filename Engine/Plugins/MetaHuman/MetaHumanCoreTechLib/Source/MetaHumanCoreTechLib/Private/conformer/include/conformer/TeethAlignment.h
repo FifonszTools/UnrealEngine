@@ -4,11 +4,11 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
 #include <rig/Rig.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <nrr/VertexWeights.h>
 
 #include <dna/Reader.h>

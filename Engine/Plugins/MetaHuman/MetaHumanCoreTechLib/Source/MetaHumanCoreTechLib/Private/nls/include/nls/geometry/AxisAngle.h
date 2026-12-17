@@ -8,7 +8,7 @@
 // See RotationMatrixToVector for the off-SO(3) case where cv::Rodrigues is more forgiving.
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/Geometry>

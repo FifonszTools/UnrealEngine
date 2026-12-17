@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Math.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
 #include <nrr/rt/HeadVertexState.h>
 #include <nrr/rt/LinearEyeModel.h>
 #include <nrr/LinearVertexModel.h>

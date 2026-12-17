@@ -5,9 +5,9 @@
 
 #include <carbon/Common.h>
 #include <carbon/common/Pimpl.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -31,7 +31,11 @@ public:
     MeshCorrespondenceSearch& operator=(MeshCorrespondenceSearch&& o);
     MeshCorrespondenceSearch& operator=(const MeshCorrespondenceSearch& o) = delete;
 
-    void Init(const Mesh<T>& targetMesh);
+    /**
+     * Sets up the search on a copy of @p targetMesh.
+     * @param triangulate  If true, the copy is triangulated first, so a quad mesh needs no triangulated copy of its own.
+     */
+    void Init(const Mesh<T>& targetMesh, bool triangulate = false);
 
     //! @returns the target vertex weights, by default border vertices are zero, all others are one.
     const Eigen::Vector<T, -1>& TargetWeights() const;
@@ -45,6 +49,18 @@ public:
     void Search(const Mesh<T>& srcMesh, Result& result, const Eigen::VectorX<T>* weights = nullptr, T normalIncompatibilityThreshold = T(0.5)) const;
     void Search(const Eigen::Matrix<T, 3, -1>& srcVertices,
                 const Eigen::Matrix<T, 3, -1>& srcNormals,
+                Result& result,
+                const Eigen::VectorX<T>* weights = nullptr,
+                T normalIncompatibilityThreshold = T(0.5)) const;
+
+    /**
+     * Search correspondences only for the source vertices @p srcIndices, in their order: entry i of @p result belongs to
+     * source vertex srcIndices[i] (result.srcIndices = @p srcIndices) and equals that vertex's entry of the full search above.
+     * @p weights, if set, has one weight per source vertex.
+     */
+    void Search(const Eigen::Matrix<T, 3, -1>& srcVertices,
+                const Eigen::Matrix<T, 3, -1>& srcNormals,
+                const Eigen::VectorXi& srcIndices,
                 Result& result,
                 const Eigen::VectorX<T>* weights = nullptr,
                 T normalIncompatibilityThreshold = T(0.5)) const;

@@ -8,7 +8,7 @@
 #include <carbon/io/JsonIO.h>
 #include <nls/geometry/DualQuaternion.h>
 #include <nls/geometry/DualQuaternionVariable.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nls/Cost.h>
 #include <nls/functions/AddFunction.h>
 #include <nls/functions/ScaleFunction.h>

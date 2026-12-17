@@ -4,16 +4,17 @@
 #include <rig/RigGeometry.h>
 
 #include <carbon/Algorithm.h>
+#include <carbon/common/FiniteChecks.h>
 #include <carbon/geometry/AABBTree.h>
 #include <carbon/utils/StringReplace.h>
 #include <carbon/utils/StringUtils.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
 #include <nls/functions/GatherFunction.h>
-#include <nls/geometry/EulerAngles.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/EulerAngles.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/Jacobians.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nls/geometry/SubdivisionMesh.h>
 #include <rig/JointRig2.h>
 
@@ -21,7 +22,7 @@
 
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/Geometry>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 
 #include <algorithm>
 #include <cctype>
@@ -320,7 +321,8 @@ std::vector<Eigen::Vector3<T>> RotationMatrixToEulerXYZOptions(const Eigen::Matr
         }
         return angle;
     };
-    if (angles[1] > 0)
+    // the alternate solution (x + 180, 180 - y, z + 180); also when y is exactly zero
+    if (angles[1] >= 0)
     {
         Eigen::Vector3<T> altAngles = angles;
         altAngles[0] = clampAngle(angles[0] - T(CARBON_PI));
@@ -458,25 +460,19 @@ void RigGeometry<T>::SetRestOrientationEuler(Eigen::Matrix<T, 3, -1> restOrienta
 }
 
 template <class T>
-void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler, RigLogic<T>& rigLogic) // TODO add world or local option here too
+void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler, RigLogic<T>& rigLogic, bool allowUniformScale) // TODO add world or local option here too
 {
     // get previous bind pose
     const std::vector<Eigen::Transform<T, 3, Eigen::Affine>> prevBindPoses = GetPreviousBindPose(restOrientationEuler);
-
-    // get the world matrices for each activation and lod
-    std::vector<std::vector<std::vector<Eigen::Transform<T, 3, Eigen::Affine>>>> worldMatrices(rigLogic.NumLODs());
-    for (int lod = 0; lod < rigLogic.NumLODs(); ++lod)
+    std::vector<Eigen::Transform<T, 3, Eigen::Affine>> prevInverseBindPoses(prevBindPoses.size());
+    for (size_t jointIndex = 0; jointIndex < prevBindPoses.size(); ++jointIndex)
     {
-        State state;
-        const SparseMatrix<T>& jointMatrix = rigLogic.JointMatrix(lod);
-        for (int c = 0; c < (int)jointMatrix.cols(); ++c)
-        {
-            Eigen::VectorX<T> jointDeltas = jointMatrix.col(c);
-            EvaluateJointDeltasWithoutJacobians(DiffDataAffine<T, 3, 3>(), DiffData<T>(jointDeltas), state);
-            worldMatrices[lod].push_back(state.GetWorldMatrices());
-        }
+        prevInverseBindPoses[jointIndex] = prevBindPoses[jointIndex].inverse();
     }
 
+    // keep the previous rest orientation and rest pose to evaluate the previous joint transforms of each activation
+    // (the clone shares the mesh data, it copies only the joint data)
+    const std::shared_ptr<const RigGeometry<T>> previous = Clone();
 
     // set new rest orientation but without updating the rest pose
     SetRestOrientationEuler(restOrientationEuler, CoordinateSystem::Local, /*bUpdateJointPositionsToPreviousValues*/ false);
@@ -484,60 +480,7 @@ void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& r
     // update rest pose so that joint positions are the same as before
     UpdateRestPose(prevBindPoses);
 
-    // get new world matrices for each activation
     const std::vector<Eigen::Transform<T, 3, Eigen::Affine>> newBindPoses = m->jointRig2StateBindPoses;
-
-    std::vector<std::vector<std::vector<Eigen::Transform<T, 3, Eigen::Affine>>>> newWorldMatrices = worldMatrices;
-    for (int lod = 0; lod < rigLogic.NumLODs(); ++lod)
-    {
-        for (size_t i = 0; i < newWorldMatrices[lod].size(); ++i)
-        {
-            for (size_t jointIndex = 0; jointIndex < newWorldMatrices[lod][i].size(); ++jointIndex)
-            {
-                const Eigen::Transform<T, 3, Eigen::Affine> skinning = worldMatrices[lod][i][jointIndex] * prevBindPoses[jointIndex].inverse();
-                newWorldMatrices[lod][i][jointIndex] = skinning * newBindPoses[jointIndex];
-            }
-        }
-    }
-
-    // get new local matrices for each activation
-    std::vector<std::vector<std::vector<Eigen::Transform<T, 3, Eigen::Affine>>>> newLocalMatrices = newWorldMatrices;
-    for (int lod = 0; lod < rigLogic.NumLODs(); ++lod)
-    {
-        for (size_t i = 0; i < newLocalMatrices[lod].size(); ++i)
-        {
-            for (int jointIndex = 0; jointIndex < (int)newLocalMatrices[lod][i].size(); ++jointIndex)
-            {
-                const int parentIndex = m->jointRig2.GetParentIndex(jointIndex);
-                if (parentIndex >= 0)
-                {
-                    newLocalMatrices[lod][i][jointIndex] = newWorldMatrices[lod][i][parentIndex].inverse() * newWorldMatrices[lod][i][jointIndex];
-                }
-            }
-        }
-    }
-
-    // get new delta transforms for each activation
-    std::vector<std::vector<std::vector<Eigen::Transform<T, 3, Eigen::Affine>>>> newDeltaTransforms = newWorldMatrices;
-
-    for (int lod = 0; lod < rigLogic.NumLODs(); ++lod)
-    {
-        for (size_t i = 0; i < newWorldMatrices[lod].size(); ++i)
-        {
-            for (size_t jointIndex = 0; jointIndex < newLocalMatrices[lod][i].size(); ++jointIndex)
-            {
-                const auto& newLocalMatrix = newLocalMatrices[lod][i][jointIndex];
-                const Eigen::Matrix<T, 3, 3> jointRotation = m->jointRestOrientation[jointIndex];
-                const Eigen::Matrix<T, 3, 3> jointDeltaRotation = jointRotation.transpose() * newLocalMatrix.linear();
-                newDeltaTransforms[lod][i][jointIndex].linear() = jointDeltaRotation;
-
-                const Eigen::Vector3<T> jointTranslation = m->jointRestPose.col(jointIndex);
-                Eigen::Vector3<T> jointDeltaTranslation = newLocalMatrix.translation() - jointTranslation;
-
-                newDeltaTransforms[lod][i][jointIndex].translation() = jointDeltaTranslation;
-            }
-        }
-    }
 
     std::vector<bool> translationUpdated(m->jointRig2.NumJoints(), false);
     std::vector<bool> rotationUpdated(m->jointRig2.NumJoints(), false);
@@ -546,49 +489,122 @@ void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& r
     const T rotationEps = T(1e-4);
     const T scaleEps = T(1e-4);
     const int entriesPerJoint = rigLogic.WithJointScaling() ? 9 : 6;
+    const int numJoints = m->jointRig2.NumJoints();
+    // one activation (joint matrix column) at a time, so only the joint transforms of one activation are kept
+    State state;
+    std::vector<Eigen::Transform<T, 3, Eigen::Affine>> newWorldMatrices(numJoints);
     for (int lod = 0; lod < rigLogic.NumLODs(); ++lod)
     {
         std::vector<Eigen::Triplet<T>> triplets;
         SparseMatrix<T> jointMatrix = rigLogic.JointMatrix(lod);
         Eigen::SparseMatrix<T> jointMatrixCM = jointMatrix;
 
-        for (int i = 0; i < (int)newDeltaTransforms[lod].size(); ++i)
+        for (int i = 0; i < (int)jointMatrixCM.cols(); ++i)
         {
-            for (int jointIndex = 0; jointIndex < (int)newDeltaTransforms[lod][i].size(); ++jointIndex)
+            // the previous world matrices of the activation, and the new ones with the same skinning transforms
+            Eigen::VectorX<T> jointDeltas = jointMatrixCM.col(i);
+            previous->EvaluateJointDeltasWithoutJacobians(DiffDataAffine<T, 3, 3>(), DiffData<T>(jointDeltas), state);
+            const std::vector<Eigen::Transform<T, 3, Eigen::Affine>>& worldMatrices = state.GetWorldMatrices();
+            for (int jointIndex = 0; jointIndex < numJoints; ++jointIndex)
             {
+                newWorldMatrices[jointIndex] = worldMatrices[jointIndex] * prevInverseBindPoses[jointIndex] * newBindPoses[jointIndex];
+            }
+
+            // the control of this column, for errors; a corrective (psd) control is named by the controls that drive it
+            const auto controlNameOfColumn = [&]() {
+                const std::vector<std::string>& controlNames = rigLogic.GetAllControlNames();
+                std::string controlName = (i < (int)controlNames.size()) ? controlNames[i] : std::to_string(i);
+                if ((i >= rigLogic.NumRawControls()) && (i < rigLogic.NumRawControls() + rigLogic.NumPsdControls()))
+                {
+                    std::string inputs;
+                    for (typename SparseMatrix<T>::InnerIterator it(rigLogic.PsdToRawMap(), i); it; ++it)
+                    {
+                        inputs += (inputs.empty() ? "" : " * ") + controlNames[it.col()];
+                    }
+                    controlName = "corrective " + inputs;
+                }
+                return controlName;
+            };
+
+            for (int jointIndex = 0; jointIndex < numJoints; ++jointIndex)
+            {
+                const bool orientChanges = ((newBindPoses[jointIndex].linear() - prevBindPoses[jointIndex].linear()).norm() > rotationEps);
                 Eigen::Vector<T, 9> prevJointDelta;
-                prevJointDelta.segment(6, 3).setOnes();
+                prevJointDelta.segment(6, 3).setZero();
                 prevJointDelta.segment(0, entriesPerJoint) = jointMatrixCM.col(i).segment(entriesPerJoint * jointIndex, entriesPerJoint);
 
-                Eigen::Vector<T, 9> newJointDelta;
-                newJointDelta.segment(0, 3) = newDeltaTransforms[lod][i][jointIndex].translation();
-                Eigen::Matrix<T, 3, 3> deltaRotation = newDeltaTransforms[lod][i][jointIndex].linear();
-                deltaRotation.colwise().normalize();
-                // there are multiple ways to represent a rotation via euler angles,
-                // hence use the angles that are closest to the previous setting
-                const std::vector<Eigen::Vector3<T>> rotEulerNewOptions = RotationMatrixToEulerXYZOptions(deltaRotation);
-                Eigen::Vector3<T> rotEulerNew = rotEulerNewOptions.front();
-                T bestEulerChange = (prevJointDelta.segment(3, 3) - rotEulerNew).norm();
-                for (size_t j = 1; j < rotEulerNewOptions.size(); ++j)
+                // A zero or negative scale factor (a reflection) cannot be represented by a rotation and positive scales, and a zero
+                // scale makes the joint transform singular (its children could not be rebased): reject it before using the transform.
+                // The column norms computed below are never negative, so the sign is only visible in the previous deltas.
+                // (a tiny positive scale is fine here; a parent too small to invert is caught by the finite check below)
+                const bool positiveScale = (T(1) + prevJointDelta[6] > T(0)) && (T(1) + prevJointDelta[7] > T(0)) &&
+                                           (T(1) + prevJointDelta[8] > T(0));
+                if (!positiveScale && orientChanges)
                 {
-                    const T eulerChange = (prevJointDelta.segment(3, 3) - rotEulerNewOptions[j]).norm();
-                    if (eulerChange < bestEulerChange)
+                    CARBON_CRITICAL("cannot change the orient of joint \"{}\": control \"{}\" (lod {}) scales it by ({}, {}, {}), "
+                                    "and a zero or negative scale does not stay the same when the joint orient changes",
+                                    m->jointRig2.GetJointNames()[jointIndex], controlNameOfColumn(), lod,
+                                    T(1) + prevJointDelta[6], T(1) + prevJointDelta[7], T(1) + prevJointDelta[8]);
+                }
+
+                // the new local matrix, and the new delta transform from the new rest orientation and rest pose
+                const int parentIndex = m->jointRig2.GetParentIndex(jointIndex);
+                const Eigen::Transform<T, 3, Eigen::Affine> newLocalMatrix = (parentIndex >= 0)
+                    ? Eigen::Transform<T, 3, Eigen::Affine>(newWorldMatrices[parentIndex].inverse() * newWorldMatrices[jointIndex])
+                    : newWorldMatrices[jointIndex];
+                Eigen::Transform<T, 3, Eigen::Affine> newDeltaTransform = newLocalMatrix;
+                newDeltaTransform.linear() = m->jointRestOrientation[jointIndex].transpose() * newLocalMatrix.linear();
+                newDeltaTransform.translation() = newLocalMatrix.translation() - m->jointRestPose.col(jointIndex);
+                if (!AllFinite(newDeltaTransform.matrix()))
+                {
+                    // e.g. a parent made singular by a scale; the euler conversion below cannot handle it
+                    CARBON_CRITICAL("cannot change the orient of joint \"{}\": its transform for control \"{}\" (lod {}) is not finite",
+                                    m->jointRig2.GetJointNames()[jointIndex], controlNameOfColumn(), lod);
+                }
+
+                Eigen::Vector<T, 9> newJointDelta;
+                newJointDelta.segment(0, 3) = newDeltaTransform.translation();
+                Eigen::Vector3<T> rotEulerNew;
+                if (!positiveScale)
+                {
+                    // the orient of the joint does not change (else rejected above), so its delta in its own frame stays the
+                    // same: keep its rotation and its zero or negative scale, which the decomposition below would lose
+                    rotEulerNew = prevJointDelta.segment(3, 3);
+                    newJointDelta.segment(6, 3) = prevJointDelta.segment(6, 3);
+                }
+                else
+                {
+                    Eigen::Matrix<T, 3, 3> deltaRotation = newDeltaTransform.linear();
+                    deltaRotation.colwise().normalize();
+                    // there are multiple ways to represent a rotation via euler angles, and each angle can be shifted by 360
+                    // degrees: use the angles closest to the previous setting, as RigLogic scales them with the control weight
+                    const std::vector<Eigen::Vector3<T>> rotEulerNewOptions = RotationMatrixToEulerXYZOptions(deltaRotation);
+                    T bestEulerChange = std::numeric_limits<T>::max();
+                    for (Eigen::Vector3<T> option : rotEulerNewOptions)
                     {
-                        rotEulerNew = rotEulerNewOptions[j];
-                        bestEulerChange = eulerChange;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            option[k] += T(2 * CARBON_PI) * std::round((prevJointDelta[3 + k] - option[k]) / T(2 * CARBON_PI));
+                        }
+                        const T eulerChange = (prevJointDelta.segment(3, 3) - option).norm();
+                        if (eulerChange < bestEulerChange)
+                        {
+                            rotEulerNew = option;
+                            bestEulerChange = eulerChange;
+                        }
                     }
+                    newJointDelta[6] = newDeltaTransform.linear().col(0).norm() - T(1);
+                    newJointDelta[7] = newDeltaTransform.linear().col(1).norm() - T(1);
+                    newJointDelta[8] = newDeltaTransform.linear().col(2).norm() - T(1);
                 }
                 newJointDelta.segment(3, 3) = rotEulerNew;
-                newJointDelta[6] = newDeltaTransforms[lod][i][jointIndex].linear().col(0).norm() - T(1);
-                newJointDelta[7] = newDeltaTransforms[lod][i][jointIndex].linear().col(1).norm() - T(1);
-                newJointDelta[8] = newDeltaTransforms[lod][i][jointIndex].linear().col(2).norm() - T(1);
 
                 Eigen::Vector<T, 9> diffDelta = newJointDelta - prevJointDelta;
 
                 const T scaleX = newJointDelta[6];
                 const T scaleY = newJointDelta[7];
                 const T scaleZ = newJointDelta[8];
-                const Eigen::Vector3<T> deltaTranslation = newDeltaTransforms[lod][i][jointIndex].translation();
+                const Eigen::Vector3<T> deltaTranslation = newDeltaTransform.translation();
                 translationUpdated[jointIndex] = translationUpdated[jointIndex] || ((diffDelta.segment(0, 3)).norm() > translationEps);
                 for (int k = 0; k < 3; ++k)
                 {
@@ -601,32 +617,31 @@ void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& r
                 const bool hasScaleX = (fabs(scaleX) > scaleEps);
                 const bool hasScaleY = (fabs(scaleY) > scaleEps);
                 const bool hasScaleZ = (fabs(scaleZ) > scaleEps);
-                const bool hasScale = hasScaleX || hasScaleY || hasScaleZ;
-                if (hasScale)
+                const bool hasPrevScale = (prevJointDelta.segment(6, 3).cwiseAbs().maxCoeff() > scaleEps);
+                const bool hasScale = hasScaleX || hasScaleY || hasScaleZ || hasPrevScale;
+                // uniform in the previous deltas (the scale the joint has) and in the new columns: equal column norms alone
+                // would also accept a non-uniform scale turned so that its columns have the same length (a shear)
+                const bool uniformScale = (fabs(scaleX - scaleY) <= scaleEps) && (fabs(scaleY - scaleZ) <= scaleEps) &&
+                                          (fabs(prevJointDelta[6] - prevJointDelta[7]) <= scaleEps) &&
+                                          (fabs(prevJointDelta[7] - prevJointDelta[8]) <= scaleEps);
+                if (hasScale && !(allowUniformScale && uniformScale) && orientChanges)
                 {
-                    if ((newBindPoses[jointIndex].linear() - prevBindPoses[jointIndex].linear()).norm() > rotationEps)
-                    {
-                        CARBON_CRITICAL("change of scale is only supported for joints that keep the same bind pose: {}\n{}\n{}",
-                            (newBindPoses[jointIndex].linear() - prevBindPoses[jointIndex].linear()).norm(),
-                            newBindPoses[jointIndex].matrix(), prevBindPoses[jointIndex].matrix());
-                    }
+                    CARBON_CRITICAL("cannot change the orient of joint \"{}\": control \"{}\" (lod {}) scales it by ({}, {}, {}), "
+                                    "and {} does not stay the same when the joint orient changes",
+                                    m->jointRig2.GetJointNames()[jointIndex], controlNameOfColumn(), lod,
+                                    T(1) + prevJointDelta[6], T(1) + prevJointDelta[7], T(1) + prevJointDelta[8],
+                                    allowUniformScale ? "a non-uniform scale (different per axis)" : "a scale");
                 }
-                const T poseRotationAngle = Eigen::Quaternion<T>::Identity().angularDistance(Eigen::Quaternion<T>(deltaRotation)) * rad2degreeScale<T>();
                 const T eulerDifference = (newJointDelta.segment(3, 3) - prevJointDelta.segment(3, 3)).norm() * rad2degreeScale<T>();
                 const bool hasRotationChanged = (eulerDifference > rotationEps);
                 rotationUpdated[jointIndex] = rotationUpdated[jointIndex] || hasRotationChanged;
-                if (poseRotationAngle > rotationEps)
+                // every euler angle that is not zero is kept, also when the angles together give no rotation at full weight
+                // (e.g. a full turn), as RigLogic scales them with the control weight
+                for (int k = 0; k < 3; ++k)
                 {
-                    // if (hasRotationChanged && m->jointRig2.GetJointNames()[jointIndex] == "FACIAL_R_LipLowerOuter")
-                    // {
-                    //     LOG_INFO("rotation for joint {} (lod {}, ctrl {}) : {} {} => {} [{}]", jointIndex, lod, i, prevJointDelta.segment(3, 3).transpose() * rad2degreeScale<T>(), rotEulerNew.transpose() *  rad2degreeScale<T>(), eulerDifference, poseRotationAngle);
-                    // }
-                    for (int k = 0; k < 3; ++k)
+                    if (fabs(rotEulerNew[k]) > rotationEps)
                     {
-                        if (fabs(rotEulerNew[k]) > rotationEps)
-                        {
-                            triplets.push_back(Eigen::Triplet<T>(entriesPerJoint * jointIndex + 3 + k, i, rotEulerNew[k]));
-                        }
+                        triplets.push_back(Eigen::Triplet<T>(entriesPerJoint * jointIndex + 3 + k, i, rotEulerNew[k]));
                     }
                 }
                 if (hasScale && entriesPerJoint > 6)
@@ -675,9 +690,9 @@ const Eigen::VectorXi RigGeometry<T>::GetBlendshapePsdControls(int meshIndex) co
 template <class T>
 const std::vector<int>& RigGeometry<T>::JointIndicesForLOD(int lod) const
 {
-    if (lod >= (int)m->jointIndicesForLOD.size())
+    if ((lod < 0) || (lod >= (int)m->jointIndicesForLOD.size()))
     {
-        LOG_ERROR("ask out of bounds");
+        CARBON_CRITICAL("JointIndicesForLOD(): lod {} is out of bounds ({} lods)", lod, m->jointIndicesForLOD.size());
     }
     return m->jointIndicesForLOD[lod];
 }
@@ -830,7 +845,7 @@ Mesh<T> RigGeometry<T>::ReadMesh(const dna::Reader* reader, int meshIndex, bool 
                     vertexCount);
     }
     rl4::ConstArrayView<std::uint32_t> vertexLayoutPositions = reader->getVertexLayoutPositionIndices(std::uint16_t(meshIndex));
-    rl4::ConstArrayView<std::uint32_t> texLayoutPositons = reader->getVertexLayoutTextureCoordinateIndices(std::uint16_t(
+    rl4::ConstArrayView<std::uint32_t> texLayoutPositions = reader->getVertexLayoutTextureCoordinateIndices(std::uint16_t(
                                                                                                                meshIndex));
     Eigen::Matrix<int, 4, -1> quads(4, numQuads);
     Eigen::Matrix<int, 3, -1> tris(3, numTris);
@@ -853,9 +868,9 @@ Mesh<T> RigGeometry<T>::ReadMesh(const dna::Reader* reader, int meshIndex, bool 
                 tris(1, trisIter) = vertexLayoutPositions[faceLayoutIndices[k - 1]];
                 tris(2, trisIter) = vertexLayoutPositions[faceLayoutIndices[k]];
 
-                texTris(0, trisIter) = texLayoutPositons[faceLayoutIndices[0]];
-                texTris(1, trisIter) = texLayoutPositons[faceLayoutIndices[k - 1]];
-                texTris(2, trisIter) = texLayoutPositons[faceLayoutIndices[k]];
+                texTris(0, trisIter) = texLayoutPositions[faceLayoutIndices[0]];
+                texTris(1, trisIter) = texLayoutPositions[faceLayoutIndices[k - 1]];
+                texTris(2, trisIter) = texLayoutPositions[faceLayoutIndices[k]];
 
                 trisIter++;
             }
@@ -868,9 +883,9 @@ Mesh<T> RigGeometry<T>::ReadMesh(const dna::Reader* reader, int meshIndex, bool 
                 tris(1, trisIter) = vertexLayoutPositions[faceLayoutIndices[1]];
                 tris(2, trisIter) = vertexLayoutPositions[faceLayoutIndices[2]];
 
-                texTris(0, trisIter) = texLayoutPositons[faceLayoutIndices[0]];
-                texTris(1, trisIter) = texLayoutPositons[faceLayoutIndices[1]];
-                texTris(2, trisIter) = texLayoutPositons[faceLayoutIndices[2]];
+                texTris(0, trisIter) = texLayoutPositions[faceLayoutIndices[0]];
+                texTris(1, trisIter) = texLayoutPositions[faceLayoutIndices[1]];
+                texTris(2, trisIter) = texLayoutPositions[faceLayoutIndices[2]];
 
                 trisIter++;
             }
@@ -881,10 +896,10 @@ Mesh<T> RigGeometry<T>::ReadMesh(const dna::Reader* reader, int meshIndex, bool 
                 quads(2, quadsIter) = vertexLayoutPositions[faceLayoutIndices[2]];
                 quads(3, quadsIter) = vertexLayoutPositions[faceLayoutIndices[3]];
 
-                texQuads(0, quadsIter) = texLayoutPositons[faceLayoutIndices[0]];
-                texQuads(1, quadsIter) = texLayoutPositons[faceLayoutIndices[1]];
-                texQuads(2, quadsIter) = texLayoutPositons[faceLayoutIndices[2]];
-                texQuads(3, quadsIter) = texLayoutPositons[faceLayoutIndices[3]];
+                texQuads(0, quadsIter) = texLayoutPositions[faceLayoutIndices[0]];
+                texQuads(1, quadsIter) = texLayoutPositions[faceLayoutIndices[1]];
+                texQuads(2, quadsIter) = texLayoutPositions[faceLayoutIndices[2]];
+                texQuads(3, quadsIter) = texLayoutPositions[faceLayoutIndices[3]];
                 quadsIter++;
             }
         }
@@ -1047,7 +1062,10 @@ bool RigGeometry<T>::Init(const dna::Reader* reader, bool withJointScaling, std:
             {
                 const std::string childJointName = reader->getJointName(jointIndex).c_str();
                 const std::string parentJointName = reader->getJointName(parentIndex).c_str();
-                m->jointRig2.AttachJointToParent(childJointName, parentJointName);
+                if (!childJointName.empty() && !parentJointName.empty())
+                {
+                    m->jointRig2.AttachJointToParent(childJointName, parentJointName);
+                }
             }
         }
 
@@ -2189,6 +2207,68 @@ void RigGeometry<T>::MakeBlendshapeOnly(const RigLogic<T>& rigLogic)
 }
 
 template <class T>
+void RigGeometry<T>::RemoveJoints(const std::vector<int>& newToOldJointMapping)
+{
+    const int numJointsBefore = m->jointRig2.NumJoints();
+    const int numJointsAfter = int(newToOldJointMapping.size());
+    std::vector<int> oldToNew(numJointsBefore, -1);
+    for (int newIdx = 0; newIdx < int(newToOldJointMapping.size()); ++newIdx)
+    {
+        const int oldIdx = newToOldJointMapping[newIdx];
+        if (oldIdx < 0 || oldIdx >= numJointsBefore)
+        {
+            CARBON_CRITICAL("RemoveJoints: newToOldJointMapping[{}] = {} is out of range [0, {}).",
+                            newIdx, oldIdx, numJointsBefore);
+        }
+        if (oldToNew[oldIdx] >= 0)
+        {
+            CARBON_CRITICAL("RemoveJoints: duplicate old joint index {} appears at positions {} and {}.",
+                            oldIdx, oldToNew[oldIdx], newIdx);
+        }
+        oldToNew[oldIdx] = newIdx;
+    }
+
+    // update which joint indices are part of which lod
+    std::vector<std::vector<int>> newJointIndicesForLOD;
+    for (const auto& jointIndices : m->jointIndicesForLOD)
+    {
+        std::vector<int> newJointIndices;
+        for (const auto& jointIdx : jointIndices)
+        {
+            if (oldToNew[jointIdx] >= 0)
+            {
+                newJointIndices.push_back(oldToNew[jointIdx]);
+            }
+        }
+        newJointIndicesForLOD.push_back(newJointIndices);
+    }
+    m->jointIndicesForLOD = newJointIndicesForLOD;
+
+    Eigen::Matrix<T, 3, -1> jointRestPose(3, numJointsAfter);
+    Eigen::Matrix<T, 3, -1> jointRestOrientationEuler(3, numJointsAfter);
+    std::vector<Eigen::Matrix<T, 3, 3>> jointRestOrientation(numJointsAfter);
+    std::vector<Eigen::Transform<T, 3, Eigen::Affine>> jointRig2StateBindPoses(numJointsAfter);
+    std::vector<Eigen::Transform<T, 3, Eigen::Affine>> jointRig2StateInverseBindPoses(numJointsAfter);
+    for (int newIdx = 0; newIdx < numJointsAfter; ++newIdx)
+    {
+        const int oldIdx = newToOldJointMapping[newIdx];
+        jointRestPose.col(newIdx) = m->jointRestPose.col(oldIdx);
+        jointRestOrientationEuler.col(newIdx) = m->jointRestOrientationEuler.col(oldIdx);
+        jointRestOrientation[newIdx] = m->jointRestOrientation[oldIdx];
+        jointRig2StateBindPoses[newIdx] = m->jointRig2StateBindPoses[oldIdx];
+        jointRig2StateInverseBindPoses[newIdx] = m->jointRig2StateInverseBindPoses[oldIdx];
+    }
+    m->jointRestPose = jointRestPose;
+    m->jointRestOrientationEuler = jointRestOrientationEuler;
+    m->jointRestOrientation = jointRestOrientation;
+    m->jointRig2StateBindPoses = jointRig2StateBindPoses;
+    m->jointRig2StateInverseBindPoses = jointRig2StateInverseBindPoses;
+
+    m->jointRig2.RemoveJoints(newToOldJointMapping);
+    m->jointIndicesPerHierarchyLevel = m->jointRig2.GetJointsPerHierarchyLevel();
+}
+
+template <class T>
 void RigGeometry<T>::RemoveUnusedJoints(RigLogic<T>& rigLogic)
 {
     const int numJointsBefore = m->jointRig2.NumJoints();
@@ -2430,6 +2510,12 @@ SparseMatrix<T> RigGeometry<T>::VertexInfluenceWeights(const std::string& meshNa
 }
 
 template <class T>
+void RigGeometry<T>::SetVertexInfluenceWeights(const std::string& meshName, const SparseMatrix<T>& skinning)
+{
+    m->jointRig2.SetSkinningWeights(meshName, skinning);
+}
+
+template <class T>
 std::string RigGeometry<T>::GetSymmetricMeshName(const std::string& meshName) const
 {
     if (TITAN_NAMESPACE::StringStartsWith(meshName, "eyeLeft") ||
@@ -2443,6 +2529,33 @@ std::string RigGeometry<T>::GetSymmetricMeshName(const std::string& meshName) co
     {
         return meshName;
     }
+}
+
+template <class T>
+void RigGeometry<T>::Transform(const Affine<T, 3, 3>& transform, T scale)
+{
+    Eigen::Matrix3X<T> worldJointPositions = Eigen::Matrix3X<T>::Zero(3, m->jointRig2.NumJoints());
+    Eigen::Matrix3X<T> worldJointOrientations = Eigen::Matrix3X<T>::Zero(3, m->jointRig2.NumJoints());
+    for (int i = 0; i < m->jointRig2.NumJoints(); ++i)
+    {
+        const Affine<T, 3, 3> aff(GetBindMatrix(i));
+        worldJointPositions.col(i) = aff.Translation();
+        worldJointOrientations.col(i) = rad2degreeScale<T>() * RotationMatrixToEulerXYZ<T>(transform.Linear() * aff.Linear());
+    }
+
+    worldJointPositions = transform.Transform(scale * worldJointPositions);
+    SetRestOrientationEuler(worldJointOrientations, CoordinateSystem::World);
+    SetRestPose(worldJointPositions, CoordinateSystem::World);
+    for (size_t i = 0; i < m->meshData.size(); ++i)
+    {
+        if (m->meshData[i])
+        {
+            Eigen::Matrix<T, 3, -1> vertices = m->meshData[i]->mesh.Vertices();
+            vertices = transform.Transform(scale * vertices);
+            SetMesh((int)i, vertices);
+        }
+    }
+    UpdateBindPoses();
 }
 
 template <class T>
@@ -2923,51 +3036,141 @@ void RigGeometry<T>::Transfer(int meshIndex, const RigGeometry<T>& otherRig, int
     m->jointRig2.SetSkinningWeights(newMeshData->meshName, otherRig.m->jointRig2.GetSkinningWeights(newMeshData->meshName));
 
     Eigen::Matrix<T, -1, -1> blendshapeMatrixDense;
-    if (otherMeshData->blendshapeMatrixDense.size() > 0)
+    // Gate on the TARGET mesh (currMeshData), since that is the rig whose blendshapes are
+    // resampled below. Keying off the source (otherMeshData) caused meshes that have no
+    // blendshapes in the source rig (e.g. eyeshell/eyeEdge in a classical base rig) to drop
+    // the target's blendshape targets entirely, leaving 0 targets but the channel mappings intact.
+    if (currMeshData->blendshapeMatrixDense.size() > 0)
     {
-        blendshapeMatrixDense = Eigen::Matrix<T, -1, -1>::Zero(newMeshData->mesh.NumVertices() * 3, currMeshData->blendshapeMatrixDense.cols());
-        Mesh<T> currMesh = currMeshData->mesh;
-        currMesh.Triangulate();
+        const Mesh<T>& newMesh = newMeshData->mesh;
 
+        // The target rig's blendshape channel mapping drives the output columns.
         newMeshData->blendshapeChannels.clear();
         for (auto blendshapeChannelIndex : currMeshData->blendshapeChannels) {
             newMeshData->blendshapeChannels.push_back(blendshapeChannelIndex);
         }
+        // Keep the per-column PSD-control mapping aligned with the channels/matrix taken from the
+        // target. Without this, a source mesh that has no blendshapes (the eyeshell/eyeEdge case)
+        // leaves the inherited mapping empty, so EvaluateBlendshapes returns early and never
+        // applies the transferred targets. The output rig is a clone of the target, so the
+        // target mesh's mapping is the correct one.
+        newMeshData->blendshapeControlsToMeshBlendshapeControls = currMeshData->blendshapeControlsToMeshBlendshapeControls;
 
-        const Mesh<T>& newMesh = newMeshData->mesh;
-        if (newMesh.NumTriangles() > 0)
+        // Fast path: when the source (newMesh) and target (currMeshData->mesh) meshes have
+        // identical topology, the blendshape targets map one-to-one by vertex index, so copy the
+        // dense matrix directly. This is exact and avoids the UV-based resample entirely, which
+        // is essential for meshes such as the eyeshell whose left and right shells are authored
+        // on identical UVs - a UV closest-point lookup cannot tell those vertices apart.
+        auto sameTopology = [](const Mesh<T>& a, const Mesh<T>& b) {
+            return (a.NumVertices() == b.NumVertices())
+                && (a.Quads().cols() == b.Quads().cols()) && (a.Quads().array() == b.Quads().array()).all()
+                && (a.Triangles().cols() == b.Triangles().cols()) && (a.Triangles().array() == b.Triangles().array()).all();
+        };
+
+        if (sameTopology(newMesh, currMeshData->mesh))
         {
-            CARBON_CRITICAL("no support for triangle meshes");
+            blendshapeMatrixDense = currMeshData->blendshapeMatrixDense;
         }
-
-        Eigen::Matrix<T, 3, -1> texcoords3d = Eigen::Matrix<T, 3, -1>::Zero(3, currMesh.Texcoords().cols());
-        texcoords3d.topRows(2) = currMesh.Texcoords();
-
-        TITAN_NAMESPACE::AABBTree<T, 8, TITAN_NAMESPACE::AABBTreeDefaultEPS<T>, TITAN_NAMESPACE::NoCompatibility<T>> aabbTree(texcoords3d.transpose(), currMesh.TexTriangles().transpose());
-
-        // Find intersection for each vertex
-        for (int face = 0; face < newMesh.NumQuads(); ++face)
+        else
         {
-            for (int vtx = 0; vtx < 4; ++vtx)
+            blendshapeMatrixDense = Eigen::Matrix<T, -1, -1>::Zero(newMesh.NumVertices() * 3, currMeshData->blendshapeMatrixDense.cols());
+            Mesh<T> currMesh = currMeshData->mesh;
+            currMesh.Triangulate();
+
+            Eigen::Matrix<T, 3, -1> texcoords3d = Eigen::Matrix<T, 3, -1>::Zero(3, currMesh.Texcoords().cols());
+            texcoords3d.topRows(2) = currMesh.Texcoords();
+
+            TITAN_NAMESPACE::AABBTree<T, 8, TITAN_NAMESPACE::AABBTreeDefaultEPS<T>, TITAN_NAMESPACE::NoCompatibility<T>> aabbTree(texcoords3d.transpose(), currMesh.TexTriangles().transpose());
+
+            // Does the target mesh have overlapping UVs (two vertices at the same UV, e.g. the
+            // left/right eye shells sharing one UV island)? Only such meshes need the 3D
+            // disambiguation below; meshes with unique UVs (e.g. head) keep the plain
+            // closest-point lookup, byte-for-byte as before.
+            bool overlappingUVs = false;
             {
-                const int vID = newMesh.Quads()(vtx, face);
-                const Eigen::Vector2<T> uv = newMesh.Texcoords().col(newMesh.TexQuads()(vtx, face));
-                const Eigen::Vector3<T> query = Eigen::Vector3<T>(uv[0], uv[1], 0.0f);
-                auto [tID, barycentric, dist] = aabbTree.getClosestPoint(query.transpose(), T(1e9));
-                if (tID < 0 || dist > std::numeric_limits<T>::epsilon())
+                std::vector<uint64_t> uvKeys;
+                uvKeys.reserve((size_t)currMesh.Texcoords().cols());
+                for (int i = 0; i < currMesh.Texcoords().cols(); ++i)
                 {
-                    CARBON_CRITICAL("failed to transfer blendshapes for face {} {}: {} {}", face, vtx, tID, dist);
+                    const uint32_t ku = (uint32_t)(int32_t)std::llround(currMesh.Texcoords()(0, i) / T(1e-6));
+                    const uint32_t kv = (uint32_t)(int32_t)std::llround(currMesh.Texcoords()(1, i) / T(1e-6));
+                    uvKeys.push_back((uint64_t(ku) << 32) | uint64_t(kv));
                 }
-                if (tID >= 0)
+                std::sort(uvKeys.begin(), uvKeys.end());
+                overlappingUVs = (std::adjacent_find(uvKeys.begin(), uvKeys.end()) != uvKeys.end());
+            }
+
+            // Find the target triangle for a source vertex by UV closest-point. Where several
+            // target triangles share the same UV (overlapping UV islands, e.g. the two eye
+            // shells), disambiguate by choosing the candidate whose interpolated 3D position is
+            // nearest the source vertex - otherwise the lookup can pick the wrong island (e.g.
+            // the opposite eye) and scramble the deltas.
+            auto resolve = [&](int srcVID, const Eigen::Vector2<T>& uv) -> std::pair<int, Eigen::Matrix<T, 1, 3>> {
+                const Eigen::Vector3<T> query = Eigen::Vector3<T>(uv[0], uv[1], T(0));
+                auto [t0, bc0, sqd0] = aabbTree.getClosestPoint(query.transpose(), T(1e9));
+                if (t0 < 0 || sqd0 > std::numeric_limits<T>::epsilon())
                 {
-                    const Eigen::Vector3i vIDs = currMesh.Triangles().col(tID);
-                    for (int c = 0; c < blendshapeMatrixDense.cols(); ++c)
-                    {
-                        Eigen::Vector3<T> delta = barycentric[0] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[0], 3);
-                        delta += barycentric[1] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[1], 3);
-                        delta += barycentric[2] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[2], 3);
-                        blendshapeMatrixDense.col(c).segment(3 * vID, 3) = delta;
-                    }
+                    CARBON_CRITICAL("failed to transfer blendshapes for vertex {}: {} {}", srcVID, (int)t0, sqd0);
+                }
+                if (!overlappingUVs)
+                {
+                    return { (int)t0, bc0 };   // unique UVs (e.g. head): exact plain-lookup behaviour
+                }
+                const auto candidates = aabbTree.getAllPointsWithinDistance(query.transpose(), std::sqrt(sqd0) + T(1e-4));
+                if (candidates.size() <= 1)
+                {
+                    return { (int)t0, bc0 };
+                }
+                // Multiple target triangles share this UV. Keep the plain closest-point pick
+                // (t0) as the baseline and only override it if another candidate is *strictly*
+                // closer to the source vertex in 3D. This leaves unique-UV meshes (e.g. head,
+                // whose only "duplicates" are co-located triangles across a shared edge)
+                // identical to the plain lookup, and re-routes only genuine overlaps such as the
+                // two eye shells (where the correct eye is ~9 cm closer than the wrong one).
+                const Eigen::Vector3<T> srcPos = newMesh.Vertices().col(srcVID);
+                auto pos3d = [&](int tID, const Eigen::Matrix<T, 1, 3>& bc) {
+                    const Eigen::Vector3i ids = currMesh.Triangles().col(tID);
+                    return Eigen::Vector3<T>(bc[0] * currMesh.Vertices().col(ids[0])
+                                           + bc[1] * currMesh.Vertices().col(ids[1])
+                                           + bc[2] * currMesh.Vertices().col(ids[2]));
+                };
+                int bestT = (int)t0;
+                Eigen::Matrix<T, 1, 3> bestBc = bc0;
+                T best = (pos3d((int)t0, bc0) - srcPos).squaredNorm();
+                for (const auto& [tID, bc, sqd] : candidates)
+                {
+                    const T d = (pos3d((int)tID, bc) - srcPos).squaredNorm();
+                    if (d < best) { best = d; bestT = (int)tID; bestBc = bc; }
+                }
+                return { bestT, bestBc };
+            };
+
+            // Resample one source vertex's blendshape deltas from its target triangle.
+            auto applyDelta = [&](int srcVID, const Eigen::Vector2<T>& uv) {
+                const auto [tID, barycentric] = resolve(srcVID, uv);
+                const Eigen::Vector3i vIDs = currMesh.Triangles().col(tID);
+                for (int c = 0; c < blendshapeMatrixDense.cols(); ++c)
+                {
+                    Eigen::Vector3<T> delta = barycentric[0] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[0], 3);
+                    delta += barycentric[1] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[1], 3);
+                    delta += barycentric[2] * currMeshData->blendshapeMatrixDense.col(c).segment(3 * vIDs[2], 3);
+                    blendshapeMatrixDense.col(c).segment(3 * srcVID, 3) = delta;
+                }
+            };
+
+            // Quad faces, then triangle faces (eye meshes can contain both).
+            for (int face = 0; face < newMesh.NumQuads(); ++face)
+            {
+                for (int vtx = 0; vtx < 4; ++vtx)
+                {
+                    applyDelta(newMesh.Quads()(vtx, face), newMesh.Texcoords().col(newMesh.TexQuads()(vtx, face)));
+                }
+            }
+            for (int face = 0; face < newMesh.NumTriangles(); ++face)
+            {
+                for (int vtx = 0; vtx < 3; ++vtx)
+                {
+                    applyDelta(newMesh.Triangles()(vtx, face), newMesh.Texcoords().col(newMesh.TexTriangles()(vtx, face)));
                 }
             }
         }
@@ -2992,8 +3195,17 @@ void RigGeometry<T>::SaveDna(dna::Writer* writer, int meshIndexIn) const
 
     for (std::uint16_t meshIndex : meshIndices)
     {
+        if (!m->meshData[meshIndex])
+        {
+            continue;
+        }
         const MeshData<T>& meshData = *m->meshData[meshIndex];
         const std::uint32_t numVertices = (std::uint32_t)meshData.mesh.NumVertices();
+
+        if (numVertices == 0)
+        {
+            continue;
+        }
         Mesh<float> quadMesh = meshData.mesh.template Cast<float>();
         Mesh<float> triMesh = quadMesh;
         triMesh.Triangulate();
@@ -3011,6 +3223,12 @@ void RigGeometry<T>::SaveDna(dna::Writer* writer, int meshIndexIn) const
             int totalFaces = quadMesh.NumQuads() + quadMesh.NumTriangles();
             writer->setFaceVertexLayoutIndices(uint16_t(meshIndex), totalFaces - 1, nullptr, 0);
 
+            // If the mesh has no texture coordinates (e.g. after Resample on a sub-region),
+            // TexQuads / TexTriangles are empty and indexing into them would be UB. Default
+            // each layout's textureCoordinate to 0 in that case.
+            const bool hasTexQuads = (quadMesh.TexQuads().cols() == quadMesh.NumQuads());
+            const bool hasTexTris = (quadMesh.TexTriangles().cols() == quadMesh.NumTriangles());
+
             int faceCount = 0;
             std::vector<dna::VertexLayout> vertexLayouts;
             for (int quadIndex = 0; quadIndex < quadMesh.NumQuads(); ++quadIndex)
@@ -3021,7 +3239,7 @@ void RigGeometry<T>::SaveDna(dna::Writer* writer, int meshIndexIn) const
                     dna::VertexLayout vertexLayout;
                     vertexLayout.position = quadMesh.Quads()(k, quadIndex);
                     vertexLayout.normal = quadMesh.Quads()(k, quadIndex);
-                    vertexLayout.textureCoordinate = quadMesh.TexQuads()(k, quadIndex);
+                    vertexLayout.textureCoordinate = hasTexQuads ? quadMesh.TexQuads()(k, quadIndex) : 0;
                     layoutIndices.push_back(uint32_t(vertexLayouts.size()));
                     vertexLayouts.push_back(vertexLayout);
                 }
@@ -3036,7 +3254,7 @@ void RigGeometry<T>::SaveDna(dna::Writer* writer, int meshIndexIn) const
                     dna::VertexLayout vertexLayout;
                     vertexLayout.position = quadMesh.Triangles()(k, triIndex);
                     vertexLayout.normal = quadMesh.Triangles()(k, triIndex);
-                    vertexLayout.textureCoordinate = quadMesh.TexTriangles()(k, triIndex);
+                    vertexLayout.textureCoordinate = hasTexTris ? quadMesh.TexTriangles()(k, triIndex) : 0;
                     layoutIndices.push_back(uint32_t(vertexLayouts.size()));
                     vertexLayouts.push_back(vertexLayout);
                 }
@@ -3158,6 +3376,288 @@ void RigGeometry<T>::SaveBlendshapeMappingToDna(dna::Writer* writer) const
     writer->setBlendShapeChannelLODs(numBlendshapesPerLOD.data(), (std::uint16_t)numBlendshapesPerLOD.size());
 }
 
+
+namespace
+{
+template <typename T>
+void AppendEigenToStdVector(const Eigen::Matrix<T, -1, -1>& mat, std::vector<T>& vec)
+{
+    vec.reserve(vec.size() + (size_t)mat.size());
+    for (int i = 0; i < mat.cols(); ++i)
+    {
+        for (int j = 0; j < mat.rows(); ++j)
+        {
+            vec.push_back(mat(j, i));
+        }
+    }
+}
+
+template <typename T>
+std::vector<Eigen::Matrix<T, -1, -1>> ParseMatricesFromVector(const std::vector<T>& data,
+                                                              const std::vector<std::pair<int, int>>& shapes)
+{
+    std::vector<Eigen::Matrix<T, -1, -1>> result;
+    size_t offset = 0;
+    for (const auto& [rows, cols] : shapes)
+    {
+        Eigen::Matrix<T, -1, -1> mat = Eigen::Map<const Eigen::Matrix<T, -1, -1>>(data.data() + offset, rows, cols);
+        result.push_back(mat);
+        offset += (size_t)rows * (size_t)cols;
+    }
+    return result;
+}
+} // namespace
+
+template <class T>
+void RigGeometry<T>::SaveRigGeometryToDna(dna::Writer* writer) const
+{
+    const int meshCount = (int)m->meshData.size();
+
+    const std::vector<std::string> jointNames = m->jointRig2.GetJointNames();
+    std::vector<uint16_t> jointParents(jointNames.size());
+    for (uint16_t i = 0; i < (uint16_t)jointNames.size(); ++i)
+    {
+        writer->setJointName(i, jointNames[i].c_str());
+        const uint16_t jointIndex = (uint16_t)m->jointRig2.GetJointIndex(jointNames[i]);
+        const int tempParentIndex = m->jointRig2.GetParentIndex(jointIndex);
+        // DNA convention: root joints encode parentIndex == jointIndex (matches the loader at the DNA Init path).
+        const uint16_t parentIndex = (tempParentIndex < 0) ? jointIndex : (uint16_t)tempParentIndex;
+        jointParents[jointIndex] = parentIndex;
+    }
+    writer->setJointHierarchy(jointParents.data(), (uint16_t)jointParents.size());
+
+    for (int meshId = 0; meshId < meshCount; ++meshId)
+    {
+        // meshData entries may have been .reset() to null by ReduceToLOD0Only/ReduceToMeshes;
+        // skip them rather than dereferencing a null shared_ptr.
+        if (!m->meshData[meshId])
+        {
+            continue;
+        }
+        writer->setMeshName((uint16_t)meshId, m->meshData[meshId]->meshName.c_str());
+        SaveDna(writer, meshId);
+    }
+
+    const uint16_t lodCount = (uint16_t)m->meshIndicesForLOD.size();
+    writer->setLODCount(lodCount);
+    for (uint16_t lod = 0; lod < lodCount; ++lod)
+    {
+        if (!m->meshIndicesForLOD[lod].empty())
+        {
+            std::vector<uint16_t> meshIndicesForLod(m->meshIndicesForLOD[lod].size());
+            for (int i = 0; i < (int)meshIndicesForLod.size(); ++i)
+            {
+                meshIndicesForLod[i] = (uint16_t)m->meshIndicesForLOD[lod][i];
+            }
+            writer->setMeshIndices(lod, meshIndicesForLod.data(), (uint16_t)meshIndicesForLod.size());
+            writer->setLODMeshMapping(lod, lod);
+        }
+    }
+
+    SaveBindPoseToDna(writer);
+}
+
+template <class T>
+std::vector<T> RigGeometry<T>::DataAsVector() const
+{
+    std::vector<T> outputVector;
+    const int numMeshes = (int)m->meshData.size();
+    for (int meshIndex = 0; meshIndex < numMeshes; ++meshIndex)
+    {
+        if (!m->meshData[meshIndex])
+        {
+            continue;
+        }
+        // Match LoadFromVector's mesh-selection rule: only meshes that are non-null
+        // AND have skinning weights contribute to the buffer. Otherwise the produced
+        // buffer would not round-trip through LoadFromVector (which CARBON_CRITICALs
+        // on a non-null mesh that is missing skinning weights).
+        const std::string& meshName = GetMeshName(meshIndex);
+        if (!m->jointRig2.HasSkinningWeights(meshName))
+        {
+            continue;
+        }
+        const MeshData<T>& meshData = *m->meshData[meshIndex];
+        Eigen::Matrix3X<T> vertices = meshData.mesh.Vertices();
+        AppendEigenToStdVector<T>(vertices, outputVector);
+        Eigen::MatrixX<T> denseSkinning = VertexInfluenceWeights(meshName).toDense();
+        AppendEigenToStdVector<T>(Eigen::Matrix<T, -1, -1>(denseSkinning), outputVector);
+    }
+
+    Eigen::Matrix3X<T> worldJointPositions = Eigen::Matrix3X<T>::Zero(3, m->jointRig2.NumJoints());
+    Eigen::Matrix3X<T> worldJointOrientations = Eigen::Matrix3X<T>::Zero(3, m->jointRig2.NumJoints());
+    for (int i = 0; i < m->jointRig2.NumJoints(); ++i)
+    {
+        const Affine<T, 3, 3> aff(GetBindMatrix(i));
+        worldJointPositions.col(i) = aff.Translation();
+        worldJointOrientations.col(i) = rad2degreeScale<T>() * RotationMatrixToEulerXYZ<T>(aff.Linear());
+    }
+
+    const Eigen::Matrix<T, 3, -1> poses = worldJointPositions;
+    const Eigen::Matrix<T, 3, -1> angles = worldJointOrientations;
+    AppendEigenToStdVector<T>(poses, outputVector);
+    AppendEigenToStdVector<T>(angles, outputVector);
+
+    return outputVector;
+}
+
+template <class T>
+std::vector<T> RigGeometry<T>::DataAsVector(const RigLogic<T>& rigLogic) const
+{
+    std::vector<T> result = DataAsVector();
+    std::vector<T> rlResult = rigLogic.DataAsVector();
+    result.insert(result.end(), rlResult.begin(), rlResult.end());
+    return result;
+}
+
+template <class T>
+void RigGeometry<T>::LoadFromVector(const std::vector<T>& data)
+{
+    if (m->jointRig2.NumJoints() <= 0)
+    {
+        CARBON_CRITICAL("Rig does not have joints");
+    }
+    if (NumMeshes() <= 0)
+    {
+        CARBON_CRITICAL("Rig does not have meshes");
+    }
+
+    std::vector<std::pair<int, int>> shapes;
+    std::vector<int> validMeshIndices;
+    const int numMeshes = (int)m->meshData.size();
+    for (int meshIndex = 0; meshIndex < numMeshes; ++meshIndex)
+    {
+        if (!m->meshData[meshIndex])
+        {
+            continue;
+        }
+        // Skip meshes without skinning weights so this matches DataAsVector's
+        // mesh-selection rule and round-tripping works.
+        const std::string& meshName = GetMeshName(meshIndex);
+        if (!m->jointRig2.HasSkinningWeights(meshName))
+        {
+            continue;
+        }
+        const MeshData<T>& meshData = *m->meshData[meshIndex];
+
+        validMeshIndices.push_back(meshIndex);
+        shapes.push_back(std::make_pair<int, int>((int)meshData.mesh.Vertices().rows(), (int)meshData.mesh.Vertices().cols()));
+        shapes.push_back(std::make_pair<int, int>((int)m->jointRig2.GetSkinningWeights(meshName).rows(),
+                                                  (int)m->jointRig2.GetSkinningWeights(meshName).cols()));
+    }
+
+    shapes.push_back(std::make_pair<int, int>((int)m->jointRestPose.rows(), (int)m->jointRestPose.cols()));
+    shapes.push_back(std::make_pair<int, int>((int)m->jointRestOrientationEuler.rows(), (int)m->jointRestOrientationEuler.cols()));
+
+    size_t expectedSize = 0;
+    for (const auto& [rows, cols] : shapes)
+    {
+        expectedSize += (size_t)rows * (size_t)cols;
+    }
+    if (data.size() != expectedSize)
+    {
+        CARBON_CRITICAL("LoadFromVector: data size {} does not match the expected size {}.", data.size(), expectedSize);
+    }
+
+    auto matrices = ParseMatricesFromVector<T>(data, shapes);
+
+    if ((int)matrices.size() != 2 * (int)validMeshIndices.size() + 2)
+    {
+        CARBON_CRITICAL("LoadFromVector: parsed matrix count {} does not match expected {} (2 per non-null mesh + 2 joint rest matrices).",
+                        matrices.size(), 2 * validMeshIndices.size() + 2);
+    }
+
+    int matrixIt = 0;
+    for (int meshIndex : validMeshIndices)
+    {
+        if (matrices[matrixIt].rows() != m->meshData[meshIndex]->mesh.Vertices().rows() ||
+            matrices[matrixIt].cols() != m->meshData[meshIndex]->mesh.Vertices().cols())
+        {
+            CARBON_CRITICAL("LoadFromVector: vertex dimensions mismatch for mesh {}", GetMeshName(meshIndex));
+        }
+
+        MeshData<T> meshData = *m->meshData[meshIndex];
+        meshData.mesh.SetVertices(matrices[matrixIt++]);
+        m->meshData[meshIndex] = std::make_shared<MeshData<T>>(meshData);
+
+        const auto& weights = m->jointRig2.GetSkinningWeights(GetMeshName(meshIndex));
+        if (matrices[matrixIt].rows() != weights.rows() || matrices[matrixIt].cols() != weights.cols())
+        {
+            CARBON_CRITICAL("LoadFromVector: skinning dimensions mismatch for mesh {}", GetMeshName(meshIndex));
+        }
+
+        auto skinning = matrices[matrixIt++].sparseView();
+        m->jointRig2.SetSkinningWeights(GetMeshName(meshIndex), skinning);
+    }
+
+    if (matrices[matrixIt].rows() != 3 || matrices[matrixIt].cols() != m->jointRig2.NumJoints())
+    {
+        CARBON_CRITICAL("LoadFromVector: joint pose dimensions mismatch (got {}x{}, expected 3x{}).",
+                        matrices[matrixIt].rows(), matrices[matrixIt].cols(), m->jointRig2.NumJoints());
+    }
+    Eigen::Matrix3X<T> worldTranslation = matrices[matrixIt++];
+
+    if (matrices[matrixIt].rows() != 3 || matrices[matrixIt].cols() != m->jointRig2.NumJoints())
+    {
+        CARBON_CRITICAL("LoadFromVector: joint orientation dimensions mismatch (got {}x{}, expected 3x{}).",
+                        matrices[matrixIt].rows(), matrices[matrixIt].cols(), m->jointRig2.NumJoints());
+    }
+    Eigen::Matrix3X<T> worldOrient = matrices[matrixIt++];
+
+    SetRestOrientationEuler(worldOrient, CoordinateSystem::World);
+    SetRestPose(worldTranslation, CoordinateSystem::World);
+
+    UpdateBindPoses();
+}
+
+template <class T>
+void RigGeometry<T>::LoadFromVector(RigLogic<T>& rigLogic, const std::vector<T>& data)
+{
+    int rigGeometryDataCount = 0;
+    const int numMeshes = (int)m->meshData.size();
+    for (int meshIndex = 0; meshIndex < numMeshes; ++meshIndex)
+    {
+        if (!m->meshData[meshIndex])
+        {
+            continue;
+        }
+        // Match DataAsVector / single-arg LoadFromVector: skip non-null meshes that lack
+        // skinning weights so the prefix size matches what DataAsVector produced.
+        const std::string& meshName = GetMeshName(meshIndex);
+        if (!m->jointRig2.HasSkinningWeights(meshName))
+        {
+            continue;
+        }
+        const MeshData<T>& meshData = *m->meshData[meshIndex];
+        rigGeometryDataCount += (int)meshData.mesh.Vertices().rows() * (int)meshData.mesh.Vertices().cols();
+        rigGeometryDataCount += (int)m->jointRig2.GetSkinningWeights(meshName).rows() *
+                                (int)m->jointRig2.GetSkinningWeights(meshName).cols();
+    }
+    rigGeometryDataCount += (int)m->jointRestPose.rows() * (int)m->jointRestPose.cols();
+    rigGeometryDataCount += (int)m->jointRestOrientationEuler.rows() * (int)m->jointRestOrientationEuler.cols();
+
+    // Cross-validate the suffix length against rigLogic's expected data vector so a
+    // buffer that fits the rig-geometry prefix but doesn't match the rl half is rejected.
+    const int rigLogicDataCount = (int)rigLogic.DataAsVector().size();
+    const int expectedTotal = rigGeometryDataCount + rigLogicDataCount;
+    if ((int)data.size() != expectedTotal)
+    {
+        CARBON_CRITICAL("Combined data buffer has {} entries, expected {} (rig geometry: {} + rig logic: {}).",
+                        data.size(), expectedTotal, rigGeometryDataCount, rigLogicDataCount);
+    }
+    std::vector<T> rgData(data.begin(), data.begin() + rigGeometryDataCount);
+    std::vector<T> rlData(data.begin() + rigGeometryDataCount, data.end());
+    LoadFromVector(rgData);
+    rigLogic.LoadFromVector(rlData);
+}
+
+template <class T>
+void RigGeometry<T>::WriteToDna(const RigLogic<T>& rigLogic, dna::Writer* writer) const
+{
+    SaveRigGeometryToDna(writer);
+    rigLogic.SaveDefinition(writer);
+    rigLogic.SaveJointDeltas(writer);
+}
 
 // explicitly instantiate the rig geometry classes
 template class RigGeometry<float>;

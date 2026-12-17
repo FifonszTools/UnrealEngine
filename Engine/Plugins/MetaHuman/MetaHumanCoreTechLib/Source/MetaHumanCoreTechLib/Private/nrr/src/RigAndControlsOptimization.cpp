@@ -10,14 +10,14 @@
 #include <nls/functions/SubtractFunction.h>
 #include <nls/functions/GatherFunction.h>
 #include <nls/functions/ScatterFunction.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/TriangleBending.h>
 #include <nls/geometry/TriangleStrain.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <rig/RigGeometry.h>
 #include <rig/RigLogic.h>
 #include <nls/serialization/GeometrySerialization.h>
-#include <nls/serialization/MeshSerialization.h>
+#include <geo/MeshSerialization.h>
 #include <carbon/io/JsonIO.h>
 
 

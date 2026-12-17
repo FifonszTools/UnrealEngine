@@ -44,6 +44,29 @@ public:
                                const MeshType meshType,
                                VertexConstraints<T, 2, 3>& curveVertexConstraints) const;
 
+    /**
+     * @see SetupLandmarkConstraints, using the constraint's own mesh landmarks for @p meshType, as EvaluateLandmarks does.
+     * Use the overloads taking a container only to substitute a different (e.g. subsampled) set.
+     */
+    void SetupLandmarkConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,
+                                  const Eigen::Matrix<T, 3, -1>& vertices,
+                                  const MeshType meshType,
+                                  VertexConstraints<T, 3, 3>& landmarkVertexConstraints) const
+    {
+        SetupLandmarkConstraints(rigidTransform, vertices, this->MeshLandmarksForType(meshType), meshType,
+                                 landmarkVertexConstraints);
+    }
+
+    //! @see SetupCurveConstraints, using the constraint's own mesh landmarks, as EvaluateCurves does.
+    void SetupCurveConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,
+                               const Eigen::Matrix<T, 3, -1>& vertices,
+                               const MeshType meshType,
+                               VertexConstraints<T, 2, 3>& curveVertexConstraints) const
+    {
+        SetupCurveConstraints(rigidTransform, vertices, this->MeshLandmarksForType(meshType), meshType,
+                              curveVertexConstraints);
+    }
+
 public:
     /**
      * Evaluates the landmark point2point constraint for all current camera/landmark pairs (does *not* scale it by the configuration weight, use Evaluate()

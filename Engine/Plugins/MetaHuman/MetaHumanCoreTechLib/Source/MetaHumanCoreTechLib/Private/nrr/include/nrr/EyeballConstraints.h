@@ -5,9 +5,9 @@
 
 #include <carbon/common/Pimpl.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/VertexConstraints.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 #include <nrr/VertexWeights.h>
 
 

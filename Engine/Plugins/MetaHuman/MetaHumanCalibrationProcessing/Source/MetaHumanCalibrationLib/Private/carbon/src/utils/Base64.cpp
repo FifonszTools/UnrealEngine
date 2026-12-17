@@ -78,6 +78,12 @@ bool Base64Decode(std::string const& encodedString, std::vector<unsigned char>& 
         return false;
     }
 
+    if (encodedString.empty())
+    {
+        decodedData.clear();
+        return true;
+    }
+
     // figure out the length of the output data
     size_t outputDataLength = encodedString.size() / 4 * 3;
 

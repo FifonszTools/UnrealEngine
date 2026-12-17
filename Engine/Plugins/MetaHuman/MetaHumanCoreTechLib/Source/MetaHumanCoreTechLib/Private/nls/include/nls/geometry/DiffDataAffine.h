@@ -7,7 +7,7 @@
 #include <nls/functions/ColwiseAddFunction.h>
 #include <nls/functions/MatrixMultiplyFunction.h>
 #include <nls/functions/AddFunction.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

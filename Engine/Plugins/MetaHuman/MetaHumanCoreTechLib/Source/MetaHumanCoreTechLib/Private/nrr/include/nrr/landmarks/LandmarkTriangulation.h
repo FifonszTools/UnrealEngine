@@ -5,10 +5,10 @@
 
 #include <carbon/Common.h>
 #include <carbon/geometry/AABBTree.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/geometry/MultiCameraTriangulation.h>
+#include <geo/Mesh.h>
+#include <geo/MultiCameraTriangulation.h>
 #include <nls/geometry/RayTriangleIntersection.h>
 #include <nrr/landmarks/LandmarkInstance.h>
 #include <nls/geometry/MultiCameraSetup.h>

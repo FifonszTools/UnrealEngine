@@ -5,9 +5,9 @@
 
 #include "RigCalibrationUtils.h"
 
-#include <nls/geometry/GeometryHelpers.h>
-#include <nls/serialization/EigenSerialization.h>
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/GeometryHelpers.h>
+#include <geo/EigenSerialization.h>
+#include <geo/BinarySerialization.h>
 #include <rig/RigUtils.h>
 
 #include <carbon/io/Utils.h>

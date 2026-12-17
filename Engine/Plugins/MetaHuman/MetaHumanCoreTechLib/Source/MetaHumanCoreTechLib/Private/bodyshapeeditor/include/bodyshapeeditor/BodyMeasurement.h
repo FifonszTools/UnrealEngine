@@ -7,7 +7,7 @@
 #include <carbon/geometry/AABBTree.h>
 #include <carbon/io/JsonIO.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/HalfEdgeMesh.h>
 
 #include <arrayview/ArrayView.h>

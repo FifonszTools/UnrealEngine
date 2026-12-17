@@ -105,8 +105,8 @@ public:
     //! Mirror the rig horizontally
     void Mirror(const std::map<std::string, std::vector<int>>& symmetries, const std::map<std::string, std::vector<std::pair<int, T>>>& meshRoots);
 
-    //! Update the rest orientation and also update the joint deltas due to change of the rest orientation
-    void UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler);
+    //! Update the rest orientation and also update the joint deltas due to change of the rest orientation (see RigGeometry::UpdateRestOrientationEuler)
+    void UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler, bool allowUniformScale = false);
 
     //! Update the rest pose
     void UpdateRestPose(const Eigen::Matrix<T, 3, -1>& restPose, CoordinateSystem coordinateSystem);

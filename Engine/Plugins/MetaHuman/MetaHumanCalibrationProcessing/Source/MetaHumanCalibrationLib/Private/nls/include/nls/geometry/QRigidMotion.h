@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -25,7 +25,7 @@ Eigen::Matrix<T, 3, 3> QuaternionDerivativeMatrix(const Eigen::Vector3<T>& pt)
     return mat;
 }
 
-CARBON_SUPRESS_MS_WARNING(4324)
+CARBON_SUPPRESS_MS_WARNING(4324)
 //! Rigid transform using Quaternion rotation.
 template <class T>
 struct QRigidMotion

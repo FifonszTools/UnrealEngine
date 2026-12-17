@@ -6,8 +6,8 @@
 #include <carbon/common/Pimpl.h>
 #include <nls/Context.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 #include <rig/JointRig2.h>
 #include <rig/RigLogic.h>
 #include <rig/EyelashConnectedVertices.h>

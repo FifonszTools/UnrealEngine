@@ -7,7 +7,7 @@
 #include <rigcalibration/RigCalibrationDnaInterface.h>
 #include <rigcalibration/RigCalibrationTools.h>
 #include <rigcalibration/ExpressionRefinement.h>
-#include <nls/geometry/GeometryHelpers.h>
+#include <geo/GeometryHelpers.h>
 #include <nls/geometry/BarycentricCoordinates.h>
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionVariable.h>

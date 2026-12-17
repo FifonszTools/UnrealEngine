@@ -4,9 +4,9 @@
 #include "ActorCreationUtils.h"
 
 #include <carbon/Common.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 #include <pma/PolyAllocator.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 
 using namespace TITAN_NAMESPACE;
 

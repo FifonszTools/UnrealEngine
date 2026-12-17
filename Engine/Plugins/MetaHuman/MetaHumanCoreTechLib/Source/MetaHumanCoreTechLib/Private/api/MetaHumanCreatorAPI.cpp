@@ -15,13 +15,13 @@
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
 #include <nls/geometry/MeshSmoothing.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nls/geometry/QuaternionAverage.h>
 #include <nrr/AssetGeneration.h>
 #include <nls/geometry/LodGeneration.h>
 #include <nls/geometry/SnapConfig.h>
-#include <nls/math/PCG.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/PCG.h>
+#include <geo/ObjFileFormat.h>
 #include <rig/BindPoseJointsCalculation.h>
 #include <rig/Rig.h>
 #include <rig/BarycentricCoordinatesForOddLods.h>
@@ -57,7 +57,7 @@
 #include <terse/archives/binary/OutputArchive.h>
 #include <trio/Stream.h>
 
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 
 #include "resourceloader/MetaHumanFileResourceLoader.h"
 

@@ -42,25 +42,9 @@ public:
     //!   Only set to false for pipelines that do not use DiffData evaluation on the
     //!   original loaded models (e.g. autorigging, where refinement builds its own
     //!   temporary models that do get the sparse matrix).
-    //!
-    //! @param buildProjectionCache  When true, each expression model precomputes a
-    //!   Cholesky factor of @c (M^T M + projectionLambda*I) at load time. Used by
-    //!   @c ExpressionParametersFittingOptimization::ProjectPose (G1d expression-state
-    //!   ingestion + future G1b/G1c consumers) to skip the per-call sparse-sparse
-    //!   M^T*M step. Adds roughly @c NumParameters^2 * sizeof(float) bytes of
-    //!   persistent memory per model (~18 MB for typical face PCA models). Defaults
-    //!   to false so consumers that do not project don't pay for it. Requires
-    //!   @c buildSparseModelMatrix == true (no-op otherwise).
-    //!
-    //! @param projectionLambda  L2 regularization weight baked into the projection
-    //!   factor. Must match the @c regularization that ProjectPose callers pass; a
-    //!   mismatch causes a silent fall-back to the slower sparse path. Defaults to
-    //!   @c 1e-4f, matching @c main_character_code's convention.
     bool Load(const RigCalibrationDatabaseDescription& modelHandler,
               bool loadBlendshapes = true,
-              bool buildSparseModelMatrix = true,
-              bool buildProjectionCache = false,
-              float projectionLambda = 1e-4f);
+              bool buildSparseModelMatrix = true);
 
     void Set(const std::map<std::string, std::shared_ptr<IdentityBlendModel<float, -1>>>& models,
         const std::string& neutralName,
@@ -78,6 +62,12 @@ public:
     const std::string& GetSkinningName() const;
     const std::vector<std::string>& GetModelNames() const;
     const std::string& GetModelVersionIdentifier() const;
+
+    //! The meshes the identity model covers, as declared by the database's "mesh_ids". This is the
+    //! set the autorig fits the neutral against, and it is deliberately narrower than LOD 0: the
+    //! MetaHuman database declares 0, 1, 3, 4 and skips mesh 2. Empty when the models came from
+    //! Set() rather than Load(), or when the description omits the field.
+    const std::vector<int>& GetModelMeshIds() const;
 
     const std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>>& GetRegionGeneCodeMatrices() const;
     const std::map<std::string, std::map<std::string, std::pair<int, int>>>& GetRegionGeneCodeExprRanges() const;

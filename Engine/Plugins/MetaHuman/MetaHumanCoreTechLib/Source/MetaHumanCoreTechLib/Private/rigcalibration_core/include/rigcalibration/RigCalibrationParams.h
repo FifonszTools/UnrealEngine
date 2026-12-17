@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

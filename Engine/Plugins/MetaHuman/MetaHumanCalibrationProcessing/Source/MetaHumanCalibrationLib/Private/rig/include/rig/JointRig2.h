@@ -101,6 +101,18 @@ public:
     //! Explicity set the joint matrix for geometry @p geometryName
     void SetSkinningWeights(const std::string& geometryName, const SparseMatrix<T>& smat);
 
+    /**
+     * Validating variant of SetSkinningWeights: normalizes (optional), filters negative
+     * weights (optional), attaches unskinned vertices to the root joint, and logs
+     * diagnostics. The bit-identical non-validating overload above remains for callers
+     * that already know their weights are well-formed.
+     */
+    void SetSkinningWeightsValidated(const std::string& geometryName,
+                                     const SparseMatrix<T>& smat,
+                                     bool normalizeWeights = true,
+                                     bool allowNegativeWeights = false,
+                                     ErrorInfo* errorInfo = nullptr);
+
     //! Remove skin weights for a geometry @p geometryName
     void RemoveSkinningWeights(const std::string& geometryName);
 
@@ -118,6 +130,13 @@ public:
      * @return Maps new joint indices to previous joint indices.
      */
     std::vector<int> RemoveUnusedJoints();
+
+    /**
+     * @brief Reduce the joint set to those listed in @p newToOldJointMapping.
+     * Each entry maps a new joint index to the old joint index it should reference.
+     * Updates names, parent indices, and per-geometry skinning matrices accordingly.
+     */
+    void RemoveJoints(const std::vector<int>& newToOldJointMapping);
 
     //! @returns vector of indices pointing to the symmetric joint. Symmetric joints are determined by looking at the joint
     // names and searching for _R or _L in the name.

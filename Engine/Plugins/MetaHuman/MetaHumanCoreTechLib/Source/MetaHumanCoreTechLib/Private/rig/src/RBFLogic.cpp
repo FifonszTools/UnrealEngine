@@ -2,9 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <rig/RBFLogic.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/DiffData.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <carbon/common/Defs.h>
 #include <rig/rbfs/RBFSolver.h>
 

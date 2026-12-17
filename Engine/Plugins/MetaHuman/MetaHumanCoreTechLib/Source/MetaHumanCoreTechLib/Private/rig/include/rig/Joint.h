@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <nls/DiffDataMatrix.h>
 #include <nls/functions/MatrixMultiplyFunction.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 #include <nls/geometry/DiffDataAffine.h>
 
 #include <algorithm>

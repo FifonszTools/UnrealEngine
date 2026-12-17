@@ -4,10 +4,10 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Camera.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Affine.h>
+#include <geo/Camera.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

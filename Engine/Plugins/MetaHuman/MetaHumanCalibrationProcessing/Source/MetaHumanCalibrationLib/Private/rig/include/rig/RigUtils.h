@@ -33,6 +33,11 @@ std::vector<Affine<T, 3, 3>> WorldToLocalJointDeltas(const RigGeometry<T>& rigGe
 
 void AddRBFLayerToDnaStream(dna::Reader* reader, dna::Reader* rbfReader, dna::Writer* writer);
 
+// Sets the DNA file format of the writer to the latest version. Writers otherwise keep the format
+// inherited from the DNA they were initialized from (dna::Writer::setFrom), so without an explicit
+// bump exports stay on the (possibly outdated) version of their input files.
+void SetLatestFileFormatVersion(dna::Writer* writer);
+
 std::vector<int> GetJointsWithVariableSkinning(const dna::Reader* reader, const std::string& regionName);
 
 CARBON_NAMESPACE_END(TITAN_NAMESPACE::rigutils)

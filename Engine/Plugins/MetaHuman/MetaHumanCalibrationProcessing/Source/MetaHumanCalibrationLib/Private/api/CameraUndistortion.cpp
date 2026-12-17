@@ -6,7 +6,7 @@
 
 #include "Internals/OpenCVCamera2MetaShapeCamera.h"
 
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 
 #include <cstring>
 #include <map>

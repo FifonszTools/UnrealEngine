@@ -66,6 +66,39 @@ public:
                                   const MeshLandmarks<T>* meshLandmarks,
                                   VertexConstraints<T, 1, 2>& innerLipVertexConstraints) const;
 
+    /**
+     * @see SetupLandmarkConstraints, using the constraint's own mesh landmarks for @p meshType, as EvaluateLandmarks does.
+     * Use the overloads taking a container only to substitute a different (e.g. subsampled) set.
+     */
+    void SetupLandmarkConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,
+                                  const Eigen::Matrix<T, 3, -1>& vertices,
+                                  const MeshType meshType,
+                                  VertexConstraints<T, 2, 3>& landmarkVertexConstraints) const
+    {
+        SetupLandmarkConstraints(rigidTransform, vertices, this->MeshLandmarksForType(meshType), meshType,
+                                 landmarkVertexConstraints);
+    }
+
+    //! @see SetupCurveConstraints, using the constraint's own mesh landmarks, as EvaluateCurves does.
+    void SetupCurveConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,
+                               const Eigen::Matrix<T, 3, -1>& vertices,
+                               const MeshType meshType,
+                               VertexConstraints<T, 1, 3>& curveVertexConstraints) const
+    {
+        SetupCurveConstraints(rigidTransform, vertices, this->MeshLandmarksForType(meshType), meshType,
+                              curveVertexConstraints);
+    }
+
+    //! @see SetupInnerLipConstraints. The inner lips are only ever on the face mesh.
+    void SetupInnerLipConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,
+                                  const Eigen::Matrix<T, 3, -1>& vertices,
+                                  const Eigen::Matrix<T, 3, -1>& normals,
+                                  VertexConstraints<T, 1, 2>& innerLipVertexConstraints) const
+    {
+        SetupInnerLipConstraints(rigidTransform, vertices, normals, this->MeshLandmarksForType(MeshType::Face),
+                                 innerLipVertexConstraints);
+    }
+
 
     //! Creates the landmark constraints as vertex constraints into @p landmarkVertexConstraints
     void SetupLandmarkConstraints(const Eigen::Transform<T, 3, Eigen::Affine>& rigidTransform,

@@ -10,7 +10,7 @@
 
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionVariable.h>
-#include <nls/math/PCG.h>
+#include <geo/PCG.h>
 #include <carbon/utils/Timer.h>
 
 

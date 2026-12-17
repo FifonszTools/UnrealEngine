@@ -5,8 +5,8 @@
 
 #include <carbon/geometry/AABBTree.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/EulerAngles.h>
-#include <nls/rendering/Rasterizer.h>
+#include <geo/EulerAngles.h>
+#include <geo/Rasterizer.h>
 #include <rig/RigGeometry.h>
 #include <nrr/GridDeformation.h>
 

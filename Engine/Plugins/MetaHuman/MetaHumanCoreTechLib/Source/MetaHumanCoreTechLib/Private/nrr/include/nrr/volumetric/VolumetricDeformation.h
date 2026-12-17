@@ -4,9 +4,9 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <rig/Rig.h>
 #include <nrr/TemplateDescription.h>
 #include <nrr/volumetric/VolumetricFaceModel.h>

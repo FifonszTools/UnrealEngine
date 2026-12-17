@@ -3,6 +3,7 @@
 
 #include <rig/EyelashConnectedVertices.h>
 #include <carbon/geometry/KdTree.h>
+#include <nls/serialization/TrioBinarySerialization.h>
 #include <trio/Stream.h>
 #include <set>
 
@@ -74,6 +75,16 @@ bool EyelashConnectedVertices<T>::InitializeEyelashMapping(const Mesh<T>& headMe
                 eyelashConnectedVertices[othervID]->indices.push_back(vID);
                 toProcess.insert(vID);
             }
+        }
+    }
+    for (int i = 0; i < eyelashesMesh.NumVertices(); ++i)
+    {
+        if (!eyelashConnectedVertices[i])
+        {
+            // the vertex is not connected to any root
+            LOG_ERROR("eyelash vertex {} is not connected to any eyelash root", i);
+            eyelashConnectedVertices.clear();
+            return false;
         }
     }
     for (int i = 0; i < eyelashesMesh.NumVertices(); ++i)

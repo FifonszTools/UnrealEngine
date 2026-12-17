@@ -22,13 +22,20 @@ CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/SparseCholesky>
 CARBON_REENABLE_WARNINGS
 
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <type_traits>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
+// ZipperClosureSolverStabilityOptions.cpp includes this file, so it must also compile when both files end up in one
+// translation unit (unity builds, e.g. in Unreal), in either order: the templates and internal helpers are compiled
+// by the first inclusion only (TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE), the definitions with external linkage only by
+// this file's own inclusion (TITAN_ZIPPER_CLOSURE_PLAIN_DONE).
+#ifndef TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 /**
  * @brief The part of the closure solve that does not change: see the derivation above
  *        ZipperClosureSolver::EstimateGeometryReduced
@@ -153,7 +160,9 @@ static const ReducedClosureBasis<T>& GetReducedClosureBasis(const Mesh<T>& mesh,
     cache[key] = std::move(basis);
     return ref;
 }
+#endif // TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 
+#if !defined(TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU) && !defined(TITAN_ZIPPER_CLOSURE_PLAIN_DONE)
 Configuration ZipperClosureParams::ToConfiguration() const
 {
     Configuration config = { std::string("Zipper Closure Configuration"),
@@ -165,7 +174,10 @@ Configuration ZipperClosureParams::ToConfiguration() const
                                { "numIterations", ConfigurationParameter(numIterations) },
                                { "vertexOffsetRegularization", ConfigurationParameter(vertexOffsetRegularization) },
                                { "strainWeight", ConfigurationParameter(strainWeight) },
-                               { "lowerZipperMovementPercentage", ConfigurationParameter(lowerZipperMovementPercentage) } } };
+                               { "lowerZipperMovementPercentage", ConfigurationParameter(lowerZipperMovementPercentage) },
+                               { "interpolateTargetLine", ConfigurationParameter(interpolateTargetLine) },
+                               { "penetrationRamp", ConfigurationParameter(penetrationRamp) },
+                               { "tangentWeight", ConfigurationParameter(tangentWeight) } } };
 
     return config;
 }
@@ -244,8 +256,23 @@ void ZipperClosureParams::SetFromConfiguration(const Configuration &config)
     {
         LOG_WARNING("No lowerZipperMovementPercentage parameter in config {}", config.Name());
     }
+    // optional, configurations without them keep the original behaviour
+    if (config.HasParameter("interpolateTargetLine"))
+    {
+        interpolateTargetLine = config["interpolateTargetLine"].template Value<bool>();
+    }
+    if (config.HasParameter("penetrationRamp"))
+    {
+        penetrationRamp = config["penetrationRamp"].template Value<float>();
+    }
+    if (config.HasParameter("tangentWeight"))
+    {
+        tangentWeight = config["tangentWeight"].template Value<float>();
+    }
 }
+#endif // !TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU && !TITAN_ZIPPER_CLOSURE_PLAIN_DONE
 
+#ifndef TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 /**
  * @brief Setup the geometry deformation model that will be used as a reference for joints optimization.
  * @note The class will not optimize for rigid transformation
@@ -325,7 +352,18 @@ void ZipperClosureSolver<T>::ClearZippers()
 {
     m_zippers.clear();
 }
+#endif // TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 
+#if !defined(TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU) && !defined(TITAN_ZIPPER_CLOSURE_STABLE_INSTANTIATED)
+// The solve with the stability options is instantiated in ZipperClosureSolverStabilityOptions.cpp. Instantiating it here
+// as well changed, under /fp:fast, the code generated for the functions the solve without the options shares with it,
+// and so the results of configurations that do not use the options. (Skipped when that file came first in a unity
+// translation unit: an explicit instantiation declaration may not follow the definition.)
+extern template Eigen::Matrix<float, 3, -1> ZipperClosureSolver<float>::EstimateGeometryReduced<true>(const ZipperClosureParams &params);
+extern template Eigen::Matrix<float, 3, -1> ZipperClosureSolver<float>::EstimateGeometryGeneral<true>(const ZipperClosureParams &params);
+#endif // !TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU && !TITAN_ZIPPER_CLOSURE_STABLE_INSTANTIATED
+
+#ifndef TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 /**
  * @brief Estimates the deformed geometry that fits the mesh with the closed zippers
  *
@@ -340,16 +378,19 @@ void ZipperClosureSolver<T>::ClearZippers()
 template<class T>
 Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometry(const ZipperClosureParams &params)
 {
+    // The stability options run in instantiations of their own; see the note on the class.
+    const bool withStabilityOptions = params.UsesStabilityOptions();
 
     if (CanUseReducedSolve(params))
     {
-        return EstimateGeometryReduced(params);
+        return withStabilityOptions ? EstimateGeometryReduced<true>(params) : EstimateGeometryReduced<false>(params);
     }
 
-    return EstimateGeometryGeneral(params);
+    return withStabilityOptions ? EstimateGeometryGeneral<true>(params) : EstimateGeometryGeneral<false>(params);
 }
 
 template<class T>
+template<bool WithStabilityOptions>
 Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryGeneral(const ZipperClosureParams &params)
 {
     // Prepare the model for evaluation
@@ -369,13 +410,14 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryGeneral(const Zi
         // Add a constrint for every zipper
         for (int i = 0; i < (int)m_zippers.size(); ++i)
         {
-            CreateClosureConstraint(m_zippers[i],
-                                    vertices,
-                                    params.closureConstraintWeight,
-                                    m_zipperNames[i],
-                                    params.penetration,
-                                    cost,
-                                    params.lowerZipperMovementPercentage);
+            CreateClosureConstraint<WithStabilityOptions>(m_zippers[i],
+                                                          vertices,
+                                                          params.closureConstraintWeight,
+                                                          m_zipperNames[i],
+                                                          params.penetration,
+                                                          cost,
+                                                          params.lowerZipperMovementPercentage,
+                                                          params);
         }
 
         return cost.CostToDiffData();
@@ -505,8 +547,18 @@ bool ZipperClosureSolver<T>::CanUseReducedSolve(const ZipperClosureParams &param
  *
  * The factorisation of M and the basis B are computed once per mesh and parameter set and cached,
  * because they are what does not change. Everything that does change is in the dense block.
+ *
+ * THE TANGENT CONSTRAINT
+ * ----------------------
+ * With WithStabilityOptions and ZipperClosureParams::tangentWeight > 0 every zipper vertex gets a
+ * third residual, w_i tw d_i . (rest_i + x_i - o_i), with d_i the direction of the target line at
+ * the closest point and o_i the vertex's own point of the target line (as CalculateZipConstraint
+ * adds it on the general path). It acts on zipper vertices only, so W keeps its support on S and
+ * the reduction holds unchanged: W_i gains Wt_i = (w_i tw)^2 d_i d_i^T, and g_i gains
+ * Wt_i (rest_i - o_i) next to the closure term W_i (rest_i - t_i), which stays.
  */
 template<class T>
+template<bool WithStabilityOptions>
 Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const ZipperClosureParams &params)
 {
     const int numVertices = (int)m_restVertices.cols();
@@ -539,11 +591,19 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const Zi
     auto zipOffsets = [&](const Eigen::Matrix<T, 3, -1> &c) { return Eigen::Matrix<T, 3, -1>(c * basis.G.transpose()); };
 
     // Closure correspondences for the current zipper positions, as the general path computes them.
-    struct Corr
+    struct CorrClosure
     {
         Eigen::Matrix<T, 3, -1> targets, normals, normals2;
         Eigen::Vector<T, -1> weights;
     };
+    // With the stability options, also the tangent constraint's own target point, line direction and weight w_i * tw
+    // (0 where the target line does not have one point per vertex, as on the general path).
+    struct CorrWithTangent : CorrClosure
+    {
+        Eigen::Matrix<T, 3, -1> ownTargets, directions;
+        Eigen::Vector<T, -1> tangentWeights;
+    };
+    using Corr = std::conditional_t<WithStabilityOptions, CorrWithTangent, CorrClosure>;
     auto correspondences = [&](const Eigen::Matrix<T, 3, -1> &zipVerts)
         {
             Corr corr;
@@ -561,9 +621,9 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const Zi
                 const Polyline<T, 3> upperPolyLine(upperVerts);
 
                 const Polyline<T, 3> lowerTarget =
-                    DetermineTargetLine(lowerVerts, upperPolyLine, true, params.penetration, params.lowerZipperMovementPercentage);
+                    DetermineTargetLine<WithStabilityOptions>(lowerVerts, upperPolyLine, true, params.penetration, params.lowerZipperMovementPercentage, params);
                 const Polyline<T, 3> upperTarget =
-                    DetermineTargetLine(upperVerts, lowerPolyLine, false, params.penetration, params.lowerZipperMovementPercentage);
+                    DetermineTargetLine<WithStabilityOptions>(upperVerts, lowerPolyLine, false, params.penetration, params.lowerZipperMovementPercentage, params);
 
                 for (const auto &[verts, target, range] : { std::tuple { lowerVerts, lowerTarget, lineRanges[line] },
                                                             std::tuple { upperVerts, upperTarget, lineRanges[line + 1] } })
@@ -574,6 +634,35 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const Zi
                     corr.normals.middleCols(range.first, n) = lc.normals;
                     corr.normals2.middleCols(range.first, n) = lc.normals2;
                     corr.weights.segment(range.first, n) = lc.weights;
+                }
+
+                if constexpr (WithStabilityOptions)
+                {
+                    if (corr.tangentWeights.size() != k)
+                    {
+                        corr.ownTargets = Eigen::Matrix<T, 3, -1>::Zero(3, k);
+                        corr.directions = Eigen::Matrix<T, 3, -1>::Zero(3, k);
+                        corr.tangentWeights = Eigen::Vector<T, -1>::Zero(k);
+                    }
+                    if (params.tangentWeight > 0)
+                    {
+                        for (const auto &[verts, target, range] : { std::tuple { lowerVerts, lowerTarget, lineRanges[line] },
+                                                                    std::tuple { upperVerts, upperTarget, lineRanges[line + 1] } })
+                        {
+                            const int n = range.second - range.first;
+                            // Polyline drops coincident control points, which leaves the target with fewer points than
+                            // vertices; the tangent constraint is then off for this line.
+                            if (target.ControlPoints().cols() != n)
+                            {
+                                LOG_VERBOSE("zipper closure: target line has {} control points for {} vertices (coincident points); no tangent constraint for it",
+                                            target.ControlPoints().cols(), n);
+                                continue;
+                            }
+                            corr.ownTargets.middleCols(range.first, n) = target.ControlPoints();
+                            corr.directions.middleCols(range.first, n) = ComputeLineDirections(verts, target);
+                            corr.tangentWeights.segment(range.first, n) = corr.weights.segment(range.first, n) * T(params.tangentWeight);
+                        }
+                    }
                 }
             }
             return corr;
@@ -606,6 +695,14 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const Zi
                 const T p1 = w * corr.normals.col(i).dot(d);
                 const T p2 = w * corr.normals2.col(i).dot(d);
                 e += p1 * p1 + p2 * p2;
+            }
+            if constexpr (WithStabilityOptions)
+            {
+                for (int i = 0; i < k; ++i)
+                {
+                    const T p3 = corr.tangentWeights[i] * corr.directions.col(i).dot(restZip.col(i) + zipOff.col(i) - corr.ownTargets.col(i));
+                    e += p3 * p3;
+                }
             }
             return e;
         };
@@ -649,6 +746,28 @@ Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::EstimateGeometryReduced(const Zi
         for (int i = 0; i < k; ++i)
         {
             rhs.template segment<3>(3 * i) = -rho.col(i);
+        }
+
+        if constexpr (WithStabilityOptions)
+        {
+            // The tangent parts: Wt_i (rest_i + (G c)_i - o_i) of rho, and Wt_i G(i, j) of the system,
+            // with Wt_i = (w_i tw)^2 d_i d_i^T.
+            for (int i = 0; i < k; ++i)
+            {
+                const T wt2 = corr.tangentWeights[i] * corr.tangentWeights[i];
+                if (wt2 == T(0))
+                {
+                    continue;
+                }
+                const Eigen::Vector3<T> d = corr.directions.col(i);
+                const Eigen::Vector3<T> residual = restZip.col(i) + zipOff.col(i) - corr.ownTargets.col(i);
+                rhs.template segment<3>(3 * i) -= wt2 * d * d.dot(residual);
+                const Eigen::Matrix3<T> Wti = wt2 * (d * d.transpose());
+                for (int j = 0; j < k; ++j)
+                {
+                    system.template block<3, 3>(3 * i, 3 * j) += Wti * basis.G(i, j);
+                }
+            }
         }
 
         const Eigen::Vector<T, -1> deltaVec = system.partialPivLu().solve(rhs);
@@ -849,16 +968,21 @@ void ZipperClosureSolver<T>::SetDeformationModelVertexConfiguration(const Zipper
  * @param[in]  name          - Constraint name
  * @param[out] cost          - Cost to which the constraint will be added
  * @param[in] lowerZipperMovementPercentage          - Percentage of movement done by lower zipper when evaluating closure geometry
+ * @param[in]  params        - Closure parameters; only the stability options are read, and only with WithStabilityOptions
  */
 template<class T>
+template<bool WithStabilityOptions>
 void ZipperClosureSolver<T>::CreateClosureConstraint(const ZipperVerticesIndices &zipperIndices,
                                                      const DiffDataMatrix<T, 3, -1> &vertices,
                                                      const T weight,
                                                      const std::string &name,
                                                      const T penetration,
                                                      Cost<T> &cost,
-                                                     T lowerZipperMovementPercentage)
+                                                     T lowerZipperMovementPercentage,
+                                                     const ZipperClosureParams &params)
 {
+    const T tangentWeight = WithStabilityOptions ? T(params.tangentWeight) : T(0);
+
     // To make the code easier to read
     // using GatherColumns = GatherFunction<T>::template GatherColumns<3, -1, -1>();
 
@@ -874,11 +998,13 @@ void ZipperClosureSolver<T>::CreateClosureConstraint(const ZipperVerticesIndices
     Polyline<T, 3> lowerZipPolyLine(lowerZipVertices);
     Polyline<T, 3> upperZipPolyLine(upperZipVertices);
 
-    Polyline<T, 3> lowerZipTarget = DetermineTargetLine(lowerZipVertices, upperZipPolyLine, true, penetration, lowerZipperMovementPercentage);
-    CalculateZipConstraint(lowerZipVerticesDiffData, lowerZipTarget, weight, "lower_" + name, cost);
+    Polyline<T, 3> lowerZipTarget =
+        DetermineTargetLine<WithStabilityOptions>(lowerZipVertices, upperZipPolyLine, true, penetration, lowerZipperMovementPercentage, params);
+    CalculateZipConstraint<WithStabilityOptions>(lowerZipVerticesDiffData, lowerZipTarget, weight, "lower_" + name, cost, tangentWeight);
 
-    Polyline<T, 3> upperZipTarget = DetermineTargetLine(upperZipVertices, lowerZipPolyLine, false, penetration, lowerZipperMovementPercentage);
-    CalculateZipConstraint(upperZipVerticesDiffData, upperZipTarget, weight, "upper_" + name, cost);
+    Polyline<T, 3> upperZipTarget =
+        DetermineTargetLine<WithStabilityOptions>(upperZipVertices, lowerZipPolyLine, false, penetration, lowerZipperMovementPercentage, params);
+    CalculateZipConstraint<WithStabilityOptions>(upperZipVerticesDiffData, upperZipTarget, weight, "upper_" + name, cost, tangentWeight);
 }
 
 /**
@@ -942,13 +1068,17 @@ typename ZipperClosureSolver<T>::LineCorrespondences ZipperClosureSolver<T>::Com
  * @param[in]  weight    - Constraint cost
  * @param[in]  name      - Constraint name
  * @param[out] cost      - Cost to which the constraint will be added
+ * @param[in]  tangentWeight - Weight, relative to @p weight, pulling each vertex along the line to its own target point;
+ *                             only used with WithStabilityOptions
  */
 template<class T>
+template<bool WithStabilityOptions>
 void ZipperClosureSolver<T>::CalculateZipConstraint(const DiffDataMatrix<T, 3, -1> &src,
                                                     const Polyline<T, 3> &target,
                                                     T weight,
                                                     const std::string &name,
-                                                    Cost<T> &cost)
+                                                    Cost<T> &cost,
+                                                    [[maybe_unused]] T tangentWeight)
 {
     const LineCorrespondences corr = ComputeLineCorrespondences(src.Matrix(), target, weight);
 
@@ -958,6 +1088,50 @@ void ZipperClosureSolver<T>::CalculateZipConstraint(const DiffDataMatrix<T, 3, -
     cost.Add(PointSurfaceConstraintFunction<T, 3>::Evaluate(src, corr.targets, corr.normals2, corr.weights, T(1)),
              T(1),
              name + "2");
+
+    if constexpr (WithStabilityOptions)
+    {
+        // The two constraints above leave a vertex free to slide along the line. The tangent constraint pulls it along the
+        // line direction towards its own target point (the target line has one control point per source vertex).
+        // Polyline drops coincident control points, which leaves the target with fewer points than vertices; the
+        // tangent constraint is then off for this line.
+        if ((tangentWeight > T(0)) && (target.ControlPoints().cols() != src.Cols()))
+        {
+            LOG_VERBOSE("zipper closure {}: target line has {} control points for {} vertices (coincident points); no tangent constraint for it",
+                        name, target.ControlPoints().cols(), src.Cols());
+        }
+        else if (tangentWeight > T(0))
+        {
+            const Eigen::Matrix<T, 3, -1> lineDirections = ComputeLineDirections(src.Matrix(), target);
+            const Eigen::Matrix<T, 3, -1> ownTargets = target.ControlPoints();
+            const Eigen::Vector<T, -1> tangentWeights = corr.weights * tangentWeight;
+            cost.Add(PointSurfaceConstraintFunction<T, 3>::Evaluate(src, ownTargets, lineDirections, tangentWeights, T(1)),
+                     T(1),
+                     name + "_tangent");
+        }
+    }
+}
+
+/**
+ * @brief Unit direction of the target line at the point closest to each source vertex, for the tangent constraint
+ *
+ * @param[in] src     - Source vertices
+ * @param[in] target  - Target line
+ */
+template<class T>
+Eigen::Matrix<T, 3, -1> ZipperClosureSolver<T>::ComputeLineDirections(const Eigen::Matrix<T, 3, -1> &src, const Polyline<T, 3> &target) const
+{
+    Eigen::Matrix<T, 3, -1> lineDirections(3, src.cols());
+    for (int i = 0; i < (int)src.cols(); ++i)
+    {
+        // the direction is unit length (zero for a degenerate line)
+        Eigen::Vector3<T> closestPoint;
+        Eigen::Vector3<T> direction;
+        T confidence;
+        target.ClosestPointAndDirection(src.col(i), closestPoint, direction, confidence);
+        lineDirections.col(i) = direction;
+    }
+    return lineDirections;
 }
 
 /**
@@ -979,15 +1153,18 @@ void ZipperClosureSolver<T>::CalculateZipConstraint(const DiffDataMatrix<T, 3, -
  * @param[in] moveUpwards    - Should the vertices move upwards or not (true for lower lip and lower eyelids)
  * @param[in] penetration          - Penetration of one zipper into another in cm (to ensure intersection)
  * @param[in] lowerZipperMovementPercentage          - Percentage of movement done by lower zipper when evaluating closure geometry
+ * @param[in] params         - Closure parameters; interpolateTargetLine and penetrationRamp are read, only with WithStabilityOptions
  *
  * @return target line which is the middle between the source vertices and the destination line (with added penetration)
  */
 template<class T>
+template<bool WithStabilityOptions>
 Polyline<T, 3> ZipperClosureSolver<T>::DetermineTargetLine(const Eigen::Matrix<T, 3, -1> &src,
                                                            const Polyline<T, 3> &dstIn,
                                                            bool moveUpwards,
                                                            T penetration,
-                                                           T lowerZipperMovementPercentage)
+                                                           T lowerZipperMovementPercentage,
+                                                           [[maybe_unused]] const ZipperClosureParams &params)
 {
     // Resample the input destination line
     CatmullRom<T, 3> resampler(dstIn.ControlPoints(), 100, false);
@@ -1024,6 +1201,33 @@ Polyline<T, 3> ZipperClosureSolver<T>::DetermineTargetLine(const Eigen::Matrix<T
             }
         }
         closestPoint = points.col(closestIndex);
+        if constexpr (WithStabilityOptions)
+        {
+            if (params.interpolateTargetLine)
+            {
+                // Snapping to the nearest of the resampled points moves the target in steps as the vertex moves along x.
+                // Use the point of the opposite line at the vertex x instead, interpolated on the bracketing segment that is
+                // closest in 3D (the line can cross the same x more than once).
+                T bestDist = std::numeric_limits<T>::max();
+                for (int j = 0; j + 1 < points.cols(); ++j)
+                {
+                    const T x0 = points(0, j) - srcVertex.x();
+                    const T x1 = points(0, j + 1) - srcVertex.x();
+                    if ((x0 * x1 > T(0)) || (x0 == x1))
+                    {
+                        continue;
+                    }
+                    const T t = x0 / (x0 - x1);
+                    const Eigen::Vector3<T> candidate = (T(1) - t) * points.col(j) + t * points.col(j + 1);
+                    const T dist = (candidate - srcVertex).norm();
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        closestPoint = candidate;
+                    }
+                }
+            }
+        }
 
         // Add half (or percentage) of the closest point as we already added half of src in the middleLine initialization
         if (moveUpwards)
@@ -1062,6 +1266,19 @@ Polyline<T, 3> ZipperClosureSolver<T>::DetermineTargetLine(const Eigen::Matrix<T
         // inconsistent results over iterations. This might be remedied with adding the offset only in the final iteration, but the approach
         // with the fixed y direction vector works
         Eigen::Vector3<T> upPointingVector = m_upVector;
+
+        // With penetrationRamp > 0 (stability options) both lines get the offset, signed by whether the vertex moves the
+        // way its line should (up for the lower line, down for the upper line), and faded in over the ramp instead of
+        // switched at a threshold.
+        if constexpr (WithStabilityOptions)
+        {
+            if (params.penetrationRamp > 0)
+            {
+                const T signedUp = upPointingVector.dot(movement) * (moveUpwards ? T(1) : T(-1));
+                middleLine.col(i) += offset * std::clamp(signedUp / T(params.penetrationRamp), T(-1), T(1));
+                continue;
+            }
+        }
 
         // The offset is only applied when the movement points up (positive dot): a lower-line vertex (moveUpwards)
         // is pushed further up, an upper-line vertex that moves up is pushed back down. A vertex that moves down or
@@ -1250,7 +1467,9 @@ void LipsCloser<T>::SetLipsIndices(const std::vector<int> &lowerZipperIndices, c
 
     this->AddZippersIndices(zipper, zipperName);
 }
+#endif // TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
 
+#if !defined(TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU) && !defined(TITAN_ZIPPER_CLOSURE_PLAIN_DONE)
 /**
  * @brief Utility function for reading zipper line indices from a json file
  *
@@ -1279,6 +1498,12 @@ template class ZipperClosureSolver<float>;
 template class ZippperCloser<float>;
 template class EyeCloser<float>;
 template class LipsCloser<float>;
+#endif // !TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU && !TITAN_ZIPPER_CLOSURE_PLAIN_DONE
+
+#define TITAN_ZIPPER_CLOSURE_TEMPLATES_DONE
+#ifndef TITAN_ZIPPER_CLOSURE_STABILITY_OPTIONS_TU
+#define TITAN_ZIPPER_CLOSURE_PLAIN_DONE
+#endif
 
 CARBON_NAMESPACE_END(TITAN_NAMESPACE)
 

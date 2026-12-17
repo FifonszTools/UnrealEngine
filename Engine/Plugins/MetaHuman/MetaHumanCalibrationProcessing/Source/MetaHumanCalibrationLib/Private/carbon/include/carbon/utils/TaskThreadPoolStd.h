@@ -9,6 +9,8 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include "carbon/utils/TaskThreadPoolUE.h"
@@ -40,17 +42,46 @@ public:
 
     void AddTaskRangeAndWait(int numTasks, const std::function<void(int, int)>& processFunction, int numThreadsToUseHint = -1);
 
-    //! explicitly run a task
+    /**
+     * Calls chunkFunction(chunk) for every chunk in [0, numChunks) and waits until all of them have finished.
+     * The calling thread processes chunks too, and workers claim the next chunk from an atomic counter, so a call
+     * costs one allocation and one lock however many chunks it has, and completes even when no worker is free.
+     * If chunks throw, the first exception is rethrown once every chunk has finished.
+     */
+    void RunChunksAndWait(int numChunks, const std::function<void(int)>& chunkFunction);
+
+    /**
+     * Calls processFunction(start, end) on chunks of grainSize items covering [0, numItems) (the last chunk may be
+     * smaller) and waits until all of them have finished. The chunk boundaries depend only on numItems and grainSize,
+     * never on the number of threads. Use it for kernels whose cost per item is known, so that every chunk is worth
+     * dispatching.
+     */
+    void ParallelForRange(int numItems, int grainSize, const std::function<void(int, int)>& processFunction);
+
+    //! explicitly run a task (or the chunks of a RunChunksAndWait call) if any is queued
     void RunTask();
 
 private:
+    struct ChunkJob;
+
     void RunWorkerThread();
+
+    //! Runs queued work: the chunks of the oldest chunk job that has any left, else the oldest task.
+    //! Expects @p lock to hold m_mutex and releases it before running anything; returns false, with the lock still
+    //! held, if nothing was queued.
+    bool RunQueuedWork(std::unique_lock<std::mutex>& lock);
+
+    //! Call with m_mutex held after changing m_tasks or m_chunkJobs.
+    void UpdateNumQueued() { m_numQueued.store(int(m_tasks.size() + m_chunkJobs.size()), std::memory_order_relaxed); }
 
 private:
     std::atomic<bool> m_stop;
     std::mutex m_mutex;
     std::condition_variable m_conditionVariable;
     std::deque<std::packaged_task<void()>> m_tasks;
+    std::deque<std::shared_ptr<ChunkJob>> m_chunkJobs;
+    //! m_tasks.size() + m_chunkJobs.size(), readable without the lock so that waiting threads poll it instead of m_mutex
+    std::atomic<int> m_numQueued{0};
     std::vector<std::thread> m_workerThreads;
 };
 

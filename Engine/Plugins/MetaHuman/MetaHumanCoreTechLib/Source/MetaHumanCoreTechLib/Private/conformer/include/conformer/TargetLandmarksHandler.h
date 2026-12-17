@@ -5,7 +5,7 @@
 
 #include <nrr/MeshLandmarks.h>
 #include <nrr/landmarks/LandmarkInstance.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

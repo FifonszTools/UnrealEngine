@@ -5,12 +5,12 @@
 
 #include <carbon/common/Pimpl.h>
 #include <conformer/FittingInitializer.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Affine.h>
+#include <geo/Camera.h>
 #include <nls/geometry/DepthmapData.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <nrr/MeshLandmarks.h>
 #include <nrr/VertexWeights.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
@@ -59,6 +59,10 @@ public:
 
     //! Set starting controls
     void SetGuiControls(const Eigen::VectorX<T>& currentControls);
+
+    //! Sets which gui controls the registration optimizes (one flag per gui control); the others keep their current values.
+    //! All are optimized by default and after SetRig with a different rig.
+    void SetGuiControlsToOptimize(const std::vector<bool>& controlsToOptimize);
 
     //! Sets the mesh landmarks that are use for registration
     void SetMeshLandmarks(const MeshLandmarks<T>& meshLandmarks);

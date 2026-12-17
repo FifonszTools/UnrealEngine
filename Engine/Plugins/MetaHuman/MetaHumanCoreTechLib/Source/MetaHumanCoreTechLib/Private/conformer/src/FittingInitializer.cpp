@@ -3,7 +3,7 @@
 
 #include <conformer/FittingInitializer.h>
 #include <nrr/landmarks/LandmarkTriangulation.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <carbon/geometry/AABBTree.h> 
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/BinarySerialization.h>
 #include <nrr/VertexWeights.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

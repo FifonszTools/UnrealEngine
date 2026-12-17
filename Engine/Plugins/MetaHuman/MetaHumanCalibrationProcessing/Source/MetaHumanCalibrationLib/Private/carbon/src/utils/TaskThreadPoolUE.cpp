@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #ifdef WITH_EDITOR
 #include "carbon/utils/TaskThreadPoolUE.h"
+#include <carbon/utils/TaskFailures.h>
 #include <Runtime/Core/Public/Templates/UniquePtr.h>
 #include <Runtime/Core/Public/Async/TaskGraphInterfaces.h>
 #include <carbon/utils/TaskThreadPoolUE.h>
@@ -47,7 +48,8 @@ size_t TaskThreadPoolUE::NumThreads() const
 
 void TaskThreadPoolUE::SetNumThreads(int numThreads)
 {
-    m_numThreads = std::clamp<int>(numThreads, 1, (int)MaxNumThreads());
+    // the task graph may report no background threads; the pool still runs on the calling thread
+    m_numThreads = std::clamp<int>(numThreads, 1, std::max<int>(static_cast<int>(MaxNumThreads()), 1));
 }
 
 void TaskThreadPoolUE::RunTask()
@@ -55,10 +57,44 @@ void TaskThreadPoolUE::RunTask()
     // The tasks are kicked off automatically
 }
 
+// defined before AddTask, which sets the failure of the future
+struct TaskFutureUE::Data
+{
+    FGraphEventRef m_task;
+    //! the exception of the task, set by the task (AddTask) and taken by Wait
+    std::shared_ptr<taskfailures::TaskFailureSlot> m_failure;
+
+    ~Data()
+    {
+        // a future dropped or overwritten without Wait, possibly while its task still runs, must not lose a failure
+        if (m_failure)
+        {
+            m_failure->Abandon();
+        }
+    }
+};
+
+// An exception must not escape a task: UE's task graph does not catch it, so it would bring down the process. Tasks
+// record it instead, and it is rethrown on the thread that waits for them, as TaskThreadPoolStd does.
+
 TaskFutureUE TaskThreadPoolUE::AddTask(std::function<void()>&& Function)
 {
-    FGraphEventRef task = FFunctionGraphTask::CreateAndDispatchWhenReady(MoveTemp(Function), TStatId(), nullptr, ENamedThreads::AnyBackgroundThreadNormalTask);
-    return task;
+    auto failure = std::make_shared<taskfailures::TaskFailureSlot>();
+    FGraphEventRef task = FFunctionGraphTask::CreateAndDispatchWhenReady(
+        [TaskFunction = MoveTemp(Function), failure]()
+        {
+            try
+            {
+                TaskFunction();
+            }
+            catch (...)
+            {
+                failure->Record();
+            }
+        }, TStatId(), nullptr, ENamedThreads::AnyBackgroundThreadNormalTask);
+    TaskFutureUE future(task);
+    future.m_data->m_failure = failure;
+    return future;
 }
 
 void TaskThreadPoolUE::AddTaskRangeAndWait(int numTasks, const std::function<void(int, int)>& processFunction, int numThreadsToUseHint)
@@ -76,7 +112,8 @@ void TaskThreadPoolUE::AddTaskRangeAndWait(int numTasks, const std::function<voi
         return;
     }
 
-    const int maxNumThreads = static_cast<int>(NumThreads());
+    // the task graph can report no background threads; run on one task then
+    const int maxNumThreads = std::max<int>(static_cast<int>(NumThreads()), 1);
     const int numThreadsToUse = std::min<int>(numTasks, (numThreadsToUseHint > 0 && numThreadsToUseHint < maxNumThreads) ? numThreadsToUseHint : maxNumThreads);
     const int tasksPerThread = numTasks / numThreadsToUse;
     const int additionalTasks = numTasks - tasksPerThread * numThreadsToUse;
@@ -84,31 +121,83 @@ void TaskThreadPoolUE::AddTaskRangeAndWait(int numTasks, const std::function<voi
     FGraphEventArray tasks;
     tasks.Reserve(numThreadsToUse);
     int taskIndex = 0;
+    taskfailures::TaskFailureCollector failures;
 
     for (int threadIndex = 0; threadIndex < numThreadsToUse; ++threadIndex)
     {
         const int numTasksForThisThread = (threadIndex < additionalTasks) ? (tasksPerThread + 1) : tasksPerThread;
 
         tasks.Add(FFunctionGraphTask::CreateAndDispatchWhenReady(
-                      [this, &processFunction, taskIndex, numTasksForThisThread]()
+                      [this, &processFunction, &failures, taskIndex, numTasksForThisThread]()
             {
-                processFunction(taskIndex, taskIndex + numTasksForThisThread);
+                try
+                {
+                    processFunction(taskIndex, taskIndex + numTasksForThisThread);
+                }
+                catch (...)
+                {
+                    failures.Record();
+                }
             }, TStatId(), nullptr, ENamedThreads::AnyBackgroundThreadNormalTask));
 
         taskIndex += numTasksForThisThread;
     }
 
+    // every task has finished, so none still uses processFunction or failures
     FTaskGraphInterface::Get().WaitUntilTasksComplete(tasks, ENamedThreads::AnyBackgroundThreadNormalTask);
+    failures.Rethrow();
+}
+
+void TaskThreadPoolUE::RunChunksAndWait(int numChunks, const std::function<void(int)>& chunkFunction)
+{
+    // as in TaskThreadPoolStd, a chunk that throws does not skip the other chunks of its range; the first failure is
+    // rethrown once every chunk has run
+    taskfailures::TaskFailureCollector failures;
+    AddTaskRangeAndWait(numChunks, [&chunkFunction, &failures](int start, int end) {
+            for (int chunk = start; chunk < end; ++chunk)
+            {
+                try
+                {
+                    chunkFunction(chunk);
+                }
+                catch (...)
+                {
+                    failures.Record();
+                }
+            }
+        });
+    failures.Rethrow();
+}
+
+void TaskThreadPoolUE::ParallelForRange(int numItems, int grainSize, const std::function<void(int, int)>& processFunction)
+{
+    if (numItems <= 0) { return; }
+    if (grainSize <= 0)
+    {
+        CARBON_CRITICAL("invalid grain size {}", grainSize);
+    }
+    const int numChunks = int((int64_t(numItems) + grainSize - 1) / grainSize);
+    RunChunksAndWait(numChunks, [&](int chunk) {
+            const int start = int(int64_t(chunk) * grainSize);
+            processFunction(start, int(std::min<int64_t>(int64_t(start) + grainSize, numItems)));
+        });
 }
 
 void TaskThreadPoolUE::ParallelFor(int number, std::function<void(int32)>&& Body) {
-    ::ParallelFor(static_cast<int32>(number), MoveTemp(Body), EParallelForFlags::None);
+    taskfailures::TaskFailureCollector failures;
+    ::ParallelFor(static_cast<int32>(number), [&Body, &failures](int32 index)
+        {
+            try
+            {
+                Body(index);
+            }
+            catch (...)
+            {
+                failures.Record();
+            }
+        }, EParallelForFlags::None);
+    failures.Rethrow();
 }
-
-struct TaskFutureUE::Data
-{
-    FGraphEventRef m_task;
-};
 
 TaskFutureUE::TaskFutureUE() : m_data(std::make_unique<Data>())
 {}
@@ -138,23 +227,55 @@ bool TaskFutureUE::Valid() const
     return m_data->m_task.IsValid();
 }
 
-void TaskFutureUE::Wait() { FTaskGraphInterface::Get().WaitUntilTasksComplete({ m_data->m_task }, ENamedThreads::AnyBackgroundThreadNormalTask);
+void TaskFutureUE::Wait()
+{
+    FTaskGraphInterface::Get().WaitUntilTasksComplete({ m_data->m_task }, ENamedThreads::AnyBackgroundThreadNormalTask);
+    if (std::exception_ptr failure = m_data->m_failure ? m_data->m_failure->Take() : nullptr)
+    {
+        std::rethrow_exception(failure);
+    }
 }
 
 TaskFuturesUE::~TaskFuturesUE()
 {
-    Wait();
+    // A destructor must not throw, and this one can run during exception unwinding. Still wait for every task,
+    // otherwise abandoned tasks read the caller's destroyed stack frame.
+    try
+    {
+        Wait();
+    }
+    catch (const std::exception& e)
+    {
+        taskfailures::LogErrorNoThrow("task failed during TaskFutures destruction: {}", e.what());
+    }
+    catch (...)
+    {
+        taskfailures::LogErrorNoThrow("task failed during TaskFutures destruction");
+    }
 }
 
 void TaskFuturesUE::Add(TaskFutureUE&& future) { m_futures.emplace_back(std::move(future)); }
 
 void TaskFuturesUE::Wait()
 {
+    // wait for every task even if one failed, as TaskFuturesStd::Wait does
+    std::exception_ptr firstException;
     for (size_t i = 0; i < m_futures.size(); ++i)
     {
-        m_futures[i].Wait();
+        try
+        {
+            m_futures[i].Wait();
+        }
+        catch (...)
+        {
+            taskfailures::RecordTaskFailure(firstException, std::current_exception());
+        }
     }
     m_futures.clear();
+    if (firstException)
+    {
+        std::rethrow_exception(firstException);
+    }
 }
 
 CARBON_NAMESPACE_END(TITAN_NAMESPACE)

@@ -6,7 +6,7 @@
 #include <carbon/common/Pimpl.h>
 #include <nls/Cost.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 #include <nls/geometry/VertexConstraints.h>
 #include <nrr/VertexWeights.h>
 

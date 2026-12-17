@@ -4,12 +4,12 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Affine.h>
+#include <geo/Camera.h>
 #include <nls/geometry/DepthmapData.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <nrr/MeshLandmarks.h>
 #include <nrr/VertexWeights.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>

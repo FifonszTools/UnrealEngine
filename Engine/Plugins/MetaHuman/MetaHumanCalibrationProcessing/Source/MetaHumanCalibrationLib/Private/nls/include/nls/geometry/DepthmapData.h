@@ -5,8 +5,8 @@
 
 #include <carbon/Common.h>
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/geometry/Camera.h>
-#include <nls/math/Math.h>
+#include <geo/Camera.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

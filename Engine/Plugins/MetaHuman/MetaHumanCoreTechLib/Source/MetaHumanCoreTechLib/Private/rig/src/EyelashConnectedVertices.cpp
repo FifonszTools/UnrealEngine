@@ -3,6 +3,7 @@
 
 #include <rig/EyelashConnectedVertices.h>
 #include <carbon/geometry/KdTree.h>
+#include <nls/serialization/TrioBinarySerialization.h>
 #include <trio/Stream.h>
 #include <set>
 

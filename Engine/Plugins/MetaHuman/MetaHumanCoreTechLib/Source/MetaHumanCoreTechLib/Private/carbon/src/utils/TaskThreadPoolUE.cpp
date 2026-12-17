@@ -48,7 +48,8 @@ size_t TaskThreadPoolUE::NumThreads() const
 
 void TaskThreadPoolUE::SetNumThreads(int numThreads)
 {
-    m_numThreads = std::clamp<int>(numThreads, 1, (int)MaxNumThreads());
+    // the task graph may report no background threads; the pool still runs on the calling thread
+    m_numThreads = std::clamp<int>(numThreads, 1, std::max<int>(static_cast<int>(MaxNumThreads()), 1));
 }
 
 void TaskThreadPoolUE::RunTask()
@@ -111,7 +112,8 @@ void TaskThreadPoolUE::AddTaskRangeAndWait(int numTasks, const std::function<voi
         return;
     }
 
-    const int maxNumThreads = static_cast<int>(NumThreads());
+    // the task graph can report no background threads; run on one task then
+    const int maxNumThreads = std::max<int>(static_cast<int>(NumThreads()), 1);
     const int numThreadsToUse = std::min<int>(numTasks, (numThreadsToUseHint > 0 && numThreadsToUseHint < maxNumThreads) ? numThreadsToUseHint : maxNumThreads);
     const int tasksPerThread = numTasks / numThreadsToUse;
     const int additionalTasks = numTasks - tasksPerThread * numThreadsToUse;

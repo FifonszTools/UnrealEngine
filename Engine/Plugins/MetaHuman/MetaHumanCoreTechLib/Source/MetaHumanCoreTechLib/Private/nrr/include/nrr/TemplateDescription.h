@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nrr/MeshLandmarks.h>
 #include <nrr/SymmetryMapping.h>
 #include <nrr/VertexWeights.h>

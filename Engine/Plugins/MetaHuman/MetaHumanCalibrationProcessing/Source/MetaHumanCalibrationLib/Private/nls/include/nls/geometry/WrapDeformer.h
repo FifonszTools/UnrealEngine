@@ -6,10 +6,10 @@
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/geometry/AABBTree.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/Math.h>
+#include <nls/serialization/TrioBinarySerialization.h>
 #include <nls/geometry/ClosestPointData.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <memory>
 
 namespace trio { class BoundedIOStream; }

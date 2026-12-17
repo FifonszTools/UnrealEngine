@@ -4,11 +4,11 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/VertexConstraints.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <nrr/landmarks/LipClosure.h>
 
 #include <vector>

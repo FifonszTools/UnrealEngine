@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <nls/solver/LBFGSSolver.h>
+#include <carbon/common/FiniteChecks.h>
 #include <nls/Context.h>
 #include <nls/Variable.h>
 
@@ -83,7 +84,7 @@ bool LBFGSSolver<T>::Solve(const std::function<DiffData<T>(Context<T>*)>& evalua
         {
             return true;
         }
-        if (absDeltaStoppingCriterion > T(0) && std::isfinite(prevResidualError))
+        if (absDeltaStoppingCriterion > T(0) && IsFinite(prevResidualError))
         {
             const T absDelta = std::abs(prevResidualError - residualError);
             if (absDelta < absDeltaStoppingCriterion) {

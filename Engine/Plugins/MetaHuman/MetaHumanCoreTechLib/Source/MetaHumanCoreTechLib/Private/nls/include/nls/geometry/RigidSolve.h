@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <carbon/simd/Simd.h>
 #include <nls/geometry/QRigidMotion.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

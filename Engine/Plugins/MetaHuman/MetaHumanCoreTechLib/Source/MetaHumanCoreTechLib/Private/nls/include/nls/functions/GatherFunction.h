@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <nls/DiffData.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <vector>
 

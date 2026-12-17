@@ -5,8 +5,8 @@
 
 #include <carbon/Common.h>
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/math/Math.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Math.h>
+#include <geo/Mesh.h>
 
 #include <vector>
 

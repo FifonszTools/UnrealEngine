@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/io/JsonIO.h>
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 #include <nrr/RegionBlendModel.h>
 
 

@@ -83,35 +83,6 @@ public:
     //! @returns the skinning weights (mesh x joints, column-major) used to pull mesh vertices with joint deltas.
     const Eigen::SparseMatrix<T>& SkinWeights() const;
 
-    //! Controls whether SetModel / LoadModelBinary additionally precomputes a Cholesky
-    //! factor of @c (M^T M + lambda*I) for fast closed-form PCA projection. Must be
-    //! called before SetModel / LoadModelBinary to take effect. Default is false to
-    //! preserve the historical per-model memory footprint.
-    //!
-    //! When enabled, callers of
-    //! @c ExpressionParametersFittingOptimization<T>::ProjectPose can take a sparse
-    //! M^T b + cached LLT.solve(...) path, which is ~150x faster than the iterative
-    //! sparse-sparse @c M^T*M each call. The cached factor adds roughly
-    //! @c NumParameters^2 * sizeof(T) bytes of persistent memory per model
-    //! (~18 MB for a typical face PCA model with @c NumParameters ~= 2000).
-    //!
-    //! @param build   When true, builds @c LLT(M^T M + lambda*I) inside
-    //!                UpdateBlendModelMatrix(). Requires @c buildSparseMatrix == true
-    //!                (silently no-op otherwise).
-    //! @param lambda  L2 regularization weight baked into the factor. ProjectPose
-    //!                callers must pass the same @c regularization at use time;
-    //!                a mismatch falls back to the non-cached path.
-    void SetBuildProjectionCache(bool build, T lambda = T(1e-4));
-
-    //! @returns the cached Cholesky factor of @c (M^T M + lambda*I), or nullptr if
-    //!          @c SetBuildProjectionCache was not enabled or the factorization
-    //!          failed (e.g. due to a degenerate model).
-    const Eigen::LLT<Eigen::Matrix<T, -1, -1>>* CachedProjectionFactor() const;
-
-    //! @returns the lambda value the cached projection factor was built with.
-    //!          Meaningful only when @c CachedProjectionFactor() returns non-null.
-    T CachedProjectionLambda() const;
-
     // void UpdateModelWithScale(const Eigen::VectorX<T>& perRegionScale, const std::vector<bool>& scaleIds);
 
     /**

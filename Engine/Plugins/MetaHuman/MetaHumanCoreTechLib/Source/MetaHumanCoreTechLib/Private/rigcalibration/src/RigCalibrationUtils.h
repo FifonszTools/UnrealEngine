@@ -6,7 +6,7 @@
 #include <nls/geometry/BarycentricCoordinates.h>
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionVariable.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <rig/RigGeometry.h>
 #include <dnacalib/rig/Rig.h>
 
@@ -126,7 +126,9 @@ inline std::pair<std::vector<int>, std::vector<DiffDataMatrix<float, 3, -1>>> Bl
     return output;
 }
 
-inline void LoadConfiguration(const std::string& filename, const std::string& configurationNameSuffix, Configuration& configuration)
+//! Keys in @p optionalKeys (top-level keys of @p configuration) may be left out without a warning.
+inline void LoadConfiguration(const std::string& filename, const std::string& configurationNameSuffix, Configuration& configuration,
+                              const std::vector<std::string>& optionalKeys = {})
 {
     const std::string configData = FMetaHumanFileResourceLoader::ReadTextFile(filename);
     JsonElement jsonConfig = ReadJson(configData);
@@ -138,6 +140,12 @@ inline void LoadConfiguration(const std::string& filename, const std::string& co
         configuration.FromJson(jsonConfig[configuration.Name() + configurationNameSuffix], unspecifiedKeys, unknownKeys);
         for (const std::string& key : unspecifiedKeys)
         {
+            // Configuration::FromJson reports a top-level key as ":<key>"
+            const std::string topLevelKey = key.rfind(':', 0) == 0 ? key.substr(1) : key;
+            if (std::find(optionalKeys.begin(), optionalKeys.end(), topLevelKey) != optionalKeys.end())
+            {
+                continue;
+            }
             LOG_WARNING("config is not specifying {}", key);
         }
         for (const std::string& key : unknownKeys)

@@ -11,8 +11,8 @@
 #include <nls/functions/PointPointConstraintFunction.h>
 #include <nls/functions/SubtractFunction.h>
 #include <nls/functions/GatherFunction.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionVariable.h>
 #include <conformer/GeometryConstraints.h>

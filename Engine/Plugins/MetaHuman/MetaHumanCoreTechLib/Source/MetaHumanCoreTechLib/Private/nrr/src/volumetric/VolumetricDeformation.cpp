@@ -15,13 +15,13 @@
 #include <nls/functions/GatherFunction.h>
 #include <nls/functions/SubtractFunction.h>
 #include <nls/geometry/BarycentricEmbedding.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
 #include <nls/geometry/TetMesh.h>
 #include <nls/geometry/TetConstraints.h>
 #include <nls/geometry/VertexLaplacian.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/Math.h>
+#include <geo/ObjFileFormat.h>
 #include <nrr/EyeballConstraints.h>
 #include <nrr/GridDeformation.h>
 #include <nrr/TemplateDescription.h>

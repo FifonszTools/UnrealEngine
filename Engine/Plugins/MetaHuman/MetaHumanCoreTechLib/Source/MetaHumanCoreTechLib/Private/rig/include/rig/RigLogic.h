@@ -9,7 +9,7 @@
 #include <nls/DiffDataMatrix.h>
 #include <nls/DiffDataSparseMatrix.h>
 #include <nls/functions/MatrixMultiplyFunction.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <vector>
 

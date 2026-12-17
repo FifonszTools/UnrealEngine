@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <nls/geometry/TetConstraints.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <carbon/utils/Timer.h>
 #include <iostream>
 
@@ -918,7 +918,12 @@ DiffDataMatrix<T, 9, -1> TetConstraints<T>::EvaluateDeformationGradientLossProje
 
     for (int t = 0; t < numTets; t++)
     {
-        if ((static_cast<int>(m_mask.size()) > 0) && (m_mask[t] == 0)) continue;
+        if ((static_cast<int>(m_mask.size()) > 0) && (m_mask[t] == 0))
+        {
+            // the current gradient of a masked tet is zero, so a zero target gives it a zero residual
+            modifiedTargetGradients.col(t).setZero();
+            continue;
+        }
 
         Eigen::Matrix<T, 3, 3> FTarget, FCurr; 
         Eigen::Map<Eigen::Vector<T, 9>>(FTarget.data()) = targetGradients.col(t);

@@ -19,7 +19,7 @@ CARBON_DISABLE_EIGEN_WARNINGS
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/core/eigen.hpp>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 #include <calib/AfterOpenCvHeaders.h>
 
 #include <Eigen/Core>

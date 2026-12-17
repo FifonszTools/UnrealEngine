@@ -5,7 +5,7 @@
 
 #include "Defs.h"
 #include <nrr/landmarks/LandmarkInstance.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 #include <LandmarkData.h>
 
 #include <string>

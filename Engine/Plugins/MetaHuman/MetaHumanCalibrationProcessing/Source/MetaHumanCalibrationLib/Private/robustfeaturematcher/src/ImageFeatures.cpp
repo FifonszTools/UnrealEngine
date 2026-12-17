@@ -13,7 +13,7 @@ CARBON_DISABLE_EIGEN_WARNINGS
 #include <opencv2/imgproc.hpp>
 #include <opencv2/core/eigen.hpp>
 #include <opencv2/features2d.hpp>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 #include <calib/AfterOpenCvHeaders.h>
 
 #define DEBUG_MODE
@@ -27,7 +27,7 @@ std::vector<cv::DMatch> ratioTest(const std::vector<std::vector<cv::DMatch> >& m
 std::vector<cv::DMatch> symmetryTest(const std::vector<cv::DMatch>& goodMatches1, const std::vector<cv::DMatch>& goodMatches2);
 real_t pointLineDistance(cv::Point2f point, cv::Vec3f line);
 
-void nonMaxSupression(std::vector<cv::KeyPoint>& kpts, size_t winSize, size_t imgWidth, size_t imgHeight) {
+void nonMaxSuppression(std::vector<cv::KeyPoint>& kpts, size_t winSize, size_t imgWidth, size_t imgHeight) {
     std::vector<cv::KeyPoint> suppresedKpts;
 
     for (int j = static_cast<int>(winSize) / 2; j < static_cast<int>(imgHeight - winSize); j += static_cast<int>(winSize)) {
@@ -80,7 +80,7 @@ void featureDetection(const Eigen::MatrixX<real_t>& img,
     }
 
     detector->detect(cvImage, kpts);
-    nonMaxSupression(kpts, 8, cvImage.cols, cvImage.rows);
+    nonMaxSuppression(kpts, 8, cvImage.cols, cvImage.rows);
     if (kpts.size() > ptsNumThreshold) {
         std::sort(kpts.begin(), kpts.end(), compareKeypoints);
         int delta = static_cast<int>(kpts.size() - ptsNumThreshold);

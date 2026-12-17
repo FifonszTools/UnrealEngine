@@ -11,9 +11,46 @@
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
 
+#include <algorithm>
 #include <numeric>
+#include <iterator>
+#include <set>
+#include <unordered_map>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
+
+//! Adds the collisions of @p detected to @p accumulated; a source vertex already present takes the newer detection.
+template <class T>
+static void AccumulateCollisions(typename CollisionConstraints<T>::Data& accumulated, const typename CollisionConstraints<T>::Data* detected)
+{
+    if (!detected)
+    {
+        return;
+    }
+    std::unordered_map<int, size_t> indexOf;
+    indexOf.reserve(accumulated.srcCollisionIDs.size() + (size_t)detected->NumCollisions());
+    for (size_t k = 0; k < accumulated.srcCollisionIDs.size(); ++k)
+    {
+        indexOf.emplace(accumulated.srcCollisionIDs[k], k);
+    }
+    for (int i = 0; i < detected->NumCollisions(); ++i)
+    {
+        const int vID = detected->srcCollisionIDs[i];
+        const auto [it, inserted] = indexOf.emplace(vID, accumulated.srcCollisionIDs.size());
+        if (inserted)
+        {
+            accumulated.srcCollisionIDs.push_back(vID);
+            accumulated.targetCollisionBCs.push_back(detected->targetCollisionBCs[i]);
+            accumulated.targetNormals.push_back(detected->targetNormals[i]);
+        }
+        else
+        {
+            const size_t k = it->second;
+            accumulated.targetCollisionBCs[k] = detected->targetCollisionBCs[i];
+            accumulated.targetNormals[k] = detected->targetNormals[i];
+        }
+    }
+}
 
 // predefined collision settings
 CollisionMetadata lipsSelfCollision { "head_lod0_mesh", "head_lod0_mesh", "lip_collision_upper", "lip_collision_lower",
@@ -69,6 +106,15 @@ void CollisionRemoverParams<T>::SetFromConfiguration(const Configuration& config
     {
         LOG_WARNING("No vertexOffsetRegularization parameter in config {}", config.Name());
     }
+    // optional, configurations without them keep the original behaviour
+    if (config.HasParameter("disjointSelfCollisionMasks"))
+    {
+        disjointSelfCollisionMasks = config["disjointSelfCollisionMasks"].template Value<bool>();
+    }
+    if (config.HasParameter("fixedCollisionSets"))
+    {
+        fixedCollisionSets = config["fixedCollisionSets"].template Value<bool>();
+    }
 }
 
 template <class T>
@@ -78,7 +124,9 @@ Configuration CollisionRemoverParams<T>::ToConfiguration() const
                            { "collisionWeight", ConfigurationParameter(collisionWeight) },
                            { "vertexLaplacian", ConfigurationParameter(vertexLaplacian) },
                            { "numIterations", ConfigurationParameter(numIterations) },
-                           { "vertexOffsetRegularization", ConfigurationParameter(vertexOffsetRegularization) }
+                           { "vertexOffsetRegularization", ConfigurationParameter(vertexOffsetRegularization) },
+                           { "disjointSelfCollisionMasks", ConfigurationParameter(disjointSelfCollisionMasks) },
+                           { "fixedCollisionSets", ConfigurationParameter(fixedCollisionSets) }
                         } };
     return config;
 }
@@ -116,7 +164,8 @@ void CollisionRemover<T>::SetupCollisionMeshes(const std::map<std::string, Mesh<
                                                const std::string& deformableMeshName,
                                                const std::vector<CollisionMetadata>& collisionData,
                                                const std::map<std::string,
-                                               std::map<std::string, VertexWeights<T>>>& masks)
+                                               std::map<std::string, VertexWeights<T>>>& masks,
+                                               bool disjointSelfCollisionMasks)
 {
     // A second setup replaces the first one rather than adding to it.
     m->staticCollisions.clear();
@@ -209,6 +258,24 @@ void CollisionRemover<T>::SetupCollisionMeshes(const std::map<std::string, Mesh<
 
         if (collisionData[i].type == CollisionType::SELF)
         {
+            if (disjointSelfCollisionMasks)
+            {
+                // a vertex in both masks can collide with its own neighbourhood; keep it in the target only
+                // (unless that leaves no source vertex, e.g. a source mask inside the target mask: then the masks are kept)
+                const std::set<int> targetSet(targetMask.begin(), targetMask.end());
+                std::vector<int> disjointSourceMask;
+                std::copy_if(sourceMask.begin(), sourceMask.end(), std::back_inserter(disjointSourceMask),
+                             [&](int v) { return targetSet.count(v) == 0; });
+                if (disjointSourceMask.empty() && !sourceMask.empty())
+                {
+                    LOG_WARNING("disjointSelfCollisionMasks: source mask {} lies inside target mask {}; keeping both masks as they are",
+                                collisionData[i].sourceMaskName, collisionData[i].targetMaskName);
+                }
+                else
+                {
+                    sourceMask = std::move(disjointSourceMask);
+                }
+            }
             m->selfCollisions.emplace_back(CollisionConstraints<T>());
             m->selfCollisions.back().SetSourceTopology(sourceMesh, sourceMask);
             m->selfCollisions.back().SetTargetTopology(targetMesh, targetMask);
@@ -246,6 +313,72 @@ Eigen::Matrix<T, 3, -1> CollisionRemover<T>::RemoveCollisions(const CollisionRem
     deformationModelVertex.SetConfiguration(config);
 
     const T collisionWeight = solverParams.collisionWeight;
+
+    if (solverParams.fixedCollisionSets)
+    {
+        // Collision sets are detected at the current state and held fixed while solving, so every Gauss-Newton
+        // iteration minimises one energy. Detections accumulate across rounds: a vertex found colliding keeps its
+        // constraint, which is inactive (hinge) once it is separated.
+        std::vector<typename CollisionConstraints<T>::Data> selfAccumulated(m->selfCollisions.size());
+        std::vector<typename CollisionConstraints<T>::Data> staticAccumulated(m->staticCollisions.size());
+
+        std::function<DiffData<T>(Context<T>*)> fixedSetEvaluation = [&](Context<T>* context) {
+                Cost<T> cost;
+                const auto [stabilizedVertices, _] = deformationModelVertex.EvaluateBothStabilizedAndTransformedVertices(context);
+                for (size_t j = 0; j < selfAccumulated.size(); ++j)
+                {
+                    if (selfAccumulated[j].NumCollisions() > 0)
+                    {
+                        cost.Add(selfAccumulated[j].Evaluate(stabilizedVertices, stabilizedVertices), collisionWeight);
+                    }
+                }
+                for (size_t j = 0; j < staticAccumulated.size(); ++j)
+                {
+                    if (staticAccumulated[j].NumCollisions() > 0)
+                    {
+                        cost.Add(staticAccumulated[j].Evaluate(stabilizedVertices, m->staticCollisionVertices[j]), collisionWeight);
+                    }
+                }
+                cost.Add(deformationModelVertex.EvaluateModelConstraints(context), T(1));
+                return cost.CostToDiffData();
+            };
+
+        GaussNewtonSolver<T> solver;
+        // numIterations <= 0 leaves the mesh as it is, as without fixedCollisionSets
+        for (int round = 0; round < solverParams.numIterations; ++round)
+        {
+            const Eigen::Matrix<T, 3, -1> current = deformationModelVertex.EvaluateBothStabilizedAndTransformedVertices(nullptr).first.Matrix();
+            for (size_t j = 0; j < m->selfCollisions.size(); ++j)
+            {
+                AccumulateCollisions<T>(selfAccumulated[j], m->selfCollisions[j].CalculateCollisions(current, current).get());
+            }
+            for (size_t j = 0; j < m->staticCollisions.size(); ++j)
+            {
+                AccumulateCollisions<T>(staticAccumulated[j], m->staticCollisions[j].CalculateCollisions(current, m->staticCollisionVertices[j]).get());
+            }
+            // The sets only grow, so with none detected yet the offsets are still zero and there is nothing to solve; the next
+            // rounds detect on the same mesh. (With no regularization either the cost would also be empty, which the
+            // solver rejects.)
+            const auto hasCollisions = [](const auto& sets) {
+                    return std::any_of(sets.begin(), sets.end(), [](const auto& set) { return set.NumCollisions() > 0; });
+                };
+            if (!hasCollisions(selfAccumulated) && !hasCollisions(staticAccumulated))
+            {
+                break;
+            }
+            // two Gauss-Newton iterations per round, the setting the stability tests were run with; the round is kept only if
+            // it lowered this round's energy, as the default path does for its solve (the solver can return with a trial
+            // step applied that did not reduce the energy)
+            const Eigen::Matrix<T, 3, -1> offsetsBefore = deformationModelVertex.VertexOffsets();
+            const T energyBefore = fixedSetEvaluation(nullptr).Value().squaredNorm();
+            solver.Solve(fixedSetEvaluation, 2);
+            if (!(fixedSetEvaluation(nullptr).Value().squaredNorm() < energyBefore))
+            {
+                deformationModelVertex.SetVertexOffsets(offsetsBefore);
+            }
+        }
+        return outputDeformableMeshVertices + deformationModelVertex.VertexOffsets();
+    }
 
     std::vector<std::shared_ptr<const typename CollisionConstraints<T>::Data>> selfCollisionConstraintsData;
     std::vector<std::shared_ptr<const typename CollisionConstraints<T>::Data>> staticCollisionConstraintsData;

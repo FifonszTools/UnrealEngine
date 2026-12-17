@@ -4,9 +4,9 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Procrustes.h>
-#include <nls/math/Math.h>
-#include <nls/math/PCG.h>
+#include <geo/Procrustes.h>
+#include <geo/Math.h>
+#include <geo/PCG.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

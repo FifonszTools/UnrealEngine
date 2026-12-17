@@ -4,7 +4,7 @@
 #include <rig/RigLogic.h>
 
 #include <nls/DiffData.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <rig/RBFLogic.h>
 #include <rig/rbfs/RBFSolver.h>
 #include <rig/DriverJointControls.h>
@@ -14,7 +14,7 @@
 #include <carbon/Algorithm.h>
 #include <carbon/utils/Timer.h>
 #include <nls/VectorVariable.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
 #include <carbon/utils/StringUtils.h>

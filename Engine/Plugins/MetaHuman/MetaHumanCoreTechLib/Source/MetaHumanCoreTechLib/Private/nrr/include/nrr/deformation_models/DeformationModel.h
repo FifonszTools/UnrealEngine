@@ -7,7 +7,7 @@
 #include <nls/Context.h>
 #include <nls/Cost.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

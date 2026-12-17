@@ -14,7 +14,7 @@ CARBON_DISABLE_EIGEN_WARNINGS
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/core/eigen.hpp>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 #include <calib/AfterOpenCvHeaders.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE::calib)

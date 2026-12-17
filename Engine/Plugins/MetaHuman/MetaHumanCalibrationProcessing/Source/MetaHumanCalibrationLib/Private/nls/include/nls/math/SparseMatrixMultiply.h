@@ -3,7 +3,8 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
+#include <geo/Math.h>
+#include <nls/math/ParallelBLAS.h>
 
 #ifdef EIGEN_USE_MKL_ALL
     #include <nls/math/MKLWrapper.h>
@@ -42,6 +43,13 @@ void SparseMatrixMultiply(const Eigen::SparseMatrix<T, Options>& A,
     }
     else
     {
+        if constexpr ((Options & Eigen::RowMajorBit) != 0)
+        {
+            if (ParallelSparseProduct<T>(A, B, C))
+            {
+                return;
+            }
+        }
         C = A * B;
     }
 }

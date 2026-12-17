@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 
 #include <calib/CameraModel.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE::calib)
 

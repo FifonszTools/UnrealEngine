@@ -6,7 +6,7 @@
 #include <nrr/VertexWeights.h>
 #include <carbon/common/Log.h>
 #include <carbon/utils/TaskThreadPoolUtils.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 #include <numeric>
 #include <filesystem>

@@ -16,7 +16,7 @@
 // "any non-zero pixel is foreground" exactly. See @p foregroundThreshold below.
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <cstdint>
 #include <vector>

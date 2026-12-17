@@ -6,7 +6,7 @@
 #include <carbon/common/Pimpl.h>
 #include <nls/DiffDataMatrix.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 #include <memory>
 #include <vector>

@@ -40,6 +40,16 @@ struct ZipperClosureParams
     float closureConstraintWeight = 300.0f; //!< zipper closure constraint cost weight (compared to defModelWeight)
     float penetration = 0.2f; //!< Penetration amount. Used to ensure intersection of the zipper surfaces
     float lowerZipperMovementPercentage = 0.5; //!< Ammount of movement done by the lower zipper when creating closure geometry
+    //! Target on the opposite line is interpolated at the vertex x instead of snapped to the nearest of the resampled points
+    bool interpolateTargetLine = false;
+    //! > 0: the penetration offset of both lines scales with the signed up-component of the movement, saturating at this value;
+    //! 0: original behaviour, offset only when the movement points up by more than 1e-5 (a vertex moving down gets none)
+    float penetrationRamp = 0.0f;
+    //! Weight, relative to the closure constraint, that keeps each vertex from sliding along the target line
+    float tangentWeight = 0.0f;
+
+    //! Whether any of interpolateTargetLine, penetrationRamp and tangentWeight is set
+    bool UsesStabilityOptions() const { return interpolateTargetLine || (penetrationRamp > 0.0f) || (tangentWeight > 0.0f); }
 
     Configuration ToConfiguration() const;
     void SetFromConfiguration(const Configuration &configuration);
@@ -73,7 +83,13 @@ struct ZipperVerticesIndices
  *         distance to the neighbouring entries;
  *       - the zipper runs roughly along the x axis: the target on the opposite line is the point closest in x;
  *       - "lower" and "upper" are relative to the up vector, and only lines moving along it (the lower line)
- *         receive the penetration offset.
+ *         receive the penetration offset, unless ZipperClosureParams::penetrationRamp is set.
+ *
+ * The stability options of ZipperClosureParams (interpolateTargetLine, penetrationRamp, tangentWeight) are compiled
+ * into separate instantiations of the solve (template argument WithStabilityOptions). Without them the closure runs
+ * the WithStabilityOptions = false instantiation, whose source is the solve without the options: under /fp:fast even
+ * dead or untaken new code in the shared functions changed the generated floating point code, and so the result of
+ * configurations that do not use the options.
  */
 template<class T>
 class ZipperClosureSolver
@@ -238,6 +254,15 @@ private:
     LineCorrespondences ComputeLineCorrespondences(const Eigen::Matrix<T, 3, -1> &src, const Polyline<T, 3> &target, T weight) const;
 
     /**
+     * @brief Unit direction of the target line at the point closest to each source vertex, for the
+     *        tangent constraint (ZipperClosureParams::tangentWeight)
+     *
+     * @param[in] src     - source vertices, one per column
+     * @param[in] target  - target line
+     */
+    Eigen::Matrix<T, 3, -1> ComputeLineDirections(const Eigen::Matrix<T, 3, -1> &src, const Polyline<T, 3> &target) const;
+
+    /**
      * @brief Whether EstimateGeometryReduced can be used for @p params
      *
      * It can when the deformation model's energy is quadratic in the vertex offsets and its matrix
@@ -253,15 +278,21 @@ private:
      *
      * @param[in] params - same parameters as EstimateGeometry
      *
+     * @tparam WithStabilityOptions - whether the stability options of @p params are applied (see the class note)
+     *
      * @return Deformed geometry with closed zippers
      */
+    template <bool WithStabilityOptions>
     Eigen::Matrix<T, 3, -1> EstimateGeometryReduced(const ZipperClosureParams &params);
 
     /**
      * @brief The original closure solve: a Gauss-Newton over every vertex offset of the mesh
      *
      * Used whenever CanUseReducedSolve says the reduced path does not apply.
+     *
+     * @tparam WithStabilityOptions - whether the stability options of @p params are applied (see the class note)
      */
+    template <bool WithStabilityOptions>
     Eigen::Matrix<T, 3, -1> EstimateGeometryGeneral(const ZipperClosureParams &params);
 
     /**
@@ -278,14 +309,17 @@ private:
      * @param[in]  name          - Constraint name
      * @param[out] cost          - Cost to which the constraint will be added
      * @param[in] upperZipperMovenment          - Percentage of movement done by lower zipper when evaluating closure geometry
+     * @param[in]  params        - Closure parameters; only the stability options are read, and only with WithStabilityOptions
      */
+    template <bool WithStabilityOptions>
     void CreateClosureConstraint(const ZipperVerticesIndices &zipperIndices,
                                  const DiffDataMatrix<T, 3, -1> &vertices,
                                  const T weight,
                                  const std::string &name,
                                  const T penetration,
                                  Cost<T> &cost,
-                                 T lowerZipperMovementPercentage = 0.5);
+                                 T lowerZipperMovementPercentage,
+                                 const ZipperClosureParams &params);
 
     /**
      * @brief Calculate the zipper closure constrint based on the source vertex and the target line (vertex should reach the line)
@@ -295,8 +329,12 @@ private:
      * @param[in]  weight    - Constraint cost
      * @param[in]  name      - Constraint name
      * @param[out] cost      - Cost to wich the constraint will be added
+     * @param[in]  tangentWeight - Weight, relative to @p weight, pulling each vertex along the line to its own target point
+     *                             (one target line point per source vertex); only used with WithStabilityOptions
      */
-    void CalculateZipConstraint(const DiffDataMatrix<T, 3, -1> &src, const Polyline<T, 3> &target, T weight, const std::string &name, Cost<T> &cost);
+    template <bool WithStabilityOptions>
+    void CalculateZipConstraint(const DiffDataMatrix<T, 3, -1> &src, const Polyline<T, 3> &target, T weight, const std::string &name, Cost<T> &cost,
+                                T tangentWeight);
 
     /**
      * @brief: Determine the target line that is in the middle of the source vertices and the destination polyline, with added penetration
@@ -317,14 +355,17 @@ private:
      * @param[in] moveUpwards    - Should the vertices move upwards or not (true for lower lip and lower eyelids)
      * @param[in] penetration          - Penetration of one zipper into another in cm (to ensure intersection)
      * @param[in] lowerZipperMovementPercentage          - Percentage of movement done by lower zipper when evaluating closure geometry
+     * @param[in] params         - Closure parameters; interpolateTargetLine and penetrationRamp are read, only with WithStabilityOptions
      *
      * @return target line which is the middle between the source vertices and the destination line (with added penetration)
      */
+    template <bool WithStabilityOptions>
     Polyline<T, 3> DetermineTargetLine(const Eigen::Matrix<T, 3, -1> &src,
                                        const Polyline<T, 3> &dstIn,
                                        bool moveUpwards,
                                        T penetration,
-                                       T lowerZipperMovementPercentage);
+                                       T lowerZipperMovementPercentage,
+                                       const ZipperClosureParams &params);
 };
 
 /**

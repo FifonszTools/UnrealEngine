@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/geometry/EulerAngles.h>
-#include <nls/math/Math.h>
+#include <geo/EulerAngles.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE::rt)
 

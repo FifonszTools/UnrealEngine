@@ -5,8 +5,8 @@
 #include <bodyshapeeditor/BodyShapeEditor.h>  // for ViewportConstraints2D + Constraint2D
 
 #include <carbon/common/Log.h>
-#include <nls/geometry/GeometryHelpers.h>     // for geoutils::CalculateMaskBasedOnMeshTopology
-#include <nls/geometry/Mesh.h>
+#include <geo/GeometryHelpers.h>     // for geoutils::CalculateMaskBasedOnMeshTopology
+#include <geo/Mesh.h>
 #include <nrr/landmarks/LandmarkConstraints2D.h>
 
 #include <array>

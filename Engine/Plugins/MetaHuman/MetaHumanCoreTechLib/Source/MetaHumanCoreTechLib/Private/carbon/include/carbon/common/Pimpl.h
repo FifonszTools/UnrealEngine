@@ -6,6 +6,7 @@
 #include <carbon/common/Common.h>
 
 #include <functional>
+#include <memory>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

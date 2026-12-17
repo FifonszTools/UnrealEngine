@@ -11,7 +11,7 @@
 #include <autoriggingpipeline/AutoriggingPipeline.h>
 #include <carbon/common/Defs.h>
 #include <carbon/common/Log.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <rigcalibration/ModelData.h>
 #include <resourceloader/MetaHumanFileResourceLoader.h>
 

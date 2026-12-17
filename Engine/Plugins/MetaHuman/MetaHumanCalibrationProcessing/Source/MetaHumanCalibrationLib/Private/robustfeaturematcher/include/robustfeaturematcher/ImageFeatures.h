@@ -5,10 +5,10 @@
 
 #include <carbon/Common.h>
 #include <calib/CameraModel.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/Dense>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

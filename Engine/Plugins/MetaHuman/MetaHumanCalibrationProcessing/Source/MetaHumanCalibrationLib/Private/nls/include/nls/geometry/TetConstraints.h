@@ -4,7 +4,7 @@
 #pragma once
 
 #include <nls/DiffDataMatrix.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/VertexConstraints.h>
 #include <nls/functions/SubtractFunction.h>
 

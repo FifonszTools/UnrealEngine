@@ -5,8 +5,8 @@
 
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/Math.h>
+#include <nls/serialization/TrioBinarySerialization.h>
 #include <trio/Stream.h>
 #include <terse/archives/binary/InputArchive.h>
 

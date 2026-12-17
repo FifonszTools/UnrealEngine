@@ -5,8 +5,8 @@
 
 #include <carbon/Common.h>
 #include <carbon/io/Utils.h>
-#include <nls/geometry/MetaShapeCamera.h>
-#include <nls/math/Math.h>
+#include <geo/MetaShapeCamera.h>
+#include <geo/Math.h>
 
 #include <nrr/landmarks/LandmarkConfiguration.h>
 #include <nrr/landmarks/LandmarkInstance.h>

@@ -4,7 +4,7 @@
 #pragma once
 
 #include <nls/geometry/QRigidMotion.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nrr/LinearModel.h>
 #include <nrr/LinearVertexModel.h>
 #include <nrr/rt/RigidBody.h>

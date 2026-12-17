@@ -10,8 +10,8 @@
 #include <LandmarkData.h>
 #include <arrayview/ArrayView.h>
 #include <arrayview/StringView.h>
-#include <nls/math/Math.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/Math.h>
+#include <geo/MetaShapeCamera.h>
 
 #include <memory>
 #include <string>

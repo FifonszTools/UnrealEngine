@@ -4,11 +4,10 @@
 #if defined(TITAN_WITH_AUTORIGGING) && TITAN_WITH_AUTORIGGING
 
 #include <rigcalibration/RigCalibration.h>
-#include <rigcalibration/IngestionCache.h>
 #include <nrr/VertexWeights.h>
 #include <carbon/common/Log.h>
 #include <carbon/utils/TaskThreadPoolUtils.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 #include "RigCalibrationUtils.h"
 
@@ -4061,6 +4060,23 @@ RigCalibration::DetermineExpressionsForUpdate(const std::vector<std::string> &fi
         }
     }
 
+    // An upstream shared by two fitted expressions is in the list of each of them: the collectors strip an upstream
+    // only when it is itself fitted. Keep one entry per expression. Every entry of the write set is one parallel task
+    // in CalculateExpressionsAddSculptDeltasAndRefine, and two tasks for one expression write the same outputs from
+    // two threads (heap corruption) and apply the scale multipliers to it twice.
+    {
+        std::set<std::string> seenUpstreamExpressions;
+        std::vector<std::string> uniqueUpstreamExpressions;
+        for (const auto &upExpr : upstreamExpressions)
+        {
+            if (seenUpstreamExpressions.insert(upExpr).second)
+            {
+                uniqueUpstreamExpressions.push_back(upExpr);
+            }
+        }
+        upstreamExpressions = std::move(uniqueUpstreamExpressions);
+    }
+
     std::vector<std::string> expressionsToGetDependentes = fittedExpressions;
     expressionsToGetDependentes.insert(expressionsToGetDependentes.end(), upstreamExpressions.begin(), upstreamExpressions.end());
 
@@ -4820,7 +4836,7 @@ namespace
  *
  * NOTE: an earlier version of this function multiplied rotations by radToDeg under the
  * (incorrect) assumption that the DNA stores radians. That produced ~57x inflated
- * targets, which ProjectPose then "solved" with ~57x inflated PCA params. Those
+ * targets, which the fit then "solved" with ~57x inflated PCA params. Those
  * inflated params were invisible to non-corrective DB calibration (the legacy fit
  * path doesn't read m_expressionStates), but they corrupted G1c's per-dependent
  * propagation and any forward-evaluation of the cache (e.g. the
@@ -5183,17 +5199,36 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                             i, blendshapeMeshIndices[i], rgBsMeshIndices[i]);
         }
     }
-    std::vector<int> rgPerBsMeshVtxCount;
-    std::vector<std::string> bsMeshNames;
+    // The meshes the geometric fit compares against. For a model that carries blendshape columns this
+    // has to be the blendshape meshes, because that is where those columns live. A joints-only model
+    // has no such columns, and on a dna that carries no blendshapes at all the list is empty — which
+    // would leave the fit with no geometry to look at and silently hand back the initial parameters.
+    // Fall back to the meshes the database declares its identity model covers, the same set the
+    // autorig fits the neutral against.
+    std::vector<int> targetMeshIndices = rgBsMeshIndices;
+    if (targetMeshIndices.empty())
+    {
+        targetMeshIndices = modelData->GetModelMeshIds();
+        LOG_INFO("[ingest-corrective] the dna carries no blendshape meshes; fitting against the {} mesh(es) the database declares",
+                 (int)targetMeshIndices.size());
+    }
+    if (targetMeshIndices.empty())
+    {
+        CARBON_CRITICAL("IngestCorrectiveDbDepthOrdered: nothing to fit against — the dna carries no blendshape meshes "
+                        "and the database declares no mesh ids. Refusing to run a fit with no geometry.");
+    }
+
+    std::vector<int> targetMeshVtxCount;
+    std::vector<std::string> targetMeshNames;
     std::map<std::string, std::pair<int, int>> targetToModelMapping;
     {
         int cursor = jointCols;
-        for (int i = 0; i < (int)rgBsMeshIndices.size(); ++i)
+        for (int i = 0; i < (int)targetMeshIndices.size(); ++i)
         {
-            const int n = (int)rigGeometry->GetMesh(rgBsMeshIndices[i]).NumVertices();
-            const std::string name = rigGeometry->GetMeshName(rgBsMeshIndices[i]);
-            rgPerBsMeshVtxCount.push_back(n);
-            bsMeshNames.push_back(name);
+            const int n = (int)rigGeometry->GetMesh(targetMeshIndices[i]).NumVertices();
+            const std::string name = rigGeometry->GetMeshName(targetMeshIndices[i]);
+            targetMeshVtxCount.push_back(n);
+            targetMeshNames.push_back(name);
             targetToModelMapping[name] = std::make_pair(cursor, n);
             cursor += n;
         }
@@ -5219,11 +5254,18 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
     LOG_INFO("[ingest-corrective] {} expressions across {} PSD-depth layers (maxDepth={})",
              (int)exprNames.size(), (int)exprsByDepth.size(), maxDepth);
 
+    // Which of the two geometric routes each expression took. Worth reporting because the choice is
+    // made per model rather than per run, so a database can be partly one and partly the other, and
+    // nothing else in the log would say so.
+    std::atomic<int> nJointsOnlyGeometric{ 0 };
+
+    // fitBlendshapes keeps its default of true here and is overridden per expression below: a
+    // joints-only model has no blendshape columns, and leaving it on would make the multi-mesh
+    // overload gather columns past the end of that model's Evaluate output.
     SculptFittingParams<float> sfp;
     sfp.modelRegularization = regularization;
     sfp.p2pWeight = 1.0f;
     sfp.fitRigid = false;
-    sfp.fitBlendshapes = true;
     sfp.numIterations = 3;
 
     // Running cache, accumulated layer by layer. Read-only within a layer (addends are from
@@ -5270,18 +5312,8 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                                     modelDim, jointCols + totalBsCols, name);
                         continue;
                     }
-                    if (isJointsOnly && !rgBsMeshIndices.empty())
-                    {
-                        // The geometric fits below map every blendshape mesh to model columns after the joint
-                        // columns, which a joints-only model does not have: RegisterPose would read past the
-                        // model (out-of-bounds read). Skip it; it falls back to DefaultParameters.
-                        LOG_WARNING("[ingest-corrective] joints-only model '{}' on a rig with {} blendshape meshes — skipping",
-                                    name, (int)rgBsMeshIndices.size());
-                        continue;
-                    }
-
                     // Build the full target delta tensor from the Target's stored DNA deltas,
-                    // then evaluate the rig to get the target mesh for every BS-carrying mesh.
+                    // then evaluate the rig to get the target mesh for every mesh we fit against.
                     Eigen::Matrix<float, 3, -1> target(3, modelDim);
                     {
                         const std::vector<float> jointsFlat =
@@ -5294,28 +5326,39 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                         }
                     }
                     const std::vector<Eigen::Matrix<float, 3, -1>> targetMeshesVec =
-                        ComputeTargetVerticesAllMeshes(target, localRig, jointCount, rgBsMeshIndices, rgPerBsMeshVtxCount);
+                        ComputeTargetVerticesAllMeshes(target, localRig, jointCount, targetMeshIndices, targetMeshVtxCount);
 
                     std::map<std::string, Eigen::Matrix3Xf> targetVerticesMap;
                     std::map<std::string, Eigen::VectorXf>  masksMap;
-                    for (int m = 0; m < (int)bsMeshNames.size(); ++m)
+                    for (int m = 0; m < (int)targetMeshNames.size(); ++m)
                     {
-                        targetVerticesMap[bsMeshNames[m]] = targetMeshesVec[m];
-                        masksMap[bsMeshNames[m]] = Eigen::VectorXf::Ones(rgPerBsMeshVtxCount[m]);
+                        targetVerticesMap[targetMeshNames[m]] = targetMeshesVec[m];
+                        masksMap[targetMeshNames[m]] = Eigen::VectorXf::Ones(targetMeshVtxCount[m]);
                     }
 
                     const auto exprType = rdfReader->getExpressionType(exprIdx);
 
-                    if (exprType == rdf::ExpressionType::Main || isJointsOnly)
+                    if (exprType == rdf::ExpressionType::Main)
                     {
-                        // Main / joints-only: free geometric fit, no addends (identical to the
-                        // non-corrective path).
+                        // Main: free geometric fit, no addends (identical to the non-corrective path).
                         auto modelD3 = CloneToD3(model);
                         SculptFittingState<float> init;
                         init.toTargetTransform = Affine<float, 3, 3>();
                         init.pcaParameters = modelD3->DefaultParameters();
-                        SculptFittingState<float> res = SculptFittingOptimization<float>::RegisterPose(
-                            targetVerticesMap, masksMap, targetToModelMapping, init, localRig, modelD3, sfp);
+
+                        SculptFittingParams<float> exprSfp = sfp;
+                        exprSfp.fitBlendshapes = !isJointsOnly;
+                        if (isJointsOnly) { ++nJointsOnlyGeometric; }
+
+                        // RegisterPoseJointsOnly asks the same mesh-space question with the joints
+                        // alone, which the multi-mesh overload cannot do: it gathers blendshape
+                        // columns this model does not have, and it drops any target mesh that
+                        // carries no blendshapes.
+                        SculptFittingState<float> res = isJointsOnly
+                            ? SculptFittingOptimization<float>::RegisterPoseJointsOnly(
+                                targetVerticesMap, targetToModelMapping, init, localRig, modelD3, exprSfp)
+                            : SculptFittingOptimization<float>::RegisterPose(
+                                targetVerticesMap, masksMap, targetToModelMapping, init, localRig, modelD3, exprSfp);
                         layerParams[li] = res.pcaParameters;
                         layerOk[li] = true;
                     }
@@ -5323,7 +5366,10 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                     {
                         // Corrective: fit corrective + frozen addends through the rig to match
                         // the full target mesh. All addends are frozen at their already-ingested
-                        // (shallower-depth) cache values.
+                        // (shallower-depth) cache values. A joints-only model has to come through
+                        // here too rather than take the free fit above: the free fit knows nothing
+                        // of the addends, so it would ask the corrective alone to explain a mesh
+                        // that carries their contribution as well, and it cannot.
                         auto correctiveModel = CloneToD3(model);
                         std::vector<Eigen::MatrixXf> gcMats;
                         std::vector<Eigen::VectorXf>  gcMeans;
@@ -5366,10 +5412,17 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                         init.toTargetTransform = Affine<float, 3, 3>();
                         init.pcaParameters = correctiveModel->DefaultParameters();
 
+                        // With fitBlendshapes off the engine keeps the meshes that carry no blendshapes
+                        // instead of dropping them, and evaluates the rig through the joints alone —
+                        // which is exactly what a joints-only model needs.
+                        SculptFittingParams<float> exprSfp = sfp;
+                        exprSfp.fitBlendshapes = !isJointsOnly;
+                        if (isJointsOnly) { ++nJointsOnlyGeometric; }
+
                         auto results = SculptFittingOptimization<float>::RegisterMultiplePosesPerRegionProjectToLinearCorrective(
                             { targetVerticesMap }, { targetToModelMapping }, { init }, localRig,
                             { correctiveModel }, { gcMats }, { gcMeans }, { name }, { specs }, addendsMap,
-                            { masksMap }, sfp);
+                            { masksMap }, exprSfp);
 
                         if (results.size() != 1)
                         {
@@ -5380,6 +5433,7 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
                         layerParams[li] = results[0].correctiveState.pcaParameters;
                         layerOk[li] = true;
                     }
+
                 }
                 catch (const std::exception &e)
                 {
@@ -5417,6 +5471,10 @@ std::map<std::string, Eigen::VectorXf> IngestCorrectiveDbDepthOrdered(
             if (m) { output.emplace(name, m->DefaultParameters()); ++nFallback; }
         }
     }
+    LOG_INFO("[ingest-corrective] {} of {} expressions were fitted through the joints-only geometric route, "
+             "the rest through the multi-mesh one.",
+             nJointsOnlyGeometric.load(), (int)exprNames.size());
+
     LOG_INFO("IngestExpressionStatesFromDna (corrective): {} fitted, {} fell back to DefaultParameters; totalWall={}ms",
              nFitted, nFallback, totalMs);
     if (nFitted == 0 && !exprNames.empty())
@@ -5435,49 +5493,32 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
     dna::Reader *dnaReader,
     dnac2::RigDefinitionBinaryStreamReader *rdfReader,
     const std::shared_ptr<const RigGeometry<float>> &rigGeometry,
-    IngestionFitMethod method,
     float regularization,
     const std::vector<std::string> &onlyTheseExpressions)
 {
-    // AutorigParameters is a provenance marker for a cache file, not an algorithm. It reaches this
-    // function only if someone wires it in as a fit method by mistake; the cache wrapper always
-    // refits with a real method. Fail here rather than falling through to whichever branch the
-    // `== RegisterPoseGeometric` tests happen to select.
-    if (method == IngestionFitMethod::AutorigParameters)
-    {
-        CARBON_CRITICAL("IngestExpressionStatesFromDna: IngestionFitMethod::AutorigParameters is not "
-                        "a fit method — it only ever labels a cache file whose parameters came from "
-                        "the autorigging pipeline. Pass RegisterPoseGeometric or ProjectPoseDelta.");
-    }
     if (!modelData) { CARBON_CRITICAL("IngestExpressionStatesFromDna: modelData is null"); }
     if (!dnaCalibRig) { CARBON_CRITICAL("IngestExpressionStatesFromDna: dnaCalibRig is null"); }
     if (!dnaReader) { CARBON_CRITICAL("IngestExpressionStatesFromDna: dnaReader is null"); }
     if (!rdfReader) { CARBON_CRITICAL("IngestExpressionStatesFromDna: rdfReader is null"); }
-    if (method == IngestionFitMethod::RegisterPoseGeometric && !rigGeometry)
+    if (!rigGeometry)
     {
-        CARBON_CRITICAL("IngestExpressionStatesFromDna: rigGeometry is null but method=RegisterPoseGeometric");
+        CARBON_CRITICAL("IngestExpressionStatesFromDna: rigGeometry is null. The fit is in mesh-vertex "
+                        "space and needs the rig forward path; there is no delta-space alternative.");
     }
-    const char *methodName = (method == IngestionFitMethod::RegisterPoseGeometric)
-                                 ? "RegisterPoseGeometric"
-                                 : "ProjectPoseDelta";
-    LOG_INFO("IngestExpressionStatesFromDna: method={} lambda={}", methodName, regularization);
+    LOG_INFO("IngestExpressionStatesFromDna: lambda={}", regularization);
 
     // Phase C — corrective DB takes the depth-ordered corrective ingestion path: a Target's
     // corrective model only encodes the delta on top of its addends, so each Target must be
     // fit as (frozen addends + corrective) through the rig in PSD-depth order. The subset
     // filter (selective re-ingest) is not yet wired for the corrective path — fall through to
     // the standard path in that (rare) case so the behavior is explicit rather than silently
-    // wrong. The ProjectPoseDelta fallback method also stays on the standard path.
-    if (method == IngestionFitMethod::RegisterPoseGeometric
-        && modelData->IsCorrectiveDatabase()
-        && onlyTheseExpressions.empty())
+    // wrong.
+    if (modelData->IsCorrectiveDatabase() && onlyTheseExpressions.empty())
     {
         LOG_INFO("IngestExpressionStatesFromDna: corrective DB detected — using depth-ordered corrective ingestion");
         return IngestCorrectiveDbDepthOrdered(modelData, dnaCalibRig, dnaReader, rdfReader, rigGeometry, regularization);
     }
-    if (method == IngestionFitMethod::RegisterPoseGeometric
-        && modelData->IsCorrectiveDatabase()
-        && !onlyTheseExpressions.empty())
+    if (modelData->IsCorrectiveDatabase() && !onlyTheseExpressions.empty())
     {
         LOG_WARNING("IngestExpressionStatesFromDna: corrective DB + subset filter (selective re-ingest) is not "
                     "yet supported on the corrective depth-ordered path; falling back to the standard per-expression "
@@ -5557,11 +5598,10 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
     // mesh's data lives in the model output, and (b) a map<meshName, targetVertices>
     // we'll fill in per expression. Validate joint-count agreement up-front — without it,
     // gather/scatter indices would silently misalign and produce garbage fits.
-    std::vector<std::string>                       bsMeshNames;
-    std::vector<int>                               rgBsMeshIndices;  // same as blendshapeMeshIndices, derived from rigGeometry
-    std::vector<int>                               rgPerBsMeshVtxCount;
+    std::vector<std::string>                       targetMeshNames;
+    std::vector<int>                               targetMeshIndices;
+    std::vector<int>                               targetMeshVtxCount;
     std::map<std::string, std::pair<int, int>>     targetToModelMapping;
-    if (method == IngestionFitMethod::RegisterPoseGeometric)
     {
         const int rigJointCount = (int)rigGeometry->GetJointRig().NumJoints();
         if (jointCount != rigJointCount)
@@ -5574,28 +5614,7 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
 
         // Use rigGeometry's BS mesh list (the same one RegisterPose uses internally) so the
         // column ranges we compute below match the gather indices RegisterPose will build.
-        rgBsMeshIndices = rigGeometry->GetBlendshapeMeshIndices();
-        rgPerBsMeshVtxCount.reserve(rgBsMeshIndices.size());
-        for (int meshIdx : rgBsMeshIndices)
-        {
-            rgPerBsMeshVtxCount.push_back((int)rigGeometry->GetMesh(meshIdx).NumVertices());
-        }
-
-        // Build the column-range mapping the multi-mesh RegisterPose overload expects.
-        // Pattern matches RigState.cpp's @c findStartingPosition lambda (line ~852).
-        int cursor = jointCols;
-        for (int i = 0; i < (int)rgBsMeshIndices.size(); ++i)
-        {
-            const std::string name = rigGeometry->GetMeshName(rgBsMeshIndices[i]);
-            const int n = rgPerBsMeshVtxCount[i];
-            bsMeshNames.push_back(name);
-            targetToModelMapping[name] = std::make_pair(cursor, n);
-            cursor += n;
-        }
-        const int expectedModelBsCols = cursor - jointCols;
-
-        LOG_INFO("[ingest-geom] dna jointCount={} rig jointCount={} BS meshes={} expected model BS cols={} (model dim = jointCols={} + bsCols={})",
-                 jointCount, rigJointCount, (int)rgBsMeshIndices.size(), expectedModelBsCols, jointCols, expectedModelBsCols);
+        const std::vector<int> rgBsMeshIndices = rigGeometry->GetBlendshapeMeshIndices();
 
         // Sanity-check ordering of dnaReader-derived blendshapeMeshIndices vs
         // rigGeometry-derived rgBsMeshIndices. If they disagree, the BS column layout
@@ -5616,6 +5635,46 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                                 i, blendshapeMeshIndices[i], rgBsMeshIndices[i]);
             }
         }
+
+        // The meshes the geometric fit compares against. For a model that carries blendshape columns
+        // this has to be the blendshape meshes, because that is where those columns live. A joints-only
+        // model has no such columns, and on a dna that carries no blendshapes at all the list is empty —
+        // which would leave the fit with no geometry to look at and silently hand back the initial
+        // parameters. Fall back to the meshes the database declares its identity model covers, the same
+        // set the autorig fits the neutral against.
+        targetMeshIndices = rgBsMeshIndices;
+        if (targetMeshIndices.empty())
+        {
+            targetMeshIndices = modelData->GetModelMeshIds();
+            LOG_INFO("[ingest-geom] the dna carries no blendshape meshes; fitting against the {} mesh(es) the database declares",
+                     (int)targetMeshIndices.size());
+        }
+        if (targetMeshIndices.empty())
+        {
+            CARBON_CRITICAL("IngestExpressionStatesFromDna: nothing to fit against — the dna carries no blendshape meshes "
+                            "and the database declares no mesh ids. Refusing to run a fit with no geometry.");
+        }
+
+        targetMeshVtxCount.reserve(targetMeshIndices.size());
+        for (int meshIdx : targetMeshIndices)
+        {
+            targetMeshVtxCount.push_back((int)rigGeometry->GetMesh(meshIdx).NumVertices());
+        }
+
+        // Build the column-range mapping the multi-mesh RegisterPose overload expects.
+        // Pattern matches RigState.cpp's @c findStartingPosition lambda (line ~852).
+        int cursor = jointCols;
+        for (int i = 0; i < (int)targetMeshIndices.size(); ++i)
+        {
+            const std::string name = rigGeometry->GetMeshName(targetMeshIndices[i]);
+            const int n = targetMeshVtxCount[i];
+            targetMeshNames.push_back(name);
+            targetToModelMapping[name] = std::make_pair(cursor, n);
+            cursor += n;
+        }
+
+        LOG_INFO("[ingest-geom] dna jointCount={} rig jointCount={} BS meshes={} target meshes={} (model dim = jointCols={} + bsCols={})",
+                 jointCount, rigJointCount, (int)rgBsMeshIndices.size(), (int)targetMeshIndices.size(), jointCols, totalBsCols);
     }
 
     // Thread-safe per-index storage; merged into the output map after parallel work completes.
@@ -5640,7 +5699,6 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
     // a separate object, so threads can call its methods concurrently from different
     // GN-solver instances without synchronisation.
     std::vector<std::shared_ptr<IdentityBlendModel<float>>> modelD3Cache;
-    if (method == IngestionFitMethod::RegisterPoseGeometric)
     {
         modelD3Cache.resize(numExprs);
         TaskThreadPoolUtils::RunTaskRangeAndWait(numExprs, [&](int start, int end) {
@@ -5668,12 +5726,7 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
         // RigGeometry::EvaluateWithPerMeshBlendshapes mutates an internal @c State cache that's
         // not safe to share across threads. Clone the geometry once per thread (per task range
         // dispatched by the thread pool) — cheaper than per-expression cloning and still safe.
-        // Skipped for the @c ProjectPoseDelta path which doesn't need the rig forward.
-        std::shared_ptr<RigGeometry<float>> localRigGeometry;
-        if (method == IngestionFitMethod::RegisterPoseGeometric)
-        {
-            localRigGeometry = rigGeometry->Clone();
-        }
+        std::shared_ptr<RigGeometry<float>> localRigGeometry = rigGeometry->Clone();
 
         for (int i = start; i < end; ++i)
         {
@@ -5733,50 +5786,40 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                 std::map<std::string, std::pair<float, float>> perMeshVertRT;  // mesh -> (max, rms)
 
                 const auto fitStart = std::chrono::steady_clock::now();
-                const bool useGeometricForThisExpr =
-                    (method == IngestionFitMethod::RegisterPoseGeometric) && !isJointsOnly && modelD3Cache[i];
 
-                if (!useGeometricForThisExpr)
+                // The D=3 view is built from the same model that was just checked for null, so an
+                // absent one means the conversion itself failed. Skipping leaves DefaultParameters,
+                // which is reported; there is deliberately no delta-space fit to fall back to.
+                if (!modelD3Cache[i])
                 {
-                    // Closed-form regularized LS projection in joint+BS-delta space.
-                    // ||A p + base - target||^2 + lambda * ||p||^2 -> closed form via Cholesky.
-                    // Used unconditionally for ProjectPoseDelta, and as a sound fallback for
-                    // joints-only models in the geometric path (RegisterPose's multi-mesh
-                    // overload requires at least one BS mesh; with no BS the geometric loss
-                    // is just the joint-driven mesh, which the closed-form solve recovers
-                    // exactly anyway because the model is purely linear in joint deltas).
-                    if (method == IngestionFitMethod::RegisterPoseGeometric && isJointsOnly)
-                    {
-                        LOG_INFO("[ingest-fit] expr={} is joints-only (modelDim={}); falling back to ProjectPoseDelta",
-                                 exprName, modelDim);
-                    }
-                    pFinal = ExpressionParametersFittingOptimization<float>::ProjectPose(
-                        target, model, regularization);
+                    LOG_WARNING("IngestExpressionStatesFromDna: no D=3 model view for expression '{}' - skipping",
+                                exprName);
+                    continue;
                 }
-                else
+
                 {
                     // Vertex-space iterative Gauss-Newton fit (multi-mesh RegisterPose).
                     // Asks "what p produces a *mesh* closest to the autorig's stored mesh,
-                    // across every BS-carrying mesh?" — same question calibration asks of
+                    // across every mesh we fit against?" — same question calibration asks of
                     // artist sculpts. Resolves the refinement-displacement bug because the
                     // autorig's refined mesh is on the PCA model's reachable mesh-subspace
                     // even when the autorig's refined joint configuration is off-manifold
                     // in delta space.
 
-                    // 1. Compute target vertices for ALL BS-carrying meshes by running the
+                    // 1. Compute target vertices for every target mesh by running the
                     //    autorig's joint+BS deltas through the rig forward path.
                     const std::vector<Eigen::Matrix<float, 3, -1>> targetMeshesVec =
                         ComputeTargetVerticesAllMeshes(target, localRigGeometry, jointCount,
-                                                       rgBsMeshIndices, rgPerBsMeshVtxCount);
+                                                       targetMeshIndices, targetMeshVtxCount);
 
                     // 2. Build the maps the multi-mesh RegisterPose overload expects.
                     //    Mask = all-ones (no per-vertex weighting at ingestion).
                     std::map<std::string, Eigen::Matrix<float, 3, -1>> targetVerticesMap;
                     std::map<std::string, Eigen::VectorXf>             masksMap;
-                    for (int m = 0; m < (int)bsMeshNames.size(); ++m)
+                    for (int m = 0; m < (int)targetMeshNames.size(); ++m)
                     {
-                        targetVerticesMap[bsMeshNames[m]] = targetMeshesVec[m];
-                        masksMap[bsMeshNames[m]] = Eigen::VectorXf::Ones(rgPerBsMeshVtxCount[m]);
+                        targetVerticesMap[targetMeshNames[m]] = targetMeshesVec[m];
+                        masksMap[targetMeshNames[m]] = Eigen::VectorXf::Ones(targetMeshVtxCount[m]);
                     }
 
                     // 3. Use the D=3 model view we precomputed before the parallel loop.
@@ -5796,12 +5839,20 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                     sfp.modelRegularization = regularization;
                     sfp.p2pWeight = 1.0f;
                     sfp.fitRigid = false;
-                    sfp.fitBlendshapes = true;
+                    sfp.fitBlendshapes = !isJointsOnly;
                     sfp.numIterations = 3;
 
-                    SculptFittingState<float> result = SculptFittingOptimization<float>::RegisterPose(
-                        targetVerticesMap, masksMap, targetToModelMapping,
-                        initState, localRigGeometry, modelD3, sfp);
+                    // A joints-only model has no blendshape columns to gather, so the multi-mesh
+                    // overload would read past the end of its Evaluate output. RegisterPoseJointsOnly
+                    // asks the same mesh-space question using the joints alone, and unlike the
+                    // multi-mesh overload it does not drop targets that carry no blendshapes.
+                    SculptFittingState<float> result = isJointsOnly
+                        ? SculptFittingOptimization<float>::RegisterPoseJointsOnly(
+                            targetVerticesMap, targetToModelMapping,
+                            initState, localRigGeometry, modelD3, sfp)
+                        : SculptFittingOptimization<float>::RegisterPose(
+                            targetVerticesMap, masksMap, targetToModelMapping,
+                            initState, localRigGeometry, modelD3, sfp);
                     pFinal = result.pcaParameters;
 
                     // 6. Per-mesh vertex residuals for the [ingest-fit] log line and the
@@ -5810,14 +5861,14 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                     const Eigen::Matrix<float, 3, -1> predDeltas = modelD3->Evaluate(pFinal);
                     const std::vector<Eigen::Matrix<float, 3, -1>> predMeshesVec =
                         ComputeTargetVerticesAllMeshes(predDeltas, localRigGeometry, jointCount,
-                                                       rgBsMeshIndices, rgPerBsMeshVtxCount);
+                                                       targetMeshIndices, targetMeshVtxCount);
 
-                    for (int m = 0; m < (int)bsMeshNames.size(); ++m)
+                    for (int m = 0; m < (int)targetMeshNames.size(); ++m)
                     {
                         const Eigen::Matrix<float, 3, -1> diff = targetMeshesVec[m] - predMeshesVec[m];
                         const float mMax = diff.cwiseAbs().maxCoeff();
                         const float mRms = std::sqrt(diff.squaredNorm() / static_cast<float>(diff.size()));
-                        perMeshVertRT[bsMeshNames[m]] = std::make_pair(mMax, mRms);
+                        perMeshVertRT[targetMeshNames[m]] = std::make_pair(mMax, mRms);
                         if (mMax > vertRT_max) { vertRT_max = mMax; }
                         if (mRms > vertRT_rms) { vertRT_rms = mRms; }
                     }
@@ -5829,10 +5880,9 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                 threadSafeParams[i] = pFinal;
                 threadSafeOk[i] = true;
 
-                // Delta-space residual is useful in either mode for spotting off-manifold
-                // expressions (ProjectPoseDelta minimizes it directly; RegisterPoseGeometric
-                // leaves it free — it tracks how much the geometric solution diverged from
-                // the autorig's stored joint+BS deltas).
+                // Delta-space residual, useful for spotting off-manifold expressions. The fit
+                // leaves it free, so it tracks how far the geometric solution diverged from the
+                // autorig's stored joint+BS deltas.
                 {
                     const Eigen::Matrix<float, -1, -1> reconstructed = model->Evaluate(pFinal);
                     const Eigen::Matrix<float, -1, -1> diffRaw = target - reconstructed;
@@ -5859,35 +5909,25 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
                 //                 actor-specific. Bounded by `regularization`.
                 //   - deltaRT   = max |target_deltas − model.Evaluate(p)|. Measures
                 //                 fidelity in the joint+BS-delta space the model
-                //                 was trained on. For ProjectPoseDelta this is the
-                //                 actual minimized residual; for RegisterPoseGeometric
-                //                 it can be large for refinement-displaced expressions
-                //                 yet still produce a correct *mesh*.
+                //                 was trained on. It can be large for refinement-
+                //                 displaced expressions and still produce a correct
+                //                 *mesh*, which is the point of fitting in mesh space.
                 //   - vertRT    = worst-of-all-meshes max|target_verts − rigForward(p)|.
                 //                 The geometric residual we actually care about for
-                //                 downstream mesh quality. Populated only when the
-                //                 geometric path ran; '-' for ProjectPoseDelta and
-                //                 joints-only fallback.
-                //   - perMesh   = vertRT broken down per BS-carrying mesh.
-                //   - fit_ms    = wall-clock time spent inside the fit (LS solve or
-                //                 GN iterations). Useful for budgeting Phase B cache.
+                //                 downstream mesh quality.
+                //   - perMesh   = vertRT broken down per target mesh.
+                //   - fit_ms    = wall-clock time spent inside the GN iterations.
                 // ============================================================
-                if (useGeometricForThisExpr)
                 {
                     std::string perMeshStr;
                     for (const auto &[meshName, rt] : perMeshVertRT)
                     {
                         perMeshStr += fmt::format(" {}=[max={} rms={}]", meshName, rt.first, rt.second);
                     }
-                    LOG_INFO("[ingest-fit] expr={} numParams={} pNorm={} | deltaRT_max={} | vertRT max={} rms={} |{} | fit_ms={}",
+                    LOG_INFO("[ingest-fit] expr={} numParams={} pNorm={} | deltaRT_max={} | vertRT max={} rms={} |{} | fit_ms={} | route={}",
                              exprName, (int)pFinal.size(), pFinal.norm(),
-                             deltaRT_max, vertRT_max, vertRT_rms, perMeshStr, fitMillis);
-                }
-                else
-                {
-                    LOG_INFO("[ingest-fit] expr={} numParams={} pNorm={} | deltaRT_max={} | vertRT max=- rms=- | fit_ms={}",
-                             exprName, (int)pFinal.size(), pFinal.norm(),
-                             deltaRT_max, fitMillis);
+                             deltaRT_max, vertRT_max, vertRT_rms, perMeshStr, fitMillis,
+                             isJointsOnly ? "joints-only" : "multi-mesh");
                 }
             }
             catch (const std::exception &e)
@@ -5944,10 +5984,8 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
     }
 
     // End-of-ingestion summary: distribution stats over the per-expression metrics so the
-    // operator can see "how well did the geometric fit do overall" without re-parsing the
-    // per-expression log. Only computed for the geometric path (delta-space path has no
-    // meaningful vertRT to summarise).
-    if (method == IngestionFitMethod::RegisterPoseGeometric && nFitted > 0)
+    // operator can see "how well did the fit do overall" without re-parsing the per-expression log.
+    if (nFitted > 0)
     {
         // Helper: collect only the entries where the fit succeeded.
         std::vector<float>  pNormVec;
@@ -6032,200 +6070,6 @@ std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFro
     }
 
     return output;
-}
-
-std::map<std::string, Eigen::VectorXf> RigCalibration::IngestExpressionStatesFromDnaWithCache(
-    const std::string &cachePath,
-    const std::string &dnaContentHash,
-    const std::shared_ptr<const ModelData> &modelData,
-    dnac2::Rig *dnaCalibRig,
-    dna::Reader *dnaReader,
-    dnac2::RigDefinitionBinaryStreamReader *rdfReader,
-    const std::shared_ptr<const RigGeometry<float>> &rigGeometry,
-    IngestionFitMethod method,
-    float regularization)
-{
-    // Empty cache path -> caller has opted out of caching. Run the regular ingest, no
-    // attempt to load or save. (Same effect as the legacy code path that existed before
-    // Phase B caching landed.)
-    if (cachePath.empty())
-    {
-        // Say so. Without this line, a caller that simply forgot to configure a cache path is
-        // indistinguishable from a cache miss: the full geometric fit runs, takes minutes, and
-        // emits nothing explaining why the file nobody looked for was not used.
-        LOG_INFO("[PCA-CACHE DISABLED] no cache path configured — running full ingestion "
-                 "(no file will be read or written)");
-        return IngestExpressionStatesFromDna(modelData, dnaCalibRig, dnaReader, rdfReader,
-                                             rigGeometry, method, regularization);
-    }
-
-    // An empty content hash would still produce a deterministic signature, but a deterministic
-    // *wrong* one — any pair of distinct actors would happily share a cache. Refuse loudly.
-    if (dnaContentHash.empty())
-    {
-        CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: dnaContentHash is empty. Compute "
-                        "it via IngestionCache::HashTrioBoundedStream (for in-memory stream "
-                        "callers) or IngestionCache::HashFile (for file-path callers).");
-    }
-
-    if (!modelData)
-    {
-        CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: modelData is null");
-    }
-
-    const std::string dbVersionId = modelData->GetModelVersionIdentifier();
-    const IngestionCacheSignature curSig = IngestionCache::BuildSignature(
-        dbVersionId, dnaContentHash, method, regularization);
-
-    // Try to satisfy the request from disk first.
-    IngestionCacheSignature cachedSig;
-    std::map<std::string, Eigen::VectorXf> cachedStates;
-    if (IngestionCache::LoadCacheFromFile(cachePath, cachedSig, cachedStates))
-    {
-        if (IngestionCache::SignaturesMatch(cachedSig, curSig))
-        {
-            const bool cachedIsAutorigSource =
-                (cachedSig.ingestion_fit_method ==
-                 IngestionCache::FitMethodToString(IngestionFitMethod::AutorigParameters));
-
-            // --- Shape validation ---
-            //
-            // The expected key set is every model name except the neutral and the skinning entry.
-            // Three things can be wrong with a loaded map, and they are not equally serious:
-            //
-            //   MISSING key    -> historically a miss: refit and overwrite. Preserved as-is for
-            //                     fit-authored files so this change cannot alter existing
-            //                     behaviour. For an autorig-authored file it is loud, because we
-            //                     control that producer and a gap means a real bug.
-            //   UNEXPECTED key -> loud. This is the direction the original check did not cover
-            //                     (§26.16 of design-rig-calibration-corrective.md). It matters
-            //                     because the output map is now a copy of this cache, and a
-            //                     surplus entry surfaces far away inside UpdateExpressions as
-            //                     "Input parameters must be the same as number of models", naming
-            //                     no key. Worse, a surplus *neutral* entry would become an extra
-            //                     constraint on the identity solve and silently change every
-            //                     derived expression.
-            //   WRONG LENGTH   -> loud. With the DNA content hash skipped for autorig-authored
-            //                     files this is the only remaining guard that the parameters
-            //                     belong to this database at all: a corpus rebuilt with different
-            //                     mode counts is caught here and nowhere else.
-            //
-            // Note this validates the FILE, not the live cache. The distinction matters: the live
-            // cache can legitimately acquire a neutral entry during a session (§26.17), whereas a
-            // file cannot, because its producer filters both entries out on write.
-            bool coverageOk = true;
-            std::string missingExample;
-
-            std::set<std::string> expectedNames;
-            for (const auto &name : modelData->GetModelNames())
-            {
-                if (name == modelData->GetNeutralName())  { continue; }
-                if (name == modelData->GetSkinningName()) { continue; }
-                expectedNames.insert(name);
-
-                const auto it = cachedStates.find(name);
-                if (it == cachedStates.end())
-                {
-                    coverageOk = false;
-                    if (missingExample.empty()) { missingExample = name; }
-                    continue;
-                }
-
-                const auto &model = modelData->GetModel(name);
-                if (!model)
-                {
-                    CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: database lists model "
-                                    "'{}' but ModelData has no model for it — cannot validate the "
-                                    "cache at '{}'", name, cachePath);
-                }
-                const int expectedDim = model->NumParameters();
-                if ((int)it->second.size() != expectedDim)
-                {
-                    CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: cache at '{}' has {} "
-                                    "parameters for expression '{}' but this database's model has "
-                                    "{}. The file does not belong to this database (source={}, "
-                                    "dbVersion={}). Refusing to ingest parameters of the wrong "
-                                    "dimension.",
-                                    cachePath, (int)it->second.size(), name, expectedDim,
-                                    cachedSig.ingestion_fit_method,
-                                    cachedSig.database_version_identifier);
-                }
-            }
-
-            for (const auto &[name, params] : cachedStates)
-            {
-                (void)params;
-                if (expectedNames.find(name) == expectedNames.end())
-                {
-                    CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: cache at '{}' contains "
-                                    "'{}', which is not an expression of this database (it is the "
-                                    "neutral, the skinning entry, or unknown). The consumer's model "
-                                    "count arithmetic would fail far from here, and a surplus "
-                                    "neutral would silently constrain the identity solve. "
-                                    "source={} dbVersion={}",
-                                    cachePath, name,
-                                    cachedSig.ingestion_fit_method,
-                                    cachedSig.database_version_identifier);
-                }
-            }
-
-            if (!coverageOk && cachedIsAutorigSource)
-            {
-                CARBON_CRITICAL("IngestExpressionStatesFromDnaWithCache: autorig-authored cache at "
-                                "'{}' is missing expression '{}' (and possibly others). Unlike a "
-                                "fitted cache this is not recoverable by refitting the gap — the "
-                                "producer is expected to write every expression, so a gap means the "
-                                "dump was taken incorrectly. dbVersion={}",
-                                cachePath, missingExample, cachedSig.database_version_identifier);
-            }
-
-            if (coverageOk)
-            {
-                LOG_INFO("[PCA-CACHE HIT] loaded {} expressions from '{}' (source={} dbVersion={} "
-                         "dnaHash={} revision={} lambda={}; key set and per-model dimensions validated)",
-                         (int)cachedStates.size(), cachePath,
-                         cachedSig.ingestion_fit_method,
-                         cachedSig.database_version_identifier, cachedSig.dna_content_hash,
-                         cachedSig.ingestion_fit_revision,
-                         cachedSig.ingestion_regularization);
-                return cachedStates;
-            }
-            LOG_WARNING("[PCA-CACHE MISS] cache at '{}' has matching signature but is missing expression '{}' (and possibly others) — refitting and overwriting",
-                        cachePath, missingExample);
-        }
-        else
-        {
-            // SignaturesMatch already emitted per-field LOG_WARNINGs explaining which fields
-            // didn't match. Emit a single top-level "we're refitting" line for symmetry with
-            // the HIT log.
-            LOG_WARNING("[PCA-CACHE MISS] '{}' signature mismatch — running fresh ingestion", cachePath);
-        }
-    }
-    else
-    {
-        LOG_INFO("[PCA-CACHE] no usable cache at '{}' — running fresh ingestion", cachePath);
-    }
-
-    // Fresh fit. Time it so the operator can compare cache-hit vs cache-miss costs.
-    const auto fitStart = std::chrono::steady_clock::now();
-    std::map<std::string, Eigen::VectorXf> fitted = IngestExpressionStatesFromDna(
-        modelData, dnaCalibRig, dnaReader, rdfReader, rigGeometry, method, regularization);
-    const auto fitEnd = std::chrono::steady_clock::now();
-    const double fitMs = std::chrono::duration<double, std::milli>(fitEnd - fitStart).count();
-
-    if (IngestionCache::SaveCacheToFile(cachePath, curSig, fitted, fitMs))
-    {
-        LOG_INFO("[PCA-CACHE WRITE] wrote {} expressions to '{}' (ingestion took {} ms)",
-                 (int)fitted.size(), cachePath, fitMs);
-    }
-    else
-    {
-        // SaveCacheToFile already LOG_WARNINGed the specific filesystem error. We don't
-        // make this fatal — the ingest succeeded, the cache file just isn't written. The
-        // next process pays the fit cost again, which is bad but not corruption.
-        LOG_WARNING("[PCA-CACHE WRITE] failed to save cache to '{}' — subsequent runs will refit", cachePath);
-    }
-    return fitted;
 }
 
 void RigCalibration::CalculateJointsDeltasAndCBSWithSculptDeltas(JointsAndCBSCalculationInputs &inputs, JointsAndCBSCalculationOutputs &outputs)

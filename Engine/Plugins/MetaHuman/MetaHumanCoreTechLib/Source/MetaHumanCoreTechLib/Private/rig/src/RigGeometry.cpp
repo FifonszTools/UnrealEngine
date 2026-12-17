@@ -4,16 +4,17 @@
 #include <rig/RigGeometry.h>
 
 #include <carbon/Algorithm.h>
+#include <carbon/common/FiniteChecks.h>
 #include <carbon/geometry/AABBTree.h>
 #include <carbon/utils/StringReplace.h>
 #include <carbon/utils/StringUtils.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
 #include <nls/functions/GatherFunction.h>
-#include <nls/geometry/EulerAngles.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/EulerAngles.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/Jacobians.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nls/geometry/SubdivisionMesh.h>
 #include <rig/JointRig2.h>
 
@@ -554,7 +555,7 @@ void RigGeometry<T>::UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& r
                 Eigen::Transform<T, 3, Eigen::Affine> newDeltaTransform = newLocalMatrix;
                 newDeltaTransform.linear() = m->jointRestOrientation[jointIndex].transpose() * newLocalMatrix.linear();
                 newDeltaTransform.translation() = newLocalMatrix.translation() - m->jointRestPose.col(jointIndex);
-                if (!newDeltaTransform.matrix().allFinite())
+                if (!AllFinite(newDeltaTransform.matrix()))
                 {
                     // e.g. a parent made singular by a scale; the euler conversion below cannot handle it
                     CARBON_CRITICAL("cannot change the orient of joint \"{}\": its transform for control \"{}\" (lod {}) is not finite",

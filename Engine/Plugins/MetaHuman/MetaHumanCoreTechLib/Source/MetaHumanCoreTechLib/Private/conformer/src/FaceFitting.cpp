@@ -4,6 +4,7 @@
 #include <conformer/FaceFitting.h>
 #include <conformer/GeometryConstraints.h>
 
+#include <carbon/common/FiniteChecks.h>
 #include <carbon/io/Utils.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <nls/Cost.h>
@@ -14,12 +15,12 @@
 #include <nls/functions/SubtractFunction.h>
 #include <nls/functions/VertexConstraintsFunction.h>
 #include <nls/geometry/AffineVariable.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 #include <nls/geometry/QuaternionVariable.h>
 #include <nls/geometry/QRigidMotion.h>
 #include <nls/math/SparseMatrixMultiply.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <nrr/landmarks/LipClosure.h>
 #include <nrr/CollisionConstraints.h>
 #include <nrr/EyeballConstraints.h>
@@ -28,7 +29,7 @@
 #include <nrr/deformation_models/DeformationModelVertex.h>
 #include <nrr/LinearVertexModel.h>
 
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/IterativeLinearSolvers>
@@ -472,11 +473,61 @@ void FaceFitting<T>::SetTarget3DLandmarks(const std::vector<LandmarkInstance<T, 
 {
     Init3DLandmarksConstraints(int(landmarks.size()));
 
+    // The current mesh landmarks are copied into the constraints here, and every registration phase uses
+    // that copy, so a later SetMeshLandmarks does not reach them. Landmarks are paired by name and unmatched
+    // names are dropped silently, so warn when an instance matches nothing at all.
+    int numInstancesWithNoOverlap = 0;
     for (int i = 0; i < int(landmarks.size()); ++i)
     {
         m->landmarkConstraints3d[i]->SetMeshLandmarks(m->meshLandmarks);
+
+        const std::shared_ptr<const LandmarkConfiguration>& configuration = landmarks[i].GetLandmarkConfiguration();
+        if (!configuration)
+        {
+            // The constraints dereference the configuration, so an instance without one gets an empty one and
+            // contributes nothing, rather than crashing in the first registration that evaluates it.
+            LOG_WARNING("SetTarget3DLandmarks: target instance {} has no landmark configuration and will be ignored.", i);
+            LandmarkInstance<T, 3> unconfigured = landmarks[i];
+            unconfigured.SetLandmarkConfiguration(std::make_shared<LandmarkConfiguration>(unconfigured.NumLandmarks(),
+                                                                                          std::map<std::string, int>(),
+                                                                                          std::map<std::string, std::vector<int>>()));
+            m->landmarkConstraints3d[i]->SetTargetLandmarks(unconfigured);
+            continue;
+        }
         m->landmarkConstraints3d[i]->SetTargetLandmarks(landmarks[i]);
+        bool bAnyInCommon = false;
+        for (const auto& [landmarkName, bc] : m->meshLandmarks.LandmarksBarycentricCoordinates())
+        {
+            (void)bc;
+            bAnyInCommon = bAnyInCommon || configuration->HasLandmark(landmarkName);
+        }
+        for (const auto& [curveName, bcs] : m->meshLandmarks.MeshCurvesBarycentricCoordinates())
+        {
+            (void)bcs;
+            bAnyInCommon = bAnyInCommon || configuration->HasCurve(curveName);
+        }
+        numInstancesWithNoOverlap += bAnyInCommon ? 0 : 1;
     }
+
+    if (numInstancesWithNoOverlap > 0)
+    {
+        if (m->meshLandmarks.LandmarksBarycentricCoordinates().empty()
+            && m->meshLandmarks.MeshCurvesBarycentricCoordinates().empty())
+        {
+            LOG_WARNING("SetTarget3DLandmarks: no mesh landmarks have been set, so all {} target instance(s) "
+                        "will be ignored. Call SetMeshLandmarks before SetTarget3DLandmarks.",
+                        numInstancesWithNoOverlap);
+        }
+        else
+        {
+            LOG_WARNING("SetTarget3DLandmarks: {} of {} target instance(s) share no landmark or curve name with "
+                        "the mesh landmarks, so they contribute nothing to any registration phase. The two sides "
+                        "are matched by name - check they use the same naming, and that the mesh landmarks in "
+                        "place at this call are the ones these targets correspond to.",
+                        numInstancesWithNoOverlap, int(landmarks.size()));
+        }
+    }
+
     m->constraintsDebugInfo.reset();
 }
 
@@ -998,22 +1049,21 @@ std::vector<Affine<T, 3, 3>> FaceFitting<T>::RegisterNonRigid(const std::vector<
                                    i,
                                    m->globalThreadPool.get());
 
+            // The constraints' own mesh landmarks (captured by SetTarget2D/3DLandmarks), not m->meshLandmarks:
+            // RegisterRigid and RegisterFine evaluate those, and all phases must match landmarks the same way.
             if (use2dLandmarks)
             {
                 m->landmarkConstraints2d[i]->SetupLandmarkConstraints(qrms[i].ToEigenTransform(),
                                                                       optData.verticesModel.Base(),
-                                                                      &m->meshLandmarks,
                                                                       LandmarkConstraintsBase<T>::MeshType::Face,
                                                                       optData.constraints[i].landmarksVertexConstraints);
                 m->landmarkConstraints2d[i]->SetupCurveConstraints(qrms[i].ToEigenTransform(),
                                                                    optData.verticesModel.Base(),
-                                                                   &m->meshLandmarks,
                                                                    LandmarkConstraintsBase<T>::MeshType::Face,
                                                                    optData.constraints[i].curvesVertexConstraints);
                 m->landmarkConstraints2d[i]->SetupInnerLipConstraints(qrms[i].ToEigenTransform(),
                                                                       optData.verticesModel.Base(),
                                                                       faceNormals,
-                                                                      &m->meshLandmarks,
                                                                       optData.constraints[i].innerLipVertexConstraints);
                 ApplyVertexConstraints(optData.constraints[i].landmarksVertexConstraints,
                                        optData.verticesModel,
@@ -1042,12 +1092,10 @@ std::vector<Affine<T, 3, 3>> FaceFitting<T>::RegisterNonRigid(const std::vector<
             {
                 m->landmarkConstraints3d[i]->SetupLandmarkConstraints(qrms[i].ToEigenTransform(),
                                                                       optData.verticesModel.Base(),
-                                                                      &m->meshLandmarks,
                                                                       LandmarkConstraintsBase<T>::MeshType::Face,
                                                                       optData.constraints[i].landmarksVertexConstraints3d);
                 m->landmarkConstraints3d[i]->SetupCurveConstraints(qrms[i].ToEigenTransform(),
                                                                    optData.verticesModel.Base(),
-                                                                   &m->meshLandmarks,
                                                                    LandmarkConstraintsBase<T>::MeshType::Face,
                                                                    optData.constraints[i].curvesVertexConstraints3d);
                 ApplyVertexConstraints(optData.constraints[i].landmarksVertexConstraints3d,
@@ -1084,12 +1132,7 @@ std::vector<Affine<T, 3, 3>> FaceFitting<T>::RegisterNonRigid(const std::vector<
             (AtA +
              Eigen::Matrix<T, -1, -1>::Identity(AtA.rows(),
                                                 AtA.cols()) * T(0.01)).template selfadjointView<Eigen::Lower>().llt().solve(Atb);
-        bool isFinite = true;
-        for (Eigen::Index i = 0; i < dx.size(); ++i)
-        {
-            isFinite &= std::isfinite(dx[i]);
-        }
-        if (!isFinite)
+        if (!AllFinite(dx))
         {
             LOG_WARNING("solve results in invalid values - abort");
             break;

@@ -454,7 +454,14 @@ namespace UE::MetaHuman::AnimationGoldComparison::Private
 		{
 			if (InCurves.Contains(HeadPoseCurveNames[Index]))
 			{
-				(Index < 3 ? NumRotation : NumTranslation) += 1;
+				if (Index < 3)
+				{
+					++NumRotation;
+				}
+				else
+				{
+					++NumTranslation;
+				}
 			}
 		}
 

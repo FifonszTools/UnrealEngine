@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/geometry/Mesh.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Mesh.h>
+#include <geo/Affine.h>
 
 #include <string>
 #include <vector>

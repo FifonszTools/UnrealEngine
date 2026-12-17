@@ -2,11 +2,12 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <nls/solver/GaussNewtonSolver.h>
+#include <carbon/common/FiniteChecks.h>
 #include <nls/Context.h>
 #include <nls/Cost.h>
 #include <nls/PatternCheck.h>
 #include <nls/Variable.h>
-#include <nls/math/PCG.h>
+#include <geo/PCG.h>
 #include <nls/math/ParallelBLAS.h>
 
 CARBON_DISABLE_EIGEN_WARNINGS
@@ -21,6 +22,15 @@ CARBON_REENABLE_WARNINGS
 #include <chrono>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
+
+namespace
+{
+
+//! Largest JtJ that DenseLowerAAt forms: its dense block holds numRows^2 values (16 MB of floats, 32 MB of doubles at
+//! 2048 rows) and is allocated per Gauss-Newton iteration.
+constexpr int DenseJtJMaxRows = 2048;
+
+} // namespace
 
 template <> float DiagonalRegularization() { return float(1e-3); }
 template <> double DiagonalRegularization() { return double(1e-7); }
@@ -41,11 +51,15 @@ bool GaussNewtonSolver<T>::Solve(const std::function<DiffData<T>(Context<T>*)>& 
     // stops when predicted reduction goes below this point
     const T predictionReductionStoppingCriterion = PredictionReductionErrorStoppingCriterion<T>();
 
+    // held for the whole solve, so the evaluations, the kernels below and the conjugate gradients share one pool
+    const std::shared_ptr<TaskThreadPool> threadPool = TaskThreadPool::GlobalInstance(true);
+    TaskThreadPool* taskThreadPool = threadPool.get();
+
     #ifdef EIGEN_USE_MKL_ALL
     Eigen::PardisoLDLT<Eigen::SparseMatrix<T, Eigen::RowMajor>> solver;
     #else
     // Eigen::ConjugateGradient<Eigen::SparseMatrix<T, Eigen::RowMajor>, Eigen::Lower|Eigen::Upper> solver;
-    PCG<Eigen::SparseMatrix<T, Eigen::RowMajor>> solver;
+    PCG<Eigen::SparseMatrix<T, Eigen::RowMajor>> solver(0, threadPool);
     // TODO: check if we want to switch to LeastSquaresConjugateGradient
     // Eigen::LeastSquaresConjugateGradient<Eigen::SparseMatrix<T, Eigen::RowMajor>> solver;
     #endif
@@ -74,37 +88,70 @@ bool GaussNewtonSolver<T>::Solve(const std::function<DiffData<T>(Context<T>*)>& 
         // || fx + Jdx || = 0
         // JtJ dx = - Jt fx
         const int numTotalVariables = context.UpdateSize();
-        SparseMatrix<T> Jt = diffData.Jacobian().AsSparseMatrix()->transpose();
+        const SparseMatrixConstPtr<T> J = diffData.Jacobian().AsSparseMatrix();
 
-        // Remove empty columns of J (so empty rows of Jt). Empty columns are variables that are constant or the
-        // solution is not depending on these variables.
-        // Note that not removing the variables would mean that the regularization further below gets very slow as it will
-        // add new diagonal coefficients into the sparse matrix
+        // The kernels below give the same JtJ and gradient as Eigen's serial products, bitwise.
         Eigen::VectorXi mapping;
-        DiscardEmptyInnerDimensions(Jt, mapping);
-
+        SparseMatrix<T> Jt;
+        Vector<T> Jtb;
         Eigen::SparseMatrix<T, Eigen::RowMajor> JtJ;
         Eigen::Matrix<T, -1, -1> JtJDenseFull;
-        if (settings.optimizeForRectangularDenseJacobian)
+
+        // The dense JtJ kernel reads J's rows directly, so it needs them compressed and sorted. When J has few
+        // enough columns it also forms the gradient, and Jt is not needed at all.
+        [[maybe_unused]] bool bDenseJtJ = false;
+        bool bWithoutTranspose = false;
+        #ifndef EIGEN_USE_MKL_ALL
+        bDenseJtJ = !settings.optimizeForRectangularDenseJacobian && IsCompressedWithSortedRows<T>(*J, taskThreadPool);
+        bWithoutTranspose = bDenseJtJ && (J->cols() <= DenseJtJMaxRows);
+        #endif
+
+        if (bWithoutTranspose)
         {
-            // From the pruned Jt so JtJ has the same (non-empty) variables as Jtb below.
-            Eigen::Matrix<T, -1, -1, Eigen::RowMajor> J(Jt.transpose());
-            Eigen::Matrix<T, -1, -1> JtJDense = Eigen::Matrix<T, -1, -1>::Zero(J.cols(), J.cols());
-
-            ParallelAtALowerAdd<T>(JtJDense, J, TaskThreadPool::GlobalInstance(true).get());
-
-            // For a rectangular dense Jacobian JtJ is fully dense: keep it dense and solve it
-            // directly below. Converting it back to a sparse matrix (element-wise insert) and running
-            // a sparse solver on a matrix with no zeros is pure overhead and dominates the runtime.
-            JtJDenseFull = JtJDense.template selfadjointView<Eigen::Lower>();
+            // the mapping DiscardEmptyInnerDimensions gives below
+            const int numUsedColumns = UsedColumnMapping<T>(*J, mapping, taskThreadPool);
+            DenseLowerAAt<T>(*J, mapping, numUsedColumns, JtJ, taskThreadPool, &fx, &Jtb);
         }
         else
         {
-            #ifdef EIGEN_USE_MKL_ALL
-            mkl::ComputeAAt(Jt, JtJ);
-            #else
-            JtJ = Jt * Jt.transpose();
-            #endif
+            ParallelSparseTranspose<T>(*J, Jt, taskThreadPool);
+
+            // Remove empty columns of J (so empty rows of Jt). Empty columns are variables that are constant or the
+            // solution is not depending on these variables.
+            // Note that not removing the variables would mean that the regularization further below gets very slow as it will
+            // add new diagonal coefficients into the sparse matrix
+            DiscardEmptyInnerDimensions(Jt, mapping);
+
+            if (settings.optimizeForRectangularDenseJacobian)
+            {
+                // From the pruned Jt so JtJ has the same (non-empty) variables as Jtb below.
+                Eigen::Matrix<T, -1, -1, Eigen::RowMajor> denseJ(Jt.transpose());
+                Eigen::Matrix<T, -1, -1> JtJDense = Eigen::Matrix<T, -1, -1>::Zero(denseJ.cols(), denseJ.cols());
+
+                ParallelAtALowerAdd<T>(JtJDense, denseJ, taskThreadPool);
+
+                // For a rectangular dense Jacobian JtJ is fully dense: keep it dense and solve it
+                // directly below. Converting it back to a sparse matrix (element-wise insert) and running
+                // a sparse solver on a matrix with no zeros is pure overhead and dominates the runtime.
+                JtJDenseFull = JtJDense.template selfadjointView<Eigen::Lower>();
+            }
+            else
+            {
+                #ifdef EIGEN_USE_MKL_ALL
+                mkl::ComputeAAt(Jt, JtJ);
+                #else
+                if (bDenseJtJ && (Jt.rows() <= DenseJtJMaxRows))
+                {
+                    DenseLowerAAt<T>(*J, mapping, int(Jt.rows()), JtJ, taskThreadPool);
+                }
+                else
+                {
+                    ParallelSparseAAt<T>(Jt, *J, mapping, JtJ, taskThreadPool);
+                }
+                #endif
+            }
+
+            ParallelSparseNegatedProduct<T>(Jtb, Jt, fx, taskThreadPool);
         }
 
         if (settings.reg > 0)
@@ -124,20 +171,14 @@ bool GaussNewtonSolver<T>::Solve(const std::function<DiffData<T>(Context<T>*)>& 
             }
         }
 
-        const Vector<T> Jtb = -Jt * fx;
-
         Vector<T> dx;
         if (settings.optimizeForRectangularDenseJacobian)
         {
             // Dense direct solve of the dense normal equations. JtJDenseFull is symmetric positive
             // (semi-)definite; LDLT handles the semi-definite case robustly.
             // A rank-deficient JtJ (reg == 0) can report NumericalIssue and still give a usable step, so only
-            // a non-finite step is fatal.
+            // a non-finite step is fatal (checked below for both solves).
             dx = JtJDenseFull.ldlt().solve(Jtb);
-            if (!dx.allFinite())
-            {
-                CARBON_CRITICAL("Gauss Newton: the dense JtJ solve gave a non-finite step - singularity?");
-            }
         }
         else
         {
@@ -158,6 +199,12 @@ bool GaussNewtonSolver<T>::Solve(const std::function<DiffData<T>(Context<T>*)>& 
             #else
             dx = solver.Solve(settings.cgIterations, JtJ, Jtb, Eigen::VectorX<T>());
             #endif
+        }
+        // bit-based: under fast math the stopping and line search comparisons below do not catch a NaN step,
+        // which would otherwise reach context.Update unnoticed
+        if (!AllFinite(dx))
+        {
+            CARBON_CRITICAL("Gauss Newton: the JtJ solve gave a non-finite step - singularity?");
         }
         const T normStep = dx.norm();
         const T stepRegCost = normStep * normStep * settings.reg;
@@ -341,6 +388,12 @@ bool GaussNewtonSolver<T>::Solve(const std::function<Cost<T>(Context<T>*)>& eval
         #else
         const Vector<T> dx = solver.Solve(settings.cgIterations, JtJ, Jtb, Eigen::VectorX<T>());
         #endif
+        // bit-based: under fast math the stopping and line search comparisons below do not catch a NaN step,
+        // which would otherwise reach context.Update unnoticed
+        if (!AllFinite(dx))
+        {
+            CARBON_CRITICAL("Gauss Newton: the JtJ solve gave a non-finite step - singularity?");
+        }
         const T normStep = dx.norm();
         const T stepRegCost = normStep * normStep * settings.reg;
         const T predictedReduction = Jtb.dot(dx) - stepRegCost;

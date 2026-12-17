@@ -5,7 +5,7 @@
 
 #include <carbon/io/JsonIO.h>
 
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

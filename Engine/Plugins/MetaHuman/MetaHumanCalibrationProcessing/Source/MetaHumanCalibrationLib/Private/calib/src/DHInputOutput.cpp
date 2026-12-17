@@ -4,7 +4,7 @@
 #include <calib/DHInputOutput.h>
 #include <carbon/data/CameraModelOpenCV.h>
 #include <carbon/io/CameraIO.h>
-#include <nls/serialization/CameraSerialization.h>
+#include <geo/CameraSerialization.h>
 
 #include <fstream>
 

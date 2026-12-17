@@ -4,8 +4,8 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
 #include <nrr/PatchBlendModel.h>
 
 #include <dna/Reader.h>

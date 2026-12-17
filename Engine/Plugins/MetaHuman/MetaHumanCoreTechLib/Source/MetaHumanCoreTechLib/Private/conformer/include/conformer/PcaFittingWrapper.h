@@ -4,12 +4,12 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Affine.h>
+#include <geo/Camera.h>
 #include <nls/geometry/DepthmapData.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <nrr/MeshLandmarks.h>
 #include <nrr/VertexWeights.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
@@ -22,6 +22,7 @@
 #include <dna/Reader.h>
 #include <dna/Writer.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -86,6 +87,31 @@ public:
     //! @return the estimated vertices
     Eigen::Matrix<T, 3, -1> CurrentVertices(const int meshId = 0);
 
+    //! Pose-only constraints for the registrations with optimizePose (see PCAFaceFitting::Settings); points in head mesh space.
+    //! They apply to the PCA and pose fit, which fits the first target. The landmark members (landmarkConfiguration,
+    //! landmarkFactors, landmarkHuberPixels) are for a registration with one target: with more, RegisterPcaRig throws,
+    //! because the rigid alignment of the further targets has neither the overrides nor the Huber.
+    struct PoseConstraints
+    {
+        Eigen::Matrix3Xf anchorPoints;
+        Eigen::Matrix3Xf anchorNormals;        //!< head mesh space, for anchorMinNormalDot
+        Eigen::VectorXf anchorWeights;
+        float anchorMaxDistance = 0.2f;
+        float anchorMinNormalDot = -2.0f;
+        float anchorHuber = 0.0f;              //!< scan units, 0 = off
+        //! overrides of the 2D landmark configuration for this registration (landmarksWeight, eyesWeight, innerLipWeight,
+        //! teethWeight), restored afterwards
+        std::map<std::string, float> landmarkConfiguration;
+        //! per landmark/curve weight factors in the loss for this registration (0 = not used), restored afterwards. The inner
+        //! lip constraints do not read them: they follow innerLipWeight of landmarkConfiguration.
+        std::map<std::string, float> landmarkFactors;
+        float landmarkHuberPixels = 0.0f;      //!< IRLS Huber on the 2D rows, 0 = off
+        bool liveRotationJacobian = false;
+        std::function<bool(const Eigen::Vector3f&, Eigen::Vector3f&, Eigen::Vector3f&)> closest;
+    };
+    void SetPoseConstraints(const PoseConstraints& constraints) { m_poseConstraints = constraints; }
+    void ClearPoseConstraints() { m_poseConstraints = PoseConstraints{}; }
+
     /**
      * PCA rig registration using the PCA rig model
      */
@@ -138,6 +164,7 @@ private:
                                             } };
 
     Configuration m_pcaRigFittingConfig = s_defaultPcaRigFittingConfig;
+    PoseConstraints m_poseConstraints;
 
     struct Private;
     TITAN_NAMESPACE::Pimpl<Private> m;

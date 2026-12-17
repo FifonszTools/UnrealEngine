@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <terse/archives/binary/InputArchive.h>
 #include <terse/archives/binary/OutputArchive.h>
 #include <trio/Stream.h>

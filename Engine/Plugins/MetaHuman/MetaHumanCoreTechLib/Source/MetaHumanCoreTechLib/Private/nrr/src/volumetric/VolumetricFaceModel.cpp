@@ -4,9 +4,9 @@
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/EigenSerialization.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/Math.h>
+#include <geo/EigenSerialization.h>
+#include <geo/ObjFileFormat.h>
 #include <nrr/volumetric/VolumetricFaceModel.h>
 
 #include <filesystem>

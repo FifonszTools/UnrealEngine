@@ -3,6 +3,7 @@
 
 #include <conformer/GeometryConstraints.h>
 
+#include <carbon/common/FiniteChecks.h>
 #include <carbon/geometry/AABBTree.h>
 #include <carbon/geometry/KdTree.h>
 #include <carbon/utils/TaskThreadPool.h>
@@ -11,7 +12,7 @@
 #include <nls/functions/PointPointConstraintFunction.h>
 #include <nls/functions/PointSurfaceConstraintFunction.h>
 #include <nls/geometry/MeshCorrespondenceSearch.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 #include <algorithm>
 
@@ -120,32 +121,25 @@ void GeometryConstraints<T>::SetTargetMesh(const std::shared_ptr<const Mesh<T>>&
     }
     if (m->targetMesh != targetMesh)
     {
+        // verify the target vertices and normals are valid before the mesh replaces the current one. Bit-based checks:
+        // titan's fast math folds std::isfinite to true on clang and gcc.
+        if (!AllFinite(targetMesh->Vertices()))
+        {
+            CARBON_CRITICAL("mesh contains vertices that are not finite numbers");
+        }
+        if (!AllFinite(targetMesh->VertexNormals()))
+        {
+            CARBON_CRITICAL("mesh contains normals that are not finite numbers");
+        }
+        if (targetMesh->VertexNormals().size() > 0 && targetMesh->VertexNormals().cwiseAbs().maxCoeff() > T(1.1))
+        {
+            CARBON_CRITICAL("mesh contains normals that are not unit length");
+        }
+
         m->targetMesh = targetMesh;
         ClearPreviousCorrespondences();
         m->aabbTree = std::make_shared<TITAN_NAMESPACE::AABBTree<T>>(m->targetMesh->Vertices().transpose(), m->targetMesh->Triangles().transpose());
         m->kdTree = std::make_shared<TITAN_NAMESPACE::KdTree<T>>(m->targetMesh->Vertices().transpose());
-
-        // verify the target vertices are valid
-        const T* vertexPtr = m->targetMesh->Vertices().data();
-        for (int i = 0; i < m->targetMesh->NumVertices() * 3; ++i)
-        {
-            if (!std::isfinite(vertexPtr[i]))
-            {
-                CARBON_CRITICAL("mesh contains vertices that are not finite numbers");
-            }
-        }
-        const T* normalPtr = m->targetMesh->VertexNormals().data();
-        for (int i = 0; i < m->targetMesh->NumVertices() * 3; ++i)
-        {
-            if (!std::isfinite(normalPtr[i]))
-            {
-                CARBON_CRITICAL("mesh contains normals that are not finite numbers");
-            }
-            if (std::abs(normalPtr[i]) > T(1.1))
-            {
-                CARBON_CRITICAL("mesh contains normals that are not finite numbers");
-            }
-        }
     }
 }
 

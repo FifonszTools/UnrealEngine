@@ -7,11 +7,11 @@
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
 #include <nls/solver/GaussNewtonSolver.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/VertexConstraints.h>
 #include <nls/geometry/VertexLaplacian.h>
 #include <nls/math/ParallelBLAS.h>
-#include <nls/math/PCG.h>
+#include <geo/PCG.h>
 
 #include <numeric>
 #include <vector>

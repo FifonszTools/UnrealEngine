@@ -4,7 +4,7 @@
 #pragma once
 
 #include <rig/EyelashConnectedVertices.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <carbon/io/JsonIO.h>
 
 namespace trio

@@ -5,7 +5,7 @@
 #include <carbon/Algorithm.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 #include "resourceloader/MetaHumanFileResourceLoader.h"
 
 #include <optional>

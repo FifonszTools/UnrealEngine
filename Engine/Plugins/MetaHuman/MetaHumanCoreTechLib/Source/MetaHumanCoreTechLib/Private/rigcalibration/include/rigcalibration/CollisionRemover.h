@@ -5,11 +5,11 @@
 
 #include <carbon/common/Pimpl.h>
 #include <carbon/utils/TaskThreadPool.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nrr/VertexWeights.h>
 
-#include <nls/math/Math.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Math.h>
+#include <geo/Configuration.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -39,6 +39,20 @@ struct CollisionRemoverParams
 
     int numIterations { 3 };
 
+    //! Self collisions only: vertices in both the source and the target mask are removed from the source mask.
+    //! Otherwise such a vertex can "collide" with its own neighbourhood through the triangles it shares.
+    //! If that would leave the source mask empty (source mask inside the target mask), both masks are kept and a warning is logged.
+    //! The masks are set up by CollisionRemover::SetupCollisionMeshes, so this takes effect only when passed to it
+    //! there (RemoveCollisions does not read it); ExpressionRefinement does so.
+    bool disjointSelfCollisionMasks { false };
+
+    //! Collisions are detected once per round (numIterations rounds) and held fixed while solving, so the Gauss-Newton
+    //! iterations of a round minimise one energy. Each round runs 2 Gauss-Newton iterations, so a solve runs
+    //! 2 * numIterations of them (numIterations without this option). Detections accumulate over the rounds, and a round
+    //! is kept only if it lowered that round's energy.
+    //! Otherwise collisions are re-detected in every evaluation and the result is kept only if the energy decreased.
+    bool fixedCollisionSets { false };
+
     //! @set the parameters from Titan Configuration structure
     void SetFromConfiguration(const Configuration& config);
 
@@ -62,7 +76,8 @@ public:
                               const std::string& deformableMeshName,
                               const std::vector<CollisionMetadata>& collisionData,
                               const std::map<std::string,
-                                  std::map<std::string, VertexWeights<T>>>& masks);
+                                  std::map<std::string, VertexWeights<T>>>& masks,
+                              bool disjointSelfCollisionMasks = false);
 
     Eigen::Matrix<T, 3, -1> RemoveCollisions(const CollisionRemoverParams<T>& solverParams) const;
 

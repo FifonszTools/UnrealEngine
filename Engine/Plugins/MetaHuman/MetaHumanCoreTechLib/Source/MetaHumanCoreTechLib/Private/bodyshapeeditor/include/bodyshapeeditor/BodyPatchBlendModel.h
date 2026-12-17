@@ -4,8 +4,8 @@
 #pragma once
 
 #include <carbon/common/Defs.h>
-#include <nls/math/Math.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Math.h>
+#include <geo/Mesh.h>
 
 #include <memory>
 #include <string>

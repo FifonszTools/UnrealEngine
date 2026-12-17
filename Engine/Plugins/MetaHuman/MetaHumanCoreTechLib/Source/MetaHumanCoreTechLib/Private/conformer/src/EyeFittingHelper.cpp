@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <conformer/EyeFittingHelper.h>
-#include <nls/geometry/GeometryHelpers.h>
+#include <geo/GeometryHelpers.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

@@ -8,10 +8,10 @@
 #include "carbon/utils/StringUtils.h"
 #include <carbon/utils/Timer.h>
 
-#include <nls/math/Math.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/serialization/BinarySerialization.h>
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/Math.h>
+#include <geo/Mesh.h>
+#include <nls/serialization/TrioBinarySerialization.h>
+#include <geo/EigenSerialization.h>
 #include <Eigen/Cholesky>
 
 #include <type_traits>
@@ -133,14 +133,6 @@ struct IdentityBlendModel<T, D>::Private
     Eigen::SparseMatrix<T> skinWeights; //!< mesh x joints skinning operator (column-major)
 
     bool buildSparseMatrix = true;
-
-    // Opt-in projection cache. See SetBuildProjectionCache(). When @c buildProjectionCache
-    // is true and the sparse matrix has been built, @c projectionFactor holds an
-    // @c Eigen::LLT factorization of @c (M^T M + projectionLambda*I), ready for
-    // O(NumParams^2) closed-form projection in ExpressionParametersFittingOptimization::ProjectPose.
-    bool buildProjectionCache = false;
-    T projectionLambda = T(1e-4);
-    std::unique_ptr<Eigen::LLT<Eigen::Matrix<T, -1, -1>>> projectionFactor;
 };
 
 
@@ -195,25 +187,6 @@ template <class T, int D>
 void IdentityBlendModel<T, D>::SetBuildSparseMatrix(bool build)
 {
     m->buildSparseMatrix = build;
-}
-
-template <class T, int D>
-void IdentityBlendModel<T, D>::SetBuildProjectionCache(bool build, T lambda)
-{
-    m->buildProjectionCache = build;
-    m->projectionLambda = lambda;
-}
-
-template <class T, int D>
-const Eigen::LLT<Eigen::Matrix<T, -1, -1>>* IdentityBlendModel<T, D>::CachedProjectionFactor() const
-{
-    return m->projectionFactor.get();
-}
-
-template <class T, int D>
-T IdentityBlendModel<T, D>::CachedProjectionLambda() const
-{
-    return m->projectionLambda;
 }
 
 template <class T, int D>
@@ -318,42 +291,6 @@ void IdentityBlendModel<T, D>::UpdateBlendModelMatrix()
 
     m->regionRanges = std::move(regionRanges);
     m->identityBlendModelMatrix = identityBlendModelMatrix;
-
-    // Opt-in projection cache. Computed once per model when the consumer set
-    // SetBuildProjectionCache(true, lambda) before this call. Used by
-    // ExpressionParametersFittingOptimization<T>::ProjectPose to take a
-    // O(NumParams^2) triangular-solve path instead of recomputing the sparse-sparse
-    // M^T*M and dense QR factor on every call. See the docstring on
-    // SetBuildProjectionCache for the motivation and memory cost.
-    if (m->buildProjectionCache && m->identityBlendModelMatrix)
-    {
-        const auto& M = *m->identityBlendModelMatrix;
-        const Eigen::SparseMatrix<T, Eigen::RowMajor> MtM_sparse = M.transpose() * M;
-        Eigen::Matrix<T, -1, -1> S(MtM_sparse);
-        // S = M^T M + lambda I. Adding lambda on the diagonal makes S strictly
-        // positive-definite (assuming lambda > 0), which is the precondition for LLT.
-        S.diagonal().array() += m->projectionLambda;
-        auto llt = std::make_unique<Eigen::LLT<Eigen::Matrix<T, -1, -1>>>(S);
-        if (llt->info() == Eigen::Success)
-        {
-            m->projectionFactor = std::move(llt);
-        }
-        else
-        {
-            // Cache stays empty; ProjectPose will silently fall back to the sparse path.
-            // (LLT failures should never happen for M^T M + lambda*I with lambda > 0,
-            // but log a warning if it ever does so we notice.)
-            LOG_WARNING("IdentityBlendModel: LLT factorization of (M^T M + lambda*I) "
-                        "failed (Eigen LLT info != Success) for a model with N={}; "
-                        "ProjectPose will fall back to the per-call sparse path.",
-                        static_cast<int>(S.rows()));
-            m->projectionFactor.reset();
-        }
-    }
-    else
-    {
-        m->projectionFactor.reset();
-    }
 }
 
 template <class T, int D>

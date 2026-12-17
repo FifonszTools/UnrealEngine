@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/geometry/Quaternion.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

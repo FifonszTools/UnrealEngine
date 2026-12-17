@@ -17,7 +17,7 @@
 //     distortion argument here.
 //   - The camera matrix is upper triangular with K(2,2) == 1: only K(0,0), K(0,1), K(0,2), K(1,1)
 //     and K(1,2) are read. That is the invariant Camera<T>::SetIntrinsics enforces, and the
-//     convention Camera<T>::Project projects under (nls/geometry/Camera.h). Note that Camera<T>
+//     convention Camera<T>::Project projects under (geo/Camera.h). Note that Camera<T>
 //     puts the image origin at the CORNER of the top-left pixel where OpenCV puts it at the centre,
 //     so a caller bridging the two owes a half-pixel shift.
 //   - This is plain least squares with NO outlier rejection -- there is no cv::solvePnPRansac
@@ -40,7 +40,7 @@
 // The instantiation set is explicitly instantiated for float and double at the bottom of PnP.cpp
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <limits>
 

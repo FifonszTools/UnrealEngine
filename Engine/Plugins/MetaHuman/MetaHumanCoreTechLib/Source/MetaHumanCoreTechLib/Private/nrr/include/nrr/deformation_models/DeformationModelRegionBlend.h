@@ -6,8 +6,8 @@
 #include <carbon/common/Pimpl.h>
 #include <nrr/deformation_models/DeformationModel.h>
 #include <nrr/RegionBlendModel.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
 
 #include <nls/BoundedVectorVariable.h>
 

@@ -6,9 +6,11 @@
 
 #include <nls/geometry/PnP.h>
 
+#include <carbon/common/FiniteChecks.h>
+
 #include <nls/geometry/AxisAngle.h>
 #include <nls/geometry/RotationManifold.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <algorithm>
 #include <cmath>
@@ -46,7 +48,7 @@ struct CameraIntrinsics
     bool Valid() const
     {
         const double tiny = std::numeric_limits<double>::epsilon();
-        return std::isfinite(fx) && std::isfinite(fy) && std::isfinite(skew) && std::isfinite(cx) && std::isfinite(cy)
+        return IsFinite(fx) && IsFinite(fy) && IsFinite(skew) && IsFinite(cx) && IsFinite(cy)
                && (std::abs(fx) > tiny) && (std::abs(fy) > tiny);
     }
 };
@@ -60,13 +62,14 @@ struct CameraIntrinsics
  * accumulated cost into a NaN that nothing later distinguishes from a large one: no LM step is ever
  * accepted, and RefinePose returns the seed pose reported as a successful solve with a NaN
  * reprojectionRMSE. The chirality test looks like it would catch a non-finite DEPTH, and under
- * /fp:precise it would, but these libs build with /fp:fast -- which lets the compiler assume NaN
- * does not arise -- so `!(pnt.z() > minDepth)` cannot be relied on to fire. std::isfinite, which
- * Eigen's allFinite() routes to here (EIGEN_USE_STD_FPCLASSIFY), classifies rather than compares and
- * is the one form that survives that float model.
+ * /fp:precise it would, but these libs build with fast math (/fp:fast, -ffast-math) -- which lets the
+ * compiler assume NaN does not arise -- so `!(pnt.z() > minDepth)` cannot be relied on to fire.
+ * MSVC's std::isfinite still classifies under /fp:fast, but clang's and gcc's -ffast-math fold it,
+ * and Eigen's allFinite() with it, to true. carbon's bit-based AllFinite (FiniteChecks.h) survives
+ * every float model.
  *
  * Rejecting is also what makes the two seed methods agree: EstimatePoseDLT already declined
- * non-finite input on its own `p.allFinite()`, EPnP did not.
+ * non-finite input on its own `AllFinite(p)` check, EPnP did not.
  *
  * @returns the correspondence count, or -1 if the inputs are unusable.
  */
@@ -81,7 +84,7 @@ int ValidateCorrespondences(const Eigen::Matrix<T, 3, -1>& objectPoints,
         return -1;
     }
     // O(n) against a solve that is already O(n) with far larger constants.
-    if (!objectPoints.allFinite() || !imagePoints.allFinite())
+    if (!AllFinite(objectPoints) || !AllFinite(imagePoints))
     {
         return -1;
     }
@@ -260,7 +263,7 @@ bool RefinePose(const Eigen::Matrix<T, 3, -1>& objectPoints,
             damped.diagonal() = damped.diagonal().cwiseMax(damping * diagonalFloor);
 
             const Eigen::Matrix<double, 6, 1> dx = damped.ldlt().solve(-current.Jtr);
-            if (!dx.allFinite())
+            if (!AllFinite(dx))
             {
                 damping *= 10.0;
                 continue;
@@ -435,7 +438,7 @@ bool EstimatePoseDLT(const Eigen::Matrix<T, 3, -1>& objectPoints,
     }
     // Ascending order, so column 0 is the smallest.
     const Eigen::Matrix<double, 12, 1> p = nullSpace.eigenvectors().col(0);
-    if (!p.allFinite())
+    if (!AllFinite(p))
     {
         return false;
     }
@@ -723,7 +726,7 @@ int EPnPCandidates(const Eigen::Matrix<T, 3, -1>& objectPoints,
             }
 
             const Eigen::Vector4d step = A.colPivHouseholderQr().solve(residual);
-            if (!step.allFinite())
+            if (!AllFinite(step))
             {
                 return;
             }
@@ -785,7 +788,7 @@ int EPnPCandidates(const Eigen::Matrix<T, 3, -1>& objectPoints,
     for (Eigen::Vector4d& betas : candidates)
     {
         PolishBetas(betas);
-        if (!betas.allFinite())
+        if (!AllFinite(betas))
         {
             continue;
         }
@@ -795,7 +798,7 @@ int EPnPCandidates(const Eigen::Matrix<T, 3, -1>& objectPoints,
             Eigen::Matrix3d R;
             Eigen::Vector3d t;
             PoseFromBetas(betas, bMirrored, R, t);
-            if (!R.allFinite() || !t.allFinite())
+            if (!AllFinite(R) || !AllFinite(t))
             {
                 continue;
             }
@@ -811,7 +814,7 @@ int EPnPCandidates(const Eigen::Matrix<T, 3, -1>& objectPoints,
             // sort below compares these scores, and a NaN comparator is not a strict weak ordering --
             // which is undefined behaviour rather than a bad ordering. Cheap to make impossible.
             const double rmse = std::sqrt(eval.sumSquares / static_cast<double>(num));
-            if (!std::isfinite(rmse))
+            if (!IsFinite(rmse))
             {
                 continue;
             }

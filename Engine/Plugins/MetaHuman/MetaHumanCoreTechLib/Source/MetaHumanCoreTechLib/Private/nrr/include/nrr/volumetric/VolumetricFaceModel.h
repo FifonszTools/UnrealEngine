@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <nls/geometry/BarycentricCoordinates.h>
 #include <nls/geometry/BarycentricEmbedding.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/TetMesh.h>
 #include <nrr/VertexWeights.h>
 

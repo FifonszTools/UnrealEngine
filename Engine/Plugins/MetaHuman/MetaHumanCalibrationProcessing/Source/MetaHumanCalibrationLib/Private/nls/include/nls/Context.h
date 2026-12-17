@@ -5,7 +5,7 @@
 
 #include <carbon/Common.h>
 #include <nls/Jacobian.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <map>
 #include <vector>

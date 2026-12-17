@@ -5,7 +5,7 @@
 
 #include <carbon/utils/TaskThreadPool.h>
 #include <nls/functions/GatherFunction.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <nls/geometry/Jacobians.h>
 
 #include <riglogic/RigLogic.h>

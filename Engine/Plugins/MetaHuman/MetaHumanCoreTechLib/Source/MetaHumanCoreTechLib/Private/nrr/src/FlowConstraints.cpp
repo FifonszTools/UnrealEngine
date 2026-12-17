@@ -5,6 +5,7 @@
 
 #include <nls/functions/GatherFunction.h>
 #include <nls/functions/PointPointConstraintFunction.h>
+#include <nls/geometry/DiffDataCameraProjection.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -55,7 +56,7 @@ Cost<T> FlowConstraints<T>::Evaluate(const DiffDataMatrix<T, 3, -1>& vertices,
             // only project the constrained vertices
             const DiffDataMatrix<T, 3, -1> constrainedVertices = GatherFunction<T>::template GatherColumns<3, -1, -1>(vertices,
                                                                                                                        flowConstraintsData->vertexIndices);
-            DiffDataMatrix<T, 2, -1> projectedVertices = flowConstraintsData->camera.Project(constrainedVertices, /*withExtrinsics=*/true);
+            DiffDataMatrix<T, 2, -1> projectedVertices = Project(flowConstraintsData->camera, constrainedVertices, /*withExtrinsics=*/true);
             DiffData<T> residual = PointPointConstraintFunction<T, 2>::Evaluate(projectedVertices,
                                                                                 flowConstraintsData->targetPositions,
                                                                                 flowConstraintsData->weights,

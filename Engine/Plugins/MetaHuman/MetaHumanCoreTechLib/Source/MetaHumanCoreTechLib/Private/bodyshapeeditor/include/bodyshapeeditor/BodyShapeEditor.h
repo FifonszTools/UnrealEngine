@@ -14,13 +14,13 @@
 #include <arrayview/StringView.h>
 #include <rig/BodyLogic.h>
 #include <rig/BodyGeometry.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 #include <rig/RigLogic.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/LodGeneration.h>
 #include <nrr/VertexWeights.h>
 #include <nrr/PatchBlendModel.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 #include <dna/Reader.h>
 #include <dna/Writer.h>
 
@@ -95,7 +95,8 @@ struct CameraView2D
 // also declared (unnamespaced) in BodyShapeEditorTarget.h.
 // (Both declarations resolve to the same typedef in TITAN_NAMESPACE.)
 
-template <class T> class Mesh;
+namespace geo { template <class T> class Mesh; }
+using geo::Mesh;
 template <class T> class LandmarkConstraints2D;
 template <class T> class RBFLogic;
 template <class T> class TwistSwingLogic;

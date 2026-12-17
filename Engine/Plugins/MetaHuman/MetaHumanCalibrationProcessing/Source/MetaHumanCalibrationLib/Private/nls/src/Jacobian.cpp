@@ -221,9 +221,14 @@ JacobianConstPtr<T> DenseJacobian<T>::Scale(T scale) const
 }
 
 template <class T>
-JacobianConstPtr<T> DenseJacobian<T>::RowGather(const Eigen::VectorX<int>&/*blockIndices*/, int /*blockSize*/) const
+JacobianConstPtr<T> DenseJacobian<T>::RowGather(const Eigen::VectorX<int>& blockIndices, int blockSize) const
 {
-    CARBON_CRITICAL("not implemented");
+    auto result = std::make_shared<DenseMatrixType>(int(blockIndices.size()) * blockSize, m_denseMatrix->cols());
+    for (int i = 0; i < int(blockIndices.size()); i++)
+    {
+        result->middleRows(i * blockSize, blockSize) = m_denseMatrix->middleRows(blockIndices[i] * blockSize, blockSize);
+    }
+    return std::make_shared<DenseJacobian<T>>(std::move(result), this->StartCol());
 }
 
 template <class T>

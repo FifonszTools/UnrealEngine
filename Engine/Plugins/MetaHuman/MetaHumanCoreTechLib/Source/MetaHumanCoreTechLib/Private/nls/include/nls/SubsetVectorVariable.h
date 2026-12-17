@@ -29,7 +29,7 @@ public:
     //! @param fullValue the complete value vector (OutputDimension). @param freeIndices the indices that
     //! are optimized (UpdateDimension); every other entry stays fixed at its @p fullValue.
     SubsetVectorVariable(const Vector<T>& fullValue, std::vector<int> freeIndices)
-        : Variable<T>(fullValue, (int)freeIndices.size())
+        : Variable<T>((int)fullValue.size(), (int)freeIndices.size())
         , m_freeIndices(std::move(freeIndices))
     {
         // Checked once here, not in Update()/CalculateLocalJacobianMatrix(): those run every solver
@@ -42,6 +42,8 @@ public:
                 CARBON_CRITICAL("SubsetVectorVariable: free index {} is outside [0, {})", index, (int)fullValue.size());
             }
         }
+        // Stored as is: the non-projecting overload does not call the virtual ProjectToManifold() from this constructor.
+        this->SetValue(fullValue);
     }
 
     const std::vector<int>& FreeIndices() const { return m_freeIndices; }

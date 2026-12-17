@@ -137,7 +137,7 @@ std::optional<CameraModel*> CameraModel::create(const char* camModelTag,
 
 void CameraModel::destructor::operator()(CameraModel* model) { delete model; }
 
-CARBON_SUPRESS_MS_WARNING(4324)
+CARBON_SUPPRESS_MS_WARNING(4324)
 
 struct CameraImpl : Camera
 {

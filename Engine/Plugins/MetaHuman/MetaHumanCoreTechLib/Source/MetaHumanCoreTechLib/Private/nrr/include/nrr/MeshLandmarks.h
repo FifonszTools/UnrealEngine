@@ -6,8 +6,8 @@
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 
 #include <map>
 #include <set>

@@ -54,6 +54,7 @@ public class MetaHumanCoreTechLib : ModuleRules
 			Path.Combine(ModuleDirectory, "Private/autorigging_pipeline/include"),
 			Path.Combine(ModuleDirectory, "Private/bodyshapeeditor/include"),
 			Path.Combine(ModuleDirectory, "Private/carbon/include"),
+			Path.Combine(ModuleDirectory, "Private/geometry/include"),
 			Path.Combine(ModuleDirectory, "Private/nls/include"),
 			Path.Combine(ModuleDirectory, "Private/nrr/include"),
 			Path.Combine(ModuleDirectory, "Private/rig/include"),

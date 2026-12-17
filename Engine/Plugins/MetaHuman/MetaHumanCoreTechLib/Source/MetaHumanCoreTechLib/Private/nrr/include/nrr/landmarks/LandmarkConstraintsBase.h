@@ -6,9 +6,9 @@
 #include <nls/Cost.h>
 #include <nls/DiffDataMatrix.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 #include <nls/geometry/VertexConstraints.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 #include <nrr/MeshLandmarks.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
@@ -114,12 +114,12 @@ public:
     //! Set parameters configuration
     void SetConfiguration(const Configuration& config);
 
+    //! @returns the user defined landmark or curve weight or 1.0 if not defined
+    T UserDefinedWeight(const std::string& landmarkOrCurveName) const;
+
 protected:
     //! @returns the MeshLandmarks structure that belongs to the mesh type
     const MeshLandmarks<T>* MeshLandmarksForType(MeshType type) const;
-
-    //! @returns the user defined landmark or curve weight or 1.0 if not defined
-    T UserDefinedWeight(const std::string& landmarkOrCurveName) const;
 
     //! @returns true if submesh {EyeLeft,EyeRight,Teeth} is provided with tracked landmarks or curves.
     virtual bool EvaluateMeshActivity(const MeshLandmarks<T>* meshLandmarksPtr) const = 0;

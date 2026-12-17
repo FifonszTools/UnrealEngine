@@ -9,7 +9,7 @@
 #include <carbon/common/Log.h>
 #include <carbon/utils/TaskThreadPoolUtils.h>
 #include <rig/RigGeometry.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 
 #include <numeric>
 #include <filesystem>

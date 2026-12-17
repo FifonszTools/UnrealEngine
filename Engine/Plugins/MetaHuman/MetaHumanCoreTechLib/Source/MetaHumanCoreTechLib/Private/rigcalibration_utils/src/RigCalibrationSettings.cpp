@@ -9,7 +9,7 @@
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/NpyFileFormat.h>
 #include <carbon/io/Utils.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 #include <resourceloader/MetaHumanFileResourceLoader.h>
 
 #include <filesystem>

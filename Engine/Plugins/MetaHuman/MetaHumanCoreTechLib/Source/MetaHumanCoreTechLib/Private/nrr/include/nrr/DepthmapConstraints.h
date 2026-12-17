@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 #include <nls/geometry/VertexConstraints.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

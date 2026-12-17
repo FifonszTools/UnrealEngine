@@ -4,8 +4,8 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Camera.h>
-#include <nls/math/Math.h>
+#include <geo/Camera.h>
+#include <geo/Math.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
 #include <nrr/landmarks/LandmarkInstance.h>
 

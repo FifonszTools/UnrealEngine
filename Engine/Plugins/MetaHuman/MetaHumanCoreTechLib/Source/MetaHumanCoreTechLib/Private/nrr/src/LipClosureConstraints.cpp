@@ -7,7 +7,7 @@
 #include <nls/functions/BarycentricCoordinatesFunction.h>
 #include <nls/functions/GatherFunction.h>
 #include <nls/functions/SubtractFunction.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/ConfigurationParameter.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

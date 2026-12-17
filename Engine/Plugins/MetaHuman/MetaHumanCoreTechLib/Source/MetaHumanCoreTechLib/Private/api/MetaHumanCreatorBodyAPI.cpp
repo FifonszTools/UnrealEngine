@@ -13,7 +13,7 @@
 #include <rig/RigGeometry.h>
 #include <rig/CombinedBodyJointLodMapping.h>
 #include <dna/BinaryStreamWriter.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 #include <nrr/MeshLandmarks.h>
 #include <nrr/PatchBlendModel.h>
 #include <nrr/VertexWeights.h>

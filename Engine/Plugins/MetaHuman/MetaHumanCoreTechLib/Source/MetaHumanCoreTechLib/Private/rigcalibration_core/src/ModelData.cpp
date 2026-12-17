@@ -4,8 +4,8 @@
 #include <rigcalibration/ModelData.h>
 
 #include <nrr/RigFitting.h>
-#include <nls/geometry/GeometryHelpers.h>
-#include <nls/serialization/BinarySerialization.h>
+#include <geo/GeometryHelpers.h>
+#include <nls/serialization/TrioBinarySerialization.h>
 
 #include <rig/Rig.h>
 #include <rig/RigUtils.h>
@@ -238,9 +238,7 @@ static void ReconstructDroppedBsRegions(
 
 std::shared_ptr<IdentityBlendModel<float, -1>> ConcatenateModels(const std::shared_ptr<IdentityBlendModel<float, -1>>& a,
                                                                  const std::shared_ptr<IdentityBlendModel<float, -1>>& b,
-                                                                 bool buildSparseMatrix = true,
-                                                                 bool buildProjectionCache = false,
-                                                                 float projectionLambda = 1e-4f)
+                                                                 bool buildSparseMatrix = true)
 {
     const int newModelDim = a->NumVertices() + b->NumVertices();
     const int numRegions = a->NumRegions();
@@ -287,11 +285,6 @@ std::shared_ptr<IdentityBlendModel<float, -1>> ConcatenateModels(const std::shar
         newRegionData[r] = std::move(concatenatedRegion);
     }
     auto outputModel = std::make_shared<IdentityBlendModel<float, -1>>();
-    // Opt-in projection cache must be requested before SetModel so that
-    // UpdateBlendModelMatrix builds the LLT factor in the same pass. No-op when
-    // buildProjectionCache is false; also no-op (cache stays empty) when
-    // buildSparseMatrix is false since the cache requires M to exist.
-    outputModel->SetBuildProjectionCache(buildProjectionCache, projectionLambda);
     outputModel->SetModel(std::move(newMean), std::move(newRegionData), buildSparseMatrix);
     return outputModel;
 }
@@ -400,6 +393,7 @@ struct ModelData::Private
     std::string skinningName;
     std::vector<std::string> expressionNames;
     std::string modelVersionIdentifier;
+    std::vector<int> modelMeshIds;
 
     std::map<std::string, std::pair<Eigen::VectorXf, Eigen::MatrixXf>> geneCodeMatrix;
     std::map<std::string, std::map<std::string, std::pair<int, int>>> geneCodeExprRanges;
@@ -468,12 +462,13 @@ void ModelData::Set(const std::map<std::string, std::shared_ptr<IdentityBlendMod
 }
 
 bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHandler, bool loadBlendshapes,
-                     bool buildSparseModelMatrix, bool buildProjectionCache, float projectionLambda)
+                     bool buildSparseModelMatrix)
 {
     std::vector<std::string> expressionNames = pcaDatabaseModelHandler.GetExpressionModelNames();
 
     m->modelVersionIdentifier = pcaDatabaseModelHandler.GetModelVersionIdentifer();
     m->correctiveModels = pcaDatabaseModelHandler.IsCorrectiveDatabase();
+    m->modelMeshIds = pcaDatabaseModelHandler.GetModelMeshIds();
 
     std::lock_guard<std::mutex> lock(m->mutex);
     m->cancelInitialization = true;
@@ -552,11 +547,6 @@ bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHa
         }
 
         m->models[modelName]->SetBuildSparseMatrix(buildSparseModelMatrix);
-        // Opt-in projection cache. No-op for callers that pass buildProjectionCache=false
-        // (the default). Builds an LLT(M^T M + lambda*I) factor inside SetModel during the
-        // parallel LoadModelBinary task below so the cost is hidden behind FFA's already
-        // long model-load phase. Used by ProjectPose (G1d ingestion + future G1b/G1c paths).
-        m->models[modelName]->SetBuildProjectionCache(buildProjectionCache, projectionLambda);
 
         m->initializationFutures.Add(m->taskThreadPool->AddTask(
             [&, modelName, modelPath]()
@@ -743,7 +733,7 @@ bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHa
             if (!modelPath.empty())
             {
                 m->initializationFutures.Add(m->taskThreadPool->AddTask(
-                    [&, modelName, modelPath, symConfigPtr, buildSparseModelMatrix, buildProjectionCache, projectionLambda]()
+                    [&, modelName, modelPath, symConfigPtr, buildSparseModelMatrix]()
                     {
                         if (m->cancelInitialization)
                         {
@@ -751,8 +741,6 @@ bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHa
                         }
                         auto blendshapeModel = std::make_shared<IdentityBlendModel<float, -1>>();
                         blendshapeModel->SetBuildSparseMatrix(buildSparseModelMatrix);
-                        // No projection cache on the intermediate blendshape model — only the
-                        // final concatenated joints+BS model is what ProjectPose sees.
 
                         if (!blendshapeModel->LoadModelBinary(modelPath))
                         {
@@ -767,12 +755,9 @@ bool ModelData::Load(const RigCalibrationDatabaseDescription& pcaDatabaseModelHa
                                                         *symRigGeo, buildSparseModelMatrix);
                         }
 
-                        // ConcatenateModels builds the LLT factor as part of its SetModel call
-                        // when buildProjectionCache=true. The combined model replaces the
-                        // joints-only model in m->models[modelName].
+                        // The combined model replaces the joints-only one in m->models[modelName].
                         m->models[modelName] = ConcatenateModels(m->models[modelName], blendshapeModel,
-                                                                 buildSparseModelMatrix,
-                                                                 buildProjectionCache, projectionLambda);
+                                                                 buildSparseModelMatrix);
                     }));
             }
         }
@@ -844,6 +829,15 @@ const std::string& ModelData::GetSkinningName() const
         CARBON_CRITICAL("RigCalibrationData not initialized");
     }
     return m->skinningName;
+}
+
+const std::vector<int>& ModelData::GetModelMeshIds() const
+{
+    if (!m->initializationFirstPhaseCompleted)
+    {
+        CARBON_CRITICAL("RigCalibrationData not initialized");
+    }
+    return m->modelMeshIds;
 }
 
 const std::string& ModelData::GetModelVersionIdentifier() const

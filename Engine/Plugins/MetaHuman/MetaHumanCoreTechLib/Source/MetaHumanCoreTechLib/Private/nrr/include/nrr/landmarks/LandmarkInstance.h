@@ -5,7 +5,7 @@
 
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
 
 #include <algorithm>

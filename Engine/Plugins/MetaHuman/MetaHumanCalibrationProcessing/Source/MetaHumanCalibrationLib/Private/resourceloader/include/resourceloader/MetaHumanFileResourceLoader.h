@@ -28,6 +28,9 @@ public:
 	/** Reads the json data based on static IResourceLoader implementation of ReadAllText override and returns json element */
     static TITAN_NAMESPACE::JsonElement GetJsonElementForFile(const std::string& InFilePath);
 
+	/** Reads the text of the file based on static IResourceLoader implementation of ReadAllText; throws when it cannot be read */
+	static std::string ReadTextFile(const std::string& InFilePath);
+
 	/** Appends the paths based on the corresponding implementation of static IResourceLoader */
 	static std::string GetResolvedPathForFile(const std::string& InBasePathUtf8, const std::string& InAppendPathUtf8);
 

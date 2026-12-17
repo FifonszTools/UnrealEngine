@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <robustfeaturematcher/RobustFeatureMatcherContext.h>
-#include <nls/serialization/MetaShapeSerialization.h>
-#include <nls/serialization/CameraSerialization.h>
+#include <geo/MetaShapeSerialization.h>
+#include <geo/CameraSerialization.h>
 #include <iostream>
 
 #include <calib/BeforeOpenCvHeaders.h>
@@ -11,7 +11,7 @@ CARBON_DISABLE_EIGEN_WARNINGS
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/core/eigen.hpp>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 #include <calib/AfterOpenCvHeaders.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

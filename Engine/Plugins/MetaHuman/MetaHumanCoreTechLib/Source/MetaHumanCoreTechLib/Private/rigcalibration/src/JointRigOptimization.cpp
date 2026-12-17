@@ -9,14 +9,14 @@
 #include <nls/solver/GaussNewtonSolver.h>
 #include <nls/functions/PointPointConstraintFunction.h>
 #include <nls/functions/SubtractFunction.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/TriangleBending.h>
 #include <nls/geometry/TriangleStrain.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <rig/JointRig.h>
 #include <rig/JointRigVariable.h>
 #include <nls/serialization/GeometrySerialization.h>
-#include <nls/serialization/MeshSerialization.h>
+#include <geo/MeshSerialization.h>
 #include <rig/serialization/JointRigSerialization.h>
 #include <carbon/io/JsonIO.h>
 

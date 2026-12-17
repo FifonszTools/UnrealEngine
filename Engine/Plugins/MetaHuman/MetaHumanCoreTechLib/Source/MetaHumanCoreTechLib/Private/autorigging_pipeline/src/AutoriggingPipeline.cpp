@@ -5,8 +5,8 @@
 
 #include <autoriggingpipeline/AutoriggingPipeline.h>
 
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 #include <nls/geometry/LodGeneration.h>
 #include <nrr/AssetGeneration.h>
 #include <nrr/VertexWeights.h>
@@ -28,6 +28,7 @@
 #include <rig/Rig.h>
 #include <rig/RigUtils.h>
 
+#include <carbon/common/FiniteChecks.h>
 #include <carbon/common/Log.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <carbon/utils/Timer.h>
@@ -199,6 +200,12 @@ struct AutoriggingPipeline::Private
     //! pipeline's configuration. See AutoriggingPipeline::GetLastExpressionParameters.
     mutable std::map<std::string, Eigen::VectorXf> lastExpressionParameters;
 
+    //! The identity the most recent Solve() solved for and the regularization it used, recorded for
+    //! the same reason and with the same mutability as lastExpressionParameters.
+    //! See AutoriggingPipeline::GetLastNeutralGeneCode and GetLastIdentityRegularization.
+    mutable Eigen::VectorXf lastNeutralGeneCode;
+    mutable float lastIdentityRegularization{ 0.0f };
+
     std::shared_ptr<TaskThreadPool> taskThreadPool;
 
     void Load(const RigCalibrationDatabaseDescription& databaseDescription,
@@ -207,9 +214,7 @@ struct AutoriggingPipeline::Private
               const HighFrequencyDatabaseDescription& highFrequencyDescription,
               bool withBlendshapes,
               int numThreads,
-              bool buildSparseModelMatrix,
-              bool buildProjectionCache,
-              float projectionLambda);
+              bool buildSparseModelMatrix);
 };
 
 void AutoriggingPipeline::Private::Load(const RigCalibrationDatabaseDescription& databaseDescription,
@@ -218,9 +223,7 @@ void AutoriggingPipeline::Private::Load(const RigCalibrationDatabaseDescription&
                                         const HighFrequencyDatabaseDescription& highFrequencyDescription,
                                         bool blendshapes,
                                         int numThreads,
-                                        bool buildSparseModelMatrix,
-                                        bool buildProjectionCache,
-                                        float projectionLambda)
+                                        bool buildSparseModelMatrix)
 {
     withBlendshapes = blendshapes;
     taskThreadPool = TaskThreadPool::GlobalInstance(true, numThreads);
@@ -291,12 +294,9 @@ void AutoriggingPipeline::Private::Load(const RigCalibrationDatabaseDescription&
     // The autorigging pipeline itself only calls Evaluate(Vector), which doesn't need
     // the sparse model matrix — skipping it saves ~60% of per-model memory. Refinement
     // creates temporary copies that build their own sparse matrices as needed.
-    // FFA's RigState opts in to both the sparse matrix and the projection cache via
-    // RigState::Setup -> AutoriggingPipeline::Init. The sparse matrix lets G1d's
-    // ProjectPose skip the dense-A path; the projection cache lets it skip the
-    // sparse-sparse M^T*M step per call (~150x speedup, ~7 GB persistent RAM).
-    modelData->Load(databaseDescription, withBlendshapes, buildSparseModelMatrix,
-                    buildProjectionCache, projectionLambda);
+    // FFA's RigState opts in to the sparse matrix via RigState::Setup, because the
+    // geometric ingestion fit runs on the DiffData path, which needs it.
+    modelData->Load(databaseDescription, withBlendshapes, buildSparseModelMatrix);
 
     const auto neckExclusionMaskPath = autoriggingSettings.NeckExclusionMaskPath();
     if (!neckExclusionMaskPath.empty())
@@ -334,12 +334,10 @@ bool AutoriggingPipeline::Init(const RigCalibrationDatabaseDescription& database
                                const HighFrequencyDatabaseDescription& highFrequencyDescription,
                                bool blendshapes,
                                int numThreads,
-                               bool buildSparseModelMatrix,
-                               bool buildProjectionCache,
-                               float projectionLambda)
+                               bool buildSparseModelMatrix)
 {
     m->Load(databaseDescription, autoriggingSettings, refinementConfigFile, highFrequencyDescription,
-            blendshapes, numThreads, buildSparseModelMatrix, buildProjectionCache, projectionLambda);
+            blendshapes, numThreads, buildSparseModelMatrix);
 
     return true;
 }
@@ -350,9 +348,7 @@ bool AutoriggingPipeline::Init(const std::string& databaseDescriptionFile,
                                const std::string& highFrequencyDescFile,
                                bool blendshapes,
                                int numThreads,
-                               bool buildSparseModelMatrix,
-                               bool buildProjectionCache,
-                               float projectionLambda)
+                               bool buildSparseModelMatrix)
 {
     RigCalibrationDatabaseDescription databaseDescription;
     AutoriggingSettings autoriggingSettings;
@@ -385,7 +381,7 @@ bool AutoriggingPipeline::Init(const std::string& databaseDescriptionFile,
     }
 
     m->Load(databaseDescription, autoriggingSettings, refinementConfig, highFrequencyDescription,
-            blendshapes, numThreads, buildSparseModelMatrix, buildProjectionCache, projectionLambda);
+            blendshapes, numThreads, buildSparseModelMatrix);
 
     return true;
 }
@@ -405,6 +401,29 @@ int AutoriggingPipeline::NumHighFrequencyDnas() const
 const std::map<std::string, Eigen::VectorXf>& AutoriggingPipeline::GetLastExpressionParameters() const
 {
     return m->lastExpressionParameters;
+}
+
+const Eigen::VectorXf& AutoriggingPipeline::GetLastNeutralGeneCode() const
+{
+    return m->lastNeutralGeneCode;
+}
+
+float AutoriggingPipeline::GetLastIdentityRegularization() const
+{
+    return m->lastIdentityRegularization;
+}
+
+PcaParameterBlock AutoriggingPipeline::GetLastAutorigPcaBlock() const
+{
+    PcaParameterBlock block;
+    block.source = PcaParameterSource::AutorigNeutral;
+    block.geneCode = m->lastNeutralGeneCode;
+    block.identityLambda = m->lastIdentityRegularization;
+    if (m->modelData)
+    {
+        block.versionIdentifier = m->modelData->GetModelVersionIdentifier();
+    }
+    return block;
 }
 
 const std::map<std::string, Eigen::VectorXf> ExtractSkinningParameters(const std::map<std::string, SkinningRegionData>& skinningModel,
@@ -523,10 +542,6 @@ static Affine<float, 3, 3> KeepUpAxis(const Affine<float, 3, 3>& modelToTarget, 
     result.SetTranslation(toModelUp * modelToTarget.Translation());
     return result;
 }
-
-//! whether @p value is finite, from its exponent bits: std::isfinite (and Eigen's allFinite) fold to true with
-//! -ffast-math, which Carbon gives everything that links it with gcc and clang
-static bool IsFiniteFloat(float value) { return (std::bit_cast<std::uint32_t>(value) & 0x7f800000u) != 0x7f800000u; }
 
 //! The largest turn (in degrees) of the result from the archetype that "data_archetype_up" accepts. Keeping the archetype's
 //! joint orients changes partial weights and combinations of expressions more the larger the turn; on the autorigging test
@@ -779,7 +794,8 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
                                                              bool refinement,
                                                              bool rbf,
                                                              const std::optional<std::pair<float, Affine<float, 3, 3>>>& maybeModelToTarget,
-                                                             const std::optional<Eigen::Matrix<float, 3, -1>>& maybeFixedJointPositions) const
+                                                             const std::optional<Eigen::Matrix<float, 3, -1>>& maybeFixedJointPositions,
+                                                             const std::optional<std::string>& maybeSuppliedModelVersion) const
 {
     const int rigId = rbf ? 0 : 1;
 
@@ -822,7 +838,7 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
     std::optional<std::pair<float, Affine<float, 3, 3>>> fixedJointsReferenceToTarget;
 
     // the result transforms divide by the scale
-    if (maybeModelToTarget.has_value() && !((maybeModelToTarget->first > 0) && IsFiniteFloat(maybeModelToTarget->first)))
+    if (maybeModelToTarget.has_value() && !(IsFinite(maybeModelToTarget->first) && (maybeModelToTarget->first > 0)))
     {
         CARBON_CRITICAL("the model to target scale must be positive and finite, not {}", maybeModelToTarget->first);
     }
@@ -860,7 +876,35 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
     std::map<std::string, Eigen::Matrix<float, 3, -1>> modelVertices, tgtVertices;
     Eigen::Matrix<float, 3, -1> bindPose;
 
-    if (maybeBindPose.has_value() && maybeParamsVector.has_value())
+    // The authority for "did the caller's neutral survive", used here and at every later site that
+    // used to ask maybeBindPose/maybeParamsVector directly. Those four sites decide fixed body
+    // joints, surface joints and region affiliation, so leaving them on the raw optionals would make
+    // a discarded neutral still steer the rest of the run.
+    bool useSuppliedNeutral = maybeBindPose.has_value() && maybeParamsVector.has_value();
+
+    if (useSuppliedNeutral)
+    {
+        const std::string& databaseModelVersion = m->modelData->GetModelVersionIdentifier();
+        if (!maybeSuppliedModelVersion.has_value())
+        {
+            LOG_INFO("supplied bind pose and PCA parameters are used without a version check: the caller "
+                     "stated no model version. The loaded PCA database is '{}'.", databaseModelVersion);
+        }
+        else if (maybeSuppliedModelVersion.value() != databaseModelVersion)
+        {
+            // Falling through to the neutral fit changes more than the neutral. This branch leaves
+            // transformToTarget at identity and takes the scale from the caller; the fitted branch
+            // takes both from the fit, gated on GetResultCoordinateSpace(), and moves the targets
+            // into model space. The warning says so because that difference reaches the output DNA.
+            LOG_WARNING("supplied bind pose and PCA parameters were built against model version '{}' but the "
+                        "loaded PCA database is '{}'; discarding them and fitting the neutral from the target "
+                        "meshes instead. The output coordinate frame may differ as a result.",
+                        maybeSuppliedModelVersion.value(), databaseModelVersion);
+            useSuppliedNeutral = false;
+        }
+    }
+
+    if (useSuppliedNeutral)
     {
         state.DeserializeFromVector(maybeParamsVector.value());
 
@@ -874,7 +918,7 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
         if (maybeToTargetScale.has_value())
         {
             // only the warm start uses the scale (a cold start fits its own), so only it rejects one it cannot divide by
-            if (!((*maybeToTargetScale > 0) && IsFiniteFloat(*maybeToTargetScale)))
+            if (!(IsFinite(*maybeToTargetScale) && (*maybeToTargetScale > 0)))
             {
                 CARBON_CRITICAL("the target scale must be positive and finite, not {}", *maybeToTargetScale);
             }
@@ -885,13 +929,6 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
         {
             tgtVertices[name] = (1.0f / scaleToTarget) * mesh.Vertices();
         }
-
-        // if (targets.GetModelVersionIdentifier() != m->modelData->GetModelVersionIdentifier())
-        // {
-        // CARBON_CRITICAL("Model version mismatch: Targets built with {} and PCA database is {}",
-        // targets.GetModelVersionIdentifier(),
-        // m->modelData->GetModelVersionIdentifier());
-        // }
 
         bindPose = (1.0f / scaleToTarget) * maybeBindPose.value();
 
@@ -1064,13 +1101,15 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
     // GetLastExpressionParameters() hands this to rig calibration so ingestion can use the
     // autorig's own identity instead of re-deriving it. See the getter's documentation.
     m->lastExpressionParameters = expressionAndSkinningModeParameters;
+    m->lastNeutralGeneCode = neutralModeParameters.at(m->modelData->GetNeutralName());
+    m->lastIdentityRegularization = m->rigCalibrationParams->regularization;
 
     auto fittedExpressions = std::make_shared<std::vector<std::string>>();
     memoryDnaWriter->setFrom(m->dnaReader[rigId].get());
     rigutils::SetLatestFileFormatVersion(memoryDnaWriter.get());
 
     std::vector<std::string> inactiveJoints;
-    if ((m->settings->GetResultCoordinateSpace() == AutoriggingResultCoordinates::DATA_WITH_FIXED_BODY_JOINTS) && !maybeBindPose.has_value())
+        if ((m->settings->GetResultCoordinateSpace() == AutoriggingResultCoordinates::DATA_WITH_FIXED_BODY_JOINTS) && !useSuppliedNeutral)
     {
         inactiveJoints = m->settings->GetInactiveJoints();
     }
@@ -1128,7 +1167,7 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
             memoryDnaReader->read();
         }
     }
-    if ((m->settings->GetComplexity() == AutoriggingComplexity::FULL) && !maybeBindPose.has_value())
+    if ((m->settings->GetComplexity() == AutoriggingComplexity::FULL) && !useSuppliedNeutral)
     {
         if (m->settings->GetSurfaceJointsConfigPath().empty())
         {
@@ -1230,7 +1269,7 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
                          m->rdfReader[rigId].get(),
                          m->taskThreadPool);
 
-    if ((m->neutralFittingParams->modelFitOptimizeScale || maybeParamsVector.has_value()) && !m->settings->GetRegionAffiliationFilePath().empty())
+    if ((m->neutralFittingParams->modelFitOptimizeScale || useSuppliedNeutral) && !m->settings->GetRegionAffiliationFilePath().empty())
     {
         const std::string& rafPath = m->settings->GetRegionAffiliationFilePath();
         auto rafStream = FMetaHumanFileResourceLoader::GetBoundedIOStreamFromFile(rafPath);
@@ -1346,7 +1385,9 @@ pma::ScopedPtr<dna::MemoryStream> AutoriggingPipeline::Solve(const std::map<std:
     // whether a transform with a rotation placed any joint of the result (compared exactly as DnaOperations::Transform does)
     bool jointsTurned = (transformToTarget.Linear() != Eigen::Matrix3f::Identity());
 
-    if ((m->settings->GetResultCoordinateSpace() == AutoriggingResultCoordinates::DATA_WITH_FIXED_BODY_JOINTS) && !maybeBindPose.has_value())
+    // !useSuppliedNeutral rather than !maybeBindPose.has_value(): a supplied bind pose whose model version does not
+    // match the database is discarded and the neutral fitted instead, and this branch has to follow that decision.
+    if ((m->settings->GetResultCoordinateSpace() == AutoriggingResultCoordinates::DATA_WITH_FIXED_BODY_JOINTS) && !useSuppliedNeutral)
     {
         // the archetype's
         fixJointsFromReference(m->dnaReader[rigId].get());

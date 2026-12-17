@@ -11,7 +11,7 @@
 #include <nls/geometry/AffineVariable.h>
 #include <nls/geometry/QuaternionAverage.h>
 #include <nls/geometry/QuaternionVariable.h>
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/EigenSerialization.h>
 #include <nrr/LinearVertexModel.h>
 #include <nls/geometry/QRigidMotion.h>
 
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <vector>
 #include <filesystem>
+#include <limits>
 
 
 #ifdef _MSC_VER
@@ -932,29 +933,61 @@ DiffDataMatrix<T, 3, -1> PatchBlendModel<T>::EvaluateVertices(OptimizationState&
     if (values.HasJacobian())
     {
         SparseMatrixPtr<T> smat = std::make_shared<SparseMatrix<T>>(3 * NumVertices(), values.Jacobian().Cols());
-        smat->reserve(state.numNonZerosVertexJacobian);
         const int startCol = values.Jacobian().StartCol();
 
+        // Row 3 * vID + k lists, per blend entry of the vertex, the region's mode columns, valued weight * mode. The
+        // row sizes are known up front, so the rows are written in parallel.
+        int* outer = smat->outerIndexPtr();
+        int64_t numNonZeros = 0;
         for (int vID = 0; vID < NumVertices(); ++vID)
         {
+            int64_t vertexNonZeros = 0;
+            for (const auto& [regionIndex, regionVID, weight] : m_globalBlendMatrix[vID])
+            {
+                vertexNonZeros += int64_t(state.transformedRegionModels[regionIndex].MutableModes().cols());
+            }
             for (int k = 0; k < 3; ++k)
             {
-                smat->startVec(3 * vID + k);
-                for (const auto& [regionIndex, regionVID, weight] : m_globalBlendMatrix[vID])
-                {
-                    const int offset = state.regionVariableOffsets[regionIndex];
-                    for (Eigen::Index c = 0; c < state.transformedRegionModels[regionIndex].MutableModes().cols(); ++c)
-                    {
-                        smat->insertBackByOuterInner(3 * vID + k,
-                                                     startCol + offset + c) = weight *
-                            state.transformedRegionModels[regionIndex].MutableModes()(3 * regionVID + k, c);
-                    }
-                }
+                outer[3 * vID + k] = int(numNonZeros);
+                numNonZeros += vertexNonZeros;
             }
         }
-        smat->finalize();
-        state.numNonZerosVertexJacobian = int(smat->nonZeros());
-
+        if (numNonZeros > int64_t(std::numeric_limits<int>::max()))
+        {
+            CARBON_CRITICAL("PatchBlendModel vertex Jacobian: {} non-zeros exceed the range of the sparse storage index", numNonZeros);
+        }
+        outer[3 * NumVertices()] = int(numNonZeros);
+        smat->resizeNonZeros(Eigen::Index(numNonZeros));
+        int* inner = smat->innerIndexPtr();
+        T* jacobianValues = smat->valuePtr();
+        auto fillVertices = [&](int start, int end)
+            {
+                for (int vID = start; vID < end; ++vID)
+                {
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        int64_t position = outer[3 * vID + k];
+                        for (const auto& [regionIndex, regionVID, weight] : m_globalBlendMatrix[vID])
+                        {
+                            const int offset = state.regionVariableOffsets[regionIndex];
+                            const auto& modes = state.transformedRegionModels[regionIndex].MutableModes();
+                            for (Eigen::Index c = 0; c < modes.cols(); ++c, ++position)
+                            {
+                                inner[position] = int(startCol + offset + c);
+                                jacobianValues[position] = weight * modes(3 * regionVID + k, c);
+                            }
+                        }
+                    }
+                }
+            };
+        if (m_threadPool)
+        {
+            m_threadPool->ParallelForRange(NumVertices(), 512, fillVertices);
+        }
+        else
+        {
+            fillVertices(0, NumVertices());
+        }
         jacobian = std::make_shared<SparseJacobian<T>>(smat, startCol);
     }
 
@@ -1034,47 +1067,90 @@ DiffData<T> PatchBlendModel<T>::EvaluatePatchSmoothness(OptimizationState& state
     if (values.HasJacobian())
     {
         SparseMatrixPtr<T> smat = std::make_shared<SparseMatrix<T>>(regCostsVec.size(), values.Jacobian().Cols());
-        smat->reserve(state.numNonZerosSmoothnessJacobian);
         const int startCol = values.Jacobian().StartCol();
 
+        // Per vertex and pair of its blend entries, three rows (x, y, z), each listing the first region's mode
+        // columns, then the second region's, negated. The row sizes are known up front, so the rows are written in
+        // parallel over the vertices.
+        std::vector<int> vertexFirstRow(static_cast<size_t>(NumVertices()) + 1, 0);
+        int* outer = smat->outerIndexPtr();
+        int64_t numNonZeros = 0;
         int rowIndex = 0;
         for (int vID = 0; vID < NumVertices(); ++vID)
         {
-            for (size_t j1 = 0; j1 < m_globalBlendMatrix[vID].size(); ++j1)
+            vertexFirstRow[static_cast<size_t>(vID)] = rowIndex;
+            const auto& blendEntries = m_globalBlendMatrix[vID];
+            for (size_t j1 = 0; j1 < blendEntries.size(); ++j1)
             {
-                for (size_t j2 = j1 + 1; j2 < m_globalBlendMatrix[vID].size(); ++j2)
+                for (size_t j2 = j1 + 1; j2 < blendEntries.size(); ++j2)
                 {
-                    const int regionIndex1 = std::get<0>(m_globalBlendMatrix[vID][j1]);
-                    const int regionVID1 = std::get<1>(m_globalBlendMatrix[vID][j1]);
-                    const int regionIndex2 = std::get<0>(m_globalBlendMatrix[vID][j2]);
-                    const int regionVID2 = std::get<1>(m_globalBlendMatrix[vID][j2]);
-                    const int offset1 = state.regionVariableOffsets[regionIndex1];
-                    const int offset2 = state.regionVariableOffsets[regionIndex2];
+                    const int64_t rowNonZeros =
+                        int64_t(state.transformedRegionModels[std::get<0>(blendEntries[j1])].MutableModes().cols())
+                        + int64_t(state.transformedRegionModels[std::get<0>(blendEntries[j2])].MutableModes().cols());
                     for (int k = 0; k < 3; ++k)
                     {
-                        smat->startVec(rowIndex + k);
-                        for (Eigen::Index c = 0; c < state.transformedRegionModels[regionIndex1].MutableModes().cols(); ++c)
-                        {
-                            smat->insertBackByOuterInner(rowIndex + k,
-                                                         startCol + offset1 +
-                                                         c) =
-                                state.transformedRegionModels[regionIndex1].MutableModes()(3 * regionVID1 + k, c);
-                        }
-                        for (Eigen::Index c = 0; c < state.transformedRegionModels[regionIndex2].MutableModes().cols(); ++c)
-                        {
-                            smat->insertBackByOuterInner(rowIndex + k,
-                                                         startCol + offset2 +
-                                                         c) =
-                                -state.transformedRegionModels[regionIndex2].MutableModes()(3 * regionVID2 + k, c);
-                        }
+                        outer[rowIndex + k] = int(numNonZeros);
+                        numNonZeros += rowNonZeros;
                     }
                     rowIndex += 3;
                 }
             }
         }
-        smat->finalize();
+        vertexFirstRow[static_cast<size_t>(NumVertices())] = rowIndex;
+        if (numNonZeros > int64_t(std::numeric_limits<int>::max()))
+        {
+            CARBON_CRITICAL("PatchBlendModel smoothness Jacobian: {} non-zeros exceed the range of the sparse storage index", numNonZeros);
+        }
+        outer[rowIndex] = int(numNonZeros);
+        smat->resizeNonZeros(Eigen::Index(numNonZeros));
+        int* inner = smat->innerIndexPtr();
+        T* jacobianValues = smat->valuePtr();
+        auto fillVertices = [&](int start, int end)
+            {
+                for (int vID = start; vID < end; ++vID)
+                {
+                    const auto& blendEntries = m_globalBlendMatrix[vID];
+                    int row = vertexFirstRow[static_cast<size_t>(vID)];
+                    for (size_t j1 = 0; j1 < blendEntries.size(); ++j1)
+                    {
+                        for (size_t j2 = j1 + 1; j2 < blendEntries.size(); ++j2)
+                        {
+                            const int regionIndex1 = std::get<0>(blendEntries[j1]);
+                            const int regionVID1 = std::get<1>(blendEntries[j1]);
+                            const int regionIndex2 = std::get<0>(blendEntries[j2]);
+                            const int regionVID2 = std::get<1>(blendEntries[j2]);
+                            const int offset1 = state.regionVariableOffsets[regionIndex1];
+                            const int offset2 = state.regionVariableOffsets[regionIndex2];
+                            const auto& modes1 = state.transformedRegionModels[regionIndex1].MutableModes();
+                            const auto& modes2 = state.transformedRegionModels[regionIndex2].MutableModes();
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                int64_t position = outer[row + k];
+                                for (Eigen::Index c = 0; c < modes1.cols(); ++c, ++position)
+                                {
+                                    inner[position] = int(startCol + offset1 + c);
+                                    jacobianValues[position] = modes1(3 * regionVID1 + k, c);
+                                }
+                                for (Eigen::Index c = 0; c < modes2.cols(); ++c, ++position)
+                                {
+                                    inner[position] = int(startCol + offset2 + c);
+                                    jacobianValues[position] = -modes2(3 * regionVID2 + k, c);
+                                }
+                            }
+                            row += 3;
+                        }
+                    }
+                }
+            };
+        if (m_threadPool)
+        {
+            m_threadPool->ParallelForRange(NumVertices(), 512, fillVertices);
+        }
+        else
+        {
+            fillVertices(0, NumVertices());
+        }
 
-        state.numNonZerosSmoothnessJacobian = int(smat->nonZeros());
         patchJacobian = std::make_shared<SparseJacobian<T>>(smat, startCol);
     }
 
@@ -1489,14 +1565,30 @@ void PatchBlendModel<T>::UpdateRegionModels(OptimizationState& state, bool withM
                     const auto& srcModes = m_regionModels[k].Modes(rt::LinearVertexModel<T>::EvaluationMode::STATIC);
                     auto& dstModes = state.transformedRegionModels[k].MutableModes();
                     const Eigen::Matrix<T, 3, 3> scaledR = scale * R;
-                    Eigen::VectorX<T> mode(3 * numRegionVertices);
-                    Eigen::Matrix<T, 3, -1> scaledRotatedMode(3, numRegionVertices);
-                    for (int j = 0; j < numPcaModes; ++j)
+                    auto rotateModes = [&](int modeStart, int modeEnd)
+                        {
+                            Eigen::VectorX<T> mode(3 * numRegionVertices);
+                            Eigen::Matrix<T, 3, -1> scaledRotatedMode(3, numRegionVertices);
+                            for (int j = modeStart; j < modeEnd; ++j)
+                            {
+                                mode = srcModes.col(j);
+                                scaledRotatedMode.noalias() =
+                                    scaledR * Eigen::Map<const Eigen::Matrix<T, 3, -1>>(mode.data(), 3, numRegionVertices);
+                                dstModes.col(j).noalias() = scaledRotatedMode.reshaped();
+                            }
+                        };
+                    // Each mode is rotated on its own, so a large region splits its modes across the pool. Chunks of
+                    // 16 modes keep the threads off each other's cache lines of the row-major modes.
+                    constexpr int ModesPerChunk = 16;
+                    constexpr int64_t MinParallelModeValues = 1 << 18;
+                    if (m_threadPool && (numPcaModes > ModesPerChunk)
+                        && (int64_t(numPcaModes) * int64_t(numRegionVertices) * 3 >= MinParallelModeValues))
                     {
-                        mode = srcModes.col(j);
-                        scaledRotatedMode.noalias() =
-                            scaledR * Eigen::Map<const Eigen::Matrix<T, 3, -1>>(mode.data(), 3, numRegionVertices);
-                        dstModes.col(j).noalias() = scaledRotatedMode.reshaped();
+                        m_threadPool->ParallelForRange(numPcaModes, ModesPerChunk, rotateModes);
+                    }
+                    else
+                    {
+                        rotateModes(0, numPcaModes);
                     }
                 }
             }

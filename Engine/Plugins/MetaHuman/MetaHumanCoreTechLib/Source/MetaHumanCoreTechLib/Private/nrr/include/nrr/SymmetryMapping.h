@@ -6,8 +6,8 @@
 #include <carbon/Common.h>
 #include <carbon/io/JsonIO.h>
 #include <carbon/io/Utils.h>
-#include <nls/math/Math.h>
-#include <nls/serialization/EigenSerialization.h>
+#include <geo/Math.h>
+#include <geo/EigenSerialization.h>
 
 #include <string>
 

@@ -7,7 +7,7 @@
 
 #include <nrr/landmarks/LandmarkInstance.h>
 #include <nls/geometry/DepthmapData.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 using namespace TITAN_NAMESPACE;
 

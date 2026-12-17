@@ -6,8 +6,9 @@
 #include <carbon/common/Pimpl.h>
 #include <pma/ScopedPtr.h>
 #include <trio/streams/MemoryStream.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
+#include <rigcalibration/PcaParameterBlock.h>
 
 #include <Eigen/Dense>
 #include <map>
@@ -53,25 +54,10 @@ public:
      *      pipeline itself only calls @c Evaluate(Vector) and is happy with that.
      *
      *      Consumers that subsequently call DiffData / @c ModelMatrix() on the loaded
-     *      models — e.g. FFA's @c RigState during G1d expression-state ingestion, which
-     *      needs the sparse matrix to do a sparse-aware closed-form PCA projection —
-     *      must pass true to opt in. The cost is ~5-10 GB of permanently-held sparse
-     *      data on a typical MetaHuman database; the benefit is that the per-call
-     *      projection avoids materializing the dense (3*NumVerts) x NumParameters basis,
-     *      which on a 128-core machine peaks at >100 GB.
-     *
-     * @param buildProjectionCache
-     *      When true, each expression model precomputes a Cholesky factor of
-     *      @c (M^T M + projectionLambda * I) at load time. This makes per-call
-     *      projection via @c ExpressionParametersFittingOptimization::ProjectPose
-     *      roughly 150x faster (~20 s/model → ~few ms/model on the test FFA DB) at
-     *      the cost of ~18 MB/model persistent RAM (~7 GB for a typical 400-model
-     *      database). Requires @c buildSparseModelMatrix == true (no-op otherwise).
-     *
-     * @param projectionLambda
-     *      L2 regularization weight baked into the projection-cache factor. Must
-     *      match the @c regularization that @c ProjectPose callers pass; a mismatch
-     *      silently falls back to the slow path.
+     *      models — e.g. FFA's @c RigState, whose expression-state ingestion fits in mesh
+     *      space and so runs on the DiffData path — must pass true to opt in. The cost is
+     *      ~5-10 GB of permanently-held sparse data on a typical MetaHuman database, and
+     *      without it the fit has no path to run on at all.
      */
     bool Init(const std::string &databaseDescriptionFile,
               const std::string &settingsFile,
@@ -79,9 +65,7 @@ public:
               const std::string &highFrequencyDescFile,
               bool blendshapes,
               int numThreads = -1,
-              bool buildSparseModelMatrix = false,
-              bool buildProjectionCache = false,
-              float projectionLambda = 1e-4f);
+              bool buildSparseModelMatrix = false);
 
     bool Init(const RigCalibrationDatabaseDescription& databaseDescription,
               const AutoriggingSettings &autoriggingSettings,
@@ -89,9 +73,7 @@ public:
               const HighFrequencyDatabaseDescription& highFrequencyDescription,
               bool blendshapes,
               int numThreads = -1,
-              bool buildSparseModelMatrix = false,
-              bool buildProjectionCache = false,
-              float projectionLambda = 1e-4f);
+              bool buildSparseModelMatrix = false);
 
     /**
      * Generates the rig for @p targets. With @p maybeBindPose and @p maybeParamsVector the neutral fit is skipped
@@ -108,6 +90,17 @@ public:
      * to be that of the targets.
      * Not reentrant, although const: it keeps the parameters of the last solve and changes the refinement data in place,
      * so concurrent calls on one pipeline must be serialized by the caller.
+     *
+     * @param maybeSuppliedModelVersion  The database the supplied bind pose and parameters were built
+     *                                   against, when the caller can say. Supplied parameters are
+     *                                   coordinates in one database's basis, so using them against a
+     *                                   different database is silently wrong rather than an error —
+     *                                   a mismatch therefore discards them and fits the neutral instead.
+     *
+     *                                   Absent means the caller did not state a version, NOT that it
+     *                                   has none, so the parameters are used unchecked. That default
+     *                                   exists so @c autorig_service_v2, which is owned elsewhere and
+     *                                   already runs this comparison upstream, needs no change.
      */
     pma::ScopedPtr<trio::MemoryStream> Solve(const std::map<std::string, Mesh<float>>& targets,
                                              const std::optional<Eigen::Matrix<float, 3, -1>> & maybeBindPose,
@@ -117,7 +110,8 @@ public:
                                              bool refinement,
                                              bool rbf,
                                              const std::optional<std::pair<float, Affine<float, 3, 3>>>& maybeModelToTarget = std::nullopt,
-                                             const std::optional<Eigen::Matrix<float, 3, -1>>& maybeFixedJointPositions = std::nullopt) const;
+                                             const std::optional<Eigen::Matrix<float, 3, -1>>& maybeFixedJointPositions = std::nullopt,
+                                             const std::optional<std::string>& maybeSuppliedModelVersion = std::nullopt) const;
 
     void SetNeckExclusionMask(const Eigen::VectorXf& weights);
 
@@ -144,6 +138,43 @@ public:
      * Empty before the first @c Solve(); overwritten by each subsequent call.
      */
     const std::map<std::string, Eigen::VectorXf>& GetLastExpressionParameters() const;
+
+    /**
+     * @brief The neutral's concatenated patch PCA weights from the most recent @c Solve() — the gene code.
+     *
+     * This is the single value @c Solve() hands to @c CalibrateExpressionsAndSkinning as the identity
+     * constraint, so everything in @c GetLastExpressionParameters() derives from it. It is the whole
+     * identity: the same gene code against the same database reproduces the same neutral, which is why
+     * it is what gets written into the output DNA's metadata.
+     *
+     * Empty before the first @c Solve(); overwritten by each subsequent call.
+     */
+    const Eigen::VectorXf& GetLastNeutralGeneCode() const;
+
+    /**
+     * @brief The identity-solve regularization the most recent @c Solve() actually used.
+     *
+     * The effective value from the loaded database description, not the @c RigCalibrationParams
+     * default: the default is 0.5 while other callers of the same solve use 1e-4, so a gene code
+     * recorded without the lambda that produced it cannot be reproduced.
+     *
+     * Zero before the first @c Solve().
+     */
+    float GetLastIdentityRegularization() const;
+
+    /**
+     * @brief The gene code block describing what the most recent @c Solve() chose.
+     *
+     * The pipeline does not write this into the DNA it returns: @c Solve()'s writer chain runs
+     * through several @c setFrom hops and five conditional @c write() calls, and metadata written
+     * before the last of them is erased silently. Each caller writes it instead, between its own
+     * final @c setFrom and @c write(). That also keeps @c autorig_service_v2's returned DNA
+     * unchanged by construction rather than by a setting.
+     *
+     * The block is empty-gene-coded before the first @c Solve(), which is how a caller that loaded
+     * a DNA rather than autorigging one can tell there is nothing of its own to write.
+     */
+    PcaParameterBlock GetLastAutorigPcaBlock() const;
 
 private:
     struct Private;

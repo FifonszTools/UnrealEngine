@@ -5,7 +5,7 @@
 #include "Common.h"
 #include "Internals/OpenCVCamera2MetaShapeCamera.h"
 
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 #include <calib/Defs.h>
 #include <calib/Calibration.h>
 #include <calib/Utilities.h>

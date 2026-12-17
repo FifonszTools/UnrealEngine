@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/WrapDeformer.h>
 #include <carbon/io/JsonIO.h>
 

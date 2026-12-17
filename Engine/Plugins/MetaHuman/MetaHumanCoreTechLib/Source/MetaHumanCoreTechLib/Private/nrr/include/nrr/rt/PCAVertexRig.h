@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/math/Math.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Math.h>
+#include <geo/Mesh.h>
 #include <rig/RigLogicDNAResource.h>
 #include <nrr/rt/HeadVertexState.h>
 #include <nrr/rt/LinearEyeModel.h>

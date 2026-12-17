@@ -106,6 +106,9 @@ void ReadXMLElement(XMLElement& element, const std::string& xmlData, size_t& pos
     if (pos < end) {
         while (true) {
             // process attributes
+            if (pos >= end) {
+                CARBON_CRITICAL("unexpected end of stream in element {}", element.Name());
+            }
             if (buf[pos] == '/' || buf[pos] == '>') break;
             const std::string attributeName = ParseName(buf, pos, end);
             pos++; // go to element after '='
@@ -154,6 +157,9 @@ void ReadXMLElement(XMLElement& element, const std::string& xmlData, size_t& pos
                     // text
                     size_t prev_pos = pos;
                     pos = xmlData.find("<", pos);
+                    if (pos == std::string::npos) {
+                        CARBON_CRITICAL("unexpected end of stream in text of element {}", element.Name());
+                    }
                     element.SetText(element.Text() + xmlData.substr(prev_pos, pos - prev_pos));
                 }
             }

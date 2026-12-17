@@ -7,8 +7,8 @@
 #include <nls/geometry/BarycentricCoordinates.h>
 #include <nls/geometry/CatmullRom.h>
 #include <nls/geometry/MeshTools.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 
 #include "BodyMeasurementHelper.h"
 

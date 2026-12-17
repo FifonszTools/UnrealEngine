@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <nrr/PCAFaceFitting.h>
+#include <nrr/landmarks/LandmarkConstraints2DHuber.h>
 #include <nls/math/ParallelBLAS.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
@@ -76,6 +77,11 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
         // LOG_INFO("eval: {}", timer.Current()); timer.Restart();
 
         // update rigid transform jacobian
+        if (settings.withRigid && settings.liveRotationJacobian)
+        {
+            states[stateId].face.SetRotationModes(states[stateId].face.Base());
+            states[stateId].teeth.SetRotationModes(states[stateId].teeth.Base());
+        }
         // states[stateId].face.SetRotationModes(states[stateId].face.Base());
         // states[stateId].teeth.SetRotationModes(states[stateId].teeth.Base());
         // states[stateId].eyeLeft.SetRotationModes(states[stateId].eyeLeft.Base());
@@ -148,9 +154,18 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
         if (landmarkConstraints)
         {
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupLandmarkConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), &m_subsampledFaceMeshLandmarks,
-                                                                  LandmarkConstraintsBase<float>::MeshType::Face,
-                                                                  states[stateId].cache.landmarksVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupLandmarkConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].face.Base(),
+                                                                                    &m_subsampledFaceMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Face,
+                                                                                    settings.landmarkHuberPixels, states[stateId].cache.landmarksVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupLandmarkConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), &m_subsampledFaceMeshLandmarks,
+                                                                      LandmarkConstraintsBase<float>::MeshType::Face,
+                                                                      states[stateId].cache.landmarksVertexConstraints);
+                    }
 
                     if (states[stateId].cache.landmarksVertexConstraints.NumberOfConstraints() > 0)
                     {
@@ -168,8 +183,17 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
                 }));
 
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), &m_subsampledFaceMeshLandmarks,
-                                                               LandmarkConstraintsBase<float>::MeshType::Face, states[stateId].cache.curvesVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupCurveConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].face.Base(),
+                                                                                 &m_subsampledFaceMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Face,
+                                                                                 settings.landmarkHuberPixels, states[stateId].cache.curvesVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), &m_subsampledFaceMeshLandmarks,
+                                                                   LandmarkConstraintsBase<float>::MeshType::Face, states[stateId].cache.curvesVertexConstraints);
+                    }
 
                     if (states[stateId].cache.curvesVertexConstraints.NumberOfConstraints() > 0)
                     {
@@ -187,9 +211,18 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
                 }));
 
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupContourConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), faceNormals,
-                                                                 &m_subsampledFaceMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Face,
-                                                                 states[stateId].cache.contourVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupContourConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].face.Base(), faceNormals,
+                                                                                   &m_subsampledFaceMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Face,
+                                                                                   settings.landmarkHuberPixels, states[stateId].cache.contourVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupContourConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), faceNormals,
+                                                                     &m_subsampledFaceMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Face,
+                                                                     states[stateId].cache.contourVertexConstraints);
+                    }
                     landmarkConstraints->SetupInnerLipConstraints(qrm.ToEigenTransform(), states[stateId].face.Base(), faceNormals,
                                                                   &m_subsampledFaceMeshLandmarks, states[stateId].cache.contourVertexConstraints);
 
@@ -209,9 +242,18 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
                 }));
 
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].eyeLeft.Base(), &m_subsampledEyeLeftMeshLandmarks,
-                                                               LandmarkConstraintsBase<float>::MeshType::EyeLeft,
-                                                               states[stateId].cache.eyeLeftCurvesVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupCurveConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].eyeLeft.Base(),
+                                                                                 &m_subsampledEyeLeftMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::EyeLeft,
+                                                                                 settings.landmarkHuberPixels, states[stateId].cache.eyeLeftCurvesVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].eyeLeft.Base(), &m_subsampledEyeLeftMeshLandmarks,
+                                                                   LandmarkConstraintsBase<float>::MeshType::EyeLeft,
+                                                                   states[stateId].cache.eyeLeftCurvesVertexConstraints);
+                    }
 
                     if (states[stateId].cache.eyeLeftCurvesVertexConstraints.NumberOfConstraints() > 0)
                     {
@@ -229,9 +271,18 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
                 }));
 
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].eyeRight.Base(), &m_subsampledEyeRightMeshLandmarks,
-                                                               LandmarkConstraintsBase<float>::MeshType::EyeRight,
-                                                               states[stateId].cache.eyeRightCurvesVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupCurveConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].eyeRight.Base(),
+                                                                                 &m_subsampledEyeRightMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::EyeRight,
+                                                                                 settings.landmarkHuberPixels, states[stateId].cache.eyeRightCurvesVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupCurveConstraints(qrm.ToEigenTransform(), states[stateId].eyeRight.Base(), &m_subsampledEyeRightMeshLandmarks,
+                                                                   LandmarkConstraintsBase<float>::MeshType::EyeRight,
+                                                                   states[stateId].cache.eyeRightCurvesVertexConstraints);
+                    }
 
                     if (states[stateId].cache.eyeRightCurvesVertexConstraints.NumberOfConstraints() > 0)
                     {
@@ -249,9 +300,18 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
                 }));
 
             taskFutures.Add(m->globalThreadPool->AddTask([&]() {
-                    landmarkConstraints->SetupLandmarkConstraints(qrm.ToEigenTransform(), states[stateId].teeth.Base(), &m_subsampledTeethMeshLandmarks,
-                                                                  LandmarkConstraintsBase<float>::MeshType::Teeth,
-                                                                  states[stateId].cache.teethVertexConstraints);
+                    if (settings.landmarkHuberPixels > 0)
+                    {
+                        LandmarkConstraints2DHuber<float>::SetupLandmarkConstraints(*landmarkConstraints, qrm.ToEigenTransform(), states[stateId].teeth.Base(),
+                                                                                    &m_subsampledTeethMeshLandmarks, LandmarkConstraintsBase<float>::MeshType::Teeth,
+                                                                                    settings.landmarkHuberPixels, states[stateId].cache.teethVertexConstraints);
+                    }
+                    else
+                    {
+                        landmarkConstraints->SetupLandmarkConstraints(qrm.ToEigenTransform(), states[stateId].teeth.Base(), &m_subsampledTeethMeshLandmarks,
+                                                                      LandmarkConstraintsBase<float>::MeshType::Teeth,
+                                                                      states[stateId].cache.teethVertexConstraints);
+                    }
 
                     if (states[stateId].cache.teethVertexConstraints.NumberOfConstraints() > 0)
                     {
@@ -363,6 +423,70 @@ void PCAFaceFitting::FitPCAData(const Mesh<float>& topology,
             }
         }
         // LOG_INFO("sum: {}", timer.Current()); timer.Restart();
+
+        // pose anchor: v = R X + t, r = n.(v - y); with the update q' = q (1, dr), t' = t + R dt (below), the derivatives are
+        // dr: 2 X x (R^T n), dt: R^T n
+        if (settings.withRigid && settings.poseAnchor && settings.poseAnchor->closest)
+        {
+            const PoseAnchor& anchor = *settings.poseAnchor;
+            const Eigen::Matrix3f R = qrm.q.toRotationMatrix();
+            Eigen::Matrix<float, 6, 6> H = Eigen::Matrix<float, 6, 6>::Zero();
+            Eigen::Matrix<float, 6, 1> g = Eigen::Matrix<float, 6, 1>::Zero();
+            for (int k = 0; k < int(anchor.points.cols()); ++k)
+            {
+                const Eigen::Vector3f X = anchor.points.col(k);
+                const Eigen::Vector3f v = R * X + qrm.t;
+                Eigen::Vector3f y, n;
+                if (!anchor.closest(v, y, n) || (v - y).norm() > anchor.maxDistance) continue;
+                if (anchor.minNormalDot > -1.0f && anchor.normals.cols() == anchor.points.cols() &&
+                    (R * anchor.normals.col(k)).dot(n) < anchor.minNormalDot) continue;
+                const float r = n.dot(v - y);
+                const Eigen::Vector3f nl = R.transpose() * n;
+                Eigen::Matrix<float, 6, 1> J;
+                J.head<3>() = 2.0f * X.cross(nl);
+                J.tail<3>() = nl;
+                float w = anchor.weights[k];
+                if (anchor.huber > 0 && std::abs(r) > anchor.huber) w *= anchor.huber / std::abs(r);
+                H += w * J * J.transpose();
+                g += w * r * J;
+            }
+            if (firstTerm)
+            {
+                // no other constraint has rows: the anchor is the only term, and it has rows for the 6 pose values only. When
+                // they do not determine the pose (no point accepted, or a pose value left free), there is no update to solve.
+                // A free direction can come out of float rounding slightly positive, which a factorization accepts and which
+                // gives an arbitrary step, so the matrix has to be well conditioned: scaled to a unit diagonal (rotation and
+                // translation have different units), its smallest eigenvalue has to be clear of the rounding
+                bool determined = (H.diagonal().array() > 0.0f).all();
+                if (determined)
+                {
+                    const Eigen::Matrix<float, 6, 1> scale = H.diagonal().cwiseSqrt().cwiseInverse();
+                    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix<float, 6, 6>> eigen(scale.asDiagonal() * H * scale.asDiagonal(), Eigen::EigenvaluesOnly);
+                    determined = (eigen.info() == Eigen::Success) && (eigen.eigenvalues()[0] > 1e-4f * eigen.eigenvalues()[5]);
+                }
+                const Eigen::LLT<Eigen::Matrix<float, 6, 6>> llt(H);
+                if (!determined || (llt.info() != Eigen::Success))
+                {
+                    LOG_WARNING("the pose anchor is the only constraint and does not determine the pose: the fit stops");
+                    break;
+                }
+                // the pose takes the anchor's step; the pca coefficients have no data, and a step from their regularization
+                // alone is not a fit (it would reset them to the mean), so they stay
+                const Eigen::Matrix<float, 6, 1> dr = llt.solve(-g);
+                qrm.t += qrm.q._transformVector(dr.tail<3>());
+                qrm.q = (qrm.q * Eigen::Quaternion<float>(1.0f, dr[0], dr[1], dr[2])).normalized();
+                continue;
+            }
+            AtA.bottomRightCorner(6, 6) += H;
+            Atb.tail(6) -= g;
+        }
+
+        if (firstTerm)
+        {
+            // no constraint added data: AtA and Atb are unset (or hold an earlier iteration's terms), and a step from the
+            // regularization alone is not a fit, so keep the parameters and rigid motion as they are
+            break;
+        }
 
         // add regularization
         for (int k = 0; k < numPcaParameters; ++k)
@@ -594,6 +718,13 @@ void PCAFaceFitting::FitPCADataNeck(const Mesh<float>& topology,
             }
         }
         // LOG_INFO("sum: {}", timer.Current()); timer.Restart();
+
+        if (firstTerm)
+        {
+            // no constraint added data: AtA and Atb are unset (or hold an earlier iteration's terms), and a step from the
+            // regularization alone is not a fit, so keep the neck parameters as they are
+            break;
+        }
 
         // add regularization
         for (int k = 0; k < numPcaParameters; ++k)

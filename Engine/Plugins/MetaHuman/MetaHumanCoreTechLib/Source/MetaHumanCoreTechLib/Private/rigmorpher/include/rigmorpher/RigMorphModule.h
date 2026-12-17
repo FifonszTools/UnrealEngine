@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <nls/geometry/Affine.h>
+#include <geo/Affine.h>
 #include <nrr/TemplateDescription.h>
 
 namespace dna

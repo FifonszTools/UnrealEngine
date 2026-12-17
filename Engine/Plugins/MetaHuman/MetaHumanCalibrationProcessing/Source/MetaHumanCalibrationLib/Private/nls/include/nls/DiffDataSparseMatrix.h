@@ -4,7 +4,7 @@
 #pragma once
 
 #include <nls/DiffData.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <iostream>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

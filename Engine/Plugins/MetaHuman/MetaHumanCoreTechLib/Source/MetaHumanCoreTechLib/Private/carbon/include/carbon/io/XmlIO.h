@@ -8,6 +8,7 @@
 
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <ostream>
 #include <string>
 

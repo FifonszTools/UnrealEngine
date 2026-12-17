@@ -7,7 +7,7 @@
 #include <nls/DiffData.h>
 #include <nls/DiffDataMatrix.h>
 #include <nls/geometry/BarycentricCoordinates.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/math/SparseMatrixBuilder.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

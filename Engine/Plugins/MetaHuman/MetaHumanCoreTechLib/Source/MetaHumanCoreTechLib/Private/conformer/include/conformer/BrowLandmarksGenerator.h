@@ -4,8 +4,8 @@
 #pragma once
 
 #include <nrr/TemplateDescription.h>
-#include <nls/geometry/Camera.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Camera.h>
+#include <geo/Affine.h>
 #include <nrr/landmarks/LandmarkInstance.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

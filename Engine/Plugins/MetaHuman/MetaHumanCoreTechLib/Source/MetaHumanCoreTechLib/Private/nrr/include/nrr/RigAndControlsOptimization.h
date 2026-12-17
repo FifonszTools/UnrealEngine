@@ -4,8 +4,8 @@
 #pragma once
 
 #include <carbon/common/Pimpl.h>
-#include <nls/math/Math.h>
-#include <nls/geometry/Affine.h>
+#include <geo/Math.h>
+#include <geo/Affine.h>
 #include <rig/RigGeometry.h>
 #include <rig/RigLogic.h>
 #include <dna/BinaryStreamReader.h>

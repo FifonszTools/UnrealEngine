@@ -11,8 +11,8 @@
 #include <nls/geometry/QuaternionVariable.h>
 #include <nls/functions/PointSurfaceConstraintFunction.h>
 #include <nls/functions/PointPointConstraintFunction.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <nrr/ICPConstraints.h>
 #include <nrr/deformation_models/DeformationModelRigid.h>
 
@@ -283,6 +283,46 @@ std::vector<Affine<T, 3, 3>> PcaRigFitting<T>::RegisterPcaRig(const std::vector<
     settings.withRigid = m_pcaRigFittingConfig["optimizePose"].template Value<bool>();
     settings.pcaVelocityRegularization = m_pcaRigFittingConfig["velocity"].template Value<float>();
     settings.pcaAccelerationRegularization = m_pcaRigFittingConfig["acceleration"].template Value<float>();
+    settings.liveRotationJacobian = m_poseConstraints.liveRotationJacobian;
+    settings.landmarkHuberPixels = m_poseConstraints.landmarkHuberPixels;
+    // per-registration 2D overrides, restored after the fit
+    std::vector<Configuration> savedLandmarkConfigurations;
+    const bool landmarkOverrides = !m_poseConstraints.landmarkConfiguration.empty() || !m_poseConstraints.landmarkFactors.empty();
+    if (source2target.size() > 1 && (landmarkOverrides || m_poseConstraints.landmarkHuberPixels > 0))
+    {
+        // the rigid alignment of the further targets (below) has neither the overrides nor the Huber
+        CARBON_CRITICAL("the landmark pose constraints are for a registration with one target, {} were given", source2target.size());
+    }
+    if (landmarkOverrides)
+    {
+        // the loss weight of a factor f is sqrt of the user weight (LandmarkConstraintsBase::UserDefinedWeight returns its sqrt
+        // and the rows take sqrt(user * weight * confidence)), so pass f^2
+        std::map<std::string, T> userWeights;
+        for (const auto& [name, factor] : m_poseConstraints.landmarkFactors) userWeights[name] = factor * factor;
+        for (auto& landmarkConstr : m->landmarkConstraints2d)
+        {
+            savedLandmarkConfigurations.push_back(landmarkConstr->GetConfiguration());
+            Configuration config = landmarkConstr->GetConfiguration();
+            for (const auto& [key, value] : m_poseConstraints.landmarkConfiguration) config[key].Set(value);
+            landmarkConstr->SetConfiguration(config);
+            landmarkConstr->SetUserDefinedLandmarkAndCurveWeights(userWeights);
+        }
+    }
+    PCAFaceFitting::PoseAnchor poseAnchor;
+    if (m_poseConstraints.anchorPoints.cols() > 0 && m_poseConstraints.closest)
+    {
+        poseAnchor.points = m->pcaFaceTracking->PCARigToMesh().Inverse().Transform(m_poseConstraints.anchorPoints);
+        poseAnchor.weights = m_poseConstraints.anchorWeights;
+        poseAnchor.maxDistance = m_poseConstraints.anchorMaxDistance;
+        if (m_poseConstraints.anchorNormals.cols() == m_poseConstraints.anchorPoints.cols())
+        {
+            poseAnchor.normals = m->pcaFaceTracking->PCARigToMesh().Inverse().Linear() * m_poseConstraints.anchorNormals;
+            poseAnchor.minNormalDot = m_poseConstraints.anchorMinNormalDot;
+        }
+        poseAnchor.huber = m_poseConstraints.anchorHuber;
+        poseAnchor.closest = m_poseConstraints.closest;
+        settings.poseAnchor = &poseAnchor;
+    }
 
     const bool withFlow = m_pcaRigFittingConfig["useFlowConstraints"].template Value<bool>();
 
@@ -321,6 +361,20 @@ std::vector<Affine<T, 3, 3>> PcaRigFitting<T>::RegisterPcaRig(const std::vector<
                                     m->pcaFaceTrackingStates);
 
     updatedTransforms[0] = rigid * m->pcaFaceTracking->PCARigToMesh().Inverse();
+    if (settings.liveRotationJacobian)
+    {
+        // the live rotation modes are written into the persistent fitting states: start the next registration from fresh
+        // states (modes from the model's mean, as without the option)
+        m->pcaFaceTrackingStates.clear();
+    }
+    if (landmarkOverrides)
+    {
+        for (size_t i = 0; i < m->landmarkConstraints2d.size(); ++i)
+        {
+            m->landmarkConstraints2d[i]->SetConfiguration(savedLandmarkConfigurations[i]);
+            m->landmarkConstraints2d[i]->SetUserDefinedLandmarkAndCurveWeights({});
+        }
+    }
 
     const Eigen::Matrix3Xf facePCAVertices = m->pcaFaceTracking->GetPCARig().facePCA.EvaluateLinearized(m->pcaCoeffs, rt::LinearVertexModel<float>::EvaluationMode::STATIC);
 

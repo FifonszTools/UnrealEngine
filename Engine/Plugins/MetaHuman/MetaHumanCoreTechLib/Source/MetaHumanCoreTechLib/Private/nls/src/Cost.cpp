@@ -2,9 +2,13 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <nls/Cost.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
+#include <carbon/utils/TaskThreadPool.h>
 
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <vector>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -96,60 +100,103 @@ DiffData<T> Cost<T>::CostToDiffData() const
 
     if (anyJacobian)
     {
-        // we only need to concatenate the jacobians if there is any jacobian in the terms
-        std::vector<SparseMatrixConstPtr<T>> jacobians;
+        // The concatenation of the terms' Jacobians, written in one pass: per term the rows of its Jacobian, entries
+        // in storage order, explicit zeros kept, columns up to maxCols. A weighted sparse term is scaled as
+        // Jacobian::Scale does (sqrt(w) * value), a weighted dense term through Jacobian::Scale itself.
+
+        //! One term's Jacobian, and the scale for its values.
+        struct TermSource
+        {
+            SparseMatrixConstPtr<T> matrix;
+            T scale = T(1);
+            bool bScale = false;
+        };
+        std::vector<TermSource> sources(m_costTerms.size());
         for (int i = 0; i < NumTerms(); ++i)
         {
             const CostTerm& costTerm = m_costTerms[i];
-            const int rows = costTerm.diffdata.Size();
-            if (costTerm.diffdata.HasJacobian())
+            if (!costTerm.diffdata.HasJacobian())
             {
-                SparseMatrixConstPtr<T> resizedJacobian;
-                if (costTerm.weight == T(1))
-                {
-                    if (costTerm.diffdata.Jacobian().Cols() != maxCols)
-                    {
-                        // just resize
-                        SparseMatrixPtr<T> jacobian = std::make_shared<SparseMatrix<T>>(*costTerm.diffdata.Jacobian().AsSparseMatrix());
-                        // resize so that cols match for all jacobians
-                        jacobian->conservativeResize(rows, maxCols);
-                        resizedJacobian = jacobian;
-                    }
-                    else
-                    {
-                        resizedJacobian = costTerm.diffdata.Jacobian().AsSparseMatrix();
-                    }
-                }
-                else
-                {
-                    // resize and scale
-                    SparseMatrixPtr<T> scaledJacobian = std::make_shared<SparseMatrix<T>>(*costTerm.diffdata.Jacobian().Scale(std::sqrt(
-                                                                                                                                  costTerm.weight))->AsSparseMatrix());
-                    CARBON_ASSERT(scaledJacobian->cols() <= maxCols,
-                                  "number of columns of resize jacobian need to be smaller or equal the total number of columns");
-                    // resize so that cols match for all jacobians
-                    scaledJacobian->conservativeResize(rows, maxCols);
-                    resizedJacobian = scaledJacobian;
-                }
-                CARBON_ASSERT(resizedJacobian->rows() == rows, "rows of resized jacobian need to match value size");
-                CARBON_ASSERT(resizedJacobian->cols() == maxCols, "number of columns of resized jacobian need to be equal the total number of columns");
-                jacobians.push_back(resizedJacobian);
+                continue;
+            }
+            if (costTerm.weight == T(1))
+            {
+                sources[i].matrix = costTerm.diffdata.Jacobian().AsSparseMatrix();
+            }
+            else if (costTerm.diffdata.Jacobian().IsSparse())
+            {
+                sources[i].matrix = costTerm.diffdata.Jacobian().AsSparseMatrix();
+                sources[i].scale = std::sqrt(costTerm.weight);
+                sources[i].bScale = true;
             }
             else
             {
-                jacobians.push_back(std::make_shared<SparseMatrix<T>>(rows, maxCols));
+                sources[i].matrix = costTerm.diffdata.Jacobian().Scale(std::sqrt(costTerm.weight))->AsSparseMatrix();
             }
+            CARBON_ASSERT(sources[i].matrix->rows() == costTerm.diffdata.Size(), "rows of the jacobian need to match value size");
+            CARBON_ASSERT(sources[i].matrix->cols() <= maxCols, "number of columns of a jacobian need to be at most the total number of columns");
         }
 
-        // concatenate the jacobians
-        std::vector<std::reference_wrapper<const SparseMatrix<T>>> jacobianRefs;
-        for (int i = 0; i < int(jacobians.size()); i++)
+        SparseMatrixPtr<T> concatenatedJacobian = std::make_shared<SparseMatrix<T>>(totalRows, maxCols);
+        int* outer = concatenatedJacobian->outerIndexPtr();
+        int64_t totalNonZeros = 0;
+        for (int i = 0; i < NumTerms(); ++i)
         {
-            jacobianRefs.push_back(*jacobians[i]);
+            const int rows = m_costTerms[i].diffdata.Size();
+            const SparseMatrix<T>* source = sources[i].matrix.get();
+            for (int r = 0; r < rows; ++r)
+            {
+                outer[rowOffsets[i] + r] = int(totalNonZeros);
+                if (source)
+                {
+                    totalNonZeros += source->isCompressed() ? int64_t(source->outerIndexPtr()[r + 1] - source->outerIndexPtr()[r])
+                                                            : int64_t(source->innerNonZeroPtr()[r]);
+                }
+            }
         }
-        SparseMatrixPtr<T> concatenatedJacobian = std::make_shared<SparseMatrix<T>>();
-        // TODO: potential optimization - put scaling and resizing into ConcatenateSparseMatricesAlongRowDimension
-        ConcatenateSparseMatricesAlongRowDimension<T>(jacobianRefs, *concatenatedJacobian);
+        if (totalNonZeros > int64_t(std::numeric_limits<int>::max()))
+        {
+            CARBON_CRITICAL("CostToDiffData: {} non-zeros exceed the range of the sparse storage index", totalNonZeros);
+        }
+        outer[totalRows] = int(totalNonZeros);
+        concatenatedJacobian->resizeNonZeros(Eigen::Index(totalNonZeros));
+        int* inner = concatenatedJacobian->innerIndexPtr();
+        T* jacobianValues = concatenatedJacobian->valuePtr();
+
+        // GlobalInstance may hand out a new pool object per call: hold it while it is used.
+        const std::shared_ptr<TaskThreadPool> threadPool = TaskThreadPool::GlobalInstance(false);
+        for (int i = 0; i < NumTerms(); ++i)
+        {
+            const SparseMatrix<T>* source = sources[i].matrix.get();
+            if (!source)
+            {
+                continue;
+            }
+            const TermSource& termSource = sources[i];
+            const int rowOffset = rowOffsets[i];
+            auto copyRows = [&](int start, int end)
+                {
+                    for (int r = start; r < end; ++r)
+                    {
+                        int64_t position = outer[rowOffset + r];
+                        for (typename SparseMatrix<T>::InnerIterator it(*source, r); it; ++it, ++position)
+                        {
+                            inner[position] = int(it.index());
+                            jacobianValues[position] = termSource.bScale ? (termSource.scale * it.value()) : it.value();
+                        }
+                    }
+                };
+            // rows are copied independently, so the split does not change the result
+            constexpr int RowsPerChunk = 2048;
+            if (threadPool && (source->rows() > RowsPerChunk))
+            {
+                threadPool->ParallelForRange(int(source->rows()), RowsPerChunk, copyRows);
+            }
+            else
+            {
+                copyRows(0, int(source->rows()));
+            }
+        }
         Jacobian = std::make_shared<SparseJacobian<T>>(concatenatedJacobian, startCol);
     }
 

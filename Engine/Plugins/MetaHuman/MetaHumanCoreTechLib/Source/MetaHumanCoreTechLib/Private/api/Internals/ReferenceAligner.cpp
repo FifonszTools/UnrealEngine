@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "ReferenceAligner.h"
-#include <nls/geometry/Procrustes.h>
+#include <geo/Procrustes.h>
 
 using namespace TITAN_NAMESPACE;
 

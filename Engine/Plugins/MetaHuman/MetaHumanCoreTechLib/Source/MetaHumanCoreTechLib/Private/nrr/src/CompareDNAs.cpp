@@ -3,7 +3,7 @@
 
 #include <nrr/CompareDNAs.h>
 #include <carbon/common/Log.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <cmath>
 
 
@@ -11,7 +11,7 @@ CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
 // Geodesic angle (degrees) between two rotations given as the same XYZ Euler
 // convention used by EulerXYZ() throughout the rig code — see
-// nls/geometry/EulerAngles.h ("Maya XYZ order = Rz * Ry * Rx"). Inputs are in
+// geo/EulerAngles.h ("Maya XYZ order = Rz * Ry * Rx"). Inputs are in
 // degrees (the DNA convention).
 //
 // Component-wise Euler diff is not safe near ry = ±90° gimbal lock: tiny FP

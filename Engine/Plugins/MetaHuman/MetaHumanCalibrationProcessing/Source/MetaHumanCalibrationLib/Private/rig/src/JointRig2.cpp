@@ -413,6 +413,150 @@ void JointRig2<T>::SetSkinningWeights(const std::string& geometryName, const Spa
 }
 
 template <class T>
+void JointRig2<T>::SetSkinningWeightsValidated(const std::string& geometryName,
+                                               const SparseMatrix<T>& smat,
+                                               bool normalizeWeights,
+                                               bool allowNegativeWeights,
+                                               ErrorInfo* errorInfo)
+{
+    if (errorInfo)
+    {
+        errorInfo->unskinnedVertices.clear();
+        errorInfo->unnormalizedVertices.clear();
+        errorInfo->negativeWeightsVertices.clear();
+    }
+
+    if (smat.cols() != NumJoints())
+    {
+        CARBON_CRITICAL("Skinning weights matrix has {} columns but rig has {} joints",
+                        smat.cols(), NumJoints());
+    }
+
+    const int numVertices = int(smat.rows());
+    if (numVertices <= 0)
+    {
+        return;
+    }
+
+    std::vector<T> totalVertexInfluence(numVertices, T(0));
+    std::set<int> negativeWeightsVertices;
+
+    for (int vID = 0; vID < numVertices; ++vID)
+    {
+        for (typename SparseMatrix<T>::InnerIterator it(smat, vID); it; ++it)
+        {
+            const int jointIndex = int(it.col());
+            if (jointIndex < 0 || jointIndex >= NumJoints())
+            {
+                CARBON_CRITICAL("Invalid joint index {} in skinning weights for geometry \"{}\" vertex {}",
+                                jointIndex, geometryName, vID);
+            }
+
+            const T weight = it.value();
+            if (weight < T(0))
+            {
+                negativeWeightsVertices.insert(vID);
+            }
+            totalVertexInfluence[vID] += allowNegativeWeights ? weight : std::max(T(0), weight);
+        }
+    }
+
+    int rootJointIndex = -1;
+    for (int jointIndex = 0; jointIndex < NumJoints(); ++jointIndex)
+    {
+        if (m_jointParentIndices[jointIndex] < 0)
+        {
+            rootJointIndex = jointIndex;
+            break;
+        }
+    }
+
+    int numVerticesNotFullyInfluenced = 0;
+    std::vector<int> verticesToConnectToRoot;
+    const T totalVertInfluenceTolerance = T(2e-3);
+
+    for (int vID = 0; vID < numVertices; ++vID)
+    {
+        if (totalVertexInfluence[vID] == T(0))
+        {
+            if (rootJointIndex < 0)
+            {
+                CARBON_CRITICAL("Vertex {} of geometry \"{}\" is not influenced by any rig joint, and the rig has no root joint to attach it to.",
+                                vID, geometryName);
+            }
+            LOG_WARNING("Vertex {} is not influenced by any rig joint. Connecting vertex to the root.", vID);
+            verticesToConnectToRoot.push_back(vID);
+        }
+        else if (fabs(totalVertexInfluence[vID] - T(1)) > totalVertInfluenceTolerance)
+        {
+            LOG_WARNING("Vertex {} is not fully influenced, total weight is {}.", vID, totalVertexInfluence[vID]);
+            numVerticesNotFullyInfluenced++;
+            if (errorInfo)
+            {
+                errorInfo->unnormalizedVertices.push_back(vID);
+            }
+        }
+    }
+
+    if (negativeWeightsVertices.size() > 0)
+    {
+        LOG_WARNING("Geometry \"{}\" has {} vertices with negative weights.", geometryName, negativeWeightsVertices.size());
+    }
+    if (numVerticesNotFullyInfluenced > 0)
+    {
+        LOG_WARNING("Geometry \"{}\" has {} out of {} vertices where the total weights of all joints do not add up to 1.0",
+                    geometryName, numVerticesNotFullyInfluenced, numVertices);
+    }
+    if (verticesToConnectToRoot.size() > 0)
+    {
+        LOG_WARNING("Geometry \"{}\" has {} vertices that are not influenced by any rig joint and are therefore connected to the root.",
+                    geometryName, verticesToConnectToRoot.size());
+    }
+
+    if (errorInfo)
+    {
+        errorInfo->negativeWeightsVertices = std::vector<int>(negativeWeightsVertices.begin(), negativeWeightsVertices.end());
+        errorInfo->unskinnedVertices = verticesToConnectToRoot;
+    }
+
+    SparseMatrix<T> correctedMat(numVertices, NumJoints());
+    for (int vID = 0; vID < numVertices; ++vID)
+    {
+        correctedMat.startVec(vID);
+
+        if (totalVertexInfluence[vID] == T(0))
+        {
+            // Fully unskinned vertex: attach to root, skip the original (zero/negative-summing)
+            // entries to avoid inserting a duplicate at rootJointIndex and to keep inner indices
+            // strictly increasing within this vector.
+            correctedMat.insertBackByOuterInner(vID, rootJointIndex) = T(1);
+            continue;
+        }
+
+        for (typename SparseMatrix<T>::InnerIterator it(smat, vID); it; ++it)
+        {
+            const int jointIndex = int(it.col());
+            T weight = it.value();
+
+            if (!allowNegativeWeights)
+            {
+                weight = std::max(T(0), weight);
+            }
+
+            if (normalizeWeights)
+            {
+                weight = weight / totalVertexInfluence[vID];
+            }
+
+            correctedMat.insertBackByOuterInner(vID, jointIndex) = weight;
+        }
+    }
+    correctedMat.finalize();
+
+    m_skinningWeights[geometryName] = correctedMat;
+}
+
+template <class T>
 void JointRig2<T>::Resample(const std::string& geometryName, const std::vector<int>& newToOldMap)
 {
     auto it = m_skinningWeights.find(geometryName);
@@ -523,6 +667,82 @@ std::vector<int> JointRig2<T>::RemoveUnusedJoints()
     }
 
     return newToOld;
+}
+
+template <class T>
+void JointRig2<T>::RemoveJoints(const std::vector<int>& newToOldJointMapping)
+{
+    const int oldNumJoints = NumJoints();
+    std::vector<int> oldToNew(oldNumJoints, -1);
+    for (size_t i = 0; i < newToOldJointMapping.size(); ++i)
+    {
+        const int oldIndex = newToOldJointMapping[i];
+        if (oldIndex < 0 || oldIndex >= oldNumJoints)
+        {
+            CARBON_CRITICAL("RemoveJoints: newToOldJointMapping[{}] = {} is out of range [0, {}).",
+                            i, oldIndex, oldNumJoints);
+        }
+        if (oldToNew[oldIndex] >= 0)
+        {
+            CARBON_CRITICAL("RemoveJoints: duplicate old joint index {} appears at positions {} and {}.",
+                            oldIndex, oldToNew[oldIndex], i);
+        }
+        oldToNew[oldIndex] = static_cast<int>(i);
+    }
+
+    const int numNewJoints = int(newToOldJointMapping.size());
+    LOG_VERBOSE("reducing rig from {} to {} joints", oldNumJoints, numNewJoints);
+
+    // Build the new joint-name and parent-index arrays, validating *before* mutating any
+    // member state so that if any check fires we leave the JointRig2 unchanged.
+    std::vector<std::string> jointNames(numNewJoints);
+    for (int i = 0; i < numNewJoints; ++i)
+    {
+        jointNames[i] = m_jointNames[newToOldJointMapping[i]];
+    }
+
+    std::vector<int> jointParentIndices(numNewJoints, -1);
+    for (int i = 0; i < numNewJoints; ++i)
+    {
+        const int oldIndex = newToOldJointMapping[i];
+        const int oldParentIndex = m_jointParentIndices[oldIndex];
+        if (oldParentIndex >= 0)
+        {
+            if (oldToNew[oldParentIndex] < 0)
+            {
+                CARBON_CRITICAL("RemoveJoints: joint \"{}\" (old index {}) is kept but its parent (old index {}) is not — would silently orphan the joint and break the single-root invariant.",
+                                jointNames[i], oldIndex, oldParentIndex);
+            }
+            jointParentIndices[i] = oldToNew[oldParentIndex];
+            if (jointParentIndices[i] >= i)
+            {
+                CARBON_CRITICAL("RemoveJoints: reordering produced a joint \"{}\" (new index {}) whose parent (new index {}) has a higher or equal index; this violates the parent-before-child invariant.",
+                                jointNames[i], i, jointParentIndices[i]);
+            }
+        }
+    }
+
+    // All validation passed — now commit the new state.
+    m_jointNames = std::move(jointNames);
+    m_jointParentIndices = std::move(jointParentIndices);
+
+    for (auto& [_, skinningWeights] : m_skinningWeights)
+    {
+        std::vector<Eigen::Triplet<T>> triplets;
+        for (int vID = 0; vID < int(skinningWeights.rows()); ++vID)
+        {
+            for (typename SparseMatrix<T>::InnerIterator it(skinningWeights, vID); it; ++it)
+            {
+                const int newIdx = oldToNew[int(it.col())];
+                if (newIdx >= 0)
+                {
+                    triplets.push_back(Eigen::Triplet<T>(vID, newIdx, it.value()));
+                }
+            }
+        }
+        skinningWeights.resize(skinningWeights.rows(), numNewJoints);
+        skinningWeights.setFromTriplets(triplets.begin(), triplets.end());
+    }
 }
 
 template <class T>

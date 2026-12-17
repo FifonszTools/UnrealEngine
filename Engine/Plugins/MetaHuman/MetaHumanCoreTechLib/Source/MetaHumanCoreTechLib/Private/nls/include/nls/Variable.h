@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <nls/Context.h>
 #include <nls/DiffData.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
@@ -35,15 +35,6 @@ public:
 
     Variable(int outputDimension)
         : Variable(outputDimension, outputDimension)
-    {}
-
-    //! Initial value with an update dimension that differs from its size; the value is stored as is (no manifold projection).
-    Variable(const Vector<T>& vector, int updateDimension)
-        : m_outputDimension(int(vector.size()))
-        , m_updateDimension(updateDimension)
-        , m_constant(false)
-        , m_value(vector)
-        , m_cachedLocalJacobian()
     {}
 
     virtual ~Variable() = default;
@@ -117,6 +108,22 @@ protected:
         SetValue(newValue);
     }
 
+    //! Sets the value as is, without projecting to the manifold, so it is safe to call from derived class constructors
+    //! (the projecting overloads call the virtual ProjectToManifold()).
+    void SetValue(Vector<T>&& value)
+    {
+        CARBON_PRECONDITION(value.size() == OutputDimension(), "size of vector needs to match the output dimension of the variable");
+        m_value = std::move(value);
+        m_cachedLocalJacobian.reset();
+    }
+
+    void SetValue(const Vector<T>& value)
+    {
+        CARBON_PRECONDITION(value.size() == OutputDimension(), "size of vector needs to match the output dimension of the variable");
+        m_value = value;
+        m_cachedLocalJacobian.reset();
+    }
+
     void InvalidateCachedJacobian() { m_cachedLocalJacobian.reset(); }
 
     Variable(const Variable& other)
@@ -159,20 +166,6 @@ private:
                              "number of columns of the global jacobian needs to be largger or equal the update dimensions");
 
         return globalJacobian;
-    }
-
-    void SetValue(Vector<T>&& value)
-    {
-        CARBON_PRECONDITION(value.size() == OutputDimension(), "size of vector needs to match the output dimension of the variable");
-        m_value = std::move(value);
-        m_cachedLocalJacobian.reset();
-    }
-
-    void SetValue(const Vector<T>& value)
-    {
-        CARBON_PRECONDITION(value.size() == OutputDimension(), "size of vector needs to match the output dimension of the variable");
-        m_value = value;
-        m_cachedLocalJacobian.reset();
     }
 
     SparseMatrixConstPtr<T> LocalJacobianMatrixPtr()

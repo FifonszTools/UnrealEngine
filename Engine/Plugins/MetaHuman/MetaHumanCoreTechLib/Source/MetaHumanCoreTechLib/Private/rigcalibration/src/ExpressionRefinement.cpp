@@ -96,22 +96,24 @@ static std::vector<int> ReadZipperKey(std::map<std::string, std::shared_ptr<cons
 }
 
 //! Parameters from a named configuration section (strict: the section must exist), or @p defaults.
+//! Keys in @p optionalKeys may be left out of the section without a warning.
 template <class Params>
-static Params ParamsFromSection(const std::optional<ConfigurationSectionDescription>& section, const Params& defaults)
+static Params ParamsFromSection(const std::optional<ConfigurationSectionDescription>& section, const Params& defaults,
+                                const std::vector<std::string>& optionalKeys = {})
 {
     Params params = defaults;
     if (section)
     {
         auto config = params.ToConfiguration();
-        LoadConfigurationSection(section->file, section->section, config);
+        LoadConfigurationSection(section->file, section->section, config, optionalKeys);
         params.SetFromConfiguration(config);
     }
     return params;
 }
 
 //! Zipper closure parameters from @p section (see ParamsFromSection); sets @p closure's params and whether the
-//! section configures lowerZipperMovementPercentage. strainWeight and lowerZipperMovementPercentage are optional:
-//! configuration files written before they were read leave them out.
+//! section configures lowerZipperMovementPercentage. strainWeight, lowerZipperMovementPercentage and the stability
+//! options are optional: configuration files written before they were read leave them out.
 static void SetZipperClosureParams(const std::optional<ConfigurationSectionDescription>& section, ClosureDefinition& closure)
 {
     closure.params = ZipperClosureParams {};
@@ -120,7 +122,10 @@ static void SetZipperClosureParams(const std::optional<ConfigurationSectionDescr
     {
         auto config = closure.params.ToConfiguration();
         const std::vector<std::string> unspecified =
-            LoadConfigurationSection(section->file, section->section, config, { "strainWeight", "lowerZipperMovementPercentage" });
+            LoadConfigurationSection(section->file,
+                                     section->section,
+                                     config,
+                                     { "strainWeight", "lowerZipperMovementPercentage", "interpolateTargetLine", "penetrationRamp", "tangentWeight" });
         closure.params.SetFromConfiguration(config);
         closure.configuresLowerZipperMovementPercentage = !Contains(unspecified, "lowerZipperMovementPercentage");
     }
@@ -869,7 +874,10 @@ const std::pair<std::shared_ptr<ExpressionRefinementTemplate>, std::map<std::str
             }
             if (collisionDescription.configuration)
             {
-                collision.params = ParamsFromSection(collisionDescription.configuration, CollisionRemoverParams<float> {});
+                // the stability options are optional, configurations without them keep the original behaviour
+                collision.params = ParamsFromSection(collisionDescription.configuration,
+                                                     CollisionRemoverParams<float> {},
+                                                     { "disjointSelfCollisionMasks", "fixedCollisionSets" });
             }
             expressionRefinementTemplate->collisions.push_back(collision);
         }
@@ -882,7 +890,8 @@ const std::pair<std::shared_ptr<ExpressionRefinementTemplate>, std::map<std::str
             const auto &file = refinementDataDescription.GetCollisionConfigurationFile();
             CollisionRemoverParams<float> collisionParams;
             auto currentCollisionConfig = collisionParams.ToConfiguration();
-            LoadConfiguration(file, std::string {}, currentCollisionConfig);
+            // as in the new format, configurations without the stability options keep the original behaviour
+            LoadConfiguration(file, std::string {}, currentCollisionConfig, { "disjointSelfCollisionMasks", "fixedCollisionSets" });
             collisionParams.SetFromConfiguration(currentCollisionConfig);
             collision.params = collisionParams;
         }
@@ -1231,7 +1240,11 @@ void ExpressionRefinement::Refine(const std::shared_ptr<RigGeometry<float>>& rig
         }
 
         CollisionRemover<float> collisionRemover;
-        collisionRemover.SetupCollisionMeshes(topologies, headMeshName, collision.pairs, templateData->collisionWeights);
+        collisionRemover.SetupCollisionMeshes(topologies,
+                                              headMeshName,
+                                              collision.pairs,
+                                              templateData->collisionWeights,
+                                              collision.params && collision.params->disjointSelfCollisionMasks);
         if (collision.params)
         {
             resultSculpts[headMeshName] = collisionRemover.RemoveCollisions(*collision.params);

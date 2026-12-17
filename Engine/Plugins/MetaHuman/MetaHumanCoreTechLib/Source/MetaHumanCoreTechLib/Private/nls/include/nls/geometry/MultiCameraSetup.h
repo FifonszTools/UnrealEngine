@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/MetaShapeCamera.h>
 
 #include <map>
 

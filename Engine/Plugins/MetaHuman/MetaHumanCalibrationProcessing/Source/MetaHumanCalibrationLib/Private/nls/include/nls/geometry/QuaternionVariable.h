@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/MatrixVariable.h>
 #include <nls/geometry/Jacobians.h>
 #include <nls/geometry/Quaternion.h>
@@ -12,7 +12,7 @@
 
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/Geometry>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

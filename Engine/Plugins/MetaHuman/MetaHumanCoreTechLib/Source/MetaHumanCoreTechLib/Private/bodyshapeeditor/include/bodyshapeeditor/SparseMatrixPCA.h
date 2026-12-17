@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/common/Defs.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <dna/Reader.h>
 #include <dna/Writer.h>

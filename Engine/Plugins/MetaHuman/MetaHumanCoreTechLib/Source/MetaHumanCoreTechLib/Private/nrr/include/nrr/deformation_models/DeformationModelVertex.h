@@ -5,8 +5,8 @@
 
 #include <carbon/common/Pimpl.h>
 #include <nrr/deformation_models/DeformationModel.h>
-#include <nls/geometry/Affine.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Affine.h>
+#include <geo/Mesh.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 

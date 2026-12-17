@@ -6,7 +6,7 @@
 #include <rigcalibration_utils/RigCalibrationUtils.h>
 
 #include <carbon/io/Utils.h>
-#include <nls/utils/Configuration.h>
+#include <geo/Configuration.h>
 #include <nrr/VertexWeights.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

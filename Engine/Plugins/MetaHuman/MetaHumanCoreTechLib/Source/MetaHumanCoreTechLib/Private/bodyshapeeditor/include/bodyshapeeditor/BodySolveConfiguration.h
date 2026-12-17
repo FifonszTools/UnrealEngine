@@ -4,8 +4,8 @@
 #pragma once
 
 #include <bodyshapeeditor/BodyShapeEditorTarget.h>
-#include <nls/utils/ConfigurationParameter.h>
-#include <nls/math/Math.h>
+#include <geo/ConfigurationParameter.h>
+#include <geo/Math.h>
 #include <carbon/io/JsonIO.h>
 
 #include <string>

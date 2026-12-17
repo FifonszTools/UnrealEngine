@@ -35,8 +35,8 @@
 #include <nrr/deformation_models/DeformationModelVertex.h>
 #include <nrr/ICPConstraints.h>
 #include <nrr/CollisionConstraints.h>
-#include <nls/geometry/EulerAngles.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/EulerAngles.h>
+#include <geo/Procrustes.h>
 #include <nrr/landmarks/LandmarkTriangulation.h>
 #include <nls/geometry/Quaternion.h>
 #include <nls/geometry/AffineVariable.h>
@@ -45,7 +45,7 @@
 #include <nls/solver/GaussNewtonSolver.h>
 #include <nls/DiffData.h>
 #include <nls/DiffScalar.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/math/ParallelBLAS.h>
 #include <nls/VectorVariable.h>
 #include <nls/SubsetVectorVariable.h>
@@ -56,7 +56,7 @@
 #include <nls/functions/SubtractFunction.h>
 #include <nls/functions/PointPointConstraintFunction.h>
 #include <nls/functions/PointSurfaceConstraintFunction.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 #include <nls/geometry/Polyline.h>
 #include <nls/geometry/TriangleBending.h>
 #include <nrr/MeshContourPoint.h>
@@ -3062,7 +3062,7 @@ DiffDataMatrix<float, 2, -1> ProjectPinhole(const DiffDataMatrix<float, 3, -1>& 
     DiffScalar<float> cx = ExtractScalar<float>(intr, 1);
     DiffScalar<float> cy = ExtractScalar<float>(intr, 2);
     std::vector<DiffScalar<float>> out;
-    out.reserve(2 * static_cast<size_t>(M));
+    out.reserve(static_cast<size_t>(2) * static_cast<size_t>(M));
     for (int i = 0; i < M; ++i)
     {
         DiffScalar<float> X = ExtractScalar<float>(camPts, 3 * i + 0);

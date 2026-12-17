@@ -6,7 +6,7 @@
 #include <carbon/common/Pimpl.h>
 #include <carbon/io/JsonIO.h>
 #include <nls/DiffData.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <rig/RigLogic.h>
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)

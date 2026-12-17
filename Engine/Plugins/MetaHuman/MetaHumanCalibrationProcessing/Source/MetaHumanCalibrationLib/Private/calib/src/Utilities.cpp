@@ -8,7 +8,7 @@
 #include <calib/BeforeOpenCvHeaders.h>
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <opencv2/core/eigen.hpp>
-CARBON_RENABLE_WARNINGS
+CARBON_REENABLE_WARNINGS
 #include <calib/AfterOpenCvHeaders.h>
 
 #include <iostream>
@@ -88,7 +88,7 @@ void inverseGeometricTransform(Eigen::Matrix4<real_t>& transformation)
 bool pointFromRow3dHomogenious(const Eigen::MatrixX<real_t>& matrix, size_t row, Eigen::Vector4<real_t>& point)
 {
     size_t rowCount = static_cast<size_t>(matrix.rows());
-    if (rowCount < row)
+    if (rowCount <= row)
     {
         std::cout << "Input point container dimension is less than input row position." << std::endl;
         return false;
@@ -311,8 +311,8 @@ Eigen::Matrix3<real_t> quaternionToRotationMatrix(const Eigen::Vector4<real_t>& 
 
 Eigen::Matrix4<real_t> averageTransformationMatrices(const std::vector<Eigen::Matrix4<real_t>>& transformations)
 {
-    Eigen::Vector3<real_t> t, t_sum;
-    Eigen::Matrix3<real_t> r, r_sum;
+    Eigen::Vector3<real_t> t, t_sum = Eigen::Vector3<real_t>::Zero();
+    Eigen::Matrix3<real_t> r, r_sum = Eigen::Matrix3<real_t>::Zero();
 
     size_t transform_num = transformations.size();
 

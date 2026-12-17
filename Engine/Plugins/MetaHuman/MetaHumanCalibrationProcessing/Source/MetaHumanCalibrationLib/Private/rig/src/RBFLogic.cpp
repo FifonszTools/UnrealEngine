@@ -2,9 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <rig/RBFLogic.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 #include <nls/DiffData.h>
-#include <nls/geometry/EulerAngles.h>
+#include <geo/EulerAngles.h>
 #include <carbon/common/Defs.h>
 #include <rig/rbfs/RBFSolver.h>
 
@@ -301,13 +301,19 @@ DiffData<T> RBFLogic<T>::EvaluatePoseControlsFromJoints(const DiffData<T>& joint
         const auto& solver = m->solvers[si];
         const auto solverPoseCount = solver->getTargetCount();
         
-        for(std::size_t i = 0; i < m->solverDriverJointIndices[si].size(); i+=4)
+        // solverDriverJointIndices[si] holds ONE joint index per driving joint;
+        // iterate per joint and pack its quaternion into the matching 4-float
+        // slot (j*4..j*4+3). Stepping by 4 over a one-per-joint container would
+        // skip joints and leave rbfInput slots unwritten for any solver with
+        // >1 driving joint (the raw-control sibling steps by 4 because it walks
+        // the FLAT 4-per-joint solverRawControlIndices).
+        for(std::size_t j = 0; j < m->solverDriverJointIndices[si].size(); ++j)
         {
-            tdm::quat<T> q = getJointQuaternion(m->solverDriverJointIndices[si][i]);
-            rbfInput[i + 0] = static_cast<float>(q.x);
-            rbfInput[i + 1] = static_cast<float>(q.y);
-            rbfInput[i + 2] = static_cast<float>(q.z);
-            rbfInput[i + 3] = static_cast<float>(q.w);
+            tdm::quat<T> q = getJointQuaternion(m->solverDriverJointIndices[si][j]);
+            rbfInput[j * 4 + 0] = static_cast<float>(q.x);
+            rbfInput[j * 4 + 1] = static_cast<float>(q.y);
+            rbfInput[j * 4 + 2] = static_cast<float>(q.z);
+            rbfInput[j * 4 + 3] = static_cast<float>(q.w);
         }
 
         solver->solve(av::ArrayView<float>{ rbfInput.data(), m->solverDriverJointIndices[si].size()*4 },
@@ -468,6 +474,48 @@ template <class T>
 const std::vector<float>& RBFLogic<T>::SolverRawTargetValues(int solverIndex) const
 {
     return m->rawTargetValues[solverIndex];
+}
+
+template <class T>
+void RBFLogic<T>::RebaseTargetsToNewNeutral(const std::vector<Eigen::Quaternion<T>>& jointLocalDelta, dna::Writer* writer) const
+{
+    for (std::uint16_t si = 0u; si < m->solvers.size(); ++si)
+    {
+        const auto& driverJoints = m->solverDriverJointIndices[si];   // one joint index per driving joint
+        const std::size_t drivingJointCount = driverJoints.size();
+        if (drivingJointCount == 0) continue;
+
+        // Layout of rawTargetValues[si]: [pose0: j0.xyzw, j1.xyzw, ...][pose1: ...]...
+        // Stride per pose = drivingJointCount * 4, matching the runtime
+        // rbfInput packing in EvaluatePoseControlsFromJoints.
+        std::vector<float> values = m->rawTargetValues[si];   // copy + mutate
+        const std::size_t stride = drivingJointCount * 4u;
+        if (stride == 0 || (values.size() % stride) != 0) continue;
+        const std::size_t poseCount = values.size() / stride;
+
+        for (std::size_t p = 0; p < poseCount; ++p)
+        {
+            for (std::size_t k = 0; k < drivingJointCount; ++k)
+            {
+                const std::uint16_t jointIndex = driverJoints[k];
+                if (jointIndex >= jointLocalDelta.size()) continue;
+                const Eigen::Quaternion<T>& dq = jointLocalDelta[jointIndex];
+
+                const std::size_t off = p * stride + k * 4u;
+                // stored order is x, y, z, w (see getJointQuaternion packing)
+                Eigen::Quaternion<T> q(values[off + 3], values[off + 0], values[off + 1], values[off + 2]); // (w, x, y, z)
+                // Re-express the registered orientation relative to the new
+                // neutral: left-multiply by the neutral-change delta.
+                Eigen::Quaternion<T> qNew = (dq * q).normalized();
+                values[off + 0] = static_cast<float>(qNew.x());
+                values[off + 1] = static_cast<float>(qNew.y());
+                values[off + 2] = static_cast<float>(qNew.z());
+                values[off + 3] = static_cast<float>(qNew.w());
+            }
+        }
+
+        writer->setRBFSolverRawControlValues(si, values.data(), static_cast<std::uint16_t>(values.size()));
+    }
 }
 
 template <class T>

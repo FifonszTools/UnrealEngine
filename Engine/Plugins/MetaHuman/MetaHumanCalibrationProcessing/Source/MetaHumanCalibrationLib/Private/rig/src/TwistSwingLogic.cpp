@@ -40,33 +40,50 @@ inline void getSwing(Eigen::Quaternion<T>& quat, TwistAxis twistAxis)
     const T y = quat.y();
     const T z = quat.z();
     const T w = quat.w();
+    // new_w is the (negated) magnitude of the (twist-axis, w) sub-vector. When
+    // it's zero (twist-axis component and w both zero — e.g. a 180° rotation
+    // about an axis in the orthogonal plane) the normalization below would
+    // divide by zero and emit NaN/Inf. Guard like the sibling getTwist() and
+    // fall back to identity (no swing) in that degenerate case.
     switch (twistAxis)
     {
     case TwistAxis::X:
     {
         const T new_w = -std::sqrt(x * x + w * w);
-        quat.z() = (w * z + x * y) / new_w;
-        quat.y() = (w * y - x * z) / new_w;
-        quat.x() = 0.0f;
-        quat.w() = new_w;
+        if (new_w < T(0))
+        {
+            quat.z() = (w * z + x * y) / new_w;
+            quat.y() = (w * y - x * z) / new_w;
+            quat.x() = T(0);
+            quat.w() = new_w;
+        }
+        else { quat = Eigen::Quaternion<T>::Identity(); }
         break;
     }
     case TwistAxis::Y:
     {
         const T new_w = -std::sqrt(y * y + w * w);
-        quat.z() = (w * z - y * x) / new_w;
-        quat.y() = 0.0f;
-        quat.x() = (w * x + y * z) / new_w;
-        quat.w() = new_w;
+        if (new_w < T(0))
+        {
+            quat.z() = (w * z - y * x) / new_w;
+            quat.y() = T(0);
+            quat.x() = (w * x + y * z) / new_w;
+            quat.w() = new_w;
+        }
+        else { quat = Eigen::Quaternion<T>::Identity(); }
         break;
     }
     case TwistAxis::Z:
     {
         const T new_w = -std::sqrt(z * z + w * w);
-        quat.z() = 0.0f;
-        quat.y() = (w * y + z * x) / new_w;
-        quat.x() = (w * x - z * y) / new_w;
-        quat.w() = new_w;
+        if (new_w < T(0))
+        {
+            quat.z() = T(0);
+            quat.y() = (w * y + z * x) / new_w;
+            quat.x() = (w * x - z * y) / new_w;
+            quat.w() = new_w;
+        }
+        else { quat = Eigen::Quaternion<T>::Identity(); }
         break;
     }
     }
@@ -406,7 +423,12 @@ DiffData<T> TwistSwingLogic<T>::EvaluateJointsFromJoints(const DiffData<T>& join
 template <class T>
 DiffData<T> TwistSwingLogic<T>::EvaluateJointsFromRawControls(const DiffData<T>& rawControls) const
 {
-    Vector<T> output(m->jointCount);
+    // Output is a strided joint vector (6 or 9 DOF/joint), written below at
+    // outputJointIndex*stride + 3/4/5 — so it must hold jointCount*stride
+    // elements, not jointCount (matching EvaluateJointsFromJoints, which sizes
+    // its output from the full strided jointDiff). Zero-init so joints with no
+    // twist/swing output stay at rest.
+    Vector<T> output = Vector<T>::Zero(m->jointCount * (m->withJointScaling ? 9 : 6));
 
     const auto identity = Eigen::Quaternion<T>::Identity();
     for (const auto& [jointIndex, setup] : m->setups)

@@ -8,7 +8,7 @@
 #include <carbon/geometry/AABBTree.h>
 #include <carbon/geometry/KdTree.h>
 #include <nls/geometry/HalfEdgeMesh.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 #include <memory>
 

@@ -8,7 +8,7 @@
 #include "Internals/FrameInputData.h"
 #include "Internals/OpenCVCamera2MetaShapeCamera.h"
 #include "Internals/LandmarkInstanceUtils.h"
-#include <nls/serialization/CameraSerialization.h>
+#include <geo/CameraSerialization.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <Common.h>
 #include <conformer/BrowLandmarksGenerator.h>
@@ -18,10 +18,10 @@
 #include <conformer/EyeFittingHelper.h>
 #include <conformer/TargetLandmarksHandler.h>
 #include <dna/BinaryStreamWriter.h>
-#include <nls/geometry/GeometryHelpers.h>
-#include <nls/geometry/Procrustes.h>
+#include <geo/GeometryHelpers.h>
+#include <geo/Procrustes.h>
 #include <rig/RigLogicDNAResource.h>
-#include <nls/serialization/ObjFileFormat.h>
+#include <geo/ObjFileFormat.h>
 #include <nrr/landmarks/LandmarkConfiguration.h>
 #include <nrr/landmarks/LandmarkSequence.h>
 #include <nrr/TemplateDescription.h>

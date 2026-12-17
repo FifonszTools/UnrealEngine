@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
@@ -89,7 +89,7 @@ Eigen::Matrix<T, 4, 1> QuaternionMultiplication(const Eigen::Matrix<T, 4, 1>& q1
 }
 
 /**
- * Rotates vector \p p using the quaterion \p q. If NORMALIZE is false then it assumes that the quaternion is normalized,
+ * Rotates vector \p p using the quaternion \p q. If NORMALIZE is false then it assumes that the quaternion is normalized,
  * otherwise the return vector will be scaled by the squaredNorm of q.
  */
 template <class T, bool NORMALIZE>

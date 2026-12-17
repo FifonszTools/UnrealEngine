@@ -4,7 +4,7 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 CARBON_DISABLE_EIGEN_WARNINGS
 #include <Eigen/Geometry>

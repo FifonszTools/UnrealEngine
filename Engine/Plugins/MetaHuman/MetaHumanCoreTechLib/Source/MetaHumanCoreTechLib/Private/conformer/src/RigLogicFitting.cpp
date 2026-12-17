@@ -15,8 +15,8 @@
 #include <nls/functions/PointSurfaceConstraintFunction.h>
 #include <nls/functions/PointPointConstraintFunction.h>
 #include <nls/functions/VertexConstraintsFunction.h>
-#include <nls/utils/Configuration.h>
-#include <nls/utils/ConfigurationParameter.h>
+#include <geo/Configuration.h>
+#include <geo/ConfigurationParameter.h>
 #include <nrr/ICPConstraints.h>
 #include <nrr/CollisionConstraints.h>
 #include <nrr/landmarks/LipClosure.h>
@@ -208,6 +208,12 @@ void RigLogicFitting<T>::SetTargetMeshes(const std::vector<std::shared_ptr<const
 
 template <class T>
 void RigLogicFitting<T>::SetGuiControls(const Eigen::VectorX<T>& currentControls) { m->deformationModelRigLogic.SetGuiControls(currentControls); }
+
+template <class T>
+void RigLogicFitting<T>::SetGuiControlsToOptimize(const std::vector<bool>& controlsToOptimize)
+{
+    m->deformationModelRigLogic.SetSolveControlsToOptimize(controlsToOptimize);
+}
 
 template <class T>
 void RigLogicFitting<T>::SetTarget2DLandmarks(const std::vector<std::vector<std::pair<LandmarkInstance<T, 2>, Camera<T>>>>& landmarks)

@@ -167,7 +167,9 @@ Cost<T> LandmarkConstraints3D<T>::EvaluateCurves(const DiffDataMatrix<T, 3, -1>&
                     gravityOfModel = meshCurvePositions.Matrix().rowwise().mean();
                 }
 
-                if (curveResampling > 1)
+                // a target curve that collapses to fewer than two points cannot be resampled; left as it is, it gets
+                // zero confidence below, so its terms remain (keeping the cost non-empty) but contribute nothing
+                if ((curveResampling > 1) && polyline.Valid())
                 {
                     polyline = CatmullRom<T, 3>(polyline.ControlPoints(), curveResampling, /*closed=*/false).SampledPoints();
                 }
@@ -324,10 +326,13 @@ void LandmarkConstraints3D<T>::SetupCurveConstraints(const Eigen::Transform<T, 3
                 if (isLoop && (numConstraintsForCurve > 0))
                 {
                     gravityOfCurve = polyline.ControlPoints().rowwise().mean();
-                    gravityOfModel = meshCurvePositions.rowwise().mean();
+                    // in target space, like the transformed mesh points it is compared against below
+                    gravityOfModel = rigidTransform * Eigen::Vector3<T>(meshCurvePositions.rowwise().mean());
                 }
 
-                if (curveResampling > 1)
+                // a target curve that collapses to fewer than two points cannot be resampled; left as it is, it gets
+                // zero confidence below, so its terms remain (keeping the cost non-empty) but contribute nothing
+                if ((curveResampling > 1) && polyline.Valid())
                 {
                     polyline = CatmullRom<T, 3>(polyline.ControlPoints(), curveResampling, /*closed=*/false).SampledPoints();
                 }
@@ -342,7 +347,9 @@ void LandmarkConstraints3D<T>::SetupCurveConstraints(const Eigen::Transform<T, 3
 
                     T confidence;
                     polyline.ClosestPointAndNormal(transformedMeshCurvePosition, target, normal1, direction, confidence);
-                    T weight = userDefinedWeight * confidence;
+                    // sqrt(landmarksWeight) as in SetupLandmarkConstraints, so that the curves get the weight Evaluate()
+                    // gives them (it scales the curve cost by landmarksWeight)
+                    T weight = std::sqrt(landmarksWeight) * userDefinedWeight * confidence;
                     if (isLoop && ((transformedMeshCurvePosition - gravityOfModel).dot(target - gravityOfCurve) < 0))
                     {
                         weight = 0;

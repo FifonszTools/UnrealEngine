@@ -376,13 +376,21 @@ private:
         }
 
         // calculate sub boundingboxes to get the right split position
-        node.children.first = nodes.size();
-        nodes.emplace_back(node.range.first, splitIndex);
-        splitNode(node.children.first);
+        // nodes.emplace_back() can reallocate the vector (the reserve() of the constructor is a heuristic, and uneven
+        // splits of a small point set need more nodes than that), so the reference `node` must not be used after it:
+        // what is needed later is copied first, and the parent is addressed by its index again.
+        const auto rangeFirst = node.range.first;
+        const auto rangeSecond = node.range.second;
 
-        node.children.second = nodes.size();
-        nodes.emplace_back(splitIndex, node.range.second);
-        splitNode(node.children.second);
+        const size_t firstChild = nodes.size();
+        node.children.first = firstChild;
+        nodes.emplace_back(rangeFirst, splitIndex);
+        splitNode(firstChild);
+
+        const size_t secondChild = nodes.size();
+        nodes[index].children.second = secondChild;
+        nodes.emplace_back(splitIndex, rangeSecond);
+        splitNode(secondChild);
     }
 };
 

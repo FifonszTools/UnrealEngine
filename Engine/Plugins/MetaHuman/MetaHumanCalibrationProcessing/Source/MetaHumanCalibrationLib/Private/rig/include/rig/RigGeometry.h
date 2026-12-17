@@ -6,8 +6,8 @@
 #include <carbon/common/Pimpl.h>
 #include <nls/Context.h>
 #include <nls/DiffDataMatrix.h>
-#include <nls/geometry/Mesh.h>
-#include <nls/math/Math.h>
+#include <geo/Mesh.h>
+#include <geo/Math.h>
 #include <rig/JointRig2.h>
 #include <rig/RigLogic.h>
 #include <rig/EyelashConnectedVertices.h>
@@ -145,13 +145,24 @@ public:
     */ 
    void SetRestOrientationEuler(Eigen::Matrix<T, 3, -1> restOrientationEuler, CoordinateSystem coordSystem = CoordinateSystem::Local, bool bUpdateJointPositionsToPreviousValues = false);
 
-   //! Update the rest orientation and also update the joint deltas due to change of the rest orientation
-   void UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler, RigLogic<T>& rigLogic);
+   /**
+    * Update the rest orientation and also update the joint deltas due to change of the rest orientation.
+    * A joint with scale deltas whose bind orientation changes is rejected, as its scale is along its own axes; with
+    * @p allowUniformScale a uniform scale is accepted, as it commutes with the rotation and stays exact.
+    */
+   void UpdateRestOrientationEuler(const Eigen::Matrix<T, 3, -1>& restOrientationEuler, RigLogic<T>& rigLogic, bool allowUniformScale = false);
 
     /**
      * @brief Makes a blendshape only rig. However, it keeps the eyes as joints.
      */
     void MakeBlendshapeOnly(const RigLogic<T>& rigLogic);
+
+    /**
+     * Remove joints according to @p newToOldJointMapping (new joint index -> old joint index).
+     * Updates internal joint state and skinning. Does not touch the associated RigLogic;
+     * call rigLogic.RemoveJoints() separately or use RemoveUnusedJoints() which handles both.
+     */
+    void RemoveJoints(const std::vector<int>& newToOldJointMap);
 
     //! Removes all unused joints from both RigGeometry and RigLogic.
     void RemoveUnusedJoints(RigLogic<T>& rigLogic);
@@ -206,8 +217,14 @@ public:
     // joints
     SparseMatrix<T> VertexInfluenceWeights(const std::string& meshName) const;
 
+    //! Replace the skinning weights for @p meshName with @p skinning. Delegates to the internal JointRig2.
+    void SetVertexInfluenceWeights(const std::string& meshName, const SparseMatrix<T>& skinning);
+
     //! Update the rig by translating all elements
     void Translate(const Eigen::Vector3<T>& translation);
+
+    //! Apply an affine @p transform and uniform @p scale to joints and meshes (rest pose + bind poses updated).
+    void Transform(const Affine<T, 3, 3>& transform, T scale);
 
     //! @return the eye midpoint position
     Eigen::Vector3<T> EyesMidpoint() const;
@@ -236,6 +253,24 @@ public:
 
     //! Save the rig bind pose to the dna binary stream
     void SaveBindPoseToDna(dna::Writer* writer) const;
+
+    //! Save the rig geometry (joints + meshes + LOD mapping + bind pose) to the dna binary stream.
+    void SaveRigGeometryToDna(dna::Writer* writer) const;
+
+    //! Convenience: write the full rig (geometry + riglogic definition + joint deltas) to @p writer.
+    void WriteToDna(const RigLogic<T>& rigLogic, dna::Writer* writer) const;
+
+    //! Flatten meshes (vertices + skinning) and joint rest pose/orientation into a single vector.
+    std::vector<T> DataAsVector() const;
+
+    //! Same as DataAsVector() but also appends the riglogic data.
+    std::vector<T> DataAsVector(const RigLogic<T>& rigLogic) const;
+
+    //! Inverse of DataAsVector(): rebuild mesh vertices, skinning and joint rest pose/orientation from @p data.
+    void LoadFromVector(const std::vector<T>& data);
+
+    //! Same as LoadFromVector(data) but also reloads the riglogic data from the tail of @p data.
+    void LoadFromVector(RigLogic<T>& rigLogic, const std::vector<T>& data);
 
     //! Save a specific mesh index to the binary stream
     void SaveDna(dna::Writer* writer, int meshIndex) const;

@@ -4,9 +4,9 @@
 #pragma once
 
 #include <carbon/Common.h>
-#include <nls/geometry/Camera.h>
+#include <geo/Camera.h>
 #include <nls/geometry/RigidSolve.h>
-#include <nls/math/Math.h>
+#include <geo/Math.h>
 
 #include <vector>
 

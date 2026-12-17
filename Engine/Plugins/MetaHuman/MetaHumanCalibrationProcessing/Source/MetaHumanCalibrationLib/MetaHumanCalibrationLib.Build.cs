@@ -36,6 +36,7 @@ public class MetaHumanCalibrationLib : ModuleRules
 		{
 			Path.Combine(ModuleDirectory, "Private/api"),
 			Path.Combine(ModuleDirectory, "Private/carbon/include"),
+			Path.Combine(ModuleDirectory, "Private/geometry/include"),
 			Path.Combine(ModuleDirectory, "Private/nls/include"),
 			Path.Combine(ModuleDirectory, "Private/calib/include"),
 			Path.Combine(ModuleDirectory, "Private/rig/include"),

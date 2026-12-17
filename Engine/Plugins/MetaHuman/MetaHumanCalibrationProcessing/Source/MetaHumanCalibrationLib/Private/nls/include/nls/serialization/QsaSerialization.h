@@ -12,6 +12,7 @@
 
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -39,9 +40,33 @@ inline bool LoadQsa(const std::string& filename, std::map<int, std::map<std::str
     const int numRows = int(csvData.size());
     for (int i = 1; i < numRows; ++i)
     {
-        const int frameNumber = std::stoi(csvData[i][1]);
+        if (csvData[i].size() != expectedTokens.size())
+        {
+            LOG_ERROR("invalid row {} of qsa file {}", i + 1, filename);
+            return false;
+        }
+        int frameNumber = 0;
+        T controlValue = T(0);
+        try
+        {
+            // the whole field must be consumed: stoi/stod stop silently at the first character that does not belong to the number
+            size_t framePos = 0;
+            size_t valuePos = 0;
+            frameNumber = std::stoi(csvData[i][1], &framePos);
+            controlValue = T(std::stod(csvData[i][2], &valuePos));
+            if (csvData[i][1].find_first_not_of(" \t", framePos) != std::string::npos ||
+                csvData[i][2].find_first_not_of(" \t", valuePos) != std::string::npos)
+            {
+                throw std::invalid_argument("trailing characters");
+            }
+        }
+        catch (const std::exception&)
+        {
+            LOG_ERROR("invalid frame number or value in row {} of qsa file {}", i + 1, filename);
+            valuesPerFrameAndControl.clear();
+            return false;
+        }
         const std::string& controlName = csvData[i][0];
-        const T controlValue = T(std::stod(csvData[i][2]));
         auto it = valuesPerFrameAndControl.find(frameNumber);
         if (it == valuesPerFrameAndControl.end())
         {

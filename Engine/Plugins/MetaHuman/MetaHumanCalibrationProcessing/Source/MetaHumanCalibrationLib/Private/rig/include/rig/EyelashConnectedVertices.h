@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <nls/geometry/Mesh.h>
-#include <nls/serialization/AffineSerialization.h>
+#include <geo/Mesh.h>
+#include <geo/AffineSerialization.h>
 
 namespace trio
 {

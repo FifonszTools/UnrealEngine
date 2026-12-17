@@ -6,7 +6,7 @@
 #include <carbon/Common.h>
 #include <carbon/utils/TaskThreadPool.h>
 #include <nls/geometry/VertexConstraints.h>
-#include <nls/geometry/Mesh.h>
+#include <geo/Mesh.h>
 
 #include <nrr/DepthmapConstraints.h>
 #include <nrr/FlowConstraints.h>
@@ -16,6 +16,7 @@
 #include <nrr/landmarks/LandmarkConstraints2D.h>
 #include <nrr/rt/PCARig.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -24,6 +25,19 @@ CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 class PCAFaceFitting
 {
 public:
+    //! A fixed shape (no PCA) attached to the rigid pose: point-to-plane rows to the scan on the 6 pose values only.
+    struct PoseAnchor
+    {
+        Eigen::Matrix3Xf points;  //!< in PCA rig space
+        Eigen::Matrix3Xf normals; //!< in PCA rig space (optional, for minNormalDot)
+        Eigen::VectorXf weights;  //!< per point
+        float minNormalDot = -2.0f; //!< a point whose normal (placed) and the scan normal disagree more is not used
+        float huber = 0.0f;       //!< scan units; > 0: IRLS Huber on the anchor residuals
+        float maxDistance = 0.2f; //!< scan units: a point farther from its closest scan point is not used
+        //! closest scan point and its normal to a point in scan space; false if none
+        std::function<bool(const Eigen::Vector3f&, Eigen::Vector3f&, Eigen::Vector3f&)> closest;
+    };
+
     struct Settings
     {
         bool withRigid = false;
@@ -31,6 +45,12 @@ public:
         float pcaRegularization = 0.1f;
         float pcaVelocityRegularization = 0.0f;
         float pcaAccelerationRegularization = 0.0f;
+        //! optional anchor on the pose (default none: no anchor rows)
+        const PoseAnchor* poseAnchor = nullptr;
+        //! rotation modes from the current face and teeth instead of the mean (default off: from the mean)
+        bool liveRotationJacobian = false;
+        //! IRLS Huber in pixels on the 2D landmark, curve and contour rows (default 0: off, the rows as without the option)
+        float landmarkHuberPixels = 0.0f;
     };
 
     //! The Cache keeps the memory allocated for the various vertex constraints as well as the jacobians that are calculated at each solver iteration.

@@ -10,8 +10,8 @@
 #include "MetaHumanCommonDataUtils.h"
 #include "terse/archives/binary/InputArchive.h"
 #include "terse/archives/binary/OutputArchive.h"
-#include <nls/math/Math.h>
-#include <nls/geometry/MetaShapeCamera.h>
+#include <geo/Math.h>
+#include <geo/MetaShapeCamera.h>
 #include <rig/BodyGeometry.h>
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"

@@ -19,11 +19,11 @@ struct CalibContextImpl : CalibContext
     std::vector<Image*> images;
     std::vector<ObjectPlaneProjection*> projections;
     std::vector<ObjectPlane*> planes;
-    Object* object;
+    Object* object = nullptr;
     PatternDetect patternDetectType = PatternDetect::DETECT_FAST;
     SceneCalibrationType calibType = SceneCalibrationType::FULL_CALIBRATION;
     BAParams params;
-    real_t mse;
+    real_t mse = 0;
     const char* metricUnit = "cm";
 
     CalibContextImpl()

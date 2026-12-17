@@ -11,19 +11,19 @@
 #endif
 
 #if defined(__clang__) // note that _MSC_VER can also be defined for clang on Windows so do this first
-    #define CARBON_SUPRESS_MS_WARNING(Warning)
+    #define CARBON_SUPPRESS_MS_WARNING(Warning)
     #define CARBON_REENABLE_MS_WARNING
 
     #if defined(WITH_EDITOR)
         #include "HAL/Platform.h"
         #define CARBON_DISABLE_EIGEN_WARNINGS THIRD_PARTY_INCLUDES_START // use UE warning suppression if we can
-        #define CARBON_RENABLE_WARNINGS THIRD_PARTY_INCLUDES_END
+        #define CARBON_REENABLE_WARNINGS THIRD_PARTY_INCLUDES_END
     #else
         #define CARBON_DISABLE_EIGEN_WARNINGS \
                     _Pragma("clang diagnostic push") \
                     _Pragma("clang diagnostic ignored \"-Wshadow\"") \
                     _Pragma("clang diagnostic ignored \"-Wdeprecated-declarations\"")
-        #define CARBON_RENABLE_WARNINGS \
+        #define CARBON_REENABLE_WARNINGS \
                     _Pragma("clang diagnostic pop")
 
     #endif
@@ -32,23 +32,23 @@
     #define CARBON_DISABLE_EIGEN_WARNINGS \
             __pragma(warning(push)) \
             __pragma(warning(disable:4305 4127 4459 4820 4626 4996 5027 5031 5054 4723 6001 6011 6255 6294 6313 6326 6385 6386 6387 28182))
-    #define CARBON_RENABLE_WARNINGS __pragma(warning(pop))
-    #define CARBON_SUPRESS_MS_WARNING(Warning) \
+    #define CARBON_REENABLE_WARNINGS __pragma(warning(pop))
+    #define CARBON_SUPPRESS_MS_WARNING(Warning) \
             __pragma(warning(push)) \
             __pragma(warning(disable:Warning))
-    #define CARBON_REENABLE_MS_WARNING CARBON_RENABLE_WARNINGS
+    #define CARBON_REENABLE_MS_WARNING CARBON_REENABLE_WARNINGS
 #elif !defined(__APPLE__) && defined(__unix__)
     #define CARBON_DISABLE_EIGEN_WARNINGS \
             _Pragma("GCC diagnostic push") \
             _Pragma("GCC diagnostic ignored \"-Wunused-value\"") \
             _Pragma("GCC diagnostic ignored \"-Wmaybe-uninitialized\"")
-    #define CARBON_RENABLE_WARNINGS _Pragma("GCC diagnostic pop")
-    #define CARBON_SUPRESS_MS_WARNING(Warning)
+    #define CARBON_REENABLE_WARNINGS _Pragma("GCC diagnostic pop")
+    #define CARBON_SUPPRESS_MS_WARNING(Warning)
     #define CARBON_REENABLE_MS_WARNING
 #else
     #define CARBON_DISABLE_EIGEN_WARNINGS
-    #define CARBON_RENABLE_WARNINGS
-    #define CARBON_SUPRESS_MS_WARNING(Warning)
+    #define CARBON_REENABLE_WARNINGS
+    #define CARBON_SUPPRESS_MS_WARNING(Warning)
     #define CARBON_REENABLE_MS_WARNING
 #endif
 
