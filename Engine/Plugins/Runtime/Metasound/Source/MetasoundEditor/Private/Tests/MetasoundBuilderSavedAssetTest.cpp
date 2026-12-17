@@ -137,6 +137,34 @@ BEGIN_DEFINE_SPEC(
 		}
 	}
 
+	void AddFloatInput(UMetaSoundBuilderBase& Builder, FName Name)
+	{
+		FMetasoundFrontendLiteral Default;
+		Default.Set(1.0f);
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		Builder.AddGraphInputNode(Name, "Float", Default, Result);
+		TestEqual(TEXT("AddGraphInputNode result"), Result, EMetaSoundBuilderResult::Succeeded);
+	}
+
+	UMetaSoundBuilderBase* CreatePresetOfSavedMetaSound()
+	{
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		UMetaSoundPatchBuilder* PresetBuilder = UMetaSoundBuilderSubsystem::GetChecked().CreatePatchBuilder("SavedAssetTestPreset", Result);
+		if (!TestNotNull(TEXT("Preset builder"), PresetBuilder))
+		{
+			return nullptr;
+		}
+		PresetBuilder->ConvertToPreset(TScriptInterface<IMetaSoundDocumentInterface>(MetaSound.Get()), Result);
+		TestEqual(TEXT("ConvertToPreset result"), Result, EMetaSoundBuilderResult::Succeeded);
+		return PresetBuilder;
+	}
+
+	FGuid FindInputTemplateNodeID(UMetaSoundBuilderBase& Builder, FName InputName)
+	{
+		const TArray<const FMetasoundFrontendNode*> TemplateNodes = Builder.GetBuilder().GetGraphInputTemplateNodes(InputName);
+		return TemplateNodes.IsEmpty() ? FGuid() : TemplateNodes[0]->GetID();
+	}
+
 END_DEFINE_SPEC(FMetaSoundBuilderSavedAssetSpec)
 
 void FMetaSoundBuilderSavedAssetSpec::Define()
@@ -219,6 +247,114 @@ void FMetaSoundBuilderSavedAssetSpec::Define()
 			TestTrue(TEXT("Reconfigured"), Builder->GetBuilder().ConfigureDocument());
 			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 			TestFalse(TEXT("Clean after reconfiguring"), Package->IsDirty());
+		});
+	});
+
+	Describe(TEXT("Preset rebuild"), [this]()
+	{
+		const FName InputName = "SavedAssetTestGain";
+
+		BeforeEach([this, InputName]()
+		{
+			CreateSavedPatch();
+			if (UMetaSoundBuilderBase* ParentBuilder = FindOrBeginBuilding())
+			{
+				AddFloatInput(*ParentBuilder, InputName);
+			}
+		});
+
+		It(TEXT("keeps an input's template node ID when nothing changed"), [this, InputName]()
+		{
+			UMetaSoundBuilderBase* PresetBuilder = CreatePresetOfSavedMetaSound();
+			if (!PresetBuilder)
+			{
+				return;
+			}
+			const FGuid TemplateNodeID = FindInputTemplateNodeID(*PresetBuilder, InputName);
+			if (!TestTrue(TEXT("Preset has a template node for the input"), TemplateNodeID.IsValid()))
+			{
+				return;
+			}
+
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			TestTrue(TEXT("Rebuilt"), PresetBuilder->GetBuilder().ConfigureDocument());
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+			TestEqual(TEXT("Template node ID"), FindInputTemplateNodeID(*PresetBuilder, InputName), TemplateNodeID);
+		});
+
+		It(TEXT("keeps an input's template node ID when the parent gains an input"), [this, InputName]()
+		{
+			UMetaSoundBuilderBase* PresetBuilder = CreatePresetOfSavedMetaSound();
+			UMetaSoundBuilderBase* ParentBuilder = FindOrBeginBuilding();
+			if (!PresetBuilder || !ParentBuilder)
+			{
+				return;
+			}
+			const FGuid TemplateNodeID = FindInputTemplateNodeID(*PresetBuilder, InputName);
+			if (!TestTrue(TEXT("Preset has a template node for the input"), TemplateNodeID.IsValid()))
+			{
+				return;
+			}
+
+			const FName NewInputName = "SavedAssetTestReverbWet";
+			AddFloatInput(*ParentBuilder, NewInputName);
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			TestTrue(TEXT("Rebuilt"), PresetBuilder->GetBuilder().ConfigureDocument());
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+			TestEqual(TEXT("Template node ID"), FindInputTemplateNodeID(*PresetBuilder, InputName), TemplateNodeID);
+
+			const FGuid NewTemplateNodeID = FindInputTemplateNodeID(*PresetBuilder, NewInputName);
+			TestTrue(TEXT("New input has a template node"), NewTemplateNodeID.IsValid());
+			TestNotEqual(TEXT("New input has its own template node"), NewTemplateNodeID, TemplateNodeID);
+		});
+
+		It(TEXT("keeps an input's template node ID when the parent renames the input"), [this, InputName]()
+		{
+			UMetaSoundBuilderBase* PresetBuilder = CreatePresetOfSavedMetaSound();
+			UMetaSoundBuilderBase* ParentBuilder = FindOrBeginBuilding();
+			if (!PresetBuilder || !ParentBuilder)
+			{
+				return;
+			}
+			const FGuid TemplateNodeID = FindInputTemplateNodeID(*PresetBuilder, InputName);
+			if (!TestTrue(TEXT("Preset has a template node for the input"), TemplateNodeID.IsValid()))
+			{
+				return;
+			}
+
+			const FName NewName = "SavedAssetTestVolume";
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			ParentBuilder->SetGraphInputName(InputName, NewName, Result);
+			TestEqual(TEXT("SetGraphInputName result"), Result, EMetaSoundBuilderResult::Succeeded);
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			TestTrue(TEXT("Rebuilt"), PresetBuilder->GetBuilder().ConfigureDocument());
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+			TestEqual(TEXT("Template node ID"), FindInputTemplateNodeID(*PresetBuilder, NewName), TemplateNodeID);
+		});
+
+		It(TEXT("keeps an input's template node ID when the parent changes the input's type"), [this, InputName]()
+		{
+			UMetaSoundBuilderBase* PresetBuilder = CreatePresetOfSavedMetaSound();
+			UMetaSoundBuilderBase* ParentBuilder = FindOrBeginBuilding();
+			if (!PresetBuilder || !ParentBuilder)
+			{
+				return;
+			}
+			const FGuid TemplateNodeID = FindInputTemplateNodeID(*PresetBuilder, InputName);
+			if (!TestTrue(TEXT("Preset has a template node for the input"), TemplateNodeID.IsValid()))
+			{
+				return;
+			}
+
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			ParentBuilder->SetGraphInputDataType(InputName, "Int32", Result);
+			TestEqual(TEXT("SetGraphInputDataType result"), Result, EMetaSoundBuilderResult::Succeeded);
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			TestTrue(TEXT("Rebuilt"), PresetBuilder->GetBuilder().ConfigureDocument());
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+			TestEqual(TEXT("Template node ID"), FindInputTemplateNodeID(*PresetBuilder, InputName), TemplateNodeID);
+			const FMetasoundFrontendClassInput* PresetInput = PresetBuilder->GetConstBuilder().FindGraphInput(InputName);
+			TestTrue(TEXT("Preset input takes the new type"), PresetInput && PresetInput->TypeName == "Int32");
 		});
 	});
 
