@@ -6,22 +6,23 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
-#include "Materials/MaterialExpressionExternalCodeBase.h"
+#include "Materials/MaterialExpression.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionPreSkinnedPosition.generated.h"
+#include "MaterialExpressionPreSkinnedLocalBounds.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionPreSkinnedPosition : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionPreSkinnedLocalBounds : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
+	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
-	virtual FText GetKeywords() const override {return FText::FromString(TEXT("position"));}
-	virtual FText GetCreationDescription() const override;
-	virtual FText GetCreationName() const override;
 	//~ End UMaterialExpression Interface
+
+	TArray<FString> OutputToolTips;
 };
 #endif // WITH_EDITOR

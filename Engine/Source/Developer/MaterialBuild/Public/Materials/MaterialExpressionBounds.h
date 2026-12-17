@@ -12,7 +12,7 @@
 #include "MaterialExpressionBounds.generated.h"
 
 #if WITH_EDITOR
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EMaterialExpressionBoundsType : uint8
 {
 	/** Instance local */
@@ -25,7 +25,7 @@ enum EMaterialExpressionBoundsType : uint8
 	MEILB_PreSkinnedLocal UMETA(DisplayName = "Pre-Skinned Local"),
 };
 
-UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionBounds : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
@@ -44,7 +44,6 @@ class UMaterialExpressionBounds : public UMaterialExpressionExternalCodeBase
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;

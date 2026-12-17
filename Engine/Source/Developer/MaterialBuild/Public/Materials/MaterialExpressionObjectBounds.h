@@ -7,22 +7,20 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionObjectOrientation.generated.h"
+#include "MaterialExpressionObjectBounds.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionObjectOrientation : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, ScriptPackage=Engine)
+class UMaterialExpressionObjectBounds : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

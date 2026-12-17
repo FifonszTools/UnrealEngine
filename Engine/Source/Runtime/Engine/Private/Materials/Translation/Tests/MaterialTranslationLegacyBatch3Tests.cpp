@@ -12,6 +12,7 @@
 #include "Materials/MaterialExpressionActorPositionWS.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
+#include "Materials/MaterialExpressionBounds.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -29,11 +30,22 @@
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionObjectBounds.h"
+#include "Materials/MaterialExpressionObjectLocalBounds.h"
+#include "Materials/MaterialExpressionObjectOrientation.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
+#include "Materials/MaterialExpressionObjectRadius.h"
+#include "Materials/MaterialExpressionPerInstanceCustomData.h"
+#include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
+#include "Materials/MaterialExpressionPerInstanceRandom.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
+#include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
+#include "Materials/MaterialExpressionPreSkinnedNormal.h"
+#include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
+#include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
@@ -819,6 +831,156 @@ bool FMaterialTranslationLegacyBatch3EffectTest::RunTest(const FString& Paramete
 	// The two outputs of the volumetric input are the same density, as float3 and as float4.
 	UTEST_EQUAL(TEXT("VolumetricAdvancedMaterialInput output 0 reads the density as float3"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionVolumetricAdvancedMaterialInput>(Material); }, 0), TEXT("MaterialExpressionVolumeSampleConservativeDensity")), FString(TEXT("MaterialFloat3 Local1 = MaterialExpressionVolumeSampleConservativeDensity(Parameters).xyz;")));
 	UTEST_EQUAL(TEXT("VolumetricAdvancedMaterialInput output 1 reads the density as float4"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionVolumetricAdvancedMaterialInput>(Material); }, 1), TEXT("MaterialExpressionVolumeSampleConservativeDensity")), FString(TEXT("MaterialFloat4 Local1 = MaterialExpressionVolumeSampleConservativeDensity(Parameters);")));
+
+	return true;
+}
+
+// The legacy translator runs the Compile of the object and primitive expressions, which moved to translation partials.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyBatch3ObjectTest,
+	"System.Engine.Materials.Translation.Legacy.Batch3ObjectExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyBatch3ObjectTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	const auto TranslateOutput = [this](TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest, int32 OutputIndex)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		if (UMaterialExpression* Expression = AddExpressionToTest(*Material))
+		{
+			Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Expression, 0, OutputIndex));
+		}
+		return TranslateLegacy(*this, *Material);
+	};
+	const auto HasLine = [](const FString& Source, const FString& Expected)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			if (Line.TrimStartAndEnd() == Expected)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	// The roughness reads output OutputIndex of the expression, which the legacy translation emits as one assignment.
+	const auto ExpectRoughness = [&](const TCHAR* Name, TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest, int32 OutputIndex, const TCHAR* Expected)
+	{
+		const FString Source = TranslateOutput(AddExpressionToTest, OutputIndex);
+		TestTrue(*FString::Printf(TEXT("%s output %d reads %s"), Name, OutputIndex, Expected), HasLine(Source, FString::Printf(TEXT("PixelMaterialInputs.Roughness = %s;"), Expected)));
+	};
+
+	ExpectRoughness(TEXT("ObjectRadius"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionObjectRadius>(M); }, 0, TEXT("GetPrimitiveData(Parameters).ObjectRadius.r"));
+	ExpectRoughness(TEXT("ObjectBounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionObjectBounds>(M); }, 0, TEXT("float3(GetPrimitiveData(Parameters).ObjectBoundsX, GetPrimitiveData(Parameters).ObjectBoundsY, GetPrimitiveData(Parameters).ObjectBoundsZ).r"));
+	ExpectRoughness(TEXT("ObjectOrientation"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionObjectOrientation>(M); }, 0, TEXT("GetObjectOrientation(Parameters).r"));
+
+	// The four bounds outputs are half extents, extents, minimum and maximum.
+	const TCHAR* ObjectLocalBoundsCode[] =
+	{
+		TEXT("((GetPrimitiveData(Parameters).LocalObjectBoundsMax - GetPrimitiveData(Parameters).LocalObjectBoundsMin) / 2.0f).rgb.r"),
+		TEXT("(GetPrimitiveData(Parameters).LocalObjectBoundsMax - GetPrimitiveData(Parameters).LocalObjectBoundsMin).rgb.r"),
+		TEXT("GetPrimitiveData(Parameters).LocalObjectBoundsMin.rgb.r"),
+		TEXT("GetPrimitiveData(Parameters).LocalObjectBoundsMax.rgb.r"),
+	};
+	const TCHAR* PreSkinnedLocalBoundsCode[] =
+	{
+		TEXT("((GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMax - GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMin) / 2.0f).rgb.r"),
+		TEXT("(GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMax - GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMin).rgb.r"),
+		TEXT("GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMin.rgb.r"),
+		TEXT("GetPrimitiveData(Parameters).PreSkinnedLocalBoundsMax.rgb.r"),
+	};
+	const TCHAR* InstanceLocalBoundsCode[] =
+	{
+		TEXT("(GetPrimitiveData(Parameters).InstanceLocalBoundsExtent).rgb.r"),
+		TEXT("(GetPrimitiveData(Parameters).InstanceLocalBoundsExtent * 2.0f).rgb.r"),
+		TEXT("(GetPrimitiveData(Parameters).InstanceLocalBoundsCenter - GetPrimitiveData(Parameters).InstanceLocalBoundsExtent).rgb.r"),
+		TEXT("(GetPrimitiveData(Parameters).InstanceLocalBoundsCenter + GetPrimitiveData(Parameters).InstanceLocalBoundsExtent).rgb.r"),
+	};
+	for (int32 OutputIndex = 0; OutputIndex < 4; ++OutputIndex)
+	{
+		ExpectRoughness(TEXT("ObjectLocalBounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionObjectLocalBounds>(M); }, OutputIndex, ObjectLocalBoundsCode[OutputIndex]);
+		ExpectRoughness(TEXT("PreSkinnedLocalBounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionPreSkinnedLocalBounds>(M); }, OutputIndex, PreSkinnedLocalBoundsCode[OutputIndex]);
+		ExpectRoughness(TEXT("Bounds (instance local)"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionBounds>(M); }, OutputIndex, InstanceLocalBoundsCode[OutputIndex]);
+		ExpectRoughness(TEXT("Bounds (object local)"), [](UMaterial& M) -> UMaterialExpression*
+		{
+			UMaterialExpressionBounds* Bounds = AddExpression<UMaterialExpressionBounds>(M);
+			Bounds->Type = MEILB_ObjectLocal;
+			return Bounds;
+		}, OutputIndex, ObjectLocalBoundsCode[OutputIndex]);
+		ExpectRoughness(TEXT("Bounds (pre-skinned local)"), [](UMaterial& M) -> UMaterialExpression*
+		{
+			UMaterialExpressionBounds* Bounds = AddExpression<UMaterialExpressionBounds>(M);
+			Bounds->Type = MEILB_PreSkinnedLocal;
+			return Bounds;
+		}, OutputIndex, PreSkinnedLocalBoundsCode[OutputIndex]);
+	}
+
+	// The bounds are not available to decals.
+	const auto ExpectDecalError = [this](const TCHAR* Name, TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Material->MaterialDomain = MD_DeferredDecal;
+		Material->BlendMode = BLEND_Translucent;
+		UMaterialExpression* Expression = AddExpressionToTest(*Material);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Expression, 0, 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		TestTrue(*FString::Printf(TEXT("%s reports that it is not available in the deferred decal domain"), Name), Errors.ContainsByPredicate([](const FString& Error) { return Error.Contains(TEXT("Expression not available in the deferred decal material domain.")); }));
+	};
+	ExpectDecalError(TEXT("ObjectLocalBounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionObjectLocalBounds>(M); });
+	ExpectDecalError(TEXT("Bounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionBounds>(M); });
+	ExpectDecalError(TEXT("PreSkinnedLocalBounds"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionPreSkinnedLocalBounds>(M); });
+
+	// The per instance expressions pass the index and the default, a connected input replaces the default.
+	ExpectRoughness(TEXT("PerInstanceFadeAmount"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionPerInstanceFadeAmount>(M); }, 0, TEXT("GetPerInstanceFadeAmount(Parameters).r"));
+	ExpectRoughness(TEXT("PerInstanceRandom"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionPerInstanceRandom>(M); }, 0, TEXT("GetPerInstanceRandom(Parameters).r"));
+	ExpectRoughness(TEXT("PerInstanceCustomData"), [](UMaterial& M) -> UMaterialExpression*
+	{
+		UMaterialExpressionPerInstanceCustomData* CustomData = AddExpression<UMaterialExpressionPerInstanceCustomData>(M);
+		CustomData->DataIndex = 3;
+		CustomData->ConstDefaultValue = 0.5f;
+		return CustomData;
+	}, 0, TEXT("GetPerInstanceCustomData(Parameters, 3, 0.50000000f).r"));
+	ExpectRoughness(TEXT("PerInstanceCustomData with a connected default"), [](UMaterial& M) -> UMaterialExpression*
+	{
+		UMaterialExpressionPerInstanceCustomData* CustomData = AddExpression<UMaterialExpressionPerInstanceCustomData>(M);
+		UMaterialExpressionConstant* Default = AddExpression<UMaterialExpressionConstant>(M);
+		Default->R = 0.25f;
+		CustomData->DefaultValue.Connect(0, Default);
+		CustomData->DataIndex = 1;
+		return CustomData;
+	}, 0, TEXT("GetPerInstanceCustomData(Parameters, 1, 0.25000000f).r"));
+	ExpectRoughness(TEXT("PerInstanceCustomData3Vector"), [](UMaterial& M) -> UMaterialExpression*
+	{
+		UMaterialExpressionPerInstanceCustomData3Vector* CustomData = AddExpression<UMaterialExpressionPerInstanceCustomData3Vector>(M);
+		CustomData->DataIndex = 4;
+		CustomData->ConstDefaultValue = FLinearColor(0.25f, 0.5f, 0.75f);
+		return CustomData;
+	}, 0, TEXT("GetPerInstanceCustomData3Vector(Parameters, 4, MaterialFloat3(0.25000000f,0.50000000f,0.75000000f)).r"));
+
+	// The primitive data reads the selected property, and reports a property it does not know.
+	{
+		const FName Selected = GetDefault<UMaterialExpressionPrimitiveData>()->ExternalCodeIdentifiers.Last();
+		const FString SelectedName = Selected.ToString();
+		const FString Source = TranslateOutput([Selected](UMaterial& M) -> UMaterialExpression*
+		{
+			UMaterialExpressionPrimitiveData* PrimitiveData = AddExpression<UMaterialExpressionPrimitiveData>(M);
+			PrimitiveData->SelectedPrimitiveProperty = Selected;
+			return PrimitiveData;
+		}, 0);
+		TestEqual(TEXT("PrimitiveData selects the last identifier"), SelectedName, FString(TEXT("DeterminantSign")));
+		TestTrue(TEXT("PrimitiveData reads the selected property"), Source.Contains(TEXT("= GetPrimitive_DeterminantSign_FromFlags(GetPrimitiveData(Parameters).Flags);")));
+
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionPrimitiveData* Bad = AddExpression<UMaterialExpressionPrimitiveData>(*Material);
+		Bad->SelectedPrimitiveProperty = FName(TEXT("NotAPrimitiveProperty"));
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Bad, 0, 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		TestTrue(TEXT("PrimitiveData reports an unknown property"), Errors.ContainsByPredicate([](const FString& Error) { return Error.Contains(TEXT("PrimitiveData: identifier 'NotAPrimitiveProperty' not found in BaseMaterialExpressions.ini")); }));
+	}
 
 	return true;
 }

@@ -9,11 +9,11 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionObjectBounds.generated.h"
+#include "MaterialExpressionPerInstanceFadeAmount.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
-class UMaterialExpressionObjectBounds : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionPerInstanceFadeAmount : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 

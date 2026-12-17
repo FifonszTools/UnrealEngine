@@ -7,21 +7,21 @@
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionPreSkinnedLocalBounds.generated.h"
+#include "MaterialExpressionObjectLocalBounds.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
-class UMaterialExpressionPreSkinnedLocalBounds : public UMaterialExpression
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionObjectLocalBounds : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
+
 	//~ End UMaterialExpression Interface
 
 	TArray<FString> OutputToolTips;

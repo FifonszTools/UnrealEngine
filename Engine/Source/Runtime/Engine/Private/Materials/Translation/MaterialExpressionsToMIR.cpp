@@ -113,12 +113,7 @@
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
-#include "Materials/MaterialExpressionObjectBounds.h"
-#include "Materials/MaterialExpressionObjectLocalBounds.h"
-#include "Materials/MaterialExpressionBounds.h"
-#include "Materials/MaterialExpressionObjectOrientation.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
-#include "Materials/MaterialExpressionObjectRadius.h"
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
@@ -135,16 +130,9 @@
 #include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
-#include "Materials/MaterialExpressionPerInstanceCustomData.h"
-#include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
-#include "Materials/MaterialExpressionPerInstanceRandom.h"
-#include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
-#include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
-#include "Materials/MaterialExpressionPreSkinnedNormal.h"
-#include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionSamplePhysicsField.h"
 #include "Materials/MaterialExpressionSphericalParticleOpacity.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
@@ -531,16 +519,6 @@ void UMaterialExpressionMeshPaintTextureReplace::Build(FMaterialEmitter& Em)
 void UMaterialExpressionMeshPaintTextureObject::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, MaterialTranslation::EmitMeshPaintVirtualTexture(Em));
-}
-
-void UMaterialExpressionPrimitiveData::Build(FMaterialEmitter& Em)
-{
-	const int32 IdentifierIndex = ExternalCodeIdentifiers.IndexOfByKey(SelectedPrimitiveProperty);
-	if (IdentifierIndex == INDEX_NONE)
-	{
-		UE_MIR_ERROR(Em, TEXT("PrimitiveData: identifier '%s' not found in BaseMaterialExpressions.ini"), *SelectedPrimitiveProperty.ToString());
-	}
-	Em.OutputsWithComponentMask(Em.Builtin(SelectedPrimitiveProperty));
 }
 
 /* Binary Operators */
@@ -2428,20 +2406,6 @@ void UMaterialExpressionCustom::Build(FMaterialEmitter& Em)
 	}
 }
 
-void UMaterialExpressionBounds::Build(FMaterialEmitter& Em)
-{
-	// Select between 3 different sets of 4 outputs (half, full, min, max), depending on bounds type.  Check that enum matches order in BaseMaterialExpressions.ini.
-	static_assert(MEILB_InstanceLocal == 0);
-	static_assert(MEILB_ObjectLocal == 1);
-	static_assert(MEILB_PreSkinnedLocal == 2);
-
-	int32 OutputOffset = Type * 4;
-	Em.Output(0, EmitExternalCode(Em, OutputOffset + 0));
-	Em.Output(1, EmitExternalCode(Em, OutputOffset + 1));
-	Em.Output(2, EmitExternalCode(Em, OutputOffset + 2));
-	Em.Output(3, EmitExternalCode(Em, OutputOffset + 3));
-}
-
 void UMaterialExpressionDynamicParameter::Build(FMaterialEmitter& Em)
 {
 	FValueRef Result = Em.DynamicParameter(ParameterIndex, FVector4f(DefaultValue.R, DefaultValue.G, DefaultValue.B, DefaultValue.A));
@@ -2519,22 +2483,6 @@ void UMaterialExpressionParticlePositionWS::Build(FMaterialEmitter& Em)
 	MIR::FType ResultType = OriginType == EPositionOrigin::Absolute ? MIR::FType::MakeDoubleVector(3) : MIR::FType::MakeFloatVector(3);
 
 	Em.Output(0, EmitExternalCode(Em, ExternalCodeIndex));
-}
-
-void UMaterialExpressionPerInstanceCustomData::Build(FMaterialEmitter& Em)
-{
-	FValueRef DataIndexArgument = Em.ConstantInt(DataIndex);
-	FValueRef DefaultArgument = Em.InputDefaultFloat(&DefaultValue, ConstDefaultValue);
-
-	Em.Output(0, EmitExternalCode(Em, 0, { DataIndexArgument, DefaultArgument }));
-}
-
-void UMaterialExpressionPerInstanceCustomData3Vector::Build(FMaterialEmitter& Em)
-{
-	FValueRef DataIndexArgument = Em.ConstantInt(DataIndex);
-	FValueRef DefaultArgument = Em.InputDefaultFloat3(&DefaultValue, FVector3f(ConstDefaultValue.R, ConstDefaultValue.G, ConstDefaultValue.B));
-
-	Em.Output(0, EmitExternalCode(Em, 0, { DataIndexArgument, DefaultArgument }));
 }
 
 void UMaterialExpressionHairAttributes::Build(FMaterialEmitter& Em)
@@ -2623,16 +2571,6 @@ void UMaterialExpressionDecalMipmapLevel::Build(FMaterialEmitter& Em)
 void UMaterialExpressionPathTracingBufferTexture::Build(FMaterialEmitter& Em)
 {
 	Em.OutputsWithComponentMask(MaterialTranslation::EmitPathTracingBufferTextureSample(Em, PathTracingBufferTextureId, Em.TryInput(&Coordinates)));
-}
-
-void UMaterialExpressionPreSkinnedLocalBounds::Build(FMaterialEmitter& Em)
-{
-	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf( { MD_Surface, MD_Volume }));
-
-	Em.Output(0, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsHalf)); // Half extents
-	Em.Output(1, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsFull)); // Full extents
-	Em.Output(2, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMin));  // Min point
-	Em.Output(3, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMax));  // Max point
 }
 
 // Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).

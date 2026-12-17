@@ -10,7 +10,7 @@
 #include "MaterialExpressionPrimitiveData.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Primitive Data")
+UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Primitive Data", Partial, ScriptPackage=Engine)
 class UMaterialExpressionPrimitiveData : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -27,7 +27,6 @@ public:
 	//~ Begin UMaterialExpression Interface
 	virtual void PostInitProperties() override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

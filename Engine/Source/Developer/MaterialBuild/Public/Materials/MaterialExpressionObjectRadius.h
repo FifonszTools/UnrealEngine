@@ -9,23 +9,18 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionPerInstanceRandom.generated.h"
+#include "MaterialExpressionObjectRadius.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionPerInstanceRandom : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, ScriptPackage=Engine)
+class UMaterialExpressionObjectRadius : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
-
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

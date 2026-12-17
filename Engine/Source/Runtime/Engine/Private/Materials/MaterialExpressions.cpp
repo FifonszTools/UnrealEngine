@@ -95,6 +95,7 @@
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionBlend.h"
 #include "Materials/MaterialExpressionBlendMaterialAttributes.h"
+#include "Materials/MaterialExpressionBounds.h"
 #include "Materials/MaterialExpressionBreakMaterialAttributes.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
@@ -160,15 +161,26 @@
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNormalize.h"
+#include "Materials/MaterialExpressionObjectBounds.h"
+#include "Materials/MaterialExpressionObjectLocalBounds.h"
+#include "Materials/MaterialExpressionObjectOrientation.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
+#include "Materials/MaterialExpressionObjectRadius.h"
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionPerInstanceCustomData.h"
+#include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
+#include "Materials/MaterialExpressionPerInstanceRandom.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionPower.h"
+#include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
+#include "Materials/MaterialExpressionPreSkinnedNormal.h"
+#include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
+#include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
@@ -235,7 +247,6 @@
 #include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionFontSignedDistance.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
@@ -249,13 +260,7 @@
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
-#include "Materials/MaterialExpressionObjectBounds.h"
-#include "Materials/MaterialExpressionObjectLocalBounds.h"
-#include "Materials/MaterialExpressionObjectOrientation.h"
-#include "Materials/MaterialExpressionObjectRadius.h"
-#include "Materials/MaterialExpressionBounds.h"
 #include "Materials/MaterialExpressionPinBase.h"
-#include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionParticleColor.h"
@@ -269,11 +274,6 @@
 #include "Materials/MaterialExpressionParticleSize.h"
 #include "Materials/MaterialExpressionParticleSpriteRotation.h"
 #include "Materials/MaterialExpressionParticleSpeed.h"
-#include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
-#include "Materials/MaterialExpressionPerInstanceRandom.h"
-#include "Materials/MaterialExpressionPerInstanceCustomData.h"
-#include "Materials/MaterialExpressionPreSkinnedNormal.h"
-#include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureCustomData.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
@@ -6174,42 +6174,15 @@ int32 FMaterialExpressionLightVectorTranslation::Compile(class FMaterialCompiler
 // UMaterialExpressionPrimitiveData
 ///////////////////////////////////////////////////////////////////////////////
 
-TArray<FString> UMaterialExpressionPrimitiveData::GetPrimitiveProperties() const
+int32 FMaterialExpressionPrimitiveDataTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	TArray<FString> Options;
-	Options.Reserve(ExternalCodeIdentifiers.Num());
-	for (FName const& Identifier : ExternalCodeIdentifiers)
-	{
-		Options.Add(Identifier.ToString());
-	}
-	return Options;
-}
-
-void UMaterialExpressionPrimitiveData::PostInitProperties()
-{
-	Super::PostInitProperties();
-
-	// Default to the first available identifier when none is set (e.g. freshly placed node).
-	// For loaded assets SelectedPrimitiveProperty is deserialized after this, so this only applies to new instances.
-	if (SelectedPrimitiveProperty.IsNone() && ExternalCodeIdentifiers.Num() > 0)
-	{
-		SelectedPrimitiveProperty = ExternalCodeIdentifiers[0];
-	}
-}
-
-int32 UMaterialExpressionPrimitiveData::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	const int32 IdentifierIndex = ExternalCodeIdentifiers.IndexOfByKey(SelectedPrimitiveProperty);
+	const UMaterialExpressionPrimitiveData& PrimitiveData = GetOwner();
+	const int32 IdentifierIndex = PrimitiveData.ExternalCodeIdentifiers.IndexOfByKey(PrimitiveData.SelectedPrimitiveProperty);
 	if (IdentifierIndex == INDEX_NONE)
 	{
-		return Compiler->Errorf(TEXT("PrimitiveData: identifier '%s' not found in BaseMaterialExpressions.ini"), *SelectedPrimitiveProperty.ToString());
+		return Compiler->Errorf(TEXT("PrimitiveData: identifier '%s' not found in BaseMaterialExpressions.ini"), *PrimitiveData.SelectedPrimitiveProperty.ToString());
 	}
-	return Super::Compile(Compiler, IdentifierIndex);
-}
-
-void UMaterialExpressionPrimitiveData::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(SelectedPrimitiveProperty.IsNone() ? TEXT("Primitive Data") : SelectedPrimitiveProperty.ToString());
+	return FMaterialExpressionExternalCodeBaseTranslation::Compile(Compiler, IdentifierIndex);
 }
 
 int32 FMaterialExpressionScreenPositionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -7592,110 +7565,32 @@ int32 FMaterialExpressionObjectPositionWSTranslation::Compile(class FMaterialCom
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionObjectRadius
-///////////////////////////////////////////////////////////////////////////////
-#if WITH_EDITOR
-void UMaterialExpressionObjectRadius::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Object Radius"));
-}
-#endif // WITH_EDITOR
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionObjectBoundingBox
-///////////////////////////////////////////////////////////////////////////////
-#if WITH_EDITOR
-void UMaterialExpressionObjectBounds::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Object Bounds"));
-}
-
-///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionObjectLocalBounds
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionObjectLocalBounds::UMaterialExpressionObjectLocalBounds(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+#if WITH_EDITOR
+int32 FMaterialExpressionObjectLocalBoundsTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Half Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Half the extent (width, depth and height) of the object bounding box. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Full extent (width, depth and height) of the object bounding box. Same as 2x Half Extents. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Min"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Minimum 3D point of the object bounding box. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Max"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Maximum 3D point of the object bounding box. In local space.");
-}
-
-int32 UMaterialExpressionObjectLocalBounds::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (Material && Material->MaterialDomain == MD_DeferredDecal)
+	UMaterialExpressionObjectLocalBounds& ObjectLocalBounds = GetOwner();
+	if (ObjectLocalBounds.Material && ObjectLocalBounds.Material->MaterialDomain == MD_DeferredDecal)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Expression not available in the deferred decal material domain."));
+		return UE::Materials::CompilerError(ObjectLocalBounds, Compiler, TEXT("Expression not available in the deferred decal material domain."));
 	}
 
 	return Compiler->ObjectLocalBounds(OutputIndex);
 }
 
-void UMaterialExpressionObjectLocalBounds::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Object Local Bounds"));
-}
-
-void UMaterialExpressionObjectLocalBounds::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) 
-{
-#if WITH_EDITORONLY_DATA
-	if (OutputIndex >= 0 && OutputIndex < OutputToolTips.Num())
-	{
-		ConvertToMultilineToolTip(OutputToolTips[OutputIndex], 40, OutToolTip);
-	}
-#endif // WITH_EDITORONLY_DATA
-}
-
-void UMaterialExpressionObjectLocalBounds::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Returns various info about the object local bounding box."
-		"Usable in vertex or pixel shader (no need to pipe this through vertex interpolators)."
-		"Hover the output pins for more information."), 40, OutToolTip);
-}
-
-
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionBounds
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionBounds::UMaterialExpressionBounds(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionBoundsTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	check(BoundsHalfExtentOutputIndex == Outputs.Num());
-	Outputs.Add(FExpressionOutput(TEXT("Half Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Half the extent (width, depth and height) of the bounding box. In local space.");
-
-	check(BoundsExtentOutputIndex == Outputs.Num());
-	Outputs.Add(FExpressionOutput(TEXT("Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Full extent (width, depth and height) of the bounding box. Same as 2x Half Extents. In local space.");
-	
-	check(BoundsMinOutputIndex == Outputs.Num());
-	Outputs.Add(FExpressionOutput(TEXT("Min"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Minimum 3D point of the bounding box. In local space.");
-	
-	check(BoundsMaxOutputIndex == Outputs.Num());
-	Outputs.Add(FExpressionOutput(TEXT("Max"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Maximum 3D point of the bounding box. In local space.");
-}
-
-int32 UMaterialExpressionBounds::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (Material && Material->MaterialDomain == MD_DeferredDecal)
+	UMaterialExpressionBounds& Bounds = GetOwner();
+	if (Bounds.Material && Bounds.Material->MaterialDomain == MD_DeferredDecal)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Expression not available in the deferred decal material domain."));
+		return UE::Materials::CompilerError(Bounds, Compiler, TEXT("Expression not available in the deferred decal material domain."));
 	}
 
-	switch (Type)
+	switch (Bounds.Type)
 	{
 	case MEILB_ObjectLocal: return Compiler->ObjectLocalBounds(OutputIndex);
 	case MEILB_InstanceLocal: return Compiler->InstanceLocalBounds(OutputIndex);
@@ -7705,85 +7600,18 @@ int32 UMaterialExpressionBounds::Compile(class FMaterialCompiler* Compiler, int3
 	return INDEX_NONE;
 }
 
-void UMaterialExpressionBounds::GetCaption(TArray<FString>& OutCaptions) const
-{
-	FString Caption;
-	switch (Type)
-	{
-	case MEILB_ObjectLocal: Caption = TEXT("Bounds (Object Local)"); break;
-	case MEILB_InstanceLocal: Caption = TEXT("Bounds (Instance Local)"); break;
-	case MEILB_PreSkinnedLocal: Caption = TEXT("Bounds (Pre-Skinned Local)"); break;
-	default: checkNoEntry();
-	}
-
-	OutCaptions.Add(MoveTemp(Caption));
-}
-
-void UMaterialExpressionBounds::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip)
-{
-	if (OutputIndex >= 0 && OutputIndex < OutputToolTips.Num())
-	{
-		ConvertToMultilineToolTip(OutputToolTips[OutputIndex], 40, OutToolTip);
-	}
-}
-
-void UMaterialExpressionBounds::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(TEXT("Returns bounding box info of the specified type."
-		"Usable in vertex or pixel shader (no need to pipe this through vertex interpolators)."
-		"Hover the output pins for more information."), 40, OutToolTip);
-}
-
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionPreSkinnedLocalBounds
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionPreSkinnedLocalBounds::UMaterialExpressionPreSkinnedLocalBounds(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionPreSkinnedLocalBoundsTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Half Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Half the extent (width, depth and height) of the pre-skinned bounding box. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Extents"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Full extent (width, depth and height) of the pre-skinned bounding box. Same as 2x Half Extents. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Min"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Minimum 3D point of the pre-skinned bounding box. In local space.");
-	Outputs.Add(FExpressionOutput(TEXT("Max"), 1, 1, 1, 1, 0));
-	OutputToolTips.Add("Maximum 3D point of the pre-skinned bounding box. In local space.");
-}
-
-int32 UMaterialExpressionPreSkinnedLocalBounds::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (Material && Material->MaterialDomain == MD_DeferredDecal)
+	UMaterialExpressionPreSkinnedLocalBounds& PreSkinnedLocalBounds = GetOwner();
+	if (PreSkinnedLocalBounds.Material && PreSkinnedLocalBounds.Material->MaterialDomain == MD_DeferredDecal)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Expression not available in the deferred decal material domain."));
+		return UE::Materials::CompilerError(PreSkinnedLocalBounds, Compiler, TEXT("Expression not available in the deferred decal material domain."));
 	}
 
 	return Compiler->PreSkinnedLocalBounds(OutputIndex);
-}
-
-void UMaterialExpressionPreSkinnedLocalBounds::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Pre-Skinned Local Bounds"));
-}
-
-void UMaterialExpressionPreSkinnedLocalBounds::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) 
-{
-#if WITH_EDITORONLY_DATA
-	if (OutputIndex >= 0 && OutputIndex < OutputToolTips.Num())
-	{
-		ConvertToMultilineToolTip(OutputToolTips[OutputIndex], 40, OutToolTip);
-	}
-#endif // WITH_EDITORONLY_DATA
-}
-
-void UMaterialExpressionPreSkinnedLocalBounds::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Returns various info about the pre-skinned local bounding box for skeletal meshes."
-		"Will return the regular local space bounding box for static meshes."
-		"Usable in vertex or pixel shader (no need to pipe this through vertex interpolators)."
-		"Hover the output pins for more information."), 40, OutToolTip);
 }
 #endif // WITH_EDITOR
 
@@ -10347,14 +10175,9 @@ void UMaterialExpressionPathTracingBufferTexture::GetCaption(TArray<FString>& Ou
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionObjectOrientation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionObjectOrientationTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ObjectOrientation();
-}
-
-void UMaterialExpressionObjectOrientation::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("ObjectOrientation"));
 }
 #endif // WITH_EDITOR
 
@@ -11871,20 +11694,9 @@ int32 FMaterialExpressionPixelNormalWSTranslation::Compile(class FMaterialCompil
 // UMaterialExpressionPerInstanceRandom
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionPerInstanceRandom::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPerInstanceRandomTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->PerInstanceRandom();
-}
-
-void UMaterialExpressionPerInstanceRandom::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("PerInstanceRandom"));
-}
-
-void UMaterialExpressionPerInstanceRandom::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Super::AnalyzeCachedData(Analysis);
-	Analysis.GetData().bHasPerInstanceRandom = true;
 }
 #endif // WITH_EDITOR
 
@@ -11892,14 +11704,9 @@ void UMaterialExpressionPerInstanceRandom::AnalyzeCachedData(IMaterialCachedExpr
 // UMaterialExpressionPerInstanceFadeAmount
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionPerInstanceFadeAmount::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPerInstanceFadeAmountTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->PerInstanceFadeAmount();
-}
-
-void UMaterialExpressionPerInstanceFadeAmount::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("PerInstanceFadeAmount"));
 }
 #endif // WITH_EDITOR
 
@@ -11907,21 +11714,11 @@ void UMaterialExpressionPerInstanceFadeAmount::GetCaption(TArray<FString>& OutCa
 // UMaterialExpressionPerInstanceCustomData
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionPerInstanceCustomData::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPerInstanceCustomDataTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	int32 DefaultArgument = DefaultValue.GetTracedInput().Expression ? DefaultValue.Compile(Compiler) : Compiler->Constant(ConstDefaultValue);
-	return Compiler->PerInstanceCustomData(DataIndex, DefaultArgument);
-}
-
-void UMaterialExpressionPerInstanceCustomData::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("PerInstanceCustomData[%d]"), DataIndex));
-}
-
-void UMaterialExpressionPerInstanceCustomData::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Super::AnalyzeCachedData(Analysis);
-	Analysis.GetData().bHasPerInstanceCustomData = true;
+	UMaterialExpressionPerInstanceCustomData& CustomData = GetOwner();
+	int32 DefaultArgument = CustomData.DefaultValue.GetTracedInput().Expression ? CustomData.DefaultValue.Compile(Compiler) : Compiler->Constant(CustomData.ConstDefaultValue);
+	return Compiler->PerInstanceCustomData(CustomData.DataIndex, DefaultArgument);
 }
 #endif // WITH_EDITOR
 
@@ -11930,21 +11727,11 @@ void UMaterialExpressionPerInstanceCustomData::AnalyzeCachedData(IMaterialCached
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
 
-int32 UMaterialExpressionPerInstanceCustomData3Vector::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPerInstanceCustomData3VectorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	int32 DefaultArgument = DefaultValue.GetTracedInput().Expression ? DefaultValue.Compile(Compiler) : Compiler->Constant3(ConstDefaultValue.R, ConstDefaultValue.G, ConstDefaultValue.B);
-	return Compiler->PerInstanceCustomData3Vector(DataIndex, DefaultArgument);
-}
-
-void UMaterialExpressionPerInstanceCustomData3Vector::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("PerInstanceCustomData[%d, %d, %d]"), DataIndex, DataIndex + 1, DataIndex + 2));
-}
-
-void UMaterialExpressionPerInstanceCustomData3Vector::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Super::AnalyzeCachedData(Analysis);
-	Analysis.GetData().bHasPerInstanceCustomData = true;
+	UMaterialExpressionPerInstanceCustomData3Vector& CustomData = GetOwner();
+	int32 DefaultArgument = CustomData.DefaultValue.GetTracedInput().Expression ? CustomData.DefaultValue.Compile(Compiler) : Compiler->Constant3(CustomData.ConstDefaultValue.R, CustomData.ConstDefaultValue.G, CustomData.ConstDefaultValue.B);
+	return Compiler->PerInstanceCustomData3Vector(CustomData.DataIndex, DefaultArgument);
 }
 
 #endif // WITH_EDITOR
@@ -12745,59 +12532,6 @@ int32 FMaterialExpressionMainDirectionalLightTranslation::Compile(class FMateria
 	}
 	check(false);
 	return INDEX_NONE;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionPreSkinnedPosition
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionPreSkinnedPosition::UMaterialExpressionPreSkinnedPosition(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-}
-
-void UMaterialExpressionPreSkinnedPosition::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Pre-Skinned Local Position (deprecated)"));
-}
-
-void UMaterialExpressionPreSkinnedPosition::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Deprecated, has been merged into 'Local Position'."
-	                               "Returns pre-skinned local position for skeletal meshes, usable in vertex shader only."
-	                               "Returns the local position for non-skeletal meshes. Incompatible with GPU skin cache feature."), 40, OutToolTip);
-}
-
-FText UMaterialExpressionPreSkinnedPosition::GetCreationDescription() const
-{
-	return LOCTEXT("PreSkinnedPositionCreationDesc", "Deprecated, has been merged into 'Local Position' node.");
-}
-
-FText UMaterialExpressionPreSkinnedPosition::GetCreationName() const
-{
-	return LOCTEXT("PreSkinnedPositionCreationName", "PreSkinnedPosition (Deprecated)");
-}
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionPreSkinnedNormal
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionPreSkinnedNormal::UMaterialExpressionPreSkinnedNormal(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-}
-
-void UMaterialExpressionPreSkinnedNormal::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Pre-Skinned Local Normal"));
-}
-
-void UMaterialExpressionPreSkinnedNormal::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Returns pre-skinned local normal for skeletal meshes, usable in vertex shader only."
-		"Returns the local normal for non-skeletal meshes. Incompatible with GPU skin cache feature."), 40, OutToolTip);
 }
 
 //

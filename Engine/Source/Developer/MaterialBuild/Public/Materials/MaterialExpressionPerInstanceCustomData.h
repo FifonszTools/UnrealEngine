@@ -12,7 +12,7 @@
 #include "MaterialExpressionPerInstanceCustomData.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionPerInstanceCustomData : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -31,7 +31,6 @@ public:
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 
@@ -39,7 +38,7 @@ public:
 	//~ End UMaterialExpression Interface
 };
 
-UCLASS(collapsecategories, hidecategories=Object)
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
 class UMaterialExpressionPerInstanceCustomData3Vector : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -58,7 +57,6 @@ public:
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 
