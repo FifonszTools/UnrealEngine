@@ -1578,96 +1578,6 @@ struct FMaterialBuildAccess
 	}
 	}
 
-	static bool SetMaterialUsageEditor(UMaterial& Material, int32 UsageInt)
-	{
-		const EMaterialUsage Usage = static_cast<EMaterialUsage>(UsageInt);
-		// For materials which do not have their bUsedWith____ correctly set the DefaultMaterial<type> should be used in game
-		// Leaving this GIsEditor ensures that in game on PC will not look different than on the Consoles as we will not be compiling shaders on the fly
-		//
-		// Using FApp::IsGame is not enough, during UWorld::SendAllEndOfFrameUpdates() it returns false even it PIE is running.
-		// Ideally, FApp::IsGame should be revisited, but to avoid causing regressions, we also check IsPlayingSessionInEditor.
-		const bool bIsGame = FApp::IsGame() || UE::MaterialBuild::GetEngineHost().IsPlayingSessionInEditor();
-		if (GIsEditor && !bIsGame && Material.bAutomaticallySetUsageInEditor)
-		{
-			check(IsInGameThread());
-			//Do not warn the user during automation testing
-			if (!GIsAutomationTesting)
-			{
-				UE_LOGF(LogMaterial, Display, "Material %ls needed to set usage flag %ls", *Material.GetPathName(), *Material.GetUsageName(Usage));
-			}
-
-			// Scripted graph edits (MaterialEditingLibrary) don't run PostEditChange, so the cached
-			// expression data can be stale here — and it feeds the shader map id we're about to compile against.
-			Material.UpdateCachedExpressionData();
-
-			// Open a material update context so this material can be modified safely.
-			{
-				FMaterialUpdateScope UpdateContext(
-					// We need to sync with the rendering thread but don't reregister components
-					// because SetMaterialUsage may be called during registration!
-					EMaterialUpdateOptions::SyncWithRenderingThread
-				);
-				UpdateContext.AddMaterial(&Material);
-
-				// If the flag is missing in the editor, set it, and recompile shaders.
-				Material.SetUsageByFlag(Usage, true);
-
-				// Mutate the Id deterministically per usage, so an unsaved material keeps the same Id in every session
-				FGuid UsageTransformationGuid(0x3BD47C08u, 0x91E25AF6u, 0x6A80D13Bu, 0xE49C72D5u);
-				UsageTransformationGuid.D ^= static_cast<uint32>(Usage) * 0x9E3779B9u;
-				Material.ReleaseResourcesAndMutateDDCKey(UsageTransformationGuid);
-				Material.CacheResourceShadersForRendering(false);
-			}
-
-			// Mark the package dirty so that hopefully it will be saved with the new usage flag.
-			// This is important because the only way an artist can fix an infinite 'compile on load' scenario is by saving with the new usage flag
-			if (!Material.MarkPackageDirty())
-			{
-				FFormatNamedArguments Arguments;
-				Arguments.Add(TEXT("Material"), FText::FromString(Material.GetPathName()));
-				Arguments.Add(TEXT("Usage"), FText::FromString(*Material.GetUsageName(Usage)));
-				TSharedRef<FTokenizedMessage> Message = FMessageLog("MapCheck").Warning()
-					->AddToken(FUObjectToken::Create(&Material));
-
-				const UPackage* Package = Material.GetPackage();
-				if (Package && Package->bIsCookedForEditor)
-				{
-					// A cooked package can never be dirtied or saved, so a fix action would do nothing.
-					Message->AddToken(FTextToken::Create(FText::Format(LOCTEXT("MapCheck_SetMaterialUsagePrebuilt", "Material {Material} is missing the usage flag {Usage}. This prebuilt asset cannot be edited or saved in this editor, so the flag applies to this session only and the material may not render correctly when run outside the editor."), Arguments)));
-				}
-				else
-				{
-					// Dirtying is refused during package load, undo/redo and reload; the fix action lets the user mark the package dirty afterwards.
-					Message->AddToken(FTextToken::Create(FText::Format(LOCTEXT("MapCheck_SetMaterialUsage", "Material {Material} was missing the usage flag {Usage}. If the material asset is not re-saved, it may not render correctly when run outside the editor."), Arguments)))
-						->AddToken(FActionToken::Create(LOCTEXT("MapCheck_FixMaterialUsage", "Fix"), LOCTEXT("MapCheck_FixMaterialUsage_Desc", "Click to set the usage flag correctly and mark the asset file as needing to be saved."), FOnActionTokenExecuted::CreateUObject(&Material, &UMaterial::FixupMaterialUsageAfterLoad), true));
-				}
-				FMessageLog("MapCheck").Open(EMessageSeverity::Warning);
-			}
-
-			// Notify any open material editors.
-			UE::MaterialBuild::GetEngineHost().OnMaterialUsageFlagsChanged(Material, Usage);
-			return true;
-		}
-		else
-		{
-			const uint32 UsageFlagBit = (1u << Usage);
-			if ((Material.UsageFlagWarnings & UsageFlagBit) == 0)
-			{
-				UE_LOGF(LogMaterial, Warning, "Material %ls missing usage flag %ls! Default Material will be used in game.", *Material.GetPathName(), *Material.GetUsageName(Usage));
-
-				if (Material.bAutomaticallySetUsageInEditor)
-				{
-					UE_LOGF(LogMaterial, Warning, "     The material will recompile every editor launch until resaved.");
-				}
-
-				Material.UsageFlagWarnings |= UsageFlagBit;
-			}
-
-			// Return failure if the flag is missing in game, since compiling shaders in game is not supported on some platforms.
-			return false;
-		}
-	}
-
 	static void AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
 	{
 		FScopedSlowTask SlowTask(100.f, NSLOCTEXT("Engine", "CacheMaterialShadersMessage", "Caching material shaders"), true);
@@ -2121,9 +2031,95 @@ bool FMaterialEngineExtension::GetTexturesInPropertyChain(EMaterialProperty InPr
 	return false;
 }
 
-bool FMaterialEngineExtension::SetMaterialUsageEditor(int32 Usage)
+bool FMaterialEngineExtension::SetMaterialUsageEditor(int32 UsageInt)
 {
-	return UE::Materials::Private::FMaterialBuildAccess::SetMaterialUsageEditor(GetOwner(), Usage);
+	UMaterial& Material = GetOwner();
+	const EMaterialUsage Usage = static_cast<EMaterialUsage>(UsageInt);
+	// For materials which do not have their bUsedWith____ correctly set the DefaultMaterial<type> should be used in game
+	// Leaving this GIsEditor ensures that in game on PC will not look different than on the Consoles as we will not be compiling shaders on the fly
+	//
+	// Using FApp::IsGame is not enough, during UWorld::SendAllEndOfFrameUpdates() it returns false even it PIE is running.
+	// Ideally, FApp::IsGame should be revisited, but to avoid causing regressions, we also check IsPlayingSessionInEditor.
+	const bool bIsGame = FApp::IsGame() || UE::MaterialBuild::GetEngineHost().IsPlayingSessionInEditor();
+	if (GIsEditor && !bIsGame && Material.bAutomaticallySetUsageInEditor)
+	{
+		check(IsInGameThread());
+		//Do not warn the user during automation testing
+		if (!GIsAutomationTesting)
+		{
+			UE_LOGF(LogMaterial, Display, "Material %ls needed to set usage flag %ls", *Material.GetPathName(), *Material.GetUsageName(Usage));
+		}
+
+		// Scripted graph edits (MaterialEditingLibrary) don't run PostEditChange, so the cached
+		// expression data can be stale here — and it feeds the shader map id we're about to compile against.
+		Material.UpdateCachedExpressionData();
+
+		// Open a material update context so this material can be modified safely.
+		{
+			FMaterialUpdateScope UpdateContext(
+				// We need to sync with the rendering thread but don't reregister components
+				// because SetMaterialUsage may be called during registration!
+				EMaterialUpdateOptions::SyncWithRenderingThread
+			);
+			UpdateContext.AddMaterial(&Material);
+
+			// If the flag is missing in the editor, set it, and recompile shaders.
+			Material.SetUsageByFlag(Usage, true);
+
+			// Mutate the Id deterministically per usage, so an unsaved material keeps the same Id in every session
+			FGuid UsageTransformationGuid(0x3BD47C08u, 0x91E25AF6u, 0x6A80D13Bu, 0xE49C72D5u);
+			UsageTransformationGuid.D ^= static_cast<uint32>(Usage) * 0x9E3779B9u;
+			Material.ReleaseResourcesAndMutateDDCKey(UsageTransformationGuid);
+			Material.CacheResourceShadersForRendering(false);
+		}
+
+		// Mark the package dirty so that hopefully it will be saved with the new usage flag.
+		// This is important because the only way an artist can fix an infinite 'compile on load' scenario is by saving with the new usage flag
+		if (!Material.MarkPackageDirty())
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("Material"), FText::FromString(Material.GetPathName()));
+			Arguments.Add(TEXT("Usage"), FText::FromString(*Material.GetUsageName(Usage)));
+			TSharedRef<FTokenizedMessage> Message = FMessageLog("MapCheck").Warning()
+				->AddToken(FUObjectToken::Create(&Material));
+
+			const UPackage* Package = Material.GetPackage();
+			if (Package && Package->bIsCookedForEditor)
+			{
+				// A cooked package can never be dirtied or saved, so a fix action would do nothing.
+				Message->AddToken(FTextToken::Create(FText::Format(LOCTEXT("MapCheck_SetMaterialUsagePrebuilt", "Material {Material} is missing the usage flag {Usage}. This prebuilt asset cannot be edited or saved in this editor, so the flag applies to this session only and the material may not render correctly when run outside the editor."), Arguments)));
+			}
+			else
+			{
+				// Dirtying is refused during package load, undo/redo and reload; the fix action lets the user mark the package dirty afterwards.
+				Message->AddToken(FTextToken::Create(FText::Format(LOCTEXT("MapCheck_SetMaterialUsage", "Material {Material} was missing the usage flag {Usage}. If the material asset is not re-saved, it may not render correctly when run outside the editor."), Arguments)))
+					->AddToken(FActionToken::Create(LOCTEXT("MapCheck_FixMaterialUsage", "Fix"), LOCTEXT("MapCheck_FixMaterialUsage_Desc", "Click to set the usage flag correctly and mark the asset file as needing to be saved."), FOnActionTokenExecuted::CreateUObject(&Material, &UMaterial::FixupMaterialUsageAfterLoad), true));
+			}
+			FMessageLog("MapCheck").Open(EMessageSeverity::Warning);
+		}
+
+		// Notify any open material editors.
+		UE::MaterialBuild::GetEngineHost().OnMaterialUsageFlagsChanged(Material, Usage);
+		return true;
+	}
+	else
+	{
+		const uint32 UsageFlagBit = (1u << Usage);
+		if ((Material.UsageFlagWarnings & UsageFlagBit) == 0)
+		{
+			UE_LOGF(LogMaterial, Warning, "Material %ls missing usage flag %ls! Default Material will be used in game.", *Material.GetPathName(), *Material.GetUsageName(Usage));
+
+			if (Material.bAutomaticallySetUsageInEditor)
+			{
+				UE_LOGF(LogMaterial, Warning, "     The material will recompile every editor launch until resaved.");
+			}
+
+			Material.UsageFlagWarnings |= UsageFlagBit;
+		}
+
+		// Return failure if the flag is missing in game, since compiling shaders in game is not supported on some platforms.
+		return false;
+	}
 }
 
 void FMaterialEngineExtension::RebuildShadingModelField()

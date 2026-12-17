@@ -368,4 +368,31 @@ bool FMaterialBuildExtensionUsageTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialBuildExtensionClearFinalStashTest,
+	"System.Engine.Materials.BuildExtension.ClearFinalStash",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialBuildExtensionClearFinalStashTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialBuildExtensionTests;
+
+	// An override that changes shader code, made below a final instance, is stashed until the final ancestor goes away.
+	TStrongObjectPtr<UMaterial> Material = CreateMaterial();
+	TStrongObjectPtr<UMaterialInstanceConstant> FinalInstance = CreateInstance(*Material);
+	FinalInstance->bFinal = true;
+	TStrongObjectPtr<UMaterialInstanceConstant> Child = CreateInstance(*FinalInstance);
+	Child->BasePropertyOverrides.bOverride_TwoSided = true;
+	Child->BasePropertyOverrides.TwoSided = true;
+	Child->EnforceFinal();
+	UTEST_TRUE(TEXT("The child starts with its override stashed"), Child->HasStashedStaticPermutationOverrides());
+
+	// Clearing the static parameters of an instance clears its stash, so the override does not come back.
+	Child->GetPartial<FMaterialInterfaceExtension>().ClearFinalStash();
+	TestFalse(TEXT("Nothing is stashed after the stash is cleared"), Child->HasStashedStaticPermutationOverrides());
+
+	FinalInstance->bFinal = false;
+	TestFalse(TEXT("Nothing is put back when the final ancestor goes away"), Child->EnforceFinal());
+	TestFalse(TEXT("The two sided override is gone"), static_cast<bool>(Child->BasePropertyOverrides.bOverride_TwoSided));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

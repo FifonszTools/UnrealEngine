@@ -1328,6 +1328,7 @@ private:
 	friend struct FMaterialBuildEngineData;
 	friend struct FMaterialEditorEvents;
 	friend struct FMaterialEngineData;
+	friend struct FMaterialEngineExtension;
 	friend struct UE::Materials::Private::FMaterialCookAccess;
 	friend struct UE::Materials::Private::FMaterialBuildAccess;
 	friend struct UE::Materials::Private::FMaterialBuildEngineFixups;

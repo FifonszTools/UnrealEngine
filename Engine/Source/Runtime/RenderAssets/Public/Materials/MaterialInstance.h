@@ -1517,6 +1517,7 @@ protected:
 	friend struct FMaterialInstanceBuildData;
 	friend struct FMaterialInstanceConstantBuildData;
 	friend struct FMaterialInstanceEngineData;
+	friend struct FMaterialInstanceEngineExtension;
 	friend struct FMaterialInstanceEngineProperties;
 	friend struct FMaterialInstanceDynamicEngineData;
 	friend struct UE::Materials::Private::FMaterialInstanceBuildAccess;

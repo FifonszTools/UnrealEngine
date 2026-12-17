@@ -540,67 +540,9 @@ struct FMaterialInstanceBuildAccess
 	{
 		Ar << Instance.GetPartial<FMaterialInstanceBuildData>().bOverrideBaseProperties_DEPRECATED;
 	}
-
-	static void ClearFinalStash(UMaterialInstance& Instance)
-	{
-		Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash = FMaterialInstanceFinalStash();
-	}
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
-	static bool UpdateParameters(UMaterialInstance& Instance)
-	{
-		bool bDirty = false;
-		UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
-		if (Instance.IsTemplate(RF_ClassDefaultObject) == false && EditorOnly)
-		{
-			// Get a pointer to the parent material.
-			UMaterial* ParentMaterial = NULL;
-			UMaterialInstance* ParentInst = &Instance;
-			while (ParentInst && ParentInst->Parent)
-			{
-				if (ParentInst->Parent->IsA(UMaterial::StaticClass()))
-				{
-					ParentMaterial = Cast<UMaterial>(ParentInst->Parent);
-					break;
-				}
-				else
-				{
-					ParentInst = Cast<UMaterialInstance>(ParentInst->Parent);
-				}
-			}
-
-			if (ParentMaterial)
-			{
-				bDirty = FMaterialBuildEngineFixups::UpdateParameterSets(Instance, ParentMaterial);
-			}
-
-			if (Instance.StaticParametersRuntime.bHasMaterialLayers && Instance.Parent)
-			{
-				FMaterialLayersFunctions ParentLayers;
-				if (Instance.Parent->GetMaterialLayers(ParentLayers))
-				{
-					TArray<int32> RemapLayerIndices;
-					if (FMaterialLayersFunctions::ResolveParent(ParentLayers,
-						ParentLayers.EditorOnly,
-						Instance.StaticParametersRuntime.MaterialLayers,
-						EditorOnly->StaticParameters.MaterialLayers,
-						RemapLayerIndices))
-					{
-						Instance.RemapLayerParameterIndices(RemapLayerIndices);
-						bDirty = true;
-					}
-				}
-			}
-
-			if (bDirty)
-			{
-				FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(&Instance);
-			}
-		}
-		return bDirty;
-	}
-
 	static void SerializeEditor(UMaterialInstance& Instance, FArchive& Ar)
 	{
 		FMaterialInstanceBuildData& BuildData = Instance.GetPartial<FMaterialInstanceBuildData>();
@@ -678,11 +620,6 @@ struct FMaterialInstanceBuildAccess
 		return bUpdatedLayers;
 	}
 
-	static bool HasStashedStaticPermutationOverrides(const UMaterialInstance& Instance)
-	{
-		return Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash.bValid;
-	}
-
 	static bool ClearStashedStaticPermutationOverrides(UMaterialInstance& Instance)
 	{
 		if (!Instance.HasStashedStaticPermutationOverrides())
@@ -727,101 +664,6 @@ struct FMaterialInstanceBuildAccess
 				});
 	}
 
-	static bool EnforceFinal(UMaterialInstance& Instance)
-	{
-		UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
-		if (!EditorOnly || Instance.bIsStaticMeshUsagePreview || Instance.IsA<UMaterialInstanceDynamic>() || Instance.GetPackage()->HasAnyPackageFlags(PKG_FilterEditorOnly))
-		{
-			return false;
-		}
-
-		FMaterialInstanceBuildData& BuildData = Instance.GetPartial<FMaterialInstanceBuildData>();
-		FMaterialInstanceFinalStash& Stash = BuildData.FinalStash;
-		FMaterialInstanceLayerValueKeys& LayerValueKeys = BuildData.LayerValueKeys;
-		const bool bBelowFinal = Instance.FindFinalAncestor() != nullptr;
-
-		FMaterialLayersFunctions ParentLayers;
-		if (Instance.Parent)
-		{
-			Instance.Parent->GetMaterialLayers(ParentLayers);
-		}
-		const bool bParentHasLayerGuids = ParentLayers.EditorOnly.LayerGuids.Num() == ParentLayers.Layers.Num() && !ParentLayers.Layers.IsEmpty();
-
-		bool bChanged = false;
-
-		if (Stash.bValid && !bBelowFinal)
-		{
-			if (Stash.StaticParametersRuntime.bHasMaterialLayers)
-			{
-				MaterialInstance_Private::RekeyLayerParameterValues(Instance, LayerValueKeys.LayerValueGuids, Stash.StaticParameters.MaterialLayers.LayerGuids);
-				LayerValueKeys = FMaterialInstanceLayerValueKeys();
-			}
-
-			Instance.StaticParametersRuntime = MoveTemp(Stash.StaticParametersRuntime);
-			EditorOnly->StaticParameters = MoveTemp(Stash.StaticParameters);
-			Instance.BasePropertyOverrides.CopyPermutingOverrides(Stash.BasePropertyOverrides);
-			Stash = FMaterialInstanceFinalStash();
-			bChanged = true;
-
-			if (GIsEditor && Instance.Parent && !FUObjectThreadContext::Get().IsRoutingPostLoad)
-			{
-				Instance.UpdateParameters();
-			}
-		}
-
-		if (bBelowFinal && Instance.HasStaticPermutationOverrides())
-		{
-			if (!Stash.bValid)
-			{
-				Stash.bValid = true;
-				Stash.StaticParametersRuntime = Instance.StaticParametersRuntime;
-				Stash.StaticParameters = EditorOnly->StaticParameters;
-				Stash.BasePropertyOverrides = Instance.BasePropertyOverrides;
-
-				if (Instance.StaticParametersRuntime.bHasMaterialLayers)
-				{
-					TArray<FGuid> const& OwnLayerGuids = EditorOnly->StaticParameters.MaterialLayers.LayerGuids;
-					TArray<FGuid> InheritedLayerGuids;
-					if (bParentHasLayerGuids)
-					{
-						InheritedLayerGuids = ParentLayers.EditorOnly.LayerGuids;
-					}
-					else if (Instance.StaticParametersRuntime.MaterialLayers == ParentLayers.GetRuntime())
-					{
-						InheritedLayerGuids = OwnLayerGuids;
-					}
-					MaterialInstance_Private::RekeyLayerParameterValues(Instance, OwnLayerGuids, InheritedLayerGuids);
-				}
-			}
-
-			Instance.StaticParametersRuntime.Empty();
-			EditorOnly->StaticParameters.Empty();
-			Instance.BasePropertyOverrides.ClearPermutingOverrides();
-			bChanged = true;
-		}
-
-		if (!Instance.StaticParametersRuntime.bHasMaterialLayers && bParentHasLayerGuids && (bBelowFinal || !LayerValueKeys.LayerValueGuids.IsEmpty()))
-		{
-			const TArray<FGuid> KeyedByLayerGuids = LayerValueKeys.LayerValueGuids.IsEmpty() ? MaterialInstance_Private::GetAuthoredLayerGuids(Instance.Parent) : LayerValueKeys.LayerValueGuids;
-			if (!KeyedByLayerGuids.IsEmpty() && KeyedByLayerGuids != ParentLayers.EditorOnly.LayerGuids)
-			{
-				MaterialInstance_Private::RekeyLayerParameterValues(Instance, KeyedByLayerGuids, ParentLayers.EditorOnly.LayerGuids);
-				bChanged = true;
-			}
-
-			if (bBelowFinal)
-			{
-				LayerValueKeys.LayerValueGuids = ParentLayers.EditorOnly.LayerGuids;
-			}
-			else
-			{
-				LayerValueKeys = FMaterialInstanceLayerValueKeys();
-			}
-		}
-
-		return bChanged;
-	}
-
 	static bool CanEditChange(const UMaterialInstance& Instance, const FProperty* InProperty)
 	{
 		if (InProperty && InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UMaterialInstance, bFinal) && !Instance.bFinal)
@@ -829,17 +671,6 @@ struct FMaterialInstanceBuildAccess
 			return Instance.CanBeFinal();
 		}
 		return true;
-	}
-
-	static EDataValidationResult IsDataValid(const UMaterialInstance& Instance, FDataValidationContext& Context)
-	{
-		if (Instance.HasStashedStaticPermutationOverrides())
-		{
-			Context.AddError(FText::Format(NSLOCTEXT("MaterialInstance", "StaticPermutationUnderFinal", "{0} derives from final {1}, so its overrides that generate shader permutations are blocked. Clear them with Clear Blocked Overrides in the material instance editor."),
-				FText::FromString(Instance.GetPathName()), FText::FromString(GetPathNameSafe(Instance.FindFinalAncestor()))));
-			return EDataValidationResult::Invalid;
-		}
-		return EDataValidationResult::NotValidated;
 	}
 
 	static bool IsStaticPermutationAllowedForCandidateParent(const UMaterialInstance& Instance, UMaterialInterface* CandidateParent)
@@ -909,28 +740,6 @@ struct FMaterialInstanceBuildAccess
 		return !CandidateParent->GetPackage()->HasAnyPackageFlags(PKG_Cooked);
 	}
 
-	static void ValidateStaticPermutationAllowed(UMaterialInstance& Instance)
-	{
-		const bool bOldDisallowStaticParameterPermutations = Instance.bDisallowStaticParameterPermutations;
-		Instance.bDisallowStaticParameterPermutations = !IsStaticPermutationAllowedForCandidateParent(Instance, Instance.Parent);
-
-		if (!bOldDisallowStaticParameterPermutations && Instance.bDisallowStaticParameterPermutations && Instance.GetPackage() != GetTransientPackage())
-		{
-			if (Instance.HasStashedStaticPermutationOverrides())
-			{
-				UE_LOGF(LogMaterial, Warning,
-					"Material instance '%ls' derives from final '%ls', so its overrides that generate shader permutations are blocked.",
-					*Instance.GetPathName(), *GetPathNameSafe(Instance.FindFinalAncestor()));
-			}
-			else if (Instance.bHasStaticPermutationResource)
-			{
-				UE_LOGF(LogMaterial, Warning,
-					"Material instance '%ls' has overrides that generate shader permutations, but parent '%ls' does not allow them.",
-					*Instance.GetPathName(), *GetPathNameSafe(Instance.Parent));
-			}
-		}
-	}
-
 	static void RemovePermutationOverrides(UMaterialInstance& Instance)
 	{
 		Instance.Modify();
@@ -943,108 +752,6 @@ struct FMaterialInstanceBuildAccess
 
 		Instance.BasePropertyOverrides = FMaterialInstanceBasePropertyOverrides();
 		Instance.UpdateOverridableBaseProperties();
-	}
-
-	static void UpdateStaticPermutation(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext)
-	{
-		UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
-		FStaticParameterSet CompareParameters = NewParameters;
-
-		TrimToOverriddenOnlyBuild(CompareParameters.StaticSwitchParameters);
-		TrimToOverriddenOnlyBuild(CompareParameters.EditorOnly.StaticComponentMaskParameters);
-
-		if (CompareParameters.bHasMaterialLayers && Instance.Parent)
-		{
-			FMaterialLayersFunctions ParentLayers;
-			if (Instance.Parent->GetMaterialLayers(ParentLayers))
-			{
-				if (FMaterialLayersFunctions::MatchesParent(
-					CompareParameters.MaterialLayers,
-					CompareParameters.EditorOnly.MaterialLayers,
-					ParentLayers,
-					ParentLayers.EditorOnly))
-				{
-					CompareParameters.bHasMaterialLayers = false;
-					CompareParameters.MaterialLayers.Empty();
-				}
-			}
-		}
-
-		const FStaticParameterSet CurrentParameters = Instance.GetStaticParameters();
-		const FMaterialInstanceBasePropertyOverrides CurrentBasePropertyOverrides = Instance.BasePropertyOverrides;
-		const bool bShouldEnforceFinal = EditorOnly && !Instance.bIsStaticMeshUsagePreview && (Instance.FindFinalAncestor() || Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash.bValid);
-
-		if (CurrentParameters != CompareParameters || CurrentBasePropertyOverrides != NewBasePropertyOverrides || bForceStaticPermutationUpdate || bShouldEnforceFinal)
-		{
-			FMaterialAsyncCacheTracker::Get().CancelForEdit(Instance);
-		}
-
-		bool bEnforcedFinal = false;
-		if (bShouldEnforceFinal)
-		{
-			Instance.StaticParametersRuntime = CompareParameters.GetRuntime();
-			EditorOnly->StaticParameters = CompareParameters.EditorOnly;
-			Instance.BasePropertyOverrides = NewBasePropertyOverrides;
-			bEnforcedFinal = Instance.EnforceFinal();
-			CompareParameters = Instance.GetStaticParameters();
-		}
-		else
-		{
-			Instance.BasePropertyOverrides = NewBasePropertyOverrides;
-		}
-
-		const bool bParamsHaveChanged = CurrentParameters != CompareParameters;
-		const bool bBasePropertyOverridesHaveChanged = CurrentBasePropertyOverrides != Instance.BasePropertyOverrides;
-
-		Instance.UpdateOverridableBaseProperties();
-
-		const bool bHasBasePropertyOverrides = Instance.HasOverridenBaseProperties();
-
-		const bool bWantsStaticPermutationResource = Instance.Parent && (!CompareParameters.IsEmpty() || bHasBasePropertyOverrides);
-		const bool bRecacheShaders = (Instance.bHasStaticPermutationResource != bWantsStaticPermutationResource) || bParamsHaveChanged || (bBasePropertyOverridesHaveChanged && bWantsStaticPermutationResource) || bForceStaticPermutationUpdate || bEnforcedFinal;
-
-		if (bRecacheShaders)
-		{
-			FMaterialAsyncCacheTracker::FResourceCacheScope ResourceCacheScope(Instance);
-			FMaterialAsyncCacheTracker::Get().PrepareForResourceCache(Instance);
-
-			FlushRenderingCommands();
-
-			CancelPendingStaticPermutationCachesBuild(Instance.StaticPermutationMaterialResources);
-
-			Instance.bHasStaticPermutationResource = bWantsStaticPermutationResource || (bForceStaticPermutationUpdate && (Instance.bIsStaticMeshUsagePreview || !Instance.FindFinalAncestor()));
-			Instance.StaticParametersRuntime = CompareParameters.GetRuntime();
-			if (EditorOnly)
-			{
-				EditorOnly->StaticParameters = CompareParameters.EditorOnly;
-			}
-
-			if (!Instance.GetInstanceRenderProxy() && Instance.Parent && !Instance.IsRenderRedundant() && Instance.InitializeRenderProxy(UMaterialInstance::ERenderProxyInitMode::Deferred))
-			{
-				Instance.FlushFallbackProxyDependents();
-			}
-
-			Instance.UpdateCachedData();
-			Instance.CacheResourceShadersForRendering(EMaterialShaderPrecompileMode::None);
-			Instance.RecacheUniformExpressions(true);
-
-			Instance.ValidateStaticPermutationAllowed();
-		}
-
-		const bool bAddToUpdateContext = bRecacheShaders || bBasePropertyOverridesHaveChanged;
-
-		if (bAddToUpdateContext)
-		{
-			if (MaterialUpdateContext != nullptr)
-			{
-				UE::MaterialBuild::GetEngineHost().AddMaterialInstanceToUpdate(*MaterialUpdateContext, Instance);
-			}
-			else
-			{
-				FMaterialUpdateScope LocalMaterialUpdateContext(EMaterialUpdateOptions::RecreateRenderStates);
-				LocalMaterialUpdateContext.AddMaterialInstance(&Instance);
-			}
-		}
 	}
 
 	static TSoftObjectPtr<UObject> GetEnumerationObject(const UMaterialInstance& Instance, int32 Index)
@@ -1286,55 +993,6 @@ struct FMaterialInstanceBuildAccess
 		}
 	}
 
-	static bool UpdateLightmassTextureTracking(UMaterialInstance& Instance)
-	{
-		// Instances loaded before the engine object exists keep their texture GUIDs until their next update.
-		if (!GEngine)
-		{
-			return false;
-		}
-
-		bool bTexturesHaveChanged = false;
-		TArray<UTexture*> UsedTextures;
-		TArray<FGuid>& ReferencedTextureGuids = Instance.GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids;
-
-		Instance.GetUsedTextures(UsedTextures);
-		if (UsedTextures.Num() != ReferencedTextureGuids.Num())
-		{
-			bTexturesHaveChanged = true;
-			ReferencedTextureGuids.Empty(UsedTextures.Num());
-			ReferencedTextureGuids.AddZeroed(UsedTextures.Num());
-		}
-
-		for (int32 CheckIdx = 0; CheckIdx < UsedTextures.Num(); CheckIdx++)
-		{
-			UTexture* Texture = UsedTextures[CheckIdx];
-			if (Texture)
-			{
-				if (ReferencedTextureGuids[CheckIdx] != Texture->GetLightingGuid())
-				{
-					ReferencedTextureGuids[CheckIdx] = Texture->GetLightingGuid();
-					bTexturesHaveChanged = true;
-				}
-			}
-			else
-			{
-				if (ReferencedTextureGuids[CheckIdx] != FGuid(0, 0, 0, 0))
-				{
-					ReferencedTextureGuids[CheckIdx] = FGuid(0, 0, 0, 0);
-					bTexturesHaveChanged = true;
-				}
-			}
-		}
-		return bTexturesHaveChanged;
-	}
-
-	static void AppendReferencedTextureGuids(const UMaterialInstance& Instance, TArray<FGuid>& OutGuids)
-	{
-		Instance.FinishPendingShaderMaps();
-		OutGuids.Append(Instance.GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids);
-	}
-
 	static void AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
 	{
 		FScopedSlowTask SlowTask(100.f, NSLOCTEXT("Engine", "CacheMaterialInstanceShadersMessage", "Caching material instance shaders"), true);
@@ -1384,40 +1042,6 @@ struct FMaterialInstanceBuildAccess
 		Instance.FinishPendingShaderMaps();
 		// Even where FinishPendingShaderMaps defers by design (inside a completion or recache), saving would persist stale data.
 		FMaterialAsyncCacheTracker::Get().CheckFinished(Instance, TEXT("PreSave"));
-	}
-
-	static void ForceRecompileForRendering(UMaterialInstance& Instance, EMaterialShaderPrecompileMode CompileMode)
-	{
-		FMaterialAsyncCacheTracker::FResourceCacheScope ResourceCacheScope(Instance);
-		FMaterialAsyncCacheTracker::Get().PrepareForResourceCache(Instance);
-		CancelPendingStaticPermutationCachesBuild(Instance.StaticPermutationMaterialResources);
-		Instance.UpdateCachedData();
-		Instance.CacheResourceShadersForRendering(CompileMode);
-	}
-
-	static void SetMaterialUsageEditor(UMaterialInstance& UsageTarget, int32 Usage)
-	{
-		// Open a material update context so this material can be modified safely.
-		{
-			FMaterialUpdateScope UpdateContext(
-				// We need to sync with the rendering thread but don't reregister components
-				// because SetMaterialUsage may be called during registration!
-				EMaterialUpdateOptions::SyncWithRenderingThread
-			);
-			UpdateContext.AddMaterialInstance(&UsageTarget);
-
-			// If the flag is missing in the editor, set it, and recompile shaders.
-			UsageTarget.SetUsageByFlag(static_cast<EMaterialUsage>(Usage), true);
-
-			// Compile and force the Id to be regenerated, since we changed the material in a way that changes compilation
-			UsageTarget.CacheResourceShadersForRendering(EMaterialShaderPrecompileMode::None);
-		}
-
-		// Mark the package dirty so that hopefully it will be saved with the new usage flag.
-		UsageTarget.MarkPackageDirty();
-
-		// Rebuild any open material instance editors.
-		UE::MaterialBuild::GetEngineHost().RebuildMaterialInstanceEditors(UsageTarget.GetMaterial());
 	}
 #else
 	static void AllMaterialsCacheResourceShadersForRendering(bool bCacheAllRemainingShaders)
@@ -1504,7 +1128,46 @@ void UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(bool bUpda
 bool FMaterialInstanceEngineExtension::UpdateLightmassTextureTracking()
 {
 #if WITH_EDITOR
-	return UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateLightmassTextureTracking(GetOwner());
+	UMaterialInstance& Instance = GetOwner();
+	// Instances loaded before the engine object exists keep their texture GUIDs until their next update.
+	if (!GEngine)
+	{
+		return false;
+	}
+
+	bool bTexturesHaveChanged = false;
+	TArray<UTexture*> UsedTextures;
+	TArray<FGuid>& ReferencedTextureGuids = Instance.GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids;
+
+	Instance.GetUsedTextures(UsedTextures);
+	if (UsedTextures.Num() != ReferencedTextureGuids.Num())
+	{
+		bTexturesHaveChanged = true;
+		ReferencedTextureGuids.Empty(UsedTextures.Num());
+		ReferencedTextureGuids.AddZeroed(UsedTextures.Num());
+	}
+
+	for (int32 CheckIdx = 0; CheckIdx < UsedTextures.Num(); CheckIdx++)
+	{
+		UTexture* Texture = UsedTextures[CheckIdx];
+		if (Texture)
+		{
+			if (ReferencedTextureGuids[CheckIdx] != Texture->GetLightingGuid())
+			{
+				ReferencedTextureGuids[CheckIdx] = Texture->GetLightingGuid();
+				bTexturesHaveChanged = true;
+			}
+		}
+		else
+		{
+			if (ReferencedTextureGuids[CheckIdx] != FGuid(0, 0, 0, 0))
+			{
+				ReferencedTextureGuids[CheckIdx] = FGuid(0, 0, 0, 0);
+				bTexturesHaveChanged = true;
+			}
+		}
+	}
+	return bTexturesHaveChanged;
 #else
 	return false;
 #endif
@@ -1512,50 +1175,338 @@ bool FMaterialInstanceEngineExtension::UpdateLightmassTextureTracking()
 
 void FMaterialInstanceEngineExtension::ClearFinalStash()
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::ClearFinalStash(GetOwner());
+	UMaterialInstance& Instance = GetOwner();
+	Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash = FMaterialInstanceFinalStash();
 }
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 bool FMaterialInstanceEngineExtension::SetMaterialUsageEditor(int32 Usage)
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::SetMaterialUsageEditor(GetOwner(), Usage);
+	UMaterialInstance& UsageTarget = GetOwner();
+	// Open a material update context so this material can be modified safely.
+	{
+		FMaterialUpdateScope UpdateContext(
+			// We need to sync with the rendering thread but don't reregister components
+			// because SetMaterialUsage may be called during registration!
+			EMaterialUpdateOptions::SyncWithRenderingThread
+		);
+		UpdateContext.AddMaterialInstance(&UsageTarget);
+
+		// If the flag is missing in the editor, set it, and recompile shaders.
+		UsageTarget.SetUsageByFlag(static_cast<EMaterialUsage>(Usage), true);
+
+		// Compile and force the Id to be regenerated, since we changed the material in a way that changes compilation
+		UsageTarget.CacheResourceShadersForRendering(EMaterialShaderPrecompileMode::None);
+	}
+
+	// Mark the package dirty so that hopefully it will be saved with the new usage flag.
+	UsageTarget.MarkPackageDirty();
+
+	// Rebuild any open material instance editors.
+	UE::MaterialBuild::GetEngineHost().RebuildMaterialInstanceEditors(UsageTarget.GetMaterial());
 	return true;
 }
 
 bool FMaterialInstanceEngineExtension::UpdateParameters()
 {
-	return UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateParameters(GetOwner());
+	UMaterialInstance& Instance = GetOwner();
+	bool bDirty = false;
+	UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
+	if (Instance.IsTemplate(RF_ClassDefaultObject) == false && EditorOnly)
+	{
+		// Get a pointer to the parent material.
+		UMaterial* ParentMaterial = NULL;
+		UMaterialInstance* ParentInst = &Instance;
+		while (ParentInst && ParentInst->Parent)
+		{
+			if (ParentInst->Parent->IsA(UMaterial::StaticClass()))
+			{
+				ParentMaterial = Cast<UMaterial>(ParentInst->Parent);
+				break;
+			}
+			else
+			{
+				ParentInst = Cast<UMaterialInstance>(ParentInst->Parent);
+			}
+		}
+
+		if (ParentMaterial)
+		{
+			bDirty = UE::Materials::Private::FMaterialBuildEngineFixups::UpdateParameterSets(Instance, ParentMaterial);
+		}
+
+		if (Instance.StaticParametersRuntime.bHasMaterialLayers && Instance.Parent)
+		{
+			FMaterialLayersFunctions ParentLayers;
+			if (Instance.Parent->GetMaterialLayers(ParentLayers))
+			{
+				TArray<int32> RemapLayerIndices;
+				if (FMaterialLayersFunctions::ResolveParent(ParentLayers,
+					ParentLayers.EditorOnly,
+					Instance.StaticParametersRuntime.MaterialLayers,
+					EditorOnly->StaticParameters.MaterialLayers,
+					RemapLayerIndices))
+				{
+					Instance.RemapLayerParameterIndices(RemapLayerIndices);
+					bDirty = true;
+				}
+			}
+		}
+
+		if (bDirty)
+		{
+			FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(&Instance);
+		}
+	}
+	return bDirty;
 }
 
 bool FMaterialInstanceEngineExtension::HasStashedStaticPermutationOverrides() const
 {
-	return UE::Materials::Private::FMaterialInstanceBuildAccess::HasStashedStaticPermutationOverrides(GetOwner());
+	const UMaterialInstance& Instance = GetOwner();
+	return Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash.bValid;
 }
 
 bool FMaterialInstanceEngineExtension::EnforceFinal()
 {
-	return UE::Materials::Private::FMaterialInstanceBuildAccess::EnforceFinal(GetOwner());
+	UMaterialInstance& Instance = GetOwner();
+	UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
+	if (!EditorOnly || Instance.bIsStaticMeshUsagePreview || Instance.IsA<UMaterialInstanceDynamic>() || Instance.GetPackage()->HasAnyPackageFlags(PKG_FilterEditorOnly))
+	{
+		return false;
+	}
+
+	FMaterialInstanceBuildData& BuildData = Instance.GetPartial<FMaterialInstanceBuildData>();
+	FMaterialInstanceFinalStash& Stash = BuildData.FinalStash;
+	FMaterialInstanceLayerValueKeys& LayerValueKeys = BuildData.LayerValueKeys;
+	const bool bBelowFinal = Instance.FindFinalAncestor() != nullptr;
+
+	FMaterialLayersFunctions ParentLayers;
+	if (Instance.Parent)
+	{
+		Instance.Parent->GetMaterialLayers(ParentLayers);
+	}
+	const bool bParentHasLayerGuids = ParentLayers.EditorOnly.LayerGuids.Num() == ParentLayers.Layers.Num() && !ParentLayers.Layers.IsEmpty();
+
+	bool bChanged = false;
+
+	if (Stash.bValid && !bBelowFinal)
+	{
+		if (Stash.StaticParametersRuntime.bHasMaterialLayers)
+		{
+			MaterialInstance_Private::RekeyLayerParameterValues(Instance, LayerValueKeys.LayerValueGuids, Stash.StaticParameters.MaterialLayers.LayerGuids);
+			LayerValueKeys = FMaterialInstanceLayerValueKeys();
+		}
+
+		Instance.StaticParametersRuntime = MoveTemp(Stash.StaticParametersRuntime);
+		EditorOnly->StaticParameters = MoveTemp(Stash.StaticParameters);
+		Instance.BasePropertyOverrides.CopyPermutingOverrides(Stash.BasePropertyOverrides);
+		Stash = FMaterialInstanceFinalStash();
+		bChanged = true;
+
+		if (GIsEditor && Instance.Parent && !FUObjectThreadContext::Get().IsRoutingPostLoad)
+		{
+			Instance.UpdateParameters();
+		}
+	}
+
+	if (bBelowFinal && Instance.HasStaticPermutationOverrides())
+	{
+		if (!Stash.bValid)
+		{
+			Stash.bValid = true;
+			Stash.StaticParametersRuntime = Instance.StaticParametersRuntime;
+			Stash.StaticParameters = EditorOnly->StaticParameters;
+			Stash.BasePropertyOverrides = Instance.BasePropertyOverrides;
+
+			if (Instance.StaticParametersRuntime.bHasMaterialLayers)
+			{
+				TArray<FGuid> const& OwnLayerGuids = EditorOnly->StaticParameters.MaterialLayers.LayerGuids;
+				TArray<FGuid> InheritedLayerGuids;
+				if (bParentHasLayerGuids)
+				{
+					InheritedLayerGuids = ParentLayers.EditorOnly.LayerGuids;
+				}
+				else if (Instance.StaticParametersRuntime.MaterialLayers == ParentLayers.GetRuntime())
+				{
+					InheritedLayerGuids = OwnLayerGuids;
+				}
+				MaterialInstance_Private::RekeyLayerParameterValues(Instance, OwnLayerGuids, InheritedLayerGuids);
+			}
+		}
+
+		Instance.StaticParametersRuntime.Empty();
+		EditorOnly->StaticParameters.Empty();
+		Instance.BasePropertyOverrides.ClearPermutingOverrides();
+		bChanged = true;
+	}
+
+	if (!Instance.StaticParametersRuntime.bHasMaterialLayers && bParentHasLayerGuids && (bBelowFinal || !LayerValueKeys.LayerValueGuids.IsEmpty()))
+	{
+		const TArray<FGuid> KeyedByLayerGuids = LayerValueKeys.LayerValueGuids.IsEmpty() ? MaterialInstance_Private::GetAuthoredLayerGuids(Instance.Parent) : LayerValueKeys.LayerValueGuids;
+		if (!KeyedByLayerGuids.IsEmpty() && KeyedByLayerGuids != ParentLayers.EditorOnly.LayerGuids)
+		{
+			MaterialInstance_Private::RekeyLayerParameterValues(Instance, KeyedByLayerGuids, ParentLayers.EditorOnly.LayerGuids);
+			bChanged = true;
+		}
+
+		if (bBelowFinal)
+		{
+			LayerValueKeys.LayerValueGuids = ParentLayers.EditorOnly.LayerGuids;
+		}
+		else
+		{
+			LayerValueKeys = FMaterialInstanceLayerValueKeys();
+		}
+	}
+
+	return bChanged;
 }
 
 EDataValidationResult FMaterialInstanceEngineExtension::IsBuildDataValid(FDataValidationContext& Context) const
 {
-	return UE::Materials::Private::FMaterialInstanceBuildAccess::IsDataValid(GetOwner(), Context);
+	const UMaterialInstance& Instance = GetOwner();
+	if (Instance.HasStashedStaticPermutationOverrides())
+	{
+		Context.AddError(FText::Format(NSLOCTEXT("MaterialInstance", "StaticPermutationUnderFinal", "{0} derives from final {1}, so its overrides that generate shader permutations are blocked. Clear them with Clear Blocked Overrides in the material instance editor."),
+			FText::FromString(Instance.GetPathName()), FText::FromString(GetPathNameSafe(Instance.FindFinalAncestor()))));
+		return EDataValidationResult::Invalid;
+	}
+	return EDataValidationResult::NotValidated;
 }
 
 void FMaterialInstanceEngineExtension::ValidateStaticPermutationAllowed()
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::ValidateStaticPermutationAllowed(GetOwner());
+	UMaterialInstance& Instance = GetOwner();
+	const bool bOldDisallowStaticParameterPermutations = Instance.bDisallowStaticParameterPermutations;
+	Instance.bDisallowStaticParameterPermutations = !UE::Materials::Private::FMaterialInstanceBuildAccess::IsStaticPermutationAllowedForCandidateParent(Instance, Instance.Parent);
+
+	if (!bOldDisallowStaticParameterPermutations && Instance.bDisallowStaticParameterPermutations && Instance.GetPackage() != GetTransientPackage())
+	{
+		if (Instance.HasStashedStaticPermutationOverrides())
+		{
+			UE_LOGF(LogMaterial, Warning,
+				"Material instance '%ls' derives from final '%ls', so its overrides that generate shader permutations are blocked.",
+				*Instance.GetPathName(), *GetPathNameSafe(Instance.FindFinalAncestor()));
+		}
+		else if (Instance.bHasStaticPermutationResource)
+		{
+			UE_LOGF(LogMaterial, Warning,
+				"Material instance '%ls' has overrides that generate shader permutations, but parent '%ls' does not allow them.",
+				*Instance.GetPathName(), *GetPathNameSafe(Instance.Parent));
+		}
+	}
 }
 
 void FMaterialInstanceEngineExtension::UpdateStaticPermutation(const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext)
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateStaticPermutation(GetOwner(), NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
+	UMaterialInstance& Instance = GetOwner();
+	UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
+	FStaticParameterSet CompareParameters = NewParameters;
+
+	TrimToOverriddenOnlyBuild(CompareParameters.StaticSwitchParameters);
+	TrimToOverriddenOnlyBuild(CompareParameters.EditorOnly.StaticComponentMaskParameters);
+
+	if (CompareParameters.bHasMaterialLayers && Instance.Parent)
+	{
+		FMaterialLayersFunctions ParentLayers;
+		if (Instance.Parent->GetMaterialLayers(ParentLayers))
+		{
+			if (FMaterialLayersFunctions::MatchesParent(
+				CompareParameters.MaterialLayers,
+				CompareParameters.EditorOnly.MaterialLayers,
+				ParentLayers,
+				ParentLayers.EditorOnly))
+			{
+				CompareParameters.bHasMaterialLayers = false;
+				CompareParameters.MaterialLayers.Empty();
+			}
+		}
+	}
+
+	const FStaticParameterSet CurrentParameters = Instance.GetStaticParameters();
+	const FMaterialInstanceBasePropertyOverrides CurrentBasePropertyOverrides = Instance.BasePropertyOverrides;
+	const bool bShouldEnforceFinal = EditorOnly && !Instance.bIsStaticMeshUsagePreview && (Instance.FindFinalAncestor() || Instance.GetPartial<FMaterialInstanceBuildData>().FinalStash.bValid);
+
+	if (CurrentParameters != CompareParameters || CurrentBasePropertyOverrides != NewBasePropertyOverrides || bForceStaticPermutationUpdate || bShouldEnforceFinal)
+	{
+		FMaterialAsyncCacheTracker::Get().CancelForEdit(Instance);
+	}
+
+	bool bEnforcedFinal = false;
+	if (bShouldEnforceFinal)
+	{
+		Instance.StaticParametersRuntime = CompareParameters.GetRuntime();
+		EditorOnly->StaticParameters = CompareParameters.EditorOnly;
+		Instance.BasePropertyOverrides = NewBasePropertyOverrides;
+		bEnforcedFinal = Instance.EnforceFinal();
+		CompareParameters = Instance.GetStaticParameters();
+	}
+	else
+	{
+		Instance.BasePropertyOverrides = NewBasePropertyOverrides;
+	}
+
+	const bool bParamsHaveChanged = CurrentParameters != CompareParameters;
+	const bool bBasePropertyOverridesHaveChanged = CurrentBasePropertyOverrides != Instance.BasePropertyOverrides;
+
+	Instance.UpdateOverridableBaseProperties();
+
+	const bool bHasBasePropertyOverrides = Instance.HasOverridenBaseProperties();
+
+	const bool bWantsStaticPermutationResource = Instance.Parent && (!CompareParameters.IsEmpty() || bHasBasePropertyOverrides);
+	const bool bRecacheShaders = (Instance.bHasStaticPermutationResource != bWantsStaticPermutationResource) || bParamsHaveChanged || (bBasePropertyOverridesHaveChanged && bWantsStaticPermutationResource) || bForceStaticPermutationUpdate || bEnforcedFinal;
+
+	if (bRecacheShaders)
+	{
+		FMaterialAsyncCacheTracker::FResourceCacheScope ResourceCacheScope(Instance);
+		FMaterialAsyncCacheTracker::Get().PrepareForResourceCache(Instance);
+
+		FlushRenderingCommands();
+
+		CancelPendingStaticPermutationCachesBuild(Instance.StaticPermutationMaterialResources);
+
+		Instance.bHasStaticPermutationResource = bWantsStaticPermutationResource || (bForceStaticPermutationUpdate && (Instance.bIsStaticMeshUsagePreview || !Instance.FindFinalAncestor()));
+		Instance.StaticParametersRuntime = CompareParameters.GetRuntime();
+		if (EditorOnly)
+		{
+			EditorOnly->StaticParameters = CompareParameters.EditorOnly;
+		}
+
+		if (!Instance.GetInstanceRenderProxy() && Instance.Parent && !Instance.IsRenderRedundant() && Instance.InitializeRenderProxy(UMaterialInstance::ERenderProxyInitMode::Deferred))
+		{
+			Instance.FlushFallbackProxyDependents();
+		}
+
+		Instance.UpdateCachedData();
+		Instance.CacheResourceShadersForRendering(EMaterialShaderPrecompileMode::None);
+		Instance.RecacheUniformExpressions(true);
+
+		Instance.ValidateStaticPermutationAllowed();
+	}
+
+	const bool bAddToUpdateContext = bRecacheShaders || bBasePropertyOverridesHaveChanged;
+
+	if (bAddToUpdateContext)
+	{
+		if (MaterialUpdateContext != nullptr)
+		{
+			UE::MaterialBuild::GetEngineHost().AddMaterialInstanceToUpdate(*MaterialUpdateContext, Instance);
+		}
+		else
+		{
+			FMaterialUpdateScope LocalMaterialUpdateContext(EMaterialUpdateOptions::RecreateRenderStates);
+			LocalMaterialUpdateContext.AddMaterialInstance(&Instance);
+		}
+	}
 }
 
 void FMaterialInstanceEngineExtension::AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::AppendReferencedTextureGuids(GetOwner(), OutGuids);
+	const UMaterialInstance& Instance = GetOwner();
+	Instance.FinishPendingShaderMaps();
+	OutGuids.Append(Instance.GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids);
 }
 
 void FMaterialInstanceEngineExtension::OnParentChangedEditor()
@@ -1565,7 +1516,12 @@ void FMaterialInstanceEngineExtension::OnParentChangedEditor()
 
 void FMaterialInstanceEngineExtension::ForceRecompileForRendering(EMaterialShaderPrecompileMode CompileMode)
 {
-	UE::Materials::Private::FMaterialInstanceBuildAccess::ForceRecompileForRendering(GetOwner(), CompileMode);
+	UMaterialInstance& Instance = GetOwner();
+	FMaterialAsyncCacheTracker::FResourceCacheScope ResourceCacheScope(Instance);
+	FMaterialAsyncCacheTracker::Get().PrepareForResourceCache(Instance);
+	CancelPendingStaticPermutationCachesBuild(Instance.StaticPermutationMaterialResources);
+	Instance.UpdateCachedData();
+	Instance.CacheResourceShadersForRendering(CompileMode);
 }
 
 uint32 FMaterialInstanceEngineExtension::AppendParameterStateIdCRC(uint32 CurrentCRC) const
