@@ -7,6 +7,9 @@
 #include "MeshBatch.h"
 #include "MeshMaterialShader.h"
 #include "RenderUtils.h"
+#include "GlobalRenderResources.h"
+#include "RHIStaticStates.h"
+#include "TextureResource.h"
 
 #include "SceneView.h"
 
@@ -29,6 +32,10 @@ public:
 
 	void Bind(const FShaderParameterMap& ParameterMap)
 	{
+		WaterInfoTextureParameter.Bind(ParameterMap, TEXT("WaterInfoTexture"));
+		WaterInfoTextureSamplerParameter.Bind(ParameterMap, TEXT("WaterInfoTextureSampler"));
+		WaterInfoZoneIndexParameter.Bind(ParameterMap, TEXT("WaterInfoZoneIndex"));
+
 		if (DrawMode == EWaterVertexFactoryDrawMode::Indirect || DrawMode == EWaterVertexFactoryDrawMode::IndirectInstancedStereo)
 		{
 			QuadTreePositionParameter.Bind(ParameterMap, TEXT("QuadTreePosition"));
@@ -70,6 +77,11 @@ public:
 		const WaterInstanceDataBuffersType* InstanceDataBuffers = WaterMeshUserData->InstanceDataBuffers;
 
 		ShaderBindings.Add(Shader->GetUniformBufferParameter<FWaterVertexFactoryParameters>(), VertexFactory->GetWaterVertexFactoryUniformBuffer(WaterMeshUserData->RenderGroupType));
+
+		FRHITexture* WaterInfoTextureRHI = VertexFactory->WaterInfoTexture ? VertexFactory->WaterInfoTexture->GetReferencedTexture() : nullptr;
+		const bool bHasWaterInfoTexture = WaterInfoTextureRHI != nullptr;
+		ShaderBindings.AddTexture(WaterInfoTextureParameter, WaterInfoTextureSamplerParameter, TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI(), bHasWaterInfoTexture ? WaterInfoTextureRHI : GBlackArrayTexture->TextureRHI.GetReference());
+		ShaderBindings.Add(WaterInfoZoneIndexParameter, VertexFactory->WaterInfoZoneIndex);
 
 #if RHI_RAYTRACING
 		if (IsRayTracingEnabled())
@@ -147,6 +159,12 @@ public:
 	}
 
 private:
+	/** Water surface heights for the mesh owner, with a black array fallback. */
+	LAYOUT_FIELD(FShaderResourceParameter, WaterInfoTextureParameter);
+	/** Bilinear sampling clamped to the water info coverage. */
+	LAYOUT_FIELD(FShaderResourceParameter, WaterInfoTextureSamplerParameter);
+	/** Zone used to decode heights, or INDEX_NONE to keep the tile height. */
+	LAYOUT_FIELD(FShaderParameter, WaterInfoZoneIndexParameter);
 	LAYOUT_FIELD(FShaderParameter, QuadTreePositionParameter);
 	LAYOUT_FIELD(FShaderParameter, CaptureDepthRangeParameter);
 	LAYOUT_FIELD(FShaderParameter, LODMorphingEnabledParameter);

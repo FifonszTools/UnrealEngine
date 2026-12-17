@@ -80,7 +80,7 @@ protected:
 	virtual ~TWaterViewCentricSimulationStage() override { StopTrackingInactivity(); }
 
 	/** Release the histories and their input registrations when the stage is disabled or idle. */
-	void ResetSimulations()
+	virtual void ResetSimulations()
 	{
 		check(IsInRenderingThread());
 		StopTrackingInactivity();
@@ -90,6 +90,12 @@ protected:
 	/** Disabled stages may never reach Prepare. Resolve the live stage on RT rather than retaining a GT pointer in the queued command. */
 	void ResetIfDisabled_GameThread(const FWaterStageUpdateContext& Context, bool bEnabled)
 	{
+		if (bWasEnabled == bEnabled)
+		{
+			return;
+		}
+
+		bWasEnabled = bEnabled;
 		WaterSimulation::ResetIfDisabled_GameThread(Context, bEnabled, GetWaterStageTypeId<StageType>(), [](IWaterRenderStage& Stage)
 		{
 			static_cast<TWaterViewCentricSimulationStage&>(static_cast<StageType&>(Stage)).ResetSimulations();
@@ -170,6 +176,9 @@ private:
 			EndFrameHandle.Reset();
 		}
 	}
+
+	/** The first disabled update also clears any simulations created before the first game-thread update. */
+	bool bWasEnabled = true;
 
 	FDelegateHandle EndFrameHandle;
 	uint32 LastWriterFrame = 0;

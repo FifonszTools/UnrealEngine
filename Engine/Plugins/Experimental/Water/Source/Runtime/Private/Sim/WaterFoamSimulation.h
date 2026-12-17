@@ -6,6 +6,7 @@
 #include "WaterGeneration.h"
 #include "DynamicData/WaterPlacedRenderTarget.h"
 #include "DynamicData/WaterRenderTargetInputDispatch.h"
+#include "DynamicData/WaterRenderTargetViewArray.h"
 #include "Inputs/WaterInputDispatchData.h"
 #include "Sim/WaterViewCentricSimulationStage.h"
 
@@ -54,17 +55,30 @@ public:
 
 	//~ Begin IWaterRenderStage interface
 	virtual void Update_GameThread(const FWaterStageUpdateContext& Context) override;
+
+	/** Reserves the output slices and placements needed by scene and view bindings. */
 	virtual void Prepare_RenderThread(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context) override;
+
+	/** Advances writer simulations and copies their final outputs to the published array. */
 	virtual void Render_RenderThread(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, TConstArrayView<FWaterZoneViewVisibility> ZoneViewVisibility) override;
+
+	/** Selects the view's foam slice or the nearest available writer in its zone. */
+	virtual void BindView_RenderThread(const FSceneView& View, int32 ZoneIndex, TArrayView<FVector4f> OutViewSlots) const override;
+
+	/** Binds the published foam array when simulation output is available. */
+	virtual void BindScene_RenderThread(FRDGBuilder& GraphBuilder, FWaterSceneParameters& OutParameters) const override;
 	//~ End IWaterRenderStage interface
 
 private:
 	friend class FWaterFoamDisableTest;
 
-	// Only accessed on the game thread; avoid queuing a reset on every disabled frame.
-	bool bWasEnabled = true;
-
 	using FViewSimulation = FWaterFoamViewSimulation;
+
+	/** Releases the published array together with the simulation histories. */
+	virtual void ResetSimulations() override;
+
+	/** Foam textures and placements shared by writer and reader views. */
+	FWaterRenderTargetViewArray ViewArray;
 
 	/** Advance foam for one view through its pending simulation steps. */
 	void RenderView(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, const FSceneView& View, FWaterPlacedRenderTarget& Target);

@@ -4,10 +4,42 @@
 
 #if VM_SIMULATION==0
 
+#include "WaterRoughness.ush"
+#include "DynamicData/WaterPageHashTable.ush"
+#include "DynamicData/WaterPageCoord.ush"
+
+#include "/Plugin/Water/Shared/WaterViewDataDefinitions.h"
+
 #define PER_WAVE_DATA_SIZE 2
 #define PER_WATERZONE_DATA_SIZE 2
 #define PER_WATERBODY_DATA_SIZE 2
 #define PER_WATERZONEVIEW_DATA_SIZE 1
+
+// Manual bilinear keeps the UV fraction at float precision; hardware filtering's fixed-point fraction visibly steps across the finite-difference offsets.
+#define WATER_NORMAL_MANUAL_BILINEAR 1
+
+// Base slot of this view's block in Scene.Water.PerViewData; ResolvedView carries the per-eye index under ISR/multi-view,
+// while contexts without ResolvedView never have differing eyes. Unbound views (INDEX_NONE) clamp onto the reserved disabled block 0.
+uint WaterViewSlotBase()
+{
+#if INSTANCED_STEREO || MOBILE_MULTI_VIEW
+	return uint(max(ResolvedView.WaterViewDataIndex, 0)) * WATER_VIEW_SLOT_STRIDE;
+#else
+	return uint(max(View.WaterViewDataIndex, 0)) * WATER_VIEW_SLOT_STRIDE;
+#endif
+}
+
+float4 WaterViewSlot(uint InSlotOffset)
+{
+	return Scene.Water.PerViewData[WaterViewSlotBase() + InSlotOffset];
+}
+
+// Water zone the view sits in (highest-priority zone containing the observer, else the nearest one); -1 when none or water is disabled.
+// The fallback zone for atlas sampling when the caller has no zone of its own (non-water meshes without an explicit zone pin).
+int WaterViewDefaultZoneIndex()
+{
+	return (int)WaterViewSlot(WATER_VIEW_SLOT_MISC).z;
+}
 
 /** Struct containing the decoded water body data  */	
 struct FWaterBodyData
@@ -115,6 +147,268 @@ FWaterBodyData GetWaterBodyData(int InWaterBodyIndex)
 	return DecodeWaterBodyData(Data0, Data1);
 }
 
+// Zone used by material sampling: the water body's own zone (water meshes pass Parameters.WaterWaveParamIndex; other
+// meshes pass -1), else the view's default zone. -1 means no zone.
+int WaterResolveZoneIndex(int InWaterBodyIndex)
+{
+	if (InWaterBodyIndex >= 0)
+	{
+		const int BodyZoneIndex = GetWaterBodyData(InWaterBodyIndex).WaterZoneIndex;
+		if (BodyZoneIndex >= 0)
+		{
+			return BodyZoneIndex;
+		}
+	}
+
+	return WaterViewDefaultZoneIndex();
+}
+
+// Wave displacement at a translated-world XY of one water zone from the displacement atlas; 0 where no page is resident. Explicit-bindings variant for passes without Scene.Water.
+float3 GetWaterDisplacement(
+	const float2 PosTranslatedXY,
+	uint InZoneIndex,
+	uint InOwnerViewIndex,
+	const float2 ObserverTranslatedXY,
+	float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS],
+	float TotalPageRes,
+	float InPageExtentLOD0,
+	uint InAtlasNumRows,
+	uint InHashTableSize,
+	Texture2D<float4> InDisplacementAtlas,
+	SamplerState InDisplacementSampler,
+	Buffer<uint> InHashTable,
+	Buffer<uint> InSlotToAtlasPage)
+{
+	uint PageIndex;
+	float2 PageUV;
+	float PageExtent;
+	float UnusedLODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, InZoneIndex, InOwnerViewIndex, ObserverTranslatedXY, InLadderGridAnchors, InPageExtentLOD0, WATER_SHAPE_PAGES_PER_RING_SIDE, /*InHeightLODAlpha=*/0.0,
+		InHashTable, InSlotToAtlasPage, InHashTableSize, PageIndex, PageUV, PageExtent, UnusedLODAlpha))
+	{
+		return (float3)0;
+	}
+
+	const float2 AtlasUV = GetWaterAtlasPageUVToAtlasUV(PageIndex, PageUV, TotalPageRes, TotalPageRes - (float)WATER_SHAPE_PAGE_GUTTER, InAtlasNumRows);
+
+	return InDisplacementAtlas.SampleLevel(InDisplacementSampler, AtlasUV, 0.0).xyz;
+}
+
+// Wave displacement at a translated-world XY of one water zone; 0 where no page is resident (or atlas disabled, or no zone). Reads Scene.Water and this view's slots, so requires valid view state.
+float3 GetWaterDisplacement(const float2 PosTranslatedXY, float TotalPageRes, int InZoneIndex)
+{
+	if (InZoneIndex < 0)
+	{
+		return (float3)0;
+	}
+
+	const float4 ParamsDisplacements = WaterViewSlot(WATER_VIEW_SLOT_PARAMS_DISPLACEMENTS);
+
+	uint PageIndex;
+	float2 PageUV;
+	float PageExtent;
+	float UnusedLODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, (uint)InZoneIndex, asuint(WaterViewSlot(WATER_VIEW_SLOT_PAGE_OWNERS).x), WaterViewSlot(WATER_VIEW_SLOT_OBSERVER).xy, Scene.Water.PerViewData, WaterViewSlotBase() + WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS,
+		ParamsDisplacements.x, WATER_SHAPE_PAGES_PER_RING_SIDE, /*InHeightLODAlpha=*/0.0,
+		Scene.Water.DisplacementsHashTable, Scene.Water.DisplacementsSlotToAtlasPage, (uint)ParamsDisplacements.w, PageIndex, PageUV, PageExtent, UnusedLODAlpha))
+	{
+		return (float3)0;
+	}
+
+	const float2 AtlasUV = GetWaterAtlasPageUVToAtlasUV(PageIndex, PageUV, TotalPageRes, TotalPageRes - (float)WATER_SHAPE_PAGE_GUTTER, (uint)ParamsDisplacements.z);
+
+	return Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV, 0.0).xyz;
+}
+
+// Compatibility overload: samples the view's default zone.
+float3 GetWaterDisplacement(const float2 PosTranslatedXY, float TotalPageRes)
+{
+	return GetWaterDisplacement(PosTranslatedXY, TotalPageRes, WaterViewDefaultZoneIndex());
+}
+
+// The atlas stores total slope variance so input composition stays independent of the material's GGX mapping.
+float GetWaterRoughness(const float2 PosTranslatedXY, int InZoneIndex)
+{
+	const float4 ParamsDisplacements = WaterViewSlot(WATER_VIEW_SLOT_PARAMS_DISPLACEMENTS);
+	if (InZoneIndex < 0 || ParamsDisplacements.w == 0.0f)
+	{
+		return 0.0f;
+	}
+
+	uint PageIndex;
+	float2 PageUV;
+	float PageExtent;
+	float LODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, (uint)InZoneIndex, asuint(WaterViewSlot(WATER_VIEW_SLOT_PAGE_OWNERS).x),
+		WaterViewSlot(WATER_VIEW_SLOT_OBSERVER).xy, Scene.Water.PerViewData, WaterViewSlotBase() + WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS,
+		ParamsDisplacements.x, WATER_SHAPE_PAGES_PER_RING_SIDE, 0.0f, Scene.Water.DisplacementsHashTable,
+		Scene.Water.DisplacementsSlotToAtlasPage, (uint)ParamsDisplacements.w, PageIndex, PageUV, PageExtent, LODAlpha))
+	{
+		return 0.0f;
+	}
+
+	const float TotalPageRes = Scene.Water.DisplacementPageResTotal;
+	const float2 AtlasUV = GetWaterAtlasPageUVToAtlasUV(PageIndex, PageUV, TotalPageRes, TotalPageRes - float(WATER_SHAPE_PAGE_GUTTER), (uint)ParamsDisplacements.z);
+	return WaterSlopeVarianceToRoughness(Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV, 0.0f).w);
+}
+
+// Previous frame's wave displacement at a translated-world XY of one water zone. False when the previous frame is not sampleable or no page was resident there.
+// Uses this frame's zone index; if a zone streamed out and another reused its index this frame, the lookup can hit the old zone's page once.
+bool GetWaterDisplacementLastFrame(const float2 PosTranslatedXY, float TotalPageRes, int InZoneIndex, out float3 OutDisplacement)
+{
+	OutDisplacement = (float3)0;
+
+	const float4 PrevParams = WaterViewSlot(WATER_VIEW_SLOT_PREV_PARAMS_DISPLACEMENTS);
+	if (PrevParams.w == 0.0 || InZoneIndex < 0)
+	{
+		return false;
+	}
+
+	uint PageIndex;
+	float2 PageUV;
+	float PageExtent;
+	float UnusedLODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, (uint)InZoneIndex, asuint(WaterViewSlot(WATER_VIEW_SLOT_PAGE_OWNERS).y), WaterViewSlot(WATER_VIEW_SLOT_PREV_OBSERVER).xy, Scene.Water.PerViewData, WaterViewSlotBase() + WATER_VIEW_SLOT_PREV_SHAPE_GRID_ANCHORS,
+		PrevParams.x, WATER_SHAPE_PAGES_PER_RING_SIDE, /*InHeightLODAlpha=*/0.0,
+		Scene.Water.PrevDisplacementsHashTable, Scene.Water.PrevDisplacementsSlotToAtlasPage, (uint)PrevParams.y, PageIndex, PageUV, PageExtent, UnusedLODAlpha))
+	{
+		return false;
+	}
+
+	// Atlas dims match the current frame: any reallocation invalidates the previous-frame block.
+	const float4 ParamsDisplacements = WaterViewSlot(WATER_VIEW_SLOT_PARAMS_DISPLACEMENTS);
+	const float2 AtlasUV = GetWaterAtlasPageUVToAtlasUV(PageIndex, PageUV, TotalPageRes, TotalPageRes - (float)WATER_SHAPE_PAGE_GUTTER, (uint)ParamsDisplacements.z);
+
+	OutDisplacement = Scene.Water.PrevDisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV, 0.0).xyz;
+	return true;
+}
+
+// Compatibility overload: samples the view's default zone.
+bool GetWaterDisplacementLastFrame(const float2 PosTranslatedXY, float TotalPageRes, out float3 OutDisplacement)
+{
+	return GetWaterDisplacementLastFrame(PosTranslatedXY, TotalPageRes, WaterViewDefaultZoneIndex(), OutDisplacement);
+}
+
+bool GetWaterDisplacementAndNormal(const float2 PosTranslatedXY, float TotalPageRes, int InZoneIndex, out float3 OutDisplacement, out float3 OutNormal)
+{
+	OutDisplacement = (float3)0;
+	OutNormal = float3(0.0, 0.0, 1.0);
+
+	if (InZoneIndex < 0)
+	{
+		return false;
+	}
+
+	const float4 ParamsDisplacements = WaterViewSlot(WATER_VIEW_SLOT_PARAMS_DISPLACEMENTS);
+	const float PageExtentLOD0 = ParamsDisplacements.x;
+	const uint HashTableSize = (uint)ParamsDisplacements.w;
+
+	uint PageIndex;
+	float2 PageUV;
+	float PageExtent;
+	// LODAlpha includes both the radial ring transition and the viewer-height ladder transition (ring 0).
+	float LODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, (uint)InZoneIndex, asuint(WaterViewSlot(WATER_VIEW_SLOT_PAGE_OWNERS).x), WaterViewSlot(WATER_VIEW_SLOT_OBSERVER).xy, Scene.Water.PerViewData, WaterViewSlotBase() + WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS, PageExtentLOD0, WATER_SHAPE_PAGES_PER_RING_SIDE, WaterViewSlot(WATER_VIEW_SLOT_MISC).y,
+		Scene.Water.DisplacementsHashTable, Scene.Water.DisplacementsSlotToAtlasPage, HashTableSize, PageIndex, PageUV, PageExtent, LODAlpha))
+	{
+		return false;
+	}
+
+	const uint AtlasNumRows = ParamsDisplacements.z;
+	const float PageRes = TotalPageRes - (float)WATER_SHAPE_PAGE_GUTTER;
+	const float2 AtlasRes = GetWaterAtlasResolution(TotalPageRes, AtlasNumRows);
+	const float2 AtlasUV = GetWaterAtlasPageUVToAtlasUV(PageIndex, PageUV, TotalPageRes, PageRes, AtlasNumRows);
+
+	// Scale the sample offset by (1 + LODAlpha) so the world-space derivative distance is
+	// continuous across LOD boundaries: at the outer edge of LOD N, LODAlpha=1 gives 2x the
+	// base texel step, matching the 1x step at the inner edge of LOD N+1 (whose texels are 2x larger).
+	const float3 du_dv_0 = float3((1.0 + LODAlpha) / AtlasRes, 0.0);
+
+#if WATER_NORMAL_MANUAL_BILINEAR
+	OutDisplacement = Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV, 0.0).xyz;
+	const float3 Disp = SampleManualBilinear(Scene.Water.DisplacementsAtlas, AtlasRes, AtlasUV).xyz;
+	const float3 Disp_X = SampleManualBilinear(Scene.Water.DisplacementsAtlas, AtlasRes, AtlasUV + du_dv_0.xz).xyz;
+	const float3 Disp_Y = SampleManualBilinear(Scene.Water.DisplacementsAtlas, AtlasRes, AtlasUV + du_dv_0.zy).xyz;
+#else
+	// Hardware bilinear filtering
+	const float3 Disp = Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV, 0.0).xyz;
+	const float3 Disp_X = Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV + du_dv_0.xz, 0.0).xyz;
+	const float3 Disp_Y = Scene.Water.DisplacementsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, AtlasUV + du_dv_0.zy, 0.0).xyz;
+	OutDisplacement = Disp;
+#endif
+
+	const float TexelSize = (1.0 + LODAlpha) * PageExtent / PageRes;
+	OutNormal = normalize(cross(float3(TexelSize, 0.0, 0.0) + Disp_X - Disp, float3(0.0, TexelSize, 0.0) + Disp_Y - Disp));
+	
+	return true;
+}
+
+// Compatibility overload: samples the view's default zone.
+bool GetWaterDisplacementAndNormal(const float2 PosTranslatedXY, float TotalPageRes, out float3 OutDisplacement, out float3 OutNormal)
+{
+	return GetWaterDisplacementAndNormal(PosTranslatedXY, TotalPageRes, WaterViewDefaultZoneIndex(), OutDisplacement, OutNormal);
+}
+
+// Shape normal at a translated-world XY of one water zone by finite-differencing the displacement atlas; +Z where no page is resident. Reads Scene.Water and this view's slots, so requires valid view state.
+float3 GetWaterNormal(const float2 PosTranslatedXY, float TotalPageRes, int InZoneIndex)
+{
+	float3 UnusedDisplacement;
+	float3 Normal;
+	GetWaterDisplacementAndNormal(PosTranslatedXY, TotalPageRes, InZoneIndex, UnusedDisplacement, Normal);
+	return Normal;
+}
+
+// Compatibility overload: samples the view's default zone.
+float3 GetWaterNormal(const float2 PosTranslatedXY, float TotalPageRes)
+{
+	return GetWaterNormal(PosTranslatedXY, TotalPageRes, WaterViewDefaultZoneIndex());
+}
+
+// Pixel-rate shading normal of one water zone: replaces the input normal with the page's full-band normal when a normals page is resident, otherwise returns the input unchanged.
+// No fade at the outermost ring (NormalsLODAlpha unused): hard cut to the vertex-rate normal at the ladder edge, accepted for now.
+float3 GetWaterPixelNormal(const float3 InVertexNormal, const float2 PosTranslatedXY, int InZoneIndex)
+{
+	// Normals atlas disabled.
+	const float4 ParamsNormals = WaterViewSlot(WATER_VIEW_SLOT_PARAMS_NORMALS);
+	const uint NormalsClipmapRes = (uint)ParamsNormals.y;
+	if (NormalsClipmapRes == 0 || InZoneIndex < 0)
+	{
+		return InVertexNormal;
+	}
+
+	const float NormalsAnchor = ParamsNormals.x;
+	const uint HashTableSize = (uint)WaterViewSlot(WATER_VIEW_SLOT_MISC).x;
+
+	uint NormalsPageIndex;
+	float2 NormalsPageUV;
+	float NormalsExtent;
+	float NormalsLODAlpha;
+	if (!WaterAtlasFindPage(PosTranslatedXY, (uint)InZoneIndex, asuint(WaterViewSlot(WATER_VIEW_SLOT_PAGE_OWNERS).x), WaterViewSlot(WATER_VIEW_SLOT_OBSERVER).xy, Scene.Water.PerViewData, WaterViewSlotBase() + WATER_VIEW_SLOT_NORMALS_GRID_ANCHORS, NormalsAnchor, NormalsClipmapRes, /*InHeightLODAlpha=*/0.0,
+		Scene.Water.NormalsHashTable, Scene.Water.NormalsSlotToAtlasPage, HashTableSize, NormalsPageIndex, NormalsPageUV, NormalsExtent, NormalsLODAlpha))
+	{
+		return InVertexNormal;
+	}
+
+	const uint NormalsAtlasRows = (uint)ParamsNormals.z;
+	const float NormalsTotalPageRes = (float)WATER_NORMALS_PAGE_RES_TOTAL;
+
+	// The page holds full-band XYZ world normals remapped to RGB10A2 UNORM, with a 1-texel bilinear gutter.
+	// The resolve derives normals from composed displacement; texels without displacement resolve to up.
+	const float NormalsPageRes = NormalsTotalPageRes - (float)WATER_NORMALS_PAGE_GUTTER;
+	const float2 NormalsAtlasUV = GetWaterAtlasPageUVToAtlasUV(NormalsPageIndex, NormalsPageUV, NormalsTotalPageRes, NormalsPageRes, NormalsAtlasRows);
+
+	// Decode must match the UNORM remapping in DynamicData/WaterAtlasResolveNormals.usf.
+	const float3 PageNormal = Scene.Water.NormalsAtlas.SampleLevel(View.MaterialTextureBilinearClampedSampler, NormalsAtlasUV, 0.0f).xyz * 2.0f - 1.0f;
+	const float LengthSquared = dot(PageNormal, PageNormal);
+	return LengthSquared > 1.e-20f ? PageNormal * rsqrt(LengthSquared) : InVertexNormal;
+}
+
+// Compatibility overload: samples the view's default zone.
+float3 GetWaterPixelNormal(const float3 InVertexNormal, const float2 PosTranslatedXY)
+{
+	return GetWaterPixelNormal(InVertexNormal, PosTranslatedXY, WaterViewDefaultZoneIndex());
+}
+
 /** Function to decode the data for an individual gerstner wave from the water data buffer */
 FWaveParams DecodeWaveParams(float4 InDataToDecode0, float4 InDataToDecode1)
 {
@@ -190,20 +484,23 @@ FWaterZoneData GetWaterZoneDataForWaterBody(int InWaterBodyIndex)
 	return GetWaterZoneData(WaterZoneIndex);
 }
 
-float DecodeWaterInfoGroundHeight(float4 WaterInfoSample, int WaterZoneIndex)
+float DecodeWaterInfoGroundHeight(float4 WaterInfoSample, FWaterZoneData WaterZoneData)
 {
 	const float GroundZNormalized = WaterInfoSample.w;
-	const FWaterZoneData WaterZoneData = GetWaterZoneData(WaterZoneIndex);
 
 	const float GroundZScale = WaterZoneData.HeightExtent.y - WaterZoneData.GroundZMin;
 
 	return GroundZNormalized * GroundZScale + WaterZoneData.GroundZMin;
 }
 
-float DecodeWaterInfoZHeight(float4 WaterInfoSample, int WaterZoneIndex)
+float DecodeWaterInfoGroundHeight(float4 WaterInfoSample, int WaterZoneIndex)
+{
+	return DecodeWaterInfoGroundHeight(WaterInfoSample, GetWaterZoneData(WaterZoneIndex));
+}
+
+float DecodeWaterInfoZHeight(float4 WaterInfoSample, FWaterZoneData WaterZoneData)
 {
 	const float WaterZNormalized = WaterInfoSample.z;
-	const FWaterZoneData WaterZoneData = GetWaterZoneData(WaterZoneIndex);
 
 	const float WaterZScale = WaterZoneData.HeightExtent.y - WaterZoneData.HeightExtent.x;
 	float WaterZ = WaterZNormalized * WaterZScale + WaterZoneData.HeightExtent.x;
@@ -211,16 +508,51 @@ float DecodeWaterInfoZHeight(float4 WaterInfoSample, int WaterZoneIndex)
 	// If below 0, we need to push the height below the height of the terrain
 	if (WaterZNormalized <= 0.0)
 	{
-		WaterZ = DecodeWaterInfoGroundHeight(WaterInfoSample, WaterZoneIndex) - 256.0;
+		WaterZ = DecodeWaterInfoGroundHeight(WaterInfoSample, WaterZoneData) - 256.0;
 	}
 
 	return WaterZ;
+}
+
+float DecodeWaterInfoZHeight(float4 WaterInfoSample, int WaterZoneIndex)
+{
+	return DecodeWaterInfoZHeight(WaterInfoSample, GetWaterZoneData(WaterZoneIndex));
 }
 
 float2 DecodeWaterInfoVelocity(float4 WaterInfoSample, float MaxVelocity)
 {
 	const float2 NormalizedFlow = WaterInfoSample.xy;
 	return (NormalizedFlow - 0.5) * 2.0 * MaxVelocity;
+}
+
+// Foam sim value at a view-relative world XY from this view's foam window; 0 outside coverage. Same view state needs as GetWaterDisplacement.
+// Foam is simulated for a single zone (the camera's zone in v1); other zones read 0.
+float GetWaterFoam(float2 RelativeWorldPosXY, int InZoneIndex)
+{
+	const float4 ParamsFoam = WaterViewSlot(WATER_VIEW_SLOT_FOAM);
+	if (InZoneIndex < 0 || InZoneIndex != (int)ParamsFoam.w)
+	{
+		return 0.0;
+	}
+
+	float2 FoamRelativeCenterXY = ParamsFoam.xy;
+	float FoamWorldExtent = ParamsFoam.z;
+
+	float2 LocalPos = RelativeWorldPosXY - FoamRelativeCenterXY;
+	float2 UV = (LocalPos / FoamWorldExtent) + 0.5;
+
+	if (any(UV != saturate(UV)))
+	{
+		return 0.0;
+	}
+
+	return Scene.Water.FoamTextures.SampleLevel(View.MaterialTextureBilinearClampedSampler, float3(UV, WaterViewSlot(WATER_VIEW_SLOT_MISC).w), 0);
+}
+
+// Compatibility overload: samples the view's default zone.
+float GetWaterFoam(float2 RelativeWorldPosXY)
+{
+	return GetWaterFoam(RelativeWorldPosXY, WaterViewDefaultZoneIndex());
 }
 
 #endif

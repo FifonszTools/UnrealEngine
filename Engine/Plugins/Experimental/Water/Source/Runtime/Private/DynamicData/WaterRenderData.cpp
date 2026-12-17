@@ -43,13 +43,6 @@ namespace WaterAtlasLayout
 		TEXT("Far viewing distance (world units) used to determine the number of active atlas LODs."),
 		ECVF_RenderThreadSafe);
 
-	static bool GAtlasEnable = false;
-	static FAutoConsoleVariableRef CVarAtlasEnable(
-		TEXT("r.Water.Atlas.Enable"),
-		GAtlasEnable,
-		TEXT("Enable the water displacement atlas. Mobile is not currently supported."),
-		ECVF_RenderThreadSafe);
-
 	static bool GEnableNormalsPages = true;
 	static FAutoConsoleVariableRef CVarEnableNormalsPages(
 		TEXT("r.Water.Atlas.Normal.Enable"),
@@ -75,10 +68,16 @@ namespace WaterAtlasLayout
 		}
 	}
 
-	static bool GMotionVectorsEnable = true;
-	static FAutoConsoleVariableRef CVarMotionVectors(
+	static TAutoConsoleVariable<bool> CVarAtlasEnable(
+		TEXT("r.Water.Atlas.Enable"),
+		false,
+		TEXT("Enable the water displacement atlas. Mobile is not currently supported."),
+		FConsoleVariableDelegate::CreateStatic(&RefreshWaterMeshRenderState),
+		ECVF_RenderThreadSafe);
+
+	static TAutoConsoleVariable<bool> CVarMotionVectors(
 		TEXT("r.Water.Atlas.MotionVectors"),
-		GMotionVectorsEnable,
+		true,
 		TEXT("Water surface motion vectors: retains the previous frame's shape atlas and finite-differences it in the velocity pass, so inputs need not author velocity. Doubles the shape atlas allocation."),
 		FConsoleVariableDelegate::CreateStatic(&RefreshWaterMeshRenderState),
 		ECVF_RenderThreadSafe);
@@ -102,7 +101,7 @@ namespace WaterAtlasLayout
 
 	bool IsAtlasEnabled()
 	{
-		if (!GAtlasEnable || !GRHIGlobals.IsRHIInitialized)
+		if (!CVarAtlasEnable.GetValueOnAnyThread() || !GRHIGlobals.IsRHIInitialized)
 		{
 			return false;
 		}
@@ -147,7 +146,7 @@ namespace WaterAtlasLayout
 
 	bool AreMotionVectorsEnabled()
 	{
-		return GMotionVectorsEnable;
+		return CVarMotionVectors.GetValueOnAnyThread();
 	}
 
 	float GetMinShapeTexelSize(float GeometryQuadEdgeLength)
@@ -465,8 +464,18 @@ void FWaterStaticInfoData::UpdateZones(const FWaterZoneStaticInfoUpdate& Update)
 		// A pending texture update can reuse the previous texture only while the same actor owns this index.
 		const FWaterZoneStaticInfo& Previous = GetZone(Entry.ZoneIndex);
 		FWaterZoneStaticInfo& Zone = NewZones[Entry.ZoneIndex];
-		Zone = !Entry.Info.IsReady() && Previous.ZoneObjectKey == Entry.Info.ZoneObjectKey ? Previous : Entry.Info;
-		Zone.SurfaceBounds = Entry.Info.SurfaceBounds;
+		Zone = Entry.Info;
+		if (Entry.TextureReference)
+		{
+			FRHITexture* Texture = Entry.TextureReference->GetReferencedTexture();
+			Zone.TextureArray = Texture ? Texture->GetTexture2DArray() : nullptr;
+		}
+
+		if (!Zone.IsReady() && Previous.ZoneObjectKey == Zone.ZoneObjectKey)
+		{
+			Zone = Previous;
+			Zone.SurfaceBounds = Entry.Info.SurfaceBounds;
+		}
 	}
 
 	Zones = MoveTemp(NewZones);

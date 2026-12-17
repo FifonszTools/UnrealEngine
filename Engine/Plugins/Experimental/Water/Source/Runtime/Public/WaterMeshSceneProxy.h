@@ -64,6 +64,9 @@ public:
 	// Allocates transient GPU resources to build indirect draw calls for the GPU quadtree and returns parameters needed by the water vertex factory to draw the quadtree.
 	FUserDataAndIndirectArgs PrepareGPUQuadTreeForRendering(const TArray<const FSceneView*>& Views, uint32 VisibilityMap, FMeshElementCollector& Collector, const FWaterQuadTreeConstants& QuadTreeConstants, const TArrayView<const EWaterMeshRenderGroupType> & BatchRenderGroups, FRHICommandListBase& RHICmdList) const;
 	
+	/** Shared by mesh and atlas LOD so both use the same interpolated tile heights at shorelines. */
+	float GetWaterHeightForLOD(const FVector2D& ViewPosition) const;
+
 	// Evaluates the CPU quadtree at the given position and returns parameters used for CPU quadtree draw call generation.
 	FWaterLODParams GetWaterLODParams(const FVector& Position, float LODScale) const;
 	
@@ -165,7 +168,13 @@ public:
 	// Destroys the quadtree associated with Key.
 	void DestroyViewWaterQuadTree(int32 Key);
 
+	/** Returns the tile height used by CPU mesh LOD, or zero when there is no CPU quadtree for this view. */
+	float GetWaterHeightForLOD(int32 PlayerIndex, const FVector2D& ViewPosition) const;
+
 	int32 FindBestQuadTreeForViewLocation(const FVector2D& ViewPosition2D) const;
+
+	/** Updates the vertex factories on the render thread when the owning zone index or water info texture changes. */
+	void SetWaterInfoTexture(FTextureReferenceRHIRef InWaterInfoTexture, int32 InWaterInfoZoneIndex);
 
 private:
 
@@ -213,10 +222,13 @@ private:
 	int32 OcclusionResultsFarMeshOffset = INT32_MAX;
 	uint32 SceneProxyCreatedFrameNumberRenderThread = INDEX_NONE;
 
+	/** Updates all draw modes during proxy construction or on the render thread. */
+	void SetWaterInfoTextureInternal(FTextureReferenceRHIRef InWaterInfoTexture, int32 InWaterInfoZoneIndex);
+
 	bool HasWaterData() const;
 	TArray<EWaterMeshRenderGroupType, TInlineAllocator<FWaterVertexFactoryType::NumRenderGroups>> GetBatchRenderGroups(const TArray<const FSceneView*>& Views, uint32 VisibilityMap) const;
 	uint32 GetWireframeVisibilityMapAndMaterial(const TArray<const FSceneView*>& Views, uint32 VisibilityMap, FMeshElementCollector& Collector, class FColoredMaterialRenderProxy*& OutMaterialInstance) const;
-	int32 FindBestQuadTreeForView(const FSceneView* View) const;
+	int32 FindBestQuadTreeForView(int32 PlayerIndex, const FVector2D& ViewPosition) const;
 	TArray<int32, TInlineAllocator<8>> GetViewToQuadTreeMapping(const TArray<const FSceneView*>& Views, uint32 VisibilityMap) const;
 #if RHI_RAYTRACING
 	void SetupRayTracingInstances(FRHICommandListBase& RHICmdList, int32 NumInstances, uint32 DensityIndex);

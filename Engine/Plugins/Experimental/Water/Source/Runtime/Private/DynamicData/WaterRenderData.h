@@ -344,6 +344,9 @@ struct FWaterZoneStaticInfoUpdate
 	{
 		int32 ZoneIndex = INDEX_NONE;
 		FWaterZoneStaticInfo Info;
+
+		/** Resolved on the render thread after the render target's queued initialization. */
+		FTextureReferenceRHIRef TextureReference;
 	};
 
 	TArray<FEntry> Entries;

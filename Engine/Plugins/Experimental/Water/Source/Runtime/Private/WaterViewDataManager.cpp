@@ -14,6 +14,7 @@
 #include "WaterModule.h"
 #include "WaterSubsystem.h"
 #include "WaterZoneActor.h"
+#include "DynamicData/WaterRenderData.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
@@ -613,7 +614,58 @@ bool FWaterViewDataManager::GetZoneLocation(const AWaterZone* InWaterZone, int32
 	return false;
 }
 
-FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(const UWorld* World) const
+/** Appends the data the render thread needs to cull this zone and sample its water info texture during atlas generation. */
+static void AddAtlasZone(FWaterZoneStaticInfoUpdate& Update, const AWaterZone& Zone, const FWaterViewDataManager::FWaterZoneInfo& ZoneInfo, const FFloatInterval& SurfaceZ)
+{
+	const int32 ZoneIndex = Zone.GetWaterZoneIndex();
+	if (!WaterAtlasLayout::IsAtlasZoneIndex(ZoneIndex))
+	{
+		UE_LOGF(LogWater, Warning, "Water zone '%ls' (index %d) exceeds the atlas limit of %d zones.", *Zone.GetName(), ZoneIndex, WATER_MAX_ZONES);
+		return;
+	}
+
+	FWaterZoneStaticInfoUpdate::FEntry& Entry = Update.Entries.AddDefaulted_GetRef();
+	Entry.ZoneIndex = ZoneIndex;
+	FWaterZoneStaticInfo& Info = Entry.Info;
+	Info.ZoneObjectKey = FObjectKey(&Zone);
+
+	const FBox2D Bounds = Zone.GetZoneBounds2D();
+	if (Bounds.bIsValid && SurfaceZ.IsValid())
+	{
+		Info.SurfaceBounds = FBox(FVector(Bounds.Min, SurfaceZ.Min), FVector(Bounds.Max, SurfaceZ.Max));
+	}
+
+	// Keep the zone identity and surface bounds even before the first water info texture is ready.
+	const UTextureRenderTarget2DArray* Texture = ZoneInfo.Texture.Get();
+	if (!Texture)
+	{
+		return;
+	}
+
+	// Atlas shaders select a slice by world position, so they need the coverage of every populated slice.
+	// Map physical slices, including a previous player's window while its replacement is pending.
+	const FVector2D HalfExtent(Zone.GetDynamicWaterInfoExtent() * 0.5);
+	const int32 NumSlices = FMath::Min(ZoneInfo.TextureSlices.Num(), WATER_INFO_MAX_SLICES);
+	for (int32 SliceIndex = 0; SliceIndex < NumSlices; ++SliceIndex)
+	{
+		const FWaterViewDataManager::FWaterZoneInfo::FTextureSlice& Slice = ZoneInfo.TextureSlices[SliceIndex];
+		if (Slice.PlayerIndex != INDEX_NONE)
+		{
+			const FVector2D Center(Slice.Center);
+			Info.SliceAABBs[SliceIndex] = FVector4d(Center.X - HalfExtent.X, Center.Y - HalfExtent.Y, Center.X + HalfExtent.X, Center.Y + HalfExtent.Y);
+			Info.NumSlices = SliceIndex + 1;
+		}
+	}
+
+	if (Info.NumSlices > 0)
+	{
+		Info.HeightExtents = Zone.GetWaterHeightExtents();
+		Info.GroundZMin = Zone.GetGroundZMin();
+		Entry.TextureReference = Texture->TextureReference.TextureReferenceRHI;
+	}
+}
+
+FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(const UWorld* World, FWaterZoneStaticInfoUpdate* OutAtlasZones) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(Water::RebuildWaterGPUData);
 
@@ -707,32 +759,12 @@ FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(
 	const int32 NumViews = ViewLayout.PlayerIndices.Num();
 	check(NumViews > 0);
 
-	TArray<FWaterZoneData> WaterZoneData;
-	TArray<FWaterZoneViewData> WaterZoneViewData;
-	WaterZoneData.SetNumZeroed(MaxZoneIndex);
-	WaterZoneViewData.SetNumZeroed(MaxZoneIndex * NumViews);
-
-	for (const auto& Pair : WaterZoneInfos)
+	// Gather each zone's surface height range during the body upload so atlas culling needs no second pass over the bodies.
+	TArray<FFloatInterval, TInlineAllocator<4>> SurfaceHeights;
+	if (OutAtlasZones)
 	{
-		const AWaterZone* Zone = Pair.Key.Get();
-		const FWaterZoneInfo& ZoneInfo = Pair.Value;
-
-		if (Zone == nullptr)
-		{
-			continue;
-		}
-
-		const int32 ZoneIndex = Zone->GetWaterZoneIndex();
-		check(ZoneIndex >= 0 && ZoneInfo.ViewInfos.Num() == NumViews);
-		WaterZoneData[ZoneIndex] = FWaterZoneData(FVector2f(FVector2D(Zone->GetDynamicWaterInfoExtent())), Zone->GetWaterHeightExtents(), Zone->GetGroundZMin(), Zone->IsLocalOnlyTessellationEnabled() ? 1.0f : -1.0f);
-
-		for (int32 ViewIndex = 0; ViewIndex < NumViews; ++ViewIndex)
-		{
-			int32 SliceIndex;
-			const FWaterZoneInfo::FTextureSlice* Slice = ZoneInfo.GetTextureSlice(ViewLayout.PlayerIndices[ViewIndex], SliceIndex);
-			const FVector& Center = Slice ? Slice->Center : ZoneInfo.ViewInfos[ViewIndex].Center;
-			WaterZoneViewData[ZoneIndex * NumViews + ViewIndex] = FWaterZoneViewData(FVector2f(FVector2D(Center)), SliceIndex);
-		}
+		OutAtlasZones->Entries.Reset();
+		SurfaceHeights.SetNum(MaxZoneIndex);
 	}
 
 	TArray<FWaterBodyData> WaterBodyData;
@@ -744,7 +776,8 @@ FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(
 
 		TMap<const UGerstnerWaterWaves*, int32> GerstnerWavesIndices;
 
-		WaterBodyManager->ForEachWaterBodyComponent([&WaterBodyData, &WaveData, &GerstnerWavesIndices](UWaterBodyComponent* WaterBodyComponent)
+		const bool bAtlasEnabled = OutAtlasZones != nullptr;
+		WaterBodyManager->ForEachWaterBodyComponent([&WaterBodyData, &WaveData, &GerstnerWavesIndices, &SurfaceHeights, bAtlasEnabled](UWaterBodyComponent* WaterBodyComponent)
 		{
 			const AWaterZone* WaterZone = WaterBodyComponent->GetWaterZone();
 			const int32 WaterZoneIndex = WaterZone ? WaterZone->GetWaterZoneIndex() : -1;
@@ -760,7 +793,20 @@ FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(
 			WaterBodyDataEntry.FixedZHeight = WaterBodyComponent->GetConstantSurfaceZ();
 			WaterBodyDataEntry.FixedWaterDepth = WaterBodyComponent->GetConstantDepth();
 
-			if (WaterBodyComponent->HasWaves())
+			// Zone streaming bounds include the bed and can extend far beyond the surfaces we need to cull.
+			if (bAtlasEnabled && SurfaceHeights.IsValidIndex(WaterZoneIndex))
+			{
+				const FFloatInterval Range = WaterBodyComponent->GetSurfaceZRange();
+				if (Range.IsValid())
+				{
+					SurfaceHeights[WaterZoneIndex].Include(Range.Min);
+					SurfaceHeights[WaterZoneIndex].Include(Range.Max);
+				}
+			}
+
+			// Only water mesh tiles receive atlas displacement. Standalone meshes still need their material to apply Gerstner waves.
+			const bool bDisplacedByAtlas = bAtlasEnabled && WaterBodyComponent->ShouldGenerateWaterMeshTile();
+			if (!bDisplacedByAtlas && WaterBodyComponent->HasWaves())
 			{
 				const UWaterWavesBase* WaterWavesBase = WaterBodyComponent->GetWaterWaves();
 				check(WaterWavesBase != nullptr);
@@ -802,6 +848,41 @@ FWaterViewDataManager::FGPUUploadData FWaterViewDataManager::BuildGPUUploadData(
 
 			return true;
 		});
+	}
+
+	TArray<FWaterZoneData> WaterZoneData;
+	TArray<FWaterZoneViewData> WaterZoneViewData;
+	WaterZoneData.SetNumZeroed(MaxZoneIndex);
+	WaterZoneViewData.SetNumZeroed(MaxZoneIndex * NumViews);
+
+	// Pack each zone's water info parameters and each view's texture slice for material sampling.
+	// When the atlas is enabled, the same loop builds its culling bounds from the surface heights gathered in the water body pass above.
+	for (const auto& Pair : WaterZoneInfos)
+	{
+		const AWaterZone* Zone = Pair.Key.Get();
+		const FWaterZoneInfo& ZoneInfo = Pair.Value;
+
+		if (Zone == nullptr)
+		{
+			continue;
+		}
+
+		const int32 ZoneIndex = Zone->GetWaterZoneIndex();
+		check(ZoneIndex >= 0 && ZoneInfo.ViewInfos.Num() == NumViews);
+		WaterZoneData[ZoneIndex] = FWaterZoneData(FVector2f(FVector2D(Zone->GetDynamicWaterInfoExtent())), Zone->GetWaterHeightExtents(), Zone->GetGroundZMin(), Zone->IsLocalOnlyTessellationEnabled() ? 1.0f : -1.0f);
+
+		if (OutAtlasZones)
+		{
+			AddAtlasZone(*OutAtlasZones, *Zone, ZoneInfo, SurfaceHeights[ZoneIndex]);
+		}
+
+		for (int32 ViewIndex = 0; ViewIndex < NumViews; ++ViewIndex)
+		{
+			int32 SliceIndex;
+			const FWaterZoneInfo::FTextureSlice* Slice = ZoneInfo.GetTextureSlice(ViewLayout.PlayerIndices[ViewIndex], SliceIndex);
+			const FVector& Center = Slice ? Slice->Center : ZoneInfo.ViewInfos[ViewIndex].Center;
+			WaterZoneViewData[ZoneIndex * NumViews + ViewIndex] = FWaterZoneViewData(FVector2f(FVector2D(Center)), SliceIndex);
+		}
 	}
 
 	FGPUUploadData UploadData;

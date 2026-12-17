@@ -750,6 +750,9 @@ struct FMaterialVertexParameters
 
 #if WATER_MESH_FACTORY
 	uint WaterWaveParamIndex;
+
+	/** Translated water surface position after height rebasing and before wave displacement. */
+	float3 WaterUndisplacedWorldPosition;
 #endif
 
 	FMaterialAttributes MaterialAttributes;
@@ -1201,6 +1204,26 @@ float GetWaterWaveParamIndex(FMaterialVertexParameters Parameters)
 	return (float)Parameters.WaterWaveParamIndex;
 #else
 	return 0.0f;
+#endif
+}
+
+float3 GetWaterUndisplacedWorldPosition(FMaterialVertexParameters Parameters)
+{
+#if WATER_MESH_FACTORY
+	// The interpolated position is translated world space (camera-relative)
+	return Parameters.WaterUndisplacedWorldPosition;
+#else
+	return float3(0.0f, 0.0f, 0.0f);
+#endif
+}
+
+FWSVector3 GetWaterUndisplacedAbsoluteWorldPosition(FMaterialVertexParameters Parameters)
+{
+#if WATER_MESH_FACTORY
+	// The interpolated position is translated world space; subtract PreViewTranslation for absolute
+	return WSSubtract(WSPromote(Parameters.WaterUndisplacedWorldPosition), GetPreViewTranslation(Parameters));
+#else
+	return MakeLWCVector3(float3(0, 0, 0), float3(0.0f, 0.0f, 0.0f));
 #endif
 }
 
@@ -4629,10 +4652,12 @@ half GetFloatFacingSign(FIsFrontFace bIsFrontFace)
 #ifndef VF_SUPPORTS_WORLD_POSITION_SHADER_OFFSETS
 #define VF_SUPPORTS_WORLD_POSITION_SHADER_OFFSETS 1
 #endif 
-// Helper macro to globally ignore requests for non-offset world positions in materials when lower than shader model 4. We do this
-// because we are using an extra interpolator for this second world position, and in < ES31 there may not be enough
-// NOTE: Forced on in development shaders because the Out-Of-Bounds Pixels visualizer uses it
-#define USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS	((NEEDS_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS || USE_DEVELOPMENT_SHADERS) && VF_SUPPORTS_WORLD_POSITION_SHADER_OFFSETS)
+
+// Development shaders also need the position for the Out of Bounds Pixels visualizer.
+#define MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS ((NEEDS_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS || USE_DEVELOPMENT_SHADERS) && VF_SUPPORTS_WORLD_POSITION_SHADER_OFFSETS)
+
+// Water supplies the pre-wave position through its vertex factory. The pass interpolator would carry the already displaced position.
+#define USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS (MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS && !WATER_MESH_FACTORY)
 
 // Light types enabled on the TranslucentShadowBlurRadius node (set by the material translators).
 #ifndef MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT
@@ -4667,7 +4692,9 @@ void CalcMaterialParametersEx(
 	float3 TranslatedWorldPositionExcludingShaderOffsets)
 {
 	Parameters.WorldPosition_CamRelative = TranslatedWorldPosition;
+#if !WATER_MESH_FACTORY
 	Parameters.WorldPosition_NoOffsets_CamRelative = TranslatedWorldPositionExcludingShaderOffsets;
+#endif
 
 	Parameters.LWCData = MakeMaterialLWCData(Parameters);
 
@@ -4679,7 +4706,7 @@ void CalcMaterialParametersEx(
 
 	// If the material uses any non-offset world position expressions, calculate those parameters. If not, 
 	// the variables will have been initialised to 0 earlier.
-#if USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
+#if MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
 #if WSVECTOR_IS_TILEOFFSET
 	Parameters.WorldPosition_NoOffsets = DFMultiplyLHSAndFastTwoSum(Parameters.LWCData.WorldPosition_NoOffsets.Tile, UE_LWC_RENDER_TILE_SIZE, Parameters.LWCData.WorldPosition_NoOffsets.Offset);
 #elif WSVECTOR_IS_DOUBLEFLOAT

@@ -1,0 +1,67 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+// Intentionally included once inside each WaterComputePageAddress overload.
+// WATER_ANCHOR_SLOT reads the same per-LOD grid data from either a constant array or the scene's per-view buffer.
+
+FWaterPageAddress Address = (FWaterPageAddress)0;
+
+const float2 PosXYRelative = InPosTranslated - InObserverTranslated;
+const float LInfNorm = max(abs(PosXYRelative.x), abs(PosXYRelative.y));
+
+// Estimate the finest possible ring. The grid center snaps to even tiles, so the observer can be up to two tiles from it.
+const int2 ObserverTile0 = asint(WATER_ANCHOR_SLOT(0u).zw);
+const int2 GridRelativeTile0 = int2(floor((InPosTranslated - WATER_ANCHOR_SLOT(0u).xy) / InPageAnchorExtent));
+const int2 DeltaTiles = GridRelativeTile0 - (ObserverTile0 & 1);
+const uint HalfRes = InClipmapRes / 2u;
+const uint AbsDelta = uint(max(0, max(max(DeltaTiles.x, -DeltaTiles.x - 2), max(DeltaTiles.y, -DeltaTiles.y - 2))));
+
+uint LOD = (AbsDelta >= HalfRes) ? (firstbithigh(AbsDelta / HalfRes) + 1u) : 0u;
+float PageExtent = InPageAnchorExtent * exp2((float)LOD);
+
+const uint MaxAnchorIndex = WATER_MAX_ANCHOR_LODS - 1u;
+float2 Coords = (InPosTranslated - WATER_ANCHOR_SLOT(min(LOD, MaxAnchorIndex)).xy) / PageExtent + 0.5 * float(InClipmapRes);
+
+// Move outward until the position fits, then inward if it falls in the hole covered by a finer ring.
+while ((any(Coords < 0.0) || any(Coords >= float(InClipmapRes))) && LOD < WATER_MAX_ANCHOR_LODS)
+{
+	++LOD;
+	PageExtent *= 2.0;
+	Coords = (InPosTranslated - WATER_ANCHOR_SLOT(min(LOD, MaxAnchorIndex)).xy) / PageExtent + 0.5 * float(InClipmapRes);
+}
+
+while (LOD > 0)
+{
+	const int2 SelObserverTile = asint(WATER_ANCHOR_SLOT(min(LOD, MaxAnchorIndex)).zw);
+	const int2 HoleMin = int(InClipmapRes) / 4 + int2(SelObserverTile.x & 1, SelObserverTile.y & 1);
+	const int2 HoleCoord = int2(floor(Coords));
+	if (any(HoleCoord < HoleMin) || any(HoleCoord >= HoleMin + int(InClipmapRes) / 2))
+	{
+		break;
+	}
+
+	--LOD;
+	PageExtent *= 0.5;
+	Coords = (InPosTranslated - WATER_ANCHOR_SLOT(min(LOD, MaxAnchorIndex)).xy) / PageExtent + 0.5 * float(InClipmapRes);
+}
+
+// Match the footprint blend in GetTexelSizeWithLOD so the normal sampling step stays in sync across ring boundaries.
+Address.LODAlpha = smoothstep(GetWaterRingNearFadeRatio(), GetWaterRingFarFadeRatio(), (LInfNorm / PageExtent) / float(InClipmapRes / 2));
+
+// Only the innermost ring also blends as the observer changes height.
+if (LOD == 0)
+{
+	Address.LODAlpha = max(Address.LODAlpha, InHeightLODAlpha);
+}
+
+// Reuse the grid coordinates from the ring search so the page key matches culling even at large world coordinates.
+const int2 ObserverTile = asint(WATER_ANCHOR_SLOT(min(LOD, MaxAnchorIndex)).zw);
+const int2 RingCoord = clamp(int2(floor(Coords)), 0, int(InClipmapRes) - 1);
+Address.GridCoord = uint2(RingCoord);
+Address.AbsTileCoord = (ObserverTile & ~1) + RingCoord - int(InClipmapRes) / 2;
+Address.LOD = LOD;
+Address.PageUV = Coords - float2(RingCoord);
+Address.PageExtent = PageExtent;
+Address.bValid = LOD < WATER_MAX_ANCHOR_LODS;
+
+return Address;

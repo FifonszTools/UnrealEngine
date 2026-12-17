@@ -24,6 +24,22 @@ float4 SampleManualBilinear(Texture2DArray<float4> InTexture, float2 InTextureSi
 		Fractional.y);
 }
 
+// Manual bilinear filter of a non-array texture via integer loads, lerping at full float precision.
+// Hardware bilinear uses a low precision fixed-point weight which is too coarse for finite differencing.
+float4 SampleManualBilinear(Texture2D<float4> InTexture, float2 InTextureSize, float2 InUV)
+{
+	const float2 Coords = clamp(InTextureSize * InUV - 0.5f, 0.0f, InTextureSize - 1.0f);
+	const float2 Fractional = frac(Coords);
+
+	const uint2 Coords00 = uint2(Coords);
+	const uint2 Coords11 = min(Coords00 + 1u, uint2(InTextureSize) - 1u);
+
+	return lerp(
+		lerp(InTexture[Coords00], InTexture[uint2(Coords11.x, Coords00.y)], Fractional.x),
+		lerp(InTexture[uint2(Coords00.x, Coords11.y)], InTexture[Coords11], Fractional.x),
+		Fractional.y);
+}
+
 // Selects the water info slice covering a position. Slices are coverage windows, one per view with local-only tessellation: returns the slice whose
 // window contains InPosXY, or the nearest window with bOutInside false. OutUV is the position saturated into the chosen window.
 uint SelectWaterInfoSlice(float2 InPosXY, float4 InSliceAABBs[WATER_INFO_MAX_SLICES], uint InNumSlices, out float2 OutUV, out bool bOutInside)
@@ -36,7 +52,8 @@ uint SelectWaterInfoSlice(float2 InPosXY, float4 InSliceAABBs[WATER_INFO_MAX_SLI
 		const float2 Offset = InPosXY - clamp(InPosXY, SliceAABB.xy, SliceAABB.zw);
 		const float DistanceSq = dot(Offset, Offset);
 
-		if (DistanceSq < BestDistanceSq)
+		// A second player can render first, leaving an unwritten slice with zero extent.
+		if (SliceAABB.z > SliceAABB.x && DistanceSq < BestDistanceSq)
 		{
 			BestDistanceSq = DistanceSq;
 			BestSlice = SliceIndex;

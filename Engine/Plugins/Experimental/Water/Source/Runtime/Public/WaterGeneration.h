@@ -148,8 +148,8 @@ struct FWaterStageUpdateContext
 	FSceneInterface* Scene = nullptr;
 	const FSceneViewFamily& ViewFamily;
 
-	/** Per-view heights, projection settings and zone assignments. An empty list disables displacement atlas generation for this update. */
-	TConstArrayView<FWaterAtlasViewParams> ViewParams;
+	/** Only writer families can resize the atlas. Readers need the pages from the last writer. */
+	bool bHasAtlasWriters = false;
 };
 
 /** One step in water generation, such as displacement or foam, that prepares resources and generates output for rendering.

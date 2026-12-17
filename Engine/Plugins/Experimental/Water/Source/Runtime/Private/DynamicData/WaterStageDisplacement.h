@@ -46,14 +46,10 @@ struct FWaterDisplacementZoneSettings
 /** Atlas configuration supplied by the caller before preparing the corresponding view family. */
 struct FWaterDisplacementViewData
 {
-	TArray<FWaterAtlasViewParams> ViewParams;
 	TWeakObjectPtr<UWorld> DebugWorld;
 
 	/** Copied for this family so later changes on the game thread cannot affect queued work. */
 	FWaterDisplacementZoneSettings ZoneSettings;
-
-	/** False releases both atlases, including when the family has no observers. */
-	bool bEnabled = false;
 };
 
 /** Displacement owns page routing and phase selection; inputs borrow the current phase's data.
@@ -105,11 +101,8 @@ public:
 		TArray<FWaterZoneCullBounds> ZoneBounds;
 	};
 
-	/** Resolve the built-in stage on the render thread; null when the scene has no water extension. */
-	static FWaterStageDisplacement* Get(FSceneInterface* Scene);
-
 	/** Apply the caller's atlas configuration on the render thread before preparing its view family. */
-	void UpdateViewData_RenderThread(const FWaterDisplacementViewData& ViewData);
+	void UpdateViewData_RenderThread(const FWaterDisplacementViewData& ViewData, TConstArrayView<FWaterAtlasViewParams> ViewParams);
 	void RegisterPageRequestor_RenderThread(IWaterDataAtlasPageRequestor* Requestor);
 	void UnregisterPageRequestor_RenderThread(IWaterDataAtlasPageRequestor* Requestor);
 

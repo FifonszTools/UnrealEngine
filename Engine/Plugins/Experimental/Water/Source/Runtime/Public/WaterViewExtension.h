@@ -22,8 +22,16 @@ public:
 
 	// FSceneViewExtensionBase implementation : 
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override;
+
+	/** Publishes zone and observer snapshots after scheduling this family's water info updates. */
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override;
+
+	/** Captures zones for readers, including custom pass views added after BeginRenderViewFamily. */
+	virtual void PostCaptureViewFamily(FSceneViewFamily& InViewFamily) override;
+
 	virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily) override;
+
+	/** Binds the view's water info buffers and texture slice. */
 	virtual void PreRenderView_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView) override;
 	virtual void PreRenderBasePass_RenderThread(FRDGBuilder& GraphBuilder, bool bDepthBufferIsPopulated) override;
 	// End FSceneViewExtensionBase implementation
@@ -66,6 +74,9 @@ private:
 	/** Prevents water-info rendering from recursively preparing this extension's views. */
 	bool bUpdatingWaterInfo = false;
 
+	/** A mode change refreshes legacy wave data and gives atlas stages one final update to release resources. */
+	bool bAtlasEnabled = false;
+
 	bool bRequestForcedBoundsUpdate = false;
 
 	// store the locations of every active water mesh scene proxy quad tree based on the key
@@ -73,6 +84,9 @@ private:
 
 	/** Publishes all registered zone records and view entries together with their player mapping. */
 	void UpdateGPUBuffers();
+
+	/** Queues only this family's observers after mesh updates. Returns whether the family drives atlas sizing. */
+	bool UpdateViewObservers(const FSceneViewFamily& InViewFamily);
 
 	void OnWorldDestroyed(UWorld* InWorld);
 };

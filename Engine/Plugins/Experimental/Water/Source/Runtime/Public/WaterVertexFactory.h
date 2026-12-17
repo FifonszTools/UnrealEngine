@@ -31,6 +31,12 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FWaterVertexFactoryRaytracingParameters, )
 	SHADER_PARAMETER_SRV(Buffer<float>, VertexBuffer)
 	SHADER_PARAMETER(FVector4f, InstanceData0)
 	SHADER_PARAMETER(FVector4f, InstanceData1)
+	/** Water surface heights for the mesh owner, with a black array fallback. */
+	SHADER_PARAMETER_TEXTURE(Texture2DArray, WaterInfoTexture)
+	/** Bilinear sampling clamped to the water info coverage. */
+	SHADER_PARAMETER_SAMPLER(SamplerState, WaterInfoTextureSampler)
+	/** Owning zone for water info and atlas sampling, or INDEX_NONE if unregistered. */
+	SHADER_PARAMETER(int32, WaterInfoZoneIndex)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 typedef TUniformBufferRef<FWaterVertexFactoryRaytracingParameters> FWaterVertexFactoryRaytracingParametersRef;
@@ -236,6 +242,12 @@ private:
 public:
 	FWaterMeshVertexBuffer* VertexBuffer = nullptr;
 	FWaterMeshIndexBuffer* IndexBuffer = nullptr;
+
+	/** Tracks RHI recreation of the zone texture used to place river vertices at the water surface. */
+	FTextureReferenceRHIRef WaterInfoTexture;
+
+	/** The mesh keeps its owning zone for atlas sampling even before the water info texture is ready. */
+	int32 WaterInfoZoneIndex = INDEX_NONE;
 
 private:
 	TStaticArray<FWaterVertexFactoryBufferRef, NumRenderGroups> UniformBuffers;

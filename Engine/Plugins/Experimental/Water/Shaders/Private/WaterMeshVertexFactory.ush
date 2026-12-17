@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "/Engine/Private/VertexFactoryCommon.ush"
+#include "/Engine/Private/PackUnpack.ush"
+#include "WaterDataFunctions.ush"
 
 #ifndef WATER_MESH_DRAW_INDIRECT
 #define WATER_MESH_DRAW_INDIRECT 0
@@ -29,6 +31,25 @@ uint StereoPassInstanceFactor;
 
 #endif // WATER_MESH_DRAW_INDIRECT_INTERNAL
 
+// Owning zone's water info texture; provides the base water surface Z so rivers follow their spline. -1 zone index disables.
+// For ray tracing, these are part of WaterRaytracingVF uniform buffer; for rasterization they're loose parameters.
+#if !RAYHITGROUPSHADER && !COMPUTESHADER
+Texture2DArray<float4> WaterInfoTexture;
+SamplerState WaterInfoTextureSampler;
+int WaterInfoZoneIndex;
+#endif
+
+// Accessor macros to use the right source (loose params for rasterization, uniform buffer for ray tracing)
+#if RAYHITGROUPSHADER || COMPUTESHADER
+	#define GetWaterInfoTexture() WaterRaytracingVF.WaterInfoTexture
+	#define GetWaterInfoTextureSampler() WaterRaytracingVF.WaterInfoTextureSampler
+	#define GetWaterInfoZoneIndex() WaterRaytracingVF.WaterInfoZoneIndex
+#else
+	#define GetWaterInfoTexture() WaterInfoTexture
+	#define GetWaterInfoTextureSampler() WaterInfoTextureSampler
+	#define GetWaterInfoZoneIndex() WaterInfoZoneIndex
+#endif
+
 struct FVertexFactoryInterpolantsVSToPS
 {
 #if NUM_TEX_COORD_INTERPOLATORS
@@ -36,6 +57,14 @@ struct FVertexFactoryInterpolantsVSToPS
 #endif
 
 	nointerpolation uint WaveParamIndex : WAVE_PARAM_INDEX;
+
+#if MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
+	/** World Position Excluding Shader Offsets includes the water surface height but excludes atlas waves and material WPO. */
+	float3 UndisplacedWorldPos : UNDISPLACED_WORLD_POS;
+#endif
+
+	/** Displacement atlas normal, renormalized in the pixel shader after interpolation. */
+	half3 WorldNormal : WATER_WORLD_NORMAL;
 
 #if VF_USE_PRIMITIVE_SCENE_DATA
 	nointerpolation uint PrimitiveId : PRIMITIVE_ID;
@@ -127,7 +156,13 @@ struct FPositionAndNormalOnlyVertexFactoryInput
 struct FVertexFactoryIntermediates
 {
 	float3 MorphedTranslatedWorldPos;
-	
+
+	/** Translated surface position shared by the current and previous displacement lookups. */
+	float3 UndisplacedWorldPos;
+
+	/** World-space normal from the displacement atlas, or up when the page is missing. */
+	float3 WorldNormal;
+
 	uint WaveParamIndex;
 	/** Cached primitive and instance data */
 	FSceneDataIntermediates SceneData;
@@ -194,6 +229,17 @@ FMaterialPixelParameters GetMaterialPixelParameters(FVertexFactoryInterpolantsVS
 
 #if WATER_MESH_FACTORY
 	Result.WaterWaveParamIndex = Interpolants.WaveParamIndex;
+#if MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
+	Result.WorldPosition_NoOffsets_CamRelative = Interpolants.UndisplacedWorldPos;
+#endif
+
+	// Vertex-rate wave normal.
+	Result.WorldNormal = normalize(Interpolants.WorldNormal);
+
+	// Reference axis switches away from Y when the normal nears +-Y, so the cross product never degenerates.
+	const float3 TangentReferenceAxis = abs(Result.WorldNormal.y) < 0.999f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+	const float3 Tangent = normalize(cross(TangentReferenceAxis, Result.WorldNormal));
+	Result.TangentToWorld = AssembleTangentToWorld(Tangent, float4(Result.WorldNormal, 1.0));
 #endif
 
 	return Result;
@@ -243,6 +289,7 @@ FMaterialVertexParameters GetMaterialVertexParameters(
 
 #if WATER_MESH_FACTORY
 	Result.WaterWaveParamIndex = Intermediates.WaveParamIndex;
+	Result.WaterUndisplacedWorldPosition = Intermediates.UndisplacedWorldPos;
 #endif
 
 	Result.LWCData = MakeMaterialLWCData(Result);
@@ -431,6 +478,46 @@ FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput In
 		Intermediates.MorphedTranslatedWorldPos = TranslatedWorldPosition;
 	}
 
+	// With the atlas system off (r.Water.Atlas.Enable=0) the scene UB holds the disabled block (PageResTotal 1), and the legacy
+	// path must be preserved exactly: no info-texture Z rebase, no displacement, up normal.
+	const bool bWaterAtlasActive = Scene.Water.DisplacementPageResTotal > 1;
+
+	// Rebase the flat tile Z onto the water surface from the zone's info texture (rivers follow their spline),
+	// before waves are added on top.
+	if (bWaterAtlasActive && GetWaterInfoZoneIndex() >= 0)
+	{
+		const FWaterZoneData WaterZoneData = GetWaterZoneData(GetWaterInfoZoneIndex());
+		const float2 ZoneLocationTranslated = DFFastToTranslatedWorld(float3(WaterZoneData.Location, 0.0f), ResolvedView.PreViewTranslation).xy;
+		const float2 WaterInfoUV = (Intermediates.MorphedTranslatedWorldPos.xy - ZoneLocationTranslated) / WaterZoneData.Extent + 0.5f;
+
+		// Outside the info texture coverage (far mesh, outside the local tessellation window): keep the tile height.
+		if (all(WaterInfoUV == saturate(WaterInfoUV)))
+		{
+			const float SliceIndex = (float)GetWaterInfoTextureViewIndex(GetWaterInfoZoneIndex());
+			const float4 WaterInfoSample = GetWaterInfoTexture().SampleLevel(GetWaterInfoTextureSampler(), float3(WaterInfoUV, SliceIndex), 0.0f);
+
+			// Dry texels and the black fallback texture both keep the tile height.
+			if (WaterInfoSample.z > 0.0f)
+			{
+				Intermediates.MorphedTranslatedWorldPos.z = DFFastToTranslatedWorld(float3(0.0f, 0.0f, DecodeWaterInfoZHeight(WaterInfoSample, WaterZoneData)), ResolvedView.PreViewTranslation).z;
+			}
+		}
+	}
+
+	// Store undisplaced translated-world position before applying displacement; Z is taken after the water info rebase so it is the full pre-wave surface height.
+	Intermediates.UndisplacedWorldPos = Intermediates.MorphedTranslatedWorldPos;
+
+	Intermediates.WorldNormal = float3(0.0, 0.0, 1.0);
+	if (bWaterAtlasActive)
+	{
+		// Shape normal at vertex rate, from the same undisplaced position as the displacement so it aligns with the waves.
+		float3 WaveDisplacement;
+		float3 WaveNormal;
+		GetWaterDisplacementAndNormal(Intermediates.UndisplacedWorldPos.xy, Scene.Water.DisplacementPageResTotal, GetWaterInfoZoneIndex(), WaveDisplacement, WaveNormal);
+		Intermediates.MorphedTranslatedWorldPos += WaveDisplacement;
+		Intermediates.WorldNormal = WaveNormal;
+	}
+	
 #if WITH_WATER_SELECTION_SUPPORT_VF
 #if WATER_MESH_DRAW_INDIRECT_INTERNAL
 	#if INSTANCED_STEREO
@@ -535,6 +622,10 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 #endif
 
 	Interpolants.WaveParamIndex = Intermediates.WaveParamIndex;
+#if MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
+	Interpolants.UndisplacedWorldPos = Intermediates.UndisplacedWorldPos;
+#endif
+	Interpolants.WorldNormal = half3(Intermediates.WorldNormal);
 
 	SetPrimitiveId(Interpolants, Intermediates.SceneData.PrimitiveId);
 
@@ -550,7 +641,19 @@ float4 VertexFactoryGetWorldPosition(FPositionOnlyVertexFactoryInput Input)
 // @return previous translated world position
 float4 VertexFactoryGetPreviousWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
 {
-	return float4(Intermediates.MorphedTranslatedWorldPos + DFFastLocalSubtractDemote(ResolvedView.PrevPreViewTranslation, ResolvedView.PreViewTranslation), 1);
+	// Keep the current position when the atlas is disabled or this vertex has no previous page.
+	float3 PreviousPosition = Intermediates.MorphedTranslatedWorldPos;
+	BRANCH
+	if (Scene.Water.DisplacementPageResTotal > 1)
+	{
+		float3 LastFrameDisplacement;
+		if (GetWaterDisplacementLastFrame(Intermediates.UndisplacedWorldPos.xy, Scene.Water.DisplacementPageResTotal, GetWaterInfoZoneIndex(), LastFrameDisplacement))
+		{
+			PreviousPosition = Intermediates.UndisplacedWorldPos + LastFrameDisplacement;
+		}
+	}
+
+	return float4(PreviousPosition + DFFastLocalSubtractDemote(ResolvedView.PrevPreViewTranslation, ResolvedView.PreViewTranslation), 1);
 }
 
 // local position relative to instance
@@ -577,8 +680,8 @@ float3 VertexFactoryGetWorldNormal(FPositionAndNormalOnlyVertexFactoryInput Inpu
 
 float3 VertexFactoryGetWorldNormal(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
 {
-	// TODO: Central differencing to figure out the normal
-	return float3(0.0f, 0.0f, 1.0f);
+	// Was computed per pixel; the shape normal is now available at vertex rate.
+	return Intermediates.WorldNormal;
 }
 
 #if RAYHITGROUPSHADER
@@ -665,6 +768,10 @@ uint GetNumRayTracingDynamicMeshVerticesIndirect()
 	
 #if INTERPOLATE_MEMBER
 		INTERPOLATE_MEMBER(InterpolantsVSToPS.TexCoords);
+		INTERPOLATE_MEMBER(InterpolantsVSToPS.WorldNormal);
+#if MATERIAL_USES_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
+		INTERPOLATE_MEMBER(InterpolantsVSToPS.UndisplacedWorldPos);
+#endif
 #endif
 
 		return O;

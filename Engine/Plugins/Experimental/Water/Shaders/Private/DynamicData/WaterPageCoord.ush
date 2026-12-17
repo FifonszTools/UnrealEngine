@@ -9,6 +9,7 @@
 
 #include "WaterAtlas.ush"
 #include "WaterPageHashTable.ush"
+#include "../WaterCommon.ush"
 #include "/Plugin/Water/Shared/WaterViewDataDefinitions.h"
 
 // Ladder grid anchors: [L].xy = LOD L grid center (translated world), [L].zw = asfloat(int2 observer tile),
@@ -21,67 +22,37 @@ struct FWaterPageAddress
 	uint   LOD;
 	float2 PageUV;
 	float  PageExtent;
+	/** Blend toward the coarser footprint at ring boundaries and during height transitions. */
+	float  LODAlpha;
 	bool   bValid;        // false beyond the anchored LOD range - must miss, never alias a resident tile
 };
 
-// Page-coordinate selection: L-infinity ring select around the observer, grid placement from the CPU anchors, promote to the next coarser LOD when out of
-// ring range (matches the cull's tile allocation).
-// Home LOD lower bound: ring centers sit within (-2, 0] tiles of the observer (even snap), so LOD L is impossible once DeltaTiles >> L reaches Res/2;
-// The delta uses the translated grid center and the observer tile's parity to account for the even-snapped grid placement.
-// The walk is exact because each ring's interior hole equals the finer ring's coverage.
-// Key coordinates come directly from the in-range ring coords, matching cull enumeration without re-flooring the absolute world position.
+// Generation and material sampling must agree on the page for a position. Only the source of the grid anchors differs.
 FWaterPageAddress WaterComputePageAddress(
 	float2 InPosTranslated,
+	float2 InObserverTranslated,
 	float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS],
 	float InPageAnchorExtent,
-	uint InClipmapRes)
+	uint InClipmapRes,
+	float InHeightLODAlpha)
 {
-	FWaterPageAddress Address = (FWaterPageAddress)0;
+#define WATER_ANCHOR_SLOT(SlotIndex) InLadderGridAnchors[SlotIndex]
+#include "WaterComputePageAddress.ush"
+#undef WATER_ANCHOR_SLOT
+}
 
-	const int2 ObserverTile0 = asint(InLadderGridAnchors[0u].zw);
-	const int2 GridRelativeTile0 = int2(floor((InPosTranslated - InLadderGridAnchors[0u].xy) / InPageAnchorExtent));
-	const int2 DeltaTiles = GridRelativeTile0 - (ObserverTile0 & 1);
-	const uint HalfRes = InClipmapRes / 2u;
-	const uint AbsDelta = uint(max(0, max(max(DeltaTiles.x, -DeltaTiles.x - 2), max(DeltaTiles.y, -DeltaTiles.y - 2))));
-
-	uint LOD = (AbsDelta >= HalfRes) ? (firstbithigh(AbsDelta / HalfRes) + 1u) : 0u;
-	float PageExtent = InPageAnchorExtent * exp2((float)LOD);
-
-	const uint MaxAnchorIndex = WATER_MAX_ANCHOR_LODS - 1u;
-	float2 Coords = (InPosTranslated - InLadderGridAnchors[min(LOD, MaxAnchorIndex)].xy) / PageExtent + 0.5 * float(InClipmapRes);
-
-	while ((any(Coords < 0.0) || any(Coords >= float(InClipmapRes))) && LOD < WATER_MAX_ANCHOR_LODS)
-	{
-		++LOD;
-		PageExtent *= 2.0;
-		Coords = (InPosTranslated - InLadderGridAnchors[min(LOD, MaxAnchorIndex)].xy) / PageExtent + 0.5 * float(InClipmapRes);
-	}
-
-	while (LOD > 0)
-	{
-		const int2 SelObserverTile = asint(InLadderGridAnchors[min(LOD, MaxAnchorIndex)].zw);
-		const int2 HoleMin = int(InClipmapRes) / 4 + int2(SelObserverTile.x & 1, SelObserverTile.y & 1);
-		const int2 HoleCoord = int2(floor(Coords));
-		if (any(HoleCoord < HoleMin) || any(HoleCoord >= HoleMin + int(InClipmapRes) / 2))
-		{
-			break;
-		}
-
-		--LOD;
-		PageExtent *= 0.5;
-		Coords = (InPosTranslated - InLadderGridAnchors[min(LOD, MaxAnchorIndex)].xy) / PageExtent + 0.5 * float(InClipmapRes);
-	}
-
-	const int2 ObserverTile = asint(InLadderGridAnchors[min(LOD, MaxAnchorIndex)].zw);
-	const int2 RingCoord = clamp(int2(floor(Coords)), 0, int(InClipmapRes) - 1);
-	Address.GridCoord = uint2(RingCoord);
-	Address.AbsTileCoord = (ObserverTile & ~1) + RingCoord - int(InClipmapRes) / 2;
-	Address.LOD = LOD;
-	Address.PageUV = Coords - float2(RingCoord);
-	Address.PageExtent = PageExtent;
-	Address.bValid = LOD < WATER_MAX_ANCHOR_LODS;
-
-	return Address;
+FWaterPageAddress WaterComputePageAddress(
+	float2 InPosTranslated,
+	float2 InObserverTranslated,
+	Buffer<float4> InViewData,
+	uint InGridAnchorsBase,
+	float InPageAnchorExtent,
+	uint InClipmapRes,
+	float InHeightLODAlpha)
+{
+#define WATER_ANCHOR_SLOT(SlotIndex) InViewData[InGridAnchorsBase + (SlotIndex)]
+#include "WaterComputePageAddress.ush"
+#undef WATER_ANCHOR_SLOT
 }
 
 // Hash lookup and slot-to-atlas-page indirection for an already-computed page address in one water zone. Returns false
@@ -95,9 +66,13 @@ bool WaterResolvePageAddress(
 	Buffer<uint> InSlotToAtlasPage,
 	uint InHashTableSize,
 	out uint OutPageIndex,
-	out float2 OutPageUV)
+	out float2 OutPageUV,
+	out float OutPageExtent,
+	out float OutLODAlpha)
 {
 	OutPageUV = InAddress.PageUV;
+	OutPageExtent = InAddress.PageExtent;
+	OutLODAlpha = InAddress.LODAlpha;
 	OutPageIndex = 0xFFFFFFFFu;
 
 	if (!InAddress.bValid)
@@ -123,6 +98,60 @@ bool WaterAtlasFindPage(
 	float2 InPosTranslated,
 	uint InZoneIndex,
 	uint InOwnerViewIndex,
+	float2 InObserverTranslated,
+	float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS],
+	float InPageAnchorExtent,
+	uint InClipmapRes,
+	float InHeightLODAlpha,
+	Buffer<uint> InHashTable,
+	Buffer<uint> InSlotToAtlasPage,
+	uint InHashTableSize,
+	out uint OutPageIndex,
+	out float2 OutPageUV,
+	out float OutPageExtent,
+	out float OutLODAlpha)
+{
+	const FWaterPageAddress Address = WaterComputePageAddress(InPosTranslated, InObserverTranslated, InLadderGridAnchors, InPageAnchorExtent, InClipmapRes, InHeightLODAlpha);
+	return WaterResolvePageAddress(Address, InZoneIndex, InOwnerViewIndex, InHashTable, InSlotToAtlasPage, InHashTableSize, OutPageIndex, OutPageUV, OutPageExtent, OutLODAlpha);
+}
+
+// Overload with per-view-buffer anchors.
+bool WaterAtlasFindPage(
+	float2 InPosTranslated,
+	uint InZoneIndex,
+	uint InOwnerViewIndex,
+	float2 InObserverTranslated,
+	Buffer<float4> InViewData,
+	uint InGridAnchorsBase,
+	float InPageAnchorExtent,
+	uint InClipmapRes,
+	float InHeightLODAlpha,
+	Buffer<uint> InHashTable,
+	Buffer<uint> InSlotToAtlasPage,
+	uint InHashTableSize,
+	out uint OutPageIndex,
+	out float2 OutPageUV,
+	out float OutPageExtent,
+	out float OutLODAlpha)
+{
+	const FWaterPageAddress Address = WaterComputePageAddress(InPosTranslated, InObserverTranslated, InViewData, InGridAnchorsBase, InPageAnchorExtent, InClipmapRes, InHeightLODAlpha);
+	return WaterResolvePageAddress(Address, InZoneIndex, InOwnerViewIndex, InHashTable, InSlotToAtlasPage, InHashTableSize, OutPageIndex, OutPageUV, OutPageExtent, OutLODAlpha);
+}
+
+// Generation passes need the page identity and UV only. The observer and height affect only the unused LOD blend.
+FWaterPageAddress WaterComputePageAddress(
+	float2 InPosTranslated,
+	float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS],
+	float InPageAnchorExtent,
+	uint InClipmapRes)
+{
+	return WaterComputePageAddress(InPosTranslated, InPosTranslated, InLadderGridAnchors, InPageAnchorExtent, InClipmapRes, 0.0f);
+}
+
+bool WaterAtlasFindPage(
+	float2 InPosTranslated,
+	uint InZoneIndex,
+	uint InOwnerViewIndex,
 	float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS],
 	float InPageAnchorExtent,
 	uint InClipmapRes,
@@ -132,6 +161,8 @@ bool WaterAtlasFindPage(
 	out uint OutPageIndex,
 	out float2 OutPageUV)
 {
-	const FWaterPageAddress Address = WaterComputePageAddress(InPosTranslated, InLadderGridAnchors, InPageAnchorExtent, InClipmapRes);
-	return WaterResolvePageAddress(Address, InZoneIndex, InOwnerViewIndex, InHashTable, InSlotToAtlasPage, InHashTableSize, OutPageIndex, OutPageUV);
+	float UnusedPageExtent;
+	float UnusedLODAlpha;
+	return WaterAtlasFindPage(InPosTranslated, InZoneIndex, InOwnerViewIndex, InPosTranslated, InLadderGridAnchors, InPageAnchorExtent, InClipmapRes, 0.0f,
+		InHashTable, InSlotToAtlasPage, InHashTableSize, OutPageIndex, OutPageUV, UnusedPageExtent, UnusedLODAlpha);
 }

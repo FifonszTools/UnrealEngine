@@ -301,17 +301,10 @@ FWaterDisplacementInputDispatchData::FWaterDisplacementInputDispatchData(
 FWaterStageDisplacement::FWaterStageDisplacement() = default;
 FWaterStageDisplacement::~FWaterStageDisplacement() = default;
 
-FWaterStageDisplacement* FWaterStageDisplacement::Get(FSceneInterface* Scene)
+void FWaterStageDisplacement::UpdateViewData_RenderThread(const FWaterDisplacementViewData& ViewData, TConstArrayView<FWaterAtlasViewParams> ViewParams)
 {
 	check(IsInRenderingThread());
-	FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
-	return Extension ? static_cast<FWaterStageDisplacement*>(Extension->FindStageByType_RT(GetWaterStageTypeId<FWaterStageDisplacement>())) : nullptr;
-}
-
-void FWaterStageDisplacement::UpdateViewData_RenderThread(const FWaterDisplacementViewData& ViewData)
-{
-	check(IsInRenderingThread());
-	if (!ViewData.bEnabled)
+	if (ViewParams.IsEmpty())
 	{
 		DisplacementAtlas.Reset();
 		NormalsAtlas.Reset();
@@ -335,8 +328,8 @@ void FWaterStageDisplacement::UpdateViewData_RenderThread(const FWaterDisplaceme
 		}
 	}
 
-	DisplacementAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
-	NormalsAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
+	DisplacementAtlas->UpdateForViews_RenderThread(ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
+	NormalsAtlas->UpdateForViews_RenderThread(ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
 }
 
 void FWaterStageDisplacement::RegisterPageRequestor_RenderThread(IWaterDataAtlasPageRequestor* Requestor)
@@ -1245,21 +1238,21 @@ void FWaterStageDisplacement::Update_GameThread(const FWaterStageUpdateContext& 
 	check(IsInGameThread());
 
 	FWaterDisplacementViewData ViewData;
-	ViewData.bEnabled = WaterAtlasLayout::IsAtlasEnabled() && !Context.ViewParams.IsEmpty();
-
-	if (ViewData.bEnabled)
+	if (Context.bHasAtlasWriters)
 	{
 		ViewData.DebugWorld = Context.World;
-		ViewData.ViewParams = Context.ViewParams;
 		ViewData.ZoneSettings = GetZoneSettings_GameThread(Context.World);
 	}
 
-	// Disabled updates must still reach the render thread so it can release the previous family's atlases.
+	// An empty observer list releases both atlases, including on disable and zone removal.
 	ENQUEUE_RENDER_COMMAND(UpdateWaterDisplacementViewData)([SceneInterface = Context.Scene, ViewData = MoveTemp(ViewData)](FRHICommandListImmediate&)
 	{
-		if (FWaterStageDisplacement* Stage = FWaterStageDisplacement::Get(SceneInterface))
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(SceneInterface))
 		{
-			Stage->UpdateViewData_RenderThread(ViewData);
+			if (FWaterStageDisplacement* Stage = Extension->FindStage_RT<FWaterStageDisplacement>())
+			{
+				Stage->UpdateViewData_RenderThread(ViewData, Extension->GetViewParams_RenderThread());
+			}
 		}
 	});
 }

@@ -4,9 +4,11 @@
 #include "WaterMeshSceneProxy.h"
 #include "ShowFlags/PrimitiveShowFlags.h"
 #include "ShowFlags/EditorShowFlags.h"
+#include "DynamicData/WaterRenderData.h"
 #include "MaterialShared.h"
 #include "WaterMeshComponent.h"
 #include "WaterZoneActor.h"
+#include "Engine/TextureRenderTarget2DArray.h"
 #include "WaterViewExtension.h"
 #include "Materials/Material.h"
 #include "WaterUtils.h"
@@ -178,6 +180,9 @@ FWaterMeshSceneProxy::FWaterMeshSceneProxy(UWaterMeshComponent* Component)
 	// Need to enable single pass GetDynamicMeshElements, as the function uses all Views together to compute visible water tiles
 	bSinglePassGDME = true;
 
+	// |= preserves the base ctor's r.Velocity.ForceOutput value.
+	bAlwaysHasVelocity |= WaterAtlasLayout::IsAtlasEnabled() && WaterAtlasLayout::AreMotionVectorsEnabled();
+
 	// Leaf size * 0.5 equals the tightest possible LOD Scale that doesn't break the morphing. Can be scaled larger
 	const float LeafSize = WaterQuadTreeBuilder.GetLeafSize();
 	WaterQuadTreeConstants.LODScale = LeafSize * FMath::Max(Component->GetLODScale(), 0.5f);
@@ -232,6 +237,13 @@ FWaterMeshSceneProxy::FWaterMeshSceneProxy(UWaterMeshComponent* Component)
 
 	WaterVertexFactories.Shrink();
 	check(WaterQuadTreeConstants.DensityCount == WaterVertexFactories.Num());
+
+	if (const AWaterZone* WaterZone = Cast<AWaterZone>(Component->GetOwner()))
+	{
+		// Independent fetch: proxy recreation must not rely on the zone re-pushing an unchanged texture.
+		FTextureReferenceRHIRef WaterInfoTexture = WaterZone->WaterInfoTextureArray ? WaterZone->WaterInfoTextureArray->TextureReference.TextureReferenceRHI : nullptr;
+		SetWaterInfoTextureInternal(WaterInfoTexture, WaterZone->GetWaterZoneIndex());
+	}
 
 #if RHI_RAYTRACING
 	RayTracingWaterData.SetNum(WaterQuadTreeConstants.DensityCount);
@@ -333,6 +345,35 @@ void FWaterMeshSceneProxy::DestroyRenderThreadResources()
 	{
 		GWaterMeshGPUWork.Callbacks.RemoveAllSwap([this](const FWaterMeshGPUWork::FCallback& Callback) { return Callback.Proxy == this; });
 	}
+}
+
+void FWaterMeshSceneProxy::SetWaterInfoTexture(FTextureReferenceRHIRef InWaterInfoTexture, int32 InWaterInfoZoneIndex)
+{
+	FWaterMeshSceneProxy* SceneProxy = this;
+	ENQUEUE_RENDER_COMMAND(WaterMeshSetWaterInfoTexture)([SceneProxy, InWaterInfoTexture, InWaterInfoZoneIndex](FRHICommandListImmediate&)
+	{
+		SceneProxy->SetWaterInfoTextureInternal(InWaterInfoTexture, InWaterInfoZoneIndex);
+	});
+}
+
+void FWaterMeshSceneProxy::SetWaterInfoTextureInternal(FTextureReferenceRHIRef InWaterInfoTexture, int32 InWaterInfoZoneIndex)
+{
+	auto SetOnVertexFactory = [InWaterInfoTexture, InWaterInfoZoneIndex](auto* InVertexFactory)
+	{
+		if (InVertexFactory)
+		{
+			InVertexFactory->WaterInfoTexture = InWaterInfoTexture;
+			InVertexFactory->WaterInfoZoneIndex = InWaterInfoZoneIndex;
+		}
+	};
+
+	for (FWaterVertexFactoryType* WaterVertexFactory : WaterVertexFactories)
+	{
+		SetOnVertexFactory(WaterVertexFactory);
+	}
+
+	SetOnVertexFactory(WaterVertexFactoryIndirectDraw);
+	SetOnVertexFactory(WaterVertexFactoryIndirectDrawISR);
 }
 
 void FWaterMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const
@@ -850,19 +891,16 @@ uint32 FWaterMeshSceneProxy::GetWireframeVisibilityMapAndMaterial(const TArray<c
 	return WireframeVisibilityMap;
 }
 
-int32 FWaterMeshSceneProxy::FindBestQuadTreeForView(const FSceneView* View) const
+float FWaterMeshSceneProxy::GetWaterHeightForLOD(int32 PlayerIndex, const FVector2D& ViewPosition) const
 {
-	// Do we have a quadtree matching this views PlayerIndex?
-	if (ViewQuadTrees.Contains(View->PlayerIndex))
-	{
-		return View->PlayerIndex;
-	}
-	// Otherwise just use the closest quadtree.
-	else
-	{
-		const FVector2D ViewPosition2D = FVector2D(View->ViewLocation);
-		return FindBestQuadTreeForViewLocation(ViewPosition2D);
-	}
+	check(IsInRenderingThread());
+	const FViewWaterQuadTree* Tree = ViewQuadTrees.Find(FindBestQuadTreeForView(PlayerIndex, ViewPosition));
+	return Tree && !Tree->GetWaterQuadTree().IsGPUQuadTree() ? Tree->GetWaterHeightForLOD(ViewPosition) : 0.0f;
+}
+
+int32 FWaterMeshSceneProxy::FindBestQuadTreeForView(int32 PlayerIndex, const FVector2D& ViewPosition) const
+{
+	return ViewQuadTrees.Contains(PlayerIndex) ? PlayerIndex : FindBestQuadTreeForViewLocation(ViewPosition);
 }
 
 int32 FWaterMeshSceneProxy::FindBestQuadTreeForViewLocation(const FVector2D& ViewPosition2D) const
@@ -890,7 +928,7 @@ TArray<int32, TInlineAllocator<8>> FWaterMeshSceneProxy::GetViewToQuadTreeMappin
 	{
 		if (VisibilityMap & (1 << ViewIndex))
 		{
-			ViewToQuadTreeKey[ViewIndex] = FindBestQuadTreeForView(Views[ViewIndex]);
+			ViewToQuadTreeKey[ViewIndex] = FindBestQuadTreeForView(Views[ViewIndex]->PlayerIndex, FVector2D(Views[ViewIndex]->ViewMatrices.GetViewOrigin()));
 		}
 	}
 	return ViewToQuadTreeKey;
@@ -958,7 +996,7 @@ void FWaterMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceColl
 	const FSceneView& SceneView = *Views[FirstActiveViewIndex]; // TODO: should use view-specific BLAS?
 	const FVector ObserverPosition = SceneView.ViewMatrices.GetViewOrigin();
 
-	const int32 QuadTreeKey = FindBestQuadTreeForView(&SceneView);
+	const int32 QuadTreeKey = FindBestQuadTreeForView(SceneView.PlayerIndex, FVector2D(ObserverPosition));
 	const FViewWaterQuadTree* ViewWaterQuadTree = ViewQuadTrees.Find(QuadTreeKey);
 	check(ViewWaterQuadTree);
 	const FWaterQuadTree& WaterQuadTree = ViewWaterQuadTree->GetWaterQuadTree();
@@ -1082,6 +1120,13 @@ void FWaterMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceColl
 				UniformBufferParams.InstanceData0 = InstanceData.Data[0];
 				UniformBufferParams.InstanceData1 = InstanceData.Data[1];
 
+				const FTextureReferenceRHIRef& WaterInfoTexture = WaterVertexFactories[DensityIndex]->WaterInfoTexture;
+				FRHITexture* WaterInfoTextureRHI = WaterInfoTexture ? WaterInfoTexture->GetReferencedTexture() : nullptr;
+				const bool bHasWaterInfoTexture = WaterInfoTextureRHI != nullptr;
+				UniformBufferParams.WaterInfoTexture = bHasWaterInfoTexture ? WaterInfoTextureRHI : GBlackArrayTexture->TextureRHI.GetReference();
+				UniformBufferParams.WaterInfoTextureSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+				UniformBufferParams.WaterInfoZoneIndex = WaterVertexFactories[DensityIndex]->WaterInfoZoneIndex;
+
 				UserDataWrapper.UserData.InstanceDataBuffers = ViewWaterQuadTree->GetWaterMeshUserDataBuffers()->GetUserData(EWaterMeshRenderGroupType::RG_RenderWaterTiles)->InstanceDataBuffers;
 				UserDataWrapper.UserData.RenderGroupType = EWaterMeshRenderGroupType::RG_RenderWaterTiles;
 				UserDataWrapper.UserData.WaterVertexFactoryRaytracingVFUniformBuffer = FWaterVertexFactoryRaytracingParametersRef::CreateUniformBufferImmediate(UniformBufferParams, UniformBuffer_SingleFrame);
@@ -1109,6 +1154,8 @@ void FWaterMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceColl
 
 				FRayTracingInstance RayTracingInstance;
 				RayTracingInstance.Geometry = &WaterInstanceRayTracingData.Geometry;
+				// The identity primitive buffer leaves generated vertices in world space.
+				// Applying the component transform here would transform them a second time.
 				RayTracingInstance.InstanceTransforms.Add(FMatrix::Identity);
 				RayTracingInstance.MaterialsView = CollectorMeshBatches;
 
@@ -1349,18 +1396,20 @@ FViewWaterQuadTree::FUserDataAndIndirectArgs FViewWaterQuadTree::PrepareGPUQuadT
 	return Result;
 }
 
-FViewWaterQuadTree::FWaterLODParams FViewWaterQuadTree::GetWaterLODParams(const FVector& Position, float LODScale) const
+float FViewWaterQuadTree::GetWaterHeightForLOD(const FVector2D& ViewPosition) const
 {
 	float WaterHeightForLOD = 0.0f;
-	WaterQuadTree.QueryInterpolatedTileBaseHeightAtLocation(FVector2D(Position), WaterHeightForLOD);
+	WaterQuadTree.QueryInterpolatedTileBaseHeightAtLocation(ViewPosition, WaterHeightForLOD);
+	return WaterHeightForLOD;
+}
+
+FViewWaterQuadTree::FWaterLODParams FViewWaterQuadTree::GetWaterLODParams(const FVector& Position, float LODScale) const
+{
+	const float WaterHeightForLOD = GetWaterHeightForLOD(FVector2D(Position));
 
 	// Need to let the lowest LOD morph globally towards the next LOD. When the LOD is done morphing, simply clamp the LOD in the LOD selection to effectively promote the lowest LOD to the same LOD level as the one above
-	float DistToWater = FMath::Abs(Position.Z - WaterHeightForLOD) / LODScale;
-	DistToWater = FMath::Max(DistToWater - 2.0f, 0.0f);
-	DistToWater *= 2.0f;
-
 	// Clamp to WaterTileQuadTree.GetLODCount() - 1.0f prevents the last LOD to morph
-	const float FloatLOD = FMath::Clamp(FMath::Log2(DistToWater), 0.0f, WaterQuadTree.GetTreeDepth() - 1.0f);
+	const float FloatLOD = FMath::Clamp(FWaterQuadTree::GetFloatLODForHeight(FMath::Abs(Position.Z - WaterHeightForLOD), LODScale), 0.0f, WaterQuadTree.GetTreeDepth() - 1.0f);
 
 	FWaterLODParams WaterLODParams;
 	WaterLODParams.HeightLODFactor = FMath::Frac(FloatLOD);

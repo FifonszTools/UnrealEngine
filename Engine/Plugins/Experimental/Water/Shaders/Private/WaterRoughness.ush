@@ -1,0 +1,25 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#ifndef WATER_ROUGHNESS_MATCH_MEDIAN
+#define WATER_ROUGHNESS_MATCH_MEDIAN 1
+#endif
+
+float WaterSlopeVarianceToRoughness(float TotalSlopeVariance)
+{
+	// Gaussian wave slopes and GGX have different tails: neither mapping is an exact BRDF match.
+#if WATER_ROUGHNESS_MATCH_MEDIAN
+	// Match the median slope magnitude: alpha_GGX^2 = ln(2) * (variance_x + variance_y).
+	// Produces a narrower lobe than peak matching, while retaining GGX's heavier tails.
+	const float AlphaSquared = 0.69314718056f * max(TotalSlopeVariance, 0.0f);
+#else
+	// Match the central slope density: alpha_GGX^2 = variance_x + variance_y.
+	// Matches the Gaussian NDF at the macrosurface normal, with a broader GGX tail.
+	const float AlphaSquared = max(TotalSlopeVariance, 0.0f);
+#endif
+
+	// UE material roughness is sqrt(alpha), not an RMS slope.
+	return sqrt(sqrt(saturate(AlphaSquared)));
+}

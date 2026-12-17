@@ -4,10 +4,12 @@
 #include "WaterZoneActor.h"
 #include "PSOPrecache.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/TextureRenderTarget2DArray.h"
 #include "WaterModule.h"
 #include "WaterInputsSubsystem.h"
 #include "WaterSubsystem.h"
 #include "WaterMeshComponent.h"
+#include "WaterMeshSceneProxy.h"
 #include "WaterBodyActor.h"
 #include "EngineUtils.h"
 #include "LandscapeComponent.h"
@@ -306,6 +308,16 @@ void AWaterZone::NotifyWaterInputs(bool bReassign, bool bDeleted)
 	}
 }
 
+static void UpdateWaterMeshZoneBinding(const AWaterZone& Zone)
+{
+	const UWaterMeshComponent* Mesh = Zone.GetWaterMeshComponent();
+	if (FWaterMeshSceneProxy* Proxy = Mesh ? static_cast<FWaterMeshSceneProxy*>(Mesh->GetSceneProxy()) : nullptr)
+	{
+		const UTextureRenderTarget2DArray* Texture = Zone.WaterInfoTextureArray.Get();
+		Proxy->SetWaterInfoTexture(Texture ? Texture->TextureReference.TextureReferenceRHI : nullptr, Zone.GetWaterZoneIndex());
+	}
+}
+
 void AWaterZone::PostRegisterAllComponents()
 {
 	Super::PostRegisterAllComponents();
@@ -316,7 +328,12 @@ void AWaterZone::PostRegisterAllComponents()
 	if (Manager && !IsTemplate() && (WaterZoneIndex == INDEX_NONE))
 	{
 		WaterZoneIndex = Manager->AddWaterZone(this);
+
+		// Re-registration can recreate the mesh proxy before the zone gets its index, even when the texture is reused.
+		UpdateWaterMeshZoneBinding(*this);
+
 		NotifyWaterInputs(false);
+
 		GetRootComponent()->TransformUpdated.RemoveAll(this);
 		GetRootComponent()->TransformUpdated.AddWeakLambda(this, [this](USceneComponent*, EUpdateTransformFlags, ETeleportType)
 		{
@@ -895,6 +912,8 @@ bool AWaterZone::UpdateWaterInfoTexture()
 				WaterBodyComponent->UpdateMaterialInstances();
 				return true;
 			});
+
+			UpdateWaterMeshZoneBinding(*this);
 		}
 
 		UE::WaterInfo::FRenderingContext Context;

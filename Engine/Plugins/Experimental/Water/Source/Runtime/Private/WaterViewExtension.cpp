@@ -4,13 +4,20 @@
 #include "WaterViewExtension.h"
 #include "EngineUtils.h"
 #include "SceneView.h"
+#include "WaterBodyManager.h"
+#include "WaterInputsSubsystem.h"
 #include "WaterMeshComponent.h"
 #include "GerstnerWaterWaveSubsystem.h"
 #include "WaterSubsystem.h"
 #include "RHIResourceUtils.h"
 #include "WaterMeshSceneProxy.h"
 #include "WaterModule.h"
+#include "WaterSceneExtension.h"
 #include "WaterZoneActor.h"
+#include "DynamicData/WaterRenderData.h"
+#include "Engine/Engine.h"
+#include "Engine/TextureRenderTarget2DArray.h"
+#include "ShowFlags/EditorShowFlags.h"
 
 static TAutoConsoleVariable<bool> CVarLocalTessellationFreeze(
 	TEXT("r.Water.WaterMesh.LocalTessellation.Freeze"),
@@ -18,6 +25,40 @@ static TAutoConsoleVariable<bool> CVarLocalTessellationFreeze(
 	TEXT("Pauses the local tessellation updates to allow the view to move forward without moving the sliding window.\n")
 	TEXT("Can be used to view things outside the sliding window more closely."),
 	ECVF_Default);
+
+static TAutoConsoleVariable<bool> CVarWaterAtlasCapturesDriveResidency(
+	TEXT("r.Water.Atlas.CapturesDriveResidency"),
+	true,
+	TEXT("Scene captures with a persistent view state (bCaptureEveryFrame or bAlwaysPersistRenderingState) drive water atlas residency like player views.\n")
+	TEXT("Off: captures only sample whatever the persistent views keep resident. Reflections and stateless captures never drive."),
+	ECVF_Default);
+
+// Persistent observers drive atlas residency; every other view reads resident data. Reflections mirror a driving
+// view, ortho projections have no meaningful height-driven ladder, and hit-proxy passes render no water data.
+static bool IsWaterResidencyDriver(const FSceneView& InView)
+{
+	if (InView.GetViewKey() == 0 || !InView.IsPerspectiveProjection())
+	{
+		return false;
+	}
+
+	if (InView.bIsReflectionCapture || InView.bIsPlanarReflection || InView.bIsVirtualTexture)
+	{
+		return false;
+	}
+
+	if ((InView.bIsSceneCapture || InView.bIsSceneCaptureCube) && !CVarWaterAtlasCapturesDriveResidency.GetValueOnGameThread())
+	{
+		return false;
+	}
+
+	if (InView.Family && InView.Family->EngineShowFlags.As<FEditorShowFlags>().HitProxies)
+	{
+		return false;
+	}
+
+	return true;
+}
 
 // ----------------------------------------------------------------------------------
 
@@ -85,12 +126,19 @@ void FWaterViewExtension::UpdateGPUBuffers()
 {
 	if (ViewData.IsGPUDataDirty())
 	{
-		FWaterViewDataManager::FGPUUploadData UploadData = ViewData.BuildGPUUploadData(GetWorld());
+		FWaterZoneStaticInfoUpdate Zones;
+		FWaterViewDataManager::FGPUUploadData UploadData = ViewData.BuildGPUUploadData(GetWorld(), bAtlasEnabled ? &Zones : nullptr);
+		FSceneInterface* Scene = bAtlasEnabled ? GetWorld()->Scene : nullptr;
 
 		ENQUEUE_RENDER_COMMAND(AllocateWaterInstanceDataBuffer)
 		(
-			[WaterGPUData=WaterGPUData, UploadData=MoveTemp(UploadData)](FRHICommandListImmediate& RHICmdList) mutable
+			[WaterGPUData = WaterGPUData, UploadData = MoveTemp(UploadData), Scene, Zones = MoveTemp(Zones)](FRHICommandListImmediate& RHICmdList) mutable
 			{
+				if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+				{
+					Extension->SetZoneStaticInfos_RenderThread(Zones);
+				}
+
 				WaterGPUData->ViewLayout = MoveTemp(UploadData.ViewLayout);
 
 				WaterGPUData->AuxDataBuffer = UE::RHIResourceUtils::CreateBufferFromArray(
@@ -170,9 +218,33 @@ void FWaterViewExtension::BeginRenderViewFamily(FSceneViewFamily& InViewFamily)
 		ViewData.PrepareViews(WorldPtr.Get(), InViewFamily, bRequestForcedBoundsUpdate);
 	}
 
-	UpdateGPUBuffers();
+	const bool bWasAtlasEnabled = bAtlasEnabled;
+	bAtlasEnabled = WaterAtlasLayout::IsAtlasEnabled();
+	if (bWasAtlasEnabled != bAtlasEnabled)
+	{
+		// Rebuild the wave counts on a toggle so materials skip Gerstner displacement while the atlas supplies it.
+		ViewData.MarkGPUDataDirty();
+	}
 
+	UpdateGPUBuffers();
 	ViewData.UpdateQuadtrees();
+
+	// On disable, remove input proxies and release the previous family's atlas and simulations once.
+	if (bAtlasEnabled || bWasAtlasEnabled)
+	{
+		if (UWaterInputsSubsystem* Inputs = WorldPtr->GetSubsystem<UWaterInputsSubsystem>())
+		{
+			Inputs->UpdateRenderState(bAtlasEnabled);
+		}
+
+		const bool bHasWriters = UpdateViewObservers(InViewFamily);
+		FSceneInterface* Scene = WorldPtr->Scene;
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			const FWaterStageUpdateContext Context{ WorldPtr.Get(), Scene, InViewFamily, bHasWriters };
+			Extension->UpdateStages_GameThread(Context);
+		}
+	}
 
 	bool bHadWaterZoneViewData = false;
 
@@ -206,7 +278,7 @@ void FWaterViewExtension::BeginRenderViewFamily(FSceneViewFamily& InViewFamily)
 						FWaterMeshSceneProxy* SceneProxy = static_cast<FWaterMeshSceneProxy*>(WaterMeshComponent->GetSceneProxy());
 						if (SceneProxy != nullptr)
 						{
-							const FVector2D ViewPosition2D = FVector2D(View->ViewLocation);
+							const FVector2D ViewPosition2D(View->ViewMatrices.GetViewOrigin());
 							FSceneViewStateInterface* ViewState = View->State;
 
 							ENQUEUE_RENDER_COMMAND(WaterViewExtensionNonDataViewsQuadtreeKeysUpdate)(
@@ -233,6 +305,132 @@ void FWaterViewExtension::BeginRenderViewFamily(FSceneViewFamily& InViewFamily)
 	if (bHadWaterZoneViewData && !bFreezeUpdates)
 	{
 		bRequestForcedBoundsUpdate = false;
+	}
+}
+
+/** The view uses one zone for mesh LOD height, simulations and material samples without a water body.
+ *  A camera outside all zones can still see water, so fall back to the nearest zone by XY bounds. */
+static const AWaterZone* FindWaterZoneForView(const UWorld* World, const FVector2D& Position)
+{
+	const AWaterZone* BestZone = nullptr;
+	double BestDistanceSquared = DBL_MAX;
+	FWaterBodyManager::ForEachWaterZone(World, [&Position, &BestZone, &BestDistanceSquared](AWaterZone* Zone)
+	{
+		const FBox2D Bounds = Zone->GetZoneBounds2D();
+		if (!Bounds.bIsValid || !WaterAtlasLayout::IsAtlasZoneIndex(Zone->GetWaterZoneIndex()))
+		{
+			return true;
+		}
+
+		// Containing zones all have distance zero. The manager visits equal-priority zones in index order.
+		const double DistanceSquared = Bounds.ComputeSquaredDistanceToPoint(Position);
+		if (!BestZone || DistanceSquared < BestDistanceSquared || (DistanceSquared == BestDistanceSquared && Zone->GetOverlapPriority() > BestZone->GetOverlapPriority()))
+		{
+			BestZone = Zone;
+			BestDistanceSquared = DistanceSquared;
+		}
+
+		return true;
+	});
+
+	return BestZone;
+}
+
+bool FWaterViewExtension::UpdateViewObservers(const FSceneViewFamily& InViewFamily)
+{
+	check(IsInGameThread());
+	FSceneInterface* Scene = GetWorld()->Scene;
+
+	// A camera alone must not keep the atlases resident after the last zone streams out.
+	if (!bAtlasEnabled || ViewData.GetZoneInfos().IsEmpty())
+	{
+		ENQUEUE_RENDER_COMMAND(ResetWaterAtlas)([Scene](FRHICommandListImmediate&)
+		{
+			if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+			{
+				Extension->ResetAtlas_RenderThread();
+			}
+		});
+		return false;
+	}
+
+	// Mesh proxies are borrowed by this command only. Other families keep their last resolved height.
+	struct FObserverUpdate
+	{
+		uint32 Key;
+		int32 PlayerIndex;
+		FVector2D Position;
+		const FWaterMeshSceneProxy* Mesh;
+		FWaterAtlasViewParams Params;
+	};
+
+	TArray<FObserverUpdate, TInlineAllocator<4>> Updates;
+	for (const FSceneView* View : InViewFamily.Views)
+	{
+		if (!IsWaterResidencyDriver(*View))
+		{
+			continue;
+		}
+
+		const FVector Origin = View->ViewMatrices.GetViewOrigin();
+		const AWaterZone* Zone = FindWaterZoneForView(GetWorld(), FVector2D(Origin));
+		const UWaterMeshComponent* Mesh = Zone ? Zone->GetWaterMeshComponent() : nullptr;
+
+		FObserverUpdate& Update = Updates.AddDefaulted_GetRef();
+		Update.Key = View->GetViewKey();
+		Update.PlayerIndex = View->PlayerIndex;
+		Update.Position = FVector2D(Origin);
+		Update.Mesh = Mesh ? static_cast<const FWaterMeshSceneProxy*>(Mesh->GetSceneProxy()) : nullptr;
+		Update.Params.ZoneIndex = Zone ? Zone->GetWaterZoneIndex() : INDEX_NONE;
+		Update.Params.ObserverZ = Origin.Z;
+		Update.Params.ScreenWidth = (float)View->UnscaledViewRect.Size().X;
+		const float ViewFovM00 = View->ViewMatrices.GetViewToClip().M[0][0];
+		Update.Params.TanHalfFovH = (ViewFovM00 > 0.0f) ? (1.0f / ViewFovM00) : 1.0f;
+	}
+
+	const bool bHasWriters = !Updates.IsEmpty();
+	const UWaterSubsystem* Subsystem = UWaterSubsystem::GetWaterSubsystem(GetWorld());
+	const float WaterTime = Subsystem ? Subsystem->GetWaterTimeSeconds() : 0.0f;
+
+	ENQUEUE_RENDER_COMMAND(WaterViewSnapshot)([Scene, FrameCounter = InViewFamily.FrameCounter, WaterTime, Updates = MoveTemp(Updates)](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			FWaterViewSnapshot& Snapshot = Extension->BeginViewFamily_RenderThread(FrameCounter, WaterTime);
+
+			for (const FObserverUpdate& Update : Updates)
+			{
+				FWaterAtlasViewParams& Params = Snapshot.FindOrAdd(Update.Key);
+				Params = Update.Params;
+
+				if (Update.Mesh)
+				{
+					Params.WaterLevelZAtView = Update.Mesh->GetWaterHeightForLOD(Update.PlayerIndex, Update.Position);
+				}
+			}
+		}
+	});
+
+	return bHasWriters;
+}
+
+void FWaterViewExtension::PostCaptureViewFamily(FSceneViewFamily& InViewFamily)
+{
+	if (!WaterAtlasLayout::IsAtlasEnabled())
+	{
+		return;
+	}
+
+	// Stateless captures share view key zero. AllViews gives each one its own index in this renderer.
+	for (int32 ViewIndex = 0; ViewIndex < InViewFamily.AllViews.Num(); ++ViewIndex)
+	{
+		const FSceneView& View = *InViewFamily.AllViews[ViewIndex];
+		if (View.CustomRenderPass || !IsWaterResidencyDriver(View))
+		{
+			const AWaterZone* Zone = FindWaterZoneForView(GetWorld(), FVector2D(View.ViewMatrices.GetViewOrigin()));
+			FWaterReaderZones* Readers = InViewFamily.GetOrCreateExtentionData<FWaterReaderZones>();
+			Readers->ZoneByViewIndex.Add(ViewIndex, Zone ? Zone->GetWaterZoneIndex() : INDEX_NONE);
+		}
 	}
 }
 

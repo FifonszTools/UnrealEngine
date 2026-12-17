@@ -39,7 +39,9 @@
 #include "WaterRenderStageRegistry.h"
 #include "WaterSceneExtension.h"
 #include "WaterSubsystem.h"
+#include "WaterViewDataDefinitions.h"
 #include "WaterViewDataManager.h"
+#include "WaterViewExtension.h"
 #include "WaterZoneActor.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Components/BoxComponent.h"
@@ -223,6 +225,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterViewStateTest, "Water.Generation.ViewStat
 
 bool FWaterViewStateTest::RunTest(const FString& Parameters)
 {
+	FVector4f DisabledSlots[WATER_VIEW_SLOT_STRIDE];
+	FWaterSceneExtension::GetDisabledViewSlots(MakeArrayView(DisabledSlots));
+	const FVector4f& Owners = DisabledSlots[WATER_VIEW_SLOT_PAGE_OWNERS];
+	TestTrue(TEXT("Disabled views cannot sample a live atlas"),
+		FMath::AsUInt(Owners.X) >= WATER_PAGE_KEY_MAX_VIEWS && FMath::AsUInt(Owners.Y) >= WATER_PAGE_KEY_MAX_VIEWS);
+
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 
 	if (World == nullptr)
@@ -241,7 +249,9 @@ bool FWaterViewStateTest::RunTest(const FString& Parameters)
 
 	AWaterZone* FirstZone = World->SpawnActor<AWaterZone>(FVector(1000.0, 2000.0, 0.0), FRotator::ZeroRotator);
 	AWaterZone* MiddleZone = World->SpawnActor<AWaterZone>();
-	AWaterZone* LastZone = World->SpawnActor<AWaterZone>(FVector(5000.0, 6000.0, 0.0), FRotator::ZeroRotator);
+
+	// The material buffer stores the rounded world center. Atlas slice bounds keep double precision.
+	AWaterZone* LastZone = World->SpawnActor<AWaterZone>(FVector(16777216.25, -16777216.5, 0.0), FRotator::ZeroRotator);
 
 	if (FirstZone == nullptr || MiddleZone == nullptr || LastZone == nullptr)
 	{
@@ -288,7 +298,43 @@ bool FWaterViewStateTest::RunTest(const FString& Parameters)
 	Family.Views = { &Capture };
 	TestFalse(TEXT("A capture preserves the split-screen layout"), ViewData.UpdateViewLayout(World, Family));
 
-	const FWaterViewDataManager::FGPUUploadData Upload = ViewData.BuildGPUUploadData(World);
+	AWaterBodyCustom* CustomBody = World->SpawnActor<AWaterBodyCustom>();
+	if (CustomBody == nullptr)
+	{
+		AddError(TEXT("Could not create a custom water body"));
+		return false;
+	}
+
+	const UWaterBodyComponent* CustomComponent = CustomBody->GetWaterBodyComponent();
+	if (CustomComponent == nullptr)
+	{
+		AddError(TEXT("Custom water body has no component"));
+		return false;
+	}
+
+	UGerstnerWaterWaves* Waves = NewObject<UGerstnerWaterWaves>(CustomBody);
+	if (Waves == nullptr)
+	{
+		AddError(TEXT("Could not create Gerstner waves"));
+		return false;
+	}
+
+	Waves->RecomputeWaves(false);
+	CustomBody->SetWaterWaves(Waves);
+
+	FWaterZoneStaticInfoUpdate AtlasZones;
+	const FWaterViewDataManager::FGPUUploadData Upload = ViewData.BuildGPUUploadData(World, &AtlasZones);
+	const int32 BodyOffset = CustomComponent->GetWaterBodyIndex() * 2;
+	TestTrue(TEXT("The atlas preserves material waves on custom meshes"),
+		Upload.WaterBodyDataBuffer.IsValidIndex(BodyOffset) && Upload.WaterBodyDataBuffer[BodyOffset].Z > 0.0f);
+
+	TestEqual(TEXT("Only registered zones are sent to the atlas"), AtlasZones.Entries.Num(), 2);
+	FWaterStaticInfoData AtlasInfo;
+	AtlasInfo.UpdateZones(AtlasZones);
+	TestTrue(TEXT("The first zone keeps its identity"), AtlasInfo.GetZone(FirstZone->GetWaterZoneIndex()).ZoneObjectKey == FObjectKey(FirstZone));
+	TestTrue(TEXT("Sparse indices retain the last zone"), AtlasInfo.GetZone(LastZone->GetWaterZoneIndex()).ZoneObjectKey == FObjectKey(LastZone));
+	TestFalse(TEXT("The atlas cannot sample a zone before the first texture write"), AtlasInfo.GetZone(LastZone->GetWaterZoneIndex()).IsReady());
+
 	const TArray<FVector4f>& Data = Upload.WaterAuxDataBuffer;
 	TestEqual(TEXT("Controller zero maps to the first slot"), Upload.ViewLayout.PlayerIndices.Find(0), 0);
 	TestEqual(TEXT("Controller three maps to the second slot"), Upload.ViewLayout.PlayerIndices.Find(3), 1);
@@ -316,7 +362,8 @@ bool FWaterViewStateTest::RunTest(const FString& Parameters)
 
 	const int32 ZoneCount = LastZone->GetWaterZoneIndex() + 1;
 	const int32 ViewDataOffset = 1 + ZoneCount * 2;
-	const int32 WaveDataOffset = ViewDataOffset + ZoneCount * 2;
+	constexpr int32 Float4sPerView = 1;
+	const int32 WaveDataOffset = ViewDataOffset + ZoneCount * 2 * Float4sPerView;
 
 	if (Data.Num() < WaveDataOffset)
 	{
@@ -328,18 +375,17 @@ bool FWaterViewStateTest::RunTest(const FString& Parameters)
 
 	for (const AWaterZone* Zone : { FirstZone, LastZone })
 	{
-		const int32 Offset = ViewDataOffset + Zone->GetWaterZoneIndex() * 2;
-		const FVector Center = Zone->GetActorLocation();
-		const FVector4f ExpectedView(static_cast<float>(Center.X), static_cast<float>(Center.Y), 0.0f, 0.0f);
-		TestEqual(TEXT("The first view starts at its zone center before texture preparation"), Data[Offset], ExpectedView);
-		TestEqual(TEXT("The second view also has initialized coordinates"), Data[Offset + 1], ExpectedView);
+		const int32 Offset = ViewDataOffset + Zone->GetWaterZoneIndex() * 2 * Float4sPerView;
+		const FVector4f ExpectedView = Zone == FirstZone ? FVector4f(1000.0f, 2000.0f, 0.0f, 0.0f) : FVector4f(16777216.0f, -16777216.0f, 0.0f, 0.0f);
+		TestEqual(TEXT("The first view stores its center and defaults to slice zero"), Data[Offset], ExpectedView);
+		TestEqual(TEXT("The second view stores its center and defaults to slice zero"), Data[Offset + Float4sPerView], ExpectedView);
 	}
 
 	Family.Views = { &SecondView };
 	ViewData.UpdateViewLayout(World, Family);
 	const FWaterViewDataManager::FGPUUploadData SingleView = ViewData.BuildGPUUploadData(World);
 	TestEqual(TEXT("The surviving player moves to the first slot"), SingleView.ViewLayout.PlayerIndices.Find(3), 0);
-	TestEqual(TEXT("Removing a player reduces the upload by one record per zone slot"), SingleView.WaterAuxDataBuffer.Num(), Data.Num() - ZoneCount);
+	TestEqual(TEXT("Removing a player drops one record per zone slot"), SingleView.WaterAuxDataBuffer.Num(), Data.Num() - ZoneCount * Float4sPerView);
 	return true;
 }
 
@@ -1807,60 +1853,41 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterViewSnapshotTest, "Water.Generation.ViewS
 
 bool FWaterViewSnapshotTest::RunTest(const FString& Parameters)
 {
-	auto MakeSnapshot = [](uint64 FrameCounter, uint32 ViewKey, double WaterLevelZ, int32 ZoneIndex = INDEX_NONE)
-	{
-		FWaterViewSnapshot Snapshot;
-		Snapshot.FrameCounter = FrameCounter;
-		Snapshot.ViewKeys.Add(ViewKey);
-		FWaterAtlasViewParams& Params = Snapshot.ViewParams.AddDefaulted_GetRef();
-		Params.WaterLevelZAtView = WaterLevelZ;
-		Params.ZoneIndex = ZoneIndex;
-		return Snapshot;
-	};
-
 	FWaterViewSnapshot Snapshot;
-	Snapshot.Merge(MakeSnapshot(10, 42, 100.0));
-	Snapshot.Merge(MakeSnapshot(10, 84, 200.0, 2));
-	TestEqual(TEXT("Both families remain available before either renders"), Snapshot.ViewKeys.Num(), 2);
-	if (Snapshot.ViewKeys.Num() != 2 || Snapshot.ViewParams.Num() != 2)
+	Snapshot.BeginFamily(10);
+	Snapshot.FindOrAdd(42).WaterLevelZAtView = 100.0;
+	Snapshot.BeginFamily(10);
+	Snapshot.FindOrAdd(84).WaterLevelZAtView = 200.0;
+	TestEqual(TEXT("Both families contribute to atlas sizing"), Snapshot.GetViews().Num(), 2);
+
+	Snapshot.BeginFamily(11);
+	Snapshot.FindOrAdd(84).WaterLevelZAtView = 300.0;
+	const FWaterAtlasViewParams* First = Snapshot.Find(42);
+	const FWaterAtlasViewParams* Second = Snapshot.Find(84);
+	if (First == nullptr || Second == nullptr)
 	{
+		AddError(TEXT("Updating a view lost an observer"));
 		return false;
 	}
 
-	TestEqual(TEXT("First family's view key is retained"), Snapshot.ViewKeys[0], 42u);
-	TestEqual(TEXT("Second family's view key is retained"), Snapshot.ViewKeys[1], 84u);
-	TestEqual(TEXT("First family keeps its own water parameters"), Snapshot.ViewParams[0].WaterLevelZAtView, 100.0);
-	TestEqual(TEXT("Second family keeps its own water parameters"), Snapshot.ViewParams[1].WaterLevelZAtView, 200.0);
-	TestEqual(TEXT("An unassigned view has no simulation zone"), Snapshot.ViewParams[0].ZoneIndex, INDEX_NONE);
+	TestEqual(TEXT("The other family retains its last mesh height"), First->WaterLevelZAtView, 100.0);
+	TestEqual(TEXT("The active view refreshes its mesh height"), Second->WaterLevelZAtView, 300.0);
+	TestEqual(TEXT("Refreshing a view does not grow the snapshot"), Snapshot.GetViews().Num(), 2);
 
-	Snapshot.Merge(MakeSnapshot(10, 42, 300.0, 3));
-	TestEqual(TEXT("Repeated views do not grow the snapshot"), Snapshot.ViewKeys.Num(), 2);
-	if (Snapshot.ViewKeys.Num() != 2 || Snapshot.ViewParams.Num() != 2)
+	Snapshot.BeginFamily(610);
+	TestEqual(TEXT("Observers survive 600 inactive frames"), Snapshot.GetViews().Num(), 2);
+	Snapshot.BeginFamily(611);
+	TestNull(TEXT("The first observer expires"), Snapshot.Find(42));
+	const FWaterAtlasViewParams* Remaining = Snapshot.Find(84);
+	if (Remaining == nullptr)
 	{
+		AddError(TEXT("The second observer expired early"));
 		return false;
 	}
 
-	TestEqual(TEXT("Repeated views refresh their parameters"), Snapshot.ViewParams[0].WaterLevelZAtView, 300.0);
-	TestEqual(TEXT("Refreshing one view preserves the other family"), Snapshot.ViewParams[1].WaterLevelZAtView, 200.0);
-
-	TestEqual(TEXT("A refreshed view uses its new zone"), Snapshot.ViewParams[0].ZoneIndex, 3);
-	TestEqual(TEXT("The other view retains its own zone"), Snapshot.ViewParams[1].ZoneIndex, 2);
-
-	Snapshot.Merge(MakeSnapshot(11, 126, 400.0));
-	TestEqual(TEXT("Next frame discards previous families"), Snapshot.ViewKeys.Num(), 1);
-	TestFalse(TEXT("Previous first family has expired"), Snapshot.ViewKeys.Contains(42));
-	TestFalse(TEXT("Previous second family has expired"), Snapshot.ViewKeys.Contains(84));
-	TestTrue(TEXT("Current family remains available"), Snapshot.ViewKeys.Contains(126));
-	TestEqual(TEXT("Snapshot records the current frame"), Snapshot.FrameCounter, uint64(11));
-
-	FWaterViewSnapshot Disabled;
-	Disabled.FrameCounter = 11;
-	Snapshot.Merge(MoveTemp(Disabled));
-	TestTrue(TEXT("Disabling clears all view keys in the same frame"), Snapshot.ViewKeys.IsEmpty());
-	TestTrue(TEXT("Disabling clears all view parameters in the same frame"), Snapshot.ViewParams.IsEmpty());
-	Snapshot.Merge(MakeSnapshot(11, 42, 500.0));
-	TestEqual(TEXT("Re-enabling in the same frame starts fresh"), Snapshot.ViewKeys.Num(), 1);
-	TestTrue(TEXT("Re-enabling restores the current view"), Snapshot.ViewKeys.Contains(42));
+	TestEqual(TEXT("Removing an observer preserves the remaining key and height"), Remaining->WaterLevelZAtView, 300.0);
+	Snapshot.BeginFamily(612);
+	TestTrue(TEXT("No allocation is needed after the last observer expires"), Snapshot.GetViews().IsEmpty());
 	return true;
 }
 
@@ -3803,6 +3830,75 @@ bool FWaterDisplacementZoneSettingsTest::RunTest(const FString& Parameters)
 	const FWaterDisplacementZoneSettings Settings = Stage.GetZoneSettings_GameThread(World);
 	TestEqual(TEXT("Rebuilding the mesh refreshes quad spacing"), Settings.GeometryQuadEdgeLength, Mesh->GetLOD0QuadEdgeLength());
 	TestEqual(TEXT("The detail transition follows the rebuilt mesh"), Settings.LOD0Distance, Mesh->GetLOD0Distance());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterViewZoneSelectionTest, "Water.Generation.ViewZoneSelection", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterViewZoneSelectionTest::RunTest(const FString& Parameters)
+{
+	IConsoleVariable* AtlasEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.Atlas.Enable"));
+	if (AtlasEnabled == nullptr)
+	{
+		AddError(TEXT("Missing water atlas console variable"));
+		return false;
+	}
+
+	const bool bPreviousAtlasEnabled = AtlasEnabled->GetBool();
+	ON_SCOPE_EXIT { AtlasEnabled->ReplaceCurrentPriorityAndTag(bPreviousAtlasEnabled); };
+	AtlasEnabled->ReplaceCurrentPriorityAndTag(true);
+	if (!WaterAtlasLayout::IsAtlasEnabled())
+	{
+		AddInfo(TEXT("Water atlas is unavailable on this RHI"));
+		return true;
+	}
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create test world"));
+		return false;
+	}
+
+	ON_SCOPE_EXIT { World->DestroyWorld(false); FlushRenderingCommands(); };
+	FWaterViewExtension* Extension = UWaterSubsystem::GetWaterViewExtension(World);
+	AWaterZone* First = World->SpawnActor<AWaterZone>();
+	AWaterZone* Second = World->SpawnActor<AWaterZone>(FVector(10000.0, 0.0, 0.0), FRotator::ZeroRotator);
+	if (Extension == nullptr || First == nullptr || Second == nullptr)
+	{
+		AddError(TEXT("Requires a water view extension and two zones"));
+		return false;
+	}
+
+	First->SetZoneExtent(FVector2D(2000.0));
+	Second->SetZoneExtent(FVector2D(2000.0));
+
+	// The second capture is outside both zones and is only present in AllViews, like a custom pass.
+	FSceneViewFamily Family(FSceneViewFamily::ConstructionValues(nullptr, World->Scene, FEngineShowFlags(ESFIM_Game)).SetTime(World->GetTime()));
+	FSceneViewInitOptions Options;
+	Options.ViewFamily = &Family;
+	Options.SetViewRectangle(FIntRect(0, 0, 64, 64));
+	Options.ViewRotationMatrix = FMatrix::Identity;
+	Options.ProjectionMatrix = FMatrix::Identity;
+	Options.bIsSceneCapture = true;
+	Options.ViewOrigin = FVector::ZeroVector;
+	FSceneView FirstCapture(Options);
+	Options.ViewOrigin = FVector(15000.0, 0.0, 0.0);
+	FSceneView SecondCapture(Options);
+	Family.Views = { &FirstCapture };
+	Family.AllViews = { &FirstCapture, &SecondCapture };
+	Extension->PostCaptureViewFamily(Family);
+
+	const FWaterReaderZones* Readers = Family.GetExtentionData<FWaterReaderZones>();
+	if (Readers == nullptr)
+	{
+		AddError(TEXT("The captured family has no reader zones"));
+		return false;
+	}
+
+	TestEqual(TEXT("Stateless captures share a view key"), FirstCapture.GetViewKey(), SecondCapture.GetViewKey());
+	TestEqual(TEXT("The first capture selects its containing zone"), Readers->ZoneByViewIndex.FindRef(0, INDEX_NONE), First->GetWaterZoneIndex());
+	TestEqual(TEXT("The other capture selects its nearest zone"), Readers->ZoneByViewIndex.FindRef(1, INDEX_NONE), Second->GetWaterZoneIndex());
 	return true;
 }
 

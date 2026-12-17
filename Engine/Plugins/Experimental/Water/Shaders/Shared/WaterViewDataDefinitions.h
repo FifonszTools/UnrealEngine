@@ -66,3 +66,21 @@
 #define WATER_PAYLOAD_ZONE_SHIFT 8u
 #define WATER_PAYLOAD_ZONE_MASK 0xFFu
 
+// Per-view block layout in Scene.Water.PerViewData, in float4 slots.
+// Block 0 is reserved always-disabled; views are assigned from 1, so an unbound view's INDEX_NONE (clamped to 0) reads disabled data, never another view's.
+
+#define WATER_VIEW_SLOT_PARAMS_DISPLACEMENTS 0   // x = anchor page extent, y = atlas cols, z = atlas rows, w = hash table size
+#define WATER_VIEW_SLOT_PARAMS_NORMALS 1         // x = anchor page extent, y = clipmap res (0 = normals disabled), z = normals atlas rows, w = unused
+#define WATER_VIEW_SLOT_MISC 2                   // x = normals hash table size, y = height LOD alpha, z = default zone index (view's zone, -1 = none), w = foam slice
+#define WATER_VIEW_SLOT_FOAM 3                   // xy = sim center (translated world), z = world extent, w = simulated zone index (-1 = none)
+#define WATER_VIEW_SLOT_OBSERVER 4               // xy = observer (translated world), z/w = shape/normals active LOD counts
+#define WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS 5     // One slot per anchor LOD: [L].xy = LOD L grid center (translated world), [L].zw = asfloat(int2 observer tile)
+#define WATER_VIEW_SLOT_NORMALS_GRID_ANCHORS (WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS + WATER_MAX_ANCHOR_LODS)
+
+// Previous-frame shape block: last frame's sampling anchors rebased into this frame's translated space.
+#define WATER_VIEW_SLOT_PREV_PARAMS_DISPLACEMENTS (WATER_VIEW_SLOT_NORMALS_GRID_ANCHORS + WATER_MAX_ANCHOR_LODS) // x = prev anchor page extent, y = prev hash table size, z = unused, w = valid (0/1)
+#define WATER_VIEW_SLOT_PREV_OBSERVER (WATER_VIEW_SLOT_PREV_PARAMS_DISPLACEMENTS + 1)                            // xy = prev observer (translated world), zw = unused
+#define WATER_VIEW_SLOT_PREV_SHAPE_GRID_ANCHORS (WATER_VIEW_SLOT_PREV_OBSERVER + 1)                              // Same layout as WATER_VIEW_SLOT_SHAPE_GRID_ANCHORS
+
+#define WATER_VIEW_SLOT_PAGE_OWNERS (WATER_VIEW_SLOT_PREV_SHAPE_GRID_ANCHORS + WATER_MAX_ANCHOR_LODS) // xy = asfloat(current/previous writer view index)
+#define WATER_VIEW_SLOT_STRIDE (WATER_VIEW_SLOT_PAGE_OWNERS + 1)

@@ -11,6 +11,7 @@
 #include "SceneView.h"
 #include "WaterFoamUpdateCS.h"
 #include "WaterSceneExtension.h"
+#include "WaterSceneParameters.h"
 #include "WaterViewDataDefinitions.h"
 #include "Containers/Array.h"
 #include "DynamicData/WaterDataAtlas.h"
@@ -101,13 +102,40 @@ bool FWaterStageFoam::IsEnabled()
 
 void FWaterStageFoam::Update_GameThread(const FWaterStageUpdateContext& Context)
 {
-	const bool bEnabled = IsEnabled();
-	if (bWasEnabled && !bEnabled)
+	ResetIfDisabled_GameThread(Context, IsEnabled());
+}
+
+void FWaterStageFoam::BindView_RenderThread(const FSceneView& View, int32 ZoneIndex, TArrayView<FVector4f> OutViewSlots) const
+{
+	OutViewSlots[WATER_VIEW_SLOT_FOAM] = FVector4f(0.0f, 0.0f, 10000.0f, -1.0f);
+	OutViewSlots[WATER_VIEW_SLOT_MISC].W = 0.0f;
+
+	if (ZoneIndex == INDEX_NONE)
 	{
-		ResetIfDisabled_GameThread(Context, false);
+		return;
 	}
 
-	bWasEnabled = bEnabled;
+	// Use the published placement: on frames without an update, it can lag behind the camera.
+	if (const FWaterPlacedRenderTargetState* State = ViewArray.FindStateForView(View.GetViewKey(), ZoneIndex, FVector2D(View.ViewMatrices.GetViewOrigin())))
+	{
+		const FVector2D RelativePosition = State->Placement.WorldPosition + FVector2D(View.ViewMatrices.GetPreViewTranslation());
+		OutViewSlots[WATER_VIEW_SLOT_FOAM] = FVector4f(RelativePosition.X, RelativePosition.Y, State->Placement.WorldExtent, (float)State->Placement.ZoneIndex);
+		OutViewSlots[WATER_VIEW_SLOT_MISC].W = (float)State->SliceIndex;
+	}
+}
+
+void FWaterStageFoam::BindScene_RenderThread(FRDGBuilder& GraphBuilder, FWaterSceneParameters& OutParameters) const
+{
+	if (ViewArray.GetTexture())
+	{
+		OutParameters.FoamTextures = RegisterExternalTexture(GraphBuilder, ViewArray.GetTexture(), TEXT("WaterFoam.Views"));
+	}
+}
+
+void FWaterStageFoam::ResetSimulations()
+{
+	TWaterViewCentricSimulationStage::ResetSimulations();
+	ViewArray.Reset();
 }
 
 void FWaterStageFoam::Prepare_RenderThread(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context)
@@ -127,6 +155,19 @@ void FWaterStageFoam::Prepare_RenderThread(FRDGBuilder& GraphBuilder, const FWat
 	Desc.Resolution = WaterRenderTarget::AlignResolution(Desc.Resolution);
 
 	PruneSimulations(Context.GetStaticInfo());
+
+	// PrepareViews only visits the current view family, but the foam array includes every retained view.
+	// Resize and clear their targets together because all slices must have the same resolution.
+	for (TPair<uint32, FViewSimulation>& Entry : Simulations)
+	{
+		FViewSimulation& Simulation = Entry.Value;
+		const FWaterRenderTargetPlacement PreviousPlacement = Simulation.Target.GetPreviousPlacement();
+		if (Simulation.Target.Configure(Desc))
+		{
+			Simulation.Clock.Reset();
+			Simulation.Target.PrepareOutput(GraphBuilder, PreviousPlacement, 0, true);
+		}
+	}
 
 	PrepareViews(Context, [&GraphBuilder, &Context, &Desc](const FSceneView& View, FViewSimulation& Simulation, bool bReset, double WaterLevelZ)
 	{
@@ -153,6 +194,14 @@ void FWaterStageFoam::Prepare_RenderThread(FRDGBuilder& GraphBuilder, const FWat
 		Target.PrepareOutput(GraphBuilder, Placement, NumUpdates, bReset);
 	});
 
+	// Reserve the final textures and array slices before scene/view bindings are built. Rendering fills them later.
+	TArray<FWaterRenderTargetViewOutput> Outputs;
+	for (const TPair<uint32, FViewSimulation>& Entry : Simulations)
+	{
+		Outputs.Add({Entry.Key, Entry.Value.Target.GetOutput()});
+	}
+
+	ViewArray.Prepare(TEXT("WaterFoam.Views"), Outputs);
 }
 
 void FWaterStageFoam::Render_RenderThread(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, TConstArrayView<FWaterZoneViewVisibility> ZoneViewVisibility)
@@ -170,6 +219,10 @@ void FWaterStageFoam::Render_RenderThread(FRDGBuilder& GraphBuilder, const FWate
 		}
 	}
 
+	// Copy after all catch-up steps and inputs, so readers see the final result for every writer.
+	// We could avoid this copy by simulating directly into array slices with persistent view-to-slice assignments.
+	// That would also need to preserve contents when resizing the array and track history swaps independently per view.
+	ViewArray.Publish(GraphBuilder);
 }
 
 void FWaterStageFoam::RenderView(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, const FSceneView& View, FWaterPlacedRenderTarget& Target)

@@ -16,6 +16,7 @@ class FWaterMeshSceneProxy;
 class ULocalPlayer;
 class UTextureRenderTarget2DArray;
 class UWorld;
+struct FWaterZoneStaticInfoUpdate;
 
 /** Owns game-thread water view data, texture scheduling and quadtree updates. GPU publication remains in FWaterViewExtension. */
 class FWaterViewDataManager
@@ -136,8 +137,8 @@ public:
 	/** Read-only zone records for zone queries; all mutations belong to this manager. */
 	const TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo>& GetZoneInfos() const { return WaterZoneInfos; }
 
-	/** Packs current body, zone, view and wave data without clearing the pending GPU update. Call after view preparation. */
-	FGPUUploadData BuildGPUUploadData(const UWorld* World) const;
+	/** Supply OutAtlasZones to gather atlas bounds and texture slices instead of packing legacy Gerstner waves. */
+	FGPUUploadData BuildGPUUploadData(const UWorld* World, FWaterZoneStaticInfoUpdate* OutAtlasZones = nullptr) const;
 
 	/** Includes external changes to body, wave or zone data as well as preparation changes. */
 	void MarkGPUDataDirty() { bGPUDataDirty = true; }
