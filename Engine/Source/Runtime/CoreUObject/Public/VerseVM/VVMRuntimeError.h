@@ -39,6 +39,7 @@ namespace Verse
 	v(UnrecoverableError, ErrRuntime_UnregisteredLeaderboard, "Trying to interact with an unregistered Leaderboard.")                                                                                                             \
 	v(UnrecoverableError, ErrRuntime_UnimplementedGlobalVariable, "Allocating a global var is not yet implemented.")                                                                                                              \
 	v(UnrecoverableError, ErrRuntime_InvalidRef, "A ref was invalidated and then read.")                                                                                                                                          \
+	v(UnrecoverableError, ErrRuntime_InvalidConversion, "Attempted an invalid dynamic value conversion.")                                                                                                                         \
 	v(UnrecoverableError, ErrorRequested, "A runtime error was explicitly raised from user code.")                                                                                                                                \
 	v(UnrecoverableError, ErrRuntime_StackOverflow, "Stack overflow encountered.")
 

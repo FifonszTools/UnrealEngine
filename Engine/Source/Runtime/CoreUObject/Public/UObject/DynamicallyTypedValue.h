@@ -18,6 +18,7 @@
 #include "VerseVM/VVMValue.h"
 #endif
 
+class FProperty;
 class FReferenceCollector;
 
 namespace UE
@@ -50,6 +51,11 @@ namespace UE
 		virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const = 0;
 
 		virtual void InitializeValue(void* Data) const = 0;
+		virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const Verse::FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const
+		{
+			InitializeValueFrom(DestData, SourceData, SourceType);
+			return true;
+		}
 		virtual void InitializeValueFrom(void* DestData, const void* SourceData, const Verse::FRuntimeType& SourceType) const = 0;
 		virtual void InitializeValueFromCopy(void* DestData, const void* SourceData) const = 0;
 		virtual void DestroyValue(void* Data) const = 0;
@@ -148,6 +154,22 @@ namespace UE
 			AllocateData();
 			Type->InitializeValue(GetDataPointer());
 			MarkTypeReachableIfIncrementalReachabilityPending();			
+		}
+
+		// Sets the value to NewType converted from (SourceData, SourceType), or resets to null on failure.
+		bool TryInitializeFrom(FDynamicallyTypedValueType& NewType, const void* SourceData, const Verse::FRuntimeType& SourceType, const FProperty* DestProperty = nullptr)
+		{
+			check(&NewType != nullptr);
+			Deinit();
+			Type = &NewType;
+			AllocateData();
+			if (!Type->TryInitializeValueFrom(GetDataPointer(), SourceData, SourceType, DestProperty))
+			{
+				SetToNull();
+				return false;
+			}
+			MarkTypeReachableIfIncrementalReachabilityPending();
+			return true;
 		}
 
 #if WITH_VERSE_VM

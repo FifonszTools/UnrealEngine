@@ -10,6 +10,7 @@
 #include "UObject/VerseStringProperty.h"
 #include "UObject/PropertyOptional.h"
 #include "VerseVM/VBPVMDynamicProperty.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseRuntimeType.h"
 #include "VerseString.h"
 #include "uLang/Common/Common.h"
@@ -166,38 +167,54 @@ bool CVerseClassVarProxy::Invoke()
 
 		// try:	option(any(t)) -> option(t)
 		//		option(any(t)) -> t
-		if (auto Option = CastField<FOptionalProperty>(ActualResult.Type))
+		if (FOptionalProperty* Option = CastField<FOptionalProperty>(ActualResult.Type))
 		{
 			if (const void* OptionData = Option->GetValuePointerForReadIfSet(ActualResult.Data))
 			{
-				if (auto Any = CastField<FVerseDynamicProperty>(Option->GetValueProperty()))
+				if (CastField<FVerseDynamicProperty>(Option->GetValueProperty()))
 				{
-					auto* DynamicValue = reinterpret_cast<const UE::FDynamicallyTypedValue*>(OptionData);
+					const UE::FDynamicallyTypedValue* DynamicValue = reinterpret_cast<const UE::FDynamicallyTypedValue*>(OptionData);
 					void* ExpectedData = ExpectedResult.Data;
-					if (ExpectedResult.IsOptional())
+					FProperty* ExpectedValueProp = ExpectedResult.Type;
+					if (ExpectedResult.Outer == FValue::EOuter::Option)
 					{
-						FOptionalPropertyLayout OptionLayout(const_cast<FProperty*>(ExpectedResult.Type));
+						FOptionalPropertyLayout OptionLayout(ExpectedResult.Type);
 						ExpectedData = OptionLayout.MarkSetAndGetInitializedValuePointerToReplace(ExpectedData);
-						OptionLayout.GetValueProperty()->DestroyValue(ExpectedData);
+						ExpectedValueProp->DestroyValue(ExpectedData);
+					}
+					else if (FOptionalProperty* ExpectedOptionProp = !Accessor->bIsFallible ? CastField<FOptionalProperty>(ExpectedResult.Type) : nullptr)
+					{
+						ExpectedValueProp = ExpectedOptionProp->GetValueProperty();
+						ExpectedData = ExpectedOptionProp->MarkSetAndGetInitializedValuePointerToReplace(ExpectedData);
+						ExpectedValueProp->DestroyValue(ExpectedData);
 					}
 					else
 					{
 						ExpectedResult.Destroy();
 					}
-					DynamicValue->GetType().InitializeValueFromCopy(ExpectedData, DynamicValue->GetDataPointer());
+					UE::Verse::FRuntimeType& ExpectedValueType = UE::Verse::GetRuntimeTypeFromProperty(ExpectedValueProp);
+					if (!ExpectedValueType.TryInitializeValueFrom(ExpectedData, DynamicValue, UE::Verse::FRuntimeTypeDynamic::Get()))
+					{
+						RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+						return false;
+					}
 					return true;
 				}
 			}
 		}
 
 		// try: any(t) -> t
-		if (auto* DynamicProp = CastField<FVerseDynamicProperty>(ActualResult.Type);
-			DynamicProp && !CastField<FVerseDynamicProperty>(ExpectedResult.Type))
+		if (CastField<FVerseDynamicProperty>(ActualResult.Type)
+			&& !CastField<FVerseDynamicProperty>(ExpectedResult.Type))
 		{
-			auto* DynamicValue = reinterpret_cast<UE::FDynamicallyTypedValue*>(ActualResult.Data);
-			UE::FDynamicallyTypedValueType& DynamicType = DynamicValue->GetType();
+			const UE::FDynamicallyTypedValue* DynamicValue = reinterpret_cast<const UE::FDynamicallyTypedValue*>(ActualResult.Data);
 			ExpectedResult.Destroy();
-			DynamicType.InitializeValueFromCopy(ExpectedResult.Data, DynamicValue->GetDataPointer());
+			UE::Verse::FRuntimeType& ExpectedRuntimeType = UE::Verse::GetRuntimeTypeFromProperty(ExpectedResult.Type);
+			if (!ExpectedRuntimeType.TryInitializeValueFrom(ExpectedResult.Data, DynamicValue, UE::Verse::FRuntimeTypeDynamic::Get()))
+			{
+				RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+				return false;
+			}
 			return true;
 		}
 

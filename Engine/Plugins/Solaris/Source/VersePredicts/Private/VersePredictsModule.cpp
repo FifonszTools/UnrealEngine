@@ -2726,15 +2726,36 @@ namespace UE::VersePredicts::Private
 		return Type.Kind == UE::Verse::FRuntimeType::EKind::Tuple
 			&& static_cast<const UE::Verse::FRuntimeTypeTuple&>(Type).NumElements() == 0;
 	}
+
+	static bool IsEmptyTupleStructProperty(const FProperty* Prop)
+	{
+		const FStructProperty* StructProp = CastField<FStructProperty>(Prop);
+		const UVerseStruct* VerseStruct = StructProp ? Cast<UVerseStruct>(StructProp->Struct) : nullptr;
+		if (!VerseStruct || !VerseStruct->IsTuple())
+		{
+			return false;
+		}
+		const FField* FirstField = VerseStruct->ChildProperties;
+		return !FirstField
+			|| (FirstField->GetFName() == UVerseClass::StructPaddingDummyName && FirstField->Next == nullptr);
+	}
 }
 #endif
 
 struct FPredictsCall
 {
+	struct FResolvedCall
+	{
+		UFunction* Function{nullptr};
+		FProperty* ArgProperty{nullptr};
+		bool bArgIsDynamic{false};
+		bool bArgIsEmptyTupleStruct{false};
+	};
+
 	FVersePredictsID FuncID;
 	FVersePredictsID SelfID;
 	TWeakObjectPtr<UObject> Self;
-	UFunction* Function{nullptr};
+	FResolvedCall Resolved;
 };
 
 struct IVersePredictsModule::FClientState final : public FGCObject
@@ -3829,7 +3850,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			for (FPredictsCall& Call : Calls)
 			{
 				Call.Self.Reset();
-				Call.Function = nullptr;
+				Call.Resolved = {};
 			}
 		}
 	}
@@ -3838,7 +3859,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	FORCENOINLINE void ResolveCall(FPredictsCall& Call, const TWeakObjectPtr<UObject>& Bound)
 	{
 		Call.Self = Bound;
-		Call.Function = nullptr;
+		Call.Resolved = {};
 
 		UObject* Self = Bound.Get();
 		if (!Self || Call.SelfID.Kind() != EPredictsKind::Object)
@@ -3863,12 +3884,22 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		}
 
 		// CallWithFloat writes the parameter at offset 0.
-		check(CastFieldChecked<FProperty>(Function->ChildProperties)->GetOffset_ForUFunction() == 0);
-		Call.Function = Function;
+		if (FProperty* FirstProp = CastField<FProperty>(Function->ChildProperties))
+		{
+			check(FirstProp->GetOffset_ForUFunction() == 0);
+			if (FirstProp->HasAnyPropertyFlags(CPF_Parm) && !FirstProp->HasAnyPropertyFlags(CPF_ReturnParm))
+			{
+				Call.Resolved.ArgProperty = FirstProp;
+				Call.Resolved.bArgIsDynamic = CastField<FVerseDynamicProperty>(FirstProp) != nullptr;
+				Call.Resolved.bArgIsEmptyTupleStruct = !Call.Resolved.bArgIsDynamic
+					&& UE::VersePredicts::Private::IsEmptyTupleStructProperty(FirstProp);
+			}
+		}
+		Call.Resolved.Function = Function;
 	}
 
 	/**
-	 * Returns the object to call Call.Function on, or null when the function can't be called now.
+	 * Returns the object to call Call.Resolved.Function on, or null when the function can't be called now.
 	 * Looks the function up again only when the Object cell with ID Call.SelfID is bound to an object other than Call.Self.
 	 * The caller has checked the connection context that Context and NetConnection come from.
 	 */
@@ -3889,7 +3920,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			ResolveCall(Call, SelfCell->Object.Obj);
 		}
 
-		if (!Call.Function)
+		if (!Call.Resolved.Function)
 		{
 			return nullptr;
 		}
@@ -3918,14 +3949,26 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		_Verse_Private___::InvokeInternal(ExecContext, Self, Function, Parms);
 	}
 
-	/** Calls Function on Self with Argument converted to the type of its parameter. An uninitialized or empty-tuple Argument passes nothing. */
-	FORCENOINLINE static void CallWithValue(UObject* Self, UFunction* Function, const FVerseValue& Argument, const verse::FExecutionContext& ExecContext)
+	/** Calls Resolved.Function on Self with Argument converted to the type of its parameter. Returns false if the argument does not fit. */
+	FORCENOINLINE static bool CallWithValue(
+		UObject* Self,
+		FPredictsCall::FResolvedCall Resolved,
+		const FVerseValue& Argument,
+		const verse::FExecutionContext& ExecContext)
 	{
-		FProperty* ArgProperty = CastFieldChecked<FProperty>(Function->ChildProperties);
-		char* const Parms = static_cast<char*>(FMemory_Alloca_Aligned(Function->ParmsSize, Function->GetMinAlignment()));
+		UFunction* Function = Resolved.Function;
+		FProperty* ArgProperty = Resolved.ArgProperty;
+		const int32 ParmsSize = FMath::Max<int32>(Function->ParmsSize, 1);
+		const SIZE_T ParmsAlign = FMath::Max<SIZE_T>(Function->GetMinAlignment(), alignof(void*));
+		char* const Parms = static_cast<char*>(FMemory_Alloca_Aligned(ParmsSize, ParmsAlign));
 		check(Parms != nullptr);
-		FMemory::Memzero(Parms, Function->ParmsSize);
-		_Verse_Private___::FPropertyInContainerGuard ArgGuard(ArgProperty, Parms);
+		FMemory::Memzero(Parms, ParmsSize);
+
+		TOptional<_Verse_Private___::FPropertyInContainerGuard> ArgGuard;
+		if (ArgProperty)
+		{
+			ArgGuard.Emplace(ArgProperty, Parms);
+		}
 		TOptional<_Verse_Private___::FPropertyInContainerGuard> ReturnGuard;
 		if (Function->ReturnValueOffset != MAX_uint16)
 		{
@@ -3935,22 +3978,39 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			}
 		}
 
-		if (Argument.IsInitialized() && !UE::VersePredicts::Private::IsEmptyTupleType(Argument.GetType()))
+		if (Argument.IsInitialized())
 		{
-			void* ArgDest = Parms + ArgProperty->GetOffset_ForUFunction();
-			if (CastField<FVerseDynamicProperty>(ArgProperty))
+			if (ArgProperty)
 			{
-				*static_cast<UE::FDynamicallyTypedValue*>(ArgDest) = Argument.GetDynamicallyTypedValue();
+				if (Resolved.bArgIsDynamic)
+				{
+					void* ArgDest = Parms + ArgProperty->GetOffset_ForUFunction();
+					*static_cast<UE::FDynamicallyTypedValue*>(ArgDest) = Argument.GetDynamicallyTypedValue();
+				}
+				else if (!Resolved.bArgIsEmptyTupleStruct || !UE::VersePredicts::Private::IsEmptyTupleType(Argument.GetType()))
+				{
+					void* ArgDest = Parms + ArgProperty->GetOffset_ForUFunction();
+					UE::Verse::FRuntimeType& ArgType = UE::Verse::GetRuntimeTypeFromProperty(ArgProperty);
+					ArgType.DestroyValue(ArgDest);
+					if (!ArgType.TryInitializeValueFrom(
+						ArgDest, &Argument.GetDynamicallyTypedValue(), UE::Verse::FRuntimeTypeDynamic::Get(), ArgProperty))
+					{
+						return false;
+					}
+				}
 			}
-			else
+			else if (!UE::VersePredicts::Private::IsEmptyTupleType(Argument.GetType()))
 			{
-				UE::Verse::FRuntimeType& ArgType = UE::Verse::GetRuntimeTypeFromProperty(ArgProperty);
-				ArgType.DestroyValue(ArgDest);
-				ArgType.InitializeValueFrom(ArgDest, &Argument.GetDynamicallyTypedValue(), UE::Verse::FRuntimeTypeDynamic::Get());
+				return false;
 			}
+		}
+		else if (ArgProperty && !Resolved.bArgIsEmptyTupleStruct)
+		{
+			return false;
 		}
 
 		_Verse_Private___::InvokeInternal(ExecContext, Self, Function, Parms);
+		return true;
 	}
 
 	/**
@@ -4027,21 +4087,24 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			}
 
 			// The function can invoke this context again, and that can rewrite Call. Nothing reads Call once the call starts.
-			++Stats.NumInvokes;
 			if constexpr (std::is_same_v<ArgumentType, double>)
 			{
-				if (Call.Function->ReturnValueOffset == MAX_uint16 && CastField<FDoubleProperty>(Call.Function->ChildProperties))
+				if (Call.Resolved.Function->ReturnValueOffset == MAX_uint16 && CastField<FDoubleProperty>(Call.Resolved.ArgProperty))
 				{
-					CallWithFloat(Self, Call.Function, Argument, *ExecContext);
+					++Stats.NumInvokes;
+					CallWithFloat(Self, Call.Resolved.Function, Argument, *ExecContext);
 				}
-				else
+				else if (CallWithValue(Self, Call.Resolved, FVerseValue{Argument}, *ExecContext))
 				{
-					CallWithValue(Self, Call.Function, FVerseValue{Argument}, *ExecContext);
+					++Stats.NumInvokes;
 				}
 			}
 			else
 			{
-				CallWithValue(Self, Call.Function, Argument, *ExecContext);
+				if (CallWithValue(Self, Call.Resolved, Argument, *ExecContext))
+				{
+					++Stats.NumInvokes;
+				}
 			}
 		}
 	}

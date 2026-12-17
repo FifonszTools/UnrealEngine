@@ -19,6 +19,7 @@
 #include "VerseStm.h"
 #include "VerseValue.h"
 #include "VerseClassVarProxy.h"
+#include "VerseVM/VVMRuntimeError.h"
 
 
 #define IMPLEMENT_MAKE_RUNTIME_TYPE(TypeName) \
@@ -154,21 +155,21 @@ DEFINE_FUNCTION(UVerseDynamicallyTypedValueLibrary::execConvertFromDynamicallyTy
 	P_GET_PROPERTY(FVerseRuntimeTypeProperty, RuntimeType);
 	P_GET_PROPERTY_REF(FVerseDynamicProperty, DynamicallyTypedValue);
 	P_FINISH;
-	if (Stack.bAbortingExecution)
+	if (Stack.bAbortingExecution || !RESULT_PARAM)
 	{
 		return;
 	}
 
 	RuntimeType->DestroyValue(RESULT_PARAM);
-	RuntimeType->InitializeValueFrom(
-		RESULT_PARAM,
-		DynamicallyTypedValue.GetDataPointer(),
-		static_cast<const UE::Verse::FRuntimeType&>(DynamicallyTypedValue.GetType()));
+	if (!RuntimeType->TryInitializeValueFrom(RESULT_PARAM, &DynamicallyTypedValue, UE::Verse::FRuntimeTypeDynamic::Get()))
+	{
+		RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+	}
 }
 
 // Gives the box the representation `RuntimeType`, keeping its value. When an STM transaction is active, moves the
 // old box into StmList before replacing its storage so earlier undo entries into that storage stay valid.
-static void ConvertDynamicallyTypedValue(
+static bool ConvertDynamicallyTypedValue(
 	UE::FDynamicallyTypedValue& DynamicallyTypedValue,
 	UE::Verse::FRuntimeType& RuntimeType,
 	FProperty* BoxProperty,
@@ -176,17 +177,24 @@ static void ConvertDynamicallyTypedValue(
 {
 	if (&RuntimeType != &DynamicallyTypedValue.GetType())
 	{
-		UE::FDynamicallyTypedValue Copy = DynamicallyTypedValue;
+		if (&DynamicallyTypedValue.GetType() == &UE::FDynamicallyTypedValue::NullType())
+		{
+			RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+			return false;
+		}
+		UE::FDynamicallyTypedValue Converted;
+		if (!Converted.TryInitializeFrom(RuntimeType, &DynamicallyTypedValue, UE::Verse::FRuntimeTypeDynamic::Get()))
+		{
+			RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+			return false;
+		}
 		if (BoxProperty && ::Verse::Stm::StmActive())
 		{
 			::Verse::Stm::StmSave(BoxProperty, &DynamicallyTypedValue, bBoxInLocalFrame);
 		}
-		DynamicallyTypedValue.InitializeAsType(RuntimeType);
-		RuntimeType.InitializeValueFrom(
-			DynamicallyTypedValue.GetDataPointer(),
-			Copy.GetDataPointer(),
-			static_cast<const UE::Verse::FRuntimeType&>(Copy.GetType()));
+		DynamicallyTypedValue = MoveTemp(Converted);
 	}
+	return true;
 }
 
 DEFINE_FUNCTION(UVerseDynamicallyTypedValueLibrary::execDataOfDynamicallyTypedValue)
@@ -212,16 +220,24 @@ DEFINE_FUNCTION(UVerseDynamicallyTypedValueLibrary::execDataOfDynamicallyTypedVa
 		uint8* ConvertedAddress = RESULT_PARAM ? static_cast<uint8*>(RESULT_PARAM) : ScratchAddress;
 		check(ConvertedAddress);
 		RuntimeType->DestroyValue(ConvertedAddress);
-		RuntimeType->InitializeValueFrom(
-			ConvertedAddress,
-			DynamicallyTypedValue.GetDataPointer(),
-			static_cast<const UE::Verse::FRuntimeType&>(DynamicallyTypedValue.GetType()));
+		if (!RuntimeType->TryInitializeValueFrom(ConvertedAddress, &DynamicallyTypedValue, UE::Verse::FRuntimeTypeDynamic::Get()))
+		{
+			Stack.MostRecentProperty = nullptr;
+			Stack.MostRecentPropertyAddress = nullptr;
+			RAISE_VERSE_RUNTIME_ERROR_CODE(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidConversion);
+			return;
+		}
 		Stack.MostRecentProperty = Property;
 		Stack.MostRecentPropertyAddress = ConvertedAddress;
 		return;
 	}
 
-	ConvertDynamicallyTypedValue(DynamicallyTypedValue, *RuntimeType, nullptr, false);
+	if (!ConvertDynamicallyTypedValue(DynamicallyTypedValue, *RuntimeType, nullptr, false))
+	{
+		Stack.MostRecentProperty = nullptr;
+		Stack.MostRecentPropertyAddress = nullptr;
+		return;
+	}
 
 	Stack.MostRecentProperty = Property;
 	Stack.MostRecentPropertyAddress = static_cast<uint8*>(DynamicallyTypedValue.GetDataPointer());
@@ -261,7 +277,12 @@ DEFINE_FUNCTION(UVerseDynamicallyTypedValueLibrary::execRefDataOfDynamicallyType
 	}
 
 	UE::FDynamicallyTypedValue& DynamicallyTypedValue = *reinterpret_cast<UE::FDynamicallyTypedValue*>(BoxReference->PropertyAddress);
-	ConvertDynamicallyTypedValue(DynamicallyTypedValue, *RuntimeType, BoxReference->Property, BoxReference->bInLocalFrame);
+	if (!ConvertDynamicallyTypedValue(DynamicallyTypedValue, *RuntimeType, BoxReference->Property, BoxReference->bInLocalFrame))
+	{
+		Stack.MostRecentProperty = nullptr;
+		Stack.MostRecentPropertyAddress = nullptr;
+		return;
+	}
 
 	Stack.MostRecentProperty = Property;
 	Stack.MostRecentPropertyAddress = static_cast<uint8*>(DynamicallyTypedValue.GetDataPointer());

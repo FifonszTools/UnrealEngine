@@ -16,6 +16,7 @@ UE::FDynamicallyTypedValueType& UE::FDynamicallyTypedValue::NullType()
 		virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override {}
 
 		virtual void InitializeValue(void* Data) const override {}
+		virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const UE::Verse::FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override { return false; }
 		virtual void InitializeValueFrom(void* DestData, const void* SourceData, const UE::Verse::FRuntimeType& SourceType) const override {}
 		virtual void InitializeValueFromCopy(void* DestData, const void* SourceData) const override {}
 		virtual void DestroyValue(void* Data) const override {}
