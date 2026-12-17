@@ -66,11 +66,30 @@ namespace Private
 				, "%hs: called from the destructor of a sparse element this storage is destroying", __FUNCTION__) \
 		}
 
+	/**
+	 * Fatal when the calling FSparseElementsStorage method was reached while a ForEachElement call on that storage is in progress.
+	 * The visit count is read relaxed: a call made from a visit's callable is ordered after the visit's increment by being on its thread,
+	 * and a call racing with a visit on another thread is caught only if it reads the count after that increment.
+	 * @param ReturnExpression the return statement to run instead when a test scope has made the failure recoverable
+	 */
+	#define UE_MASS_SPARSE_STORAGE_CHECK_NOT_VISITING(ReturnExpression) \
+		if (UNLIKELY(NumActiveVisits.load(std::memory_order_relaxed) != 0)) \
+		{ \
+			testableCheckfReturn(false, ReturnExpression \
+				, "%hs: called while a ForEachElement visit of this storage is in progress", __FUNCTION__) \
+		}
+
+	/** Both of the checks above, for the methods that make them before looking at what they were given. */
+	#define UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(ReturnExpression) \
+		UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(ReturnExpression) \
+		UE_MASS_SPARSE_STORAGE_CHECK_NOT_VISITING(ReturnExpression)
+
 	/** Marks the calling FSparseElementsStorage method's storage as running element destructors until the end of the enclosing scope. */
 	#define UE_MASS_SPARSE_STORAGE_SCOPED_ELEMENT_DESTRUCTION() \
 		TGuardValue<bool> ElementDestructionGuard(bDestroyingElements, true)
 #else
 	#define UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(ReturnExpression)
+	#define UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(ReturnExpression)
 	#define UE_MASS_SPARSE_STORAGE_SCOPED_ELEMENT_DESTRUCTION()
 #endif // DO_CHECK && !UE_BUILD_SHIPPING
 
@@ -378,7 +397,7 @@ void FSparseElementIterator::ReportStalePosition(const bool bChunkInPool)
 //-----------------------------------------------------------------------------
 void FSparseElementsStorage::Deinitialize()
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	testableEnsureMsgf(UE::Mass::Private::IsDestroyingSparseElement() == false
 		, "%hs: called from a sparse element's destructor, which must not destroy sparse element pools", __FUNCTION__);
 
@@ -388,7 +407,7 @@ void FSparseElementsStorage::Deinitialize()
 
 void FSparseElementsStorage::DropTypePools(const FMassElementBitSet& ElementTypes)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	testableEnsureMsgf(UE::Mass::Private::IsDestroyingSparseElement() == false
 		, "%hs: called from a sparse element's destructor, which must not destroy sparse element pools", __FUNCTION__);
 
@@ -435,9 +454,27 @@ FSparseElementsStorage::FTypePool* FSparseElementsStorage::GetTypePool(TNotNull<
 	return TypePools.IsValidIndex(TypeIndex) ? &TypePools[TypeIndex] : nullptr;
 }
 
+void FSparseElementsStorage::ForEachElement(TNotNull<const UScriptStruct*> ElementType
+	, TFunctionRef<void(FStructView /*Element*/, int32 /*EntityIndex*/)> Callable)
+{
+	const FTypePool* TypePool = GetTypePool(ElementType);
+	if (TypePool == nullptr || TypePool->GetNumElements() == 0)
+	{
+		return;
+	}
+
+	const FScopedElementVisit VisitScope(*this);
+	const UScriptStruct* PoolElementType = TypePool->Config.GetType();
+	const SIZE_T ElementSize = TypePool->Config.GetElementSize();
+	ScanPool(*TypePool, [&Callable, PoolElementType, ElementSize](uint8* const ChunkMemory, const uint32 ElementIndex, const int32 EntityIndex)
+		{
+			Callable(FStructView(PoolElementType, &ChunkMemory[ElementIndex * ElementSize]), EntityIndex);
+		});
+}
+
 FStructView FSparseElementsStorage::AddElementToEntity(FMassEntityHandle EntityHandle, TNotNull<const UScriptStruct*> ElementType)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return FStructView());
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return FStructView());
 	checkSlow(!UE::Mass::IsA<FMassTag>(ElementType));
 	const int32 TypeIndex = FMassElementBitSet::GetTypeIndex(ElementType);
 	FTypePool* TypePool = GetOrCreateTypePool(ElementType, TypeIndex);
@@ -446,7 +483,7 @@ FStructView FSparseElementsStorage::AddElementToEntity(FMassEntityHandle EntityH
 
 bool FSparseElementsStorage::RemoveElementFromEntity(FMassEntityHandle EntityHandle, TNotNull<const UScriptStruct*> ElementType)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return false);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return false);
 	FTypePool* TypePool = GetTypePool(ElementType);
 	UE_MASS_SPARSE_STORAGE_SCOPED_ELEMENT_DESTRUCTION();
 	return TypePool && TypePool->Remove(EntityHandle.Index);
@@ -481,7 +518,7 @@ void FSparseElementsStorage::BatchAddElementToEntities(TContainer InEntityHandle
 
 void FSparseElementsStorage::BatchAddElementToEntities(TArray<FMassEntityHandle>& InOutEntityHandles, TNotNull<const UScriptStruct*> ElementType, TArray<FStructView>* OutAddedElements)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	if (!ensureMsgf(UE::Mass::IsA<FMassElement>(ElementType) && !UE::Mass::IsA<FMassTag>(ElementType)
 		, TEXT("%hs: %s is not an element type"), __FUNCTION__, *ElementType->GetName()))
 	{
@@ -498,7 +535,7 @@ void FSparseElementsStorage::BatchAddElementToEntities(TArray<FMassEntityHandle>
 
 void FSparseElementsStorage::BatchAddElementToEntities(TArrayView<const FMassEntityHandle> InEntityHandles, TNotNull<const UScriptStruct*> ElementType, TArray<FStructView>* OutAddedElements)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	if (!ensureMsgf(UE::Mass::IsA<FMassElement>(ElementType) && !UE::Mass::IsA<FMassTag>(ElementType)
 		, TEXT("%hs: %s is not an element type"), __FUNCTION__, *ElementType->GetName()))
 	{
@@ -514,7 +551,7 @@ void FSparseElementsStorage::BatchAddElementToEntities(TArrayView<const FMassEnt
 
 void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const FMassEntityHandle> InEntityHandles, const FStructArrayView& FragmentPayload)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	checkf(InEntityHandles.Num() == FragmentPayload.Num(), TEXT("%hs: Payload size is expected to match number of entity handles"), __FUNCTION__);
 	const UScriptStruct* ElementType = FragmentPayload.GetScriptStruct();
 	CA_ASSUME(ElementType);
@@ -538,7 +575,7 @@ void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const
 
 void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const FMassEntityHandle> InEntityHandles, FStructArrayView&& FragmentPayload)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	checkf(InEntityHandles.Num() == FragmentPayload.Num(), TEXT("%hs: Payload size is expected to match number of entity handles"), __FUNCTION__);
 	const UScriptStruct* ElementType = FragmentPayload.GetScriptStruct();
 	CA_ASSUME(ElementType);
@@ -562,7 +599,7 @@ void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const
 
 void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const FMassEntityHandle> InEntityHandles, const FConstStructView FragmentInstance)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	check(FragmentInstance.IsValid());
 	const UScriptStruct* ElementType = FragmentInstance.GetScriptStruct();
 	CA_ASSUME(ElementType);
@@ -587,14 +624,14 @@ void FSparseElementsStorage::BatchAddElementInstancesToEntities(TArrayView<const
 int32 FSparseElementsStorage::BatchRemoveElementFromEntities(TArray<FMassEntityHandle>& InOutEntityHandles, TNotNull<const UScriptStruct*> ElementType)
 {
 	// tested here as well as in the overload below, so that a refused call leaves the caller's array unsorted
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return 0);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return 0);
 	SanitizeEntityHandleArray(InOutEntityHandles);
 	return BatchRemoveElementFromEntities(MakeArrayView(InOutEntityHandles), ElementType);
 }
 
 int32 FSparseElementsStorage::BatchRemoveElementFromEntities(TArrayView<const FMassEntityHandle> InEntityHandles, TNotNull<const UScriptStruct*> ElementType)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return 0);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return 0);
 	if (InEntityHandles.IsEmpty())
 	{
 		return 0;
@@ -637,6 +674,21 @@ FConstStructView FSparseElementsStorage::GetElementDataForEntity(const FMassEnti
 void FSparseElementsStorage::RemoveEntity(FMassEntityHandle EntityHandle, const FMassElementBitSet& Elements)
 {
 	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+#if DO_CHECK && !UE_BUILD_SHIPPING
+	// entity destruction makes this call for entities that hold no element, so a visit refuses only a call that has one to remove
+	if (UNLIKELY(NumActiveVisits.load(std::memory_order_relaxed) != 0))
+	{
+		bool bHoldsElement = false;
+		for (FMassElementBitSet::FIndexIterator It = Elements.GetIndexIterator(); It && !bHoldsElement; ++It)
+		{
+			bHoldsElement = TypePools.IsValidIndex(*It) && TypePools[*It].Get(EntityHandle.Index).IsValid();
+		}
+		if (bHoldsElement)
+		{
+			UE_MASS_SPARSE_STORAGE_CHECK_NOT_VISITING(return);
+		}
+	}
+#endif // DO_CHECK && !UE_BUILD_SHIPPING
 	UE_MASS_SPARSE_STORAGE_SCOPED_ELEMENT_DESTRUCTION();
 	for (FMassElementBitSet::FIndexIterator It = Elements.GetIndexIterator(); It; ++It)
 	{
@@ -649,7 +701,7 @@ void FSparseElementsStorage::RemoveEntity(FMassEntityHandle EntityHandle, const 
 
 void FSparseElementsStorage::ConfigureType(TNotNull<const UScriptStruct*> ElementType, FTypeConfig& Config)
 {
-	UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS(return);
+	UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED(return);
 	testableEnsureMsgf(UE::Mass::Private::IsDestroyingSparseElement() == false
 		, "%hs: called from a sparse element's destructor, which must not configure sparse element types", __FUNCTION__);
 
@@ -697,6 +749,8 @@ FSparseElementsStorage::FDebugPoolLayout FSparseElementsStorage::DebugGetPoolLay
 #endif // WITH_MASSENTITY_DEBUG
 
 #undef UE_MASS_SPARSE_STORAGE_CHECK_NOT_DESTROYING_ELEMENTS
+#undef UE_MASS_SPARSE_STORAGE_CHECK_NOT_VISITING
+#undef UE_MASS_SPARSE_STORAGE_CHECK_MUTATION_ALLOWED
 #undef UE_MASS_SPARSE_STORAGE_SCOPED_ELEMENT_DESTRUCTION
 
 } // namespace UE::Mass

@@ -1585,6 +1585,62 @@ public:
 		return SparseElementsStorage.CreateElementIterator(T::StaticStruct());
 	}
 
+	/**
+	 * Calls Callable for every instance of the sparse fragment type T this manager stores, in ascending entity index order.
+	 * Callable must not add or remove sparse fragments of any type on this manager, nor destroy an entity that holds one,
+	 * directly or by flushing commands: the walk holds pointers into sparse element storage that those can relocate or free.
+	 * Where DO_CHECK is enabled outside Shipping builds such a call is fatal once it reaches that storage,
+	 * unless a test scope outside Test builds makes it recoverable;
+	 * elsewhere it is not detected and the walk can go on to read relocated or freed memory.
+	 * The reference-returning AddSparseElementToEntity<T> stays fatal under such a test scope, since the refused add gives it no element to return.
+	 * A removal reaches the storage, whether or not the entity holds the fragment, once its archetype chunk has sparse bookkeeping:
+	 * one of the chunk's entities has held a sparse element or tag, or an entity has moved in from a chunk that had the bookkeeping.
+	 * Destroying an entity that holds no sparse fragment through DestroyEntity is allowed, whatever the other entities of its archetype chunk hold.
+	 * BatchDestroyEntities and BatchDestroyEntityChunks are not allowed: when a destroy observer runs they flush the deferred commands,
+	 * the ones Callable deferred included, before they return.
+	 * Adding and removing sparse tags is allowed as well: tags are not kept in that storage.
+	 * Deferring the change to a command buffer that is flushed once this call has returned is allowed, as is writing to the elements.
+	 * Any call Callable makes that flushes the deferred commands runs them inside the walk.
+	 * Use CreateSparseElementsIterator to remove elements while walking them.
+	 * The call bypasses the sparse element access a processor declares, as CreateSparseElementsIterator does,
+	 * so nothing keeps it apart from processors that write the same elements on other threads.
+	 * A call made from a sparse fragment's destructor while the manager is being deinitialized can read storage that is already destroyed.
+	 * See UE::Mass::FSparseElementsStorage::ForEachElement for the exact guarantees.
+	 * @param Callable invoked once per element, as (T&) or as (T&, int32 EntityIndex); CreateEntityIndexHandle turns the index into a handle
+	 */
+	template<UE::Mass::CSparse T, UE::Mass::CSparseElementVisitor<T> TCallable>
+	requires UE::Mass::CFragment<T>
+	void ForEachSparseElement(TCallable&& Callable)
+	{
+		SparseElementsStorage.ForEachElement<T>(Forward<TCallable>(Callable));
+	}
+
+	/**
+	 * Const flavor of the above, with the same contract.
+	 * @param Callable invoked once per element, as (const T&) or as (const T&, int32 EntityIndex)
+	 */
+	template<UE::Mass::CSparse T, UE::Mass::CSparseElementVisitor<const T> TCallable>
+	requires UE::Mass::CFragment<T>
+	void ForEachSparseElement(TCallable&& Callable) const
+	{
+		SparseElementsStorage.ForEachElement<T>(Forward<TCallable>(Callable));
+	}
+
+	/**
+	 * Runtime-typed flavor of the above, with the same contract.
+	 * Makes one indirect call per element, so prefer the typed flavor where the type is known at compile time.
+	 * @param ElementType the type to visit; anything but a sparse fragment type visits nothing, as sparse tags hold no data
+	 * @param Callable invoked once per element with a view of it and its entity index
+	 */
+	void ForEachSparseElement(TNotNull<const UScriptStruct*> ElementType
+		, TFunctionRef<void(FStructView /*Element*/, int32 /*EntityIndex*/)> Callable)
+	{
+		if (UE::Mass::IsA<FMassSparseFragment>(ElementType))
+		{
+			SparseElementsStorage.ForEachElement(ElementType, Callable);
+		}
+	}
+
 	//-----------------------------------------------------------------------------
 	// Relations
 	//-----------------------------------------------------------------------------

@@ -39,6 +39,7 @@
 // - an iterator step goes to the lowest entity index past the iterator's position that has an element, whenever that element was added,
 //   and exhausts the iterator when there is none; an exhausted iterator stays exhausted
 // - an iterator is valid while it is not exhausted and the pool has a chunk at its position
+// - ForEachElement calls once for each element of the type, in the order of the entity indices, with that entity index and the element's address
 //
 // Pinned as current behaviour, not contract:
 // - a configuration raises the elements per chunk to 32
@@ -57,6 +58,7 @@
 // the state a moved payload is left in, the count and the getters during destructors run by a pool drop or a deinitialization,
 // calls into the storage from an element's destructor other than the count and the getters, configuring a type whose pool has chunks,
 // pool creation, configuration and drops while an iterator exists, element views of an iterator position that has no element,
+// calls into the storage from a ForEachElement callable,
 // access from several threads,
 // a storage that frees a parked chunk and gets the same block back from the allocator, which the address comparison cannot tell from reuse.
 //
@@ -234,6 +236,8 @@ enum class ESparseStorageModelVariant : uint8
 	PoolDropSkipsDestructors,
 	/** Known-bad: deinitializing the storage runs no destructor. */
 	DeinitializeSkipsDestructors,
+	/** Known-bad: ForEachElement leaves out the element with the lowest entity index of every chunk. */
+	BulkVisitSkipsFirstElementOfChunk,
 	MAX
 };
 
@@ -277,6 +281,8 @@ constexpr FKnownBadVariant KnownBadVariants[] = {
 	{ ESparseStorageModelVariant::PoolDropSkipsDestructors, TEXT("whose pool drop runs no destructor"), TEXT("destructor calls, got") },
 	{ ESparseStorageModelVariant::DeinitializeSkipsDestructors, TEXT("whose deinitialization runs no destructor")
 		, TEXT("destructor calls, got") },
+	{ ESparseStorageModelVariant::BulkVisitSkipsFirstElementOfChunk, TEXT("whose ForEachElement skips the first element of every chunk")
+		, TEXT("ForEachElement to call next for entity index") },
 };
 constexpr bool AreKnownBadVariantsInEnumOrder()
 {
@@ -374,6 +380,8 @@ struct FSparseStorageModel
 		int32 NumOverAlignedChunksAllocated = 0;
 		/** Comparisons of the alignment chunks were allocated with made while the over-aligned type has chunks. */
 		int32 NumAlignmentComparisonsOfOverAlignedChunks = 0;
+		/** ForEachElement calls compared for a type whose elements are in more than one chunk. */
+		int32 NumBulkVisitsOfSeveralChunksCompared = 0;
 		int32 MaxAllocatedChunksOfPool = 0;
 	};
 
@@ -673,6 +681,8 @@ constexpr FPerSeedCoverageCheck PerSeedCoverageChecks[] = {
 		, [](const FSparseStorageRunResult& Result) { return Result.Coverage.NumOverAlignedChunksAllocated > 0; } },
 	{ TEXT("compares the alignment the chunks of the over-aligned type were allocated with")
 		, [](const FSparseStorageRunResult& Result) { return Result.Coverage.NumAlignmentComparisonsOfOverAlignedChunks > 0; } },
+	{ TEXT("compares the ForEachElement calls of a type whose elements are in several chunks")
+		, [](const FSparseStorageRunResult& Result) { return Result.Coverage.NumBulkVisitsOfSeveralChunksCompared > 0; } },
 	{ TEXT("spreads the elements of a type over more chunks than the default chunk size gives")
 		, [](const FSparseStorageRunResult& Result) { return Result.Coverage.MaxAllocatedChunksOfPool >= 6; } },
 };
@@ -1541,11 +1551,129 @@ private:
 			}
 		}
 
+		// returns at the first type that fails: Fail keeps only the first mismatch, so comparing the other types would report nothing
+		for (int32 ElementIndex = 0; ElementIndex < NumElementTypes; ++ElementIndex)
+		{
+			if (!CompareBulkVisits(static_cast<EElement>(ElementIndex)))
+			{
+				return;
+			}
+		}
+
 		if (NumHookDestructions != Model.NumHookDestructions)
 		{
 			Fail(EElement::DestructorHook, INDEX_NONE, FString::Printf(TEXT("expected %d destructor calls, got %d"), Model.NumHookDestructions
 				, NumHookDestructions));
 		}
+	}
+
+	/** One call ForEachElement made. */
+	struct FBulkVisitCall
+	{
+		int32 EntityIndex = INDEX_NONE;
+		const void* Address = nullptr;
+	};
+
+	template<typename TFragment>
+	void CollectTypedBulkVisitCalls(TArray<FBulkVisitCall>& OutMutableCalls, TArray<FBulkVisitCall>& OutConstCalls)
+	{
+		Storage.ForEachElement<TFragment>([&OutMutableCalls](TFragment& Fragment, const int32 EntityIndex)
+		{
+			OutMutableCalls.Add({ EntityIndex, &Fragment });
+		});
+		GetConstStorage().ForEachElement<TFragment>([&OutConstCalls](const TFragment& Fragment, const int32 EntityIndex)
+		{
+			OutConstCalls.Add({ EntityIndex, &Fragment });
+		});
+	}
+
+	/**
+	 * Made between two steps only: the model has no rule for a ForEachElement call that overlaps a change of the storage.
+	 * @return whether every flavor of ForEachElement calls for the elements the model has, in the order of their entity indices, and no others.
+	 */
+	bool CompareBulkVisits(const EElement Element)
+	{
+		const TNotNull<const UScriptStruct*> Struct = GetStruct(Element);
+		const FSparseStorageModel::FPool& Pool = Model.GetPool(Element);
+		if (Pool.Chunks.Num() > 1)
+		{
+			++Model.Coverage.NumBulkVisitsOfSeveralChunksCompared;
+		}
+
+		TArray<int32> ExpectedEntityIndices;
+		int32 PreviousChunkIndex = INDEX_NONE;
+		for (int32 EntityIndex = Model.FindNext(Element, INDEX_NONE); EntityIndex != INDEX_NONE; EntityIndex = Model.FindNext(Element, EntityIndex))
+		{
+			const int32 ChunkIndex = EntityIndex / Pool.ElementsPerChunk;
+			const bool bFirstOfChunk = ChunkIndex != PreviousChunkIndex;
+			PreviousChunkIndex = ChunkIndex;
+			if (!bFirstOfChunk || Model.Variant != ESparseStorageModelVariant::BulkVisitSkipsFirstElementOfChunk)
+			{
+				ExpectedEntityIndices.Add(EntityIndex);
+			}
+		}
+
+		// the ForEachElement overloads, with the two typed ones first so that a type they do not take starts past them
+		constexpr int32 TypedFlavor = 0;
+		constexpr int32 ConstFlavor = 1;
+		constexpr int32 RuntimeTypedFlavor = 2;
+		constexpr int32 NumFlavors = 3;
+		const TCHAR* FlavorNames[NumFlavors] = {};
+		FlavorNames[TypedFlavor] = TEXT("typed");
+		FlavorNames[ConstFlavor] = TEXT("const");
+		FlavorNames[RuntimeTypedFlavor] = TEXT("runtime-typed");
+		TArray<FBulkVisitCall> CallsOfFlavor[NumFlavors];
+		TArray<FBulkVisitCall>& TypedCalls = CallsOfFlavor[TypedFlavor];
+		TArray<FBulkVisitCall>& ConstCalls = CallsOfFlavor[ConstFlavor];
+		switch (Element)
+		{
+		case EElement::Int: CollectTypedBulkVisitCalls<FTestFragment_SparseInt>(TypedCalls, ConstCalls); break;
+		case EElement::NonZeroInt: CollectTypedBulkVisitCalls<FTestFragment_SparseIntNonZeroDefault>(TypedCalls, ConstCalls); break;
+		case EElement::OverAligned: CollectTypedBulkVisitCalls<FTestFragment_SparseOverAligned>(TypedCalls, ConstCalls); break;
+		// its destructor keeps the type out of CFragment, which the typed overloads require
+		case EElement::DestructorHook: break;
+		default: checkNoEntry(); break;
+		}
+		const int32 FirstFlavorIndex = Element == EElement::DestructorHook ? RuntimeTypedFlavor : TypedFlavor;
+		int32 NumViewsOfOtherType = 0;
+		Storage.ForEachElement(Struct, [&RuntimeTypedCalls = CallsOfFlavor[RuntimeTypedFlavor], &NumViewsOfOtherType, Struct]
+			(const FStructView View, const int32 EntityIndex)
+		{
+			RuntimeTypedCalls.Add({ EntityIndex, View.GetMemory() });
+			NumViewsOfOtherType += View.GetScriptStruct() == Struct ? 0 : 1;
+		});
+		if (NumViewsOfOtherType != 0)
+		{
+			Fail(Element, INDEX_NONE, FString::Printf(TEXT("the runtime-typed ForEachElement handed out %d views of another type")
+				, NumViewsOfOtherType));
+			return false;
+		}
+
+		// returns at the first mismatch: Fail keeps only the first one, and the address check needs a call that matched its entity index
+		for (int32 FlavorIndex = FirstFlavorIndex; FlavorIndex < NumFlavors; ++FlavorIndex)
+		{
+			const TArray<FBulkVisitCall>& Calls = CallsOfFlavor[FlavorIndex];
+			for (int32 CallIndex = 0; CallIndex < FMath::Max(Calls.Num(), ExpectedEntityIndices.Num()); ++CallIndex)
+			{
+				const int32 ExpectedEntityIndex = ExpectedEntityIndices.IsValidIndex(CallIndex) ? ExpectedEntityIndices[CallIndex] : INDEX_NONE;
+				const int32 EntityIndex = Calls.IsValidIndex(CallIndex) ? Calls[CallIndex].EntityIndex : INDEX_NONE;
+				// a call that reports INDEX_NONE is told from no call by the number of calls
+				if (EntityIndex != ExpectedEntityIndex || Calls.IsValidIndex(CallIndex) != ExpectedEntityIndices.IsValidIndex(CallIndex))
+				{
+					Fail(Element, ExpectedEntityIndex, FString::Printf(
+						TEXT("expected the %s ForEachElement to call next for entity index %d, got %d, -1 is no further call; %d calls, %d elements")
+						, FlavorNames[FlavorIndex], ExpectedEntityIndex, EntityIndex, Calls.Num(), ExpectedEntityIndices.Num()));
+					return false;
+				}
+				if (Calls[CallIndex].Address != GetConstStorage().GetElementDataForEntity(MakeHandle(EntityIndex), Struct).GetMemory())
+				{
+					Fail(Element, EntityIndex, FString::Printf(TEXT("the %s ForEachElement does not hand out the element of the entity index")
+						, FlavorNames[FlavorIndex]));
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 
 	void Fail(const EElement Element, const int32 EntityIndex, const FString& Description)

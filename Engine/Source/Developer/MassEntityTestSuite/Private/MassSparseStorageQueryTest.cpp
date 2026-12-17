@@ -5,8 +5,11 @@
 #include "HAL/IConsoleManager.h"
 #include "StructUtils/SharedStruct.h"
 #include "UObject/Class.h"
+#include "Mass/Commands.h"
 #include "Mass/EntityManager.h"
 #include "Mass/EntityElementTypes.h"
+#include "Mass/ExecutionContext.h"
+#include "Mass/ObserverManager.h"
 #include "Mass/SparseElementsStorage.h"
 #include "MassEntityTestTypes.h"
 
@@ -39,6 +42,52 @@ namespace UE::Mass::Test::SparseStorage
 		static FMassEntityHandle MakeIndexHandle(const int32 Index)
 		{
 			return FMassEntityHandle(Index, /*InSerialNumber=*/1);
+		}
+
+		/** The part of the storage's report of a call made during a ForEachElement visit that the tests expecting one match on. */
+		static constexpr const TCHAR* VisitRefusalText = TEXT("called while a ForEachElement visit of this storage is in progress");
+
+		/** The default chunk size and one other, which changes how an entity index is put together from a chunk index. */
+		static constexpr int32 MultiWordChunkSizes[] = { 128, 32 };
+
+		/** What a visit of the elements AddMultiWordChunkElements stored has to report, in the order it has to report it. */
+		struct FMultiWordChunkElements
+		{
+			TArray<int32> ExpectedIndices;
+			TArray<int32> ExpectedValues;
+			/** The chunk size FTypeConfig::SetElementsPerChunk settled on for the requested one. */
+			int32 ElementsPerChunkUsed = 0;
+		};
+
+		/**
+		 * Configures Storage's pool of FTestFragment_SparseInt for ElementsPerChunk and fills it with elements on both sides of every 32-index
+		 * boundary up to 128, one at 255 and one in chunk 40, so that the chunk indices between hold no chunk.
+		 * The elements are added in descending entity index order, so that the order of a visit is not the order of the adds.
+		 * @param Storage a storage with no pool of FTestFragment_SparseInt yet
+		 * @return the entity indices and values stored, in ascending entity index order
+		 */
+		static FMultiWordChunkElements AddMultiWordChunkElements(FSparseElementsStorage& Storage, const int32 ElementsPerChunk)
+		{
+			constexpr int32 ValueOffset = 1000;
+			constexpr int32 IndexOfFarChunk = 40;
+			const int32 Indices[] = { 0, 31, 32, 63, 64, 95, 96, 127, 128, 255, IndexOfFarChunk * ElementsPerChunk + 3 };
+			const UScriptStruct* ElementType = FTestFragment_SparseInt::StaticStruct();
+
+			FMultiWordChunkElements Elements;
+			Elements.ExpectedIndices.Append(Indices, UE_ARRAY_COUNT(Indices));
+			for (const int32 Index : Indices)
+			{
+				Elements.ExpectedValues.Add(Index + ValueOffset);
+			}
+
+			FSparseElementsStorage::FTypeConfig Config(ElementType);
+			Elements.ElementsPerChunkUsed = static_cast<int32>(Config.SetElementsPerChunk(ElementsPerChunk));
+			Storage.ConfigureType(ElementType, Config);
+			for (int32 Slot = UE_ARRAY_COUNT(Indices) - 1; Slot >= 0; --Slot)
+			{
+				Storage.AddElementToEntity<FTestFragment_SparseInt>(MakeIndexHandle(Indices[Slot])).Value = Indices[Slot] + ValueOffset;
+			}
+			return Elements;
 		}
 	};
 
@@ -690,6 +739,524 @@ namespace UE::Mass::Test::SparseStorage
 	};
 	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_DestructorReentryRefusedByEveryMutator
 		, "System.Mass.Sparse.Storage.DestructorReentryRefusedByEveryMutator");
+
+	/**
+	 * The storage methods that add or remove elements, configure a type or drop pools report and refuse a call made from a ForEachElement callable,
+	 * and accept an add and a removal once the visit has returned.
+	 * The visit making those calls goes through the mutable typed overload; the const and the runtime-typed overload are each shown refusing one add.
+	 * BatchAddElementToEntities and BatchRemoveElementFromEntities are left out: MassCore does not export them.
+	 * BulkVisitMutationIsRefusedInBatchCalls covers their array view overloads where WITH_MASSENTITY_DEBUG is enabled.
+	 * Each call targets its own entity index or type, so that one going through shows up in what the storage holds afterwards.
+	 * Deinitialize is the exception: one going through destroys the pool being walked,
+	 * so a regression of its refusal can crash before being reported.
+	 * It is the last call the callable makes, so that the refusals before it are still observed.
+	 */
+	struct FSparseElements_Storage_BulkVisitMutationIsRefused : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+			const UScriptStruct* FloatType = FTestFragment_SparseFloat::StaticStruct();
+			FMassElementBitSet IntTypeBits;
+			IntTypeBits.Add(IntType);
+
+			// the indices of the elements the callable tries to remove, one per removing method, and to add, one per adding method
+			constexpr int32 StoredIndices[] = { 1, 4 };
+			// 20 and 21 are the adds tried from the const and from the runtime-typed visit
+			constexpr int32 RefusedIndices[] = { 10, 13, 14, 15, 20, 21 };
+			// two elements, so that the second call shows the walk going on after the refused calls of the first
+			constexpr int32 NumVisitedElements = 2;
+
+			FSparseElementsStorage Storage;
+			for (int32 Index = 0; Index < NumVisitedElements; ++Index)
+			{
+				(void)Storage.AddElementToEntity(MakeIndexHandle(Index), VisitedType);
+			}
+			for (const int32 Index : StoredIndices)
+			{
+				(void)Storage.AddElementToEntity(MakeIndexHandle(Index), IntType);
+			}
+			// an empty pool of the type the callable tries to configure: a configuration that went through would then rebuild that pool in place,
+			// where creating one could relocate the pool being walked
+			FSparseElementsStorage::FTypeConfig DefaultFloatConfig(FloatType);
+			Storage.ConfigureType(FloatType, DefaultFloatConfig);
+
+			int32 NumCalls = 0;
+			{
+				// 9 from the calls this visit's callable makes, and one each from the const and the runtime-typed visit further down
+				// the total is declared here since declaring the same text again replaces the earlier count
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 11);
+
+				Storage.ForEachElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Storage, &NumCalls, &IntTypeBits, IntType, FloatType](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumCalls;
+					if (NumCalls > 1)
+					{
+						return;
+					}
+
+					Storage.RemoveElementFromEntity(MakeIndexHandle(1), IntType);
+					Storage.RemoveEntity(MakeIndexHandle(4), IntTypeBits);
+
+					(void)Storage.AddElementToEntity(MakeIndexHandle(10), IntType);
+
+					TArray<FTestFragment_SparseInt> Payload;
+					Payload.AddDefaulted(1);
+					const FStructArrayView PayloadView(Payload);
+					const FMassEntityHandle CopiedHandle = MakeIndexHandle(13);
+					Storage.BatchAddElementInstancesToEntities(MakeArrayView(&CopiedHandle, 1), PayloadView);
+					const FMassEntityHandle MovedHandle = MakeIndexHandle(14);
+					Storage.BatchAddElementInstancesToEntities(MakeArrayView(&MovedHandle, 1), FStructArrayView(Payload));
+					const FMassEntityHandle InstancedHandle = MakeIndexHandle(15);
+					Storage.BatchAddElementInstancesToEntities(MakeArrayView(&InstancedHandle, 1), FConstStructView::Make(Payload[0]));
+
+					// the smallest chunk size FTypeConfig accepts, which the float added below would show by landing in the pool's second chunk
+					FSparseElementsStorage::FTypeConfig Config(FloatType);
+					Config.SetElementsPerChunk(32);
+					Storage.ConfigureType(FloatType, Config);
+
+					Storage.DropTypePools(IntTypeBits);
+					Storage.Deinitialize();
+				});
+			}
+			AITEST_EQUAL(TEXT("The walk went on to the second element after the refused calls"), NumCalls, NumVisitedElements);
+			AITEST_EQUAL(TEXT("The refused deinitialization left the visited elements stored")
+				, static_cast<int32>(Storage.GetNumElementsOfType(VisitedType)), NumVisitedElements);
+
+			const FSparseElementsStorage& ConstStorage = Storage;
+
+			// the const and the runtime-typed overload each construct their own FScopedElementVisit, so each is shown refusing one add of its own
+			int32 NumConstVisitCalls = 0;
+			{
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				ConstStorage.ForEachElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Storage, &NumConstVisitCalls, IntType](const FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumConstVisitCalls;
+					if (NumConstVisitCalls == 1)
+					{
+						(void)Storage.AddElementToEntity(MakeIndexHandle(20), IntType);
+					}
+				});
+			}
+			AITEST_EQUAL(TEXT("The const visit called once per visited element"), NumConstVisitCalls, NumVisitedElements);
+
+			int32 NumRuntimeTypedVisitCalls = 0;
+			{
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				Storage.ForEachElement(VisitedType, [&Storage, &NumRuntimeTypedVisitCalls, IntType](FStructView, int32)
+				{
+					++NumRuntimeTypedVisitCalls;
+					if (NumRuntimeTypedVisitCalls == 1)
+					{
+						(void)Storage.AddElementToEntity(MakeIndexHandle(21), IntType);
+					}
+				});
+			}
+			AITEST_EQUAL(TEXT("The runtime-typed visit called once per visited element"), NumRuntimeTypedVisitCalls, NumVisitedElements);
+
+			for (const int32 Index : StoredIndices)
+			{
+				AITEST_TRUE(TEXT("An element the callable tried to remove, or to destroy along with its pool, is still stored")
+					, ConstStorage.GetElementDataForEntity(MakeIndexHandle(Index), IntType).IsValid());
+			}
+			for (const int32 Index : RefusedIndices)
+			{
+				AITEST_FALSE(TEXT("An element the callable tried to add is not stored")
+					, ConstStorage.GetElementDataForEntity(MakeIndexHandle(Index), IntType).IsValid());
+			}
+			AITEST_EQUAL(TEXT("The refused calls left the element count alone")
+				, static_cast<int32>(Storage.GetNumElementsOfType(IntType)), static_cast<int32>(UE_ARRAY_COUNT(StoredIndices)));
+
+#if WITH_MASSENTITY_DEBUG
+			// index 40 is in the first chunk at the default chunk size and in the second at the size the callable tried to configure
+			(void)Storage.AddElementToEntity(MakeIndexHandle(40), FloatType);
+			AITEST_EQUAL(TEXT("The configuration made from the callable was refused, so the type's pool has the default chunk size")
+				, Storage.DebugGetPoolLayout(FloatType).NumChunks, 1);
+#endif // WITH_MASSENTITY_DEBUG
+
+			bool bAddAcceptedAfterVisit = false;
+			bool bRemovalAcceptedAfterVisit = false;
+			{
+				// a call still refused is then a logged error past the count expected above, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				bAddAcceptedAfterVisit = Storage.AddElementToEntity(MakeIndexHandle(RefusedIndices[0]), IntType).IsValid();
+				bRemovalAcceptedAfterVisit = Storage.RemoveElementFromEntity(MakeIndexHandle(StoredIndices[0]), IntType);
+			}
+			AITEST_TRUE(TEXT("An add made once the visit has returned is accepted"), bAddAcceptedAfterVisit);
+			AITEST_TRUE(TEXT("A removal made once the visit has returned is accepted"), bRemovalAcceptedAfterVisit);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitMutationIsRefused, "System.Mass.Sparse.Storage.BulkVisitMutationIsRefused");
+
+#if WITH_MASSENTITY_DEBUG
+	/**
+	 * The batch counterpart of BulkVisitMutationIsRefused, for the array view overloads of the storage's batch add and batch removal.
+	 * MassCore does not export them, so the callable makes the calls through the entity manager and the storage visited is the manager's.
+	 * Reaching the manager's storage takes DebugGetSparseElementsStorage, so the test exists only where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitMutationIsRefusedInBatchCalls : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+
+			// the first entity hosts the visited element, the second the element the callable tries to remove, the third the one it tries to add
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+			EntityManager->BatchAddElementToEntities(MakeArrayView(Entities).Left(1), VisitedType);
+			EntityManager->BatchAddElementToEntities(MakeArrayView(Entities).Mid(1, 1), IntType);
+			FMassEntityManager& Manager = *EntityManager;
+			FSparseElementsStorage& Storage = Manager.DebugGetSparseElementsStorage();
+
+			int32 NumCalls = 0;
+			{
+				// the batch removal and the batch add made from the callable
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 2);
+				Manager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Manager, &Entities, &NumCalls, IntType](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumCalls;
+					Manager.BatchRemoveElementFromEntities(MakeArrayView(Entities).Mid(1, 1), IntType);
+					Manager.BatchAddElementToEntities(MakeArrayView(Entities).Mid(2, 1), IntType);
+				});
+			}
+			const bool bRemovedElementStored = Storage.GetElementDataForEntity(Entities[1], IntType).IsValid();
+			const bool bAddedElementStored = Storage.GetElementDataForEntity(Entities[2], IntType).IsValid();
+			// the manager took the element off the second entity and recorded it on the third before its storage refused the calls,
+			// so the storage's element of the second entity and the manager's record on the third are dropped separately
+			bool bLeftoverRemoved = false;
+			{
+				// a call still refused is then a logged error past the count expected above, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				bLeftoverRemoved = Storage.RemoveElementFromEntity(Entities[1], IntType);
+				Manager.RemoveElementFromEntity(Entities[2], IntType);
+			}
+
+			AITEST_EQUAL(TEXT("The visit called once"), NumCalls, 1);
+			AITEST_TRUE(TEXT("The element the callable tried to batch-remove is still stored"), bRemovedElementStored);
+			AITEST_FALSE(TEXT("The element the callable tried to batch-add is not stored"), bAddedElementStored);
+			AITEST_TRUE(TEXT("A removal made once the visit has returned is accepted"), bLeftoverRemoved);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitMutationIsRefusedInBatchCalls
+		, "System.Mass.Sparse.Storage.BulkVisitMutationIsRefusedInBatchCalls");
+
+	/**
+	 * A visit made through the const or the runtime-typed FMassEntityManager::ForEachSparseElement refuses an add to the manager's storage.
+	 * BulkVisitMutationIsRefusedInBatchCalls covers the mutable typed overload.
+	 * The callable makes the add on the storage itself, so that a refused one leaves the manager with nothing to take back.
+	 * Reaching the manager's storage takes DebugGetSparseElementsStorage, so the test exists only where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitMutationIsRefusedThroughEntityManager : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+
+			// the first entity hosts the visited element, the second and the third the adds tried from the const and the runtime-typed visit
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+			EntityManager->BatchAddElementToEntities(MakeArrayView(Entities).Left(1), VisitedType);
+			// an existing pool of the added type keeps an add that goes through from relocating the pool being walked
+			EntityManager->BatchAddElementToEntities(MakeArrayView(Entities).Left(1), IntType);
+			FMassEntityManager& Manager = *EntityManager;
+			const FMassEntityManager& ConstManager = Manager;
+			FSparseElementsStorage& Storage = Manager.DebugGetSparseElementsStorage();
+
+			int32 NumConstVisitCalls = 0;
+			int32 NumRuntimeTypedVisitCalls = 0;
+			{
+				// one add from each visit's callable
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 2);
+				ConstManager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Storage, &Entities, &NumConstVisitCalls, IntType](const FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumConstVisitCalls;
+					(void)Storage.AddElementToEntity(Entities[1], IntType);
+				});
+				Manager.ForEachSparseElement(VisitedType, [&Storage, &Entities, &NumRuntimeTypedVisitCalls, IntType](FStructView, int32)
+				{
+					++NumRuntimeTypedVisitCalls;
+					(void)Storage.AddElementToEntity(Entities[2], IntType);
+				});
+			}
+			const bool bConstVisitAddStored = Storage.GetElementDataForEntity(Entities[1], IntType).IsValid();
+			const bool bRuntimeTypedVisitAddStored = Storage.GetElementDataForEntity(Entities[2], IntType).IsValid();
+			// an add that went through left the storage an element the manager has no record of, dropped here before anything can return early
+			{
+				// a call still refused is then a logged error past the count expected above, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				Storage.RemoveElementFromEntity(Entities[1], IntType);
+				Storage.RemoveElementFromEntity(Entities[2], IntType);
+			}
+
+			AITEST_EQUAL(TEXT("The const visit called once"), NumConstVisitCalls, 1);
+			AITEST_FALSE(TEXT("The element the const visit's callable tried to add is not stored"), bConstVisitAddStored);
+			AITEST_EQUAL(TEXT("The runtime-typed visit called once"), NumRuntimeTypedVisitCalls, 1);
+			AITEST_FALSE(TEXT("The element the runtime-typed visit's callable tried to add is not stored"), bRuntimeTypedVisitAddStored);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitMutationIsRefusedThroughEntityManager
+		, "System.Mass.Sparse.Storage.BulkVisitMutationIsRefusedThroughEntityManager");
+
+	/**
+	 * Destroying an entity from a FMassEntityManager::ForEachSparseElement callable is reported only if the entity holds a sparse fragment,
+	 * which the storage then refuses to remove; the manager destroys the entity either way.
+	 * The entities are created in one batch of one archetype, so that they share a chunk with the entities that hold sparse elements,
+	 * which is what makes the destruction of each of them reach the storage.
+	 * An entity that holds no sparse element and one that holds a sparse tag only are destroyed without a report:
+	 * one made for either of them is an error the test does not expect.
+	 * Reaching the manager's storage takes DebugGetSparseElementsStorage, so the test exists only where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitEntityDestruction : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+
+			// the slots of Entities: the entity that hosts the visited element, the ones destroyed without a report,
+			// and the one that holds a sparse fragment when it is destroyed
+			constexpr int32 VisitedSlot = 0;
+			constexpr int32 PlainSlot = 1;
+			constexpr int32 TagOnlySlot = 2;
+			constexpr int32 FragmentHolderSlot = 3;
+			constexpr int32 NumSlots = FragmentHolderSlot + 1;
+
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(IntsArchetype, NumSlots, Entities);
+			FMassEntityManager& Manager = *EntityManager;
+			AITEST_TRUE(TEXT("One chunk of the archetype takes every entity of the test")
+				, Manager.DebugGetArchetypeEntitiesCountPerChunk(IntsArchetype) >= NumSlots);
+			Manager.AddElementToEntity(Entities[VisitedSlot], VisitedType);
+			Manager.AddElementToEntity(Entities[TagOnlySlot], FTestTag_SparseA::StaticStruct());
+			Manager.AddElementToEntity(Entities[FragmentHolderSlot], IntType);
+			FSparseElementsStorage& Storage = Manager.DebugGetSparseElementsStorage();
+
+			int32 NumAcceptingVisitCalls = 0;
+			{
+				// a destruction refused here is a logged error the test does not expect, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				Manager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Manager, &Entities, &NumAcceptingVisitCalls](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumAcceptingVisitCalls;
+					Manager.DestroyEntity(Entities[PlainSlot]);
+					Manager.DestroyEntity(Entities[TagOnlySlot]);
+				});
+			}
+			AITEST_EQUAL(TEXT("The visit destroying entities that hold no sparse fragment called once"), NumAcceptingVisitCalls, 1);
+			for (int32 Slot = PlainSlot; Slot < FragmentHolderSlot; ++Slot)
+			{
+				AITEST_FALSE(TEXT("An entity that holds no sparse fragment is destroyed from the callable"), Manager.IsEntityValid(Entities[Slot]));
+			}
+			AITEST_TRUE(TEXT("The sparse fragment of the entity not destroyed yet is still stored")
+				, Storage.GetElementDataForEntity(Entities[FragmentHolderSlot], IntType).IsValid());
+
+			int32 NumRefusingVisitCalls = 0;
+			{
+				// the storage's removal of the destroyed entity's sparse fragment
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 1);
+				Manager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Manager, &Entities, &NumRefusingVisitCalls](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumRefusingVisitCalls;
+					Manager.DestroyEntity(Entities[FragmentHolderSlot]);
+				});
+			}
+			const bool bFragmentStillStored = Storage.GetElementDataForEntity(Entities[FragmentHolderSlot], IntType).IsValid();
+			// the manager destroyed the entity all the same, so the fragment its storage refused to remove is dropped here
+			bool bLeftoverRemoved = false;
+			{
+				// a call still refused is then a logged error past the count expected above, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				bLeftoverRemoved = Storage.RemoveElementFromEntity(Entities[FragmentHolderSlot], IntType);
+			}
+
+			AITEST_EQUAL(TEXT("The visit destroying the entity that holds a sparse fragment called once"), NumRefusingVisitCalls, 1);
+			AITEST_FALSE(TEXT("The entity that holds a sparse fragment is destroyed from the callable all the same")
+				, Manager.IsEntityValid(Entities[FragmentHolderSlot]));
+			AITEST_TRUE(TEXT("The storage refused to remove the sparse fragment of the entity destroyed from the callable"), bFragmentStillStored);
+			AITEST_TRUE(TEXT("A removal made once the visit has returned is accepted"), bLeftoverRemoved);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitEntityDestruction, "System.Mass.Sparse.Storage.BulkVisitEntityDestruction");
+
+	/**
+	 * BatchDestroyEntities called from a FMassEntityManager::ForEachSparseElement callable flushes the manager's deferred commands
+	 * when a destroy observer runs, so a sparse fragment removal the callable deferred runs inside the visit,
+	 * where the storage reports and refuses it.
+	 * DestroyEntity runs the same observer and leaves the command deferred until the flush made once the visit has returned.
+	 * Neither destroyed entity holds a sparse fragment, so the destructions themselves are not reported:
+	 * a report made for the DestroyEntity visit is an error the test does not expect.
+	 * Reaching the manager's storage takes DebugGetSparseElementsStorage, so the test exists only where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitBatchDestructionFlushesCommands : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+
+			// the slots of Entities: the entity that hosts the visited element, the one whose sparse fragment the deferred command removes,
+			// and the ones destroyed through DestroyEntity and through BatchDestroyEntities
+			constexpr int32 VisitedSlot = 0;
+			constexpr int32 FragmentHolderSlot = 1;
+			constexpr int32 SingleDestroySlot = 2;
+			constexpr int32 BatchDestroySlot = 3;
+			constexpr int32 NumSlots = 4;
+
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(FloatsArchetype, NumSlots, Entities);
+			FMassEntityManager& Manager = *EntityManager;
+			Manager.AddElementToEntity(Entities[VisitedSlot], VisitedType);
+			Manager.AddElementToEntity(Entities[FragmentHolderSlot], IntType);
+			FSparseElementsStorage& Storage = Manager.DebugGetSparseElementsStorage();
+			const FMassEntityHandle FragmentHolder = Entities[FragmentHolderSlot];
+
+			int32 NumObserverRuns = 0;
+			UMassTestProcessorBase* DestroyObserver = NewTestProcessor<UMassTestProcessorBase>(EntityManager);
+			DestroyObserver->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
+			DestroyObserver->ForEachEntityChunkExecutionFunction = [&NumObserverRuns](FMassExecutionContext&)
+			{
+				++NumObserverRuns;
+			};
+			Manager.GetObserverManager().AddObserverInstance(FTestFragment_Float::StaticStruct(), EMassObservedOperationFlags::Remove
+				, DestroyObserver);
+
+			auto DeferFragmentRemoval = [&Manager, FragmentHolder, IntType]()
+			{
+				Manager.Defer().PushCommand<FMassDeferredRemoveCommand>([FragmentHolder, IntType](FMassEntityManager& InManager)
+				{
+					InManager.RemoveElementFromEntity(FragmentHolder, IntType);
+				});
+			};
+
+			bool bCommandLeftDeferred = false;
+			{
+				// a removal refused here is a logged error the test does not expect, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				Manager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Manager, &Entities, &DeferFragmentRemoval](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					DeferFragmentRemoval();
+					Manager.DestroyEntity(Entities[SingleDestroySlot]);
+				});
+				bCommandLeftDeferred = Manager.Defer().HasPendingCommands();
+				Manager.FlushCommands();
+			}
+			const int32 NumObserverRunsOfSingleDestroy = NumObserverRuns;
+
+			AITEST_EQUAL(TEXT("The destroy observer ran for the entity destroyed through DestroyEntity"), NumObserverRunsOfSingleDestroy, 1);
+			AITEST_TRUE(TEXT("DestroyEntity called from the callable leaves the deferred removal deferred"), bCommandLeftDeferred);
+			AITEST_FALSE(TEXT("The deferred removal runs at the flush made once the visit has returned")
+				, Storage.GetElementDataForEntity(FragmentHolder, IntType).IsValid());
+
+			Manager.AddElementToEntity(FragmentHolder, IntType);
+			bool bCommandFlushed = false;
+			{
+				// the deferred removal, flushed inside the visit
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 1);
+				Manager.ForEachSparseElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Manager, &Entities, &DeferFragmentRemoval](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					DeferFragmentRemoval();
+					Manager.BatchDestroyEntities(MakeArrayView(Entities).Mid(BatchDestroySlot, 1));
+				});
+				bCommandFlushed = Manager.Defer().HasPendingCommands() == false;
+			}
+			const bool bFragmentStillStored = Storage.GetElementDataForEntity(FragmentHolder, IntType).IsValid();
+			// the archetype cleared the entity's record of the fragment though the storage refused the removal,
+			// so the storage's element is dropped here
+			bool bLeftoverRemoved = false;
+			{
+				// a call still refused is then a logged error past the count expected above, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				bLeftoverRemoved = Storage.RemoveElementFromEntity(FragmentHolder, IntType);
+			}
+
+			AITEST_EQUAL(TEXT("The destroy observer ran for the entity destroyed through BatchDestroyEntities")
+				, NumObserverRuns, NumObserverRunsOfSingleDestroy + 1);
+			AITEST_TRUE(TEXT("BatchDestroyEntities called from the callable flushes the deferred removal"), bCommandFlushed);
+			AITEST_TRUE(TEXT("The storage refused the removal flushed inside the visit"), bFragmentStillStored);
+			AITEST_TRUE(TEXT("A removal made once the visit has returned is accepted"), bLeftoverRemoved);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitBatchDestructionFlushesCommands
+		, "System.Mass.Sparse.Storage.BulkVisitBatchDestructionFlushesCommands");
+#endif // WITH_MASSENTITY_DEBUG
+
+	/**
+	 * RemoveEntity called from a ForEachElement callable is reported only if the entity holds an element of a type the call names:
+	 * a pool of that type that holds other entities' elements is not enough.
+	 * A removal from an entity that holds no such element removes nothing either way, so the report is what tells the outcomes apart:
+	 * one made for that entity is an error the test does not expect.
+	 */
+	struct FSparseElements_Storage_BulkVisitRemoveEntityOfNonHolder : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* VisitedType = FTestFragment_SparseIntNonZeroDefault::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+			FMassElementBitSet IntTypeBits;
+			IntTypeBits.Add(IntType);
+
+			constexpr int32 VisitedIndex = 0;
+			constexpr int32 HolderIndex = 1;
+			constexpr int32 NonHolderIndex = 2;
+
+			FSparseElementsStorage Storage;
+			(void)Storage.AddElementToEntity(MakeIndexHandle(VisitedIndex), VisitedType);
+			(void)Storage.AddElementToEntity(MakeIndexHandle(HolderIndex), IntType);
+
+			int32 NumNonHolderVisitCalls = 0;
+			{
+				// a removal reported here is a logged error the test does not expect, rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				Storage.ForEachElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Storage, &IntTypeBits, &NumNonHolderVisitCalls](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumNonHolderVisitCalls;
+					Storage.RemoveEntity(MakeIndexHandle(NonHolderIndex), IntTypeBits);
+				});
+			}
+			AITEST_EQUAL(TEXT("The visit removing the entity that holds no element called once"), NumNonHolderVisitCalls, 1);
+
+			int32 NumHolderVisitCalls = 0;
+			{
+				// the removal of the entity that holds an element of the named type
+				MASS_SCOPED_ENSURE_TEST(VisitRefusalText, 1);
+				Storage.ForEachElement<FTestFragment_SparseIntNonZeroDefault>(
+					[&Storage, &IntTypeBits, &NumHolderVisitCalls](FTestFragment_SparseIntNonZeroDefault&)
+				{
+					++NumHolderVisitCalls;
+					Storage.RemoveEntity(MakeIndexHandle(HolderIndex), IntTypeBits);
+				});
+			}
+			AITEST_EQUAL(TEXT("The visit removing the entity that holds an element called once"), NumHolderVisitCalls, 1);
+			AITEST_TRUE(TEXT("The element of the entity RemoveEntity was refused for is still stored")
+				, Storage.GetElementDataForEntity(MakeIndexHandle(HolderIndex), IntType).IsValid());
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitRemoveEntityOfNonHolder
+		, "System.Mass.Sparse.Storage.BulkVisitRemoveEntityOfNonHolder");
 #endif // DO_CHECK && !UE_BUILD_SHIPPING && !UE_BUILD_TEST
 
 	/**
@@ -1201,6 +1768,517 @@ namespace UE::Mass::Test::SparseStorage
 		}
 	};
 	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_IteratorScansMultiWordChunks, "System.Mass.Sparse.Storage.IteratorScansMultiWordChunks");
+
+	/**
+	 * ForEachElement visits every element once, in entity index order, and reports each one's entity index.
+	 * Covers elements on both sides of each word boundary of the first chunk and of its end, a chunk far past chunk indices the pool does not hold,
+	 * and a chunk size other than the default, which changes how an entity index is put together from a chunk index.
+	 * The elements are added in descending order, so that the order of the visit is not the order of the adds.
+	 */
+	struct FSparseElements_Storage_BulkVisitScansMultiWordChunks : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			for (const int32 ElementsPerChunk : MultiWordChunkSizes)
+			{
+				FSparseElementsStorage Storage;
+				const FMultiWordChunkElements Stored = AddMultiWordChunkElements(Storage, ElementsPerChunk);
+				AITEST_EQUAL(TEXT("Requested chunk size is used verbatim"), Stored.ElementsPerChunkUsed, ElementsPerChunk);
+
+				TArray<int32> VisitedIndices;
+				TArray<int32> VisitedValues;
+				Storage.ForEachElement<FTestFragment_SparseInt>(
+					[&VisitedIndices, &VisitedValues](FTestFragment_SparseInt& Element, const int32 EntityIndex)
+				{
+					VisitedIndices.Add(EntityIndex);
+					VisitedValues.Add(Element.Value);
+				});
+				AITEST_TRUE(TEXT("The visit reports exactly the entity indices that have an element, in ascending order")
+					, VisitedIndices == Stored.ExpectedIndices);
+				AITEST_TRUE(TEXT("The visit hands out each entity index's own element"), VisitedValues == Stored.ExpectedValues);
+
+				TArray<int32> ValuesSeenWithoutIndex;
+				Storage.ForEachElement<FTestFragment_SparseInt>([&ValuesSeenWithoutIndex](FTestFragment_SparseInt& Element)
+				{
+					ValuesSeenWithoutIndex.Add(Element.Value);
+				});
+				AITEST_TRUE(TEXT("A callable that takes no entity index is given the same elements in the same order")
+					, ValuesSeenWithoutIndex == Stored.ExpectedValues);
+			}
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitScansMultiWordChunks, "System.Mass.Sparse.Storage.BulkVisitScansMultiWordChunks");
+
+	/**
+	 * ForEachElement does not call the callable for a type the storage has no pool for, for a pool that never held an element
+	 * and for a pool whose elements were all removed.
+	 */
+	struct FSparseElements_Storage_BulkVisitOfEmptyOrMissingPool : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+
+			FSparseElementsStorage Storage;
+			const FSparseElementsStorage& ConstStorage = Storage;
+
+			int32 NumCalls = 0;
+			auto CountInt = [&NumCalls](const FTestFragment_SparseInt&)
+			{
+				++NumCalls;
+			};
+
+			Storage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			ConstStorage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			AITEST_EQUAL(TEXT("Visiting a type the storage has no pool for calls nothing"), NumCalls, 0);
+
+			FSparseElementsStorage::FTypeConfig Config(IntType);
+			Storage.ConfigureType(IntType, Config);
+			Storage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			ConstStorage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			AITEST_EQUAL(TEXT("Visiting a pool that never held an element calls nothing"), NumCalls, 0);
+
+			// in two chunks at the default chunk size
+			constexpr int32 Indices[] = { 3, 40, 200 };
+			for (const int32 Index : Indices)
+			{
+				(void)Storage.AddElementToEntity(MakeIndexHandle(Index), IntType);
+			}
+			Storage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			AITEST_EQUAL(TEXT("The callable used is called once per element of a populated pool")
+				, NumCalls, static_cast<int32>(UE_ARRAY_COUNT(Indices)));
+			NumCalls = 0;
+			for (const int32 Index : Indices)
+			{
+				AITEST_TRUE(TEXT("Removing an added element succeeds"), Storage.RemoveElementFromEntity(MakeIndexHandle(Index), IntType));
+			}
+			Storage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			ConstStorage.ForEachElement<FTestFragment_SparseInt>(CountInt);
+			AITEST_EQUAL(TEXT("Visiting a pool whose elements were all removed calls nothing"), NumCalls, 0);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitOfEmptyOrMissingPool, "System.Mass.Sparse.Storage.BulkVisitOfEmptyOrMissingPool");
+
+	/**
+	 * ForEachElement skips the entity indices of released chunks, and a chunk built on a parked allocation shows only the elements added since.
+	 * With the limit forced to one spare chunk, one of the two emptied chunks is parked with the memory of 32 destroyed elements in it,
+	 * which the test asserts where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitAfterChunkRelease : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FScopedSpareChunkLimit SpareChunkLimit(1);
+			AITEST_TRUE(TEXT("The spare chunk limit takes the forced value"), SpareChunkLimit.IsInEffect(1));
+
+			constexpr int32 ElementsPerChunk = 32;
+			constexpr int32 ReAddedValueOffset = 1000;
+			const UScriptStruct* ElementType = FTestFragment_SparseInt::StaticStruct();
+
+			FSparseElementsStorage Storage;
+			FSparseElementsStorage::FTypeConfig Config(ElementType);
+			Config.SetElementsPerChunk(ElementsPerChunk);
+			Storage.ConfigureType(ElementType, Config);
+
+			for (int32 Index = 0; Index < 3 * ElementsPerChunk; ++Index)
+			{
+				Storage.AddElementToEntity<FTestFragment_SparseInt>(MakeIndexHandle(Index)).Value = Index;
+			}
+			for (int32 Index = 0; Index < 2 * ElementsPerChunk; ++Index)
+			{
+				AITEST_TRUE(TEXT("Removing an added element succeeds"), Storage.RemoveElementFromEntity(MakeIndexHandle(Index), ElementType));
+			}
+
+			TArray<int32> ExpectedIndices;
+			TArray<int32> ExpectedValues;
+			for (int32 Index = 2 * ElementsPerChunk; Index < 3 * ElementsPerChunk; ++Index)
+			{
+				ExpectedIndices.Add(Index);
+				ExpectedValues.Add(Index);
+			}
+
+			TArray<int32> VisitedIndices;
+			TArray<int32> VisitedValues;
+			auto Collect = [&VisitedIndices, &VisitedValues](const FTestFragment_SparseInt& Element, const int32 EntityIndex)
+			{
+				VisitedIndices.Add(EntityIndex);
+				VisitedValues.Add(Element.Value);
+			};
+			Storage.ForEachElement<FTestFragment_SparseInt>(Collect);
+			AITEST_TRUE(TEXT("With two chunks released the visit reports the entity indices of the surviving chunk only")
+				, VisitedIndices == ExpectedIndices);
+			AITEST_TRUE(TEXT("With two chunks released the visit hands out the surviving chunk's elements"), VisitedValues == ExpectedValues);
+#if WITH_MASSENTITY_DEBUG
+			AITEST_EQUAL(TEXT("One released allocation is parked for reuse"), Storage.DebugGetPoolLayout(ElementType).NumSpareChunks, 1);
+#endif // WITH_MASSENTITY_DEBUG
+
+			// one element in each chunk created again, so that every other slot of a reused allocation would show as a stale element
+			constexpr int32 ReAddedIndices[] = { 1, ElementsPerChunk + 8 };
+			for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(ReAddedIndices); ++Slot)
+			{
+				Storage.AddElementToEntity<FTestFragment_SparseInt>(MakeIndexHandle(ReAddedIndices[Slot])).Value
+					= ReAddedIndices[Slot] + ReAddedValueOffset;
+				ExpectedIndices.Insert(ReAddedIndices[Slot], Slot);
+				ExpectedValues.Insert(ReAddedIndices[Slot] + ReAddedValueOffset, Slot);
+			}
+#if WITH_MASSENTITY_DEBUG
+			AITEST_EQUAL(TEXT("A chunk created again took the parked allocation"), Storage.DebugGetPoolLayout(ElementType).NumSpareChunks, 0);
+#endif // WITH_MASSENTITY_DEBUG
+
+			VisitedIndices.Reset();
+			VisitedValues.Reset();
+			Storage.ForEachElement<FTestFragment_SparseInt>(Collect);
+			AITEST_TRUE(TEXT("With the released chunks created again the visit reports the re-added entity indices and no other of those chunks")
+				, VisitedIndices == ExpectedIndices);
+			AITEST_TRUE(TEXT("With the released chunks created again the visit hands out the re-added values"), VisitedValues == ExpectedValues);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitAfterChunkRelease, "System.Mass.Sparse.Storage.BulkVisitAfterChunkRelease");
+
+	/**
+	 * The reference ForEachElement hands out is the stored element: a write through it is read back by the getters.
+	 * The const overload hands out the same elements as const references.
+	 */
+	struct FSparseElements_Storage_BulkVisitWritesThrough : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* ElementType = FTestFragment_SparseInt::StaticStruct();
+			constexpr int32 Indices[] = { 2, 70, 300 };
+			constexpr int32 Increment = 100;
+
+			FSparseElementsStorage Storage;
+			const FSparseElementsStorage& ConstStorage = Storage;
+			for (const int32 Index : Indices)
+			{
+				Storage.AddElementToEntity<FTestFragment_SparseInt>(MakeIndexHandle(Index)).Value = Index;
+			}
+
+			Storage.ForEachElement<FTestFragment_SparseInt>([Increment](FTestFragment_SparseInt& Element)
+			{
+				Element.Value += Increment;
+			});
+			for (const int32 Index : Indices)
+			{
+				const FConstStructView View = ConstStorage.GetElementDataForEntity(MakeIndexHandle(Index), ElementType);
+				AITEST_TRUE(TEXT("A visited element is still stored"), View.IsValid());
+				AITEST_EQUAL(TEXT("The getter reads the value written through the visit's reference")
+					, View.Get<const FTestFragment_SparseInt>().Value, Index + Increment);
+			}
+
+			int32 NumVisited = 0;
+			int32 NumAtStoredAddress = 0;
+			int32 NumWithWrittenValue = 0;
+			int32 NumConstReferences = 0;
+			ConstStorage.ForEachElement<FTestFragment_SparseInt>(
+				[&ConstStorage, &NumVisited, &NumAtStoredAddress, &NumWithWrittenValue, &NumConstReferences, ElementType, Increment]
+				(auto& Element, const int32 EntityIndex)
+			{
+				// checked at runtime: the mutable overload's constraint check also instantiates this body with a mutable element
+				if (std::is_same_v<decltype(Element), const FTestFragment_SparseInt&>)
+				{
+					++NumConstReferences;
+				}
+				++NumVisited;
+				const uint8* const StoredMemory = ConstStorage.GetElementDataForEntity(MakeIndexHandle(EntityIndex), ElementType).GetMemory();
+				if (StoredMemory == reinterpret_cast<const uint8*>(&Element))
+				{
+					++NumAtStoredAddress;
+				}
+				if (Element.Value == EntityIndex + Increment)
+				{
+					++NumWithWrittenValue;
+				}
+			});
+			AITEST_EQUAL(TEXT("The const overload visits every element"), NumVisited, static_cast<int32>(UE_ARRAY_COUNT(Indices)));
+			AITEST_EQUAL(TEXT("The const overload hands out the address the getter reports for the entity index"), NumAtStoredAddress, NumVisited);
+			AITEST_EQUAL(TEXT("The const overload reads the values written through the mutable one"), NumWithWrittenValue, NumVisited);
+			AITEST_EQUAL(TEXT("The const overload hands out const references"), NumConstReferences, NumVisited);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitWritesThrough, "System.Mass.Sparse.Storage.BulkVisitWritesThrough");
+
+	/**
+	 * Nested ForEachElement calls, of the visited type and of another, run to completion, and the storage accepts changes once the outer one returns.
+	 * A visit made from an element's destructor, during a removal and while the type's pool is dropped, sees the type's other element only.
+	 * Where the refusal is observable, an add made from that destructor after its visit is still refused as a call from a destructor.
+	 */
+	struct FSparseElements_Storage_BulkVisitNestedAndFromDestructor : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* HookType = FTestFragment_SparseDestructorHook::StaticStruct();
+			const UScriptStruct* IntType = FTestFragment_SparseInt::StaticStruct();
+			FMassElementBitSet HookTypeBits;
+			HookTypeBits.Add(HookType);
+
+			FSparseElementsStorage Storage;
+			constexpr int32 NumInts = 3;
+			constexpr int32 NumFloats = 2;
+			for (int32 Index = 0; Index < NumInts; ++Index)
+			{
+				(void)Storage.AddElementToEntity(MakeIndexHandle(Index), IntType);
+			}
+			for (int32 Index = 0; Index < NumFloats; ++Index)
+			{
+				(void)Storage.AddElementToEntity(MakeIndexHandle(Index), FTestFragment_SparseFloat::StaticStruct());
+			}
+
+			int32 NumOuterCalls = 0;
+			int32 NumNestedIntCalls = 0;
+			int32 NumNestedFloatCalls = 0;
+			Storage.ForEachElement<FTestFragment_SparseInt>(
+				[&Storage, &NumOuterCalls, &NumNestedIntCalls, &NumNestedFloatCalls](FTestFragment_SparseInt&)
+			{
+				++NumOuterCalls;
+				Storage.ForEachElement<FTestFragment_SparseInt>([&NumNestedIntCalls](FTestFragment_SparseInt&)
+				{
+					++NumNestedIntCalls;
+				});
+				Storage.ForEachElement<FTestFragment_SparseFloat>([&NumNestedFloatCalls](FTestFragment_SparseFloat&)
+				{
+					++NumNestedFloatCalls;
+				});
+			});
+			AITEST_EQUAL(TEXT("The outer visit calls once per element"), NumOuterCalls, NumInts);
+			AITEST_EQUAL(TEXT("Every nested visit of the visited type calls once per element"), NumNestedIntCalls, NumInts * NumInts);
+			AITEST_EQUAL(TEXT("Every nested visit of another type calls once per element of that type"), NumNestedFloatCalls, NumInts * NumFloats);
+			bool bAddAcceptedAfterVisits = false;
+			{
+				// a call still refused is then a logged error and an invalid view rather than a fatal one
+				const UE::Mass::Test::FInProgressTestScope RecoverableCheckScope;
+				bAddAcceptedAfterVisits = Storage.AddElementToEntity(MakeIndexHandle(NumInts), IntType).IsValid();
+			}
+			AITEST_TRUE(TEXT("An add made once the nested visits have returned is accepted"), bAddAcceptedAfterVisits);
+
+			ON_SCOPE_EXIT
+			{
+				FTestFragment_SparseDestructorHook::OnDestroyed = nullptr;
+			};
+
+			bool bHookRan = false;
+			TArray<int32> VisitedIndices;
+			int32 NumIntsVisited = 0;
+			// index 0 hosts the element whose destructor runs the hook, index 1 an element that is still stored while it runs
+			// the hook type is visited through the runtime-typed overload: its destructor keeps it out of CFragment, which the typed one requires
+			auto ArmHook = [&Storage, &bHookRan, &VisitedIndices, &NumIntsVisited, HookType]()
+			{
+				bHookRan = false;
+				VisitedIndices.Reset();
+				NumIntsVisited = 0;
+				(void)Storage.AddElementToEntity(MakeIndexHandle(0), HookType);
+				(void)Storage.AddElementToEntity(MakeIndexHandle(1), HookType);
+				FTestFragment_SparseDestructorHook::OnDestroyed = [&Storage, &bHookRan, &VisitedIndices, &NumIntsVisited, HookType]()
+				{
+					bHookRan = true;
+					Storage.ForEachElement(HookType, [&VisitedIndices](FStructView, const int32 EntityIndex)
+					{
+						VisitedIndices.Add(EntityIndex);
+					});
+					Storage.ForEachElement<FTestFragment_SparseInt>([&NumIntsVisited](FTestFragment_SparseInt&)
+					{
+						++NumIntsVisited;
+					});
+				};
+			};
+
+			ArmHook();
+			AITEST_TRUE(TEXT("Removing the element succeeds"), Storage.RemoveElementFromEntity(MakeIndexHandle(0), HookType));
+			AITEST_TRUE(TEXT("The destructor ran during the removal"), bHookRan);
+			AITEST_TRUE(TEXT("A visit made from the destructor during the removal sees the other element only")
+				, VisitedIndices == TArray<int32>({ 1 }));
+			AITEST_EQUAL(TEXT("A visit of another type made from the destructor during the removal sees all its elements")
+				, NumIntsVisited, NumInts + 1);
+
+			// the pool's destructor destroys elements in entity index order, so the hook runs for index 0 while index 1 is still stored
+			ArmHook();
+			Storage.DropTypePools(HookTypeBits);
+			AITEST_TRUE(TEXT("The destructor ran during the pool drop"), bHookRan);
+			AITEST_TRUE(TEXT("A visit made from the destructor during the pool drop sees the other element only")
+				, VisitedIndices == TArray<int32>({ 1 }));
+			AITEST_EQUAL(TEXT("A visit of another type made from the destructor during the pool drop sees all its elements")
+				, NumIntsVisited, NumInts + 1);
+
+// the refused add is observed through the recovery MASS_SCOPED_ENSURE_TEST enables, which exists outside Shipping and Test builds only
+#if DO_CHECK && !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+			constexpr int32 RefusedIndex = 20;
+			bool bAddRefused = false;
+			ArmHook();
+			FTestFragment_SparseDestructorHook::OnDestroyed
+				= [&Storage, &bAddRefused, InnerHook = FTestFragment_SparseDestructorHook::OnDestroyed, IntType]()
+			{
+				InnerHook();
+				bAddRefused = Storage.AddElementToEntity(MakeIndexHandle(RefusedIndex), IntType).IsValid() == false;
+			};
+			bool bRemoved = false;
+			{
+				// the add made from the destructor
+				MASS_SCOPED_ENSURE_TEST(TEXT("called from the destructor of a sparse element this storage is destroying"), 1);
+				bRemoved = Storage.RemoveElementFromEntity(MakeIndexHandle(0), HookType);
+			}
+			AITEST_TRUE(TEXT("Removing the element whose destructor visits and then adds succeeds"), bRemoved);
+			AITEST_TRUE(TEXT("The destructor's visit ran before its add"), VisitedIndices == TArray<int32>({ 1 }));
+			AITEST_TRUE(TEXT("The add made from the destructor after its visit is refused"), bAddRefused);
+			AITEST_FALSE(TEXT("The element the destructor tried to add is not stored")
+				, Storage.GetMutableElementDataForEntity(MakeIndexHandle(RefusedIndex), IntType).IsValid());
+#endif // DO_CHECK && !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitNestedAndFromDestructor
+		, "System.Mass.Sparse.Storage.BulkVisitNestedAndFromDestructor");
+
+	/**
+	 * The runtime-typed ForEachElement visits the same elements in the same order as the typed one, each as a view of the element type.
+	 * Visiting a type that has no element type index does not mint one.
+	 */
+	struct FSparseElements_Storage_BulkVisitRuntimeTyped : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const UScriptStruct* ElementType = FTestFragment_SparseInt::StaticStruct();
+
+			for (const int32 ElementsPerChunk : MultiWordChunkSizes)
+			{
+				FSparseElementsStorage Storage;
+				const FMultiWordChunkElements Stored = AddMultiWordChunkElements(Storage, ElementsPerChunk);
+
+				TArray<int32> VisitedIndices;
+				TArray<int32> VisitedValues;
+				int32 NumViewsOfOtherType = 0;
+				Storage.ForEachElement(ElementType
+					, [&VisitedIndices, &VisitedValues, &NumViewsOfOtherType, ElementType](const FStructView Element, const int32 EntityIndex)
+				{
+					if (Element.GetScriptStruct() != ElementType)
+					{
+						++NumViewsOfOtherType;
+						return;
+					}
+					VisitedIndices.Add(EntityIndex);
+					VisitedValues.Add(Element.Get<FTestFragment_SparseInt>().Value);
+				});
+				AITEST_EQUAL(TEXT("Every view the runtime-typed visit hands out is of the visited type"), NumViewsOfOtherType, 0);
+				AITEST_TRUE(TEXT("The runtime-typed visit reports exactly the entity indices that have an element, in ascending order")
+					, VisitedIndices == Stored.ExpectedIndices);
+				AITEST_TRUE(TEXT("The runtime-typed visit hands out each entity index's own element"), VisitedValues == Stored.ExpectedValues);
+			}
+
+			FSparseElementsStorage Storage;
+			UScriptStruct& NewType = CreateSparseFragmentType();
+			const int32 RegisteredTypesCount = FMassElementBitSet::GetMaxNum();
+			int32 NumCalls = 0;
+			Storage.ForEachElement(&NewType, [&NumCalls](FStructView, int32)
+			{
+				++NumCalls;
+			});
+			AITEST_EQUAL(TEXT("Visiting a never-added type calls nothing"), NumCalls, 0);
+			AITEST_EQUAL(TEXT("Visiting a never-added type does not mint an element type index for it")
+				, FMassElementBitSet::GetMaxNum(), RegisteredTypesCount);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitRuntimeTyped, "System.Mass.Sparse.Storage.BulkVisitRuntimeTyped");
+
+	/**
+	 * FMassEntityManager::ForEachSparseElement visits the manager's sparse fragments, and the entity index it reports is the owning entity's.
+	 * The runtime-typed overload visits nothing for a type that is not a sparse fragment.
+	 * Observing that takes an element of such a type in the manager's storage,
+	 * put there through DebugGetSparseElementsStorage where WITH_MASSENTITY_DEBUG is enabled.
+	 */
+	struct FSparseElements_Storage_BulkVisitThroughEntityManager : FSparseStorageTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			constexpr int32 Values[] = { 11, 22, 33 };
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(IntsArchetype, UE_ARRAY_COUNT(Values), Entities);
+			for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Values); ++Slot)
+			{
+				EntityManager->AddSparseElementToEntity<FTestFragment_SparseInt>(Entities[Slot]).Value = Values[Slot];
+			}
+
+			// by entity, since the order of the visit is that of the entity indices the manager happened to hand out
+			TMap<FMassEntityHandle, int32> ExpectedValues;
+			for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Values); ++Slot)
+			{
+				ExpectedValues.Add(Entities[Slot], Values[Slot]);
+			}
+
+			FMassEntityManager& Manager = *EntityManager;
+			const FMassEntityManager& ConstManager = Manager;
+
+			TMap<FMassEntityHandle, int32> VisitedValues;
+			int32 NumCalls = 0;
+			Manager.ForEachSparseElement<FTestFragment_SparseInt>(
+				[&Manager, &VisitedValues, &NumCalls](FTestFragment_SparseInt& Element, const int32 EntityIndex)
+			{
+				++NumCalls;
+				VisitedValues.Add(Manager.CreateEntityIndexHandle(EntityIndex), Element.Value);
+			});
+			AITEST_EQUAL(TEXT("The typed visit calls once per sparse fragment"), NumCalls, static_cast<int32>(UE_ARRAY_COUNT(Values)));
+			AITEST_TRUE(TEXT("The typed visit hands out each entity's own sparse fragment")
+				, VisitedValues.OrderIndependentCompareEqual(ExpectedValues));
+
+			VisitedValues.Reset();
+			NumCalls = 0;
+			ConstManager.ForEachSparseElement<FTestFragment_SparseInt>(
+				[&ConstManager, &VisitedValues, &NumCalls](const FTestFragment_SparseInt& Element, const int32 EntityIndex)
+			{
+				++NumCalls;
+				VisitedValues.Add(ConstManager.CreateEntityIndexHandle(EntityIndex), Element.Value);
+			});
+			AITEST_EQUAL(TEXT("The const visit calls once per sparse fragment"), NumCalls, static_cast<int32>(UE_ARRAY_COUNT(Values)));
+			AITEST_TRUE(TEXT("The const visit hands out each entity's own sparse fragment")
+				, VisitedValues.OrderIndependentCompareEqual(ExpectedValues));
+
+			VisitedValues.Reset();
+			NumCalls = 0;
+			Manager.ForEachSparseElement(FTestFragment_SparseInt::StaticStruct()
+				, [&Manager, &VisitedValues, &NumCalls](const FStructView Element, const int32 EntityIndex)
+			{
+				++NumCalls;
+				VisitedValues.Add(Manager.CreateEntityIndexHandle(EntityIndex), Element.Get<FTestFragment_SparseInt>().Value);
+			});
+			AITEST_EQUAL(TEXT("The runtime-typed visit calls once per sparse fragment"), NumCalls, static_cast<int32>(UE_ARRAY_COUNT(Values)));
+			AITEST_TRUE(TEXT("The runtime-typed visit hands out each entity's own sparse fragment")
+				, VisitedValues.OrderIndependentCompareEqual(ExpectedValues));
+
+#if WITH_MASSENTITY_DEBUG
+			// an element of a type that is not sparse, put into the manager's storage behind its back,
+			// so that it is the manager's check of the type that keeps the visit from reaching it
+			const UScriptStruct* NonSparseType = FTestFragment_Int::StaticStruct();
+			FSparseElementsStorage& Storage = Manager.DebugGetSparseElementsStorage();
+			(void)Storage.AddElementToEntity(Entities[0], NonSparseType);
+			int32 NumStorageCalls = 0;
+			int32 NumManagerCalls = 0;
+			Storage.ForEachElement(NonSparseType, [&NumStorageCalls](FStructView, int32)
+			{
+				++NumStorageCalls;
+			});
+			Manager.ForEachSparseElement(NonSparseType, [&NumManagerCalls](FStructView, int32)
+			{
+				++NumManagerCalls;
+			});
+			const bool bNonSparseElementRemoved = Storage.RemoveElementFromEntity(Entities[0], NonSparseType);
+			AITEST_EQUAL(TEXT("The storage visits the element of the type that is not sparse"), NumStorageCalls, 1);
+			AITEST_EQUAL(TEXT("The manager visits nothing for a type that is not a sparse fragment"), NumManagerCalls, 0);
+			AITEST_TRUE(TEXT("The element of the type that is not sparse is removed again"), bNonSparseElementRemoved);
+#endif // WITH_MASSENTITY_DEBUG
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSparseElements_Storage_BulkVisitThroughEntityManager, "System.Mass.Sparse.Storage.BulkVisitThroughEntityManager");
 
 #if WITH_MASSENTITY_DEBUG
 	/**
