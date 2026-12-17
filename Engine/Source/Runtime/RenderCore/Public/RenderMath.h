@@ -55,3 +55,27 @@ inline FVector GenerateYAxis(const VectorType& XAxis, const VectorType& ZAxis)
 	FVector4 z = ZAxis.ToFVector4();
 	return (FVector(z) ^ x) * z.W;
 }
+
+/**
+ * Computes the screen size of a given sphere bounds in the given view.
+ * The screen size is the projected diameter of the bounding sphere of the model.
+ * i.e. 0.5 means half the screen's maximum dimension.
+ * @param BoundsOrigin - Origin of the bounds in world space
+ * @param SphereRadius - Radius of the sphere to use to calculate screen coverage
+ * @param ViewOrigin - The origin of the view to calculate the display factor for
+ * @param ProjMatrix - The projection matrix used to scale screen size bounds
+ * @return float - The screen size calculated
+ */
+inline float ComputeBoundsScreenSize(const FVector4& BoundsOrigin, const float SphereRadius, const FVector4& ViewOrigin, const FMatrix& ProjMatrix)
+{
+	const float Dist = static_cast<float>(FVector::Dist(BoundsOrigin, ViewOrigin));
+
+	// Get projection multiple accounting for view scaling.
+	const float ScreenMultiple = static_cast<float>(FMath::Max(0.5f * ProjMatrix.M[0][0], 0.5f * ProjMatrix.M[1][1]));
+
+	// Calculate screen-space projected radius
+	const float ScreenRadius = ScreenMultiple * SphereRadius / FMath::Max(1.0f, Dist);
+
+	// For clarity, we end up comparing the diameter
+	return ScreenRadius * 2.0f;
+}

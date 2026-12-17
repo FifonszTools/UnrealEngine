@@ -371,9 +371,10 @@ FStaticMeshSourceModel& FStaticMeshEditorData::GetSourceModel(int32 Index)
 	return SourceModels[Index];
 }
 
-bool FStaticMeshEditorData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
+bool FStaticMeshEngineData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
 {
 #if WITH_EDITORONLY_DATA
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
 	if (!ensure(SourceStaticMesh) || SourceStaticMesh->GetNumSourceModels() <= 0)
 	{
 		return false;
@@ -391,15 +392,15 @@ bool FStaticMeshEditorData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, in
 		return false;
 	}
 
-	const bool bIsReimport = GetNumSourceModels() > DestinationLodIndex;
+	const bool bIsReimport = EditorData.GetNumSourceModels() > DestinationLodIndex;
 
-	if(DestinationLodIndex >= GetNumSourceModels())
+	if(DestinationLodIndex >= EditorData.GetNumSourceModels())
 	{
-		// Add one LOD 
-		AddSourceModel();
-		if (GetNumSourceModels() <= DestinationLodIndex)
+		// Add one LOD
+		EditorData.AddSourceModel();
+		if (EditorData.GetNumSourceModels() <= DestinationLodIndex)
 		{
-			DestinationLodIndex = GetNumSourceModels() - 1;
+			DestinationLodIndex = EditorData.GetNumSourceModels() - 1;
 		}
 	}
 
@@ -419,16 +420,16 @@ bool FStaticMeshEditorData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, in
 
 	TArray<FStaticMaterial>& DestinationMaterials = GetOwner().GetStaticMaterials();
 	TMap<FName, FMeshSectionInfo> ExistingSectionInfos;
-	FMeshDescription* DestinationMeshDescription = GetMeshDescription(DestinationLodIndex);
+	FMeshDescription* DestinationMeshDescription = EditorData.GetMeshDescription(DestinationLodIndex);
 	if (DestinationMeshDescription == nullptr)
 	{
-		DestinationMeshDescription = CreateMeshDescription(DestinationLodIndex);
+		DestinationMeshDescription = EditorData.CreateMeshDescription(DestinationLodIndex);
 		check(DestinationMeshDescription != nullptr);
-		CommitMeshDescription(DestinationLodIndex);
+		EditorData.CommitMeshDescription(DestinationLodIndex);
 
 		//Make sure an imported mesh do not get reduce if there was no mesh data before reimport.
 		//In this case we have a generated LOD convert to a custom LOD
-		FStaticMeshSourceModel& SrcModel = GetSourceModel(DestinationLodIndex);
+		FStaticMeshSourceModel& SrcModel = EditorData.GetSourceModel(DestinationLodIndex);
 		SrcModel.ResetReductionSetting();
 	}
 	else
@@ -510,14 +511,14 @@ bool FStaticMeshEditorData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, in
 		Async(EAsyncExecution::TaskGraphMainThread, MoveTemp(FinalizeSetCustomLODGameThread));
 	}
 
-	if (IsSourceModelValid(DestinationLodIndex))
+	if (EditorData.IsSourceModelValid(DestinationLodIndex))
 	{
-		FStaticMeshSourceModel& SourceModel = GetSourceModel(DestinationLodIndex);
+		FStaticMeshSourceModel& SourceModel = EditorData.GetSourceModel(DestinationLodIndex);
 		SourceModel.SourceImportFilename = UAssetImportData::SanitizeImportFilename(SourceDataFilename, nullptr);
 		SourceModel.bImportWithBaseMesh = false;
 	}
 
-	RemoveUnusedMaterialSlots(&GetOwner());
+	FStaticMeshEditorData::RemoveUnusedMaterialSlots(&GetOwner());
 
 	return true;
 #else
@@ -890,8 +891,9 @@ void FStaticMeshEditorData::ConvertLegacyLODScreenArea()
 	}
 }
 
-void FStaticMeshEditorData::GenerateLodsInPackage()
+void FStaticMeshEngineData::GenerateLodsInPackage()
 {
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
 	FFormatNamedArguments Args;
 	Args.Add(TEXT("StaticMeshName"), FText::FromString(GetOwner().GetName()));
 	UE::StaticMesh::Private::FStaticMeshStatusMessageContext StatusContext(FText::Format(NSLOCTEXT("Engine", "SavingStaticMeshLODsStatus", "Saving generated LODs for static mesh {StaticMeshName}..."), Args));
@@ -907,11 +909,11 @@ void FStaticMeshEditorData::GenerateLodsInPackage()
 	if (MeshUtilities.GenerateStaticMeshLODs(&GetOwner(), LODSettings.GetLODGroup(GetOwner().GetLODGroup())))
 	{
 		// Clear LOD settings
-		SetLODGroup(NAME_None, false, false);
+		EditorData.SetLODGroup(NAME_None, false, false);
 		const auto& NewGroup = LODSettings.GetLODGroup(GetOwner().GetLODGroup());
-		for (int32 Index = 0; Index < GetNumSourceModels(); ++Index)
+		for (int32 Index = 0; Index < EditorData.GetNumSourceModels(); ++Index)
 		{
-			GetSourceModel(Index).ReductionSettings = NewGroup.GetDefaultSettings(0);
+			EditorData.GetSourceModel(Index).ReductionSettings = NewGroup.GetDefaultSettings(0);
 		}
 
 		GetOwner().Build(true);
@@ -1563,7 +1565,7 @@ FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index)
 
 bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
 {
-	return GetPartial<FStaticMeshEditorData>().SetCustomLOD(SourceStaticMesh, DestinationLodIndex, SourceDataFilename);
+	return GetPartial<FStaticMeshEngineData>().SetCustomLOD(SourceStaticMesh, DestinationLodIndex, SourceDataFilename);
 }
 
 void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
@@ -1638,7 +1640,7 @@ void UStaticMesh::ConvertLegacyLODScreenArea()
 
 void UStaticMesh::GenerateLodsInPackage()
 {
-	GetPartial<FStaticMeshEditorData>().GenerateLodsInPackage();
+	GetPartial<FStaticMeshEngineData>().GenerateLodsInPackage();
 }
 
 bool UStaticMesh::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const

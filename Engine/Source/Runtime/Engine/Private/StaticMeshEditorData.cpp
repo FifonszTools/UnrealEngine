@@ -3,8 +3,6 @@
 
 #include "StaticMeshEditorData.h"
 
-#include "EditorFramework/AssetImportData.h"
-#include "EditorFramework/ThumbnailInfo.h"
 #include "MeshDescription.h"
 #include "Misc/DataValidation.h"
 #include "Serialization/Archive.h"
@@ -146,39 +144,6 @@ void FStaticMeshEditorData::GetAssetRegistryTags(FAssetRegistryTagsContext Conte
 	Context.AddTag(UObject::FAssetRegistryTag("BuildRequiredMemoryEstimate", FString::Printf(TEXT("%llu"), GetBuildRequiredMemoryEstimate()), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
 }
 #endif // WITH_EDITOR
-
-// UStaticMesh's accessors of the import data and thumbnail info, which are in this partial. The source model functions are in
-// StaticMeshSourceModels.cpp.
-
-UAssetImportData* UStaticMesh::GetAssetImportData() const
-{
-	return GetPartial<FStaticMeshEditorData>().AssetImportData;
-}
-
-void UStaticMesh::SetAssetImportData(UAssetImportData* InAssetImportData)
-{
-	GetPartial<FStaticMeshEditorData>().AssetImportData = InAssetImportData;
-}
-
-FName UStaticMesh::GetAssetImportDataMemberName()
-{
-	return GET_MEMBER_NAME_CHECKED(FStaticMeshEditorData, AssetImportData);
-}
-
-UThumbnailInfo* UStaticMesh::GetThumbnailInfo() const
-{
-	return GetPartial<FStaticMeshEditorData>().ThumbnailInfo;
-}
-
-void UStaticMesh::SetThumbnailInfo(UThumbnailInfo* InThumbnailInfo)
-{
-	GetPartial<FStaticMeshEditorData>().ThumbnailInfo = InThumbnailInfo;
-}
-
-FName UStaticMesh::GetThumbnailInfoMemberName()
-{
-	return GET_MEMBER_NAME_CHECKED(FStaticMeshEditorData, ThumbnailInfo);
-}
 
 #endif // WITH_EDITORONLY_DATA
 

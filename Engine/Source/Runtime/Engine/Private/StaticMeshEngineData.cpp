@@ -23,6 +23,11 @@
 #include "UObject/UnrealType.h"
 #endif
 
+#if WITH_EDITORONLY_DATA
+#include "EditorFramework/AssetImportData.h"
+#include "EditorFramework/ThumbnailInfo.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEngineData)
 
 void FStaticMeshEngineData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
@@ -153,6 +158,38 @@ bool UStaticMesh::GetCustomizedCollision()
 void UStaticMesh::SetCustomizedCollision(bool bInCustomizedCollision)
 {
 	GetPartial<FStaticMeshEngineData>().bCustomizedCollision = bInCustomizedCollision;
+}
+
+// The import data and the thumbnail info have no EStaticMeshAsyncProperties flag, so their accessors don't wait for the async build.
+
+UAssetImportData* UStaticMesh::GetAssetImportData() const
+{
+	return GetPartial<FStaticMeshEngineData>().AssetImportData;
+}
+
+void UStaticMesh::SetAssetImportData(UAssetImportData* InAssetImportData)
+{
+	GetPartial<FStaticMeshEngineData>().AssetImportData = InAssetImportData;
+}
+
+FName UStaticMesh::GetAssetImportDataMemberName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, AssetImportData);
+}
+
+UThumbnailInfo* UStaticMesh::GetThumbnailInfo() const
+{
+	return GetPartial<FStaticMeshEngineData>().ThumbnailInfo;
+}
+
+void UStaticMesh::SetThumbnailInfo(UThumbnailInfo* InThumbnailInfo)
+{
+	GetPartial<FStaticMeshEngineData>().ThumbnailInfo = InThumbnailInfo;
+}
+
+FName UStaticMesh::GetThumbnailInfoMemberName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, ThumbnailInfo);
 }
 #endif // WITH_EDITORONLY_DATA
 

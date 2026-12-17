@@ -350,7 +350,7 @@ bool FStaticMeshEditorDataMembersTest::RunTest(const FString& Parameters)
 		UStaticMesh* ThroughForwarder = CreateCubeMesh();
 		UStaticMesh* ThroughPartial = CreateCubeMesh();
 		UTEST_TRUE(TEXT("SetCustomLOD through the forwarder"), ThroughForwarder->SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
-		UTEST_TRUE(TEXT("SetCustomLOD through the partial"), ThroughPartial->GetPartial<FStaticMeshEditorData>().SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
+		UTEST_TRUE(TEXT("SetCustomLOD through the partial"), ThroughPartial->GetPartial<FStaticMeshEngineData>().SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
 		for (UStaticMesh* Mesh : { ThroughForwarder, ThroughPartial })
 		{
 			FStaticMeshEditorData& EditorData = Mesh->GetPartial<FStaticMeshEditorData>();

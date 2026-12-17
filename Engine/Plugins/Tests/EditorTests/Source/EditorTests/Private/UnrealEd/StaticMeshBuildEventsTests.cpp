@@ -264,11 +264,11 @@ bool FStaticMeshDerivedDataKeyIsStableTest::RunTest(const FString& Parameters)
 /**
  * The class schema hash of UStaticMesh decides when cooked static mesh packages are invalidated. Its code adds, after its
  * parent's code, the render data version (with the mesh utilities version, which names the project's mesh reduction module),
- * the Nanite builder version (a guid, then suffixes from the project's Nanite console variables), and the mesh card and
- * distance field constants, which come from console variables that a project's ini files can set; the editor ini's
- * [AppendToClassSchema] text for the class and its parents follows. The test rebuilds the hash from those inputs, and pins
- * only the render data version guid and the Nanite builder guid, which no project setting changes. A version bump fails the
- * pin: update the string then.
+ * the Nanite builder version (a guid, then suffixes from the project's Nanite console variables), the mesh card and
+ * distance field constants, which come from console variables that a project's ini files can set, and the card
+ * representation cook version; the editor ini's [AppendToClassSchema] text for the class and its parents follows. The test
+ * rebuilds the hash from those inputs, and pins only the render data version guid, the Nanite builder guid and the card
+ * representation cook version, which no project setting changes. A version bump fails the pin: update the value then.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshClassSchemaIsStableTest, "Editor.Meshes.StaticMesh.ClassSchemaIsStable", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -299,18 +299,26 @@ bool FStaticMeshClassSchemaIsStableTest::RunTest(const FString& Parameters)
 		Context.Update(*StaticMeshVersion, StaticMeshVersion.Len() * sizeof(TCHAR));
 		Context.Update(*NaniteBuilderVersion, NaniteBuilderVersion.Len() * sizeof(TCHAR));
 	};
-	const auto AppendCode = [&AppendVersions](FAppendToClassSchemaContext& Context)
+	const auto AppendConstants = [&AppendVersions](FAppendToClassSchemaContext& Context)
 	{
 		AppendVersions(Context);
 		AppendMeshCardConstantsToClassSchema(Context);
 		AppendDistanceFieldConstantsToClassSchema(Context);
 	};
+	const auto AppendCode = [&AppendConstants](FAppendToClassSchemaContext& Context)
+	{
+		AppendConstants(Context);
+		// Mirrors StaticMeshCardRepresentationForCookVersion in StaticMesh.cpp; a bump there fails this test, like the version pins below.
+		const int32 CardRepresentationForCookVersion = 1;
+		Context.Update(&CardRepresentationForCookVersion, sizeof(CardRepresentationForCookVersion));
+	};
 
 	// The class's code adds exactly these inputs, in this order, after its parent's.
 	const FString CodeHash = HashOf([](FAppendToClassSchemaContext& Context) { UStaticMesh::AppendToClassSchema(Context); });
-	UTEST_EQUAL(TEXT("The class's code adds the versions and the mesh card and distance field constants after its parent's"), HashOf(AppendCode), CodeHash);
+	UTEST_EQUAL(TEXT("The class's code adds the versions, the mesh card and distance field constants and the card cook version after its parent's"), HashOf(AppendCode), CodeHash);
 	UTEST_NOT_EQUAL(TEXT("The static mesh adds to its parent's class schema"), HashOf([](FAppendToClassSchemaContext& Context) { UStaticMesh::Super::AppendToClassSchema(Context); }), CodeHash);
 	UTEST_NOT_EQUAL(TEXT("The mesh card and distance field constants are in the class schema"), HashOf(AppendVersions), CodeHash);
+	UTEST_NOT_EQUAL(TEXT("The card cook version is in the class schema"), HashOf(AppendConstants), CodeHash);
 
 	// The class schema is the code's inputs, then the [AppendToClassSchema] editor ini text of the class and of each parent.
 	const FString ExpectedHash = HashOf([&AppendCode](FAppendToClassSchemaContext& Context)

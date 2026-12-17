@@ -11,6 +11,7 @@
 #include "Misc/PackageName.h"
 #include "Serialization/CookedPropertyOrder.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -46,10 +47,10 @@ UStaticMesh* CreateMesh(UObject* Outer, FName Name, EObjectFlags Flags)
 } // namespace UE::Private::StaticMeshEditorDataTest
 
 /**
- * The editor-only data of UStaticMesh that is in an Engine partial: the source models, the hi-res source model, the import data and the
- * thumbnail info. Each is still a property of UStaticMesh found by its name, at the member the accessors return; the accessors read and
- * write it; the member-name helpers name the property; [CookedPropertyOrder], where it moves them, puts each back before the property that
- * followed it; and saving the mesh to a package and loading it again keeps them.
+ * The editor-only data of UStaticMesh that is in Engine partials: the source models and the hi-res source model in the editor data,
+ * the import data and the thumbnail info in the Engine data. Each is a property of UStaticMesh found by its name, at the member the
+ * accessors return; the accessors read and write it; the member-name helpers name the property; [CookedPropertyOrder], where it moves
+ * them, puts each before the property it names; and saving the mesh to a package and loading it again keeps them.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshEditorDataTest, "Editor.Meshes.StaticMesh.EditorData", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -65,7 +66,12 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 	Mesh->SetThumbnailInfo(ThumbnailInfo);
 	UTEST_TRUE(TEXT("SetThumbnailInfo sets the thumbnail info"), Mesh->GetThumbnailInfo() == ThumbnailInfo);
 
-	// Each member is the class's property of its old name, so tagged loads find it.
+	// The import data and the thumbnail info are members of the Engine data partial.
+	FStaticMeshEngineData& EngineData = Mesh->GetPartial<FStaticMeshEngineData>();
+	UTEST_TRUE(TEXT("The import data is the Engine data's"), EngineData.AssetImportData == ImportData);
+	UTEST_TRUE(TEXT("The thumbnail info is the Engine data's"), EngineData.ThumbnailInfo == ThumbnailInfo);
+
+	// Each member is the class's property of its own name, so tagged loads find it.
 	const UClass* Class = UStaticMesh::StaticClass();
 	const struct
 	{
@@ -75,8 +81,8 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 	{
 		{ TEXT("SourceModels"), &Mesh->GetSourceModels() },
 		{ TEXT("HiResSourceModel"), &Mesh->GetHiResSourceModel() },
-		{ TEXT("AssetImportData"), nullptr },
-		{ TEXT("ThumbnailInfo"), nullptr },
+		{ TEXT("AssetImportData"), &EngineData.AssetImportData },
+		{ TEXT("ThumbnailInfo"), &EngineData.ThumbnailInfo },
 	};
 	for (const auto& Member : Members)
 	{

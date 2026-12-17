@@ -13,17 +13,15 @@
 class FAssetRegistryTagsContext;
 class FDataValidationContext;
 class ITargetPlatform;
-class UAssetImportData;
-class UThumbnailInfo;
 struct FMeshDescription;
 struct FMeshReductionSettings;
 
 #if WITH_EDITORONLY_DATA
 
 /**
- * The editor-only data of a static mesh: the source models it is built from, and where it was imported from and how its
- * thumbnail is drawn, with the functions that read and write the source models and their mesh descriptions. Keeping them in an
- * Engine partial keeps their types (FStaticMeshSourceModel, UAssetImportData, UThumbnailInfo) out of UStaticMesh's own declaration.
+ * The editor-only data of a static mesh: the source models it is built from, with the functions that read and write the source
+ * models and their mesh descriptions. Keeping them in an Engine partial keeps their type (FStaticMeshSourceModel) out of
+ * UStaticMesh's own declaration. Where the mesh was imported from and how its thumbnail is drawn are in FStaticMeshEngineData.
  * Code outside UStaticMesh calls them as Mesh->GetPartial<FStaticMeshEditorData>().X(). UStaticMesh's members of the same names
  * forward here.
  *
@@ -76,15 +74,6 @@ struct FStaticMeshEditorData
 
 	UE_API void SetLODGroup(FName NewGroup, bool bRebuildImmediately = true, bool bAllowModify = true);
 
-	/**
-	 * Add or change the LOD data specified by LodIndex with the content of the source static mesh.
-	 *
-	 * @Param SourceStaticMesh - The data we want to use to add or modify the specified lod
-	 * @Param LodIndex - The lod index we want to add or modify.
-	 * @Param SourceDataFilename - The source filename that needs to be set into the LOD to allow re-import.
-	 */
-	UE_API bool SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 LodIndex, const FString& SourceDataFilename);
-
 	/** Removes any trailing unused material of StaticMesh. */
 	static UE_API void RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh);
 
@@ -109,8 +98,6 @@ struct FStaticMeshEditorData
 
 	/** Returns true if LODs of this static mesh may share texture lightmaps. */
 	UE_API bool CanLODsShareStaticLighting() const;
-
-	UE_API void GenerateLodsInPackage();
 
 	/**
 	 * Return the MeshDescription associate to the LODIndex. The mesh description can be created on the fly if it was null
@@ -202,14 +189,6 @@ struct FStaticMeshEditorData
 	 */
 	UE_API int32 GetNumUVChannels(int32 LODIndex) const;
 #endif // WITH_EDITOR
-
-	/** Importing data and options used for this mesh */
-	UPROPERTY(EditAnywhere, Instanced, Category=ImportSettings)
-	TObjectPtr<UAssetImportData> AssetImportData;
-
-	/** Information for thumbnail rendering */
-	UPROPERTY(VisibleAnywhere, Instanced, AdvancedDisplay, Category=StaticMesh)
-	TObjectPtr<UThumbnailInfo> ThumbnailInfo;
 
 private:
 	friend class UStaticMesh;

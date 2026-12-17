@@ -11,24 +11,28 @@
 
 #define UE_API ENGINE_API
 
+class UAssetImportData;
 class UBodySetup;
 class UNavCollisionBase;
 class UStaticMeshDescription;
+class UThumbnailInfo;
 struct FStaticMeshSection;
 
 /**
  * The Engine part of a static mesh: its collision and navigation data, its lighting settings, and the collision data it gives physics as
- * its IInterface_CollisionDataProvider (Cast<IInterface_CollisionDataProvider>(Mesh) returns this partial).
+ * its IInterface_CollisionDataProvider (Cast<IInterface_CollisionDataProvider>(Mesh) returns this partial). With editor-only data it also
+ * holds where the mesh was imported from and how its thumbnail is drawn, and in the editor it has the functions that make LODs with
+ * Engine code: SetCustomLOD and GenerateLodsInPackage.
  *
  * It is also the mesh's IStaticMeshExtension: UStaticMesh tells it where the mesh is built from mesh descriptions and where its render
  * data is replaced, and it does the collision and navigation work there. Its data in the mesh's stream goes through SerializeExtension,
  * at the points UStaticMesh calls it. After a load and an edit it works in its own PostLoad and PostEditChangeProperty.
  *
- * The members are read and written through UStaticMesh's accessors, which wait for the async build to release them. Moving them here
- * changed UStaticMesh's property order: [CookedPropertyOrder] in FortniteGame's DefaultEngine.ini keeps the unversioned order of
- * LightMapResolution, LightMapCoordinateIndex and BodySetup, and of the editor-only bCustomizedCollision in saves that keep editor data.
- * The unversioned header counts transient properties too, so BodySetup needs a line although it isn't written. NavCollision was the
- * class's last property and is still last.
+ * The members are read and written through UStaticMesh's accessors. Those of members with an EStaticMeshAsyncProperties flag wait for
+ * the async build to release them. Partial properties come after the class's own properties in its property list, so [CookedPropertyOrder]
+ * in FortniteGame's DefaultEngine.ini puts LightMapResolution, LightMapCoordinateIndex and BodySetup in their unversioned place, and the
+ * editor-only bCustomizedCollision, AssetImportData and ThumbnailInfo in theirs in saves that keep editor data. The unversioned header
+ * counts transient properties too, so BodySetup needs a line although it isn't written. In games NavCollision is the class's last property.
  *
  * Its Serialize writes nothing, so its place in the stream doesn't depend on its name: UStaticMesh::Serialize calls SerializeExtension
  * where the collision and navigation data are, and Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
@@ -69,7 +73,7 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 */
 	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
 
-	// The functions below are declared in games too, where they do nothing: they read or write the source models, which only the
+	// The next four functions are declared in games too, where they do nothing: they read or write the source models, which only the
 	// editor has. Code outside UStaticMesh calls them as Mesh->GetPartial<FStaticMeshEngineData>().X(). UStaticMesh's members of the
 	// same names forward here.
 
@@ -98,6 +102,35 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 
 	/** Removes all vertex colors from the mesh descriptions of this mesh and rebuilds it. */
 	UE_API void RemoveVertexColors();
+
+	// The two functions below exist only in the editor. Code outside UStaticMesh calls them as
+	// Mesh->GetPartial<FStaticMeshEngineData>().X(). UStaticMesh's members of the same names forward here.
+#if WITH_EDITOR
+	/**
+	 * Add or change the LOD data specified by LodIndex with the content of the source static mesh.
+	 *
+	 * @Param SourceStaticMesh - The data we want to use to add or modify the specified lod
+	 * @Param LodIndex - The lod index we want to add or modify.
+	 * @Param SourceDataFilename - The source filename that needs to be set into the LOD to allow re-import.
+	 */
+	UE_API bool SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 LodIndex, const FString& SourceDataFilename);
+
+	/**
+	 * Replaces the reduced LODs of the mesh's LOD group by source models made with the mesh utilities, clears the group and rebuilds the
+	 * mesh, so that the package keeps the generated LODs. Does nothing when the mesh utilities make no LODs.
+	 */
+	UE_API void GenerateLodsInPackage();
+#endif
+
+#if WITH_EDITORONLY_DATA
+	/** Importing data and options used for this mesh */
+	UPROPERTY(EditAnywhere, Instanced, Category=ImportSettings)
+	TObjectPtr<UAssetImportData> AssetImportData;
+
+	/** Information for thumbnail rendering */
+	UPROPERTY(VisibleAnywhere, Instanced, AdvancedDisplay, Category=StaticMesh)
+	TObjectPtr<UThumbnailInfo> ThumbnailInfo;
+#endif
 
 	//~ Begin Interface_CollisionDataProvider Interface
 	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;

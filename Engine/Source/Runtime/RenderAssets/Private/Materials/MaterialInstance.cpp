@@ -39,6 +39,7 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "PSOPrecacheEnabled.h"
+#include "RenderMath.h"
 #include "RenderUtils.h"
 #include "RenderingAvailable.h"
 #include "ShaderCodeLibrary.h"
@@ -250,10 +251,7 @@ namespace UE::MaterialLOD
 		// The reference view ALODActor and the HLOD utilities convert between screen size and distance with. Measured to
 		// the nearest point of the bounding sphere, so no part of a large mesh swaps closer than the distance.
 		static const FMatrix ReferenceProjection = FPerspectiveMatrix(90.0f * UE_PI / 360.0f, 1920.0f, 1080.0f, 0.01f);
-		const float Dist = FVector::Dist(FVector4::Zero(), FVector4(GMaterialLODDistance + SphereRadius, 0.0f, 0.0f, 0.0f));
-		const float ScreenMultiple = FMath::Max(0.5f * ReferenceProjection.M[0][0], 0.5f * ReferenceProjection.M[1][1]);
-		const float ScreenRadius = ScreenMultiple * SphereRadius / FMath::Max(1.0f, Dist);
-		return ScreenRadius * 2.0f;
+		return ComputeBoundsScreenSize(FVector4::Zero(), SphereRadius, FVector4(GMaterialLODDistance + SphereRadius, 0.0f, 0.0f, 0.0f), ReferenceProjection);
 	}
 
 	UMaterialInterface* GetLODMaterial(UMaterialInterface* Material)

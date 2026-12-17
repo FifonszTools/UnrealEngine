@@ -854,20 +854,6 @@ float ComputeTemporalLODBoundsScreenSize( const FVector& Origin, const float Sph
 	return ComputeBoundsScreenSize(Origin, SphereRadius, View.GetTemporalLODOrigin(SampleIndex), View.ViewMatrices.GetViewToClip());
 }
 
-float ComputeBoundsScreenSize(const FVector4& BoundsOrigin, const float SphereRadius, const FVector4& ViewOrigin, const FMatrix& ProjMatrix)
-{
-	const float Dist = FVector::Dist(BoundsOrigin, ViewOrigin);
-
-	// Get projection multiple accounting for view scaling.
-	const float ScreenMultiple = FMath::Max(0.5f * ProjMatrix.M[0][0], 0.5f * ProjMatrix.M[1][1]);
-
-	// Calculate screen-space projected radius
-	const float ScreenRadius = ScreenMultiple * SphereRadius / FMath::Max(1.0f, Dist);
-
-	// For clarity, we end up comparing the diameter
-	return ScreenRadius * 2.0f;
-}
-
 float ComputeBoundsDrawDistance(const float ScreenSize, const float SphereRadius, const FMatrix& ProjMatrix)
 {
 	// Get projection multiple accounting for view scaling.
