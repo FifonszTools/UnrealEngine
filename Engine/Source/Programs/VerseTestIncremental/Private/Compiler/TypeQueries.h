@@ -398,16 +398,23 @@ Verse::ETypeConstraintFlags PositiveTypeConstraints(const FType& NormalType);
 // Whether Type is a slot type or has one in it, in every part ReplaceFlowTypes goes into. No type of the output of a query does.
 bool MentionsSlotType(const TQueryHandle<FType>& Type);
 
+// As SemanticTypeUtils::IsSingleType of the legacy compiler, of two normal types
+bool IsSingleType(IQueryContext& Context, const TQueryHandle<FType>& NegativeType, const TQueryHandle<FType>& PositiveType);
+
 // As GetConstraintTypeAsCString of the legacy compiler: "subtype", "castable_subtype"; "type", "castable_type" if not bSubtype
 const char* GetConstraintTypeName(Verse::ETypeConstraintFlags Constraints, bool bSubtype);
 
 // As CTypeBase::AsCode of the legacy compiler: "int", "type{10}". Makes the types SemanticTypeUtils::AsPositive does.
 uLang::CUTF8String AsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag = ETypeStringFlag::Simple);
 
+// As CTypeBase::AsParamsCode of the legacy compiler, of the parameters' type of a function: ":int,:float"
+uLang::CUTF8String AsParamsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag = ETypeStringFlag::Simple);
+
 // Whether AsCode of Type is not handled, so that a message that prints the type is not: Type is, or has in it, the type of
-// a class alone that has constraints, which prints as the class if the class satisfies them (IsTypeLiteralType), or a slot
-// type, which prints as its child. A null handle is.
-bool IsCodeNotHandled(const TQueryHandle<FType>& Type);
+// a class alone that has constraints, which prints as the class if the class satisfies them (IsTypeLiteralType), where
+// what the class satisfies is not handled (GetClassTypeConstraints), a slot type, which prints as its child, or the
+// positive class of a scoped access level whose modules are not handled. A null handle is.
+bool IsCodeNotHandled(IQueryContext& Context, const TQueryHandle<FType>& Type);
 
 // As FormatParameterList of the legacy analyzer (LSA:12774-12792) of the parameter types of ParamsType, the parameters'
 // type of a function: ":int,:float". False if the code of a type is not handled: OutList then has ".." for that type,

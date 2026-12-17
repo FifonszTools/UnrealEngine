@@ -20,7 +20,11 @@
 // As CFunction::IsScriptBody: Function is the function a script snippet's statements are the body of (LSA:4409-4413)
 bool IsScriptBody(const TQueryHandle<FDefinition>& Function);
 
-// As AnalyzeReturn (LSA:12049-12153). False if not handled.
+// Return is written in the signature of Function: in the qualifier, in the type of a parameter or in the return type, and
+// in no default of a parameter
+bool IsInSignature(const TQueryHandle<FDefinition>& Function, const VerseInc::CExprReturn& Return);
+
+// As AnalyzeReturn (LSA:12568-12672). False if not handled.
 [[nodiscard]] bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& Return, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs, int32& OutNode);
 
 // As AnalyzeMacroCall_Defer (LSA:20695-20734). False if not handled.
@@ -60,7 +64,8 @@ bool IsIterationGenerator(const VerseInc::CExprDefinition& Definition);
 // The scopes and the locals of MacroCall, a `for` written in Scope, into the tree, as AnalyzeMacroCall_For enters and makes
 // them: the scope of the filters, in it the variables of the iteration, and in it the scope of the body. CollectChild:
 // collects what is under a node that is analyzed as any expression, in a scope.
-void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 Scope, TFunctionRef<void(const VerseInc::CExpressionBase&, int32)> CollectChild);
+void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 Scope, bool bDefaultInitializer,
+	TFunctionRef<void(const VerseInc::CExpressionBase&, int32)> CollectChild);
 
 // As AnalyzeMacroCall_For (LSA:18715-18735). False if not handled.
 [[nodiscard]] bool AnalyzeMacroCall_For(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode);
@@ -91,3 +96,16 @@ struct FConditionalSkipFlags
 // As ValidateControlFlow (LSA:23505-23511), of Root, a node of the tree that is analyzed: reports the code no path reaches,
 // and OutSkipFlags are the jumps that skip past the end of Root. False if not handled: the tree has a node it has no case for.
 [[nodiscard]] bool ValidateControlFlow(FExpressionAnalysis& Analysis, int32 Root, FConditionalSkipFlags& OutSkipFlags);
+
+// Where the last node under Node is written, as GetPosition: the nodes under a node follow it
+int32 GetLastPosition(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node);
+
+// The data of the analysis of `first`. AddExpressionAnalysis adds it.
+void AddControlFlowAnalysis(FQueryRegistration& Registration);
+
+// `first`, the name of the macro in a package of a version that has it (EnableFirstMacro)
+const uLang::CUTF8String& GetFirstMacroWord(IQueryContext& Context);
+
+// As AnalyzeMacroCall_First (LSA:18691-18712). Its scopes and locals are those of a `for` (CollectIterationLocals).
+// False if not handled.
+[[nodiscard]] bool AnalyzeMacroCall_First(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode);

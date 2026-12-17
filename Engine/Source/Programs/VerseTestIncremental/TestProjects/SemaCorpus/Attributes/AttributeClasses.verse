@@ -1,7 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 # Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-# Attribute classes of the source: classes below the built-in `attribute`, in a package whose Verse path is one of Epic's, where `attribute` and the `attribscope_*` classes may be named. `Main/066_AttributeClasses.verse` uses them from a package of a user. Every definition here is valid: `semacompare Attributes` lists no glitch, and every fact it lists is expected to be `same` but `castable` of an attribute class, which is not handled.
+# Attribute classes of the source: classes below the built-in `attribute`, in a package whose Verse path is one of Epic's, where `attribute` and the `attribscope_*` classes may be named. `Main/065_AttributeClasses.verse` uses them from a package of a user. Every definition here is valid: `semacompare Attributes` lists no glitch, and every fact it lists is expected to be `same` but `castable` of an attribute class, which is not handled.
 
 # One for each kind of definition, written as `@..` before it
 @attribscope_module

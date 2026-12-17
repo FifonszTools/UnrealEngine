@@ -3,10 +3,13 @@
 
 #include "Compiler/TypeQueries.h"
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ConcreteQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
+#include "Compiler/ScopeQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Compare.h"
@@ -36,7 +39,8 @@
 // 7 - the class of a parametric type has its name in its definition
 // 8 - the definition of a type has no module
 // 9 - the slot type, a flow type that can still change, by name
-static constexpr uint32 GTypeQueryVersion = 9;
+// 10 - a union is of UnionTypeQuery: a parametric union has its name, its polarity and what its type variables are
+static constexpr uint32 GTypeQueryVersion = 10;
 
 ETypePolarity FlipPolarity(ETypePolarity Polarity)
 {
@@ -85,6 +89,9 @@ static void RegisterTypeQueries(IQuerySession& Session)
 		.AddVersion(GTypeQueryVersion);
 
 	Session.RegisterQuery(&ClassTypeQuery, "ClassTypeQuery")
+		.AddVersion(GTypeQueryVersion);
+
+	Session.RegisterQuery(&UnionTypeQuery, "UnionTypeQuery")
 		.AddVersion(GTypeQueryVersion);
 
 	Session.RegisterQuery(&DefinitionTypeQuery, "DefinitionTypeQuery")
@@ -330,9 +337,19 @@ void ClassTypeQuery(IQueryContext& Context, TOutputHandle<FClassType> OutHandle,
 	OutHandle.Finalize(MoveTemp(Type));
 }
 
+void UnionTypeQuery(IQueryContext& Context, TOutputHandle<FUnionType> OutHandle, FTypeDefinition Definition, bool bNegative, FTypeVariableSubstitutionList TypeVariableSubstitutions)
+{
+	FUnionType Type;
+	Type.Definition = MoveTemp(Definition);
+	Type.bNegative = bNegative;
+	Type.TypeVariableSubstitutions = MoveTemp(TypeVariableSubstitutions.Substitutions);
+
+	OutHandle.Finalize(MoveTemp(Type));
+}
+
 void DefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDefinitionType> OutHandle, ETypeKind Kind, FTypeDefinition Definition)
 {
-	check(Kind == ETypeKind::Module || Kind == ETypeKind::Enumeration || Kind == ETypeKind::Union);
+	check(Kind == ETypeKind::Module || Kind == ETypeKind::Enumeration);
 
 	FDefinitionType Type;
 	Type.Kind = Kind;
@@ -428,7 +445,7 @@ uLang::CUTF8String GetQualifiedName(const FTypeDefinition& Definition)
 		{
 			// The class of a parametric type is a definition in the function: "(/Path/c:)c(t)"
 			check(!Definition.ClassName.IsEmpty());
-			return uLang::CUTF8String("(%s/%s:)%s", GetModule(Declaration).Get()->Path.AsCString(), Declaration.Name.AsCString(), Definition.ClassName.AsCString());
+			return uLang::CUTF8String("(%s/%s:)%s", GetScopePath(Declaration.Scope).AsCString(), Declaration.Name.AsCString(), Definition.ClassName.AsCString());
 		}
 		return GetQualifiedName(Declaration);
 	}
@@ -599,24 +616,32 @@ Verse::ETypeConstraintFlags PositiveTypeConstraints(const FType& NormalType)
 		return Bound != nullptr ? Bound->Constraints : Verse::ETypeConstraintFlags::All;
 	}
 
-	// TODO: a class is castable or concrete (CClass::IsCastable, IsConcrete), which its members say
+	// What a class is castable and concrete by is GetClassTypeConstraints
 	check(NormalType.Kind != ETypeKind::Class);
 
 	return Verse::ETypeConstraintFlags::None;
 }
 
-// As SemanticTypeUtils::TypeLiteralConstraints of the legacy compiler
-static Verse::ETypeConstraintFlags TypeLiteralConstraints(const FType& NormalType)
+// As SemanticTypeUtils::TypeLiteralConstraints of the legacy compiler, with no scope. False if not handled.
+static bool GetTypeLiteralConstraints(IQueryContext& Context, const FType& NormalType, Verse::ETypeConstraintFlags& OutConstraints)
 {
+	OutConstraints = Verse::ETypeConstraintFlags::None;
 	if (NormalType.Kind == ETypeKind::False)
 	{
-		return Verse::ETypeConstraintFlags::None;
+		return true;
 	}
 	if (const FTypeVariableType* TypeVariable = NormalType.As<FTypeVariableType>(); TypeVariable != nullptr && TypeVariable->ExplicitParamVariable.IsNullOrEmpty())
 	{
-		return Verse::ETypeConstraintFlags::None;
+		return true;
 	}
-	return PositiveTypeConstraints(NormalType);
+	if (const FClassType* Class = NormalType.As<FClassType>())
+	{
+		// Of the project the class is a definition of
+		const TQueryHandle<FDefinition>& Definition = Class->Definition.Declaration;
+		return !Definition.IsNullOrEmpty() && GetClassTypeConstraints(Context, GetProject(Definition.Get()->Scope), *Class, OutConstraints);
+	}
+	OutConstraints = PositiveTypeConstraints(NormalType);
+	return true;
 }
 
 // Transform and its helpers, as those of the legacy compiler. F gives the new type of a part, or null if it stays as it is.
@@ -824,6 +849,15 @@ static TQueryHandle<FType> AsPolarityImpl(IQueryContext& Context, const TQueryHa
 	{
 		return AsPolarityClassImpl(Context, *Class, DesiredPolarity);
 	}
+	if (const FUnionType* Union = GetNormalType(Type).Get()->As<FUnionType>())
+	{
+		// As AsPolarityNominalImpl of a union. A union of no function is its own negative type here.
+		if (Union->Definition.Declaration.Get()->Kind != EDeclarationKind::Function || Union->bNegative == (DesiredPolarity == ETypePolarity::Negative))
+		{
+			return {};
+		}
+		return Context.Execute(UnionTypeQuery, Union->Definition, !Union->bNegative, FTypeVariableSubstitutionList{Union->TypeVariableSubstitutions});
+	}
 	return Transform(Context, Type, CurrentPolarity, [&Context, DesiredPolarity](const TQueryHandle<FType>& ChildType, ETypePolarity ChildPolarity)
 	{
 		return AsPolarityImpl(Context, ChildType, ChildPolarity, DesiredPolarity);
@@ -843,8 +877,7 @@ TQueryHandle<FType> AsPositive(IQueryContext& Context, const TQueryHandle<FType>
 	return AsPolarity(Context, Type, ETypePolarity::Positive);
 }
 
-// As SemanticTypeUtils::IsSingleType of the legacy compiler
-static bool IsSingleType(IQueryContext& Context, const TQueryHandle<FType>& NegativeType, const TQueryHandle<FType>& PositiveType)
+bool IsSingleType(IQueryContext& Context, const TQueryHandle<FType>& NegativeType, const TQueryHandle<FType>& PositiveType)
 {
 	return AsPositive(Context, NegativeType) == AsPositive(Context, PositiveType);
 }
@@ -853,9 +886,21 @@ static bool IsSingleType(IQueryContext& Context, const TQueryHandle<FType>& Nega
 static bool IsTypeLiteralType(IQueryContext& Context, const FTypeType& TypeType)
 {
 	const TQueryHandle<FType> PositiveType = GetNormalType(TypeType.PositiveType);
-	// No constraints are had by any type, and what a class has is not known here
-	return IsSingleType(Context, GetNormalType(TypeType.NegativeType), PositiveType)
-		&& (TypeType.Constraints == Verse::ETypeConstraintFlags::None || EnumHasAllFlags(TypeLiteralConstraints(*PositiveType.Get()), TypeType.Constraints));
+	if (!IsSingleType(Context, GetNormalType(TypeType.NegativeType), PositiveType))
+	{
+		return false;
+	}
+	if (TypeType.Constraints == Verse::ETypeConstraintFlags::None)
+	{
+		// No constraints are had by any type
+		return true;
+	}
+
+	// What is not handled of a class does not come here (IsCodeNotHandled)
+	Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
+	const bool bHandled = GetTypeLiteralConstraints(Context, *PositiveType.Get(), Constraints);
+	check(bHandled);
+	return EnumHasAllFlags(Constraints, TypeType.Constraints);
 }
 
 // As CTypeType::AsCodeRecursive of the legacy compiler
@@ -887,6 +932,23 @@ static uLang::CUTF8String TypeTypeAsCode(IQueryContext& Context, const FTypeType
 }
 
 // As CTypeVariable::AsCodeRecursive of the legacy compiler
+// The scoped access level whose positive class Class is, null if it is none: as CScopedAccessLevelDefinition, which is a
+// class of its own
+static const FScopedAccessLevelDefinition* GetScopedLevelOfPositiveClass(IQueryContext& Context, const FClassType& Class)
+{
+	if (Class.bNegative || Class.Definition.Declaration.IsNullOrEmpty())
+	{
+		return nullptr;
+	}
+	const FDefinition& Declaration = *Class.Definition.Declaration.Get();
+	if (Declaration.Kind != EDeclarationKind::TypeDefinition && Declaration.Kind != EDeclarationKind::Function)
+	{
+		return nullptr;
+	}
+	const FScopedAccessLevelDefinition& Level = *Context.Execute(ScopedAccessLevelDefinitionQuery, GetProject(Declaration.Scope), Class.Definition.Declaration).Get();
+	return Level.bNotHandled || !Level.Scopes.IsEmpty() || !Level.UnresolvedScopePaths.IsEmpty() ? &Level : nullptr;
+}
+
 static uLang::CUTF8String TypeVariableAsCode(const FTypeVariableType& Variable)
 {
 	return Variable.ExplicitParamVariable.IsNullOrEmpty() ? Variable.Name : Variable.ExplicitParamVariable.Get()->Name;
@@ -1032,6 +1094,11 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 	{
 		// As CClass::AsCodeRecursive
 		const FClassType& Class = *Type.As<FClassType>();
+		if (const FScopedAccessLevelDefinition* ScopedLevel = GetScopedLevelOfPositiveClass(Context, Class))
+		{
+			// As CScopedAccessLevelDefinition::AsCodeRecursive, of the positive class alone
+			return GetScopedLevelCode(ScopedLevel->Scopes, ScopedLevel->UnresolvedScopePaths);
+		}
 		if (Class.Definition.Declaration.IsNullOrEmpty() || Class.Definition.Declaration.Get()->Kind != EDeclarationKind::Function)
 		{
 			check(Class.TypeVariableSubstitutions.Num() == 0);
@@ -1061,7 +1128,7 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 	case ETypeKind::Enumeration:
 	case ETypeKind::Union:
 	{
-		// As CNominalType::AsCodeRecursive
+		// As CNominalType::AsCodeRecursive: of an instance of a parametric union the name its definition has, "u(t)"
 		const FTypeDefinition& Definition = static_cast<const FDefinitionType&>(Type).Definition;
 		return Flag == ETypeStringFlag::Qualified ? GetQualifiedName(Definition) : GetName(Definition);
 	}
@@ -1081,9 +1148,9 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 	}
 }
 
-// The type of a class alone that has constraints prints as the class if the class satisfies them (IsTypeLiteralType), and
-// PositiveTypeConstraints does not ask what a class satisfies. Goes into every part AsCodeRecursive prints.
-bool IsCodeNotHandled(const TQueryHandle<FType>& Type)
+// The type of a class alone that has constraints prints as the class if the class satisfies them (IsTypeLiteralType):
+// not handled where what the class satisfies is not. Goes into every part AsCodeRecursive prints.
+bool IsCodeNotHandled(IQueryContext& Context, const TQueryHandle<FType>& Type)
 {
 	if (Type.IsNullOrEmpty() || Type.Get()->Kind == ETypeKind::Slot)
 	{
@@ -1096,34 +1163,48 @@ bool IsCodeNotHandled(const TQueryHandle<FType>& Type)
 	case ETypeKind::TypeType:
 	{
 		const FTypeType& TypeType = *NormalType.As<FTypeType>();
-		if (TypeType.Constraints != Verse::ETypeConstraintFlags::None && GetNormalType(TypeType.NegativeType).Get()->Kind == ETypeKind::Class
-			&& GetNormalType(TypeType.PositiveType).Get()->Kind == ETypeKind::Class)
+		const TQueryHandle<FType> NegativeType = GetNormalType(TypeType.NegativeType);
+		const TQueryHandle<FType> PositiveType = GetNormalType(TypeType.PositiveType);
+		if (TypeType.Constraints != Verse::ETypeConstraintFlags::None && NegativeType.Get()->Kind == ETypeKind::Class && PositiveType.Get()->Kind == ETypeKind::Class)
 		{
-			return true;
+			Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
+			if (IsSingleType(Context, NegativeType, PositiveType) && !GetTypeLiteralConstraints(Context, *PositiveType.Get(), Constraints))
+			{
+				// TODO: what a class satisfies that is not handled (GetClassTypeConstraints)
+				return true;
+			}
 		}
-		return IsCodeNotHandled(TypeType.NegativeType) || IsCodeNotHandled(TypeType.PositiveType);
+		return IsCodeNotHandled(Context, TypeType.NegativeType) || IsCodeNotHandled(Context, TypeType.PositiveType);
 	}
 	case ETypeKind::Array:
-		return IsCodeNotHandled(NormalType.As<FArrayType>()->InnerType);
+		return IsCodeNotHandled(Context, NormalType.As<FArrayType>()->InnerType);
 	case ETypeKind::Generator:
-		return IsCodeNotHandled(NormalType.As<FGeneratorType>()->InnerType);
+		return IsCodeNotHandled(Context, NormalType.As<FGeneratorType>()->InnerType);
 	case ETypeKind::Map:
-		return IsCodeNotHandled(NormalType.As<FMapType>()->KeyType) || IsCodeNotHandled(NormalType.As<FMapType>()->ValueType);
+		return IsCodeNotHandled(Context, NormalType.As<FMapType>()->KeyType) || IsCodeNotHandled(Context, NormalType.As<FMapType>()->ValueType);
 	case ETypeKind::Pointer:
-		return IsCodeNotHandled(NormalType.As<FPointerType>()->PositiveValueType);
+		return IsCodeNotHandled(Context, NormalType.As<FPointerType>()->PositiveValueType);
 	case ETypeKind::Reference:
-		return IsCodeNotHandled(NormalType.As<FReferenceType>()->PositiveValueType);
+		return IsCodeNotHandled(Context, NormalType.As<FReferenceType>()->PositiveValueType);
 	case ETypeKind::Option:
-		return IsCodeNotHandled(NormalType.As<FOptionType>()->ValueType);
+		return IsCodeNotHandled(Context, NormalType.As<FOptionType>()->ValueType);
 	case ETypeKind::Tuple:
-		return NormalType.As<FTupleType>()->Elements.ContainsByPredicate([](const TQueryHandle<FType>& Element) { return IsCodeNotHandled(Element); });
+		return NormalType.As<FTupleType>()->Elements.ContainsByPredicate([&Context](const TQueryHandle<FType>& Element) { return IsCodeNotHandled(Context, Element); });
 	case ETypeKind::Named:
-		return IsCodeNotHandled(NormalType.As<FNamedType>()->ValueType);
+		return IsCodeNotHandled(Context, NormalType.As<FNamedType>()->ValueType);
 	case ETypeKind::Function:
-		return IsCodeNotHandled(NormalType.As<FFunctionType>()->ParamsType) || IsCodeNotHandled(NormalType.As<FFunctionType>()->ReturnType);
+		return IsCodeNotHandled(Context, NormalType.As<FFunctionType>()->ParamsType) || IsCodeNotHandled(Context, NormalType.As<FFunctionType>()->ReturnType);
 	case ETypeKind::Class:
-		return NormalType.As<FClassType>()->TypeVariableSubstitutions.ContainsByPredicate(
-			[](const FTypeVariableSubstitution& Substitution) { return IsCodeNotHandled(Substitution.NegativeType) || IsCodeNotHandled(Substitution.PositiveType); });
+	{
+		const FClassType& Class = *NormalType.As<FClassType>();
+		if (const FScopedAccessLevelDefinition* ScopedLevel = GetScopedLevelOfPositiveClass(Context, Class))
+		{
+			// TODO: a scoped access level whose modules are not handled (ScopedAccessLevelDefinitionQuery)
+			return ScopedLevel->bNotHandled;
+		}
+		return Class.TypeVariableSubstitutions.ContainsByPredicate(
+			[&Context](const FTypeVariableSubstitution& Substitution) { return IsCodeNotHandled(Context, Substitution.NegativeType) || IsCodeNotHandled(Context, Substitution.PositiveType); });
+	}
 	default:
 		return false;
 	}
@@ -1167,6 +1248,9 @@ bool MentionsSlotType(const TQueryHandle<FType>& Handle)
 	case ETypeKind::Class:
 		return Type.As<FClassType>()->TypeVariableSubstitutions.ContainsByPredicate(
 			[](const FTypeVariableSubstitution& Substitution) { return MentionsSlotType(Substitution.NegativeType) || MentionsSlotType(Substitution.PositiveType); });
+	case ETypeKind::Union:
+		return Type.As<FUnionType>()->TypeVariableSubstitutions.ContainsByPredicate(
+			[](const FTypeVariableSubstitution& Substitution) { return MentionsSlotType(Substitution.NegativeType) || MentionsSlotType(Substitution.PositiveType); });
 	default:
 		// The bounds of a type variable are of the signature that made it
 		return false;
@@ -1176,6 +1260,30 @@ bool MentionsSlotType(const TQueryHandle<FType>& Handle)
 uLang::CUTF8String AsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag)
 {
 	return AsCodeRecursive(Context, Type, ETypeSyntaxPrecedence::Min, false, Flag);
+}
+
+uLang::CUTF8String AsParamsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag)
+{
+	uLang::CUTF8StringBuilder Code;
+	if (const FTupleType* Tuple = Type.As<FTupleType>())
+	{
+		// As CTupleType::AsParamsCode
+		for (int32 ElementIndex = 0; ElementIndex < Tuple->Elements.Num(); ++ElementIndex)
+		{
+			Code.Append(":");
+			Code.Append(AsCodeRecursive(Context, Tuple->Elements[ElementIndex], ETypeSyntaxPrecedence::List, false, Flag));
+			if (ElementIndex + 1 < Tuple->Elements.Num())
+			{
+				Code.Append(",");
+			}
+		}
+	}
+	else
+	{
+		Code.Append(":");
+		Code.Append(AsCodeRecursive(Context, Type, ETypeSyntaxPrecedence::Min, false, Flag));
+	}
+	return Code.MoveToString();
 }
 
 // As CFunctionType::AsParamTypes: the elements of a tuple, or else the type alone
@@ -1197,7 +1305,7 @@ bool FormatParameterList(IQueryContext& Context, const TQueryHandle<FType>& Para
 	{
 		StringBuilder.Append(bFirst ? ":" : ",:");
 		bFirst = false;
-		if (IsCodeNotHandled(ParamType))
+		if (IsCodeNotHandled(Context, ParamType))
 		{
 			// TODO: the code of a type with the type of a class identifier in it: with what a class satisfies in AsCode
 			bHandled = false;
@@ -1419,9 +1527,31 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 		Text.Append(")");
 		break;
 	}
+	case ETypeKind::Union:
+	{
+		// As a class: the polarity and what the type variables are, of a parametric union
+		const FUnionType& Union = *Type.As<FUnionType>();
+		Text.AppendFormat("Union(%s%s", Union.bNegative ? "negative " : "", GetQualifiedName(Union.Definition).AsCString());
+		const char* Separator = " [";
+		for (const FTypeVariableSubstitution& Substitution : Union.TypeVariableSubstitutions)
+		{
+			const FTypeVariableType& TypeVariable = *Substitution.TypeVariable.Get();
+			if (!TypeVariable.ExplicitParamVariable.IsNullOrEmpty() && TypeVariable.NegativeTypeVariable.IsNullOrEmpty())
+			{
+				continue;
+			}
+			Text.Append(Separator);
+			Separator = ", ";
+			Text.AppendFormat("%s := ", TypeVariable.Name.AsCString());
+			AppendTypeDump(Text, Substitution.NegativeType, bSortNamedElements);
+			Text.Append(" / ");
+			AppendTypeDump(Text, Substitution.PositiveType, bSortNamedElements);
+		}
+		Text.Append(Union.TypeVariableSubstitutions.Num() > 0 ? "])" : ")");
+		break;
+	}
 	case ETypeKind::Module:
 	case ETypeKind::Enumeration:
-	case ETypeKind::Union:
 		Text.AppendFormat("%s(%s)", GetTypeKindName(Type.Kind), GetQualifiedName(static_cast<const FDefinitionType&>(Type).Definition).AsCString());
 		break;
 	case ETypeKind::Alias:

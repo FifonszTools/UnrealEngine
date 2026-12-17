@@ -21,7 +21,7 @@ enum class EIdentifierNotHandled : uint8
 	// `Context.Name`, and what is on the left of its dot
 	DottedName,
 
-	// A name used in a package whose role gives a compat constraint root, from which no query looks up
+	// A name whose definition under a compat constraint root may constrain one of several, or has a qualifier
 	CompatConstraint,
 
 	// A parameter the lookup found that the signature's analysis has no type of, or one that is the callee of a call
@@ -169,12 +169,52 @@ struct FIdentifierLine
 
 	// Query side: a word of a type former that may be a use of a name, by a lookup that is not handled, and a line of an
 	// attribute the legacy compiler may keep no node of. The legacy side has a line only if it is a use, or kept.
+	// Legacy side: a place of the value domain of a data definition that evaluates to no type. The query side has a line
+	// only where its analysis kept the nodes of the value domain.
 	bool bMayBeNoUse = false;
 
 	// Legacy side: a type of a node at the place is an instantiated type, printed as the type it stands for
 	bool bInstantiatedType = false;
+
+	// Query side: an identifier of the value domain of a variant of a union, which the legacy compiler keeps no analyzed
+	// node of: its side has "unresolved", and there is nothing to compare with
+	bool bVariantValueDomain = false;
+
+	// Query side: an expression whose type may hold what a call of a method that has type variables of its own, on an
+	// instance of a parametric class, returns, where the type of the method holds an instance of that class: the name of
+	// the method, what it is under, and a use of a local defined of it. The legacy compiler makes that instance anew with
+	// the type variables of the method in its members and relates the two by their members: it has `any` where the type
+	// variables of the method are instantiated.
+	bool bInstanceOfMethodClass = false;
+
+	// Query side, of such a line: the types the type variables of those methods are instantiated with, as the line prints them
+	TArray<uLang::CUTF8String> MethodVariableTypes;
+
+	// Query side: a variant of an instance of a parametric union is at the place, whose parameter the two sides may type apart
+	bool bInstanceVariant = false;
+
+	// Query side: an expression whose type comes from a binding of a pattern of `case` with no annotation, which the legacy
+	// compiler types after the result, or the identifier written at it
+	bool bUntypedBinding = false;
+
+	// Query side, of such an expression: the types of those bindings, as the line prints them
+	TArray<uLang::CUTF8String> UntypedBindingTypes;
+
+	// Query side: of an expression whose type may come from a use of a `var` whose type is a weak map, the types of those
+	// `var`s, as the line prints them. The legacy compiler has the type of a type alias the weak map names where another
+	// type has flowed into it.
+	TArray<uLang::CUTF8String> WeakMapTypes;
+
+	// Query side: the callee's type arguments in the call that is the body of a function with no return type and no
+	// parameter. The legacy compiler has what the uses of the function flowed into them.
+	TArray<uLang::CUTF8String> InstanceBodyTypes;
+
+	// Query side: the archetype of a call, `c(int){..}`, that is the body of a constructor function with no return
+	// type. The legacy compiler has what the uses of the function's result flowed into the callee's type variables.
+	bool bConstructedInstanceBody = false;
 };
-NESS_REFLECT_STRUCT(, FIdentifierLine, void, Row, Column, Kind, Text, Resolution, bRejected, bNotAccessible, bBeforeLocal, bKindNotStated, NotHandled, bMayBeNoUse, bInstantiatedType);
+NESS_REFLECT_STRUCT(, FIdentifierLine, void, Row, Column, Kind, Text, Resolution, bRejected, bNotAccessible, bBeforeLocal, bKindNotStated, NotHandled, bMayBeNoUse, bInstantiatedType, bVariantValueDomain, bInstanceOfMethodClass, MethodVariableTypes,
+	bInstanceVariant, bUntypedBinding, UntypedBindingTypes, WeakMapTypes, InstanceBodyTypes, bConstructedInstanceBody);
 
 // The file name of a snippet's path, with no directories: what a definition's place is printed with
 uLang::CUTF8String GetSnippetFileName(const uLang::CUTF8String& SnippetPath);

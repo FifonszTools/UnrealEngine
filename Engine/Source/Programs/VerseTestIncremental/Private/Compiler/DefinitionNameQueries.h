@@ -34,6 +34,9 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 // A query that calls it registers with AddReservedSymbols.
 void RequireNonReservedSymbol(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier, uint32 EffectiveVerseVersion, uint32 UploadedAtFNVersion, FGlitchList& Glitches);
 
+// Whether RequireNonReservedSymbol reports nothing of Name. A query that calls it registers with AddReservedSymbols.
+bool IsNonReservedSymbol(IQueryContext& Context, const uLang::CUTF8StringView& Name, uint32 EffectiveVerseVersion, uint32 UploadedAtFNVersion);
+
 void AddReservedSymbols(FQueryRegistration& Registration);
 
 // The checks of the qualifier of the name Definition defines, `(Qualifier:)Name`: Definition as of DefinitionNameQuery. Its
@@ -46,9 +49,12 @@ void AddReservedSymbols(FQueryRegistration& Registration);
 // from, which has a definition of the name, of an enumerator its enumeration, and `(local:)` is of no member.
 // Not what the lookup of the qualifier's name reports (3506, 3588), nor the checks of a use of each of its names, which
 // are DefinitionUseValidationQuery's.
-// Not handled: a qualifier the lookup does not handle, one with attributes, of a parameter and of a `castable_subtype`
-// family or `generator` call, the name of the class of a parametric type and of a built-in definition in a message, and
-// what a class inherits or has of the name where that is not known.
+// A type alias of the source as the qualifier is the nominal type it names.
+// Not handled: a qualifier the lookup does not handle, an alias that is written with a qualifier or a context or names an
+// instance of a parametric type, one with attributes, of a parameter and of a `castable_subtype`
+// family or `generator` call, the name of a built-in definition in a message and that of the class of a parametric type in
+// one of a module or of a class with no definition of the name, and what a class inherits or has of the name where that is
+// not known.
 void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 // What the legacy compiler makes of the qualifier of the name a definition defines
@@ -71,6 +77,9 @@ struct FDefinitionQualifier
 
 	// Whether VerifyQualificationIsOk is called of it
 	bool bVerified = false;
+
+	// The type alias of the source the qualifier names, of which Kind is Qualifier: what it is takes the type of the alias
+	TQueryHandle<FDefinition> Alias;
 };
 
 // The qualifier of the name Definition defines, a member of the source, as the legacy compiler analyzes it: a use in the
@@ -79,3 +88,9 @@ struct FDefinitionQualifier
 // (DefinitionConflictsQuery), and what DefinitionUseValidationQuery checks the names of. With Glitches, what the analysis reports. A query that calls it registers with
 // AddIdentifierLookup. It has no version of its own: the version of every query that calls it changes with it.
 FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDefinition>& Definition, FGlitchList* Glitches = nullptr);
+
+// The same, and of a qualifier that names a type alias of the source the nominal type the alias is (AnalyzeQualifier,
+// LSA:20961-20971). It asks for the type of the alias: for a query that reads types, as the checks of a definition and
+// an override link, and none that a lookup made for a type expression reads.
+FDefinitionQualifier AnalyzeDefinitionQualifierOfTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition,
+	FGlitchList* Glitches = nullptr);

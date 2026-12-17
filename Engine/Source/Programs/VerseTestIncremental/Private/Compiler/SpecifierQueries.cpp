@@ -35,7 +35,12 @@
 //      handled; an attribute of the macro whose class is a class of the source that is no subclass of `scoped` is no level
 //      of the constructor
 // 11 - a class of the source below `attribute` is not castable
-static constexpr uint32 GClassSpecifiersQueryVersion = 11;
+// 12 - the effects of the constructor are handled of a package uploaded at any version
+// 13 - no flag for effects of the constructor that are not handled
+// 14 - an attribute that is a call of a function that returns another class is not the class asked for
+// 15 - the class of a function with no type variable is castable by its super class chain: it is not parametric
+// 16 - the definition of a scoped access level is a class, with the constructor and no specifier
+static constexpr uint32 GClassSpecifiersQueryVersion = 16;
 
 // 1 - initial version
 static constexpr uint32 GEnumSpecifiersQueryVersion = 1;
@@ -71,7 +76,9 @@ ESpecifier HasAttributeClass(TConstArrayView<FDefinitionAttribute> Attributes, c
 		{
 			return ESpecifier::Yes;
 		}
-		if (Attribute.bNotHandled)
+		// A call of a function that returns another class is that class, or none where the call is an error
+		const TQueryHandle<FDefinition>& ReturnClass = Attribute.CalleeReturnClass;
+		if (Attribute.bNotHandled && (ReturnClass.Identity.IsZero() || (IsBuiltIn(*ReturnClass.Get()) && ReturnClass.Get()->BuiltIn == Class)))
 		{
 			Result = ESpecifier::NotHandled;
 		}
@@ -89,7 +96,8 @@ ESpecifier HasAttributeClassHack(TConstArrayView<FDefinitionAttribute> Attribute
 		{
 			return ESpecifier::Yes;
 		}
-		if (Attribute.bNotHandled)
+		// A call is no name of a class (IsIdentifierHack)
+		if (Attribute.bNotHandled && Attribute.CalleeReturnClass.Identity.IsZero())
 		{
 			Result = ESpecifier::NotHandled;
 		}
@@ -198,16 +206,17 @@ static ESpecifier IsCastable(IQueryContext& Context, const TQueryHandle<FDesugar
 	if (Class.Get()->Kind == EDeclarationKind::Function)
 	{
 		// IsParametric (ParametricNominalType.h:46): the class of a function that has a type variable (AnalyzeClass,
-		// LSA:6222-6230), which every parametric type whose signature is handled has
+		// LSA:6222-6230). With none, as `k() := class{}`, the class is not parametric, and castable by its super class chain.
 		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Class).Get();
-		if (Signature.Kind == EFunctionSignatureKind::HasSignature && Signature.bParametricTypeScope)
+		if (Signature.Kind != EFunctionSignatureKind::HasSignature || !Signature.bParametricTypeScope)
+		{
+			// TODO: the type variables of a function whose signature is not handled
+			return ESpecifier::NotHandled;
+		}
+		if (Signature.Params.Num() > 0)
 		{
 			return ESpecifier::No;
 		}
-
-		// TODO: the type variables of a function whose signature is not handled: with none, as `k() := class{}`, the class is
-		// not parametric, and castable by its super class chain
-		return ESpecifier::NotHandled;
 	}
 
 	// No class up the super class chain is `attribute`. The inheritance of every class is initialized, so `castable` is not read.
@@ -231,6 +240,46 @@ ESpecifier IsAttributeType(IQueryContext& Context, const TQueryHandle<FDesugared
 	return HasAttributeSuperClass(Context, Project, Class);
 }
 
+bool ValidateNonAttributeType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FType>& Type, const VerseInc::CExpressionBase& Node,
+	FGlitchList& Glitches)
+{
+	const FClassType* ClassType = GetNormalType(Type).Get()->As<FClassType>();
+	if (ClassType == nullptr)
+	{
+		return true;
+	}
+
+	// A built-in class is known by the definition a lookup gives of it
+	const TQueryHandle<FDefinition> Class = ClassType->Definition.Declaration.IsNullOrEmpty()
+		? FindLookupDefinition(*Context.Execute(BuiltInTableQuery).Get(), ClassType->Definition.BuiltIn) : ClassType->Definition.Declaration;
+	switch (IsAttributeType(Context, Project, Class))
+	{
+	case ESpecifier::Yes:
+		break;
+	case ESpecifier::No:
+		return true;
+	case ESpecifier::NotHandled:
+	default:
+		// TODO: a super class list that is not handled (SuperTypesQuery)
+		return false;
+	}
+
+	// As AsNameCString of the definition of the class: of an instance of a parametric class its class's
+	uLang::CUTF8String ClassName;
+	if (IsBuiltIn(*Class.Get()))
+	{
+		ClassName = Class.Get()->BuiltIn.Get()->Name;
+	}
+	else if (!GetClassName(Context, Project, Class, ClassName))
+	{
+		return false;
+	}
+	ReportGlitch(Glitches, Node, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+		uLang::CUTF8String("Attributes cannot be used as data types. Attribute types are meant to be used in attribute expressions: @%s or <%s>", ClassName.AsCString(),
+			ClassName.AsCString()));
+	return true;
+}
+
 void ClassSpecifiersQuery(IQueryContext& Context, TOutputHandle<FClassSpecifiers> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
 {
 	FClassSpecifiers Result;
@@ -243,6 +292,18 @@ void ClassSpecifiersQuery(IQueryContext& Context, TOutputHandle<FClassSpecifiers
 		// the effects of `computes`. It is `attribute` or below it, so not castable.
 		Result.bClass = true;
 		Result.ConstructorEffects = Table.EffectSets.Computes;
+		Result.ConstructorAccess.Kind = EDefinitionAccessLevelKind::HasLevel;
+		Result.ConstructorAccess.Level = EAccessLevel::Public;
+		OutHandle.Finalize(MoveTemp(Result));
+		return;
+	}
+
+	if (GetScopedMacroCall(Context, Declaration) != nullptr)
+	{
+		// As CScopedAccessLevelDefinition (LegacyScopedAccessLevelType.cpp:16-28): a class with no attribute, whose
+		// constructor is public and has the effects a class has with none written. It is below `attribute`, so not castable.
+		Result.bClass = true;
+		Result.ConstructorEffects = Table.EffectSets.ClassAndInterfaceDefault;
 		Result.ConstructorAccess.Kind = EDefinitionAccessLevelKind::HasLevel;
 		Result.ConstructorAccess.Level = EAccessLevel::Public;
 		OutHandle.Finalize(MoveTemp(Result));
@@ -263,27 +324,24 @@ void ClassSpecifiersQuery(IQueryContext& Context, TOutputHandle<FClassSpecifiers
 	// As GetAndValidateClassEffectsFromAttributes (LSA:8810-8839): by the plain name of each effect, before any is analyzed
 	FGlitchList Glitches;
 	const VerseInc::CExpressionBase& AttributedNode = *ClassMacro->Name();
-	Result.bConstructorEffectsNotHandled = !GetEffectsFromAttributes(Scope, AttributedNode, Table, Table.EffectSets.ClassAndInterfaceDefault, &Glitches, Result.ConstructorEffects);
-	if (!Result.bConstructorEffectsNotHandled)
+	Result.ConstructorEffects = GetEffectsFromAttributes(Scope, AttributedNode, Table, Table.EffectSets.ClassAndInterfaceDefault, &Glitches);
+	const FEffectSet& Effects = Result.ConstructorEffects;
+	if (ClassKind != EClassDefinitionKind::Struct && !Effects[EVerseEffect::Dictates] && !CanAccessEpicInternal(Context, Declaration.Scope))
 	{
-		const FEffectSet& Effects = Result.ConstructorEffects;
-		if (ClassKind != EClassDefinitionKind::Struct && !Effects[EVerseEffect::Dictates] && !CanAccessEpicInternal(Context, Declaration.Scope))
-		{
-			ReportGlitch(Glitches, AttributedNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidEffectDeclaration, "The <predicts> effect is only allowed on structs.");
-		}
-
-		// Don't allow any class to have the converges effect
-		if (!Effects[EVerseEffect::Diverges])
-		{
-			ReportGlitch(Glitches, AttributedNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidEffectDeclaration, "The 'converges' effect is only allowed on native definitions.");
-		}
-
-		// Don't allow any class to have more effects than transacts
-		const char* EffectDeclarationText = ClassKind == EClassDefinitionKind::Class ? "class's effect declaration"
-			: ClassKind == EClassDefinitionKind::Struct ? "struct's effect declaration"
-			: "interface's effect declaration";
-		RequireEffects(Glitches, Table, Scope, AttributedNode, Effects, Table.EffectSets.Transacts, EffectDeclarationText, "Verse");
+		ReportGlitch(Glitches, AttributedNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidEffectDeclaration, "The <predicts> effect is only allowed on structs.");
 	}
+
+	// Don't allow any class to have the converges effect
+	if (!Effects[EVerseEffect::Diverges])
+	{
+		ReportGlitch(Glitches, AttributedNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidEffectDeclaration, "The 'converges' effect is only allowed on native definitions.");
+	}
+
+	// Don't allow any class to have more effects than transacts
+	const char* EffectDeclarationText = ClassKind == EClassDefinitionKind::Class ? "class's effect declaration"
+		: ClassKind == EClassDefinitionKind::Struct ? "struct's effect declaration"
+		: "interface's effect declaration";
+	RequireEffects(Glitches, Table, Scope, AttributedNode, Effects, Table.EffectSets.Transacts, EffectDeclarationText, "Verse");
 
 	// As the GetAccessLevelFromAttributes of AnalyzeMacroCall_Class (LSA:5565-5568, 5581-5584): of the attributes of the
 	// macro's name once analyzed, in the scope the class is in, reported on the macro. With no attribute it is not made.

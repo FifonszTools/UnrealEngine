@@ -13,6 +13,7 @@
 #include "Compiler/Legacy/Diagnostics/Glitch.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "Compiler/UnionQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/BinarySearch.h"
@@ -29,7 +30,11 @@
 // 4 - reports an extension field
 // 5 - has what DefinitionQuery reports of the form of the left side of each member, and reports a `generator(..)` call that
 //     is a type and whose left side cannot be defined
-static constexpr uint32 GTypeMembersQueryVersion = 5;
+// 6 - the variants of a union
+// 7 - the variants of a parametric union, the body of a function with no return type
+// 8 - reports a `using` in the body of a class, struct or interface
+// 9 - a member of an enum that is no identifier is reported
+static constexpr uint32 GTypeMembersQueryVersion = 9;
 
 // 1 - initial version
 static constexpr uint32 GTypeMemberQueryVersion = 1;
@@ -43,7 +48,17 @@ static constexpr uint32 GTypeMemberQueryVersion = 1;
 // 5 - a built-in class has the super class the built-in table says, and a class of the source one that is a built-in class;
 //     a super type that is a name the legacy compiler takes before any lookup, as `scoped`, is not handled, and so is the
 //     built-in `scoped` by any other name
-static constexpr uint32 GSuperTypesQueryVersion = 5;
+// 6 - the definition of a scoped access level has the built-in `scoped` as its super class, and is reported as the super
+//     type of a class or an interface
+// 7 - reports an instance of a parametric interface that is written twice through one alias
+// 8 - a class or an interface with no super type but itself is reported and has no super types
+// 9 - so is one that names itself and other super types, and it says that what is inherited through it is not handled
+// 10 - a class or an interface that names itself and other super types is reported and is not handled; the calls of a
+//      function with no type variable are one class, and an instance that is written twice through a call with no
+//      argument is not handled
+// 11 - two instances that are calls with no argument of two functions, each with a call with arguments as its body, are
+//      two classes
+static constexpr uint32 GSuperTypesQueryVersion = 11;
 
 // 1 - initial version
 // 2 - takes the upload version the walk is made for, and goes through the super types available at it
@@ -53,7 +68,9 @@ static constexpr uint32 GSuperTypesQueryVersion = 5;
 static constexpr uint32 GClassDefinitionsQueryVersion = 4;
 
 // 1 - initial version
-static constexpr uint32 GInheritanceClosureQueryVersion = 1;
+// 2 - not handled of a class that inherits through a class that named itself and other super types
+// 3 - which is a class whose super types are not handled
+static constexpr uint32 GInheritanceClosureQueryVersion = 3;
 
 static void RegisterTypeScopeQueries(IQuerySession& Session)
 {
@@ -70,9 +87,8 @@ static void RegisterTypeScopeQueries(IQuerySession& Session)
 
 	FQueryRegistration& SuperTypes = Session.RegisterQuery(&SuperTypesQuery, "SuperTypesQuery")
 		.AddVersion(GSuperTypesQueryVersion);
-	// With the access levels (AddAccessLevelAnalysis)
+	// With the access levels (AddAccessLevelAnalysis) and the words of `@available` (AddAvailableWords)
 	AddTypeExpressionAnalysis(SuperTypes);
-	AddAvailableWords(SuperTypes);
 
 	AddTypeDeclarationWords(Session.RegisterQuery(&InheritanceClosureQuery, "InheritanceClosureQuery")
 		.AddVersion(GInheritanceClosureQueryVersion));
@@ -99,6 +115,7 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 			ReportMemberThatIsNoDefinition(Context, *MemberAst, Glitches);
 			if (MemberAst->GetNodeType() != VerseInc::EAstNodeType::Definition)
 			{
+				ReportUsingInClass(Context, *MemberAst, Glitches);
 				continue;
 			}
 
@@ -174,8 +191,9 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 	{
 		const TLazyQueryHandle<FScope> Scope(Context.Execute(ScopeQuery, MakeEnumerationScopeKey(Type)));
 
-		// As AnalyzeMacroCall_Enum (LSA:6866-6925): an enumerator of each member that is an identifier
-		// TODO: ErrSemantic_ExpectedIdentifier for any other member, and the checks of a reserved name
+		// As AnalyzeMacroCall_Enum (LSA:6866-6925): an enumerator of each member that is an identifier. Any other member
+		// is reported, and is not analyzed.
+		// TODO: the checks of a reserved name
 		for (const uLang::TSRef<VerseInc::CExpressionBase>& MemberAst : EnumMacro->Clauses()[0].Exprs())
 		{
 			if (MemberAst->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
@@ -183,7 +201,15 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 				const uLang::CUTF8String Name(static_cast<const VerseInc::CExprIdentifierUnresolved&>(*MemberAst)._Symbol.GetText());
 				Result.Members.Add(FTypeMember{Name, Context.Execute(DefinitionQuery, MakeAstNodeRef(Declaration.Node, *MemberAst), Scope, EDefinitionSite::Enumerator), false});
 			}
+			else
+			{
+				ReportGlitch(Glitches, *MemberAst, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedIdentifier);
+			}
 		}
+	}
+	else if (const VerseInc::CExprMacroCall* UnionMacro = GetUnionMacroCall(Context, Declaration))
+	{
+		AddUnionVariants(Context, Type, *UnionMacro, Result.Members);
 	}
 
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
@@ -326,6 +352,7 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 
 	EClassDefinitionKind SuperKind = EClassDefinitionKind::Class;
 	TQueryHandle<FDefinition> SuperDefinition;
+	bool bScopedAccessSpecifier = false;
 	if (bSuperClass)
 	{
 		if (!PositiveClass->Definition.BuiltIn.Identity.IsZero())
@@ -346,7 +373,17 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 			}
 			SuperDefinition = FindLookupDefinition(*Context.Execute(BuiltInTableQuery).Get(), PositiveClass->Definition.BuiltIn);
 		}
-		else if (PositiveClass->Definition.Declaration.IsNullOrEmpty() || GetClassMacroCall(Context, *PositiveClass->Definition.Declaration.Get(), SuperKind) == nullptr)
+		else if (PositiveClass->Definition.Declaration.IsNullOrEmpty())
+		{
+			return false;
+		}
+		else if (GetScopedMacroCall(Context, *PositiveClass->Definition.Declaration.Get()) != nullptr)
+		{
+			// The definition of a scoped access level is a class (IsScopedAccessSpecifier, LegacySemanticTypes.cpp:5107-5113)
+			bScopedAccessSpecifier = true;
+			SuperDefinition = PositiveClass->Definition.Declaration;
+		}
+		else if (GetClassMacroCall(Context, *PositiveClass->Definition.Declaration.Get(), SuperKind) == nullptr)
 		{
 			return false;
 		}
@@ -365,7 +402,12 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 	}
 	else if (bSuperClass && SuperKind == EClassDefinitionKind::Class && bCanInheritFromClass)
 	{
-		// TODO: the diagnostic for a scoped access level (IsScopedAccessSpecifier), which no query makes a class type of
+		if (bScopedAccessSpecifier)
+		{
+			// A scoped access level is a class no class derives from, and is the super class all the same
+			ReportGlitch(Glitches, SuperTypeAst, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedInterfaceOrClass);
+		}
+
 		// The last one written is the super class
 		if (!Result.SuperClass.Definition.Identity.IsZero())
 		{
@@ -383,6 +425,18 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 	return true;
 }
 
+// Expression is a call whose argument is the empty tuple, `q()`
+static bool IsCallWithNoArgument(const VerseInc::CExpressionBase& Expression)
+{
+	if (Expression.GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
+	{
+		return false;
+	}
+	const VerseInc::CExpressionBase* Argument = static_cast<const VerseInc::CExprInvocation&>(Expression).GetArgument().Get();
+	return Argument != nullptr && Argument->GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple
+		&& static_cast<const VerseInc::CExprMakeTuple&>(*Argument).GetSubExprs().IsEmpty();
+}
+
 void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
 {
 	const FDefinition& Declaration = *Class.Get();
@@ -392,6 +446,19 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 		BuiltInResult.Kind = ESuperTypesKind::Analyzed;
 		BuiltInResult.SuperClass = MakeBuiltInSuperClass(Context, *Context.Execute(BuiltInTableQuery).Get(), *Declaration.BuiltIn.Get());
 		OutHandle.Finalize(MoveTemp(BuiltInResult));
+		return;
+	}
+
+	if (GetScopedMacroCall(Context, Declaration) != nullptr)
+	{
+		// As CScopedAccessLevelDefinition, a class whose super class is the built-in `scoped` (LegacyScopedAccessLevelType.cpp:16-28)
+		const TQueryHandle<FBuiltInDefinition>& ScopedClass = Context.Execute(BuiltInTableQuery).Get()->ScopedClass;
+		FSuperTypes ScopedResult;
+		ScopedResult.Kind = ESuperTypesKind::Analyzed;
+		ScopedResult.SuperClass.Definition = FindLookupDefinition(*Context.Execute(BuiltInTableQuery).Get(), ScopedClass);
+		ScopedResult.SuperClass.NegativeType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, ScopedClass, {}}, true, FTypeVariableSubstitutionList());
+		ScopedResult.SuperClass.PositiveType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, ScopedClass, {}}, false, FTypeVariableSubstitutionList());
+		OutHandle.Finalize(MoveTemp(ScopedResult));
 		return;
 	}
 
@@ -438,6 +505,20 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 	};
 	TArray<FAvailableSuperType, TInlineAllocator<4>> AvailableSuperTypes;
 
+	// Of each super interface, the alias its expression names where the alias is of a call of a parametric type, through
+	// aliases of the alias: null if the expression is the call. To the legacy compiler each call makes another class
+	// (CreateInstantiatedClass), and the uses of one alias name one class.
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> InstanceAliases;
+
+	// Of each super interface: the expression, or what that alias is of, is a call with no argument. The function it calls
+	// has no type variable, and the call is what the function returns, made once (SemanticTypeUtils::Instantiate,
+	// LegacySemanticTypes.cpp:1094-1097).
+	TArray<bool, TInlineAllocator<4>> InstanceThroughCallWithNoArgument;
+
+	// Of each super interface whose expression is a call with no argument: the function it calls, where the body of the
+	// function is a call with arguments. That call makes the class, once, and it is what each call of the function is.
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> InstanceFunctions;
+
 	// As the super types task of AnalyzeClass (LSA:6198-6263): each in the order written
 	for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperTypeAst : MacroCall->Clauses()[0].Exprs())
 	{
@@ -465,6 +546,33 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 			AvailableSuperTypes.Reset();
 			Glitches = FGlitchList();
 			break;
+		}
+
+		while (InstanceAliases.Num() < Result.SuperInterfaces.Num())
+		{
+			TQueryHandle<FDefinition> InstanceAlias;
+			for (const FAliasType* AliasType = SuperType.PositiveType.Get()->As<FAliasType>(); AliasType != nullptr; AliasType = AliasType->AliasedType.Get()->As<FAliasType>())
+			{
+				InstanceAlias = AliasType->Definition.Declaration;
+			}
+			InstanceAliases.Add(InstanceAlias);
+
+			const VerseInc::CExpressionBase* Written = InstanceAlias.Identity.IsZero() ? SuperTypeAst.Get() : GetAliasedExpression(Context, *InstanceAlias.Get());
+			InstanceThroughCallWithNoArgument.Add(Written == nullptr || IsCallWithNoArgument(*Written));
+
+			TQueryHandle<FDefinition> InstanceFunction;
+			if (InstanceAlias.Identity.IsZero() && IsCallWithNoArgument(*SuperTypeAst))
+			{
+				FTypeExpressionScope CallScope = Scope;
+				CallScope.Glitches = nullptr;
+				const FParametricTypeCall Call = GetParametricTypeCall(Context, Project, CallScope, static_cast<const VerseInc::CExprInvocation&>(*SuperTypeAst));
+				const VerseInc::CExpressionBase* Body = Call.bParametricType && !Call.Function.Identity.IsZero() ? GetReturnTypeBody(Context, *Call.Function.Get()) : nullptr;
+				if (Body != nullptr && Body->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation && !IsCallWithNoArgument(*Body))
+				{
+					InstanceFunction = Call.Function;
+				}
+			}
+			InstanceFunctions.Add(InstanceFunction);
 		}
 
 		// As SetSuperTypeAvailableAtVersion (LSA:6226-6240, LegacySemanticClass.cpp:249-259)
@@ -497,28 +605,94 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 
 	// As the Deferred_ValidateCycles task of AnalyzeClass (LSA:6325-6344): an interface that is written twice, once for each
 	// time after the first
-	for (int32 Index = 1; Index < Result.SuperInterfaces.Num(); ++Index)
+	// The expression is a call with arguments, which makes a class that is no other super interface
+	const auto IsCallWritten = [&InstanceAliases, &InstanceThroughCallWithNoArgument](int32 Index)
+	{
+		return InstanceAliases[Index].Identity.IsZero() && !InstanceThroughCallWithNoArgument[Index];
+	};
+	bool bWrittenTwiceNotHandled = false;
+	for (int32 Index = 1; Index < Result.SuperInterfaces.Num() && !bWrittenTwiceNotHandled; ++Index)
 	{
 		const TQueryHandle<FDefinition>& SuperInterface = Result.SuperInterfaces[Index].Definition;
-		if (!TConstArrayView<FSuperType>(Result.SuperInterfaces).Left(Index).ContainsByPredicate([&SuperInterface](const FSuperType& Earlier) { return Earlier.Definition == SuperInterface; }))
+		const bool bInstance = SuperInterface.Get()->Kind == EDeclarationKind::Function;
+		bool bWrittenTwice = false;
+		for (int32 Earlier = 0; Earlier < Index && !bWrittenTwice && !bWrittenTwiceNotHandled; ++Earlier)
+		{
+			if (Result.SuperInterfaces[Earlier].Definition != SuperInterface)
+			{
+				continue;
+			}
+			bool bEachCallAnotherClass = bInstance;
+			if (bInstance)
+			{
+				// The class of a function with no type variable is one class, as the function is not instantiated
+				// (SemanticTypeUtils::Instantiate, LegacySemanticTypes.cpp:1094-1097)
+				const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, SuperInterface).Get();
+				if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+				{
+					// TODO: a parametric type whose signature is not handled (FunctionSignatureQuery)
+					bWrittenTwiceNotHandled = true;
+					continue;
+				}
+				bEachCallAnotherClass = !Signature.PositiveType.Get()->TypeVariables.IsEmpty();
+			}
+
+			// Two instances of one parametric interface are one class where both are uses of one alias
+			bWrittenTwice = !bEachCallAnotherClass || (!InstanceAliases[Index].Identity.IsZero() && InstanceAliases[Earlier] == InstanceAliases[Index]);
+			const bool bTwoFunctions = !InstanceFunctions[Index].Identity.IsZero() && !InstanceFunctions[Earlier].Identity.IsZero()
+				&& InstanceFunctions[Index] != InstanceFunctions[Earlier];
+			if (!bWrittenTwice && !IsCallWritten(Index) && !IsCallWritten(Earlier) && !bTwoFunctions
+				&& (InstanceThroughCallWithNoArgument[Index] || InstanceThroughCallWithNoArgument[Earlier]))
+			{
+				// TODO: an instance that a function with no type variable returns, which is one class by any call of the
+				// function: two calls of one function, a function whose body is no call with arguments, and an alias of
+				// a call with no argument
+				bWrittenTwiceNotHandled = true;
+			}
+		}
+		if (!bWrittenTwice || bWrittenTwiceNotHandled)
 		{
 			continue;
 		}
 
-		// TODO: two instances of one parametric interface. To the legacy compiler each expression that makes an instance
-		// makes another class (CreateInstantiatedClass), and two uses of one alias of an instance name one class.
 		uLang::CUTF8String ClassName;
-		if (SuperInterface.Get()->Kind != EDeclarationKind::Function && GetClassName(Context, Project, Class, ClassName))
+		uLang::CUTF8String InterfaceName = SuperInterface.Get()->Name;
+		if (GetClassName(Context, Project, Class, ClassName) && (!bInstance || GetClassName(Context, Project, SuperInterface, InterfaceName)))
 		{
 			ReportGlitch(Glitches, *MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_RedundantInterfaceInheritance,
 				uLang::CUTF8String("%s `%s` redundantly inherits from interface `%s`.", ClassKind == EClassDefinitionKind::Interface ? "interface" : "class", ClassName.AsCString(),
-					SuperInterface.Get()->Name.AsCString()));
+					InterfaceName.AsCString()));
 		}
 	}
 
-	// A class that inherits from itself keeps the super types written. The legacy compiler drops those of the class of a ring
-	// that it validates first (the Deferred_ValidateCycles task of AnalyzeClass, LSA:6351-6363), which is its order of work:
-	// InheritanceClosureQuery says which classes inherit from themselves, and their readers answer not handled.
+	// As the Deferred_ValidateCycles task of AnalyzeClass (LSA:6351-6362) of a class that names itself: it inherits from
+	// itself whichever class the legacy compiler validates first, and has no super types after
+	const auto IsItself = [&Class](const FSuperType& SuperType) { return SuperType.Definition == Class; };
+	const auto IsAnother = [&Class](const FSuperType& SuperType) { return !SuperType.Definition.Identity.IsZero() && SuperType.Definition != Class; };
+	if (!bWrittenTwiceNotHandled && Declaration.Kind != EDeclarationKind::Function && (IsItself(Result.SuperClass) || Result.SuperInterfaces.ContainsByPredicate(IsItself)))
+	{
+		ReportGlitch(Glitches, *MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_InterfaceOrClassInheritsFromItself,
+			uLang::CUTF8String("%s `%s` inherits from itself.", ClassKind == EClassDefinitionKind::Interface ? "interface" : "class", Declaration.Name.AsCString()));
+		if (IsAnother(Result.SuperClass) || Result.SuperInterfaces.ContainsByPredicate(IsAnother))
+		{
+			// TODO: the super types of a class that names itself and another super type. The legacy compiler drops them
+			// all here, and a closure it made before, of this class or of one that inherits from it, keeps them
+			// (LegacySemanticClass.cpp:122): what the class has and what is inherited through it is by the order of its work.
+			Result.Kind = ESuperTypesKind::NotHandled;
+		}
+		Result.SuperClass = FSuperType();
+		Result.SuperInterfaces.Reset();
+	}
+	if (bWrittenTwiceNotHandled)
+	{
+		Result = FSuperTypes();
+		Result.Kind = ESuperTypesKind::NotHandled;
+		Glitches = FGlitchList();
+	}
+
+	// Any other class that inherits from itself keeps the super types written. The legacy compiler drops those of the class
+	// of a ring that it validates first, which is its order of work: InheritanceClosureQuery says which classes inherit from
+	// themselves, and their readers answer not handled.
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }
 
@@ -735,8 +909,7 @@ struct FClassWalk
 };
 } // namespace
 
-// Whether SuperType is Class or in its closure, an instance of a parametric class being its class
-static ESubtype InheritsFrom(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType)
+ESubtype InheritsFrom(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType)
 {
 	if (Class == SuperType)
 	{

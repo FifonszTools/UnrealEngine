@@ -7,7 +7,10 @@
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/AvailableQueries.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ClassValidationQueries.h"
+#include "Compiler/DataAccessorQueries.h"
 #include "Compiler/DefinitionUseChecks.h"
+#include "Compiler/EffectSet.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/OverrideLinkQueries.h"
@@ -36,7 +39,12 @@
 //     inherits
 // 5 - reports what a member overrides that is deprecated, discontinued or experimental, and a function it overrides that
 //     is not accessible or of a package its package does not depend on
-static constexpr uint32 GOverrideValidationQueryVersion = 5;
+// 6 - reports the override of a data member with accessors, and of a function that is an accessor of a `var`
+// 7 - an accessor of a `var` is one of the number of parameters a level of its type requires
+// 8 - an attribute that is a call is no `available`
+// 9 - reports a `predicts` function of a package that cannot access `epic_internal` that overrides a member of the class
+//     of a parametric type or a function with a type variable (3502)
+static constexpr uint32 GOverrideValidationQueryVersion = 9;
 
 static void RegisterOverrideValidationQueries(IQuerySession& Session)
 {
@@ -46,6 +54,9 @@ static void RegisterOverrideValidationQueries(IQuerySession& Session)
 	AddIdentifierLookup(Registration);
 	AddDefinitionUseChecks(Registration);
 	AddAvailableWords(Registration);
+
+	// For GetFunctionDefinitionEffects
+	AddFunctionSignatureAnalysis(Registration);
 }
 static const FQueryRegistrar GOverrideValidationQueriesRegistrar(&RegisterOverrideValidationQueries);
 
@@ -106,6 +117,7 @@ struct FOverrideValidation
 		if (Self.Kind == EDeclarationKind::Function)
 		{
 			DetectIncorrectOverrideAttribute(Overridden);
+			ValidatePredictsOverride(Overridden);
 		}
 		if (!bOverrides)
 		{
@@ -132,6 +144,66 @@ struct FOverrideValidation
 		else if (!GetBaseOverriddenDefinition(Context, Project, Definition, Base) || !ValidateDefinitionUseOrOverride(MakeUse(), *Self.Node.Get(), Base, Definition))
 		{
 			bNotHandled = true;
+		}
+	}
+
+	// As the test of the Deferred_ValidateAttributes task of AnalyzeFunctionDefinition, of a function whose effects have no
+	// `dictates` in a package that cannot access `epic_internal` (LSA:10600-10622): no definition up its chain of overrides
+	// is a member of the class of a parametric type or has a type variable. Overridden: what the function's link says it
+	// overrides, null if nothing.
+	void ValidatePredictsOverride(TQueryHandle<FDefinition> Overridden)
+	{
+		if (Overridden.Identity.IsZero() || CanAccessEpicInternal(Context, Self.Scope))
+		{
+			return;
+		}
+		const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Self.Node.Get());
+		const VerseInc::CExprInvocation* Invocation = Self.bLive ? nullptr : GetFunctionInvocation(DefinitionNode);
+		if (Invocation == nullptr || !Invocation->GetCallee() || Invocation->GetCallee()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			// TODO: a live function, and one whose callee is no identifier
+			bNotHandled = true;
+			return;
+		}
+		if (GetFunctionDefinitionEffects(Context, *Self.Scope.Get(), Table, DefinitionNode, *Invocation, nullptr).Effects[EVerseEffect::Dictates])
+		{
+			return;
+		}
+
+		// A definition of the source is its own prototype
+		while (!Overridden.Identity.IsZero())
+		{
+			const FDefinition& Prototype = *Overridden.Get();
+			bool bParametric = false;
+			if (IsBuiltIn(Prototype) || !IsDirectMemberOfParametricClass(Context, Project, Prototype, bParametric))
+			{
+				// TODO: a built-in function, and a class whose signature is not handled
+				bNotHandled = true;
+				return;
+			}
+			if (!bParametric)
+			{
+				const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Overridden).Get();
+				if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+				{
+					bNotHandled = true;
+					return;
+				}
+				bParametric = Signature.PositiveType.Get()->TypeVariables.Num() > 0;
+			}
+			if (bParametric)
+			{
+				Report(VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "<predicts> overrides of parametric members are not supported.");
+				return;
+			}
+
+			TQueryHandle<FDefinition> Next;
+			if (GetOverriddenDefinition(Context, Project, Overridden, Next) == EOverrideLinkKind::NotHandled)
+			{
+				bNotHandled = true;
+				return;
+			}
+			Overridden = Next;
 		}
 	}
 
@@ -226,8 +298,23 @@ struct FOverrideValidation
 
 		// "This function is explicitly new in this scope, it can't override anything" (LSA:1687-1702) is never reached: a
 		// method whose qualifier is its class has no link, and with `override` it has returned (LSA:1662-1675)
-		// TODO: "This function is used as an accessor of a class var. It cannot be overridden." (LSA:1705-1712): the
-		// accessors of a `var`
+
+		// if the function is a getter or a setter of some class field, it's not allowed to be overridden (LSA:1705-1712)
+		if (bHasOverride && bOverrides && !IsBuiltIn(*Overridden.Get()))
+		{
+			switch (Context.Execute(AccessorOfClassVarQuery, Project, Overridden).Get()->Kind)
+			{
+			case EAccessorOfClassVar::Yes:
+				Report(VerseLegacy::EDiagnostic::ErrSemantic_IncorrectOverride, "This function is used as an accessor of a class var. It cannot be overridden.");
+				break;
+			case EAccessorOfClassVar::NotHandled:
+				bNotHandled = true;
+				break;
+			case EAccessorOfClassVar::No:
+			default:
+				break;
+			}
+		}
 	}
 
 	// As the checks of AnalyzeClass over the data members of a class (LSA:6435-6493) and of an interface (LSA:6668-6691). A
@@ -303,13 +390,19 @@ struct FOverrideValidation
 			}
 		}
 
-		if (OverriddenMember.Kind == EDeclarationKind::Data && !IsBuiltIn(OverriddenMember)
-			&& Context.Execute(DefinitionAttributesQuery, Project, OverriddenMembers[0]).Get()->bNotHandled)
+		// glitch if the data member is overriding a data member that has custom accessors (LSA:6480-6492)
+		if (!IsBuiltIn(OverriddenMember))
 		{
-			// TODO: ErrSemantic_IncorrectOverride of a data member that overrides one with accessors (_OptionalAccessors,
-			// LSA:6480-6492): `getter(..)` and `setter(..)` are calls, which DefinitionAttributesQuery does not handle. A data
-			// member whose attributes are all handled has none.
-			bNotHandled = true;
+			const EDataAccessorsKind Accessors = GetDataAccessorsKind(Context, Project, OverriddenMembers[0]);
+			if (Accessors == EDataAccessorsKind::NotHandled)
+			{
+				bNotHandled = true;
+			}
+			else if (Accessors == EDataAccessorsKind::Valid)
+			{
+				Report(VerseLegacy::EDiagnostic::ErrSemantic_IncorrectOverride,
+					uLang::CUTF8String("Data member `%s` cannot be overridden because it has the <getter(...)> and <setter(...)> attributes.", GetQualifiedName(Self).AsCString()));
+			}
 		}
 	}
 
@@ -485,7 +578,6 @@ struct FOverrideValidation
 	}
 
 	// As ValidateExperimentalAttribute of a definition that overrides one (LSA:13493-13498)
-	// TODO: ErrSemantic_DiscontinuedAtFNVersionRequiresMessage of any definition (LSA:13506-13518): the arguments of `deprecated`
 	void ValidateExperimentalAttribute()
 	{
 		switch (HasAttribute(Table.ExperimentalClass))

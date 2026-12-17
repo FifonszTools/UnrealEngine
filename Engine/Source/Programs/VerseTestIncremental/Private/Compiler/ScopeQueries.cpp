@@ -18,10 +18,15 @@
 // 4 - the scope of a function, keyed by its definition
 // 5 - what a scope uses is a handle of UsingScopesQuery; a snippet has its snippet; a scope as a place in it sees it
 // 6 - the scope of a class and of an enumeration, keyed by its definition
-static constexpr uint32 GScopeQueryVersion = 6;
+// 7 - the scope of a union, keyed by its definition
+// 8 - the scope of the union of a parametric type is in its function's
+// 9 - a compat constraint root; the part of a package whose role gives one has its module under that root, and the root
+//     above the first module of its Verse path
+static constexpr uint32 GScopeQueryVersion = 9;
 
 // 1 - initial version
-static constexpr uint32 GUsingScopesQueryVersion = 1;
+// 2 - a compat constraint root uses the Verse module, as the program
+static constexpr uint32 GUsingScopesQueryVersion = 2;
 
 // As CSemanticProgram::PopulateCoreAPI of the legacy compiler, which has the program use the Verse module
 static FRootUsing MakeRootUsing()
@@ -48,6 +53,20 @@ FScopeKey MakeProgramScopeKey(const TQueryHandle<FDesugaredProject>& Project)
 	Key.Kind = EScopeKind::Program;
 	Key.Project = Project;
 	return Key;
+}
+
+FScopeKey MakeCompatConstraintRootScopeKey(const TQueryHandle<FDesugaredProject>& Project, VerseLegacy::EPackageRole Role)
+{
+	FScopeKey Key;
+	Key.Kind = EScopeKind::CompatConstraintRoot;
+	Key.Project = Project;
+	Key.Root = Role;
+	return Key;
+}
+
+FScopeKey MakeRootScopeKey(const TQueryHandle<FDesugaredProject>& Project, VerseLegacy::EPackageRole Root)
+{
+	return Root == VerseLegacy::EPackageRole::Source ? MakeProgramScopeKey(Project) : MakeCompatConstraintRootScopeKey(Project, Root);
 }
 
 FScopeKey MakeModulePartScopeKey(const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDesugaredPackage>& Package, const uLang::CUTF8String& ModulePath)
@@ -101,6 +120,14 @@ FScopeKey MakeEnumerationScopeKey(const TQueryHandle<FDefinition>& Definition)
 	return Key;
 }
 
+FScopeKey MakeUnionScopeKey(const TQueryHandle<FDefinition>& Definition)
+{
+	FScopeKey Key;
+	Key.Kind = EScopeKind::Union;
+	Key.Type = Definition;
+	return Key;
+}
+
 FScopeKey MakeScopeSeenFromKey(const TQueryHandle<FScope>& Scope, const SAstNodeRef& Place)
 {
 	FScopeKey Key;
@@ -137,6 +164,14 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 		Scope.UsingScopes = Context.Execute(UsingScopesQuery, Key);
 		break;
 	}
+	case EScopeKind::CompatConstraintRoot:
+	{
+		// As CCompatConstraintRoot, which uses the Verse module as the program does (PopulateCoreAPI)
+		Scope.Project = Key.Project;
+		Scope.Root = Key.Root;
+		Scope.UsingScopes = Context.Execute(UsingScopesQuery, Key);
+		break;
+	}
 	case EScopeKind::ModulePart:
 	{
 		if (!Key.Parent.Identity.IsZero())
@@ -150,7 +185,7 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 			// The module of the definition's name in the logical scope it is written in (LSA:5148, 5168)
 			const FModuleParts& EnclosingModule = *GetLogicalScope(Key.Parent).Get()->Module.Get();
 			const uLang::CUTF8String& Name = Context.Execute(DefinitionQuery, Key.Definition, TLazyQueryHandle<FScope>(Key.Parent), EDefinitionSite::Member).Get()->Name;
-			Scope.Module = Context.Execute(ModulePartsQuery, EnclosingModule.Project, GetSubmodulePath(EnclosingModule.Path, Name));
+			Scope.Module = Context.Execute(ModulePartsQuery, EnclosingModule.Project, EnclosingModule.Root, GetSubmodulePath(EnclosingModule.Path, Name));
 
 			// As AddUsingScope of AnalyzeMacroCall_Using (LSA:7855), for each `using` in the body
 			Scope.UsingScopes = Context.Execute(UsingScopesQuery, Key);
@@ -160,9 +195,9 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 		// As CreatePart and SetAstPackage of FindOrCreateModuleByPath and AnalyzeFileModule
 		Scope.Package = Key.Package;
 
-		// TODO: of a package with a compat constraint root, the module at the path under that root (GetRootScope, LSA:7336-7351):
-		// compat constraints. Until then it is the program's module, for its path alone.
-		Scope.Module = Context.Execute(ModulePartsQuery, Key.Project, Key.ModulePath);
+		// The module at the path under the root of the package's role (GetRootScope, LSA:7435-7451)
+		const VerseLegacy::EPackageRole Root = GetRootRole(*Key.Package.Get());
+		Scope.Module = Context.Execute(ModulePartsQuery, Key.Project, Root, Key.ModulePath);
 
 		// The package's part of the module this one is in, and the root scope for the first segment of the path
 		const uLang::CUTF8String ParentPath = GetParentModulePath(Key.ModulePath);
@@ -170,15 +205,9 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 		{
 			Scope.Parent = Context.Execute(ScopeQuery, MakeModulePartScopeKey(Key.Project, Key.Package, ParentPath));
 		}
-		else if (HasCompatConstraintRoot(*Key.Package.Get()))
-		{
-			// TODO: the compat constraint root of the package's role, which finds the program's definitions after its own
-			// (GetRootScope, LSA:7336-7351; CCompatConstraintRoot::FindDefinitions): compat constraints. Until then no lookup
-			// starts in such a package (LookupName).
-		}
 		else
 		{
-			Scope.Parent = Context.Execute(ScopeQuery, MakeProgramScopeKey(Key.Project));
+			Scope.Parent = Context.Execute(ScopeQuery, MakeRootScopeKey(Key.Project, Root));
 		}
 		break;
 	}
@@ -224,6 +253,19 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 		Scope.Package = Scope.Parent.Get()->Package;
 		break;
 	}
+	case EScopeKind::Union:
+	{
+		// As CreateUnion of AnalyzeMacroCall_Union (LSA:7114): in the scope the macro is analyzed in, which for the body of a
+		// function, a parametric type, is the function (LSA:7096-7105)
+		Scope.Type = Key.Type;
+		const FDefinition& Definition = *Key.Type.Get();
+		Scope.Parent = Definition.Kind == EDeclarationKind::Function ? Context.Execute(ScopeQuery, MakeFunctionScopeKey(Key.Type)) : Definition.Scope;
+		Scope.Package = Scope.Parent.Get()->Package;
+		break;
+	}
+	default:
+		checkNoEntry();
+		break;
 	}
 
 	OutHandle.Finalize(MoveTemp(Scope));
@@ -234,12 +276,13 @@ void UsingScopesQuery(IQueryContext& Context, TOutputHandle<FUsingScopes> OutHan
 	FUsingScopes Result;
 
 	const bool bSeenFromPlace = !Key.Scope.Identity.IsZero();
-	if (!bSeenFromPlace && Key.Kind == EScopeKind::Program)
+	if (!bSeenFromPlace && (Key.Kind == EScopeKind::Program || Key.Kind == EScopeKind::CompatConstraintRoot))
 	{
-		// As AddUsingScope(_VerseModule) of CSemanticProgram::PopulateCoreAPI
+		// As AddUsingScope(_VerseModule) of CSemanticProgram::PopulateCoreAPI, of the program and of each compat constraint
+		// root: the program's module
 		for (const uLang::CUTF8String& Path : Context.GetQueryData<FRootUsing>()->ModulePaths)
 		{
-			Result.Modules.Add(Context.Execute(ModulePartsQuery, Key.Project, Path));
+			Result.Modules.Add(Context.Execute(ModulePartsQuery, Key.Project, VerseLegacy::EPackageRole::Source, Path));
 		}
 		OutHandle.Finalize(MoveTemp(Result));
 		return;
@@ -297,8 +340,13 @@ void UsingScopesQuery(IQueryContext& Context, TOutputHandle<FUsingScopes> OutHan
 
 bool IsLogicalScope(const FScope& Scope)
 {
-	return Scope.Kind == EScopeKind::Program || Scope.Kind == EScopeKind::ModulePart || Scope.Kind == EScopeKind::Function
-		|| Scope.Kind == EScopeKind::Class || Scope.Kind == EScopeKind::Enumeration;
+	return Scope.Kind == EScopeKind::Program || Scope.Kind == EScopeKind::CompatConstraintRoot || Scope.Kind == EScopeKind::ModulePart
+		|| Scope.Kind == EScopeKind::Function || Scope.Kind == EScopeKind::Class || Scope.Kind == EScopeKind::Enumeration || Scope.Kind == EScopeKind::Union;
+}
+
+bool IsRootScope(const FScope& Scope)
+{
+	return Scope.Kind == EScopeKind::Program || Scope.Kind == EScopeKind::CompatConstraintRoot;
 }
 
 bool IsModuleOrSnippet(const FScope& Scope)
@@ -323,13 +371,14 @@ TQueryHandle<FDesugaredProject> GetProject(const TQueryHandle<FScope>& Scope)
 	{
 		Program = Program.Get()->Parent;
 	}
-	check(Program.Get()->Kind == EScopeKind::Program);
+	check(IsRootScope(*Program.Get()));
 	return Program.Get()->Project;
 }
 
-bool HasCompatConstraintRoot(const FScope& Scope)
+
+VerseLegacy::EPackageRole GetRootRole(const FScope& Scope)
 {
-	return !Scope.Package.Identity.IsZero() && HasCompatConstraintRoot(*Scope.Package.Get());
+	return Scope.Package.Identity.IsZero() ? Scope.Root : GetRootRole(*Scope.Package.Get());
 }
 
 uint32 GetUploadedAtFNVersion(const FScope& Scope)

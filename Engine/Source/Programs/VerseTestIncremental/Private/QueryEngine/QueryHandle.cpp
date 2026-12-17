@@ -49,8 +49,18 @@ static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool 
 	check(!Handle.Identity.IsZero());
 	check(GCurrentQuerySession != nullptr);
 
+	// A read the query made before gives the same again: a finalized handle does not change while the session runs.
+	FDataItemRead Read;
+	if (GCurrentQueryContext != nullptr)
+	{
+		if (GCurrentQueryContext->FindOpenedHandle(Handle.Identity, ReaderType, bReadsContent, Read))
+		{
+			return Read;
+		}
+	}
+
 	// The session follows the forwards, and resumes the query once the handle at the end is finalized.
-	FDataItemRead Read = GCurrentQuerySession->ReadDataItem(Handle.Identity, ReaderType);
+	Read = GCurrentQuerySession->ReadDataItem(Handle.Identity, ReaderType);
 	for (; Read.State != EDataItemState::Finalized; Read = GCurrentQuerySession->ReadDataItem(Handle.Identity, ReaderType))
 	{
 		// The context is only null for the external host, which cannot suspend, so
@@ -71,12 +81,12 @@ static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool 
 	if (GCurrentQueryContext != nullptr)
 	{
 		// Every handle in the chain is a dependency: a change to any of them changes what was read.
-		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, ReaderType, bReadsContent, Read.ContentHash);
+		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 		if (Read.bForwarded)
 		{
 			for (FIoHash Link = GCurrentQuerySession->GetDataItemForward(Handle.Identity); !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
 			{
-				GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent, Read.ContentHash);
+				GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 			}
 		}
 	}

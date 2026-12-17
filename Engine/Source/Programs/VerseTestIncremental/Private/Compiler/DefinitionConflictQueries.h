@@ -13,7 +13,7 @@
 class FQueryRegistration;
 struct FExpressionAnalysis;
 
-// Whether Definition, a definition of Project that is a member of the source, is ambiguous with another definition of its name
+// Whether Definition, a definition of Project that is a member of the source or a module, is ambiguous with another definition of its name
 // that is found from the scope it is written in: as RequireUnambiguousDefinition of the legacy compiler, with its
 // CollectConflictingDefinitions and DoesDefinitionPrecede. Its glitches are the metadata of its output, and no type or lookup
 // reads it.
@@ -24,7 +24,11 @@ struct FExpressionAnalysis;
 // Not asked of a definition in a body, of the function of a `type{..}`, nor of the class of a parametric type.
 // Of a `module{..}` definition the module is checked, from the module it is in, and reported at the definition that is the
 // module's node. The lookup is made with the qualifier of the definition's name.
-// Not handled, and then nothing is reported: a module whose node is a directory; a parameter of a function whose signature
+// The lookup drops what a function under a compat constraint root that is linked by its type constrains
+// (RemoveConstrainedByLinkedFunctions): no such link reads this query.
+// Of a module's own definition (ModuleDefinitionQuery) the module is checked where directories alone give it parts: its
+// node is the first of them, and its glitches have no place. PackageGlitchesQuery of that directory's package lists them.
+// Not handled, and then nothing is reported: a parameter of a function whose signature
 // is not handled; a function of the message that cannot be described; and where a qualifier, a lookup, a level, a type, a
 // signature, an override link or a relation of two types it reads is not handled, or the order of two definitions is not
 // known.
@@ -40,5 +44,10 @@ void DefinitionConflictsQuery(IQueryContext& Context, TOutputHandle<FDefinitionV
 // by the second one alone.
 // False if not handled. A query that calls it registers with AddDefinitionConflicts.
 [[nodiscard]] bool RequireUnambiguousLocal(FExpressionAnalysis& Analysis, int32 Local, TArray<bool>& InOutInConflict);
+
+// As the task RequireUnambiguousDefinition queues for Parameter, a parameter of a function written in the root whose
+// scope in the tree is Scope: the lookup is from that scope, with the locals of the root. Its glitches are the root's.
+// False if not handled.
+[[nodiscard]] bool RequireUnambiguousLocalFunctionParameter(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Parameter, int32 Scope);
 
 void AddDefinitionConflicts(FQueryRegistration& Registration);

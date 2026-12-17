@@ -7,11 +7,15 @@
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/AttributeArgumentQueries.h"
 #include "Compiler/AttributeValidationQueries.h"
+#include "Compiler/BodyFunctionQueries.h"
 #include "Compiler/BuildQueries.h"
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/ControlFlowAnalysis.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
+#include "Compiler/DefinitionFormAnalysis.h"
+#include "Compiler/DefinitionMacroNameAnalysis.h"
+#include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/EffectSet.h"
 #include "Compiler/FunctionBodyQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
@@ -24,6 +28,8 @@
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypePositionValueQueries.h"
+#include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingQueries.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -140,7 +146,72 @@
 //      whose attributes the legacy compiler drops.
 // 64 - an attribute with arguments of a `module{..}` definition has the reason `attribute of module` where it is not
 //      known whether the legacy compiler drops it
-static constexpr uint32 GIdentifierDumpQueryVersion = 64;
+// 65 - the archetype of a `concrete_subtype` has `bIsDynamicConcreteType`
+// 66 - the value domain of a local that the analysis kept the nodes of: its identifiers have what the nodes mean, and
+//      its nodes have their places where it evaluates to no type
+// 67 - the value domain of a variant of a union is analyzed, from the union's scope
+// 68 - the value domain of a binding among several of a pattern of `case` is analyzed where the value has its node
+// 69 - the element of a tuple is printed with its index
+// 70 - an identifier of the value domain of a variant of a union has what the queries resolve it to, and says where it is
+// 71 - `false` of `set M[K] : false` is unresolved where the tree has the call that removes the key, not of each `set`
+//      element with a name as value domain
+// 72 - a `for` or a `first` whose name has a qualifier is no iteration: the value domain of a filter is in type position
+// 73 - the arguments of a parametric type called with the wrong number of them are analyzed
+// 74 - the value domains of the variants of a parametric union, with the function's type variables
+// 75 - the value domain of a definition whose left side cannot be defined: its identifiers are unresolved
+// 76 - the key or the value of an iteration whose definition stays one has no place
+// 77 - a generated name has no place; a local an identifier the analysis made means is data
+// 78 - the value domain of a parameter of a function written in a body is analyzed as a type
+// 79 - also of a parameter with no name
+// 80 - the arguments of a call of a built-in function that returns a type, `weak_map(k, v)`
+// 81 - a name of a type expression that means several definitions is the one the type analysis says it means
+// 82 - the operand of a `using` that is reported as ambiguous is an error
+// 83 - the expression of a `block{..}` in a signature is in type position
+// 84 - the body of a `module{..}` in a package with a compat constraint root is that of its part
+// 85 - a type in a function written in a value sees the type variables of that function
+// 86 - a value or a body with an error node the desugarer made has the reason `invalid expression`, as one an error is
+//      reported of
+// 87 - a binding of a pattern of `case` with no annotation has no place
+// 88 - the expressions of a root with a call of a method with type variables whose type holds an instance of the method's
+//      class say so
+// 89 - a line says that a variant of an instance of a parametric union is at its place
+// 90 - a name that is a function in type position means its definition
+// 91 - of a call of a method with type variables whose type holds an instance of the method's class, the lines that say so
+//      are those of the name of the method, of what it is under and of a use of a local defined of it, not all of the root
+// 92 - the expressions of a root that uses a binding of a pattern of `case` with no annotation say so
+// 93 - of two identifiers of one Vst identifier, one made by the desugarer, both lines say what the first became
+// 94 - of a use of a binding of a pattern of `case` with no annotation, the lines that say so are those of the use, of
+//      what it is under, of a use of a local defined of it and of the callee its type flows into, not all of the root
+// 95 - in the signature of a function written in a body, the callee that is a function of the body written before it
+// 96 - the identifier written where such a line is says so too
+// 97 - the function of a `type{..}` with a name of its own is visited as the one named `_`
+// 98 - the value domain of a definition that an error with nothing under it takes the place of has no meaning
+// 99 - of a macro call, a call and a member that start with data of a module that has no type yet, the identifier of the
+//      data alone is resolved
+// 100 - and of one that starts with an unknown identifier, that identifier alone
+// 101 - a line of a call of a method with type variables whose type holds an instance of the method's class has what those
+//       variables are instantiated with, and one of a use of a binding with no annotation has the types of the bindings
+// 102 - a line of an expression whose type may come from a use of a `var` of weak map type has the types of those `var`s
+// 103 - a definition under the value domain of a local that the analysis kept the nodes of is in type position: no line of
+//       its name and none of its value
+// 104 - of a `block{..}` of a signature with statements before its last expression, the last expression is visited as
+//       the type
+// 105 - the local of a data definition node is said as data, whatever node it is made of
+// 106 - a macro in a type whose name is data of the module has no line of the name, which the data has, and its
+//       clauses are unresolved where the macro is analyzed as an error
+// 107 - the callee of a call in type position that means several functions is the one the call chooses
+// 108 - a binding of a pattern of `case` whose annotation is of the unknown type is marked as one with no annotation
+// 109 - a specifier that is none of the attributes its definition has is unresolved
+// 110 - a line of the call that is the body of a function with no return type and no parameter has the types the callee's
+//       type parameters are given
+// 111 - the identifiers of a tuple that is the context of a function are unresolved
+// 112 - the callee of a call in type position that means several functions, with a context, is the one the call chooses
+// 113 - a line of the body of a constructor function with no return type that is the archetype of a call is marked
+// 114 - the types of a function type, `type{_(..):t}`, in a value domain that is analyzed as an expression are what the
+//       function's signature says
+// 115 - a type alias in a super type of the class of a parametric type that leads back to that class has the reason
+//       `ring through a body`
+static constexpr uint32 GIdentifierDumpQueryVersion = 115;
 
 struct FIdentifierDumpWords
 {
@@ -349,8 +420,7 @@ FIdentifierLine MakeExpressionLine(const VerseLegacy::Verse::Vst::Node& VstNode)
 	return Line;
 }
 
-// "(/p:)u@File.verse:3:1" of "union (/p:)u@File.verse:3:1"
-static const char* SkipKind(const uLang::CUTF8String& Definition)
+const char* SkipDefinitionKind(const uLang::CUTF8String& Definition)
 {
 	const char* Name = std::strstr(Definition.AsCString(), " (");
 	return Name != nullptr ? Name + 1 : Definition.AsCString();
@@ -360,12 +430,12 @@ static bool IsSameDefinition(const FIdentifierLine& Line, const uLang::CUTF8Stri
 {
 	if (Line.bKindNotStated)
 	{
-		return std::strcmp(SkipKind(Line.Resolution), SkipKind(LegacyResolution)) == 0;
+		return std::strcmp(SkipDefinitionKind(Line.Resolution), SkipDefinitionKind(LegacyResolution)) == 0;
 	}
 	return Line.Resolution == LegacyResolution;
 }
 
-bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution, bool bLegacyHasErrors)
+bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution)
 {
 	if (Line.bNotAccessible)
 	{
@@ -376,13 +446,12 @@ bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& Leg
 	{
 		return IsSameDefinition(Line, LegacyResolution);
 	}
-	if (LegacyResolution == "error")
-	{
-		return true;
-	}
+	return LegacyResolution == "error";
+}
 
-	// Which use of a rejected definition Legacy makes an error of depends on its order of work
-	return bLegacyHasErrors && IsSameDefinition(Line, LegacyResolution);
+bool IsRejectedDefinition(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution)
+{
+	return Line.bRejected && !Line.bNotAccessible && IsSameDefinition(Line, LegacyResolution);
 }
 
 EIdentifierNotHandled GetNotHandled(EIdentifierLookupKind Kind)
@@ -418,7 +487,36 @@ uLang::CUTF8String GetNotHandledReason(const FIdentifierLine& Line)
 	return uLang::CUTF8String(ToString(Line.NotHandled));
 }
 
-uLang::CUTF8String GetDefinitionText(IQueryContext& Context, const FDefinition& Definition, const EDefinitionKind* MemberKind, bool& bOutHasKind)
+// Whether Node of Value, the node of the local Definition, is a binding of a pattern of `case` with no annotation,
+// `u.N(X := 9)`: the legacy compiler's definition of it has no node of its name and none that says where it is written
+static bool IsBindingWithNoAnnotation(const FAnalyzedExpression& Value, int32 Node, const FDefinition& Definition)
+{
+	if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Definition_Data || Value.GetDataDefinition(Node).Element != -1)
+	{
+		return false;
+	}
+	const VerseInc::CExpressionBase* Source = Definition.Node.Get();
+	return Source != nullptr && Source->GetNodeType() == VerseInc::EAstNodeType::Definition && !static_cast<const VerseInc::CExprDefinition&>(*Source).ValueDomain();
+}
+
+// Whether Node of Value, the node of the local Definition, is a binding of a pattern of `case` that has the type of its
+// payload: one with no annotation, or one whose annotation is of the unknown type, whose value the legacy compiler makes
+// anew where it resolves the pattern, a read of the payload with no mapping
+static bool IsBindingWithPayloadType(const FAnalyzedExpression& Value, int32 Node, const FDefinition& Definition)
+{
+	if (IsBindingWithNoAnnotation(Value, Node, Definition))
+	{
+		return true;
+	}
+	if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Definition_Data || Value.GetDataDefinition(Node).Element != -1)
+	{
+		return false;
+	}
+	const int32 ValueNode = Value.GetDataDefinition(Node).Value;
+	return ValueNode != -1 && Value.Nodes[ValueNode].GetNodeType() == VerseInc::EAstNodeType::Invoke_UnionPayload && !Value.Nodes[ValueNode].bMapped;
+}
+
+uLang::CUTF8String GetDefinitionText(IQueryContext& Context, const FDefinition& Definition, const EDefinitionKind* MemberKind, bool bWithPlace, bool& bOutHasKind)
 {
 	namespace Vst = VerseLegacy::Verse::Vst;
 
@@ -435,10 +533,10 @@ uLang::CUTF8String GetDefinitionText(IQueryContext& Context, const FDefinition& 
 	Text.Append(GetQualifiedName(Definition));
 
 	// Where a member of the source is named. A built-in definition has no place, and a module has parts and no one place.
-	// An enumerator, and the key or the value of an iteration, is its name.
-	const VerseInc::CExpressionBase* Node = IsSourceMember(Definition) ? Definition.Node.Get() : nullptr;
+	// An enumerator, and the key or the value of an iteration, is its name. A generated name is written nowhere.
+	const VerseInc::CExpressionBase* Node = IsSourceMember(Definition) && !IsGeneratedLocal(Definition) ? Definition.Node.Get() : nullptr;
 	const bool bName = Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved;
-	if (!(bOutHasKind && Kind == EDefinitionKind::Module) && Node != nullptr && (bName || Node->GetNodeType() == VerseInc::EAstNodeType::Definition))
+	if (bWithPlace && !(bOutHasKind && Kind == EDefinitionKind::Module) && Node != nullptr && (bName || Node->GetNodeType() == VerseInc::EAstNodeType::Definition))
 	{
 		const VerseInc::CExprIdentifierUnresolved* Name = bName
 			? static_cast<const VerseInc::CExprIdentifierUnresolved*>(Node)
@@ -476,6 +574,202 @@ enum class EAttributesKept : uint8
 	NotKnown,
 };
 
+// Whether Handle holds an instance of the class of the parametric type ClassFunction
+static bool HoldsInstanceOfClass(const TQueryHandle<FType>& Handle, const TQueryHandle<FDefinition>& ClassFunction)
+{
+	if (Handle.IsNullOrEmpty())
+	{
+		return false;
+	}
+	const auto Holds = [&ClassFunction](const TQueryHandle<FType>& Inner) { return HoldsInstanceOfClass(Inner, ClassFunction); };
+	const auto AnyHolds = [&Holds](const TArray<FTypeVariableSubstitution>& Substitutions)
+	{
+		return Substitutions.ContainsByPredicate([&Holds](const FTypeVariableSubstitution& Substitution) { return Holds(Substitution.NegativeType) || Holds(Substitution.PositiveType); });
+	};
+	const FType& Type = *Handle.Get();
+	switch (Type.Kind)
+	{
+	case ETypeKind::Class:
+		return Type.As<FClassType>()->Definition.Declaration == ClassFunction || AnyHolds(Type.As<FClassType>()->TypeVariableSubstitutions);
+	case ETypeKind::Union:
+		return AnyHolds(Type.As<FUnionType>()->TypeVariableSubstitutions);
+	case ETypeKind::Alias:
+		return Holds(Type.As<FAliasType>()->AliasedType);
+	case ETypeKind::TypeType:
+		return Holds(Type.As<FTypeType>()->NegativeType) || Holds(Type.As<FTypeType>()->PositiveType);
+	case ETypeKind::Array:
+		return Holds(Type.As<FArrayType>()->InnerType);
+	case ETypeKind::Generator:
+		return Holds(Type.As<FGeneratorType>()->InnerType);
+	case ETypeKind::Map:
+		return Holds(Type.As<FMapType>()->KeyType) || Holds(Type.As<FMapType>()->ValueType);
+	case ETypeKind::Pointer:
+		return Holds(Type.As<FPointerType>()->NegativeValueType) || Holds(Type.As<FPointerType>()->PositiveValueType);
+	case ETypeKind::Reference:
+		return Holds(Type.As<FReferenceType>()->NegativeValueType) || Holds(Type.As<FReferenceType>()->PositiveValueType);
+	case ETypeKind::Option:
+		return Holds(Type.As<FOptionType>()->ValueType);
+	case ETypeKind::Tuple:
+		return Type.As<FTupleType>()->Elements.ContainsByPredicate(Holds);
+	case ETypeKind::Named:
+		return Holds(Type.As<FNamedType>()->ValueType);
+	case ETypeKind::Function:
+		return Holds(Type.As<FFunctionType>()->ParamsType) || Holds(Type.As<FFunctionType>()->ReturnType);
+	case ETypeKind::Unknown:
+	case ETypeKind::False:
+	case ETypeKind::True:
+	case ETypeKind::Void:
+	case ETypeKind::Any:
+	case ETypeKind::Comparable:
+	case ETypeKind::Logic:
+	case ETypeKind::Int:
+	case ETypeKind::Rational:
+	case ETypeKind::Float:
+	case ETypeKind::Char8:
+	case ETypeKind::Char32:
+	case ETypeKind::Path:
+	case ETypeKind::Range:
+	case ETypeKind::Module:
+	case ETypeKind::Enumeration:
+	case ETypeKind::Variable:
+	case ETypeKind::Persistable:
+	case ETypeKind::Object:
+	case ETypeKind::Slot:
+	default:
+		return false;
+	}
+}
+
+// Whether Node of Value is a use of a binding of a pattern of `case` with no annotation, or with one of the unknown type
+static bool IsUseOfBindingWithNoAnnotation(const FAnalyzedExpression& Value, int32 Node)
+{
+	if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Identifier_Data)
+	{
+		return false;
+	}
+	const TQueryHandle<FDefinition>& Definition = Value.GetIdentifier(Node).Definition;
+	const int32 Local = IsLocal(*Definition.Get()) ? Value.FindLocal(Definition) : -1;
+	const int32 LocalNode = Local != -1 ? Value.AnalyzedLocals[Local].Node : -1;
+	return LocalNode != -1 && IsBindingWithPayloadType(Value, LocalNode, *Definition.Get());
+}
+
+// Whether Node of Value is a use of a `var` whose type is a weak map
+static bool IsUseOfWeakMapVar(const FAnalyzedExpression& Value, int32 Node)
+{
+	if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Identifier_Data || Value.Nodes[Node].ResultType.IsNullOrEmpty())
+	{
+		return false;
+	}
+	const FPointerType* Pointer = GetNormalType(Value.Nodes[Node].ResultType).Get()->As<FPointerType>();
+	const FMapType* Map = Pointer != nullptr ? GetNormalType(Pointer->PositiveValueType).Get()->As<FMapType>() : nullptr;
+	return Map != nullptr && Map->bWeak;
+}
+
+// Whether Node of Value names a method with type variables of its own, of the class of a parametric type, on an instance,
+// with a type that holds an instance of that class
+static bool IsMethodWithInstanceOfItsClass(const FAnalyzedExpression& Value, int32 Node)
+{
+	if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Identifier_Function || Value.GetInstantiatedTypeVariables(Node).IsEmpty())
+	{
+		return false;
+	}
+	const TQueryHandle<FDefinition>& Method = Value.GetIdentifier(Node).Definition;
+	if (Method.IsNullOrEmpty() || IsLocal(*Method.Get()) || Method.Get()->Scope.Identity.IsZero() || Method.Get()->Scope.Get()->Kind != EScopeKind::Class)
+	{
+		return false;
+	}
+	const TQueryHandle<FDefinition>& ClassFunction = Method.Get()->Scope.Get()->Type;
+	return ClassFunction.Get()->Kind == EDeclarationKind::Function && HoldsInstanceOfClass(Value.Nodes[Node].ResultType, ClassFunction);
+}
+
+// The nodes of Value whose type may hold the type of a node that IsSource accepts: the node, each node it is under, the
+// name and a use of a local whose definition is such a node, and each node that is under
+static void MarkNodesWithTypeFrom(const FAnalyzedExpression& Value, TFunctionRef<bool(const FAnalyzedExpression&, int32)> IsSource, TArray<bool>& OutMarked)
+{
+	OutMarked.Init(false, Value.Nodes.Num());
+	TArray<int32> Parents;
+	Parents.Init(-1, Value.Nodes.Num());
+	for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+	{
+		for (const int32 Child : Value.GetChildren(Node))
+		{
+			Parents[Child] = Node;
+		}
+	}
+	const auto IsMarkedDefinition = [&Value, &OutMarked](int32 Node)
+	{
+		return Node != -1 && OutMarked[Node]
+			&& (Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Definition_Data || Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Definition_IterationPair);
+	};
+	bool bChanged = true;
+	while (bChanged)
+	{
+		bChanged = false;
+		for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+		{
+			if (OutMarked[Node])
+			{
+				continue;
+			}
+			bool bMarked = IsSource(Value, Node)
+				|| Value.GetChildren(Node).ContainsByPredicate([&OutMarked](int32 Child) { return OutMarked[Child]; });
+			if (!bMarked && Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Identifier_Data && !Value.GetIdentifier(Node).Definition.IsNullOrEmpty())
+			{
+				const int32 Local = Value.FindLocal(Value.GetIdentifier(Node).Definition);
+				bMarked = Local != -1 && Value.AnalyzedLocals[Local].Node != -1 && OutMarked[Value.AnalyzedLocals[Local].Node];
+			}
+			if (!bMarked && Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+			{
+				bMarked = IsMarkedDefinition(Parents[Node]);
+			}
+			if (bMarked)
+			{
+				OutMarked[Node] = true;
+				bChanged = true;
+			}
+		}
+	}
+}
+
+// The nodes of Value whose type may come from a use of a `var` whose type is a weak map: those of a use of it
+// (MarkNodesWithTypeFrom), and the right side of an assignment among them, which is held against the type of the left
+static void MarkNodesOfWeakMapVar(const FAnalyzedExpression& Value, TArray<bool>& OutMarked)
+{
+	MarkNodesWithTypeFrom(Value, IsUseOfWeakMapVar, OutMarked);
+	for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+	{
+		if (!OutMarked[Node] || Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Assignment)
+		{
+			continue;
+		}
+		for (const int32 Child : Value.GetChildren(Node))
+		{
+			OutMarked[Child] |= Value.Nodes[Child].GetNodeType() == VerseInc::EAstNodeType::Invoke_Type;
+		}
+	}
+}
+
+// The nodes of Value whose type may hold the type of a binding of a pattern of `case` with no annotation: those of a use of
+// it (MarkNodesWithTypeFrom), and the callee of a call among them whose type variables the arguments flow into
+static void MarkNodesOfUntypedBinding(const FAnalyzedExpression& Value, TArray<bool>& OutMarked)
+{
+	MarkNodesWithTypeFrom(Value, IsUseOfBindingWithNoAnnotation, OutMarked);
+	for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+	{
+		if (!OutMarked[Node] || Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
+		{
+			continue;
+		}
+		for (const int32 Child : Value.GetChildren(Node))
+		{
+			if (Value.Nodes[Child].GetNodeType() == VerseInc::EAstNodeType::Identifier_Function && !Value.GetInstantiatedTypeVariables(Child).IsEmpty())
+			{
+				OutMarked[Child] = true;
+			}
+		}
+	}
+}
+
 struct FIdentifierWalk
 {
 	IQueryContext& Context;
@@ -495,6 +789,9 @@ struct FIdentifierWalk
 	// The reason nothing under what is walked now is resolved by a query, None where one may be
 	EIdentifierNotHandled Forced = EIdentifierNotHandled::None;
 
+	// The one identifier a query analyzes of the expression that is walked now (GetErrorHead), null of any other
+	const VerseInc::CExprIdentifierUnresolved* ErrorHead = nullptr;
+
 	// What is walked now is a super type of the member
 	bool bSuperType = false;
 
@@ -504,6 +801,18 @@ struct FIdentifierWalk
 
 	// Of a member that is a function: what the analysis of its parameters knows of it (VisitSignature)
 	FFunctionState MemberFunction;
+
+	// Under a function written in a value: what its signature says of it. Else null.
+	FFunctionState* LocalFunction = nullptr;
+
+	// Under a function written in a value: the functions of the value its signature sees. Else null.
+	const TArray<TQueryHandle<FDefinition>>* BodyFunctions = nullptr;
+
+	// The function a type under a value is written in
+	FFunctionState* GetValueFunction()
+	{
+		return LocalFunction != nullptr ? LocalFunction : MemberFunction.bDefined ? &MemberFunction : nullptr;
+	}
 
 	// Reason for what bAnalyzed says no query analyzes, unless a reason is forced already
 	EIdentifierNotHandled GetForced(bool bAnalyzed, EIdentifierNotHandled Reason) const
@@ -516,6 +825,7 @@ struct FIdentifierWalk
 	{
 		FTypeExpressionScope MemberScope{Scope, Root, ClassFunction};
 		MemberScope.bSuperType = bSuperType;
+		MemberScope.BodyFunctions = BodyFunctions;
 		return Function != nullptr && Function != ClassFunction ? MemberScope.MakeFunctionScope(*Function) : MemberScope;
 	}
 
@@ -548,10 +858,11 @@ struct FIdentifierWalk
 	// A definition, as the identifier dump says it (GetDefinitionText).
 	// bRejected: the caller makes the identifier an error.
 	// MemberKind: of a parameter or type variable of a function, the kind GetFunctionMemberState says.
-	void AddDefinition(const VerseInc::CExprIdentifierUnresolved& Identifier, const FDefinition& Definition, bool bRejected, const EDefinitionKind* MemberKind = nullptr)
+	// bWithPlace: as GetDefinitionText takes it.
+	void AddDefinition(const VerseInc::CExprIdentifierUnresolved& Identifier, const FDefinition& Definition, bool bRejected, const EDefinitionKind* MemberKind = nullptr, bool bWithPlace = true)
 	{
 		bool bHasKind = false;
-		uLang::CUTF8String Text = GetDefinitionText(Context, Definition, MemberKind, bHasKind);
+		uLang::CUTF8String Text = GetDefinitionText(Context, Definition, MemberKind, bWithPlace, bHasKind);
 		if (FIdentifierLine* Line = AddLine(Identifier, MoveTemp(Text)))
 		{
 			Line->bRejected = bRejected;
@@ -610,6 +921,10 @@ struct FIdentifierWalk
 		else if (Name.Resolved == EResolvedKind::Nothing)
 		{
 			AddNotHandled(Identifier, EIdentifierNotHandled::NothingFound);
+		}
+		else if (Name.Resolved == EResolvedKind::MoreThanOne && !Name.Ambiguous.IsEmpty())
+		{
+			AddLine(Identifier, "error");
 		}
 		else if (Name.Resolved == EResolvedKind::MoreThanOne)
 		{
@@ -731,6 +1046,12 @@ struct FIdentifierWalk
 	// Returns why the identifier is declined where it is in a ring of types that is not handled, None where it is not.
 	EIdentifierNotHandled VisitIdentifier(const VerseInc::CExprIdentifierUnresolved& Identifier, FFunctionState* Function, bool bAnalyzed, const FParametricTypeCall* Call = nullptr)
 	{
+		if (&Identifier == ErrorHead)
+		{
+			TGuardValue<const VerseInc::CExprIdentifierUnresolved*> HeadGuard(ErrorHead, nullptr);
+			TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, EIdentifierNotHandled::None);
+			return VisitIdentifier(Identifier, Function, true);
+		}
 		if (Forced != EIdentifierNotHandled::None)
 		{
 			AddNotHandled(Identifier, Forced);
@@ -744,7 +1065,7 @@ struct FIdentifierWalk
 		else if (IsMacroWord(Identifier) && !(Words.TypeMacro.ToStringView() == Identifier._Symbol.GetText()))
 		{
 			// TODO: a built-in macro that is not called is an error before any lookup (LSA:14698-14735), whatever the name is
-			// found to mean, as `scoped`: no query analyzes it as a type
+			// found to mean, as `scoped`: the identifier is no name of anything
 			AddNotHandled(Identifier, EIdentifierNotHandled::Expression);
 			VisitContext(Identifier, EIdentifierNotHandled::Expression, Function, nullptr);
 		}
@@ -786,13 +1107,20 @@ struct FIdentifierWalk
 						FTypeExpression Analyzed;
 						AnalyzeTypeExpression(Context, Project, TypeScope, Identifier, Analyzed);
 						Declined = Analyzed.Kind == ETypeExpressionKind::NotHandled ? EIdentifierNotHandled::DataUse : EIdentifierNotHandled::None;
-						bRejected = Analyzed.Kind != ETypeExpressionKind::IsType || Analyzed.Definition.Identity.IsZero();
+						bRejected = Analyzed.Kind != ETypeExpressionKind::IsFunction && (Analyzed.Kind != ETypeExpressionKind::IsType || Analyzed.Definition.Identity.IsZero());
 						bInitializedAfter = bRejected && GetDataUse(Context, Project, TypeScope, Target) == EDataUse::InitializedAfter;
 					}
 					else
 					{
 						const ERingUse RingUse = GetRingUse(Context, Project, TypeScope, Target);
 						bRejected = RingUse == ERingUse::Closes || DefinesNoType(Target.Get()->Kind);
+						if (bRejected && RingUse == ERingUse::None && (Target.Get()->Kind == EDeclarationKind::Function || Target.Get()->Kind == EDeclarationKind::UnionVariant))
+						{
+							// A function in type position is no error
+							FTypeExpression Analyzed;
+							AnalyzeTypeExpression(Context, Project, TypeScope, Identifier, Analyzed);
+							bRejected = Analyzed.Kind != ETypeExpressionKind::IsFunction;
+						}
 						Declined = RingUse == ERingUse::HasData ? EIdentifierNotHandled::DataUse : RingUse == ERingUse::ThroughBody ? EIdentifierNotHandled::BodyRing : EIdentifierNotHandled::None;
 					}
 				}
@@ -801,6 +1129,31 @@ struct FIdentifierWalk
 					AddNotHandled(Identifier, Declined);
 					VisitContext(Identifier, Declined, Function, nullptr);
 					return Declined;
+				}
+				if (Call == nullptr && !Identifier.Context() && Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::MoreThanOne)
+				{
+					// As AnalyzeTypeIdentifier, of a name that means several definitions: the one the type analysis says it means
+					FTypeExpression Analyzed;
+					AnalyzeTypeExpression(Context, Project, GetScope(Function), Identifier, Analyzed);
+					if (Analyzed.Kind == ETypeExpressionKind::IsType && !Analyzed.Definition.Identity.IsZero())
+					{
+						AddDefinition(Identifier, *Analyzed.Definition.Get(), false);
+						return EIdentifierNotHandled::None;
+					}
+				}
+				if (Call != nullptr && !Call->Function.IsNullOrEmpty() && IsLocal(*Call->Function.Get()))
+				{
+					// As GetParametricTypeCall: a function written in the body the signature is in, which no scope has
+					AddDefinition(Identifier, *Call->Function.Get(), bRejected);
+					return EIdentifierNotHandled::None;
+				}
+				if (Call != nullptr && !Call->Function.IsNullOrEmpty() && Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::MoreThanOne)
+				{
+					// As GetParametricTypeCall: of the functions the name means, the one the call chooses. The legacy compiler keeps
+					// the node of the name, and of its context
+					AddDefinition(Identifier, *Call->Function.Get(), bRejected);
+					VisitContext(Identifier, EIdentifierNotHandled::None, Function, nullptr);
+					return EIdentifierNotHandled::None;
 				}
 				AddLookup(Identifier, Lookup, bRejected);
 			}
@@ -908,7 +1261,22 @@ struct FIdentifierWalk
 		const VerseInc::CExpressionBase* Callee = Invocation.GetCallee().Get();
 		if (Callee != nullptr && Callee->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Callee).Context())
 		{
-			VisitParams(*static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Callee).Context(), Function, bAnalyzed);
+			const VerseInc::CExpressionBase& ExtensionContext = *static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Callee).Context();
+			if (ExtensionContext.GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple)
+			{
+				// A context that is a tuple is an error and no parameter: it is not analyzed
+				const int32 FirstLine = Lines.Num();
+				VisitParams(ExtensionContext, Function, false);
+				for (int32 Line = FirstLine; bAnalyzed && Line < Lines.Num(); ++Line)
+				{
+					Lines[Line].NotHandled = EIdentifierNotHandled::None;
+					Lines[Line].Resolution = "unresolved";
+				}
+			}
+			else
+			{
+				VisitParams(ExtensionContext, Function, bAnalyzed);
+			}
 		}
 		VisitParams(*Invocation.GetArgument(), Function, bAnalyzed);
 		if (Definition.ValueDomain())
@@ -936,10 +1304,51 @@ struct FIdentifierWalk
 	// `type{..}` in type position, as AnalyzeTypeMacro, and any other macro
 	void VisitTypeMacro(const VerseInc::CExprMacroCall& MacroCall, FFunctionState* Function, bool bAnalyzed)
 	{
-		// TODO: the name of a macro call that is no built-in macro, as the class of `c{..}` (AnalyzeMacroCall, AnalyzeTypeMacroCall)
-		if (!IsMacroWord(*MacroCall.Name()))
+		// A name that is data of the module has its lines as that member
+		const VerseInc::CExpressionBase& MacroName = *MacroCall.Name();
+		if (MacroName.GetNodeType() == VerseInc::EAstNodeType::Definition && IsModuleOrSnippet(*Scope.Get()) && IsDeclarationInType(Context, Scope, MakeAstNodeRef(Root, MacroName)))
 		{
-			VisitType(*MacroCall.Name(), Function, false);
+			FTypeExpression Type;
+			if (bAnalyzed)
+			{
+				AnalyzeDefinitionMacroNameInTypePosition(Context, Project, GetScope(Function), MacroCall, Type);
+			}
+			for (const VerseInc::CExprMacroCall::CClause& Clause : MacroCall.Clauses())
+			{
+				for (const uLang::TSRef<VerseInc::CExpressionBase>& Expr : Clause.Exprs())
+				{
+					const int32 FirstLine = Lines.Num();
+					VisitType(*Expr, Function, false);
+					for (int32 Line = FirstLine; Type.Kind != ETypeExpressionKind::NotHandled && Line < Lines.Num(); ++Line)
+					{
+						// The clauses of a macro that is an error are not analyzed
+						Lines[Line].NotHandled = EIdentifierNotHandled::None;
+						Lines[Line].Resolution = "unresolved";
+					}
+				}
+			}
+			return;
+		}
+
+		// TODO: the name of a macro call that is no built-in macro, as the class of `c{..}` (AnalyzeMacroCall, AnalyzeTypeMacroCall)
+		if (!IsMacroWord(MacroName))
+		{
+			VisitType(MacroName, Function, false);
+		}
+
+		const VerseInc::CExpressionBase* BlockValue = bAnalyzed ? GetSignatureBlockValue(Context, GetScope(Function), MacroCall) : nullptr;
+		if (BlockValue != nullptr)
+		{
+			// As AnalyzeBlockInTypePosition. The statements before the last expression are of the value the block is.
+			for (const uLang::TSRef<VerseInc::CExpressionBase>& Expr : MacroCall.Clauses()[0].Exprs())
+			{
+				if (Expr.Get() != BlockValue)
+				{
+					VisitType(*Expr, Function, false);
+				}
+			}
+			VisitType(*BlockValue, Function, true);
+			return;
 		}
 
 		const VerseInc::CExpressionBase* Value = bAnalyzed ? GetTypeMacroValue(Context, MacroCall) : nullptr;
@@ -953,7 +1362,7 @@ struct FIdentifierWalk
 				}
 			}
 		}
-		else if (Value->GetNodeType() == VerseInc::EAstNodeType::Definition && IsFunctionTypeDefinition(Context, static_cast<const VerseInc::CExprDefinition&>(*Value)))
+		else if (Value->GetNodeType() == VerseInc::EAstNodeType::Definition && IsFunctionTypeDefinition(Context, GetScope(Function), static_cast<const VerseInc::CExprDefinition&>(*Value)))
 		{
 			// As AnalyzeFunctionType
 			const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*Value);
@@ -995,7 +1404,7 @@ struct FIdentifierWalk
 			// As AnalyzeParametricTypeInstance, which analyzes the arguments of a parametric type alone.
 			// The word of a type former is no use of a name.
 			const FParametricTypeCall Call = bAnalyzed ? GetParametricTypeCall(Context, Project, GetScope(Function), Invocation) : FParametricTypeCall();
-			bArgumentsAnalyzed = Call.bParametricType;
+			bArgumentsAnalyzed = Call.bParametricType || (Call.bBuiltInTypeFunction && !Call.bWrongArgumentCount);
 			if (Call.bMethod)
 			{
 				// Whether the call closes a ring of signatures, and is then an error, takes the method's signature.
@@ -1053,8 +1462,20 @@ struct FIdentifierWalk
 	{
 		bAnalyzed = bAnalyzed && Forced == EIdentifierNotHandled::None;
 
+		const VerseInc::EAstNodeType NodeType = Node.GetNodeType();
+		if (bAnalyzed && (NodeType == VerseInc::EAstNodeType::MacroCall || NodeType == VerseInc::EAstNodeType::Invoke_Invocation || NodeType == VerseInc::EAstNodeType::Identifier_Unresolved))
+		{
+			// As AnalyzeTypeExpression: of the expression, the identifier it starts with alone is analyzed
+			if (const VerseInc::CExprIdentifierUnresolved* Head = GetErrorHead(Context, Project, GetScope(Function), static_cast<const VerseInc::CExpressionBase&>(Node)))
+			{
+				TGuardValue<const VerseInc::CExprIdentifierUnresolved*> HeadGuard(ErrorHead, Head);
+				VisitType(Node, Function, false);
+				return;
+			}
+		}
+
 		bool bChildrenAnalyzed = false;
-		switch (Node.GetNodeType())
+		switch (NodeType)
 		{
 		case VerseInc::EAstNodeType::Identifier_Unresolved:
 			VisitIdentifier(static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node), Function, bAnalyzed);
@@ -1105,9 +1526,10 @@ struct FIdentifierWalk
 	void VisitSpecifiers(const VerseInc::CExpressionBase& Attributed, const FDefinitionAttributes* Analyzed, const char* Kind, const TQueryHandle<FDefinition>* AttributesOf,
 		EAttributesKept Kept = EAttributesKept::Kept)
 	{
-		// The attribute of the node, null if it is none that was looked up
-		const auto FindLookedUp = [this, Analyzed](const VerseInc::CExpressionBase& Expression) -> const FDefinitionAttribute*
+		// The attribute of the node, null if it is none that was looked up. bOutListed: it is one the definition has.
+		const auto FindLookedUp = [this, Analyzed](const VerseInc::CExpressionBase& Expression, bool& bOutListed) -> const FDefinitionAttribute*
 		{
+			bOutListed = false;
 			if (Analyzed == nullptr)
 			{
 				return nullptr;
@@ -1117,6 +1539,7 @@ struct FIdentifierWalk
 			{
 				if (const FDefinitionAttribute* Found = List->FindByPredicate([Id](const FDefinitionAttribute& Candidate) { return Candidate.Node.Hash == Id; }))
 				{
+					bOutListed = true;
 					return Found->bName ? Found : nullptr;
 				}
 			}
@@ -1147,21 +1570,30 @@ struct FIdentifierWalk
 				continue;
 			}
 
+			bool bListed = false;
+			const FDefinitionAttribute* LookedUp = Forced == EIdentifierNotHandled::None ? FindLookedUp(Identifier, bListed) : nullptr;
 			if (Forced != EIdentifierNotHandled::None)
 			{
 				AddNotHandled(Identifier, Forced);
 			}
-			else if (const FDefinitionAttribute* LookedUp = FindLookedUp(Identifier))
+			else if (LookedUp != nullptr)
 			{
 				FIdentifierLookup Lookup;
 				Lookup.Kind = LookedUp->LookupKind;
 				Lookup.Resolved = LookedUp->Resolved;
 				AddLookup(Identifier, Lookup, false);
 			}
+			else if (Analyzed != nullptr && !Analyzed->bNotHandled && !bListed)
+			{
+				// None of the attributes the definition has: the legacy compiler keeps no node of it. Of a `module{..}`
+				// definition after the first explicit one of its module, of the `module` macro, and a repeated `native` of
+				// the function of a parametric type.
+				AddLine(Identifier, "unresolved");
+			}
 			else
 			{
-				// TODO: an attribute DefinitionAttributesQuery looks no name up of: of a definition it does not handle, of a
-				// `module` or `union` macro, and one that may be a scoped level by name on a definition that is not data
+				// TODO: an attribute DefinitionAttributesQuery looks no name up of: of a definition it does not handle, and
+				// one that may be a scoped level by name on a definition that is not data
 				AddNotHandled(Identifier, EIdentifierNotHandled::Attribute, Kind);
 			}
 		}
@@ -1208,6 +1640,52 @@ struct FIdentifierWalk
 				}
 			}
 			MemberWalk.VisitClassMember(Definition, bMember ? Member->Definition.Get() : nullptr, bMember ? &Member->Definition : nullptr);
+		}
+	}
+
+	// The value domains of the variants of the `union` the member is, from the union's scope
+	void VisitUnionVariants(const VerseInc::CExprMacroCall& MacroCall)
+	{
+		// As TypeMembersQuery: the variants the legacy compiler makes
+		const TQueryHandle<FScope> UnionScope = Context.Execute(ScopeQuery, MakeUnionScopeKey(RootDefinition));
+		const FTypeMembers& Members = *Context.Execute(TypeMembersQuery, RootDefinition).Get();
+		for (const uLang::TSRef<VerseInc::CExpressionBase>& MemberAst : MacroCall.Clauses()[0].Exprs())
+		{
+			const SAstNodeRef MemberNode = MakeAstNodeRef(Root, *MemberAst);
+			const FTypeMember* Member = Members.Members.FindByPredicate([&MemberNode](const FTypeMember& Candidate) { return Candidate.Definition.Get()->Node.Id.Hash == MemberNode.Id.Hash; });
+			if (Member == nullptr)
+			{
+				// No variant: nothing of it is analyzed
+				TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, GetForced(false, EIdentifierNotHandled::DefinitionForm));
+				VisitType(*MemberAst, nullptr, false);
+				continue;
+			}
+
+			// As UnionVariantTypeQuery. A value is an error, and is not analyzed.
+			const int32 FirstLine = Lines.Num();
+			FIdentifierWalk MemberWalk{Context, Project, UnionScope, Words, MemberNode, Member->Definition, false, Lines};
+			MemberWalk.Forced = Forced;
+
+			// The union of a parametric type is in the function's scope: a value domain may name the function's type variables
+			if (MemberWalk.Forced == EIdentifierNotHandled::None && RootDefinition.Get()->Kind == EDeclarationKind::Function)
+			{
+				if (MemberFunction.bDefined)
+				{
+					MemberWalk.ClassFunction = &MemberFunction;
+				}
+				else
+				{
+					// TODO: the variants of the union of a function whose parameters are not handled
+					MemberWalk.Forced = EIdentifierNotHandled::Signature;
+				}
+			}
+			MemberWalk.VisitType(*static_cast<const VerseInc::CExprDefinition&>(*MemberAst).ValueDomain(), MemberWalk.ClassFunction, true);
+
+			// The legacy compiler keeps no analyzed node of the value domain of a variant (CExprUnionVariant)
+			for (int32 LineIndex = FirstLine; LineIndex < Lines.Num(); ++LineIndex)
+			{
+				Lines[LineIndex].bVariantValueDomain = Lines[LineIndex].Kind == EIdentifierLineKind::Identifier;
+			}
 		}
 	}
 
@@ -1280,9 +1758,51 @@ struct FIdentifierWalk
 		return -1;
 	}
 
+	// Whether Target is Node or under it
+	static bool IsNodeUnder(const FAnalyzedExpression& Value, int32 Node, int32 Target)
+	{
+		if (Node == Target)
+		{
+			return true;
+		}
+		for (const int32 Child : Value.GetChildren(Node))
+		{
+			if (IsNodeUnder(Value, Child, Target))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	static bool HasAnalyzedNode(const FAnalyzedExpression& Value, int32 Node, const VerseInc::CAstNode& Source)
 	{
 		return FindAnalyzedNode(Value, Node, Source) != -1;
+	}
+
+	// Whether Target is a node of the parameters of a function definition that is Node or under it
+	// Node, the node at the place of a definition, is an error with nothing under it that no local has: nothing of the
+	// definition is analyzed, and no definition is made
+	static bool IsErrorOfNoLocal(const FAnalyzedExpression& Value, int32 Node)
+	{
+		return Node != -1 && Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Error_ && Value.GetChildren(Node).Num() == 0
+			&& !Value.AnalyzedLocals.ContainsByPredicate([Node](const FAnalyzedLocal& Local) { return Local.Node == Node; });
+	}
+
+	static bool IsParameterNode(const FAnalyzedExpression& Value, int32 Node, int32 Target)
+	{
+		if (Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Definition_Function && IsNodeUnder(Value, Value.GetFunctionDefinition(Node).Element, Target))
+		{
+			return true;
+		}
+		for (const int32 Child : Value.GetChildren(Node))
+		{
+			if (IsParameterNode(Value, Child, Target))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// The value of a data definition or the body of a function as the desugarer made it: a line per identifier, and one per
@@ -1292,10 +1812,49 @@ struct FIdentifierWalk
 	// identifier of an analyzed value has what the analyzed node at it means, and is unresolved if that means no definition.
 	// One the analysis kept no node of is unresolved, the word of a built-in macro, and has the reason `invalid expression`
 	// under a value an error is reported of. The lookup is not asked again. bGenerator: Node is a filter that says what an
-	// iteration goes over (ListIterationGenerators).
+	// iteration goes over (ListIterationGenerators). bValueDomain: under the value domain of a local that the analysis kept
+	// the nodes of, which is in type position: its identifiers, with what their nodes mean, and no place but those of its
+	// nodes (VisitAnalyzedValue). The word of a type former is no identifier there.
 	void VisitValuePlaces(const VerseInc::CAstNode& Node, int32 FirstLine, EIdentifierNotHandled Reason, const FAnalyzedExpression* Value, const TMap<const Vst::Node*, int32>& Identifiers,
-		bool bGenerator = false)
+		bool bGenerator = false, bool bValueDomain = false)
 	{
+		if (bValueDomain && Node.GetNodeType() == VerseInc::EAstNodeType::Definition)
+		{
+			// A definition in type position: its name is no use of a name, and its value is not in the dump (VisitInnerDefinition)
+			const VerseInc::CExprDefinition& Inner = static_cast<const VerseInc::CExprDefinition&>(Node);
+			const VerseInc::CExpressionBase* Element = Inner.Element().Get();
+			while (Element != nullptr && (Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Var || Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Live))
+			{
+				Element = static_cast<const VerseInc::CExprUnaryOp&>(*Element).Operand().Get();
+			}
+
+			// The function of a `type{..}` that the analysis made a function of, and a parameter of it: the types are what the
+			// function's signature says, as of a function written in the value
+			FFunctionState TypeFunctionState;
+			const int32 InnerNode = Value != nullptr ? FindAnalyzedNode(*Value, Value->Root, Inner) : -1;
+			const bool bTypeFunction = InnerNode != -1 && Value->Nodes[InnerNode].GetNodeType() == VerseInc::EAstNodeType::Definition_Function
+				&& MakeBodyFunctionState(Context, Project, Value->GetFunctionDefinition(InnerNode).Function, TypeFunctionState);
+			TypeFunctionState.Enclosing = GetValueFunction();
+			const bool bSignatureType = bTypeFunction || (InnerNode != -1 && LocalFunction != nullptr && IsParameterNode(*Value, Value->Root, InnerNode));
+			TGuardValue<FFunctionState*> TypeFunctionGuard(LocalFunction, bTypeFunction ? &TypeFunctionState : LocalFunction);
+			const TArray<TQueryHandle<FDefinition>> TypeBodyFunctions =
+				bTypeFunction ? GetEarlierBodyFunctions(Context, Project, *Value->GetFunctionDefinition(InnerNode).Function.Get()) : TArray<TQueryHandle<FDefinition>>();
+			TGuardValue<const TArray<TQueryHandle<FDefinition>>*> TypeBodyFunctionsGuard(BodyFunctions, bTypeFunction ? &TypeBodyFunctions : BodyFunctions);
+			if (Element != nullptr && Element->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+			{
+				VisitValuePlaces(*static_cast<const VerseInc::CExprInvocation&>(*Element).GetArgument(), FirstLine, Reason, Value, Identifiers, false, true);
+			}
+			if (Inner.ValueDomain() && bSignatureType)
+			{
+				VisitValueDomain(Inner, Reason, Value);
+			}
+			else if (Inner.ValueDomain())
+			{
+				VisitValuePlaces(*Inner.ValueDomain(), FirstLine, Reason, Value, Identifiers, false, true);
+			}
+			return;
+		}
+
 		if (const Vst::Node* VstNode = Node.GetMappedVstNode().Get())
 		{
 			if (Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
@@ -1326,23 +1885,48 @@ struct FIdentifierWalk
 						Line->bBeforeLocal = Value->UsesBeforeLocal.ContainsByPredicate([Source](const FUseBeforeLocal& Use) { return Use.Source.Hash == Source; });
 					}
 				}
+				else if (Value->Nodes[*Analyzed].GetNodeType() == VerseInc::EAstNodeType::Identifier_OverloadedFunction)
+				{
+					// The functions it means
+					uLang::CUTF8StringBuilder Text;
+					Text.Append("overloads ");
+					const char* Separator = "";
+					for (const TQueryHandle<FDefinition>& Function : Value->GetFunctionOverloads(*Analyzed))
+					{
+						bool bHasKind = false;
+						Text.Append(Separator);
+						Text.Append(GetDefinitionText(Context, *Function.Get(), nullptr, true, bHasKind));
+						Separator = ", ";
+					}
+					AddLine(Identifier, Text.MoveToString());
+				}
 				else
 				{
 					// A parameter is what its node says it is
-					const FDefinition& Definition = *Value->GetIdentifier(*Analyzed).Definition.Get();
+					const TQueryHandle<FDefinition>& DefinitionHandle = Value->GetIdentifier(*Analyzed).Definition;
+					const FDefinition& Definition = *DefinitionHandle.Get();
 					const EDefinitionKind ParameterKind =
 						Value->Nodes[*Analyzed].GetNodeType() == VerseInc::EAstNodeType::Identifier_TypeVariable ? EDefinitionKind::TypeVariable : EDefinitionKind::Data;
-					AddDefinition(Identifier, Definition, false, IsFunctionMember(Definition) ? &ParameterKind : nullptr);
+
+					// The key or the value of an iteration whose definition stays one has no node of its own
+					const int32 Local = IsLocal(Definition) ? Value->FindLocal(DefinitionHandle) : -1;
+					const int32 LocalNode = Local != -1 ? Value->AnalyzedLocals[Local].Node : -1;
+					const bool bWithPlace = LocalNode == -1
+						|| (Value->Nodes[LocalNode].GetNodeType() != VerseInc::EAstNodeType::Definition && !IsBindingWithNoAnnotation(*Value, LocalNode, Definition));
+					AddDefinition(Identifier, Definition, false, IsFunctionMember(Definition) ? &ParameterKind : nullptr, bWithPlace);
 				}
 			}
 
-			FIdentifierLine& Place = Lines[FindOrAddPlace(*VstNode, FirstLine)];
-			Place.NotHandled = Reason;
-			Place.Resolution = Reason == EIdentifierNotHandled::None ? "unresolved" : "";
+			if (!bValueDomain)
+			{
+				FIdentifierLine& Place = Lines[FindOrAddPlace(*VstNode, FirstLine)];
+				Place.NotHandled = Reason;
+				Place.Resolution = Reason == EIdentifierNotHandled::None ? "unresolved" : "";
+			}
 
 			// The right side of a definition under the value, where the legacy analyzer maps the node that applies the return
 			// type of a function
-			if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition && VstNode->IsA<Vst::Definition>())
+			if (!bValueDomain && Node.GetNodeType() == VerseInc::EAstNodeType::Definition && VstNode->IsA<Vst::Definition>())
 			{
 				FIdentifierLine& RightPlace = Lines[FindOrAddPlace(*VstNode->As<Vst::Definition>().GetOperandRight(), FirstLine)];
 				RightPlace.NotHandled = Reason;
@@ -1350,23 +1934,72 @@ struct FIdentifierWalk
 			}
 		}
 
-		// The value domain of a definition under the value is in type position: its identifiers, and no place. What an
-		// iteration goes over is a value.
+		// The value domain of a definition under the value is in type position: its identifiers, and no place. One the
+		// analysis kept the nodes of has what they mean, and is a value where it evaluates to no type. What an iteration goes
+		// over is a value.
 		const VerseInc::CExprDefinition* Definition = !bGenerator && Node.GetNodeType() == VerseInc::EAstNodeType::Definition ? static_cast<const VerseInc::CExprDefinition*>(&Node) : nullptr;
 		TArray<const VerseInc::CAstNode*, TInlineAllocator<4>> Generators;
 		if (Node.GetNodeType() == VerseInc::EAstNodeType::MacroCall)
 		{
 			ListIterationGenerators(static_cast<const VerseInc::CExprMacroCall&>(Node), Generators);
 		}
-		Node.VisitChildrenLambda([this, FirstLine, Reason, Value, Definition, &Generators, &Identifiers](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+		// The word of a type former in a value domain: as in type position, no line, and one that may be a use of a name has
+		// one the legacy side may not have. The name of a built-in macro has none either.
+		const VerseInc::CExpressionBase* Word = bValueDomain && Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation ? static_cast<const VerseInc::CExprInvocation&>(Node).GetCallee().Get() : nullptr;
+		const ETypeFormerCall TypeFormer = Word != nullptr ? GetTypeFormerCall(Context, Project, GetScope(GetValueFunction()), *Word) : ETypeFormerCall::None;
+		const VerseInc::CExpressionBase* MacroWord = bValueDomain && Node.GetNodeType() == VerseInc::EAstNodeType::MacroCall ? static_cast<const VerseInc::CExprMacroCall&>(Node).Name().Get() : nullptr;
+		MacroWord = MacroWord != nullptr && IsMacroWord(*MacroWord) ? MacroWord : nullptr;
+
+		// A function written in the value: its parameters and type variables are what its signature says
+		FFunctionState LocalFunctionState;
+		const int32 FunctionNode = Definition != nullptr && Value != nullptr ? FindAnalyzedNode(*Value, Value->Root, *Definition) : -1;
+		const bool bLocalFunction = FunctionNode != -1 && Value->Nodes[FunctionNode].GetNodeType() == VerseInc::EAstNodeType::Definition_Function
+			&& MakeBodyFunctionState(Context, Project, Value->GetFunctionDefinition(FunctionNode).Function, LocalFunctionState);
+		LocalFunctionState.Enclosing = GetValueFunction();
+		TGuardValue<FFunctionState*> LocalFunctionGuard(LocalFunction, bLocalFunction ? &LocalFunctionState : LocalFunction);
+		const TArray<TQueryHandle<FDefinition>> LocalBodyFunctions =
+			bLocalFunction ? GetEarlierBodyFunctions(Context, Project, *Value->GetFunctionDefinition(FunctionNode).Function.Get()) : TArray<TQueryHandle<FDefinition>>();
+		TGuardValue<const TArray<TQueryHandle<FDefinition>>*> BodyFunctionsGuard(BodyFunctions, bLocalFunction ? &LocalBodyFunctions : BodyFunctions);
+		Node.VisitChildrenLambda([this, FirstLine, Reason, Value, Definition, bValueDomain, Word, TypeFormer, MacroWord, &Generators, &Identifiers](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
 		{
-			if (Definition != nullptr && &Child == Definition->ValueDomain().Get())
+			if (&Child == MacroWord)
 			{
-				VisitValueDomain(*Definition, Reason, Value);
+				return;
+			}
+			if (&Child == Word && TypeFormer != ETypeFormerCall::None)
+			{
+				if (TypeFormer == ETypeFormerCall::NotHandled)
+				{
+					const int32 NumLines = Lines.Num();
+					VisitValuePlaces(Child, FirstLine, Reason, Value, Identifiers, false, true);
+					for (int32 Index = NumLines; Index < Lines.Num(); ++Index)
+					{
+						Lines[Index].bMayBeNoUse = true;
+					}
+				}
+			}
+			else if (Definition != nullptr && &Child == Definition->ValueDomain().Get())
+			{
+				const int32 Analyzed = Value != nullptr ? FindAnalyzedNode(*Value, Value->Root, *Definition) : -1;
+				if (Analyzed != -1 && Value->Nodes[Analyzed].GetNodeType() == VerseInc::EAstNodeType::Definition_Data && Value->GetDataDefinition(Analyzed).ValueDomain != -1)
+				{
+					VisitValuePlaces(Child, FirstLine, Reason, Value, Identifiers, false, true);
+				}
+				else if (Value != nullptr
+					&& ((!IsDefinitionLhsDefineable(*Definition) && !(Analyzed != -1 && IsParameterNode(*Value, Value->Root, Analyzed))) || IsErrorOfNoLocal(*Value, Analyzed)))
+				{
+					// An error that keeps the value domain as it is written: its identifiers, which mean nothing. A parameter
+					// with no name of a function written in the value is none.
+					VisitValuePlaces(Child, FirstLine, Reason, Value, Identifiers, false, true);
+				}
+				else
+				{
+					VisitValueDomain(*Definition, Reason, Value);
+				}
 			}
 			else
 			{
-				VisitValuePlaces(Child, FirstLine, Reason, Value, Identifiers, Generators.Contains(&Child));
+				VisitValuePlaces(Child, FirstLine, Reason, Value, Identifiers, Generators.Contains(&Child), bValueDomain);
 			}
 		});
 	}
@@ -1382,8 +2015,9 @@ struct FIdentifierWalk
 		{
 			return;
 		}
-		const uLang::CUTF8StringView Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*MacroCall.Name())._Symbol.GetText();
-		if (!(Words.ForMacro.ToStringView() == Name) && !(Words.MacroWords.FirstWord.ToStringView() == Name))
+		const VerseInc::CExprIdentifierUnresolved& MacroName = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*MacroCall.Name());
+		const uLang::CUTF8StringView Name = MacroName._Symbol.GetText();
+		if (MacroName.Qualifier() || (!(Words.ForMacro.ToStringView() == Name) && !(Words.MacroWords.FirstWord.ToStringView() == Name)))
 		{
 			return;
 		}
@@ -1418,14 +2052,39 @@ struct FIdentifierWalk
 	// definition it is analyzed as a type, from the scope the root is analyzed in and as what is under the value domain
 	// (AnalyzeDefinition). Else its identifiers have what those of the value have: Reason and Value as VisitValuePlaces
 	// has them. An argument of an archetype makes no local: its node is a definition that is no data definition.
+	// A binding of several in a pattern of `case` has a local whose node is mapped to nothing, and is in the value.
 	void VisitValueDomain(const VerseInc::CExprDefinition& Definition, EIdentifierNotHandled Reason, const FAnalyzedExpression* Value)
 	{
 		const int32 Analyzed = Value != nullptr ? FindAnalyzedNode(*Value, Value->Root, Definition) : -1;
-		const bool bAnalyzed = Analyzed != -1 && Value->Nodes[Analyzed].GetNodeType() != VerseInc::EAstNodeType::Definition;
+
+		// `set M[K] : false` that the analysis made the call that removes the key of: the tree has the call under `set` and
+		// no node at the definition's place, or with removal off an error there that has no child. `false` is no type, and
+		// no node is made of it.
+		if (Value != nullptr && Reason == EIdentifierNotHandled::None && Definition.Element() && Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Invoke_Set
+			&& Definition.ValueDomain()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			const VerseInc::CExpressionBase* Operand = static_cast<const VerseInc::CExprSet&>(*Definition.Element()).Operand().Get();
+			const bool bRemoval = Analyzed == -1 ? Operand != nullptr && HasAnalyzedNode(*Value, Value->Root, *Operand)
+				: Value->Nodes[Analyzed].GetNodeType() == VerseInc::EAstNodeType::Error_ && Value->GetChildren(Analyzed).Num() == 0;
+			if (bRemoval)
+			{
+				AddLine(static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Definition.ValueDomain()), "unresolved");
+				return;
+			}
+		}
+		// A parameter of a function written in the value has its type from the function's signature
+		bool bAnalyzed = Analyzed != -1 && (Value->Nodes[Analyzed].GetNodeType() != VerseInc::EAstNodeType::Definition || IsParameterNode(*Value, Value->Root, Analyzed));
+		if (!bAnalyzed && Value != nullptr)
+		{
+			for (const FAnalyzedLocal& Local : Value->AnalyzedLocals)
+			{
+				bAnalyzed |= Local.Node != -1 && Value->GetSource(Local.Node) == &Definition && IsNodeUnder(*Value, Value->Root, Local.Node);
+			}
+		}
 		const bool bReason = !bAnalyzed && (Value == nullptr || Reason == EIdentifierNotHandled::InvalidExpression);
 		TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, bReason ? Reason : Forced);
 		TGuardValue<SAstNodeRef> RootGuard(Root, MakeAstNodeRef(Root, *Definition.ValueDomain()));
-		VisitType(*Definition.ValueDomain(), MemberFunction.bDefined ? &MemberFunction : nullptr, bAnalyzed);
+		VisitType(*Definition.ValueDomain(), GetValueFunction(), bAnalyzed);
 	}
 
 	// Whether Node of Value is what a Vst identifier became, which then has a line: an identifier node, or an error, that is
@@ -1433,7 +2092,8 @@ struct FIdentifierWalk
 	static bool IsIdentifierOfVst(const FAnalyzedExpression& Value, int32 Node, const Vst::Node*& OutVstNode)
 	{
 		const FAnalyzedNode& Analyzed = Value.Nodes[Node];
-		if (!Analyzed.bMapped || !(IsIdentifierNode(Analyzed.GetNodeType()) || Analyzed.GetNodeType() == VerseInc::EAstNodeType::Error_))
+		if (!Analyzed.bMapped || !(IsIdentifierNode(Analyzed.GetNodeType()) || Analyzed.GetNodeType() == VerseInc::EAstNodeType::Identifier_OverloadedFunction
+			|| Analyzed.GetNodeType() == VerseInc::EAstNodeType::Error_))
 		{
 			return false;
 		}
@@ -1453,15 +2113,33 @@ struct FIdentifierWalk
 		const Vst::Node* Place;
 	};
 
+	// Whether Node of Value evaluates to a type: its type is a type of types. As the legacy dump asks of the value domain of
+	// a data definition.
+	static bool IsTypeNode(const FAnalyzedExpression& Value, int32 Node)
+	{
+		TQueryHandle<FType> Type = Value.Nodes[Node].ResultType;
+		while (!Type.IsNullOrEmpty() && Type.Get()->Kind == ETypeKind::Alias)
+		{
+			Type = Type.Get()->As<FAliasType>()->AliasedType;
+		}
+		return !Type.IsNullOrEmpty() && Type.Get()->Kind == ETypeKind::TypeType;
+	}
+
 	// Node and the nodes under it in pre-order, each with its own Vst node as its place, or that of the first node under it
 	// that has one. Returns Node's place. What an iteration goes over is a node under the definition of its variable.
-	const Vst::Node* ListValueNodes(const FAnalyzedExpression& Value, int32 Node, int32 Depth, TArray<FValueNode>& OutNodes) const
+	// bTypes: also the value domain of a data definition that is a type, which has no place.
+	const Vst::Node* ListValueNodes(const FAnalyzedExpression& Value, int32 Node, int32 Depth, TArray<FValueNode>& OutNodes, bool bTypes = false) const
 	{
 		const Vst::Node* Place = Value.GetMappedVstNode(Node);
 		const int32 Index = OutNodes.Add(FValueNode{Node, Depth, Place});
+		const int32 ValueDomain = !bTypes && Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Definition_Data ? Value.GetDataDefinition(Node).ValueDomain : -1;
 		for (const int32 Child : Value.GetChildren(Node))
 		{
-			const Vst::Node* ChildPlace = ListValueNodes(Value, Child, Depth + 1, OutNodes);
+			if (Child == ValueDomain && IsTypeNode(Value, Child))
+			{
+				continue;
+			}
+			const Vst::Node* ChildPlace = ListValueNodes(Value, Child, Depth + 1, OutNodes, bTypes);
 			Place = Place != nullptr ? Place : ChildPlace;
 		}
 		OutNodes[Index].Place = Place;
@@ -1526,6 +2204,17 @@ struct FIdentifierWalk
 		{
 			Text.Append(Value.GetLogic(Index).Value ? " Value true" : " Value false");
 		}
+		else if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_TupleElement)
+		{
+			Text.AppendFormat(" ElemIdx %lld", static_cast<long long>(Value.GetTupleElement(Index).ElemIdx));
+		}
+		else if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation)
+		{
+			if (Value.GetArchetypeInstantiation(Index).bIsDynamicConcreteType)
+			{
+				Text.Append(" bIsDynamicConcreteType");
+			}
+		}
 		else if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_BinaryArithmetic)
 		{
 			using EOp = VerseInc::CExprBinaryArithmetic::EOp;
@@ -1573,10 +2262,12 @@ struct FIdentifierWalk
 
 		if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition_Data)
 		{
-			// As CExprDataDefinition::_DataMember: the local
+			// As CExprDataDefinition::_DataMember: the local, which is data whatever node it is made of
 			bool bHasKind = false;
+			const FDefinition& DataMember = *Value.GetDataDefinition(Index).Definition.Get();
+			const EDefinitionKind DataKind = EDefinitionKind::Data;
 			Text.Append(" DataMember ");
-			Text.Append(GetDefinitionText(Context, *Value.GetDataDefinition(Index).Definition.Get(), nullptr, bHasKind));
+			Text.Append(GetDefinitionText(Context, DataMember, &DataKind, !IsBindingWithNoAnnotation(Value, Index, DataMember), bHasKind));
 		}
 
 		if (bWithDefinition && IsIdentifierNode(Node.GetNodeType()))
@@ -1584,14 +2275,30 @@ struct FIdentifierWalk
 			bool bHasKind = false;
 			const FDefinition& Definition = *Value.GetIdentifier(Index).Definition.Get();
 			const EDefinitionKind ParameterKind = Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_TypeVariable ? EDefinitionKind::TypeVariable : EDefinitionKind::Data;
+			// A local is data, whatever node it is made of
+			const int32 Local = IsLocal(Definition) ? Value.FindLocal(Value.GetIdentifier(Index).Definition) : -1;
+			const int32 LocalNode = Local != -1 ? Value.AnalyzedLocals[Local].Node : -1;
 			Text.AppendFormat(" %s ", GetDefinitionField(Node.GetNodeType()));
-			Text.Append(GetDefinitionText(Context, Definition, IsFunctionMember(Definition) ? &ParameterKind : nullptr, bHasKind));
+			Text.Append(GetDefinitionText(Context, Definition, IsFunctionMember(Definition) || IsLocal(Definition) ? &ParameterKind : nullptr,
+				LocalNode == -1 || !IsBindingWithNoAnnotation(Value, LocalNode, Definition), bHasKind));
 		}
 
 		if (Value.CanFail(Index, GetUploadedAtFNVersion(*Scope.Get())))
 		{
 			Text.Append(" CanFail");
 		}
+	}
+
+	// Whether Node is a variant of an instance of a parametric union: the function that makes it
+	static bool IsInstanceVariant(const FAnalyzedNode& Node)
+	{
+		if (Node.GetNodeType() != VerseInc::EAstNodeType::Literal_UnionVariant || Node.ResultType.IsNullOrEmpty())
+		{
+			return false;
+		}
+		const FFunctionType* Constructor = GetNormalType(Node.ResultType).Get()->As<FFunctionType>();
+		const FUnionType* Union = Constructor != nullptr ? GetNormalType(Constructor->ReturnType).Get()->As<FUnionType>() : nullptr;
+		return Union != nullptr && IsInstance(*Union);
 	}
 
 	// The name PrintAst of the legacy compiler gives the definition of an identifier node
@@ -1606,6 +2313,8 @@ struct FIdentifierWalk
 			: Type == VerseInc::EAstNodeType::Identifier_TypeVariable ? "TypeVariable"
 			: Type == VerseInc::EAstNodeType::Identifier_Function ? "Function"
 			: Type == VerseInc::EAstNodeType::Literal_Enum ? "Enumerator"
+			: Type == VerseInc::EAstNodeType::Identifier_Union ? "Union"
+			: Type == VerseInc::EAstNodeType::Literal_UnionVariant ? "Variant"
 			: "Definition";
 	}
 
@@ -1618,6 +2327,38 @@ struct FIdentifierWalk
 	{
 		TArray<FValueNode> Nodes;
 		ListValueNodes(Value, Value.Root, 0, Nodes);
+
+		TArray<bool> NodesOfMethodWithInstanceOfItsClass;
+		MarkNodesWithTypeFrom(Value, IsMethodWithInstanceOfItsClass, NodesOfMethodWithInstanceOfItsClass);
+		TArray<bool> NodesOfUntypedBinding;
+		MarkNodesOfUntypedBinding(Value, NodesOfUntypedBinding);
+
+		TArray<bool> NodesOfWeakMapVar;
+		MarkNodesOfWeakMapVar(Value, NodesOfWeakMapVar);
+
+		// What the type variables of those methods are instantiated with, and the types of those bindings and `var`s
+		TArray<uLang::CUTF8String> MethodVariableTypes;
+		TArray<uLang::CUTF8String> UntypedBindingTypes;
+		TArray<uLang::CUTF8String> WeakMapTypes;
+		for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+		{
+			if (IsMethodWithInstanceOfItsClass(Value, Node))
+			{
+				for (const FInstantiatedTypeVariable& TypeVariable : Value.GetInstantiatedTypeVariables(Node))
+				{
+					MethodVariableTypes.AddUnique(DumpType(TypeVariable.NegativeType));
+					MethodVariableTypes.AddUnique(DumpType(TypeVariable.PositiveType));
+				}
+			}
+			if (IsUseOfBindingWithNoAnnotation(Value, Node))
+			{
+				UntypedBindingTypes.AddUnique(DumpType(Value.Nodes[Node].ResultType));
+			}
+			if (IsUseOfWeakMapVar(Value, Node))
+			{
+				WeakMapTypes.AddUnique(DumpType(Value.Nodes[Node].ResultType));
+			}
+		}
 
 		TArray<const Vst::Node*> PlaceAtDepth;
 		TMap<int32, int32> LastDepthOfLine;
@@ -1650,6 +2391,29 @@ struct FIdentifierWalk
 			const Vst::Node* VstIdentifier = nullptr;
 			AppendAnalyzedNode(Chain, Value, ValueNode.Node, !IsIdentifierOfVst(Value, ValueNode.Node, VstIdentifier));
 			Lines[LineIndex].Resolution = Chain.MoveToString();
+			Lines[LineIndex].bInstanceVariant |= IsInstanceVariant(Value.Nodes[ValueNode.Node]);
+			if (NodesOfMethodWithInstanceOfItsClass[ValueNode.Node])
+			{
+				Lines[LineIndex].bInstanceOfMethodClass = true;
+				Lines[LineIndex].MethodVariableTypes = MethodVariableTypes;
+			}
+			if (NodesOfWeakMapVar[ValueNode.Node])
+			{
+				Lines[LineIndex].WeakMapTypes = WeakMapTypes;
+			}
+			if (NodesOfUntypedBinding[ValueNode.Node])
+			{
+				Lines[LineIndex].UntypedBindingTypes = UntypedBindingTypes;
+
+				// The lines of the place: its expression, and the identifier that is written there
+				const int32 Row = Lines[LineIndex].Row;
+				const int32 Column = Lines[LineIndex].Column;
+				for (int32 Index = FirstLine; Index < Lines.Num(); ++Index)
+				{
+					FIdentifierLine& Line = Lines[Index];
+					Line.bUntypedBinding |= Index == LineIndex ? Line.Kind == EIdentifierLineKind::Expression : Line.Kind == EIdentifierLineKind::Identifier && Line.Row == Row && Line.Column == Column;
+				}
+			}
 			LastDepthOfLine.Add(LineIndex, ValueNode.Depth);
 		}
 	}
@@ -1664,6 +2428,20 @@ struct FIdentifierWalk
 		VisitRootNode(*Definition.Value(), Definition.GetMappedVstNode().Get(), Reason, Analyzed, RootPlace);
 	}
 
+	// The first identifier in pre-order, of Node and of what is under it, that is mapped to each Vst identifier
+	static void ListFirstIdentifiers(const VerseInc::CAstNode& Node, TMap<const Vst::Node*, const VerseInc::CAstNode*>& OutFirst)
+	{
+		const Vst::Node* VstNode = Node.GetMappedVstNode().Get();
+		if (Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && VstNode != nullptr && VstNode->IsA<Vst::Identifier>() && !OutFirst.Contains(VstNode))
+		{
+			OutFirst.Add(VstNode, &Node);
+		}
+		Node.VisitChildrenLambda([&OutFirst](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+		{
+			ListFirstIdentifiers(Child, OutFirst);
+		});
+	}
+
 	// As VisitRoot, of RootNode, the root as the desugarer made it. OwnerVst: where a node of the tree that no place is at or
 	// under is, the node above the root.
 	void VisitRootNode(const VerseInc::CAstNode& RootNode, const Vst::Node* OwnerVst, EIdentifierNotHandled Reason, const FAnalyzedExpression* Analyzed, const Vst::Node* RootPlace)
@@ -1675,13 +2453,28 @@ struct FIdentifierWalk
 		if (Analyzed != nullptr)
 		{
 			TArray<FValueNode> Nodes;
-			ListValueNodes(*Analyzed, Analyzed->Root, 0, Nodes);
+			ListValueNodes(*Analyzed, Analyzed->Root, 0, Nodes, /*bTypes =*/true);
 			for (const FValueNode& ValueNode : Nodes)
 			{
 				const Vst::Node* VstIdentifier = nullptr;
 				if (IsIdentifierOfVst(*Analyzed, ValueNode.Node, VstIdentifier) && !Identifiers.Contains(VstIdentifier))
 				{
 					Identifiers.Add(VstIdentifier, ValueNode.Node);
+				}
+			}
+
+			// The desugarer maps an identifier it makes to the Vst identifier of another, the use of a parameter of a
+			// localized message. The legacy dump has of both what the first of them became: where the node is of a later one,
+			// the first stays as it is and both are unresolved.
+			TMap<const Vst::Node*, const VerseInc::CAstNode*> FirstIdentifiers;
+			ListFirstIdentifiers(RootNode, FirstIdentifiers);
+			for (TMap<const Vst::Node*, int32>::TIterator It = Identifiers.CreateIterator(); It; ++It)
+			{
+				const VerseInc::CExpressionBase* Source = Analyzed->GetSource(It.Value());
+				const VerseInc::CAstNode* const* First = FirstIdentifiers.Find(It.Key());
+				if (First != nullptr && Source != nullptr && *First != Source && Source->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+				{
+					It.RemoveCurrent();
 				}
 			}
 		}
@@ -1764,6 +2557,20 @@ struct FIdentifierWalk
 		return NumExplicit == 1 ? EAttributesKept::Kept : EAttributesKept::NotKnown;
 	}
 
+	// Whether Value has an error node the desugarer made: the desugarer reported the error, and the root has no glitch of it
+	static bool HasDesugaredError(const FAnalyzedExpression& Value)
+	{
+		for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+		{
+			const VerseInc::CExpressionBase* Source = Value.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Error_ ? Value.GetSource(Node) : nullptr;
+			if (Source != nullptr && Source->GetNodeType() == VerseInc::EAstNodeType::Error_)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// The value of a data definition. Declaration is what the definition declares, null of one that no query analyzes.
 	// As DataDefinitionValueQuery analyzed it. A value that is not handled has the reason `value`.
 	void VisitDataValue(const VerseInc::CExprDefinition& Definition, const FDefinition* Declaration)
@@ -1777,7 +2584,8 @@ struct FIdentifierWalk
 			{
 				// A warning leaves the tree compared
 				const FGlitchList* Glitches = Value.GetMetadataHandle<FGlitchList>().Get();
-				const bool bError = Glitches != nullptr && HasError(*Glitches);
+				const bool bError = (Glitches != nullptr && HasError(*Glitches))
+					|| (Value.Get()->Kind == EDataDefinitionValueKind::Analyzed && HasDesugaredError(Value.Get()->Value));
 				Reason = bError || Value.Get()->Kind != EDataDefinitionValueKind::Analyzed ? EIdentifierNotHandled::InvalidExpression : EIdentifierNotHandled::None;
 			}
 		}
@@ -1799,13 +2607,70 @@ struct FIdentifierWalk
 			{
 				// A warning leaves the tree compared
 				const FGlitchList* Glitches = Body.GetMetadataHandle<FGlitchList>().Get();
-				Reason = Glitches != nullptr && HasError(*Glitches) ? EIdentifierNotHandled::InvalidExpression : EIdentifierNotHandled::None;
+				Reason = (Glitches != nullptr && HasError(*Glitches)) || HasDesugaredError(Body.Get()->Body) ? EIdentifierNotHandled::InvalidExpression : EIdentifierNotHandled::None;
 			}
 		}
 
 		const Vst::Node* DefinitionVst = Definition.GetMappedVstNode().Get();
 		const Vst::Node* RightVst = DefinitionVst != nullptr && DefinitionVst->IsA<Vst::Definition>() ? DefinitionVst->As<Vst::Definition>().GetOperandRight().Get() : nullptr;
+		const int32 FirstLine = Lines.Num();
 		VisitRoot(Definition, Reason, Reason != EIdentifierNotHandled::Body ? &Body.Get()->Body : nullptr, RightVst);
+		if (Reason == EIdentifierNotHandled::None && IsCallOfNoParameter(Definition, *Declaration))
+		{
+			// What the type parameters of the callee are given: no bound of a type variable nothing has flowed into
+			TArray<uLang::CUTF8String> InstanceBodyTypes;
+			const FAnalyzedExpression& Value = Body.Get()->Body;
+			for (int32 Node = 0; Node < Value.Nodes.Num(); ++Node)
+			{
+				if (Value.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Identifier_Function)
+				{
+					continue;
+				}
+				for (const FInstantiatedTypeVariable& TypeVariable : Value.GetInstantiatedTypeVariables(Node))
+				{
+					for (const uLang::CUTF8String& Type : {DumpType(TypeVariable.NegativeType), DumpType(TypeVariable.PositiveType)})
+					{
+						if (Type != "Any" && Type != "False")
+						{
+							InstanceBodyTypes.AddUnique(Type);
+						}
+					}
+				}
+			}
+			for (int32 Index = FirstLine; Index < Lines.Num(); ++Index)
+			{
+				if (Lines[Index].Kind == EIdentifierLineKind::Expression)
+				{
+					Lines[Index].InstanceBodyTypes = InstanceBodyTypes;
+				}
+			}
+		}
+		if (Reason == EIdentifierNotHandled::None && GetConstructedInstanceArchetype(Context, *Declaration) != nullptr)
+		{
+			for (int32 Index = FirstLine; Index < Lines.Num(); ++Index)
+			{
+				Lines[Index].bConstructedInstanceBody = Lines[Index].Kind == EIdentifierLineKind::Expression;
+			}
+		}
+	}
+
+	// Whether Definition, which Declaration is of, is a function of a module with no return type that is written with no
+	// parameter and whose body is one call: `F() := c(int)`
+	static bool IsCallOfNoParameter(const VerseInc::CExprDefinition& Definition, const FDefinition& Declaration)
+	{
+		if (Declaration.Kind != EDeclarationKind::Function || !IsModuleOrSnippet(*Declaration.Scope.Get()) || Definition.ValueDomain() || !Definition.Value()
+			|| Definition.Value()->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation || !Definition.Element()
+			|| Definition.Element()->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
+		{
+			return false;
+		}
+		const VerseInc::CExprInvocation& Definee = static_cast<const VerseInc::CExprInvocation&>(*Definition.Element());
+		const VerseInc::CExpressionBase* Callee = Definee.GetCallee().Get();
+		const VerseInc::CExpressionBase* Argument = Definee.GetArgument().Get();
+		return Callee != nullptr && Callee->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved
+			&& !static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Callee).Context()
+			&& Argument != nullptr && Argument->GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple
+			&& static_cast<const VerseInc::CExprMakeTuple&>(*Argument).GetSubExprs().IsEmpty();
 	}
 
 	// Whether the value of a function with no return type is its body: none of the forms VisitValue has a case for
@@ -1822,7 +2687,8 @@ struct FIdentifierWalk
 				}
 			}
 			return !VerseInc::IsPlainIdentifier(MacroName, Words.StructMacro) && !VerseInc::IsPlainIdentifier(MacroName, Words.ModuleMacro)
-				&& !VerseInc::IsPlainIdentifier(MacroName, Words.EnumMacro) && !VerseInc::IsPlainIdentifier(MacroName, Words.ScopedMacro);
+				&& !VerseInc::IsPlainIdentifier(MacroName, Words.EnumMacro) && !VerseInc::IsPlainIdentifier(MacroName, Words.ScopedMacro)
+				&& !VerseInc::IsPlainIdentifier(MacroName, Words.UnionMacro);
 		}
 		if (Value.GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
 		{
@@ -1867,12 +2733,10 @@ struct FIdentifierWalk
 			}
 			if (VerseInc::IsPlainIdentifier(*MacroCall.Name(), Words.ModuleMacro))
 			{
-				// A `module{..}` that AnalyzeMacroCall_Module makes an error of: nothing in its body is analyzed. One in a package
-				// with a compat constraint root is analyzed, and no query has its module: no lookup there.
+				// A `module{..}` that AnalyzeMacroCall_Module makes an error of: nothing in its body is analyzed
 				if (!(Declaration != nullptr && bModulePart) && MacroCall.Clauses().Num() == 1)
 				{
-					const EIdentifierNotHandled Reason = HasCompatConstraintRoot(*Scope.Get()) ? EIdentifierNotHandled::CompatConstraint : EIdentifierNotHandled::DefinitionForm;
-					TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, GetForced(false, Reason));
+					TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, GetForced(false, EIdentifierNotHandled::DefinitionForm));
 					for (const uLang::TSRef<VerseInc::CExpressionBase>& Member : MacroCall.Clauses()[0].Exprs())
 					{
 						VisitMember(*Member, nullptr);
@@ -1915,6 +2779,11 @@ struct FIdentifierWalk
 				// The modules of `scoped{..}` are not in the dump
 				return;
 			}
+			if (Declaration != nullptr && GetUnionMacroCall(Context, *Declaration) == &MacroCall)
+			{
+				VisitUnionVariants(MacroCall);
+				return;
+			}
 		}
 		else if (Value.GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
 		{
@@ -1925,8 +2794,8 @@ struct FIdentifierWalk
 			}
 		}
 
-		// A type alias, as DeclaredTypeQuery asks the type of what it names
-		if (!bFunction)
+		// A type alias, as DeclaredTypeQuery asks the type of what it names, or a `union` that makes no union
+		if (!bFunction || !IsBodyValue(Value))
 		{
 			const bool bAnalyzed = Declaration != nullptr && GetAliasedExpression(Context, *Declaration) == &Value;
 			TGuardValue<EIdentifierNotHandled> ForcedGuard(Forced, GetForced(bAnalyzed, EIdentifierNotHandled::DefinitionForm));

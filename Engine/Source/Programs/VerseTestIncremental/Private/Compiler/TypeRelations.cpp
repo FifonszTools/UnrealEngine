@@ -6,14 +6,17 @@
 #include "Compiler/AccessLevelQueries.h"
 #include "Compiler/AvailableQueries.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ConcreteQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+#include "Compiler/LookupQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "Compiler/UnionQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Sort.h"
@@ -56,16 +59,63 @@
 //      definition say
 // 16 - Instantiate and InstantiateFunction make the slots of a function's type variables; a class that flows into a
 //      positive slot leaves it with no constraint, and what requires one of it is not handled
-static constexpr uint32 GTypeRelationsVersion = 16;
+// 17 - the relations of a union of no function
+// 18 - an instance of a parametric union: Substitute makes one, two of one union match by the payload types of each variant,
+//      are joined and met by their arguments, and are distinct if the payloads of every variant are
+// 19 - the arguments of two negative instances of a parametric union are met where those of two positive ones are joined
+// 20 - two instances of a parametric union with the same arguments match by their payload types, as any two
+// 21 - a class that inherits from itself, or from a class that does, is incomparable where no class of the walk has `unique`
+// 22 - a class that flows into a flow type is castable and concrete as its queries say; the join of two classes, or of a
+//      type variable and a type, that lacks a constraint both satisfy is a new flow type with it where there is a table
+//      of flow types; the code of the type of a class alone with constraints is handled where what the class satisfies is
+// 23 - two uses of a weak map are two normal types
+// 24 - an interface that inherits from itself, or from one that does, and a class that inherits such an interface, is no
+//      subtype of an interface it does not inherit with every super type as written
+// 25 - a class is below its super class in a package uploaded before agent inherits from entity, but for `agent`
+// 26 - a pair of types that Join or Meet is asked of while it is asking of that pair is joined as `any` and met as `false`;
+//      a type variable whose bounds lead back to it is incomparable
+// 27 - a type variable with no bounds yet is below `any` and above `false`, and the type of it is below one with no
+//      constraints
+static constexpr uint32 GTypeRelationsVersion = 27;
+
+struct FTypeRelationWords
+{
+	// The module and the name of the agent class (CSemanticProgram::_agent_class)
+	uLang::CUTF8String AgentModulePath;
+	uLang::CUTF8String AgentClassName;
+};
+NESS_REFLECT_STRUCT(, FTypeRelationWords, void, AgentModulePath, AgentClassName);
+
+static FTypeRelationWords MakeTypeRelationWords()
+{
+	FTypeRelationWords Words;
+	Words.AgentModulePath = "/Verse.org/Simulation";
+	Words.AgentClassName = "agent";
+	return Words;
+}
 
 void AddTypeRelations(FQueryRegistration& Registration)
 {
 	Registration.AddVersion(GTypeRelationsVersion);
+	Registration.AddData(MakeTypeRelationWords());
 }
 
 bool IsInstance(const FClassType& Class)
 {
 	for (const FTypeVariableSubstitution& Substitution : Class.TypeVariableSubstitutions)
+	{
+		const TQueryHandle<FType> TypeVariable(Substitution.TypeVariable);
+		if (Substitution.NegativeType != TypeVariable || Substitution.PositiveType != TypeVariable)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool IsInstance(const FUnionType& Union)
+{
+	for (const FTypeVariableSubstitution& Substitution : Union.TypeVariableSubstitutions)
 	{
 		const TQueryHandle<FType> TypeVariable(Substitution.TypeVariable);
 		if (Substitution.NegativeType != TypeVariable || Substitution.PositiveType != TypeVariable)
@@ -218,6 +268,74 @@ bool GetMemberType(FTypeRelationContext& Relation, const FClassType& Class, cons
 	return !OutType.Identity.IsZero();
 }
 
+} // namespace
+
+bool GetVariantPayloadType(FTypeRelationContext& Relation, const FUnionType& Union, const TQueryHandle<FDefinition>& Variant, TQueryHandle<FType>& OutType)
+{
+	const FUnionVariantType& VariantType = *Relation.Context.Execute(UnionVariantTypeQuery, Relation.Project, Variant).Get();
+	if (VariantType.Kind != EUnionVariantTypeKind::HasType)
+	{
+		// TODO: a variant whose payload type is not handled (UnionVariantTypeQuery)
+		NotHandled(Relation, "payload of a union variant");
+		return false;
+	}
+	OutType = Union.bNegative ? VariantType.NegativePayloadType : VariantType.PositivePayloadType;
+	if (IsInstance(Union))
+	{
+		OutType = Substitute(Relation, OutType, Union.bNegative ? ETypePolarity::Negative : ETypePolarity::Positive, Union.TypeVariableSubstitutions);
+	}
+	return !OutType.Identity.IsZero();
+}
+
+bool GetVariantConstructorType(FTypeRelationContext& Relation, const FUnionType& Union, const TQueryHandle<FDefinition>& Variant, TQueryHandle<FType>& OutType)
+{
+	check(!Union.bNegative);
+	const FUnionVariantType& VariantType = *Relation.Context.Execute(UnionVariantTypeQuery, Relation.Project, Variant).Get();
+	if (VariantType.Kind != EUnionVariantTypeKind::HasType)
+	{
+		// TODO: a variant whose payload type is not handled (UnionVariantTypeQuery)
+		NotHandled(Relation, "payload of a union variant");
+		return false;
+	}
+	OutType = VariantType.ConstructorType;
+	if (IsInstance(Union))
+	{
+		OutType = Substitute(Relation, OutType, ETypePolarity::Positive, Union.TypeVariableSubstitutions);
+	}
+	return !OutType.Identity.IsZero();
+}
+
+namespace
+{
+// As MatchUnionUnion (LST:1935-1960): two unions of one definition by the payload types of each variant
+ESubtype MatchUnionUnion(FTypeRelationContext& Relation, const FUnionType& Union1, ETypePolarity Type1Polarity, FTypePairs* Arg1, const FUnionType& Union2, ETypePolarity Type2Polarity,
+	FTypePairs* Arg2, FMatchFunction F)
+{
+	if (!(Union1.Definition == Union2.Definition))
+	{
+		return ESubtype::No;
+	}
+	if (Union1.TypeVariableSubstitutions.IsEmpty())
+	{
+		// A union of no function is its one instance: each payload type is a type with no type variable, matched with itself
+		return ESubtype::Yes;
+	}
+	for (const FTypeMember& Member : Relation.Context.Execute(TypeMembersQuery, Union1.Definition.Declaration).Get()->Members)
+	{
+		TQueryHandle<FType> PayloadType1;
+		TQueryHandle<FType> PayloadType2;
+		if (!GetVariantPayloadType(Relation, Union1, Member.Definition, PayloadType1) || !GetVariantPayloadType(Relation, Union2, Member.Definition, PayloadType2))
+		{
+			return ESubtype::NotHandled;
+		}
+		if (const ESubtype Result = F(PayloadType1, Type1Polarity, Arg1, PayloadType2, Type2Polarity, Arg2); Result != ESubtype::Yes)
+		{
+			return Result;
+		}
+	}
+	return ESubtype::Yes;
+}
+
 // As CClass::GetAvailableSuperclass: the super class of a class of Class's polarity, null if it has none. False if not handled.
 bool GetAvailableSuperclass(FTypeRelationContext& Relation, const FClassType& Class, TQueryHandle<FType>& OutSuperclass)
 {
@@ -283,6 +401,67 @@ ESubtype MatchAncestorInterfaces(FTypeRelationContext& Relation, const FClassTyp
 	return ESubtype::Yes;
 }
 
+// Whether Class1 inherits an interface that inherits from itself, or is one, and does not inherit Interface2 with every super
+// type as written. The legacy compiler drops the super types of the interface of a ring that it validates first, by its order
+// of work, and the walk of MatchAncestorInterfaces reaches no more with them dropped: it does not come to Interface2 either way.
+// False of a class that inherits from itself, whose super classes that walk does not end on.
+static bool IsApartPastRing(FTypeRelationContext& Relation, const FClassType& Class1, const FClassType& Interface2)
+{
+	const TQueryHandle<FDefinition> Target = GetClassDefinition(Relation, Interface2);
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Visited;
+	Visited.Add(GetClassDefinition(Relation, Class1));
+	bool bRing = false;
+	for (int32 Index = 0; Index < Visited.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition> Current = Visited[Index];
+		const FSuperTypes& SuperTypes = *Relation.Context.Execute(SuperTypesQuery, Relation.Project, Current).Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+		{
+			return false;
+		}
+		const bool bCyclic = Relation.Context.Execute(InheritanceClosureQuery, Relation.Project, Current).Get()->bCyclic;
+		bRing = bRing || bCyclic;
+		if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
+		{
+			if (bCyclic)
+			{
+				return false;
+			}
+			Visited.AddUnique(SuperTypes.SuperClass.Definition);
+		}
+		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+		{
+			if (SuperInterface.Definition == Target)
+			{
+				return false;
+			}
+			Visited.AddUnique(SuperInterface.Definition);
+		}
+	}
+	return bRing;
+}
+
+// As SemanticTypeUtils::IsAgentTypeExclusive (LST:5674-5679): Class is the class at the Verse path of `agent`, none if the
+// program has no definition there (FindDefinitionByVersePath). False if not handled.
+static bool IsAgentTypeExclusive(FTypeRelationContext& Relation, const FClassType& Class, bool& bOutAgent)
+{
+	bOutAgent = false;
+	const FTypeRelationWords& Words = *Relation.Context.GetQueryData<FTypeRelationWords>();
+	if (Class.Definition.Declaration.IsNullOrEmpty() || !(Class.Definition.Declaration.Get()->Name == Words.AgentClassName))
+	{
+		return true;
+	}
+	const TQueryHandle<FModuleParts> Module = Relation.Context.Execute(ModulePartsQuery, Relation.Project, VerseLegacy::EPackageRole::Source, Words.AgentModulePath);
+	const TArray<TQueryHandle<FDefinition>> Definitions = FindModuleDefinitions(Relation.Context, Module, Words.AgentClassName);
+	if (Definitions.Num() > 1)
+	{
+		// TODO: the first definition of the name in the order the module has them: overloads
+		return false;
+	}
+	bOutAgent = Definitions.Num() == 1 && Definitions[0] == Class.Definition.Declaration;
+	return true;
+}
+
 // As MatchClassClass (LST:1819-1932)
 ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class1, ETypePolarity Type1Polarity, FTypePairs* Arg1, const TQueryHandle<FType>& ClassType2, const FClassType& Class2,
 	ETypePolarity Type2Polarity, FTypePairs* Arg2, FMatchFunction F)
@@ -296,6 +475,11 @@ ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class
 		}
 		if (ClassKind1 == EClassDefinitionKind::Interface)
 		{
+			if (IsApartPastRing(Relation, Class1, Class2))
+			{
+				return ESubtype::No;
+			}
+
 			// As MatchAncestorInterfaces with neither Matched nor Visited (LST:2009-2040)
 			bool bMatched = false;
 			TArray<TQueryHandle<FType>, TInlineAllocator<8>> Visited;
@@ -314,6 +498,11 @@ ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class
 		}
 		if (ClassKind2 == EClassDefinitionKind::Interface)
 		{
+			if (IsApartPastRing(Relation, Class1, Class2))
+			{
+				return ESubtype::No;
+			}
+
 			// The interfaces of each class of the super class chain, one that is inherited by two ways once
 			bool bMatched = false;
 			TArray<TQueryHandle<FType>, TInlineAllocator<8>> Visited;
@@ -335,8 +524,16 @@ ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class
 
 		if (!VerseLegacy::VerseFN::UploadedAtFNVersion::AgentInheritsFromEntity(Relation.UploadedAtFNVersion))
 		{
-			// TODO: `agent` is below no other class in such a package (IsAgentTypeExclusive, LST:1858): the class of a Verse path
-			return NotHandled(Relation, "agent class");
+			// `agent` is below no other class in such a package (LST:1858)
+			bool bAgent = false;
+			if (!IsAgentTypeExclusive(Relation, Class1, bAgent))
+			{
+				return NotHandled(Relation, "agent class");
+			}
+			if (bAgent)
+			{
+				return ESubtype::No;
+			}
 		}
 
 		TQueryHandle<FType> Superclass;
@@ -350,7 +547,7 @@ ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class
 		}
 		return ESubtype::No;
 	}
-	// TODO: two uses of one instance are two classes to the legacy compiler, which relates their members: on invalid code alone
+	// Two uses of one instance are two classes to the legacy compiler, which relates their members and may not end on a class that names itself
 	if (IsSamePositiveClass(Class1, Class2))
 	{
 		return ESubtype::Yes;
@@ -621,6 +818,11 @@ ESubtype MatchImpl(FTypeRelationContext& Relation, const TQueryHandle<FType>& No
 		}
 		if (bUnknownBound1)
 		{
+			if (NormalType2.Get()->Kind == ETypeKind::Any)
+			{
+				// The bound is constrained to be within `type(false, any)`, as every bound is
+				return ESubtype::Yes;
+			}
 			// TODO: the bound of a variable that is not known yet is a flow type, which F constrains (LST:2270-2279): flow types
 			return NotHandled(Relation, "type variable with no bounds yet");
 		}
@@ -637,6 +839,10 @@ ESubtype MatchImpl(FTypeRelationContext& Relation, const TQueryHandle<FType>& No
 	{
 		if (bUnknownBound2)
 		{
+			if (NormalType1.Get()->Kind == ETypeKind::False)
+			{
+				return ESubtype::Yes;
+			}
 			// TODO: as above (LST:2288-2297): flow types
 			return NotHandled(Relation, "type variable with no bounds yet");
 		}
@@ -772,8 +978,7 @@ ESubtype MatchImpl(FTypeRelationContext& Relation, const TQueryHandle<FType>& No
 		return NormalType1 == NormalType2 ? ESubtype::Yes : ESubtype::No;
 
 	case ETypeKind::Union:
-		// TODO: MatchUnionUnion (LST:1935-1959): no query makes a union type
-		return NotHandled(Relation, "union");
+		return MatchUnionUnion(Relation, *Type1.As<FUnionType>(), Type1Polarity, Arg1, *Type2.As<FUnionType>(), Type2Polarity, Arg2, F);
 
 	case ETypeKind::Class:
 		return MatchClassClass(Relation, *Type1.As<FClassType>(), Type1Polarity, Arg1, NormalType2, *Type2.As<FClassType>(), Type2Polarity, Arg2, F);
@@ -840,9 +1045,10 @@ ESubtype MatchImpl(FTypeRelationContext& Relation, const TQueryHandle<FType>& No
 		const TQueryHandle<FType> NegativeType1 = GetNormalTypeOrVariable(Relation, TypeType1.NegativeType);
 		if (IsUnknownBound(Relation, PositiveType1))
 		{
-			if (NegativeType1 == PositiveType1)
+			if (NegativeType1 == PositiveType1 && TypeType2.Constraints != Verse::ETypeConstraintFlags::None)
 			{
-				// TODO: the bound is a flow type, which F constrains (LST:2544-2554): flow types
+				// TODO: the bound is a flow type, which F constrains (LST:2544-2554): flow types. With no constraints it is
+				// constrained to be within `type(false, any)`, as every bound is.
 				return NotHandled(Relation, "type variable with no bounds yet");
 			}
 		}
@@ -1072,7 +1278,10 @@ using FVisitedClasses = TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>>;
 
 // As CClass::GetComparability with VisitSet of a class or an interface (LegacySemanticClass.cpp:827-849): whether it, a class
 // up its super class chain or an interface of one of those has `unique`, by its name. False if not handled.
-bool GetClassComparability(FTypeRelationContext& Relation, const FBuiltInTable& Table, const TQueryHandle<FDefinition>& Class, FVisitedClasses& Visited, EComparability& OutComparability)
+// bPastRing: the walk has gone on from a class that inherits from itself. No `unique` on a walk over the lists as they are
+// written is none over what the legacy compiler leaves of them; one found past such a class is not handled.
+bool GetClassComparability(FTypeRelationContext& Relation, const FBuiltInTable& Table, const TQueryHandle<FDefinition>& Class, FVisitedClasses& Visited, bool& bPastRing,
+	EComparability& OutComparability)
 {
 	IQueryContext& Context = Relation.Context;
 
@@ -1088,6 +1297,13 @@ bool GetClassComparability(FTypeRelationContext& Relation, const FBuiltInTable& 
 
 		const FDefinitionAttributes& Attributes = *Context.Execute(DefinitionAttributesQuery, Relation.Project, DefinitionClass).Get();
 		const ESpecifier Unique = Attributes.bNotHandled ? ESpecifier::NotHandled : HasAttributeClassHack(Attributes.MacroAttributes, Table.UniqueClass);
+		if (Unique == ESpecifier::Yes && bPastRing)
+		{
+			// TODO: the super types of a class that inherits from itself, which the legacy compiler drops of the class of a ring
+			// that it validates first, in the order of its work (the Deferred_ValidateCycles task of AnalyzeClass, LSA:6351-6363)
+			NotHandled(Relation, "ring of classes");
+			return false;
+		}
 		if (Unique == ESpecifier::Yes)
 		{
 			OutComparability = EComparability::ComparableAndHashable;
@@ -1107,14 +1323,14 @@ bool GetClassComparability(FTypeRelationContext& Relation, const FBuiltInTable& 
 			NotHandled(Relation, "super types");
 			return false;
 		}
-		if (InheritsFromItself(Relation, DefinitionClass))
+		if (Context.Execute(InheritanceClosureQuery, Relation.Project, DefinitionClass).Get()->bCyclic)
 		{
-			return false;
+			bPastRing = true;
 		}
 		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
 		{
 			EComparability InterfaceComparability = EComparability::Incomparable;
-			if (!GetClassComparability(Relation, Table, SuperInterface.Definition, Visited, InterfaceComparability))
+			if (!GetClassComparability(Relation, Table, SuperInterface.Definition, Visited, bPastRing, InterfaceComparability))
 			{
 				return false;
 			}
@@ -1200,6 +1416,132 @@ bool GetStructComparability(FTypeRelationContext& Relation, const FBuiltInTable&
 	// "The struct is only hashable if all data members are hashable."
 	OutComparability = bAllDataMembersAreHashable ? EComparability::ComparableAndHashable : EComparability::Comparable;
 	return true;
+}
+
+// As CUnion::GetComparability
+bool GetUnionComparability(FTypeRelationContext& Relation, const TQueryHandle<FType>& UnionType, EComparability& OutComparability)
+{
+	// As bIsComparing: a union that contains itself
+	if (Relation.ComparabilityInProgress.Contains(UnionType))
+	{
+		OutComparability = EComparability::ComparableAndHashable;
+		return true;
+	}
+	Relation.ComparabilityInProgress.Add(UnionType);
+	ON_SCOPE_EXIT { Relation.ComparabilityInProgress.Pop(EAllowShrinking::No); };
+
+	bool bAllPayloadsAreHashable = true;
+	const FUnionType& Union = *UnionType.Get()->As<FUnionType>();
+	for (const FTypeMember& Member : Relation.Context.Execute(TypeMembersQuery, Union.Definition.Declaration).Get()->Members)
+	{
+		TQueryHandle<FType> VariantPayloadType;
+		if (!GetVariantPayloadType(Relation, Union, Member.Definition, VariantPayloadType))
+		{
+			return false;
+		}
+		const TQueryHandle<FType> PayloadType = GetNormalTypeOrVariable(Relation, VariantPayloadType);
+		if (PayloadType.Get()->Kind == ETypeKind::Void)
+		{
+			continue;
+		}
+		EComparability PayloadComparability = EComparability::Incomparable;
+		if (!GetComparability(Relation, PayloadType, PayloadComparability))
+		{
+			return false;
+		}
+		if (PayloadComparability == EComparability::Incomparable)
+		{
+			return true;
+		}
+		bAllPayloadsAreHashable = bAllPayloadsAreHashable && PayloadComparability == EComparability::ComparableAndHashable;
+	}
+
+	OutComparability = bAllPayloadsAreHashable ? EComparability::ComparableAndHashable : EComparability::Comparable;
+	return true;
+}
+
+// As IsUnionDistinct (LST:4772-4808) of two unions: "Two instantiations share a value if any variant's payloads overlap"
+ESubtype IsUnionDistinct(FTypeRelationContext& Relation, const TQueryHandle<FType>& UnionType1, const TQueryHandle<FType>& UnionType2)
+{
+	if (!(UnionType1.Get()->As<FUnionType>()->Definition == UnionType2.Get()->As<FUnionType>()->Definition))
+	{
+		return ESubtype::Yes;
+	}
+	const TQueryHandle<FType> PositiveType1 = AsPositive(Relation.Context, UnionType1);
+	const TQueryHandle<FType> PositiveType2 = AsPositive(Relation.Context, UnionType2);
+
+	// "A recursive union reaches the same pair again through its own payloads. Values are finite, so a shared value can't
+	// depend on that path; treat it as sharing nothing." The pairs in progress, two entries each.
+	for (int32 Index = 0; Index + 1 < Relation.DistinctnessInProgress.Num(); Index += 2)
+	{
+		const TQueryHandle<FType>& First = Relation.DistinctnessInProgress[Index];
+		const TQueryHandle<FType>& Second = Relation.DistinctnessInProgress[Index + 1];
+		if ((First == PositiveType1 && Second == PositiveType2) || (First == PositiveType2 && Second == PositiveType1))
+		{
+			return ESubtype::Yes;
+		}
+	}
+	Relation.DistinctnessInProgress.Add(PositiveType1);
+	Relation.DistinctnessInProgress.Add(PositiveType2);
+	ON_SCOPE_EXIT { Relation.DistinctnessInProgress.SetNum(Relation.DistinctnessInProgress.Num() - 2, EAllowShrinking::No); };
+
+	const FUnionType& Union1 = *PositiveType1.Get()->As<FUnionType>();
+	const FUnionType& Union2 = *PositiveType2.Get()->As<FUnionType>();
+	for (const FTypeMember& Member : Relation.Context.Execute(TypeMembersQuery, Union1.Definition.Declaration).Get()->Members)
+	{
+		TQueryHandle<FType> PayloadType1;
+		TQueryHandle<FType> PayloadType2;
+		if (!GetVariantPayloadType(Relation, Union1, Member.Definition, PayloadType1) || !GetVariantPayloadType(Relation, Union2, Member.Definition, PayloadType2))
+		{
+			return ESubtype::NotHandled;
+		}
+		if (const ESubtype Distinct = AreDomainsDistinct(Relation, PayloadType1, PayloadType2); Distinct != ESubtype::Yes)
+		{
+			return Distinct;
+		}
+	}
+	return ESubtype::Yes;
+}
+
+// Two unions of one definition joined or met: the union of the definition with each argument joined or met, negative if
+// both unions are. The join of two positive unions and the meet of two negative ones widen each argument: its negative
+// type is met and its positive type joined. The meet of two positive unions and the join of two negative ones narrow it:
+// its negative type is joined and its positive type met. The arguments alone are read: the legacy compiler holds an
+// argument as a flow type, and both its join and its meet of two flow types then give the widened list (MergeChild,
+// LST:578-611).
+// Null if not handled; bCommon is false of two unions of other definitions.
+TQueryHandle<FType> CombineUnions(FTypeRelationContext& Relation, const FUnionType& Union1, const FUnionType& Union2, bool bJoin, bool& bCommon)
+{
+	bCommon = Union1.Definition == Union2.Definition;
+	if (!bCommon)
+	{
+		return TQueryHandle<FType>();
+	}
+
+	// The widened list as JoinTypeVariableSubstitutions, the narrowed one as MeetTypeVariableSubstitutions (LST:1615-1668)
+	check(Union1.TypeVariableSubstitutions.Num() == Union2.TypeVariableSubstitutions.Num());
+	const bool bNegative = Union1.bNegative && Union2.bNegative;
+	const bool bJoinLists = bJoin != bNegative;
+	FTypeVariableSubstitutionList Substitutions;
+	for (int32 Index = 0; Index < Union1.TypeVariableSubstitutions.Num(); ++Index)
+	{
+		const FTypeVariableSubstitution& Substitution1 = Union1.TypeVariableSubstitutions[Index];
+		const FTypeVariableSubstitution& Substitution2 = Union2.TypeVariableSubstitutions[Index];
+		FTypeVariableSubstitution Substitution;
+		Substitution.TypeVariable = Substitution1.TypeVariable;
+		Substitution.NegativeType = bJoinLists ? Meet(Relation, Substitution1.NegativeType, Substitution2.NegativeType) : Join(Relation, Substitution1.NegativeType, Substitution2.NegativeType);
+		if (!Substitution.NegativeType.Identity.IsZero())
+		{
+			Substitution.PositiveType = bJoinLists ? Join(Relation, Substitution1.PositiveType, Substitution2.PositiveType) : Meet(Relation, Substitution1.PositiveType, Substitution2.PositiveType);
+		}
+		if (Substitution.NegativeType.Identity.IsZero() || Substitution.PositiveType.Identity.IsZero())
+		{
+			// What Meet and Join do not handle, with their reason
+			return TQueryHandle<FType>();
+		}
+		Substitutions.Substitutions.Add(MoveTemp(Substitution));
+	}
+	return Relation.Context.Execute(UnionTypeQuery, Union1.Definition, bNegative, Substitutions);
 }
 } // namespace
 
@@ -1319,6 +1661,15 @@ bool GetComparability(FTypeRelationContext& Relation, const TQueryHandle<FType>&
 		{
 			return true;
 		}
+
+		// Variables that bound each other, `t:subtype(u), u:subtype(t)`: no bound says that one is comparable. The legacy
+		// compiler never ends there.
+		if (Relation.ComparabilityInProgress.Contains(NormalType))
+		{
+			return true;
+		}
+		Relation.ComparabilityInProgress.Add(NormalType);
+		ON_SCOPE_EXIT { Relation.ComparabilityInProgress.Pop(EAllowShrinking::No); };
 		return GetComparability(Relation, GetNormalTypeOrVariable(Relation, TypeType->PositiveType), OutComparability);
 	}
 	case ETypeKind::Class:
@@ -1338,13 +1689,12 @@ bool GetComparability(FTypeRelationContext& Relation, const TQueryHandle<FType>&
 
 		// The classes an instance of a parametric class inherits from are those its class does, with other arguments
 		FVisitedClasses Visited;
-		return GetClassComparability(Relation, Table, GetClassDefinition(Relation, Class), Visited, OutComparability);
+		bool bPastRing = false;
+		return GetClassComparability(Relation, Table, GetClassDefinition(Relation, Class), Visited, bPastRing, OutComparability);
 	}
 
 	case ETypeKind::Union:
-		// TODO: CUnion::GetComparability: no query makes a union type
-		NotHandled(Relation, "union");
-		return false;
+		return GetUnionComparability(Relation, NormalType, OutComparability);
 
 	// As CNormalType::GetComparability
 	case ETypeKind::Unknown:
@@ -1478,8 +1828,18 @@ ESubtype IsPersistable(FTypeRelationContext& Relation, const TQueryHandle<FType>
 	}
 
 	case ETypeKind::Union:
-		// TODO: CUnion::IsPersistable: no query makes a union type
-		return NotHandled(Relation, "union");
+		// As CUnion::IsPersistable
+		switch (Relation.Context.Execute(UnionSpecifiersQuery, Relation.Project, Type.As<FUnionType>()->Definition.Declaration).Get()->Persistable)
+		{
+		case ESpecifier::Yes:
+			return ESubtype::Yes;
+		case ESpecifier::No:
+			return ESubtype::No;
+		case ESpecifier::NotHandled:
+		default:
+			// TODO: an attribute of the macro of a union that is not handled (DefinitionAttributesQuery)
+			return NotHandled(Relation, "attributes of a union");
+		}
 
 	// Not persistable
 	case ETypeKind::True:
@@ -1528,6 +1888,33 @@ static TQueryHandle<FType> SubstituteClass(FTypeRelationContext& Relation, const
 		InstTypeVariables.Substitutions.Add(MoveTemp(InstTypeVariable));
 	}
 	return Relation.Context.Execute(ClassTypeQuery, Class.Definition, Polarity == ETypePolarity::Negative, InstTypeVariables);
+}
+
+// As CInstantiatedUnion::CreateNormalType of what Substitute makes of a union: CUnion::Instantiate, up to where the instance
+// is looked up
+static TQueryHandle<FType> SubstituteUnion(FTypeRelationContext& Relation, const TQueryHandle<FType>& UnionType, const FUnionType& Union, ETypePolarity Polarity,
+	TConstArrayView<FTypeVariableSubstitution> Substitutions)
+{
+	if (Union.Definition.Declaration.Get()->Kind != EDeclarationKind::Function)
+	{
+		// InstantiatePositiveUnion makes none of a union that is in no function
+		return UnionType;
+	}
+
+	FTypeVariableSubstitutionList InstTypeVariables;
+	for (const FTypeVariableSubstitution& TypeVariable : Union.TypeVariableSubstitutions)
+	{
+		FTypeVariableSubstitution InstTypeVariable;
+		InstTypeVariable.TypeVariable = TypeVariable.TypeVariable;
+		InstTypeVariable.NegativeType = Substitute(Relation, TypeVariable.NegativeType, ETypePolarity::Negative, Substitutions);
+		InstTypeVariable.PositiveType = Substitute(Relation, TypeVariable.PositiveType, ETypePolarity::Positive, Substitutions);
+		if (InstTypeVariable.NegativeType.Identity.IsZero() || InstTypeVariable.PositiveType.Identity.IsZero())
+		{
+			return TQueryHandle<FType>();
+		}
+		InstTypeVariables.Substitutions.Add(MoveTemp(InstTypeVariable));
+	}
+	return Relation.Context.Execute(UnionTypeQuery, Union.Definition, Polarity == ETypePolarity::Negative, InstTypeVariables);
 }
 
 TQueryHandle<FType> Substitute(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type, ETypePolarity Polarity, TConstArrayView<FTypeVariableSubstitution> Substitutions)
@@ -1634,8 +2021,11 @@ TQueryHandle<FType> Substitute(FTypeRelationContext& Relation, const TQueryHandl
 	{
 		return SubstituteClass(Relation, NormalTypeHandle, *Class, Polarity, Substitutions);
 	}
-	// TODO: a union of a function, which is instantiated as a class is (CreateInstantiatedUnion, LST:887-896): no query makes
-	// a union type
+	if (const FUnionType* Union = NormalType.As<FUnionType>())
+	{
+		// As CreateInstantiatedUnion (LST:887-896)
+		return SubstituteUnion(Relation, NormalTypeHandle, *Union, Polarity, Substitutions);
+	}
 	if (const FTupleType* TupleType = NormalType.As<FTupleType>())
 	{
 		FTypeList InstantiatedElements;
@@ -1725,6 +2115,23 @@ static TQueryHandle<FType> ReplaceFlowTypesImpl(FTypeRelationContext& Relation, 
 		}
 		return Relation.Context.Execute(ClassTypeQuery, Class->Definition, Class->bNegative, MoveTemp(Substitutions));
 	}
+	if (const FUnionType* Union = Type.As<FUnionType>())
+	{
+		// The same of a union
+		FTypeVariableSubstitutionList Substitutions{Union->TypeVariableSubstitutions};
+		for (FTypeVariableSubstitution& Substitution : Substitutions.Substitutions)
+		{
+			if (const TQueryHandle<FType> NegativeType = Replace(Substitution.NegativeType); !NegativeType.IsNullOrEmpty())
+			{
+				Substitution.NegativeType = NegativeType;
+			}
+			if (const TQueryHandle<FType> PositiveType = Replace(Substitution.PositiveType); !PositiveType.IsNullOrEmpty())
+			{
+				Substitution.PositiveType = PositiveType;
+			}
+		}
+		return Relation.Context.Execute(UnionTypeQuery, Union->Definition, Union->bNegative, MoveTemp(Substitutions));
+	}
 
 	// No alias has a slot type (MentionsSlotType), and Transform leaves a part that stays as it is, an alias too
 	return TransformType(Relation.Context, Handle, ETypePolarity::Positive, [&Replace](const TQueryHandle<FType>& Part, ETypePolarity) { return Replace(Part); });
@@ -1777,16 +2184,15 @@ TQueryHandle<FType> GetFlowTypeChild(FTypeRelationContext& Relation, const TQuer
 
 namespace
 {
-// As TypeConstraints (LST:2239-2254). bOutClass: Type is a class, or a slot one flowed into, and OutConstraints are those
-// of a class that satisfies none: what a class is castable or concrete by is not read (CClass::IsCastable, IsConcrete in
-// PositiveTypeConstraints, LST:5911-5927). False if not handled.
-bool GetTypeConstraints(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type, ETypePolarity Polarity, Verse::ETypeConstraintFlags& OutConstraints, bool& bOutClass)
+// As TypeConstraints (LST:2239-2254). bOutNotHandled: Type is a class whose castable or concrete answer is not handled, or
+// a slot one flowed into, and OutConstraints are those of a class that satisfies none. False if not handled.
+bool GetTypeConstraints(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type, ETypePolarity Polarity, Verse::ETypeConstraintFlags& OutConstraints, bool& bOutNotHandled)
 {
-	bOutClass = false;
+	bOutNotHandled = false;
 	if (const int32 FlowType = FindFlowSlot(Relation, Type); FlowType != INDEX_NONE)
 	{
 		OutConstraints = Relation.FlowSlots->Slots[FlowType].Constraints;
-		bOutClass = Relation.FlowSlots->Slots[FlowType].bClassConstraints;
+		bOutNotHandled = Relation.FlowSlots->Slots[FlowType].bConstraintsNotHandled;
 		return true;
 	}
 	if (Polarity == ETypePolarity::Negative)
@@ -1806,10 +2212,14 @@ bool GetTypeConstraints(FTypeRelationContext& Relation, const TQueryHandle<FType
 		SlotTypeNotHandled(Relation);
 		return false;
 	}
-	if (NormalType.Get()->Kind == ETypeKind::Class)
+	if (const FClassType* Class = NormalType.Get()->As<FClassType>())
 	{
-		OutConstraints = Verse::ETypeConstraintFlags::None;
-		bOutClass = true;
+		// What the class is castable and concrete by (CClass::IsCastable, IsConcrete in PositiveTypeConstraints, LST:5911-5927)
+		if (!GetClassTypeConstraints(Relation.Context, Relation.Project, *Class, OutConstraints))
+		{
+			OutConstraints = Verse::ETypeConstraintFlags::None;
+			bOutNotHandled = true;
+		}
 		return true;
 	}
 	OutConstraints = PositiveTypeConstraints(*NormalType.Get());
@@ -1826,17 +2236,15 @@ ESubtype MatchFlowConstraints(FTypeRelationContext& Relation, const TQueryHandle
 		return ESubtype::Yes;
 	}
 	Verse::ETypeConstraintFlags Constraints1 = Verse::ETypeConstraintFlags::None;
-	bool bClass1 = false;
-	if (!GetTypeConstraints(Relation, Type1, Type1Polarity, Constraints1, bClass1))
+	bool bNotHandled1 = false;
+	if (!GetTypeConstraints(Relation, Type1, Type1Polarity, Constraints1, bNotHandled1))
 	{
 		return ESubtype::NotHandled;
 	}
-	if (bClass1)
+	if (bNotHandled1)
 	{
-		// TODO: whether a class is castable or concrete, which its members and its super types say, and the legacy compiler
-		// by what it has analyzed of them (CClass::IsCastable, IsConcrete): with the calls of a function whose type variable
-		// has a bound with constraints
-		return NotHandled(Relation, "what a class that flows into a live flow type satisfies");
+		// TODO: a class whose castable or concrete answer is not handled (GetClassTypeConstraints)
+		return NotHandled(Relation, "castable or concrete of a class");
 	}
 	return MatchTypeConstraintFlags(Constraints1, Constraints2, Relation.UploadedAtFNVersion) ? ESubtype::Yes : ESubtype::No;
 }
@@ -1895,8 +2303,14 @@ bool MergeChild(FTypeRelationContext& Relation, int32 Dest, const TQueryHandle<F
 		return false;
 	}
 
-	// The join of two types that are no flow types is none here (JoinConstraints)
-	check(!IsSlotType(Relation, NewType));
+	// "The join of two types that are not flow types may be a flow type (see `JoinConstraints`), whose constraints describe
+	// the two, which `Dest`'s constraints already account for. Its child is the join."
+	if (const int32 NewSrc = FindFlowSlot(Relation, NewType); NewSrc != INDEX_NONE)
+	{
+		Relation.FlowSlots->Slots[Dest].Child = Relation.FlowSlots->Slots[NewSrc].Child;
+		MergeFlowEdges(Relation, Dest, NewSrc);
+		return true;
+	}
 	Relation.FlowSlots->Slots[Dest].Child = NewType;
 	return true;
 }
@@ -1910,14 +2324,14 @@ bool MergeConstraints(FTypeRelationContext& Relation, int32 Dest, const TQueryHa
 		return true;
 	}
 	Verse::ETypeConstraintFlags SrcConstraints = Verse::ETypeConstraintFlags::None;
-	bool bSrcClass = false;
-	if (!GetTypeConstraints(Relation, Src, Polarity, SrcConstraints, bSrcClass))
+	bool bSrcNotHandled = false;
+	if (!GetTypeConstraints(Relation, Src, Polarity, SrcConstraints, bSrcNotHandled))
 	{
 		return false;
 	}
 	FFlowSlot& DestFlowType = Relation.FlowSlots->Slots[Dest];
 	DestFlowType.Constraints = Polarity == ETypePolarity::Negative ? DestFlowType.Constraints | SrcConstraints : DestFlowType.Constraints & SrcConstraints;
-	DestFlowType.bClassConstraints |= bSrcClass;
+	DestFlowType.bConstraintsNotHandled |= bSrcNotHandled;
 	return true;
 }
 
@@ -2653,6 +3067,10 @@ bool IsWalkedAgainstItself(FTypeRelationContext& Relation, const TQueryHandle<FT
 		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 		return IsInstance(*Class) && (!GetClassKind(Relation, *Class, ClassKind) || ClassKind == EClassDefinitionKind::Struct);
 	}
+	if (const FUnionType* Union = Type.As<FUnionType>())
+	{
+		return IsInstance(*Union);
+	}
 	if (const FTupleType* TupleType = Type.As<FTupleType>())
 	{
 		return TupleType->Elements.Num() != 0;
@@ -2844,8 +3262,7 @@ ESubtype AreNormalDomainsDistinct(FTypeRelationContext& Relation, const TQueryHa
 		{
 			return ESubtype::Yes;
 		}
-		// TODO: IsUnionDistinct (LST:4772-4808), by the payload types of two instances of one union: no query makes a union type
-		return NotHandled(Relation, "union");
+		return IsUnionDistinct(Relation, DomainType1, DomainType2);
 	}
 
 	// Enumerations
@@ -2920,7 +3337,7 @@ const FTypeVariableType* FixTypeVariable(FTypeRelationContext& Relation, const T
 	return OutTypeVariableType.Get()->As<FTypeVariableType>();
 }
 
-// Whether Type has an instance of a parametric class in it that no alias is around
+// Whether Type has an instance of a parametric class, or a weak map, in it that no alias is around
 bool HasWrittenInstance(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type)
 {
 	if (IsUnknownBound(Relation, Type))
@@ -2945,6 +3362,10 @@ bool HasWrittenInstance(FTypeRelationContext& Relation, const TQueryHandle<FType
 	{
 		return IsInstance(*Class);
 	}
+	if (const FUnionType* Union = Normal.As<FUnionType>())
+	{
+		return IsInstance(*Union);
+	}
 	if (const FTypeType* TypeType = Normal.As<FTypeType>())
 	{
 		return HasAny({TypeType->NegativeType, TypeType->PositiveType});
@@ -2959,7 +3380,8 @@ bool HasWrittenInstance(FTypeRelationContext& Relation, const TQueryHandle<FType
 	}
 	if (const FMapType* MapType = Normal.As<FMapType>())
 	{
-		return HasAny({MapType->KeyType, MapType->ValueType});
+		// A weak map is what `weak_map(k, v)` is where it is written, a map of the flow types of that call
+		return MapType->bWeak || HasAny({MapType->KeyType, MapType->ValueType});
 	}
 	if (const FPointerType* PointerType = Normal.As<FPointerType>())
 	{
@@ -2995,8 +3417,9 @@ bool HasWrittenInstance(FTypeRelationContext& Relation, const TQueryHandle<FType
 }
 
 // As &NormalType1 == &NormalType2 of Type1 and Type2, whose normal type is NormalType. An instance of a parametric class is a
-// class of its own to the legacy compiler for each place it is written at (CInstantiatedClass), and a type with one in it is
-// made of its parts (GetOrCreate*Type of CSemanticProgram): two uses of such a type are two normal types. One use is what one
+// class of its own to the legacy compiler for each place it is written at (CInstantiatedClass), a weak map a map of flow types
+// of its own, and a type with one in it is made of its parts (GetOrCreate*Type of CSemanticProgram): two uses of such a type
+// are two normal types. One use is what one
 // alias names. Two handles that are the same are taken as one use.
 bool IsOneNormalType(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2, const TQueryHandle<FType>& NormalType)
 {
@@ -3411,6 +3834,52 @@ TQueryHandle<FType> JoinAsComparableOrAny(FTypeRelationContext& Relation, const 
 	return Relation.Context.Execute(GlobalTypeQuery, ETypeKind::Any);
 }
 
+// As JoinConstraints (LST:3509-3529): Joined, or a new positive flow type around it where the constraints Type1 and Type2
+// both satisfy are not those of Joined. With no table of flow types the join is Joined. Null if not handled.
+TQueryHandle<FType> JoinConstraints(FTypeRelationContext& Relation, const TQueryHandle<FType>& Joined, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+{
+	if (Joined.Identity.IsZero() || Relation.FlowSlots == nullptr)
+	{
+		return Joined;
+	}
+	Verse::ETypeConstraintFlags Constraints1 = Verse::ETypeConstraintFlags::None;
+	Verse::ETypeConstraintFlags Constraints2 = Verse::ETypeConstraintFlags::None;
+	Verse::ETypeConstraintFlags JoinedConstraints = Verse::ETypeConstraintFlags::None;
+	bool bNotHandled1 = false;
+	bool bNotHandled2 = false;
+	bool bJoinedNotHandled = false;
+	if (!GetTypeConstraints(Relation, Type1, ETypePolarity::Positive, Constraints1, bNotHandled1)
+		|| !GetTypeConstraints(Relation, Type2, ETypePolarity::Positive, Constraints2, bNotHandled2)
+		|| !GetTypeConstraints(Relation, Joined, ETypePolarity::Positive, JoinedConstraints, bJoinedNotHandled))
+	{
+		return TQueryHandle<FType>();
+	}
+
+	// Where what a class satisfies is not handled the flow type has none: what requires one of it is not handled
+	const bool bNotHandled = bNotHandled1 || bNotHandled2 || bJoinedNotHandled;
+	const Verse::ETypeConstraintFlags Constraints = Constraints1 & Constraints2;
+	if (!bNotHandled && JoinedConstraints == Constraints)
+	{
+		return Joined;
+	}
+	const TQueryHandle<FType> Result = CreateFlowType(Relation, ETypePolarity::Positive);
+	const int32 ResultFlowType = FindFlowSlot(Relation, Result);
+
+	// "A flow type's child is not a flow type"
+	if (const int32 JoinedFlowType = FindFlowSlot(Relation, Joined); JoinedFlowType != INDEX_NONE)
+	{
+		Relation.FlowSlots->Slots[ResultFlowType].Child = Relation.FlowSlots->Slots[JoinedFlowType].Child;
+		MergeFlowEdges(Relation, ResultFlowType, JoinedFlowType);
+	}
+	else
+	{
+		Relation.FlowSlots->Slots[ResultFlowType].Child = Joined;
+	}
+	Relation.FlowSlots->Slots[ResultFlowType].Constraints = bNotHandled ? Verse::ETypeConstraintFlags::None : Constraints;
+	Relation.FlowSlots->Slots[ResultFlowType].bConstraintsNotHandled = bNotHandled;
+	return Result;
+}
+
 // As the Class case of JoinImpl (LST:3769-3804)
 TQueryHandle<FType> JoinClassClass(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType1, const TQueryHandle<FType>& ClassType2)
 {
@@ -3447,14 +3916,14 @@ TQueryHandle<FType> JoinClassClass(FTypeRelationContext& Relation, const TQueryH
 		}
 		if (bSubtypeOfAll)
 		{
-			return CommonClass;
+			return JoinConstraints(Relation, CommonClass, ClassType1, ClassType2);
 		}
 	}
 	else if (CommonInterfaces.Num() == 1)
 	{
-		return CommonInterfaces[0];
+		return JoinConstraints(Relation, CommonInterfaces[0], ClassType1, ClassType2);
 	}
-	return JoinAsComparableOrAny(Relation, ClassType1, ClassType2);
+	return JoinConstraints(Relation, JoinAsComparableOrAny(Relation, ClassType1, ClassType2), ClassType1, ClassType2);
 }
 
 // As JoinInt (LST:3482-3499)
@@ -3546,11 +4015,11 @@ TQueryHandle<FType> JoinTypeVariable(FTypeRelationContext& Relation, const TQuer
 {
 	if (const ESubtype Result = IsSubtype(Relation, Type2, Type1); Result != ESubtype::No)
 	{
-		return Result == ESubtype::Yes ? Type1 : TQueryHandle<FType>();
+		return Result == ESubtype::Yes ? JoinConstraints(Relation, Type1, Type1, Type2) : TQueryHandle<FType>();
 	}
 	if (const ESubtype Result = IsSubtype(Relation, Type1, Type2); Result != ESubtype::No)
 	{
-		return Result == ESubtype::Yes ? Type2 : TQueryHandle<FType>();
+		return Result == ESubtype::Yes ? JoinConstraints(Relation, Type2, Type1, Type2) : TQueryHandle<FType>();
 	}
 
 	TQueryHandle<FType> FixedType1;
@@ -3560,7 +4029,7 @@ TQueryHandle<FType> JoinTypeVariable(FTypeRelationContext& Relation, const TQuer
 	{
 		return TQueryHandle<FType>();
 	}
-	return Join(Relation, PositiveType, Type2);
+	return JoinConstraints(Relation, Join(Relation, PositiveType, Type2), Type1, Type2);
 }
 
 // As MeetTypeVariable (LST:4138-4172). Type1 is a type variable.
@@ -3600,8 +4069,9 @@ bool NamedElementsHaveValues(const FTupleType& TupleType)
 } // namespace
 
 // The class Member is a definition of, among the class ClassType and what it inherits: of an instance of a parametric
-// class, with the instance's arguments. False if not handled.
-static bool GetInstanceMemberClass(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FDefinition>& Member, TQueryHandle<FType>& OutClass)
+// class, with the instance's arguments. OutNumFound: how many of them are. False if not handled.
+static bool FindInstanceMemberClass(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FDefinition>& Member, TQueryHandle<FType>& OutClass,
+	int32& OutNumFound)
 {
 	FClassTypesAtVersion Closure;
 	if (!GetInheritanceClosure(Relation, GetNormalType(ClassType), Closure))
@@ -3611,7 +4081,7 @@ static bool GetInstanceMemberClass(FTypeRelationContext& Relation, const TQueryH
 
 	// Of what ClassType inherits at Relation's version, the classes of the definition of the member's class
 	const TQueryHandle<FDefinition>& MemberClass = Member.Get()->Scope.Get()->Type;
-	int32 NumFound = 0;
+	OutNumFound = 0;
 	for (const FClassTypeAtVersion& Entry : Closure)
 	{
 		if (Entry.AvailableAtVersion > Relation.UploadedAtFNVersion)
@@ -3621,8 +4091,19 @@ static bool GetInstanceMemberClass(FTypeRelationContext& Relation, const TQueryH
 		if (Entry.Class.Get()->As<FClassType>()->Definition.Declaration == MemberClass)
 		{
 			OutClass = Entry.Class;
-			++NumFound;
+			++OutNumFound;
 		}
+	}
+	return true;
+}
+
+// As FindInstanceMemberClass, of a class that has Member. False if not handled.
+static bool GetInstanceMemberClass(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FDefinition>& Member, TQueryHandle<FType>& OutClass)
+{
+	int32 NumFound = 0;
+	if (!FindInstanceMemberClass(Relation, ClassType, Member, OutClass, NumFound))
+	{
+		return false;
 	}
 	if (NumFound != 1)
 	{
@@ -3655,6 +4136,45 @@ bool GetNegativeMemberScopeType(FTypeRelationContext& Relation, const TQueryHand
 	return true;
 }
 
+bool GetReferenceMemberScopeType(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FType>& NegativeValueType, const TQueryHandle<FDefinition>& Member,
+	TQueryHandle<FType>& OutType)
+{
+	TQueryHandle<FType> PositiveScopeType;
+	if (!GetInstanceMemberClass(Relation, ClassType, Member, PositiveScopeType))
+	{
+		return false;
+	}
+
+	// The class of the negative value type that has the member, `false` if none has. Of the normal types a class, a type
+	// and a module find an instance member (FindInstanceMember), and no other does.
+	TQueryHandle<FType> NegativeScopeType;
+	int32 NumFound = 0;
+	const TQueryHandle<FType> NegativeNormalType = GetNormalTypeOrVariable(Relation, NegativeValueType);
+	const ETypeKind NegativeKind = NegativeNormalType.Get()->Kind;
+	if (NegativeKind == ETypeKind::TypeType || NegativeKind == ETypeKind::Module)
+	{
+		// TODO: FindInstanceMember of a negative value type that is a type or a module (LSA:14629)
+		NotHandled(Relation, "member of a negative value type that is a type or a module");
+		return false;
+	}
+	if (NegativeKind == ETypeKind::Class && !FindInstanceMemberClass(Relation, NegativeNormalType, Member, NegativeScopeType, NumFound))
+	{
+		return false;
+	}
+	if (NumFound > 1)
+	{
+		// TODO: a member of a parametric interface the class inherits as two instances
+		NotHandled(Relation, "member of two instances of one class");
+		return false;
+	}
+	if (NumFound == 0)
+	{
+		NegativeScopeType = Relation.Context.Execute(GlobalTypeQuery, ETypeKind::False);
+	}
+	OutType = TQueryHandle<FType>(Relation.Context.Execute(ReferenceTypeQuery, PositiveScopeType, NegativeScopeType));
+	return true;
+}
+
 // As the head of JoinImpl and of MeetImpl (LST:3586-3608, 4185-4207): where either type is a flow type, OutType is a new one
 // of its polarity that the two are merged into. Null where neither is one. False if not handled.
 static bool MergeIntoNewFlowType(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2, TQueryHandle<FType>& OutType)
@@ -3675,6 +4195,19 @@ static bool MergeIntoNewFlowType(FTypeRelationContext& Relation, const TQueryHan
 	}
 	OutType = Result;
 	return true;
+}
+
+// Whether the pair of Type1 and Type2, in either order, is one of Pairs
+static bool IsPairInProgress(TConstArrayView<TQueryHandle<FType>> Pairs, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+{
+	for (int32 Index = 0; Index + 1 < Pairs.Num(); Index += 2)
+	{
+		if ((Pairs[Index] == Type1 && Pairs[Index + 1] == Type2) || (Pairs[Index] == Type2 && Pairs[Index + 1] == Type1))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 // As JoinImpl with the identity for Transform (LST:3571-3919)
@@ -3701,6 +4234,16 @@ TQueryHandle<FType> Join(FTypeRelationContext& Relation, const TQueryHandle<FTyp
 	{
 		return Type1;
 	}
+
+	// A pair met again: two classes that each inherit an instance of one parametric class over themselves are joined by
+	// that class over the join of the two, which asks this again. The legacy compiler never ends there. `any` is above both.
+	if (IsPairInProgress(Relation.JoinsInProgress, NormalType1, NormalType2))
+	{
+		return Context.Execute(GlobalTypeQuery, ETypeKind::Any);
+	}
+	Relation.JoinsInProgress.Add(NormalType1);
+	Relation.JoinsInProgress.Add(NormalType2);
+	ON_SCOPE_EXIT { Relation.JoinsInProgress.SetNum(Relation.JoinsInProgress.Num() - 2, EAllowShrinking::No); };
 
 	const ETypeKind Kind1 = GetTypeKind(Relation, NormalType1);
 	const ETypeKind Kind2 = GetTypeKind(Relation, NormalType2);
@@ -3840,8 +4383,12 @@ TQueryHandle<FType> Join(FTypeRelationContext& Relation, const TQueryHandle<FTyp
 		return Context.Execute(GlobalTypeQuery, ETypeKind::Any);
 
 	case ETypeKind::Union:
-		// TODO: JoinUnions, else `comparable` or `any` (LST:3752-3765): a query that makes a union type
-		return NotHandledType(Relation, "union");
+	{
+		// As JoinUnions. Two unions of other definitions have no join less than `comparable`.
+		bool bCommon = false;
+		const TQueryHandle<FType> CommonUnion = CombineUnions(Relation, *Normal1.As<FUnionType>(), *Normal2.As<FUnionType>(), true, bCommon);
+		return bCommon ? CommonUnion : JoinAsComparableOrAny(Relation, NormalType1, NormalType2);
+	}
 
 	case ETypeKind::Enumeration:
 		return Context.Execute(GlobalTypeQuery, ETypeKind::Comparable);
@@ -4002,6 +4549,16 @@ TQueryHandle<FType> Meet(FTypeRelationContext& Relation, const TQueryHandle<FTyp
 	{
 		return Type1;
 	}
+
+	// A pair met again: two classes that each inherit an instance of one parametric class over themselves are joined by
+	// that class over the meet of the two, which asks this again. The legacy compiler never ends there. `false` is below both.
+	if (IsPairInProgress(Relation.MeetsInProgress, NormalType1, NormalType2))
+	{
+		return Context.Execute(GlobalTypeQuery, ETypeKind::False);
+	}
+	Relation.MeetsInProgress.Add(NormalType1);
+	Relation.MeetsInProgress.Add(NormalType2);
+	ON_SCOPE_EXIT { Relation.MeetsInProgress.SetNum(Relation.MeetsInProgress.Num() - 2, EAllowShrinking::No); };
 
 	const ETypeKind Kind1 = GetTypeKind(Relation, NormalType1);
 	const ETypeKind Kind2 = GetTypeKind(Relation, NormalType2);
@@ -4213,8 +4770,12 @@ TQueryHandle<FType> Meet(FTypeRelationContext& Relation, const TQueryHandle<FTyp
 		return Context.Execute(GlobalTypeQuery, ETypeKind::False);
 
 	case ETypeKind::Union:
-		// TODO: MeetUnions, else `false` (LST:4365-4374): a query that makes a union type
-		return NotHandledType(Relation, "union");
+	{
+		// As MeetUnions. Two unions of other definitions have no meet greater than false.
+		bool bCommon = false;
+		const TQueryHandle<FType> CommonUnion = CombineUnions(Relation, *Normal1.As<FUnionType>(), *Normal2.As<FUnionType>(), false, bCommon);
+		return bCommon ? CommonUnion : TQueryHandle<FType>(Relation.Context.Execute(GlobalTypeQuery, ETypeKind::False));
+	}
 
 	case ETypeKind::Class:
 	{

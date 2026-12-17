@@ -22,7 +22,7 @@ struct FDeclaredType
 
 	// What a use of the name in type position denotes, as the type type of its identifier in the legacy compiler
 	// (CClass::GetTypeType, CTypeAlias::GetTypeType). Null unless IsType.
-	// Of a class: the negative and the positive class. Of an enum: the enumeration, twice.
+	// Of a class: the negative and the positive class. Of an enum or a union: the enumeration or the union, twice.
 	// Of a type alias: its alias types (FAliasType), one if the two types it names are one.
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
@@ -35,18 +35,18 @@ struct FDeclaredType
 NESS_REFLECT_STRUCT(, FDeclaredType, void, Kind, NegativeType, PositiveType, Aliased);
 
 // The type Definition defines, a declaration of a module of Project.
-// So far a class, struct, interface or enum that is not parametric, and a type alias.
+// So far a class, struct, interface, enum or union that is not parametric, and a type alias.
 // It does not read the body of a class or enum, and its output changes only when the type does.
 void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 // Whether a definition of the kind defines no type, so that its name where a type is expected is an error: data, a function, an
-// import, an enumerator
+// import, an enumerator, a variant of a union
 bool DefinesNoType(EDeclarationKind Kind);
 
 // The kind of definition Definition is in the legacy compiler, as CDefinition::GetKind. Of a member of the source: what
-// AnalyzeDefinition and AnalyzeTypeDefinition choose from how it is written. False where the kind is not stated: a `union`,
-// a type, module or import definition with `var`, `live`, a context or a value domain, and a parameter of a function, whose
-// kind is not in how it is written (GetFunctionMemberState). It does not say that the legacy compiler makes a
+// AnalyzeDefinition and AnalyzeTypeDefinition choose from how it is written. False where the kind is not stated: a `union`
+// in a build that has no unions, a type, module or import definition with `var`, `live`, a context or a value domain, and a
+// parameter of a function, whose kind is not in how it is written (GetFunctionMemberState). It does not say that the legacy compiler makes a
 // definition: a member it makes an error of, and that a lookup finds here, has the kind of its form or none
 // (an `enum` or `scoped` macro of the wrong form, an `import` of no path, a type definition with `var` or a value domain;
 // each a TODO in the function). Of a member of a class it is asked of those TypeMembersQuery lists alone.
@@ -66,6 +66,12 @@ enum class EClassDefinitionKind : uint8
 // parametric type (AnalyzeMacroCall_Class). Null if it makes none. Opens the scope the definition is written in.
 // A query that calls it registers with AddTypeDeclarationWords.
 const VerseInc::CExprMacroCall* GetClassMacroCall(IQueryContext& Context, const FDefinition& Definition, EClassDefinitionKind& OutKind);
+
+// Whether the super class chain of Class, a class of a module or the function a class is the body of, reaches a built-in
+// class, `attribute` or one that inherits it: the walk of CClass::IsCastable, by the names of the super types as they are
+// written, with no type made, for a query the super types wait for. False if not handled: a super type that is no name or
+// call of a name, and a name that means an alias or no one definition.
+[[nodiscard]] bool HasBuiltInSuperClassByName(IQueryContext& Context, const TQueryHandle<FDefinition>& Class, bool& bOutBuiltInSuperClass);
 
 // The built-in macros that define a class, struct, interface, enumeration, union or module of the definition they are the value of
 enum class EDefinitionMacro : uint8
@@ -92,6 +98,22 @@ bool AreStructFieldsPublicAtVerseVersion(IQueryContext& Context, uint32 VerseVer
 // (AnalyzeMacroCall_Enum). Null if it makes none. A query that calls it registers with AddTypeDeclarationWords.
 const VerseInc::CExprMacroCall* GetEnumMacroCall(IQueryContext& Context, const FDefinition& Definition);
 
+// The macro the legacy compiler makes the class of a scoped access level of for Definition, a definition of a module or
+// snippet (AnalyzeMacroCall_Scoped, LSA:8423-8437): `scoped{..}` of one clause that is not empty. Null if it makes none. A
+// query that calls it registers with AddTypeDeclarationWords.
+const VerseInc::CExprMacroCall* GetScopedMacroCall(IQueryContext& Context, const FDefinition& Definition);
+
+// The macro the legacy compiler makes a union of for Definition, a definition of a module or snippet (AnalyzeMacroCall_Union).
+// Null if it makes none. A query that calls it registers with AddTypeDeclarationWords.
+const VerseInc::CExprMacroCall* GetUnionMacroCall(IQueryContext& Context, const FDefinition& Definition);
+
+// Whether Definition is a variant of a union that is not the body of a function
+bool IsVariantOfPlainUnion(const FDefinition& Definition);
+
+// The definitions the value domains of the variants of Union name, a union that is not the body of a function. A query
+// that calls it registers with AddTypeDeclarationWords and the lookup of identifiers.
+TArray<TQueryHandle<FDefinition>> GetUnionVariantReferences(IQueryContext& Context, const TQueryHandle<FDefinition>& Union);
+
 // The expression DeclaredTypeQuery asks the type of: what a type alias names. Null if Declaration is no type alias it handles.
 // A query that calls it registers with AddTypeDeclarationWords.
 const VerseInc::CExpressionBase* GetAliasedExpression(IQueryContext& Context, const FDefinition& Declaration);
@@ -113,13 +135,32 @@ struct FTypeDependencies
 	// Those of Ring whose use in the definition closes a ring (ProjectTypeDependenciesQuery). Sorted by identity.
 	TArray<TQueryHandle<FDefinition>> Closing;
 
-	// Those it leads to that lead back only through the class of a parametric type: that function only if its signature leads back too. Sorted by identity.
+	// Those it leads to that lead back only through the class of a parametric type: that function only if its signature leads back too.
+	// And those that lead back through the body of a function with no return type that is no class, which the function's
+	// signature reads: the definition itself if it is such a function and its body names it. Sorted by identity.
 	TArray<TQueryHandle<FDefinition>> BodyRing;
 
 	// Of a parametric type: those the members of its class lead to that lead back to them. Sorted by identity.
 	TArray<TQueryHandle<FDefinition>> RingOfBody;
+
+	// Of a parametric type: the functions whose class or union leads to its own and back through no data, itself if its own
+	// names it. In definition order.
+	TArray<TQueryHandle<FDefinition>> BodiesOfRing;
+
+	// Those of BodiesOfRing that lead back with no signature of a method followed. In definition order.
+	TArray<TQueryHandle<FDefinition>> BodiesOfValueRing;
+
+	// The functions whose class, with its super types, the definition leads to and that lead back to it through no data.
+	// In definition order.
+	TArray<TQueryHandle<FDefinition>> RingBodies;
+
+	// The other parametric types whose class and its own are super types of each other. In definition order.
+	TArray<TQueryHandle<FDefinition>> BasesOfRing;
+
+	// BasesOfRing follows every function an overloaded callee may mean, so the ring may be none
+	bool bBasesOfRingOpen = false;
 };
-NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring, Closing, BodyRing, RingOfBody);
+NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring, Closing, BodyRing, RingOfBody, BodiesOfRing, BodiesOfValueRing, RingBodies, BasesOfRing, bBasesOfRingOpen);
 
 struct FDefinitionTypeDependencies
 {
@@ -148,3 +189,20 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 // The entry of Definition in ProjectTypeDependenciesQuery's output, or one with nothing if it has none.
 // Its content changes only when what that one definition names, or its ring, does.
 void TypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FTypeDependencies> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// What the type of a data member of a class is read from
+struct FMemberTypeReads
+{
+	// The value domain names types and members alone: its type reads the type of no definition but members written before it
+	bool bTypesAndMembersOnly = false;
+};
+NESS_REFLECT_STRUCT(, FMemberTypeReads, void, bTypesAndMembersOnly);
+
+// Of Member, a data member of a class. From the syntax of its value domain and what its names mean: it asks for no type, so
+// a query that is about to ask for the type of Member can ask this first.
+void MemberTypeReadsQuery(IQueryContext& Context, TOutputHandle<FMemberTypeReads> OutHandle, TQueryHandle<FDefinition> Member);
+
+// Whether the payload types of Union, and of the unions its value domains name, are made with no type expression of another
+// definition and none of Running, the union the asking expression is in, if it is in one: the value domains name classes,
+// enums and unions only. By the names alone, with no type asked for.
+bool AreUnionPayloadsApart(IQueryContext& Context, const TQueryHandle<FDefinition>& Union, const TQueryHandle<FDefinition>& Running);

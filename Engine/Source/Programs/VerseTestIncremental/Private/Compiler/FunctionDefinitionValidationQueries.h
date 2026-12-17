@@ -15,7 +15,14 @@
 // - no body, not `native`, in a module (3598)
 // - `native` with a body that is not the class of a parametric type (3597)
 // - `converges` with a body on a function that is not `native` (3565)
+// - a class, struct or interface that is not native in the type of a parameter or in the return type of a `native` function
+//   (3564), which reads its signature
+// - data with no value domain in the type of a parameter or in the return type of a `native` function, `F<native>():(L:=0)`,
+//   whose type is that of its value (3502), once for the function, from the syntax of the signature alone
 // - a constructor: `suspends` (3604); a return type, or none in an external package (3542); `native` (3101)
+// - `predicts` in a package that cannot access `epic_internal`: a method of the class of a parametric type that has no
+//   type variable of its own (3502), which reads its signature and that of the parametric type. Of a function with a
+//   type variable FunctionSignatureQuery reports.
 // - `final` with no body, not `native` (3673), of a method too
 // And the checks of the uses of the function's type variables in its type, which read its signature (FunctionSignatureQuery)
 // and, of each instance of a parametric class in it, the class's super types and the types of its members:
@@ -27,16 +34,20 @@
 // What reads the function's own syntax alone is FunctionSignatureQuery's: `suspends` with `decides`, an effect or
 // `constructor` that is written twice. Whether each attribute may be used on a function, and where, is
 // DefinitionAttributeGlitchesQuery's: `native` and `native_callable` against the class of a method, `constructor` outside
-// a module.
+// a module, and `varies` or what is no effect where the effects are written.
 // Not asked of a definition in a body, nor of a function that is a parameter or is in a `type{..}`.
 // A check that reads something that is not handled reports nothing and the output says not handled; the glitches are those
 // of the other checks. Not handled: a function whose left side is no `Name(..)` or `Name[..]`; an attribute whose class is
-// not handled, where it may be the one a check reads; the effects of a package uploaded before 31.00; `native` on a
+// not handled, where it may be the one a check reads; `native` on a
 // function marked `constructor` whose body is a class; a method of a class that is the body of such a function. Of the
 // type variables: a function whose signature is not handled; a class whose super type list or a member of which is not
 // handled, or that has the function itself for a member; a type variable bounded by a type with a part where it is an
 // explicit type parameter or the bound is another type variable; a type with a `union` in it.
-// Not checked: what a `native` function's types are to be (ValidateTypeIsNative), the use of what it overrides
-// (ValidateDefinitionUseOrOverride), an RPC function (ValidateRpcFunction), and that the type of a function with no return
+// Not checked: the use of what it overrides (ValidateDefinitionUseOrOverride), an RPC function (ValidateRpcFunction), and that the type of a function with no return
 // type is not made of itself (RequireTypeIsNotRecursive): FunctionSignatureQuery has no signature of one whose body is no class.
 void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// The checks of the uses of the type variables of Definition, a function written in a body, in its type, as
+// FunctionDefinitionValidationQuery makes them of a member: what they report goes to OutGlitches. False if not handled.
+[[nodiscard]] bool ValidateLocalFunctionTypeVariables(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition,
+	FGlitchList& OutGlitches);

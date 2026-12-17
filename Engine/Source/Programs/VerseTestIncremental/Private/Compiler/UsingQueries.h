@@ -12,6 +12,7 @@
 #include "NessCtti.h"
 #include "QueryEngine/QueryContext.h"
 
+#include "Containers/Array.h"
 #include "HAL/Platform.h"
 
 #include "uLang/Common/Text/UTF8String.h"
@@ -91,6 +92,17 @@ void ModuleAliasQuery(IQueryContext& Context, TOutputHandle<FModuleReference> Ou
 // of the macro (3544, 3559), of a path (3587, 3612) and of an operand that is no module (3614).
 void UsingQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandle, TQueryHandle<FScope> Scope, SAstNodeRef Using);
 
+// Whether Node, the operand of a `using` of a module or snippet or a part of it, is made of literals, of tuples, of
+// `type{..}`, of `option{..}` and of the operators of arithmetic and comparison alone, each operator a name that means
+// built-in functions only in Scope, the scope as the operand sees it. Its type is no module. A query that calls it registers with AddUsingAnalysis and
+// AddIdentifierLookup.
+bool IsUsingOperandMadeOfLiterals(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Node);
+
+// Whether Operand, the operand of a `using` of a module or snippet, is an expression UsingQuery answers nothing of from its
+// form: no path, no name, no literal, no macro whose name is no macro and no function. The legacy compiler analyzes it as
+// any expression (LSA:7928-7952). A query that calls it registers with AddUsingAnalysis and AddDeclarationWords.
+bool IsUsingOperandExpression(IQueryContext& Context, const VerseInc::CExpressionBase& Operand);
+
 // The operand of Using, a member DefinitionQuery says is a `using`, if it is one whose operand AnalyzeMacroCall_Using
 // analyzes. Null if not, and OutKind then says what the `using` uses: Nothing where the legacy compiler makes an error of it.
 const VerseInc::CExpressionBase* GetUsingOperand(const VerseInc::CExprMacroCall& Using, EModuleReferenceKind& OutKind);
@@ -101,6 +113,9 @@ struct FUsingOperandName
 	// The name is one the legacy compiler takes before any lookup, as `true` or `class`
 	bool bReserved = false;
 
+	// The name is `true` or `false` with no qualifier: a logic literal (CExprLogic)
+	bool bLogic = false;
+
 	// As LookupIdentifier says it: Scope if the name is looked up, from the scope or in the module on the left of its dot
 	EIdentifierLookupKind Lookup = EIdentifierLookupKind::Scope;
 
@@ -109,6 +124,9 @@ struct FUsingOperandName
 
 	// Null unless one definition is found
 	TQueryHandle<FDefinition> Definition;
+
+	// Of more than one that the legacy compiler reports as ambiguous and makes an error of: the definitions
+	TArray<TQueryHandle<FDefinition>> Ambiguous;
 
 	// The legacy compiler makes an error of the identifier: the definition is a class or an alias, say, and not data
 	bool bRejected = false;
@@ -122,4 +140,6 @@ struct FUsingOperandName
 // of any use (LookupUsingOperandName in the .cpp). The one way UsingQuery and the identifier dump ask. A query that calls it
 // registers with AddUsingAnalysis, AddIdentifierLookup and AddAccessLevelAnalysis.
 FUsingOperandName AnalyzeUsingOperandName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier);
+// How AnalyzeUsingOperandName looks a name up
+FIdentifierLookup LookupUsingOperandName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier);
 void AddUsingAnalysis(FQueryRegistration& Registration);

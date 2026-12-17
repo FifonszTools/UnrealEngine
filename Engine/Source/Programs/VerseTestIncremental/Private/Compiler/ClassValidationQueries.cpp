@@ -48,12 +48,31 @@
 // 7 - of a class or an interface, the class of a parametric type too: a function with no body that is available from a
 //     later version than the class (3700) or than the path the class inherits it by (3702)
 // 8 - whether a user's package can construct a class is read from GetConstructorAccessibilityScope
-static constexpr uint32 GClassMembersValidationQueryVersion = 8;
+// 9 - a member of an instance of a parametric class is final from the upload version that fixes it; the data members of
+//     a concrete class and the functions a class inherits with no body are checked through an instance of a parametric
+//     class or interface
+// 10 - reports the class or interface of a parametric type that is marked `castable`
+// 11 - reports a native member that overrides a member of an interface the super class of its class has too
+// 12 - a native override of a member of an instance of a parametric interface the super class may have is not handled;
+//      a member that is not native asks no super type
+// 13 - the class of a function with no type variable that is marked `castable` is not reported: it is not parametric
+// 14 - an attribute that is a call is no `available`
+// 15 - the data members of a concrete class are checked where a default value holds a definition: the definition is a
+//      data member of the class too, from the upload version at which the legacy compiler makes the check after the values
+// 16 - a class that inherits a parametric class more than once and implements each function it inherits is handled
+// 17 - the functions of an instance of a parametric class among the ancestors are read for the check of their versions;
+//      one that is gated later than its path is not handled
+static constexpr uint32 GClassMembersValidationQueryVersion = 17;
 
 // 1 - initial version
 // 2 - reports each super type expression that is an attribute class, of a class no module of Epic's has; a built-in
 //     super class is checked as any other
-static constexpr uint32 GClassSuperTypesValidationQueryVersion = 2;
+// 3 - reports a `final_super` class with no super type, and a class over a `final_super_base` type that is not `final_super`
+// 4 - reports an attribute class that is an operand of a type former in a super type expression
+// 5 - reports a class that is not persistable below a super class that is (3709)
+// 6 - reports the class, struct or interface of a parametric type with `predicts` in a package that cannot access
+//     `epic_internal` (3502); a struct is checked for it
+static constexpr uint32 GClassSuperTypesValidationQueryVersion = 6;
 
 // The versions of the legacy compiler that the checks of a class against its super types read
 struct FClassSuperTypesRules
@@ -105,7 +124,69 @@ struct FBaseDataMember
 	TQueryHandle<FDefinition> ImplementingClass;
 
 	bool bHasValue = false;
+
+	// Of a definition in the default value of a data member, which is a data member of the class the value is in
+	// (LSA:21950): its name and that class. BaseDataMember is null: no query lists the definition.
+	uLang::CUTF8String ValueMemberName;
+	TQueryHandle<FDefinition> ValueMemberClass;
 };
+
+// Whether Node is a definition or has one under it
+bool HasDefinitionUnder(const VerseInc::CAstNode& Node)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition)
+	{
+		return true;
+	}
+
+	bool bHolds = false;
+	Node.VisitChildrenLambda([&bHolds](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bHolds = bHolds || HasDefinitionUnder(Child);
+	});
+	return bHolds;
+}
+
+// The definitions at and under Node, the default value of a data member of Class or a part of it, that the legacy
+// compiler makes data members of the class: those it analyzes in the scope of the class (LSA:21950). False if not handled.
+bool AddValueMembers(const VerseInc::CAstNode& Node, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& ImplementingClass, TArray<FBaseDataMember>& OutMembers)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple)
+	{
+		bool bHandled = true;
+		Node.VisitChildrenLambda([&](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+		{
+			bHandled = bHandled && AddValueMembers(Child, Class, ImplementingClass, OutMembers);
+		});
+		return bHandled;
+	}
+	if (Node.GetNodeType() != VerseInc::EAstNodeType::Definition)
+	{
+		// TODO: a definition under any other expression: one in a scope of the value, as that of a `block{..}` or an
+		// `option{..}`, is no member of the class, and one in no scope, as in `array{..}`, is
+		return !HasDefinitionUnder(Node);
+	}
+
+	const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(Node);
+	const VerseInc::CExpressionBase* Element = Definition.Element().Get();
+	if (Element == nullptr || Element->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved || !Definition.ValueDomain() || HasDefinitionUnder(*Definition.ValueDomain()))
+	{
+		// TODO: a definition that is no data with a type, as a function, a `var` and `Name := Value`, and one in a type
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Element);
+	if (Name.Context() || Name.Qualifier())
+	{
+		return false;
+	}
+
+	FBaseDataMember& Entry = OutMembers.AddDefaulted_GetRef();
+	Entry.ImplementingClass = ImplementingClass;
+	Entry.bHasValue = Definition.Value().IsValid();
+	Entry.ValueMemberName = uLang::CUTF8String(Name._Symbol.GetText());
+	Entry.ValueMemberClass = Class;
+	return !Definition.Value() || AddValueMembers(*Definition.Value(), Class, ImplementingClass, OutMembers);
+}
 
 // As CNormalType::GetInnerType: of a pointer, a reference, an option, an array, a generator and a named type what its value
 // type has, else the type
@@ -196,9 +277,10 @@ struct FClassMembersCheck : FCheckParts
 	bool bCycleNotHandled = false;
 	int32 StructDepth = 0;
 
-	// As GetDefinitionsOfKind<CDataDefinition> and <CFunction> of Of
+	// As GetDefinitionsOfKind<CDataDefinition> and <CFunction> of Of. bValueMembersAside: the caller reads the definitions
+	// in the default values, which are data members too, on its own.
 	bool GetMembers(const TQueryHandle<FDefinition>& Of, TArray<TQueryHandle<FDefinition>>& OutDataMembers, TArray<TQueryHandle<FDefinition>>& OutFunctions,
-		TArray<TQueryHandle<FDefinition>>* OutMembers = nullptr) const
+		TArray<TQueryHandle<FDefinition>>* OutMembers = nullptr, bool bValueMembersAside = false) const
 	{
 		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Of).Get()->Members)
 		{
@@ -210,7 +292,7 @@ struct FClassMembersCheck : FCheckParts
 			const FDefinition& Definition = *Member.Definition.Get();
 			if (Definition.Kind == EDeclarationKind::Data)
 			{
-				if (HasMemberDefinitionInValue(Definition))
+				if (!bValueMembersAside && HasMemberDefinitionInValue(Definition))
 				{
 					// TODO: a definition in the default value of a data member is a member of the class for a package of this
 					// upload version (LSA:21950), which TypeMembersQuery does not list. The legacy compiler makes that member
@@ -269,20 +351,63 @@ struct FClassMembersCheck : FCheckParts
 				continue;
 			}
 
-			const ESpecifier Final = IsFinal(Table, *Context.Execute(DefinitionAttributesQuery, Project, Overridden).Get());
-			if (Final == ESpecifier::NotHandled)
+			// As CDefinition::IsFinal of the definition the link is to: a member of an instance of a parametric class, which
+			// is no prototype, is final from the upload version that fixes it
+			const bool bOfInstance = Overridden.Get()->Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function;
+			if (!bOfInstance || VerseLegacy::VerseFN::UploadedAtFNVersion::FixOverrideOfParametricFinalFields(UploadedAtFNVersion))
+			{
+				const ESpecifier Final = IsFinal(Table, *Context.Execute(DefinitionAttributesQuery, Project, Overridden).Get());
+				if (Final == ESpecifier::NotHandled)
+				{
+					return false;
+				}
+				if (Final == ESpecifier::Yes)
+				{
+					ReportGlitch(Glitches, *Overridden.Get()->Node.Get(), EDiagnostic::ErrSemantic_CannotOverrideFinalMember,
+						uLang::CUTF8String("Cannot define `%s` because it overrides `%s`, which has the `final` specifier.",
+							GetQualifiedName(*Member.Get()).AsCString(), GetQualifiedName(*Overridden.Get()).AsCString()));
+				}
+			}
+
+			// As LSA:6399-6413: a native member that overrides a member of an interface the super class has too
+			const ESpecifier Native = IsNative(Table, *Context.Execute(DefinitionAttributesQuery, Project, Member).Get());
+			if (Native == ESpecifier::NotHandled)
 			{
 				return false;
 			}
-			if (Final == ESpecifier::Yes)
+			if (Native != ESpecifier::Yes)
 			{
-				ReportGlitch(Glitches, *Overridden.Get()->Node.Get(), EDiagnostic::ErrSemantic_CannotOverrideFinalMember,
-					uLang::CUTF8String("Cannot define `%s` because it overrides `%s`, which has the `final` specifier.",
-						GetQualifiedName(*Member.Get()).AsCString(), GetQualifiedName(*Overridden.Get()).AsCString()));
+				continue;
 			}
-
-			// TODO: ErrSemantic_Unimplemented of a native data member that overrides the data member of an interface the super
-			// class has (LSA:6399-6413)
+			const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Class).Get();
+			if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+			{
+				return false;
+			}
+			const TQueryHandle<FDefinition>& SuperClass = SuperTypes.SuperClass.Definition;
+			const TQueryHandle<FDefinition>& Interface = Overridden.Get()->Scope.Get()->Type;
+			EClassDefinitionKind InterfaceKind = EClassDefinitionKind::Class;
+			if (SuperClass.Identity.IsZero() || IsBuiltIn(*SuperClass.Get()) || !GetClassKind(Interface, InterfaceKind) || InterfaceKind != EClassDefinitionKind::Interface)
+			{
+				continue;
+			}
+			const ESubtype SuperClassHasInterface = InheritsFrom(Context, Project, SuperClass, Interface);
+			if (SuperClassHasInterface == ESubtype::NotHandled)
+			{
+				return false;
+			}
+			if (SuperClassHasInterface == ESubtype::No)
+			{
+				continue;
+			}
+			if (bOfInstance)
+			{
+				// TODO: the interface is an instance of a parametric type: whether the super class has that instance
+				return false;
+			}
+			ReportGlitch(Glitches, *Member.Get()->Node.Get(), EDiagnostic::ErrSemantic_Unimplemented,
+				uLang::CUTF8String("Cannot define native data member `%s` as an override of interface data member '%s' since this isn't the first usage of the interface in the class hierarchy.",
+					GetQualifiedName(*Member.Get()).AsCString(), GetQualifiedName(*Overridden.Get()).AsCString()));
 		}
 		return true;
 	}
@@ -306,15 +431,46 @@ struct FClassMembersCheck : FCheckParts
 		return true;
 	}
 
-	// As the check that a class that is not abstract implements the functions it inherits (LSA:6560-6602)
+	// Whether a parametric class is written more than once in the super type lists of the classes of Closure, the closure
+	// of the class: the legacy compiler has a class for each instance, and its closure an entry for each. False if a list is
+	// not handled.
+	bool IsParametricClassInheritedTwice(const FInheritanceClosure& Closure, bool& bOutTwice) const
+	{
+		bOutTwice = false;
+		TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Parametric;
+		for (const FClassAtVersion& Entry : Closure.OriginalAndInherited)
+		{
+			const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Entry.Class).Get();
+			if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+			{
+				return false;
+			}
+			const auto AddSuperType = [&Parametric, &bOutTwice](const TQueryHandle<FDefinition>& SuperType)
+			{
+				if (!SuperType.Identity.IsZero() && SuperType.Get()->Kind == EDeclarationKind::Function)
+				{
+					bOutTwice = bOutTwice || Parametric.Contains(SuperType);
+					Parametric.Add(SuperType);
+				}
+			};
+			AddSuperType(SuperTypes.SuperClass.Definition);
+			for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+			{
+				AddSuperType(SuperInterface.Definition);
+			}
+		}
+		return true;
+	}
+
+	// As the check that a class that is not abstract implements the functions it inherits (LSA:6560-6602). The functions
+	// of an instance of a parametric class are read by their prototypes there, which are those of its class.
 	bool CheckInheritedAbstractFunctions()
 	{
 		const FInheritanceClosure& Closure = *Context.Execute(InheritanceClosureQuery, Project, Class).Get();
-		if (Closure.bCyclic || Closure.bNotHandled
-			|| Closure.OriginalAndInherited.ContainsByPredicate([this](const FClassAtVersion& In) { return !(In.Class == Class) && In.Class.Get()->Kind == EDeclarationKind::Function; }))
+		bool bInstanceTwice = false;
+		if (Closure.bCyclic || Closure.bNotHandled || !IsParametricClassInheritedTwice(Closure, bInstanceTwice))
 		{
-			// TODO: what a class inherits that InheritanceClosureQuery does not handle, and the members of an instance of a
-			// parametric class, which are those of its class with the instance's arguments
+			// TODO: what a class inherits that InheritanceClosureQuery does not handle
 			return false;
 		}
 		const TQueryHandle<FScope> ClassScope = Context.Execute(ScopeQuery, MakeClassScopeKey(Class));
@@ -388,6 +544,12 @@ struct FClassMembersCheck : FCheckParts
 				}
 				if (!bHasFunctionImpl)
 				{
+					if (bInstanceTwice)
+					{
+						// TODO: a parametric class the class inherits more than once, whose instances the legacy compiler
+						// reports each for itself
+						return false;
+					}
 					uLang::CUTF8String AncestorName;
 					if (!GetClassName(Context, Project, Ancestor, AncestorName))
 					{
@@ -485,13 +647,8 @@ struct FClassMembersCheck : FCheckParts
 				// A built-in class has no function
 				continue;
 			}
-			if (!bEnclosing && Ancestor.Class.Get()->Kind == EDeclarationKind::Function)
-			{
-				// TODO: the functions of an instance of a parametric class, which are those of its class (GetPrototypeDefinition,
-				// LSA:1503), and its name with the instance's arguments
-				return false;
-			}
 
+			// The functions of an instance of a parametric class are those of its class (GetPrototypeDefinition, LSA:1503)
 			TArray<TQueryHandle<FDefinition>> AncestorDataMembers;
 			TArray<TQueryHandle<FDefinition>> AncestorFunctions;
 			if (!GetMembers(Ancestor.Class, AncestorDataMembers, AncestorFunctions))
@@ -551,6 +708,14 @@ struct FClassMembersCheck : FCheckParts
 					continue;
 				}
 
+				if (Ancestor.Class.Get()->Kind == EDeclarationKind::Function)
+				{
+					// TODO: a function of an instance of a parametric class that is gated later than the path: what the
+					// instance has of its class's specifiers and levels (LSA:1526-1527), and each instance where the class
+					// is inherited more than once
+					return false;
+				}
+
 				// "The ancestor reports a function gated later than itself, so only the path is at issue here."
 				bool bAncestorLeaves = false;
 				uLang::CUTF8String AncestorName;
@@ -590,14 +755,15 @@ struct FClassMembersCheck : FCheckParts
 			// through some already done path."
 			if (AlreadyDone.Contains(Interface))
 			{
+				if (Interface.Get()->Kind == EDeclarationKind::Function)
+				{
+					// TODO: a parametric interface that is met again. The legacy compiler has a class for each instance, and
+					// reads the members of one with other arguments as those of another interface.
+					return false;
+				}
 				continue;
 			}
 			AlreadyDone.Add(Interface);
-			if (Interface.Get()->Kind == EDeclarationKind::Function)
-			{
-				// TODO: the members of an instance of a parametric interface
-				return false;
-			}
 
 			const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Interface).Get();
 			if (SuperTypes.Kind == ESuperTypesKind::NotHandled || !CollectDataMembersInInterfaces(BaseDataMembers, AlreadyDone, ImplementingClass, SuperTypes.SuperInterfaces))
@@ -620,9 +786,9 @@ struct FClassMembersCheck : FCheckParts
 		{
 			return true;
 		}
-		if (Chain.Contains(Of) || (Of != Class && Of.Get()->Kind == EDeclarationKind::Function))
+		if (Chain.Contains(Of))
 		{
-			// TODO: a ring of classes, and the members of an instance of a parametric class
+			// TODO: a ring of classes
 			return false;
 		}
 		Chain.Add(Of);
@@ -642,10 +808,15 @@ struct FClassMembersCheck : FCheckParts
 	{
 		TArray<TQueryHandle<FDefinition>> OfDataMembers;
 		TArray<TQueryHandle<FDefinition>> OfFunctions;
-		if (!GetMembers(Of, OfDataMembers, OfFunctions))
+		if (!GetMembers(Of, OfDataMembers, OfFunctions, nullptr, true))
 		{
 			return false;
 		}
+
+		// The check is made once the default values are analyzed, where a definition in one is a data member of its class,
+		// from the version of StricterCheckForDefaultInConcreteClasses alone: before it no such member is seen (LSA:5697-5704)
+		const bool bValueMembers = VerseLegacy::VerseFN::UploadedAtFNVersion::StricterCheckForDefaultInConcreteClasses(UploadedAtFNVersion)
+			&& !VerseLegacy::VerseFN::UploadedAtFNVersion::ScopeDefinitionsToDefaultInitializers(UploadedAtFNVersion);
 		for (const TQueryHandle<FDefinition>& DataMember : OfDataMembers)
 		{
 			FBaseDataMember& Entry = BaseDataMembers.AddDefaulted_GetRef();
@@ -656,6 +827,12 @@ struct FClassMembersCheck : FCheckParts
 			}
 			Entry.ImplementingClass = ImplementingClass;
 			Entry.bHasValue = HasValue(*DataMember.Get());
+
+			if (bValueMembers && HasMemberDefinitionInValue(*DataMember.Get())
+				&& !AddValueMembers(*static_cast<const VerseInc::CExprDefinition&>(*DataMember.Get()->Node.Get()).Value(), DataMember.Get()->Scope.Get()->Type, ImplementingClass, BaseDataMembers))
+			{
+				return false;
+			}
 		}
 		return true;
 	}
@@ -718,17 +895,22 @@ struct FClassMembersCheck : FCheckParts
 		TArray<TQueryHandle<FDefinition>> Done;
 		for (const FBaseDataMember& First : BaseDataMembers)
 		{
-			if (Done.Contains(First.BaseDataMember))
+			// A definition in a default value is no override: it is its own base
+			const bool bValueMember = First.BaseDataMember.Identity.IsZero();
+			if (!bValueMember)
 			{
-				continue;
+				if (Done.Contains(First.BaseDataMember))
+				{
+					continue;
+				}
+				Done.Add(First.BaseDataMember);
 			}
-			Done.Add(First.BaseDataMember);
 
-			bool bHasValue = false;
-			TQueryHandle<FDefinition> ImplementingClass;
+			bool bHasValue = bValueMember && First.bHasValue;
+			TQueryHandle<FDefinition> ImplementingClass = bValueMember ? First.ImplementingClass : TQueryHandle<FDefinition>();
 			for (const FBaseDataMember& Entry : BaseDataMembers)
 			{
-				if (Entry.BaseDataMember != First.BaseDataMember)
+				if (bValueMember || Entry.BaseDataMember != First.BaseDataMember)
 				{
 					continue;
 				}
@@ -749,8 +931,8 @@ struct FClassMembersCheck : FCheckParts
 				continue;
 			}
 
-			const FDefinition& BaseDataMember = *First.BaseDataMember.Get();
-			const TQueryHandle<FDefinition>& DeclaringClass = BaseDataMember.Scope.Get()->Type;
+			const uLang::CUTF8String& MemberName = bValueMember ? First.ValueMemberName : First.BaseDataMember.Get()->Name;
+			const TQueryHandle<FDefinition>& DeclaringClass = bValueMember ? First.ValueMemberClass : First.BaseDataMember.Get()->Scope.Get()->Type;
 			EClassDefinitionKind DeclaringKind = EClassDefinitionKind::Class;
 			if (DeclaringClass.Identity.IsZero() || !GetClassKind(DeclaringClass, DeclaringKind))
 			{
@@ -804,8 +986,40 @@ struct FClassMembersCheck : FCheckParts
 			}
 			ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_ConcreteClassDataMemberLacksValue,
 				uLang::CUTF8String("Data member `%s` of %s `%s` must have an initializer. (Reason: class `%s` is `concrete`)",
-					BaseDataMember.Name.AsCString(), bDeclaringInterface ? "interface" : "class", DeclaringName.AsCString(), ClassName.AsCString()));
+					MemberName.AsCString(), bDeclaringInterface ? "interface" : "class", DeclaringName.AsCString(), ClassName.AsCString()));
 		}
+		return true;
+	}
+
+	// As ValidateCastability (LSA:6176-6198)
+	bool CheckCastability(EClassDefinitionKind ClassKind)
+	{
+		// "Only a parametric class or interface itself marked <castable> is an error."
+		bool bParametric = false;
+		if (!IsParametricClass(Context, Project, Class, bParametric))
+		{
+			return false;
+		}
+		if (!bParametric)
+		{
+			return true;
+		}
+
+		// As CClass::HasCastableAttribute
+		const FDefinitionAttributes& Attributes = *Context.Execute(DefinitionAttributesQuery, Project, Class).Get();
+		const ESpecifier Castable = Attributes.bNotHandled ? ESpecifier::NotHandled : HasAttributeClassHack(Attributes.MacroAttributes, Table.AttributeClasses.CastableClass);
+		if (Castable != ESpecifier::Yes)
+		{
+			return Castable == ESpecifier::No;
+		}
+		uLang::CUTF8String ClassName;
+		if (!GetClassName(Context, Project, Class, ClassName))
+		{
+			return false;
+		}
+		ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_TypeNotMarkedAsCastable,
+			uLang::CUTF8String("Parametric %s `%s` is not castable, but is marked with the <castable> attribute.",
+				ClassKind == EClassDefinitionKind::Interface ? "interface" : "class", ClassName.AsCString()));
 		return true;
 	}
 
@@ -821,7 +1035,7 @@ struct FClassMembersCheck : FCheckParts
 		const FInheritanceClosure& Closure = *Context.Execute(InheritanceClosureQuery, Project, Class).Get();
 		const bool bClosureNotKnown = Closure.bCyclic || Closure.bNotHandled;
 
-		// TODO: ValidateCastability (LSA:6377)
+		MakePart([this, ClassKind] { return CheckCastability(ClassKind); });
 
 		MakePart([this, bClosureNotKnown] { return bMembersListed && !bClosureNotKnown && CheckFinalOverrides(); });
 
@@ -829,7 +1043,7 @@ struct FClassMembersCheck : FCheckParts
 
 		if (ClassKind == EClassDefinitionKind::Class)
 		{
-			// ValidateFinalSuperAttribute (LSA:6430) is to be ClassSuperTypesValidationQuery's
+			// ValidateFinalSuperAttribute (LSA:6430) is ClassSuperTypesValidationQuery's
 			// The data members that shadow or override an inherited one (LSA:6435-6493) are OverrideValidationQuery's
 			MakePart([this] { return bMembersListed && CheckAttributeClassHasAttributes(); });
 
@@ -1176,34 +1390,20 @@ struct FClassSuperTypesCheck : FCheckParts
 	bool RequireSuperTypeEffects(const FSuperType& SuperType, const char* RequiredEffectSourceString, const char* AllowedEffectSourceString)
 	{
 		const FClassSpecifiers& SuperSpecifiers = *Context.Execute(ClassSpecifiersQuery, Project, SuperType.Definition).Get();
-		if (!SuperSpecifiers.bClass || SuperSpecifiers.bConstructorEffectsNotHandled || Specifiers.bConstructorEffectsNotHandled)
+		if (!SuperSpecifiers.bClass)
 		{
-			// TODO: effects that are not handled (GetEffectsFromAttributes)
 			return false;
 		}
 		RequireEffects(Glitches, Table, GetScope(), MacroCall, SuperSpecifiers.ConstructorEffects, Specifiers.ConstructorEffects, RequiredEffectSourceString, AllowedEffectSourceString);
 		return true;
 	}
 
-	// As AsNameCString of a super class: a built-in class has the name the built-in table says
-	bool GetSuperClassName(const TQueryHandle<FDefinition>& SuperClass, uLang::CUTF8String& OutName) const
-	{
-		if (IsBuiltIn(*SuperClass.Get()))
-		{
-			OutName = SuperClass.Get()->BuiltIn.Get()->Name;
-			return true;
-		}
-		return GetClassName(Context, Project, SuperClass, OutName);
-	}
-
 	// As the ValidateNonAttributeType of AddSuperType (LSA:5895-5900, 24382-24403), of each expression that AddSuperType is
-	// called with, on the expression: an attribute class is no super type of a class that no module of Epic's has
+	// called with, on the expression: an attribute class is no super type of a class that no module of Epic's has. And as
+	// that of the operands of the type formers in the expressions, of any class.
 	bool CheckNonAttributeSuperTypes()
 	{
-		if (IsAuthoredByEpic(Context, Class.Get()->Scope))
-		{
-			return true;
-		}
+		const bool bAuthoredByEpic = IsAuthoredByEpic(Context, Class.Get()->Scope);
 
 		// What each expression denotes is analyzed as SuperTypesQuery analyzes it, which reports of it
 		FFunctionState Function;
@@ -1212,6 +1412,8 @@ struct FClassSuperTypesCheck : FCheckParts
 		{
 			return false;
 		}
+		TArray<FTypeOperandUse> Operands;
+		Scope.Operands = &Operands;
 		for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperTypeAst : MacroCall.Clauses()[0].Exprs())
 		{
 			FTypeExpression SuperType;
@@ -1219,6 +1421,20 @@ struct FClassSuperTypesCheck : FCheckParts
 			if (SuperType.Kind == ETypeExpressionKind::NotHandled)
 			{
 				return false;
+			}
+
+			// The operands of the type formers in it, whose tasks are queued before that of the super type
+			for (const FTypeOperandUse& Operand : Operands)
+			{
+				if (!ValidateTypeOperandUse(Context, Project, Operand, Glitches))
+				{
+					return false;
+				}
+			}
+			Operands.Reset();
+			if (bAuthoredByEpic)
+			{
+				continue;
 			}
 			if (SuperType.Kind != ETypeExpressionKind::IsType || IsUnknownType(SuperType.NegativeType) || IsUnknownType(SuperType.PositiveType))
 			{
@@ -1246,7 +1462,7 @@ struct FClassSuperTypesCheck : FCheckParts
 			}
 
 			uLang::CUTF8String SuperClassName;
-			if (!GetSuperClassName(SuperDefinition, SuperClassName))
+			if (!GetSuperClassName(Context, Project, SuperDefinition, SuperClassName))
 			{
 				return false;
 			}
@@ -1282,6 +1498,95 @@ struct FClassSuperTypesCheck : FCheckParts
 		return true;
 	}
 
+	// As CClass::HasFinalSuperBaseAttribute of a super type: of the attributes of its macro. A built-in class has none.
+	ESpecifier HasFinalSuperBaseAttribute(const FSuperType& SuperType) const
+	{
+		if (IsBuiltIn(*SuperType.Definition.Get()))
+		{
+			return ESpecifier::No;
+		}
+		return HasAttributeClass(GetEffectAttributes(Context, Project, SuperType.Definition), Table.AttributeClasses.FinalSuperBaseClass);
+	}
+
+	// As ValidateFinalSuperAttribute (LSA:6115-6170), of a class
+	bool CheckFinalSuperAttribute(const FSuperTypes& SuperTypes)
+	{
+		const bool bHasSuperClass = !SuperTypes.SuperClass.Definition.Identity.IsZero();
+		const ESpecifier FinalSuper = HasAttributeClass(GetEffectAttributes(Context, Project, Class), Table.AttributeClasses.FinalSuperClass);
+		if (FinalSuper == ESpecifier::NotHandled)
+		{
+			// TODO: an attribute of the class's macro that is not handled (DefinitionAttributesQuery) may be `final_super`
+			return false;
+		}
+
+		uLang::CUTF8String ClassName;
+		if (FinalSuper == ESpecifier::Yes)
+		{
+			if (!bHasSuperClass && SuperTypes.SuperInterfaces.IsEmpty())
+			{
+				if (!GetClassName(Context, Project, Class, ClassName))
+				{
+					return false;
+				}
+				ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_DirectTypeLacksBaseType,
+					uLang::CUTF8String("%s `%s` is marked <final_super>, but lacks a base class or interface.", GetKindString(), ClassName.AsCString()));
+			}
+			return true;
+		}
+
+		// Each super type that has `final_super_base`, the super class first
+		uLang::CUTF8StringBuilder FinalSuperBaseString;
+		int32 Count = 0;
+		const auto AddSuperType = [this, &FinalSuperBaseString, &Count](const FSuperType& SuperType)
+		{
+			switch (HasFinalSuperBaseAttribute(SuperType))
+			{
+			case ESpecifier::Yes:
+				break;
+			case ESpecifier::No:
+				return true;
+			case ESpecifier::NotHandled:
+			default:
+				// TODO: an attribute of the super type's macro that is not handled (DefinitionAttributesQuery)
+				return false;
+			}
+			if (IsCodeNotHandled(Context, SuperType.PositiveType))
+			{
+				return false;
+			}
+			if (Count++ > 0)
+			{
+				FinalSuperBaseString.Append(", ");
+			}
+			FinalSuperBaseString.Append("`");
+			FinalSuperBaseString.Append(AsCode(Context, *SuperType.PositiveType.Get()));
+			FinalSuperBaseString.Append("`");
+			return true;
+		};
+		if (bHasSuperClass && !AddSuperType(SuperTypes.SuperClass))
+		{
+			return false;
+		}
+		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+		{
+			if (!AddSuperType(SuperInterface))
+			{
+				return false;
+			}
+		}
+		if (Count > 0)
+		{
+			if (!GetClassName(Context, Project, Class, ClassName))
+			{
+				return false;
+			}
+			ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_MissingAttribute,
+				uLang::CUTF8String("%s `%s` should be marked <final_super> because it is a subtype of %s: %s.", GetKindString(), ClassName.AsCString(), Count > 1 ? "types" : "type",
+					FinalSuperBaseString.AsCString()));
+		}
+		return true;
+	}
+
 	// ErrSemantic_NonNativeSuperClass (LSA:6645-6658)
 	bool CheckNativeSuperClass(const FSuperType& SuperClass)
 	{
@@ -1299,7 +1604,7 @@ struct FClassSuperTypesCheck : FCheckParts
 
 		uLang::CUTF8String ClassName;
 		uLang::CUTF8String SuperClassName;
-		if (!GetClassName(Context, Project, Class, ClassName) || !GetSuperClassName(SuperClass.Definition, SuperClassName))
+		if (!GetClassName(Context, Project, Class, ClassName) || !GetSuperClassName(Context, Project, SuperClass.Definition, SuperClassName))
 		{
 			return false;
 		}
@@ -1309,17 +1614,58 @@ struct FClassSuperTypesCheck : FCheckParts
 		return true;
 	}
 
+	// ErrSemantic_PersistableClassSubclassMustBePersistable (LSA:6892-6903): a class below a persistable class is persistable
+	bool CheckPersistableSuperClass(const FSuperType& SuperClass)
+	{
+		// TODO: an attribute of a macro that is not handled (DefinitionAttributesQuery) may be `persistable`
+		if (Specifiers.Persistable != ESpecifier::No)
+		{
+			return Specifiers.Persistable == ESpecifier::Yes;
+		}
+		const ESpecifier SuperPersistable = Context.Execute(ClassSpecifiersQuery, Project, SuperClass.Definition).Get()->Persistable;
+		if (SuperPersistable != ESpecifier::Yes)
+		{
+			return SuperPersistable == ESpecifier::No;
+		}
+
+		uLang::CUTF8String ClassName;
+		uLang::CUTF8String SuperClassName;
+		if (!GetClassName(Context, Project, Class, ClassName) || !GetSuperClassName(Context, Project, SuperClass.Definition, SuperClassName))
+		{
+			return false;
+		}
+		ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_PersistableClassSubclassMustBePersistable,
+			uLang::CUTF8String("Class `%s` must be `persistable` because its superclass `%s` is `persistable`.", ClassName.AsCString(), SuperClassName.AsCString()));
+		return true;
+	}
+
+	// As the test of AnalyzeClass of a parametric type whose constructor effects have no `dictates`, in a package that
+	// cannot access `epic_internal` (LSA:6566-6574)
+	bool CheckParametricPredicts()
+	{
+		if (!Specifiers.bClass || Specifiers.ConstructorEffects[EVerseEffect::Dictates] || CanAccessEpicInternal(Context, Class.Get()->Scope))
+		{
+			return true;
+		}
+		bool bParametric = false;
+		if (!IsParametricClass(Context, Project, Class, bParametric))
+		{
+			return false;
+		}
+		if (bParametric)
+		{
+			ReportGlitch(Glitches, MacroCall, EDiagnostic::ErrSemantic_Unimplemented, "Parametric <predicts> types are not supported.");
+		}
+		return true;
+	}
+
 	// The `allocates` effect of a unique class or interface (LSA:6694-6711)
 	bool CheckUniqueEffects()
 	{
-		// TODO: `unique` that is not handled (IsUnique), and effects that are not (GetEffectsFromAttributes)
+		// TODO: `unique` that is not handled (IsUnique)
 		if (Specifiers.Unique != ESpecifier::Yes)
 		{
 			return Specifiers.Unique == ESpecifier::No;
-		}
-		if (Specifiers.bConstructorEffectsNotHandled)
-		{
-			return false;
 		}
 
 		// "Classes have a version-gated deprecation warning; interfaces always require allocates."
@@ -1340,6 +1686,13 @@ struct FClassSuperTypesCheck : FCheckParts
 	// As the Deferred_ValidateAttributes task of a class or an interface (LSA:6373-6712), where it reads no member
 	void Check()
 	{
+		MakePart([this] { return CheckParametricPredicts(); });
+		if (ClassKind == EClassDefinitionKind::Struct)
+		{
+			// A struct has no super type, and is never unique
+			return;
+		}
+
 		// TODO: a class that inherits from itself, whose super types the legacy compiler drops where it validates that class
 		// first of its ring (LSA:6351-6363). A class above one keeps its own, and so does one above a super type list that
 		// is not handled unless it inherits from itself through it: the closure does not tell the two apart.
@@ -1367,8 +1720,10 @@ struct FClassSuperTypesCheck : FCheckParts
 				}
 			}
 
-			// TODO: ValidateFinalSuperAttribute (LSA:6115-6170): ErrSemantic_DirectTypeLacksBaseType of a `final_super` class
-			// with no super type, ErrSemantic_MissingAttribute of a class over a `final_super_base` type
+			if (ClassKind == EClassDefinitionKind::Class)
+			{
+				MakePart([this, &SuperTypes] { return CheckFinalSuperAttribute(SuperTypes); });
+			}
 
 			if (MacroCall.Clauses().Num() > 1)
 			{
@@ -1382,6 +1737,7 @@ struct FClassSuperTypesCheck : FCheckParts
 				MakePart([this, &SuperClass] { return RequireConstructorAccessible(SuperClass, "class"); });
 				MakePart([this, &SuperClass] { return CheckFinalSuperClass(SuperClass); });
 				MakePart([this, &SuperClass] { return CheckNativeSuperClass(SuperClass); });
+				MakePart([this, &SuperClass] { return CheckPersistableSuperClass(SuperClass); });
 
 				// "The class must have at least the same effects as its super-class."
 				MakePart([this, &SuperClass] { return RequireSuperTypeEffects(SuperClass, "class's super-class", "this class's effect declaration"); });
@@ -1409,6 +1765,42 @@ bool GetConstructorInaccessibleMessage(IQueryContext& Context, const TQueryHandl
 	}
 	OutMessage = uLang::CUTF8String("Invalid access of %s %s constructor `%s` from %s `%s`.", GetLevelCode(Level).AsCString(), Kind, QualifiedName.AsCString(), ScopeKind, ScopePath.AsCString());
 	return true;
+}
+
+bool IsParametricClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, bool& bOutParametric)
+{
+	bOutParametric = false;
+	if (Class.Get()->Kind != EDeclarationKind::Function)
+	{
+		return true;
+	}
+	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Class).Get();
+	if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+	{
+		// TODO: the type variables of a function whose signature is not handled (IsParametric, ParametricNominalType.h:46)
+		return false;
+	}
+
+	// No class of a function, or of one with no type variable, is parametric
+	bOutParametric = Signature.bParametricTypeScope && Signature.Params.Num() > 0;
+	return true;
+}
+
+bool IsDirectMemberOfParametricClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Member, bool& bOutParametric)
+{
+	bOutParametric = false;
+	const FScope& Scope = *Member.Scope.Get();
+	return Scope.Kind != EScopeKind::Class || IsParametricClass(Context, Project, Scope.Type, bOutParametric);
+}
+
+bool GetSuperClassName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& SuperClass, uLang::CUTF8String& OutName)
+{
+	if (IsBuiltIn(*SuperClass.Get()))
+	{
+		OutName = SuperClass.Get()->BuiltIn.Get()->Name;
+		return true;
+	}
+	return GetClassName(Context, Project, SuperClass, OutName);
 }
 
 bool HasImplementation(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FBuiltInTable& Table, const TQueryHandle<FDefinition>& Function, bool& bOutHasImplementation)
@@ -1447,12 +1839,6 @@ void ClassSuperTypesValidationQuery(IQueryContext& Context, TOutputHandle<FDefin
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	const VerseInc::CExprMacroCall* MacroCall = GetClassMacroCall(Context, *Class.Get(), ClassKind);
 	check(MacroCall != nullptr);
-	if (ClassKind == EClassDefinitionKind::Struct)
-	{
-		// A struct has no super type, and is never unique
-		OutHandle.Finalize(FDefinitionValidation());
-		return;
-	}
 
 	FClassSuperTypesCheck Check{{}, Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Class, *MacroCall, ClassKind, *Context.Execute(ClassSpecifiersQuery, Project, Class).Get()};
 	Check.Check();

@@ -1,0 +1,1139 @@
+# Asserts of the test scripts whose line the queries read as another line. The legacy runner reads the scripts as they are.
+# An entry is the four lines below. A line that is empty or starts with `#` is a comment, and belongs to the entry after it.
+#   # <phase, decided or order>: <a few words: what shows it>
+#   @ <script under VerseTestScriptCmd/Tests, with `/`>:<line, from 1>
+#   - <the line as the script has it, in full>
+#   + <the line the queries read, in full>
+# The new line changes the name of the assert and its clause in parentheses alone: what follows them is as in the old line.
+# phase: what the script expects comes from the phases of the legacy compiler. decided: a difference from the legacy compiler
+# that is decided. order: the same codes, in the order of their places. An entry never passes an assert the queries get wrong.
+
+# order: the codes by place
+@ Archetypes.versetest:175
+- assert_semantic_error(3577,3560){c:=class{X:int=0}; F():void=c{X:int}}
++ assert_semantic_error(3560,3577){c:=class{X:int=0}; F():void=c{X:int}}
+
+# order: the codes by place
+@ Archetypes.versetest:176
+- assert_semantic_error(3577,3560){c:=class{X:int=0}; F():void=c{X:float}}
++ assert_semantic_error(3560,3577){c:=class{X:int=0}; F():void=c{X:float}}
+
+# order: the codes by place
+@ Archetypes.versetest:177
+- assert_semantic_error(3577,3506){c:=class{X:int=0}; F():void=c{Y:float}}
++ assert_semantic_error(3506,3577){c:=class{X:int=0}; F():void=c{Y:float}}
+
+# order: the codes by place
+@ Archetypes.versetest:178
+- assert_semantic_error(3577,3560){c:=class{X:string="WOW"}; F():void=c{X:"WEE"}}
++ assert_semantic_error(3560,3577){c:=class{X:string="WOW"}; F():void=c{X:"WEE"}}
+
+# order: the codes by place
+@ Attributes/CustomClassVarAccessors.versetest:28
+- assert_semantic_error<depends_on_library>(3553, 3553, 3553, 3558, 3558, 3558) {
++ assert_semantic_error<depends_on_library>(3553, 3558, 3553, 3558, 3553, 3558) {
+
+# order: the codes by place
+@ Attributes/CustomClassVarAccessors.versetest:68
+- assert_semantic_error<depends_on_library>(3671, 3671, 3558, 3558) {
++ assert_semantic_error<depends_on_library>(3671, 3558, 3671, 3558) {
+
+# order: the codes by place
+@ Attributes/CustomClassVarAccessors.versetest:81
+- assert_semantic_error<depends_on_library>(3671, 3671, 3558, 3558) {
++ assert_semantic_error<depends_on_library>(3671, 3558, 3671, 3558) {
+
+# order: the codes by place
+@ Attributes/CustomClassVarAccessors.versetest:97
+- assert_semantic_error<depends_on_library>(3671, 3671, 3671, 3671, 3558, 3558, 3558, 3558) {
++ assert_semantic_error<depends_on_library>(3558, 3671, 3558, 3671, 3558, 3671, 3558, 3671) {
+
+# order: the codes by place
+@ Attributes/CustomClassVarAccessors.versetest:133
+- assert_semantic_error<depends_on_library>(3671, 3671, 3558, 3558) {
++ assert_semantic_error<depends_on_library>(3558, 3671, 3558, 3671) {
+
+# order: the codes by place
+@ Attributes/deprecated.versetest:558
+- assert_semantic_error(3587, 3604):
++ assert_semantic_error(3604, 3587):
+
+# order: the codes by place
+@ Attributes/deprecated.versetest:596
+- assert_semantic_error(2009, 3593):
++ assert_semantic_error(3593, 2009):
+
+# order: the codes by place
+@ Attributes/deprecated_message_not_a_string.versetest:10
+- assert_semantic_error(2009, 3509):
++ assert_semantic_error(3509, 2009):
+
+# order: the codes by place
+@ Attributes/deprecated_message_not_a_string.versetest:16
+- assert_semantic_error(2009, 2009, 3509):
++ assert_semantic_error(3509, 2009, 2009):
+
+# order: the codes by place
+@ Attributes/InvalidAttributeLocations.versetest:9
+- assert_semantic_error(3604,3558){ F():void=external   <computes> {} }
++ assert_semantic_error(3558,3604){ F():void=external   <computes> {} }
+
+# order: the codes by place
+@ Attributes/InvalidAttributeLocations.versetest:36
+- assert_semantic_error(3604,3506,3617,3512){ F():void=(case(0) {X=>0}<computes> ) } 
++ assert_semantic_error(3512,3604,3506,3617){ F():void=(case(0) {X=>0}<computes> ) } 
+
+# order: the codes by place
+@ Attributes/InvalidAttributeLocations.versetest:39
+- assert_semantic_error(3604,3558){ F():void=(external{}<computes> ) } 
++ assert_semantic_error(3558,3604){ F():void=(external{}<computes> ) } 
+
+# order: the codes by place
+@ Attributes/override.versetest:90
+- assert_semantic_error(3602,3532):
++ assert_semantic_error(3532,3602):
+
+# order: the codes by place
+@ Attributes/override.versetest:99
+- assert_semantic_error(3602,3532):
++ assert_semantic_error(3532,3602):
+
+# order: the codes by place
+@ Attributes/scoped.versetest:268
+- assert_semantic_error(3502, 3502, 3594):
++ assert_semantic_error(3594, 3502, 3502):
+
+# order: the codes by place
+@ Attributes/scoped.versetest:394
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ Attributes/ScopedAccessLevelAsValue.versetest:9
+- assert_semantic_error(3670, 3509):
++ assert_semantic_error(3509, 3670):
+
+# order: the codes by place
+@ Attributes/ScopedAccessLevelAsValue.versetest:15
+- assert_semantic_error(3670, 3509):
++ assert_semantic_error(3509, 3670):
+
+# order: the codes by place
+@ Bugs/2020-08-11-TypeSpecVsComparePrecedence.versetest:4
+- assert_semantic_error(3549, 3591):
++ assert_semantic_error(3591, 3549):
+
+# order: the codes by place
+@ Bugs/2022-12-08-LocalParametricFunction.versetest:4
+- assert_semantic_error<depends_on_library>(3518, 3518, 3624, 3588, 3509, 3588, 3502, 3509, 3588, 3503, 3506, 3509, 3506, 3509, 3506, 3506, 3510, 3532, 3532):
++ assert_semantic_error<depends_on_library>(3532, 3510, 3518, 3518, 3503, 3509, 3588, 3588, 3502, 3532, 3624, 3509, 3588, 3506, 3509, 3506, 3509, 3506, 3506):
+
+# order: the codes by place
+@ Bugs/2023-01-17-FunctionReturnTypeReferencesSelf.versetest:6
+- assert_semantic_error(3560, 3549, 3512, 3509, 3598){F():F<1={}}
++ assert_semantic_error(3598, 3509, 3512, 3549, 3560){F():F<1={}}
+
+# order: the codes by place
+@ Bugs/2023-01-17-FunctionReturnTypeReferencesSelf.versetest:9
+- assert_semantic_error(3560, 3549, 3502, 3598){F():1<F={}}
++ assert_semantic_error(3598, 3502, 3549, 3560){F():1<F={}}
+
+# order: the codes by place
+@ Bugs/2023-01-17-PointerDereferenceInType.versetest:5
+- assert_semantic_error(3621, 3502, 3598){A[]:A^}
++ assert_semantic_error(3598, 3621, 3502){A[]:A^}
+
+# order: the codes by place
+@ Bugs/2023-01-18-ClosedWorldFunctionBodyReferencesItself.versetest:4
+- assert_semantic_error(3542, 3502):
++ assert_semantic_error(3502, 3542):
+
+# order: the codes by place
+@ Bugs/2023-01-18-ClosedWorldFunctionBodyReferencesItself.versetest:7
+- assert_semantic_error(3542, 3502):
++ assert_semantic_error(3502, 3542):
+
+# order: the codes by place
+@ Bugs/2023-01-18-DefinitionAsMacroName.versetest:4
+- assert_semantic_error(3601, 3601, 3545):
++ assert_semantic_error(3601, 3545, 3601):
+
+# order: the codes by place
+@ Bugs/2023-01-18-FunctionParameterWithoutDomain.versetest:4
+- assert_semantic_error(3625, 3540, 3542):
++ assert_semantic_error(3542, 3540, 3625):
+
+# order: the codes by place
+@ Bugs/2023-01-18-FunctionParameterWithoutDomain.versetest:7
+- assert_semantic_error(3625, 3540):
++ assert_semantic_error(3540, 3625):
+
+# order: the codes by place
+@ Bugs/2023-01-18-FunctionParameterWithoutDomain.versetest:10
+- assert_semantic_error(3625, 3540, 3542, 3552):
++ assert_semantic_error(3542, 3540, 3625, 3552):
+
+# order: the codes by place
+@ Bugs/2023-01-18-VarTypeReferencesItself.versetest:12
+- assert_semantic_error(3560, 3549, 3512, 3509, 3601):
++ assert_semantic_error(3601, 3509, 3512, 3549, 3560):
+
+# order: the codes by place
+@ Bugs/2023-01-18-VarTypeReferencesItself.versetest:16
+- assert_semantic_error(3560, 3549, 3502, 3601):
++ assert_semantic_error(3601, 3549, 3560, 3502):
+
+# order: the codes by place
+@ Bugs/2023-01-19-ControlKeywordAsPrefixOrPostfixOperand.versetest:5
+- assert_semantic_error(3534, 2000){F():void=?(return) }
++ assert_semantic_error(2000, 3534){F():void=?(return) }
+
+# order: the codes by place
+@ Bugs/2023-01-19-ControlKeywordAsPrefixOrPostfixOperand.versetest:7
+- assert_semantic_error(3516, 2000){F():void= (return)^}
++ assert_semantic_error(2000, 3516){F():void= (return)^}
+
+# order: the codes by place
+@ Bugs/2023-02-03-ExponentialTimeRecursionCheck.versetest:4
+- assert_semantic_error(3506, 3601):
++ assert_semantic_error(3601, 3506):
+
+# order: the codes by place
+@ Bugs/2023-02-07-InvalidClassInstantiationClauseContainingDataDefinition.versetest:4
+- assert_semantic_error(3552, 3600, 3600):
++ assert_semantic_error(3600, 3600, 3552):
+
+# order: the codes by place
+@ Bugs/2023-02-07-InvalidClassInstantiationClauseContainingDataDefinition.versetest:8
+- assert_semantic_error(3552, 3600, 3600):
++ assert_semantic_error(3600, 3600, 3552):
+
+# order: the codes by place
+@ Bugs/2023-02-07-InvalidClassInstantiationClauseContainingDataDefinition.versetest:12
+- assert_semantic_error(3582, 3552, 3600, 3600):
++ assert_semantic_error(3600, 3600, 3552, 3582):
+
+# order: the codes by place
+@ Bugs/2023-02-22-NullDereferenceInResolveIdentifier.versetest:4
+- assert_semantic_error(3601, 3601, 3502, 3547, 3502):
++ assert_semantic_error(3601, 3502, 3502, 3601, 3547):
+
+# order: the codes by place
+@ Bugs/2026-11-12-ElidedReturnTypeBlock.versetest:10
+- assert_semantic_error(3502, 3542){ F(X:int) := block{X} }
++ assert_semantic_error(3542, 3502){ F(X:int) := block{X} }
+
+# order: the codes by place
+@ Bugs/2026-11-12-ElidedReturnTypeBlock.versetest:11
+- assert_semantic_error(3502, 3542){ F(X:int) := {X} }
++ assert_semantic_error(3542, 3502){ F(X:int) := {X} }
+
+# order: the codes by place
+@ Bugs/2026-11-12-ElidedReturnTypeBlock.versetest:12
+- assert_semantic_error(3502, 3542){ F(X:int) := (X) }
++ assert_semantic_error(3542, 3502){ F(X:int) := (X) }
+
+# order: the codes by place
+@ Bugs/ArchetypeArgumentWithoutName.versetest:6
+- assert_semantic_error(3601, 3547, 3546){ @deprecated{:()}F:() }
++ assert_semantic_error(3601, 3546, 3547){ @deprecated{:()}F:() }
+
+# order: the codes by place
+@ Bugs/ArchetypeArgumentWithoutName.versetest:7
+- assert_semantic_error(3601, 3547, 3546){ @deprecated{:int}F:() }
++ assert_semantic_error(3601, 3546, 3547){ @deprecated{:int}F:() }
+
+# order: the codes by place
+@ Bugs/AttributeControlScopeDefinitions.versetest:6
+- assert_semantic_error(3513, 9005){ @attribscope_data Attr := class<computes>(attribute) { V<public>:int }; C := class { @Attr{V:=if(Z:=1){Z}else{0}} X:int } }
++ assert_semantic_error(9005, 3513){ @attribscope_data Attr := class<computes>(attribute) { V<public>:int }; C := class { @Attr{V:=if(Z:=1){Z}else{0}} X:int } }
+
+# order: the codes by place
+@ Bugs/AttributeValueDataDefinitionWithoutValue.versetest:7
+- assert_semantic_error(3601, 3506, 9005){ Reason:string; @deprecated{Message:=Reason}using{l} }
++ assert_semantic_error(3601, 9005, 3506){ Reason:string; @deprecated{Message:=Reason}using{l} }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:10
+- assert_semantic_error(3509, 3512, 3617, 3512){ e := enum{A, B, C}; F(X:e):int = case(X){ e.A => 3; (e.B = 6 > e.C) => 9 } }
++ assert_semantic_error(3512, 3617, 3512, 3509){ e := enum{A, B, C}; F(X:e):int = case(X){ e.A => 3; (e.B = 6 > e.C) => 9 } }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:11
+- assert_semantic_error(3512, 3617){ e := enum{A, B}; F(X:e):int = case(X){ e.A => 1; (e.B = e.A) => 2; _ => 3 } }
++ assert_semantic_error(3617, 3512){ e := enum{A, B}; F(X:e):int = case(X){ e.A => 1; (e.B = e.A) => 2; _ => 3 } }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:25
+- assert_semantic_error(3512, 3617){ F(X:int):int = case(X){ (1 = 1) => 1; _ => 2 } }
++ assert_semantic_error(3617, 3512){ F(X:int):int = case(X){ (1 = 1) => 1; _ => 2 } }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:28
+- assert_semantic_error(3512, 3617){ F(X:string):int = case(X){ ("a" = "b") => 1; _ => 2 } }
++ assert_semantic_error(3617, 3512){ F(X:string):int = case(X){ ("a" = "b") => 1; _ => 2 } }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:30
+- assert_semantic_error(3512, 3617){ F(X:char):int = case(X){ ('a' = 'b') => 1; _ => 2 } }
++ assert_semantic_error(3617, 3512){ F(X:char):int = case(X){ ('a' = 'b') => 1; _ => 2 } }
+
+# order: the codes by place
+@ Bugs/CasePatternNotLiteral.versetest:33
+- assert_semantic_error(3512, 3617){ F(X:logic):int = case(X){ (true = false) => 1; _ => 2 } }
++ assert_semantic_error(3617, 3512){ F(X:logic):int = case(X){ (true = false) => 1; _ => 2 } }
+
+# order: the codes by place
+@ Bugs/FORT-555217-VeryLongIdentifier.versetest:6
+- assert_semantic_error(3655, 3655, 3506):
++ assert_semantic_error(3506, 3655, 3655):
+
+# order: the codes by place
+@ Bugs/FORT-555217-VeryLongIdentifier.versetest:12
+- assert_semantic_error(3655, 3506):
++ assert_semantic_error(3506, 3655):
+
+# order: the codes by place
+@ Bugs/FORT-582128-PathLiteralAsValue.versetest:15
+- assert_semantic_error(3502,3509){F():void={Test:=map{/path=>0}}}
++ assert_semantic_error(3509,3502){F():void={Test:=map{/path=>0}}}
+
+# order: the codes by place
+@ Bugs/FORT-713493-CaseTypeError.versetest:5
+- assert_semantic_error(3502, 3598):
++ assert_semantic_error(3598, 3502):
+
+# order: the codes by place
+@ Bugs/LocalUsingBeforeTypeIsKnown.versetest:6
+- assert_semantic_error(3502, 3512){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}; int}):void = {} }
++ assert_semantic_error(3512, 3502){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}; int}):void = {} }
+
+# order: the codes by place
+@ Bugs/LocalUsingBeforeTypeIsKnown.versetest:7
+- assert_semantic_error(3502, 3547, 3512){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}}):void = {} }
++ assert_semantic_error(3547, 3512, 3502){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}}):void = {} }
+
+# order: the codes by place
+@ Bugs/LocalUsingBeforeTypeIsKnown.versetest:8
+- assert_semantic_error(3502, 3506, 3512){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}; X; int}):void = {} }
++ assert_semantic_error(3512, 3502, 3506){ s := struct{ X:int = 0 }; F(Y:block{V := s{}; using{V}; X; int}):void = {} }
+
+# order: the codes by place
+@ Bugs/QualifierWithoutNominalType.versetest:12
+- assert_semantic_error(3612, 3598){ F():void; (F:)X:int = 0 }
++ assert_semantic_error(3598, 3612){ F():void; (F:)X:int = 0 }
+
+# order: the codes by place
+@ Bugs/SOL-2577-ConstructorOverloadAmbiguity.versetest:4
+- assert_semantic_error(3588, 3532, 3588):
++ assert_semantic_error(3532, 3588, 3588):
+
+# order: the codes by place
+@ Bugs/SOL-2620-AssignmentWithoutElement.versetest:10
+- assert_semantic_error(3560, 3549):
++ assert_semantic_error(3549, 3560):
+
+# order: the codes by place
+@ Bugs/SOL-2620-AssignmentWithoutElement.versetest:14
+- assert_semantic_error(3560, 3549):
++ assert_semantic_error(3549, 3560):
+
+# order: the codes by place
+@ Bugs/SOL-3104-IncorrectFunctionQualificationCrashCompiler.versetest:31
+- assert_semantic_error(3506, 3506, 3506, 3506, 3612, 3523, 3523, 3588, 3532, 3532):
++ assert_semantic_error(3506, 3506, 3523, 3506, 3523, 3532, 3506, 3532, 3612, 3588):
+
+# order: the codes by place
+@ Bugs/SOL-3250-AssertionFailureWhenOverridingTheSameFunctionTwice.versetest:30
+- assert_semantic_error(3602, 3523, 3532, 3532):
++ assert_semantic_error(3532, 3523, 3532, 3602):
+
+# order: the codes by place
+@ Bugs/SOL-3250-AssertionFailureWhenOverridingTheSameFunctionTwice.versetest:37
+- assert_semantic_error(3602, 3532):
++ assert_semantic_error(3532, 3602):
+
+# decided: a ring of classes is reported on each class
+@ Bugs/SOL-3422-CyclicInterfacesAndClasses.versetest:4
+- assert_semantic_error(3557, 3523):
++ assert_semantic_error(3557, 3557, 3523):
+
+# decided: a ring of classes is reported on each class
+@ Bugs/SOL-3422-CyclicInterfacesAndClasses.versetest:12
+- assert_semantic_error(3557, 3523):
++ assert_semantic_error(3557, 3557, 3523):
+
+# decided: a ring of classes is reported on each class
+@ Bugs/SOL-3422-CyclicInterfacesAndClasses.versetest:21
+- assert_semantic_error(3557, 3523):
++ assert_semantic_error(3557, 3557, 3523):
+
+# decided: a ring of classes is reported on each class
+@ Bugs/SOL-3422-CyclicInterfacesAndClasses.versetest:33
+- assert_semantic_error(3557, 3523):
++ assert_semantic_error(3557, 3557, 3523):
+
+# order: the codes by place
+@ Bugs/SOL-3563-DontStackOverflowOnCyclicInterfaces.versetest:16
+- assert_semantic_error(3509, 3557, 3557):
++ assert_semantic_error(3557, 3557, 3509):
+
+# order: the codes by place
+@ Bugs/SOL-3729-UnidentifiedIdentInCaseCondition.versetest:7
+- assert_semantic_error(3506, 3512):
++ assert_semantic_error(3512, 3506):
+
+# order: the codes by place
+@ Bugs/SOL-3825-IsComparableShouldHandleCycles.versetest:4
+- assert_semantic_error(3601, 3560, 3549, 3512, 3552, 3512):
++ assert_semantic_error(3601, 3512, 3549, 3552, 3560, 3512):
+
+# order: the codes by place
+@ Bugs/SOL-4171-CallStackOverflow.versetest:6
+- assert_semantic_error(3542, 3502):
++ assert_semantic_error(3502, 3542):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:5
+- assert_semantic_error(3658, 2000):
++ assert_semantic_error(2000, 3658):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:52
+- assert_semantic_error(3658, 2000):
++ assert_semantic_error(2000, 3658):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:61
+- assert_semantic_error(3658, 2000):
++ assert_semantic_error(2000, 3658):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:69
+- assert_semantic_error(3512, 3658, 2000):
++ assert_semantic_error(2000, 3512, 3658):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:75
+- assert_semantic_error(3658, 3512, 2000):
++ assert_semantic_error(3658, 2000, 3512):
+
+# order: the codes by place
+@ Bugs/SOL-4199-BreakFromIf.versetest:88
+- assert_semantic_error(3535, 2000):
++ assert_semantic_error(2000, 3535):
+
+# order: the codes by place
+@ Bugs/SOL-4208-OverrideWithVar.versetest:4
+- assert_semantic_error(3602, 3600, 3588, 3532):
++ assert_semantic_error(3532, 3602, 3600, 3588):
+
+# order: the codes by place
+@ Bugs/SOL-4357-TypeType.versetest:4
+- assert_semantic_error(3512, 3512, 3512, 3512, 3509, 3509, 3509, 3509):
++ assert_semantic_error(3512, 3509, 3512, 3509, 3512, 3509, 3512, 3509):
+
+# order: the codes by place
+@ Bugs/SOL-7459-OverridingAnInterfaceVariableWithANativeVariableIsNotSupported.versetest:36
+- assert_semantic_error(3609, 3609, 3532, 3532):
++ assert_semantic_error(3532, 3609, 3532, 3609):
+
+# order: the codes by place
+@ Bugs/SOL-7459-OverridingAnInterfaceVariableWithANativeVariableIsNotSupported.versetest:47
+- assert_semantic_error(3609, 3532):
++ assert_semantic_error(3532, 3609):
+
+# order: the codes by place
+@ Bugs/SOL-7475-dynamic-casting-through-CTypeVariable.versetest:19
+- assert_semantic_error<depends_on_library>(3552, 3509):
++ assert_semantic_error<depends_on_library>(3509, 3552):
+
+# order: the codes by place
+@ Bugs/SOL-7523-NoEnsureAfterGlitchForIncorrectDynamicCast.versetest:6
+- assert_semantic_error(3502, 3509):
++ assert_semantic_error(3509, 3502):
+
+# order: the codes by place
+@ Bugs/SOL-7778_EnumeratorsAliasingReservedWords.versetest:34
+- assert_semantic_error(3514, 3514, 3532, 3532):
++ assert_semantic_error(3514, 3532, 3514, 3532):
+
+# order: the codes by place
+@ Bugs/SpecifierDefinitionModuleRefCount.versetest:6
+- assert_semantic_error(3547, 3553){ M<(A:int)>:=0 }
++ assert_semantic_error(3553, 3547){ M<(A:int)>:=0 }
+
+# order: the codes by place
+@ Bugs/SpecifierDefinitionModuleRefCount.versetest:9
+- assert_semantic_error(3101, 3540, 3553, 3553){ (A:int, B:int).Method<tuple(A:int, B:int)>(computes):int=42 }
++ assert_semantic_error(3101, 3553, 3553, 3540){ (A:int, B:int).Method<tuple(A:int, B:int)>(computes):int=42 }
+
+# order: the codes by place
+@ Bugs/SpecifierDefinitionModuleRefCount.versetest:22
+- assert_semantic_error(3553, 3502, 9005){ @attribscope_data Attr := class<computes>(attribute) { V<public>:type }; C := class { @Attr{V:=type{X:int where X > 0}} X:int } }
++ assert_semantic_error(9005, 3502, 3553){ @attribscope_data Attr := class<computes>(attribute) { V<public>:type }; C := class { @Attr{V:=type{X:int where X > 0}} X:int } }
+
+# order: the codes by place
+@ Bugs/SpecifierDefinitionModuleRefCount.versetest:23
+- assert_semantic_error(3553, 9005){ @attribscope_data Attr := class<computes>(attribute) { V<public>:type }; C := class { @Attr{V:=type{_(:int):int}} X:int } }
++ assert_semantic_error(9005, 3553){ @attribscope_data Attr := class<computes>(attribute) { V<public>:type }; C := class { @Attr{V:=type{_(:int):int}} X:int } }
+
+# order: the codes by place
+@ Bugs/SpecifierDefinitionModuleRefCount.versetest:24
+- assert_semantic_error(3553, 3502){ @attribscope_data Attr(t:type) := class<computes>(attribute) { }; C := class { @Attr(type{X:int where X > 0}){} X:int } }
++ assert_semantic_error(3502, 3553){ @attribscope_data Attr(t:type) := class<computes>(attribute) { }; C := class { @Attr(type{X:int where X > 0}){} X:int } }
+
+# order: the codes by place
+@ Bugs/UsingMacroNameIsDefinition.versetest:8
+- assert_semantic_error(3545, 3669){ F():void = { using{(I:=()){}} } }
++ assert_semantic_error(3669, 3545){ F():void = { using{(I:=()){}} } }
+
+# order: the codes by place
+@ Bugs/VMFilterMacroOutsideList.versetest:9
+- assert_semantic_error(3560, 3549){ F():void = (:verse_vm_only{}) }
++ assert_semantic_error(3549, 3560){ F():void = (:verse_vm_only{}) }
+
+# order: the codes by place
+@ Classes/AccessSpecifiers.versetest:468
+- assert_semantic_error(3593, 3591):
++ assert_semantic_error(3591, 3593):
+
+# order: the codes by place
+@ Classes/Class.versetest:21
+- assert_semantic_error(3585, 3591){ C := class { f():void, f() } }
++ assert_semantic_error(3591, 3585){ C := class { f():void, f() } }
+
+# order: the codes by place
+@ Classes/Constructor.versetest:135
+- assert_semantic_error(3542, 3596, 3512):
++ assert_semantic_error(3596, 3542, 3512):
+
+# order: the codes by place
+@ Classes/Constructor.versetest:682
+- assert_semantic_error(3588, 3532, 3588):
++ assert_semantic_error(3532, 3588, 3588):
+
+# order: the codes by place
+@ Classes/FieldInitializerAssignment.versetest:13
+- assert_semantic_error(3502, 3582, 3512):
++ assert_semantic_error(3512, 3582, 3502):
+
+# order: the codes by place
+@ Classes/QualifiedMethodInheritance.versetest:163
+- assert_semantic_error(3612,3591,3523):
++ assert_semantic_error(3591,3523,3612):
+
+# order: the codes by place
+@ Classes/QualifiedMethodInheritance.versetest:170
+- assert_semantic_error(3612,3523):
++ assert_semantic_error(3523,3612):
+
+# order: the codes by place
+@ Classes/QualifiedMethodInheritance.versetest:178
+- assert_semantic_error(3612,3523):
++ assert_semantic_error(3523,3612):
+
+# order: the codes by place
+@ Classes/QualifiedMethodInheritance.versetest:200
+- assert_semantic_error(3532, 3523, 3532):
++ assert_semantic_error(3523, 3532, 3532):
+
+# decided: a ring of classes is reported on each class
+@ Classes/SelfInheritance.versetest:5
+- assert_semantic_error(3557){A := class(B) {}; B := class(A) {}}
++ assert_semantic_error(3557, 3557){A := class(B) {}; B := class(A) {}}
+
+# decided: a ring of classes is reported on each class
+@ Classes/SelfInheritance.versetest:6
+- assert_semantic_error(3557){Z := class(X) {}; X := class(Y) {}; Y := class(X) {}}
++ assert_semantic_error(3557, 3557){Z := class(X) {}; X := class(Y) {}; Y := class(X) {}}
+
+# order: the codes by place
+@ ClassifiableSubset.versetest:64
+- assert_semantic_error<depends_on_library>(3593, 3569):
++ assert_semantic_error<depends_on_library>(3569, 3593):
+
+# order: the codes by place
+@ ClassifiableSubset.versetest:79
+- assert_semantic_error<depends_on_library>(3593, 3569):
++ assert_semantic_error<depends_on_library>(3569, 3593):
+
+# order: the codes by place
+@ ClassifiableSubset.versetest:93
+- assert_semantic_error<depends_on_library>(3593, 3569):
++ assert_semantic_error<depends_on_library>(3569, 3593):
+
+# order: the codes by place
+@ CoercedOverrides.versetest:6
+- assert_semantic_error(3609, 3523, 3591, 3591, 3532):
++ assert_semantic_error(3591, 3591, 3523, 3532, 3609):
+
+# order: the codes by place
+@ CoercedOverrides.versetest:16
+- assert_semantic_error(3532, 3591, 3532):
++ assert_semantic_error(3591, 3532, 3532):
+
+# order: the codes by place
+@ CompatibilityConstraints.versetest:253
+- assert_semantic_error(3648,3645):
++ assert_semantic_error(3645,3648):
+
+# order: the codes by place
+@ CompatibilityConstraints.versetest:257
+- assert_semantic_error(3648,3645):
++ assert_semantic_error(3645,3648):
+
+# order: the codes by place
+@ CompatibilityConstraints.versetest:887
+- assert_semantic_error(3643, 3645):
++ assert_semantic_error(3645, 3643):
+
+# order: the codes by place
+@ CompatibilityConstraints.versetest:1905
+- assert_semantic_error(3643, 2005):
++ assert_semantic_error(2005, 3643):
+
+# order: the codes by place
+@ CompatibilityConstraints.versetest:2692
+- assert_semantic_error(3709, 3648):
++ assert_semantic_error(3648, 3709):
+
+# order: the codes by place
+@ DefaultNamed.versetest:16
+- assert_semantic_error(3629, 3532):
++ assert_semantic_error(3532, 3629):
+
+# order: the codes by place
+@ DefaultNamed.versetest:69
+- assert_semantic_error(3506, 3509):
++ assert_semantic_error(3509, 3506):
+
+# order: the codes by place
+@ DefaultNamed.versetest:74
+- assert_semantic_error(3506, 3509):
++ assert_semantic_error(3509, 3506):
+
+# order: the codes by place
+@ DefaultNamed.versetest:79
+- assert_semantic_error(3506, 3509):
++ assert_semantic_error(3509, 3506):
+
+# order: the codes by place
+@ DefaultNamed.versetest:84
+- assert_semantic_error(3506, 3509):
++ assert_semantic_error(3509, 3506):
+
+# order: the codes by place
+@ DefaultNamed.versetest:123
+- assert_semantic_error(3629, 3509):
++ assert_semantic_error(3509, 3629):
+
+# order: the codes by place
+@ DefaultNamed.versetest:133
+- assert_semantic_error(3628, 3509):
++ assert_semantic_error(3509, 3628):
+
+# order: the codes by place
+@ DefaultNamed.versetest:138
+- assert_semantic_error(3628, 3509):
++ assert_semantic_error(3509, 3628):
+
+# order: the codes by place
+@ Enum.versetest:16
+- assert_semantic_error(3681, 3681, 3604) { E:=enum<open><open><closed><closed>{A, B, C} }
++ assert_semantic_error(3604, 3681, 3681) { E:=enum<open><open><closed><closed>{A, B, C} }
+
+# order: the codes by place
+@ Enum.versetest:407
+- assert_semantic_error(3616, 3512):
++ assert_semantic_error(3512, 3616):
+
+# order: the codes by place
+@ Enum.versetest:427
+- assert_semantic_error(3616, 3512):
++ assert_semantic_error(3512, 3616):
+
+# order: the codes by place
+@ Enum.versetest:457
+- assert_semantic_error(3616, 3512):
++ assert_semantic_error(3512, 3616):
+
+# order: the codes by place
+@ Enum.versetest:487
+- assert_semantic_error(3616, 3512):
++ assert_semantic_error(3512, 3616):
+
+# order: the codes by place
+@ Enum.versetest:575
+- assert_semantic_error(3616, 3512):
++ assert_semantic_error(3512, 3616):
+
+# order: the codes by place
+@ Features/DefaultValueAssignment.versetest:304
+- assert_semantic_error(3502,3582):
++ assert_semantic_error(3582,3502):
+
+# order: the codes by place
+@ FlowControl/Break.versetest:180
+- assert_semantic_error(3658, 3513):
++ assert_semantic_error(3513, 3658):
+
+# order: the codes by place
+@ FlowControl/Case.versetest:37
+- assert_semantic_error(3506, 3620, 3506, 3617, 3512):
++ assert_semantic_error(3512, 3506, 3506, 3617, 3620):
+
+# order: the codes by place
+@ FlowControl/Case.versetest:61
+- assert_semantic_error(3620, 3506, 3617):
++ assert_semantic_error(3506, 3617, 3620):
+
+# order: the codes by place
+@ FlowControl/Case.versetest:68
+- assert_semantic_error(3611, 3506, 3617):
++ assert_semantic_error(3611, 3617, 3506):
+
+# order: the codes by place
+@ FlowControl/Case.versetest:189
+- assert_semantic_error(3618, 3512):
++ assert_semantic_error(3512, 3618):
+
+# order: the codes by place
+@ FlowControl/Case.versetest:215
+- assert_semantic_error(3617, 3618, 3618):
++ assert_semantic_error(3618, 3617, 3618):
+
+# order: the codes by place
+@ FlowControl/for.versetest:144
+- assert_semantic_error(3560, 3549, 3524): # This syntax should make it possible to iterate over an empty array.
++ assert_semantic_error(3524, 3549, 3560): # This syntax should make it possible to iterate over an empty array.
+
+# order: the codes by place
+@ FlowControl/for.versetest:269
+- assert_semantic_error(3552, 3524):
++ assert_semantic_error(3524, 3552):
+
+# order: the codes by place
+@ FlowControl/for.versetest:278
+- assert_semantic_error(3501, 3524):
++ assert_semantic_error(3524, 3501):
+
+# order: the codes by place
+@ FlowControl/for.versetest:293
+- assert_semantic_error(3588, 3532):  # Redefine X
++ assert_semantic_error(3532, 3588):  # Redefine X
+
+# order: the codes by place
+@ FlowControl/for.versetest:296
+- assert_semantic_error(3588, 3532): # Redefine X as range
++ assert_semantic_error(3532, 3588): # Redefine X as range
+
+# order: the codes by place
+@ FlowControl/for.versetest:299
+- assert_semantic_error(3588, 3532): # Redefine X as array
++ assert_semantic_error(3532, 3588): # Redefine X as array
+
+# order: the codes by place
+@ FlowControl/for.versetest:328
+- assert_semantic_error(3549, 3524, 3506){ F():void=for(X->Y:=array{0}){X} }
++ assert_semantic_error(3524, 3549, 3506){ F():void=for(X->Y:=array{0}){X} }
+
+# order: the codes by place
+@ FlowControl/for.versetest:330
+- assert_semantic_error(3549, 3524, 3506){ F():void=for(X->Y:int=0){X} }
++ assert_semantic_error(3524, 3549, 3506){ F():void=for(X->Y:int=0){X} }
+
+# order: the codes by place
+@ FlowControl/IfDecidesErrors.versetest:5
+- assert_semantic_error(3506, 3513):
++ assert_semantic_error(3513, 3506):
+
+# order: the codes by place
+@ FlowControl/IfDecidesErrors.versetest:12
+- assert_semantic_error(3506, 3513):
++ assert_semantic_error(3513, 3506):
+
+# order: the codes by place
+@ FlowControl/Reachability.versetest:13
+- assert_semantic_error(3535,2000){ F():int={if(return 0=1) {0       } else {1       }; 1+2} } # Explicit return out of a failure context is not allowed
++ assert_semantic_error(2000,3535){ F():int={if(return 0=1) {0       } else {1       }; 1+2} } # Explicit return out of a failure context is not allowed
+
+# order: the codes by place
+@ FlowControl/Reachability.versetest:14
+- assert_semantic_error(3535,2000){ F():int={if(return 0=1) {0       } else {return 1}; 1+2} } # Explicit return out of a failure context is not allowed
++ assert_semantic_error(2000,3535){ F():int={if(return 0=1) {0       } else {return 1}; 1+2} } # Explicit return out of a failure context is not allowed
+
+# order: the codes by place
+@ FlowControl/Reachability.versetest:15
+- assert_semantic_error(3535,2000){ F():int={if(return 0=1) {return 0} else {1       }; 1+2} } # Explicit return out of a failure context is not allowed
++ assert_semantic_error(2000,3535){ F():int={if(return 0=1) {return 0} else {1       }; 1+2} } # Explicit return out of a failure context is not allowed
+
+# order: the codes by place
+@ FlowControl/Reachability.versetest:16
+- assert_semantic_error(3535,2000){ F():int={if(return 0=1) {return 0} else {return 1}; 1+2} } # Explicit return out of a failure context is not allowed
++ assert_semantic_error(2000,3535){ F():int={if(return 0=1) {return 0} else {return 1}; 1+2} } # Explicit return out of a failure context is not allowed
+
+# order: the codes by place
+@ Function.versetest:36
+- assert_semantic_error(3588,3532){f():void={a:int=0;for(a:=0..0){a}}}
++ assert_semantic_error(3532,3588){f():void={a:int=0;for(a:=0..0){a}}}
+
+# order: the codes by place
+@ Function/ConcurrencyAsParameterType.versetest:15
+- assert_semantic_error(3512, 3512, 3512, 3547):
++ assert_semantic_error(3512, 3547, 3512, 3512):
+
+# order: the codes by place
+@ Function/ConcurrencyAsParameterType.versetest:19
+- assert_semantic_error(3512, 3512, 3512, 3547):
++ assert_semantic_error(3512, 3547, 3512, 3512):
+
+# order: the codes by place
+@ Function/ConcurrencyAsParameterType.versetest:23
+- assert_semantic_error(3512, 3512, 3512, 3547):
++ assert_semantic_error(3512, 3547, 3512, 3512):
+
+# order: the codes by place
+@ Function/ConcurrencyAsParameterType.versetest:27
+- assert_semantic_error(3512, 3512, 3547):
++ assert_semantic_error(3512, 3547, 3512):
+
+# order: the codes by place
+@ Function/ConcurrencyAsParameterType.versetest:31
+- assert_semantic_error(3567, 3547):
++ assert_semantic_error(3547, 3567):
+
+# order: the codes by place
+@ FunctionAsType.versetest:21
+- assert_semantic_error(3552, 3512):
++ assert_semantic_error(3512, 3552):
+
+# order: the codes by place
+@ FunctionAsType.versetest:56
+- assert_semantic_error(3552, 3512):
++ assert_semantic_error(3512, 3552):
+
+# order: the codes by place
+@ generators.versetest:427
+- assert_semantic_error(2015, 3547, 3510):
++ assert_semantic_error(2015, 3510, 3547):
+
+# decided: a ring of classes is reported on each class
+@ Interface.versetest:30
+- assert_semantic_error(3557){ T1 := interface(T2) {}; T2 := interface(T1) {} }
++ assert_semantic_error(3557, 3557){ T1 := interface(T2) {}; T2 := interface(T1) {} }
+
+# order: the codes by place
+@ Interface.versetest:215
+- assert_semantic_error(3532, 3591, 3532):
++ assert_semantic_error(3591, 3532, 3532):
+
+# order: the codes by place
+@ Interface.versetest:349
+- assert_semantic_error(3593, 3591):
++ assert_semantic_error(3591, 3593):
+
+# order: the codes by place
+@ Localization.versetest:17
+- assert_semantic_error(3639, 3560, 3560):
++ assert_semantic_error(3560, 3639, 3560):
+
+# order: the codes by place
+@ Localization.versetest:45
+- assert_semantic_error(3639, 3560, 3560):
++ assert_semantic_error(3560, 3639, 3560):
+
+# order: the codes by place
+@ Localization.versetest:55
+- assert_semantic_error(3639, 3560, 3560):
++ assert_semantic_error(3560, 3639, 3560):
+
+# order: the codes by place
+@ Localization.versetest:106
+- assert_semantic_error(3638, 3560):
++ assert_semantic_error(3560, 3638):
+
+# order: the codes by place
+@ Localization.versetest:110
+- assert_semantic_error(3638, 3560):
++ assert_semantic_error(3560, 3638):
+
+# order: the codes by place
+@ MacroForms.versetest:22
+- assert_semantic_error(3560, 3549, 3524){ f(xs:[]int):void={  for(:xs){}  } }
++ assert_semantic_error(3524, 3549, 3560){ f(xs:[]int):void={  for(:xs){}  } }
+
+# order: the codes by place
+@ MacroForms/DictateClauseCount.versetest:13
+- assert_semantic_error(3559, 3544){ F():void = { dictate{}do{} } }
++ assert_semantic_error(3544, 3559){ F():void = { dictate{}do{} } }
+
+# order: the codes by place
+@ MacroForms/DictateClauseCount.versetest:14
+- assert_semantic_error(3559, 3544){ F():void = { dictate(1){} } }
++ assert_semantic_error(3544, 3559){ F():void = { dictate(1){} } }
+
+# order: the codes by place
+@ Modules/ModuleDefinitions.versetest:135
+- assert_semantic_error(3548, 3509){ C := class {} ; moduleFunc()<transacts><decides>:void={C[Self]} }
++ assert_semantic_error(3509, 3548){ C := class {} ; moduleFunc()<transacts><decides>:void={C[Self]} }
+
+# order: the codes by place
+@ Modules/QualifiedLocalQualifier.versetest:10
+- assert_semantic_error(3654, 3612):
++ assert_semantic_error(3612, 3654):
+
+# order: the codes by place
+@ Modules/Using.versetest:151
+- assert_semantic_error(3614, 3547, 3598):
++ assert_semantic_error(3614, 3598, 3547):
+
+# order: the codes by place
+@ Modules/Using2.versetest:62
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ NamesReservedForFuture.versetest:230
+- assert_semantic_error(3514, 3502):
++ assert_semantic_error(3502, 3514):
+
+# order: the codes by place
+@ NonParametricTypeArguments.versetest:13
+- assert_semantic_error(3699, 3547){ c := class{}; d := class(c(int)) {} }
++ assert_semantic_error(3547, 3699){ c := class{}; d := class(c(int)) {} }
+
+# order: the codes by place
+@ Operators/At.versetest:27
+- assert_semantic_error(3512, 3509, 3545):
++ assert_semantic_error(3512, 3545, 3509):
+
+# order: the codes by place
+@ Operators/Of.versetest:27
+- assert_semantic_error(3512, 3509, 3545):
++ assert_semantic_error(3512, 3545, 3509):
+
+# order: the codes by place
+@ Overloading.versetest:167
+- assert_semantic_error(3588,3532):
++ assert_semantic_error(3532,3588):
+
+# order: the codes by place
+@ Overloading.versetest:172
+- assert_semantic_error(3588, 3532, 3588, 3532, 3588, 3588, 3588): #overloading a class is not ok for now
++ assert_semantic_error(3532, 3588, 3588, 3532, 3588, 3588, 3588): #overloading a class is not ok for now
+
+# order: the codes by place
+@ Overloading.versetest:223
+- assert_semantic_error(3514, 3518, 3532):
++ assert_semantic_error(3514, 3532, 3518):
+
+# order: the codes by place
+@ Overloading.versetest:253
+- assert_semantic_error(3588, 3532, 3588):
++ assert_semantic_error(3532, 3588, 3588):
+
+# order: the codes by place
+@ ParametricFunctions.versetest:317
+- assert_semantic_error(3588, 3588, 3588, 3503, 3503, 3532):
++ assert_semantic_error(3503, 3503, 3588, 3588, 3532, 3588):
+
+# decided: a ring of super types is reported on each class, by the legacy compiler on the one it comes to first
+@ ParametricTypes.versetest:1228
+- assert_semantic_error(3509, 3590, 3509, 3509):
++ assert_semantic_error(3590, 3509, 3590, 3509, 3509):
+
+# order: the codes by place
+@ ParametricTypes.versetest:1236
+- assert_semantic_error(3509, 3590):
++ assert_semantic_error(3590, 3509):
+
+# decided: a ring of super types is reported on each class, by the legacy compiler on the one it comes to first
+@ ParametricTypes.versetest:1243
+- assert_semantic_error(3509, 3599, 3509):
++ assert_semantic_error(3599, 3509, 3599, 3509, 3509):
+
+# order: the codes by place
+@ ParametricTypes.versetest:1251
+- assert_semantic_error(3509, 3599):
++ assert_semantic_error(3599, 3509):
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:23
+- assert_semantic_error(3525, 3549){ C := class { (C,D,E:)m:int                         } }
++ assert_semantic_error(3549, 3525){ C := class { (C,D,E:)m:int                         } }
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:25
+- assert_semantic_error(3525, 3549){ (D,E:)C := class {} }
++ assert_semantic_error(3549, 3525){ (D,E:)C := class {} }
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:205
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:406
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:446
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ QualifiedIdentifier.versetest:581
+- assert_semantic_error(3612, 3612, 3523, 3532):
++ assert_semantic_error(3612, 3523, 3532, 3612):
+
+# order: the codes by place
+@ Range.versetest:103
+- assert_semantic_error(3670,3670,3552){f():void={ for (Z:=attribute..attribute) {} }}
++ assert_semantic_error(3552,3670,3670){f():void={ for (Z:=attribute..attribute) {} }}
+
+# order: the codes by place
+@ Range.versetest:126
+- assert_semantic_error(3552,3509,3524):
++ assert_semantic_error(3524,3552,3509):
+
+# order: the codes by place
+@ Range.versetest:130
+- assert_semantic_error(3552,3506,3524):
++ assert_semantic_error(3524,3552,3506):
+
+# order: the codes by place
+@ Range.versetest:134
+- assert_semantic_error(3552,3524):
++ assert_semantic_error(3524,3552):
+
+# order: the codes by place
+@ Script.versetest:94
+- assert_semantic_error(3638, 3560):
++ assert_semantic_error(3560, 3638):
+
+# order: the codes by place
+@ Script.versetest:285
+- assert_semantic_error(3588, 3532):
++ assert_semantic_error(3532, 3588):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:24
+- assert_semantic_error (3588, 3588, 3532, 3588):
++ assert_semantic_error (3588, 3532, 3588, 3588):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:43
+- assert_semantic_error (3523,3609,3591,3591,3532,3532):
++ assert_semantic_error (3523,3532,3591,3591,3532,3609):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:93
+- assert_semantic_error(3523, 3591):
++ assert_semantic_error(3591, 3523):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:174
+- assert_semantic_error (3523,3609,3591,3591,3532,3532):
++ assert_semantic_error (3523,3532,3591,3591,3532,3609):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:321
+- assert_semantic_error(3588,3532):
++ assert_semantic_error(3532,3588):
+
+# order: the codes by place
+@ ShadowDefinition.versetest:373
+- assert_semantic_error(3547,3532){c:=class {var A:int=0; A:=1}}
++ assert_semantic_error(3532,3547){c:=class {var A:int=0; A:=1}}
+
+# order: the codes by place
+@ ShadowDefinition.versetest:376
+- assert_semantic_error(3601,3532){F():void={var A:int=0; A:int}}
++ assert_semantic_error(3532,3601){F():void={var A:int=0; A:int}}
+
+# order: the codes by place
+@ Super.versetest:195
+- assert_semantic_error(3612, 3588, 3588):
++ assert_semantic_error(3588, 3588, 3612):
+
+# order: the codes by place
+@ Type.versetest:133
+- assert_semantic_error(3534, 2000):
++ assert_semantic_error(2000, 3534):
+
+# order: the codes by place
+@ TypeAliasResolution.versetest:225
+- assert_semantic_error(3593, 3532):
++ assert_semantic_error(3532, 3593):
+
+# order: the codes by place
+@ TypeAliasResolution.versetest:254
+- assert_semantic_error(3593, 3532):
++ assert_semantic_error(3532, 3593):
+
+# order: the codes by place
+@ Union.versetest:736
+- assert_semantic_error(3699, 3547){ u := union{ A : int }; F(X:u(int)):void = {} }
++ assert_semantic_error(3547, 3699){ u := union{ A : int }; F(X:u(int)):void = {} }
+
+# order: the codes by place
+@ Union.versetest:1007
+- assert_semantic_error(3509, 3547):
++ assert_semantic_error(3547, 3509):
+
+# order: the codes by place
+@ Union.versetest:1024
+- assert_semantic_error(3509, 3617, 3618):
++ assert_semantic_error(3618, 3617, 3509):
+
+# order: the codes by place
+@ Union.versetest:1288
+- assert_semantic_error(3620, 3618):
++ assert_semantic_error(3618, 3620):
+
+# order: the codes by place
+@ Union.versetest:1579
+- assert_semantic_error(3532, 3509):
++ assert_semantic_error(3509, 3532):
+
+# order: the codes by place
+@ Union.versetest:1980
+- assert_semantic_error(3506, 3509, 3617, 3618, 3512):
++ assert_semantic_error(3512, 3618, 3617, 3509, 3506):
+
+# order: the codes by place
+@ Union.versetest:2091
+- assert_semantic_error(3506, 3617):
++ assert_semantic_error(3617, 3506):
+
+# order: the codes by place
+@ Union.versetest:3036
+- assert_semantic_error(3506, 3618):
++ assert_semantic_error(3618, 3506):
+
+# order: the codes by place
+@ using-local_scope.versetest:265
+- assert_semantic_error(3502, 3669):
++ assert_semantic_error(3669, 3502):
+
+# order: the codes by place
+@ Versions/FN44.10/FN44.10-TypeExpressionsRequireConverges.versetest:25
+- assert_semantic_error(3534, 2000):
++ assert_semantic_error(2000, 3534):
+
+# order: the codes by place
+@ Where.versetest:12
+- assert_semantic_error(3552,3502,3524){F():void=for(X:=1..2 where 3){4}}
++ assert_semantic_error(3524,3502,3552){F():void=for(X:=1..2 where 3){4}}
+
+# order: the codes by place
+@ Where/ImplicitParameterForms.versetest:20
+- assert_semantic_error(3540, 3503):
++ assert_semantic_error(3503, 3540):
+
+# order: the codes by place
+@ WhereConstrainedFloats.versetest:152
+- assert_semantic_error(3552, 3502, 3565):
++ assert_semantic_error(3565, 3552, 3502):

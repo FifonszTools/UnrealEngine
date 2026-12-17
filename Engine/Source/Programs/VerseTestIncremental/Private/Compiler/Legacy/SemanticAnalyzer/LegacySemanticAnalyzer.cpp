@@ -2808,6 +2808,121 @@ public:
         }
     }
 
+    // Saved data names the object's class, and loading requires that class to still derive from the field's
+    // declared class and to be constructible. So the direct superclass of a published `persistable` class is
+    // frozen, and a published concrete class can't become abstract.
+    void AnalyzePersistableClassCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass, EPackageRole CompatConstraintRole)
+    {
+        if (const CClass* CompatSuperclass = CompatConstraintClass._Superclass)
+        {
+            // A published superclass with no corresponding definition is reported as missing elsewhere.
+            const CDefinition* ExpectedSuperclassDefinition = CompatSuperclass->Definition()->GetConstrainedDefinition();
+            const CClass* ExpectedSuperclass = ExpectedSuperclassDefinition ? ExpectedSuperclassDefinition->AsNullable<CClass>() : nullptr;
+            if (ExpectedSuperclass && ExpectedSuperclass != Class._Superclass)
+            {
+                AppendGlitch(
+                    *Class.GetAstNode(),
+                    GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                    CUTF8String(
+                        "The published definition of `persistable` class `%s` inherits directly from `%s`, so this definition must too. "
+                        "The superclass of a published `persistable` class can't be changed or removed.",
+                        Class.AsNameCString(),
+                        ExpectedSuperclass->AsCode().AsCString()));
+            }
+        }
+        else if (Class._Superclass)
+        {
+            AppendGlitch(
+                *Class.GetAstNode(),
+                GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "The published definition of `persistable` class `%s` has no superclass, so this definition can't have one. "
+                    "A superclass can't be added to a published `persistable` class.",
+                    Class.AsNameCString()));
+        }
+
+        if (Class.IsAbstract() && !CompatConstraintClass.IsAbstract())
+        {
+            AppendGlitch(
+                *Class.GetAstNode(),
+                GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "This definition of `persistable` class `%s` is abstract, but the published definition is not. "
+                    "Saved instances of a published `persistable` class must still be constructible.",
+                    Class.AsNameCString()));
+        }
+    }
+
+    // An override is the same saved field as the one it overrides. A published override is checked against its own
+    // published type, but a new one has no published counterpart, so compare it against the field the published class
+    // inherited. Saved instances hold values of that type, so a new override may change only the default value.
+    void AnalyzePersistableClassNewOverrideCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass, EPackageRole CompatConstraintRole)
+    {
+        TSet<const CDefinition*> ConstrainedDefinitions;
+        for (const CDefinition* CompatConstraintDefinition : CompatConstraintClass.GetDefinitions())
+        {
+            if (const CDefinition* Definition = CompatConstraintDefinition->GetConstrainedDefinition())
+            {
+                ConstrainedDefinitions.Insert(Definition);
+            }
+        }
+        for (const CDataDefinition* DataMember : Class.GetDefinitionsOfKind<CDataDefinition>())
+        {
+            if (ConstrainedDefinitions.Contains(DataMember) || !DataMember->GetOverriddenDefinition())
+            {
+                continue;
+            }
+            // Field names are unique across a `persistable` class's superclasses, so the published field is the first
+            // data member with this name in the published class or its published superclasses.
+            const CDataDefinition* PublishedField = nullptr;
+            for (const CClass* CompatClass = CompatConstraintClass._Superclass; CompatClass && !PublishedField; CompatClass = CompatClass->_Superclass)
+            {
+                for (const CDefinition* Definition : CompatClass->CLogicalScope::FindDefinitions(DataMember->GetName(), EMemberOrigin::Original))
+                {
+                    if (const CDataDefinition* CompatDataMember = Definition->AsNullable<CDataDefinition>())
+                    {
+                        PublishedField = CompatDataMember;
+                        break;
+                    }
+                }
+            }
+            if (!PublishedField)
+            {
+                continue;
+            }
+            const CTypeBase* Type = DataMember->GetType();
+            const CTypeBase* PublishedType = PublishedField->GetType();
+            if (!Type || !PublishedType || IsCompatibleOrUnknownType(Type, PublishedType, ETypeCompatibility::InstanceData))
+            {
+                continue;
+            }
+            // Saved values of a field retyped from a /UnrealEngine.com `vector3` to a /Verse.org `vector3` are migrated on load
+            // (see AnalyzeCompatConstraintsForVectorMigration), so a new override may take the retyped type. The override must
+            // match the field it overrides, so that field was retyped as well and already carries the migration warning.
+            if (CompatConstraintRole != EPackageRole::GeneralCompatConstraint)
+            {
+                uint32_t NumSubstituted = 0;
+                const CTypeBase* MigratedType = SubstituteVerseVector3ForUnrealEngineVector3(PublishedType, NumSubstituted);
+                if (NumSubstituted != 0 && IsCompatibleOrUnknownType(Type, MigratedType, ETypeCompatibility::InstanceData))
+                {
+                    continue;
+                }
+            }
+            AppendGlitch(
+                *DataMember->GetAstNode(),
+                GetCompatRequirementTypeDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "This override changes the type of saved field `%s` of published `persistable` class `%s` from `%s` to `%s`. "
+                    "Saved instances of `%s` hold values of `%s`, so a new override may change only the default value.",
+                    DataMember->AsNameCString(),
+                    Class.AsNameCString(),
+                    PublishedType->GetNormalType().AsCode().AsCString(),
+                    Type->GetNormalType().AsCode().AsCString(),
+                    Class.AsNameCString(),
+                    PublishedType->GetNormalType().AsCode().AsCString()));
+        }
+    }
+
     void AnalyzeCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass)
     {
         const bool bIsInterface = Class.IsInterface();
@@ -2851,6 +2966,33 @@ public:
                     *Class.GetAstNode(),
                     GetCompatRequirementValueDiagnostic(CompatConstraintRole),
                     "This definition is a class, but the published definition is a struct. Classes are not backward compatible with structs.");
+            }
+
+            if ((CompatConstraintRole == EPackageRole::PersistenceCompatConstraint || CompatConstraintRole == EPackageRole::PersistenceSoftCompatConstraint)
+                && !Class.IsStruct()
+                && !CompatConstraintClass.IsStruct()
+                && CompatConstraintClass.IsPersistable())
+            {
+                if (!Class.IsPersistable())
+                {
+                    // Only a published subclass needs this: no field is declared with its type, so nothing else
+                    // notices that the saves fields of its superclasses hold can no longer be loaded as it.
+                    if (CompatConstraintClass._Superclass)
+                    {
+                        AppendGlitch(
+                            *Class.GetAstNode(),
+                            GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                            CUTF8String(
+                                "The published definition of `%s` is a `persistable` subclass, so this definition must be `persistable` too. "
+                                "Saved instances of it may be held by fields of its superclasses.",
+                                Class.AsNameCString()));
+                    }
+                }
+                else
+                {
+                    AnalyzePersistableClassNewOverrideCompatConstraints(Class, CompatConstraintClass, CompatConstraintRole);
+                    AnalyzePersistableClassCompatConstraints(Class, CompatConstraintClass, CompatConstraintRole);
+                }
             }
 
             if (CompatConstraintRole == EPackageRole::GeneralCompatConstraint)
@@ -4626,6 +4768,73 @@ private:
 	// The context may be native for one of several reasons, from a direct <native> to attributes like @replicated
     // Note: This must run during the Deferred_ValidateAttributes phase or later
     enum class EValidateTypeIsNativeContext { Parameter, Member, NativeMember, Replicated };
+    // Whether a type and all of its component types are known. A type inferred from a definition's value outside a
+    // function body is null until that value is analyzed, and so is any type built from it, e.g. `?(L:=0)`.
+    static bool IsTypeKnown(const CTypeBase* Type)
+    {
+        if (!Type)
+        {
+            return false;
+        }
+        if (const CFlowType* FlowType = Type->AsFlowType())
+        {
+            return IsTypeKnown(FlowType->GetChild());
+        }
+        if (const CAliasType* AliasType = Type->AsAliasType())
+        {
+            return IsTypeKnown(AliasType->GetAliasedType());
+        }
+        const CNormalType& NormalType = Type->GetNormalType();
+        if (const CArrayType* ArrayType = NormalType.AsNullable<CArrayType>())
+        {
+            return IsTypeKnown(ArrayType->GetElementType());
+        }
+        if (const CGeneratorType* GeneratorType = NormalType.AsNullable<CGeneratorType>())
+        {
+            return IsTypeKnown(GeneratorType->GetElementType());
+        }
+        if (const COptionType* OptionType = NormalType.AsNullable<COptionType>())
+        {
+            return IsTypeKnown(OptionType->GetValueType());
+        }
+        if (const CNamedType* NamedType = NormalType.AsNullable<CNamedType>())
+        {
+            return IsTypeKnown(NamedType->GetValueType());
+        }
+        if (const CMapType* MapType = NormalType.AsNullable<CMapType>())
+        {
+            return IsTypeKnown(MapType->GetKeyType()) && IsTypeKnown(MapType->GetValueType());
+        }
+        if (const CPointerType* PointerType = NormalType.AsNullable<CPointerType>())
+        {
+            return IsTypeKnown(PointerType->NegativeValueType()) && IsTypeKnown(PointerType->PositiveValueType());
+        }
+        if (const CReferenceType* ReferenceType = NormalType.AsNullable<CReferenceType>())
+        {
+            return IsTypeKnown(ReferenceType->NegativeValueType()) && IsTypeKnown(ReferenceType->PositiveValueType());
+        }
+        if (const CTypeType* TypeType = NormalType.AsNullable<CTypeType>())
+        {
+            return IsTypeKnown(TypeType->NegativeType()) && IsTypeKnown(TypeType->PositiveType());
+        }
+        if (const CTupleType* TupleType = NormalType.AsNullable<CTupleType>())
+        {
+            for (const CTypeBase* ElementType : TupleType->GetElements())
+            {
+                if (!IsTypeKnown(ElementType))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (const CFunctionType* FunctionType = NormalType.AsNullable<CFunctionType>())
+        {
+            return IsTypeKnown(&FunctionType->GetParamsType()) && IsTypeKnown(&FunctionType->GetReturnType());
+        }
+        return true;
+    }
+
     void ValidateTypeIsNative(const CTypeBase* Type, EValidateTypeIsNativeContext Context, const CExpressionBase& DefineeAst)
     {
         const CTypeBase& Canonical = SemanticTypeUtils::Canonicalize(*Type);
@@ -5801,14 +6010,32 @@ private:
 
     void ValidatePersistableClass(const CClass& Class, const CAstNode& AstNode)
     {
-        if (Class._Superclass)
+        if (const CClass* Superclass = Class._Superclass)
         {
-            AppendGlitch(
-                AstNode,
-                EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
-                CUTF8String(
-                    "`persistable` class `%s` must not have a superclass.",
-                    Class.AsNameCString()));
+            if (!Superclass->IsPersistable())
+            {
+                AppendGlitch(
+                    AstNode,
+                    EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
+                    CUTF8String(
+                        "Superclass `%s` of `persistable` class `%s` must be `persistable`.",
+                        Superclass->AsNameCString(),
+                        Class.AsNameCString()));
+            }
+            else
+            {
+                if (Superclass->GetPackage() != Class.GetPackage())
+                {
+                    AppendGlitch(
+                        AstNode,
+                        EDiagnostic::ErrSemantic_PersistableClassSuperclassInOtherPackage,
+                        CUTF8String(
+                            "Superclass `%s` of `persistable` class `%s` must be in the same package.",
+                            Superclass->AsNameCString(),
+                            Class.AsNameCString()));
+                }
+                ValidatePersistableClassFieldNames(Class);
+            }
         }
         if (VerseLegacy::VerseFN::UploadedAtFNVersion::PersistableClassesMustNotImplementInterfaces(_Context._Package->_UploadedAtFNVersion) && !Class._SuperInterfaces.IsEmpty())
         {
@@ -5826,17 +6053,51 @@ private:
                 EDiagnostic::ErrSemantic_Unimplemented,
                 "`persistable` parametric classes are not supported.");
         }
-        if (!Class.GetEffectAttributable().HasAttributeClass(_Program->_finalClass, *_Program))
-        {
-            AppendGlitch(
-                AstNode,
-                EDiagnostic::ErrSemantic_PersistableClassMustBeFinal);
-        }
         if (Class.GetEffectAttributable().HasAttributeClass(_Program->_uniqueClass, *_Program))
         {
             AppendGlitch(
                 AstNode,
                 EDiagnostic::ErrSemantic_PersistableClassMustNotBeUnique);
+        }
+    }
+
+    // Persistent JSON keys fields by unqualified name, without the defining class, so two distinct fields in
+    // one inheritance chain must not share a name. An `<override>` of an inherited field is the same field.
+    void ValidatePersistableClassFieldNames(const CClass& Class)
+    {
+        for (const CDataDefinition* DataMember : Class.GetDefinitionsOfKind<CDataDefinition>())
+        {
+            if (DataMember->GetOverriddenDefinition())
+            {
+                continue;
+            }
+            // Compare the unqualified names of every ancestor field, ignoring qualifiers and `@available` visibility,
+            // because that's how saves key fields. Shadowing (3532) and `@available` override linking currently
+            // rule out a collision, so this only guards the save format if those rules change.
+            const CClass* CollidingAncestor = nullptr;
+            for (const CClass* Ancestor = Class._Superclass; Ancestor && !CollidingAncestor; Ancestor = Ancestor->_Superclass)
+            {
+                for (const CDataDefinition* AncestorMember : Ancestor->GetDefinitionsOfKind<CDataDefinition>())
+                {
+                    if (AncestorMember->GetName() == DataMember->GetName())
+                    {
+                        CollidingAncestor = Ancestor;
+                        break;
+                    }
+                }
+            }
+            if (CollidingAncestor)
+            {
+                AppendGlitch(
+                    *DataMember->GetAstNode(),
+                    EDiagnostic::ErrSemantic_PersistableClassFieldNameCollision,
+                    CUTF8String(
+                        "Data member `%s` of `persistable` class `%s` has the same name as a data member of its superclass `%s`. "
+                        "Fields of `persistable` classes are saved by name, so names must be unique across the inheritance chain.",
+                        DataMember->AsNameCString(),
+                        Class.AsNameCString(),
+                        CollidingAncestor->AsNameCString()));
+            }
         }
     }
 
@@ -6302,6 +6563,16 @@ private:
             });
         }
 
+        if (Class->IsParametric()
+            && !Class->_ConstructorEffects[EEffect::dictates]
+            && !Class->CanAccessEpicInternal())
+        {
+            AppendGlitch(
+                *DefinitionAst,
+                EDiagnostic::ErrSemantic_Unimplemented,
+                "Parametric <predicts> types are not supported.");
+        }
+
         // Analyze the members of this class.
         {
             ULANG_ASSERTF(!_Context._Self, "Unexpected nested class");
@@ -6617,6 +6888,18 @@ private:
                         Class->MarkPersistenceCompatConstraint();
                         ValidatePersistableClass(*Class, *DefinitionAst);
                         ValidatePersistableClassDataMemberTypes(*Class);
+                    }
+                    else if (Class->_Superclass
+                        && Class->_Superclass->IsPersistable())
+                    {
+                        // A field of the superclass's type may hold this class, so it must be saved and loaded too.
+                        AppendGlitch(
+                            *DefinitionAst,
+                            EDiagnostic::ErrSemantic_PersistableClassSubclassMustBePersistable,
+                            CUTF8String(
+                                "Class `%s` must be `persistable` because its superclass `%s` is `persistable`.",
+                                Class->AsNameCString(),
+                                Class->_Superclass->AsNameCString()));
                     }
 
                     const CClass* SuperClass = Class->_Superclass;
@@ -8167,7 +8450,13 @@ private:
             return ReplaceMapping(MacroCallAst, TSRef<CExprError>::New());
         }
 
-        ULANG_ASSERTF(_CurrentTaskPhase >= Deferred_Type, "Should not reach here until after type definitions are analyzed");
+        if (_CurrentTaskPhase < Deferred_Type)
+        {
+            // The argument of a module-scope `using`, e.g. `using{type{t}}`, is analyzed before type definitions are,
+            // and must name a module.
+            AppendGlitch(MacroCallAst, EDiagnostic::ErrSemantic_ExpectedModule);
+            return ReplaceMapping(MacroCallAst, TSRef<CExprError>::New());
+        }
 
         // Create a new CTypedefScope and use it as the current scope when analyzing the
         // abstract value expression.
@@ -8805,6 +9094,12 @@ private:
     bool IsUserPredictsContext(const SAllowedEffects& AllowedEffects) const
     {
         return !AllowedEffects[EEffect::dictates] && !_Context._Scope->CanAccessEpicInternal();
+    }
+
+    static bool IsDirectMemberOfParametricClass(const CScope& Scope)
+    {
+        const CClass* DirectClass = Scope.AsClass();
+        return DirectClass && DirectClass->IsParametric();
     }
 
     SEffectSet GetAndValidateClassEffectsFromAttributes(CExpressionBase& AttributedNode, EClassKind ClassKind)
@@ -9927,14 +10222,34 @@ private:
 
                 if (bHasNativeAttribute)
                 {
-                    // If function is native, check that all struct parameters/return values are also native
+                    // If function is native, check that all struct parameters/return values are also native.
+                    // A signature type can be inferred from a definition's value, e.g. `F<native>():(L:=0)`. Values outside
+                    // function bodies are only analyzed in `Deferred_NonFunctionExpressions`, so such a type isn't known
+                    // yet. Report it rather than read it; this check must stay here, before VNI generation, which only
+                    // runs when there are no errors.
+                    bool bReportedUnknownType = false;
+                    auto ValidateSignatureTypeIsNative = [this, &FunctionDefinitionAst, &bReportedUnknownType](const CTypeBase* Type)
+                    {
+                        if (IsTypeKnown(Type))
+                        {
+                            ValidateTypeIsNative(Type, EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                        }
+                        else if (!bReportedUnknownType)
+                        {
+                            bReportedUnknownType = true;
+                            AppendGlitch(
+                                *FunctionDefinitionAst,
+                                EDiagnostic::ErrSemantic_Unimplemented,
+                                "The parameter and result types of a native function can't be inferred from a definition's value.");
+                        }
+                    };
                     for (const CDataDefinition* Parameter : Function->_Signature.GetParams())
                     {
                         // TODO - Should use DataMember->GetAstNode() but its _AstNode is not set
-                        ValidateTypeIsNative(Parameter->GetType(), EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                        ValidateSignatureTypeIsNative(Parameter->GetType());
                     }
 
-                    ValidateTypeIsNative(Function->_Signature.GetReturnType(), EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                    ValidateSignatureTypeIsNative(Function->_Signature.GetReturnType());
                 }
                 else if (DefaultEffects[EEffect::diverges] && !Effects[EEffect::diverges] && Function->GetBodyAst())
                 {
@@ -10128,6 +10443,24 @@ private:
                 });
             }
 
+            if (!Effects[EEffect::dictates] && !Function->_EnclosingScope.CanAccessEpicInternal())
+            {
+                if (!PositiveFunctionType->GetTypeVariables().IsEmpty())
+                {
+                    AppendGlitch(
+                        *FunctionDefinitionAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "Parametric <predicts> functions are not supported.");
+                }
+                else if (IsDirectMemberOfParametricClass(Function->_EnclosingScope))
+                {
+                    AppendGlitch(
+                        *FunctionDefinitionAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "<predicts> methods on parametric types are not supported.");
+                }
+            }
+
             Function->_NegativeType = NegativeFunctionType;
 
             Function->MapSignature(*PositiveFunctionType, _NextRevision);
@@ -10262,6 +10595,33 @@ private:
             {
                 TGuardValue<CScope*> CurrentScopeGuard(_Context._Scope, &Function->_EnclosingScope);
                 DetectIncorrectOverrideAttribute(*Function);
+
+                if (!Effects[EEffect::dictates] && !Function->_EnclosingScope.CanAccessEpicInternal())
+                {
+                    for (const CFunction* Overridden = Function->GetOverriddenDefinition();
+                         Overridden;
+                         Overridden = Overridden->GetOverriddenDefinition())
+                    {
+                        const CFunction* Prototype = Overridden->GetPrototypeDefinition();
+                        if (!Prototype)
+                        {
+                            continue;
+                        }
+
+                        const CFunctionType* PrototypeFunctionType = Prototype->_Signature.GetFunctionType();
+                        const bool bPrototypeIsParametric =
+                            IsDirectMemberOfParametricClass(Prototype->_EnclosingScope)
+                            || (PrototypeFunctionType && !PrototypeFunctionType->GetTypeVariables().IsEmpty());
+                        if (bPrototypeIsParametric)
+                        {
+                            AppendGlitch(
+                                *FunctionDefinitionAst,
+                                EDiagnostic::ErrSemantic_Unimplemented,
+                                "<predicts> overrides of parametric members are not supported.");
+                            break;
+                        }
+                    }
+                }
 
                 // Check dependency on task class if async
                 if (Effects[EEffect::suspends])
@@ -10477,12 +10837,12 @@ private:
 
     bool IsAccessorFunctionAttributeClass(const CClass* X)
     {
-        return X == _Program->_getterClass || X == _Program->_setterClass;
+        return X == _Program->_getterClass || X == _Program->_setterClass || X == _Program->_removerClass;
     }
     
     bool FindAccessorFunctions(const TSPtr<CExprDataDefinition> Expr, const TArray<SAttribute>& Attributes, SClassVarAccessorFunctions& Result)
     {
-        int NumGetterAttrs{}, NumSetterAttrs{};
+        int NumGetterAttrs{}, NumSetterAttrs{}, NumRemoverAttrs{};
         for (const SAttribute& Attr : Attributes)
         {
             auto Invocation = AsNullable<CExprInvocation>(Attr._Expression);
@@ -10497,9 +10857,16 @@ private:
                 continue;
             }
 
-            // also checks that getter/setter attributes are not passed contexts/qualifiers
+            // also checks that getter/setter/remover attributes are not passed contexts/qualifiers
             auto&& SaveAccessor = [Invocation, &Attr, this](TMap<int, const CFunction*>& Accessors, CSymbol& OutName)
             {
+                // accessors take the 'EAccessor' enum as their first parameter
+                CEnumeration* AccessorEnumDef = _Program->FindDefinitionByVersePath<CEnumeration>("/Verse.org/Verse/accessor");
+                auto&& IsAccessorFunction = [AccessorEnumDef](const CFunction& Function) -> bool
+                {
+                    return Function._Signature.NumParams() > 0 && Function._Signature.GetParamType(0) == AccessorEnumDef;
+                };
+
                 if (auto Func = AsNullable<CExprIdentifierFunction>(Invocation->GetArgument()))
                 {
                     if (Func->Context().IsValid() || Func->Qualifier().IsValid())
@@ -10507,6 +10874,13 @@ private:
                         AppendGlitch(*Func,
                             EDiagnostic::ErrSemantic_CustomClassVarAccessorNonBareIdentifier,
                             CUTF8String("Accessors must contain bare function identifiers. Contexts or qualifiers are not allowed (ie 'Getter<A.func>' or 'Getter<(A:)func>')."));
+                        return false;
+                    }
+                    if (!IsAccessorFunction(Func->_Function))
+                    {
+                        AppendGlitch(*Func,
+                            EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                            CUTF8String("The first parameter of accessor `%s` must be `:accessor`.", Func->_Function.GetName().AsCString()));
                         return false;
                     }
                     Accessors.Insert(Func->_Function._Signature.NumParams(), &Func->_Function);
@@ -10522,14 +10896,29 @@ private:
                             CUTF8String("Accessors must contain bare function identifiers. Contexts or qualifiers are not allowed (ie 'Getter<A.func>' or 'Getter<(A:)func>')."));
                         return false;
                     }
+                    bool bHasSameArityOverloads = false;
                     for (const auto& Overload : OverloadedFunc->_FunctionOverloads)
                     {
                         // ignore any overloads which don't start with the 'EAccessor' enum
-                        CEnumeration* AccessorEnumDef = _Program->FindDefinitionByVersePath<CEnumeration>("/Verse.org/Verse/accessor");
-                        if (Overload->_Signature.GetParamType(0) == AccessorEnumDef)
+                        if (IsAccessorFunction(*Overload))
                         {
-                            Accessors.Insert(Overload->_Signature.NumParams(), Overload);
+                            // accessors are found by parameter count, so a second overload with the same count could never be called
+                            const int NumParams = Overload->_Signature.NumParams();
+                            if (Accessors.Find(NumParams))
+                            {
+                                AppendGlitch(*Overload->GetAstNode(),
+                                    EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                                    CUTF8String("Accessor `%s` has more than one overload for the same level (%d parameters); each level can only have one accessor overload.",
+                                                Overload->GetName().AsCString(), NumParams));
+                                bHasSameArityOverloads = true;
+                                continue;
+                            }
+                            Accessors.Insert(NumParams, Overload);
                         }
+                    }
+                    if (bHasSameArityOverloads)
+                    {
+                        return false;
                     }
                     OutName = OverloadedFunc->_FunctionOverloads[0]->GetName();
                     return true;
@@ -10555,6 +10944,15 @@ private:
                     return false;
                 }
             }
+
+            if (AttrClass == _Program->_removerClass)
+            {
+                ++NumRemoverAttrs;
+                if (!SaveAccessor(Result.Removers, Result.RemoverName))
+                {
+                    return false;
+                }
+            }
         }
 
         if (!((NumGetterAttrs == 0 || NumGetterAttrs == 1) && NumGetterAttrs == NumSetterAttrs))
@@ -10562,6 +10960,22 @@ private:
             AppendGlitch(*Expr,
                          EDiagnostic::ErrSemantic_InvalidAttribute,
                          "<getter(...)> and <setter(...)> may appear at most once.");
+            return false;
+        }
+
+        if (NumRemoverAttrs > 1)
+        {
+            AppendGlitch(*Expr,
+                         EDiagnostic::ErrSemantic_InvalidAttribute,
+                         "<remover(...)> may appear at most once.");
+            return false;
+        }
+
+        if (NumRemoverAttrs == 1 && NumGetterAttrs == 0)
+        {
+            AppendGlitch(*Expr,
+                         EDiagnostic::ErrSemantic_InvalidAttribute,
+                         "<remover(...)> requires <getter(...)> and <setter(...)>, and is only allowed on fields whose type is (or contains) a map.");
             return false;
         }
 
@@ -10641,7 +11055,7 @@ private:
             return {};
         }
 
-        // check that no getters/setters are defined somewhere other than a class/interface
+        // check that no getters/setters/removers are defined somewhere other than a class/interface
         bool bError = false;
         for (const auto& [NumParams, Getter] : Accessors.Getters)
         {
@@ -10656,6 +11070,14 @@ private:
             if (!Setter->IsInstanceMember())
             {
                 AppendGlitch(*Setter->GetAstNode(), EDiagnostic::ErrSemantic_CustomClassVarAccessorNonInstanceAccessor, CUTF8String("Accessor functions must be defined on a class or interface"));
+                bError = true;
+            }
+        }
+        for (const auto& [NumParams, Remover] : Accessors.Removers)
+        {
+            if (!Remover->IsInstanceMember())
+            {
+                AppendGlitch(*Remover->GetAstNode(), EDiagnostic::ErrSemantic_CustomClassVarAccessorNonInstanceAccessor, CUTF8String("Accessor functions must be defined on a class or interface"));
                 bError = true;
             }
         }
@@ -10679,6 +11101,9 @@ private:
         // by keeping track of accessor inputs/outputs and using `any` whenever these
         // are heterogeneous:
         TArray<FFieldNode*> RequiredAccessor;
+        // Depths reached by indexing into a map, from the real field types. Widening a level
+        // to `any` (below) would hide its map parent, so the remover checks must not rely on it.
+        TSet<int> MapParentDepths;
         {
             FFieldNode* InnermostAccess{};
             TMap<int, TSet<const CTypeBase*>> LevelInputs, LevelOutputs;
@@ -10721,6 +11146,7 @@ private:
                 }
                 else if (const auto* Map = Node->OutputType.Positive->GetNormalType().AsNullable<CMapType>())
                 {
+                    MapParentDepths.Insert(NewDepth);
                     MakeNode(Node, NewDepth, Map->GetKeyType(), STypePair{Map->GetValueType(), Map->GetValueType()});
                 }
                 else if (const auto* Class = Node->OutputType.Positive->GetNormalType().AsNullable<CClass>();
@@ -10754,13 +11180,15 @@ private:
             }
         }
 
+        enum class EAccessorKind { Getter, Setter, Remover };
         struct FAccessorErrorKey {
             int RequiredPos;
-            bool bSetter;
+            EAccessorKind Kind;
             operator const void*() const
             {
                 // this conversion exists to allow TMap to look up keys of this type
-                return reinterpret_cast<const void*>((uintptr_t(RequiredPos) + 1) * (bSetter + 1));
+                // 3 = number of EAccessorKind values; +1 keeps the key non-null
+                return reinterpret_cast<const void*>(uintptr_t(RequiredPos) * 3 + static_cast<uintptr_t>(Kind) + 1);
             }
         };
 
@@ -10768,31 +11196,80 @@ private:
         struct FAccessorError { EAccessorErrorType Type; int Arity; TArray<CUTF8String> Messages; };
         TMap<FAccessorErrorKey, FAccessorError> AccessorErrors;
 
-        auto&& RequiresDecides = [&RequiredAccessor](int Idx, bool bSetter) -> bool
+        auto&& RequiresDecides = [&RequiredAccessor](int Idx, EAccessorKind Kind) -> bool
         {
             if (Idx == 0)
             {
                 return false;
             }
+            // A missing map key only fails a getter: a setter inserts and a remover does nothing
             const CTypeBase* Parent = RequiredAccessor[Idx]->Parent->OutputType.Positive;
             return Parent->GetNormalType().AsNullable<CArrayType>() != nullptr
-                || (!bSetter && Parent->GetNormalType().AsNullable<CMapType>() != nullptr);
+                || (Kind == EAccessorKind::Getter && Parent->GetNormalType().AsNullable<CMapType>() != nullptr);
+        };
+        
+        // True if any access path at this level indexes into a map
+        auto&& HasMapParent = [&MapParentDepths](int Idx) -> bool
+        {
+            return MapParentDepths.Contains(Idx);
         };
 
-        auto&& CheckAccessors =
-            [this, &RequiredAccessor, &RequiresDecides](TMap<int, const CFunction*>& Accessors, const bool bSetters, auto& Errors)
+        // A remover may only fail if reaching its level can already fail (an earlier array or
+        // map lookup). Otherwise `set X.F[K] : false` is statically non-failable, and a failing
+        // remover would escape outside a failure context.
+        auto&& AllowsRemoverDecides = [&RequiresDecides](int Idx) -> bool
         {
+            for (int J = 1; J < Idx; ++J)
+            {
+                if (RequiresDecides(J, EAccessorKind::Getter))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Report a missing <remover(...)> without returning early, so the getter/setter errors
+        // for this field are still reported alongside it
+        const bool bMissingRemoverAttribute = Accessors.Removers.Num() == 0 && MapParentDepths.Num() > 0;
+        if (bMissingRemoverAttribute)
+        {
+            AppendGlitch(*DataDefAst,
+                 EDiagnostic::ErrSemantic_InvalidAttribute,
+                 CUTF8String("`%s` contains a map, so it needs a <remover(...)> attribute alongside <getter(...)> and <setter(...)>.",
+                             VarName.AsCString()));
+        }
+
+        auto&& CheckAccessors =
+            [this, &RequiredAccessor, &RequiresDecides, &HasMapParent, &AllowsRemoverDecides](TMap<int, const CFunction*>& Accessors, const EAccessorKind Kind, auto& Errors)
+        {
+            // both setters and removers write
+            const bool bWrites = Kind != EAccessorKind::Getter;
+            const bool bSetters = Kind == EAccessorKind::Setter;
+
             for (int I = 0; I < RequiredAccessor.Num(); ++I)
             {
                 const int Arity = I + 1 + bSetters;
-
-                auto&& AddError = [&Errors, I, Arity, bSetters](EAccessorErrorType Type, const CUTF8String& Msg)
+                
+                auto&& AddError = [&Errors, I, Arity, Kind](EAccessorErrorType Type, const CUTF8String& Msg)
                 {
-                    auto& Error = Errors.FindOrInsert(FAccessorErrorKey{I, bSetters})._Value;
+                    auto& Error = Errors.FindOrInsert(FAccessorErrorKey{I, Kind})._Value;
                     Error.Type = Type;
                     Error.Arity = Arity;
                     Error.Messages.Add(Msg);
                 };
+                
+                // A level needs a remover only if its parent is a map
+                // Level 0 (the whole value) has no parent, so it never does
+                if (Kind == EAccessorKind::Remover && !HasMapParent(I))
+                {
+                    if (Accessors.Find(Arity))
+                    {
+                        AddError(EAccessorErrorType::Wrong, "removers are only allowed at levels that index into a map");
+                    }
+                    
+                    continue;
+                }
 
                 const CFunction** Accessor = Accessors.Find(Arity);
                 if (!Accessor)
@@ -10809,13 +11286,17 @@ private:
                 {
                     AddError(EAccessorErrorType::Wrong, "needs the <transacts> effect");
                 }
-                if (bSetters && !Effects.HasAll(EffectSets::Dictates))
+                if (bWrites && !Effects.HasAll(EffectSets::Dictates))
                 {
                     AddError(EAccessorErrorType::Wrong, "must not have the <predicts> effect");
                 }
-                if (RequiresDecides(I, bSetters) && !Effects.HasAll(EffectSets::Decides))
+                if (RequiresDecides(I, Kind) && !Effects.HasAll(EffectSets::Decides))
                 {
                     AddError(EAccessorErrorType::Wrong, "needs the <decides> effect");
+                }
+                if (Kind == EAccessorKind::Remover && !AllowsRemoverDecides(I) && Effects.HasAny(EEffect::decides))
+                {
+                    AddError(EAccessorErrorType::Wrong, "must not have the <decides> effect, since removing at this level cannot fail");
                 }
 
                 if (Signature.GetFunctionType()->GetEffects().HasAny(EEffect::suspends))
@@ -10823,7 +11304,7 @@ private:
                     AddError(EAccessorErrorType::Wrong, "must not have the <suspends> effect");
                 }
 
-                const bool ReturnTypeOk = bSetters
+                const bool ReturnTypeOk = bWrites
                     ? Constrain(Signature.GetReturnType(), &_Program->_voidType)
                     : Constrain(Signature.GetReturnType(), RequiredAccessor[I]->OutputType.Negative);
                 if (!ReturnTypeOk)
@@ -10831,7 +11312,7 @@ private:
                     AddError(EAccessorErrorType::Wrong,
                              CUTF8String("incorrect return type `%s`; expected `%s`",
                                          Signature.GetReturnType()->AsCode().AsCString(),
-                                         bSetters ? "void" : RequiredAccessor[I]->OutputType.Positive->AsCode().AsCString()));
+                                         bWrites ? "void" : RequiredAccessor[I]->OutputType.Positive->AsCode().AsCString()));
                 }
 
                 for (int J = 1; J < Signature.NumParams() - bSetters; ++J)
@@ -10864,7 +11345,7 @@ private:
             }
         };
 
-        auto&& RequiredAccessorAsString = [&RequiredAccessor, &RequiresDecides](const int N, const CSymbol& Name, const bool bSetter)
+        auto&& RequiredAccessorAsString = [&RequiredAccessor, &RequiresDecides](const int N, const CSymbol& Name, const EAccessorKind Kind)
         {
             CUTF8StringBuilder Result;
 
@@ -10880,10 +11361,14 @@ private:
                     Result.Append(":accessor");
                 }
             }
-            const char* EffectsStr = RequiresDecides(N, bSetter) ? "<transacts><decides>" : "<transacts>";
-            if (bSetter)
+            const char* EffectsStr = RequiresDecides(N, Kind) ? "<transacts><decides>" : "<transacts>";
+            if (Kind == EAccessorKind::Setter)
             {
                 Result.AppendFormat(",:%s)%s:void", RequiredAccessor[N]->OutputType.Positive->AsCode().AsCString(), EffectsStr);
+            }
+            else if (Kind == EAccessorKind::Remover)
+            {
+                Result.AppendFormat(")%s:void", EffectsStr);
             }
             else
             {
@@ -10902,19 +11387,51 @@ private:
             return Result.MoveToString();
         };
 
-        CheckAccessors(Accessors.Getters, false, AccessorErrors);
-        CheckAccessors(Accessors.Setters, true, AccessorErrors);
+        CheckAccessors(Accessors.Getters, EAccessorKind::Getter, AccessorErrors);
+        CheckAccessors(Accessors.Setters, EAccessorKind::Setter, AccessorErrors);
+        if (!bMissingRemoverAttribute)
+        {
+            CheckAccessors(Accessors.Removers, EAccessorKind::Remover, AccessorErrors);
+        }
+
+        // The VM finds an accessor by its parameter count, so an accessor whose count matches no level
+        // of this field would be stored outside the VM's accessor table
+        bool bHasUnmatchedArity = false;
+        auto&& CheckArities = [this, &RequiredAccessor, &VarName, &bHasUnmatchedArity](const TMap<int, const CFunction*>& UserAccessors, const EAccessorKind Kind)
+        {
+            // Level I takes I+1 parameters (getters, removers) or I+2 (setters, for the new value)
+            const int MinArity = Kind == EAccessorKind::Setter ? 2 : 1;
+            const int MaxArity = MinArity + RequiredAccessor.Num() - 1;
+            for (const auto& [NumParams, Accessor] : UserAccessors)
+            {
+                if (NumParams < MinArity || NumParams > MaxArity)
+                {
+                    AppendGlitch(*Accessor->GetAstNode(),
+                                 EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                                 CUTF8String("Accessor `%s` has %d parameter(s), which doesn't match any level of `%s` (expected %d to %d).",
+                                             Accessor->GetName().AsCString(), NumParams, VarName.AsCString(), MinArity, MaxArity));
+                    bHasUnmatchedArity = true;
+                }
+            }
+        };
+        CheckArities(Accessors.Getters, EAccessorKind::Getter);
+        CheckArities(Accessors.Setters, EAccessorKind::Setter);
+        CheckArities(Accessors.Removers, EAccessorKind::Remover);
+
         if (!AccessorErrors.Num())
         {
-                return true;
+                return !bMissingRemoverAttribute && !bHasUnmatchedArity;
         }
 
         CUTF8StringBuilder MissingDefinitions, WrongDefinitions;
         for (const auto& [Key, Error] : AccessorErrors)
         {
-            const auto& AccessorName = Key.bSetter ? Accessors.SetterName : Accessors.GetterName;
-            auto& UserAccessors = Key.bSetter ? Accessors.Setters : Accessors.Getters;
-
+            const auto& AccessorName = Key.Kind == EAccessorKind::Getter ? Accessors.GetterName
+                                     : Key.Kind == EAccessorKind::Setter ? Accessors.SetterName 
+                                     : Accessors.RemoverName;   
+            auto& UserAccessors = Key.Kind == EAccessorKind::Getter ? Accessors.Getters
+                                     : Key.Kind == EAccessorKind::Setter ? Accessors.Setters 
+                                     : Accessors.Removers;
             switch (Error.Type)
             {
             case EAccessorErrorType::Missing:
@@ -10922,7 +11439,7 @@ private:
                 {
                     MissingDefinitions.Append("Missing definitions:\n");
                 }
-                MissingDefinitions.AppendFormat("\t%s\n", RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.bSetter).AsCString());
+                MissingDefinitions.AppendFormat("\t%s\n", RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.Kind).AsCString());
                 break;
 
             case EAccessorErrorType::Wrong:
@@ -10936,7 +11453,7 @@ private:
                     WrongDefinitions.AppendFormat("\t\t- %s\n", ErrorMsg.AsCString());
                 }
                 WrongDefinitions.AppendFormat("\t\t- the signature of this accessor should be: %s\n",
-                                              RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.bSetter).AsCString());
+                                              RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.Kind).AsCString());
                 break;
 
             default:
@@ -11037,14 +11554,16 @@ private:
                     // This attribute is inside a class - hide the class scope from it
                     AttributeScope = InstanceScope->GetParentScope();
 
-                    // Make a special exception for the getter and setter attributes though
+                    // Make a special exception for the getter, setter and remover attributes though
                     if (AttributeExprRef->GetNodeType() == EAstNodeType::Invoke_Invocation)
                     {
                         const CExpressionBase* Callee = static_cast<const CExprInvocation*>(AttributeExprRef.Get())->GetCallee();
                         if (Callee->GetNodeType() == EAstNodeType::Identifier_Unresolved)
                         {
                             const CSymbol CalleeName = static_cast<const CExprIdentifierUnresolved*>(Callee)->_Symbol;
-                            if (CalleeName == _Program->_Getter->GetName() || CalleeName == _Program->_Setter->GetName())
+                            if (CalleeName == _Program->_Getter->GetName() ||
+                                CalleeName == _Program->_Setter->GetName() ||
+                                CalleeName == _Program->_Remover->GetName())
                             {
                                 AttributeScope = _Context._Scope;
                             }
@@ -12059,6 +12578,15 @@ private:
         if (_Context._Function->IsScriptBody())
         {
             AppendGlitch(Return, EDiagnostic::ErrSemantic_ReturnAtScriptTopLevel);
+            return ReplaceMapping(Return, TSRef<CExprError>::New());
+        }
+        if (!_Context._Function->_NegativeType)
+        {
+            // The function's signature is still being analyzed, e.g. `return` in its return type `F():int+(return)`.
+            AppendGlitch(
+                Return,
+                EDiagnostic::ErrSemantic_UnexpectedIdentifier,
+                "`return` may only be used in the body of a routine.");
             return ReplaceMapping(Return, TSRef<CExprError>::New());
         }
         Return.SetFunction(_Context._Function);
@@ -15814,7 +16342,8 @@ private:
             // assignable, so report it the same way `set F[1] = V` does
             const CExprInvocation* Removal = AsNullable<CExprInvocation>(Set->Operand());
             const CExprIdentifierFunction* RemovalCallee = Removal ? AsNullable<CExprIdentifierFunction>(Removal->GetCallee()) : nullptr;
-            if (!RemovalCallee || &RemovalCallee->_Function != _Program->_MapRemoveKey)
+            if (!RemovalCallee
+                || (&RemovalCallee->_Function != _Program->_MapRemoveKey && &RemovalCallee->_Function != _Program->_WeakMapRemoveKey))
             {
                 ValidateReferenceType(*Set->Operand());
                 Set->SetResultType(_Program->GetDefaultUnknownType());
@@ -16632,9 +17161,8 @@ private:
             // construct RemoveKey() callee intrinsic
             if (ExprCtx.bIsMapRemoval)
             {
-                // Removal only applies to non-weak maps. `set SomeArray[0] : false`, removal
-                // from a `weak_map`, and removal from a property_changed_interface class's var
-                // all reach here and have to be rejected
+                // Removal only applies to maps. `set SomeArray[0] : false` and removal from a
+                // property_changed_interface class's var both reach here and have to be rejected
                 const CMapType* RemovalMapType = DecayedCalleeType->GetNormalType().AsNullable<CMapType>();
                 if (!RemovalMapType)
                 {
@@ -16645,34 +17173,15 @@ private:
                             DecayedCalleeType->AsCode().AsCString()));
                     return ReplaceNodeWithError(Invocation);
                 }
-                if (RemovalMapType->IsWeak())
-                {
-                    AppendGlitch(
-                        *Invocation,
-                        EDiagnostic::ErrSemantic_Unsupported,
-                        CUTF8String("Removing a key from a `weak_map` is not supported."));
-                    return ReplaceNodeWithError(Invocation);
-                }
                 // Walk from the map down to the var it's stored in, through lookups (`M[K]`) and
                 // struct fields (`S.F`), since writing the changed map back writes every container
-                // on that path. Removing from a map stored anywhere in a `weak_map` (e.g.
-                // `set W[K][J] : false` or `set W[K].F[J] : false`) is rejected the same way
+                // on that path
                 const CExpressionBase* RemovalMap = static_cast<const CExprMakeTuple&>(*Invocation->GetArgument()).GetSubExprs()[0];
                 const CExpressionBase* RemovalRoot = RemovalMap;
                 for (;;)
                 {
                     if (const CExprInvocation* Subscript = AsSubscriptCall(RemovalRoot, *_Program))
                     {
-                        const CMapType* ContainerType = AsNullable<CExprIdentifierFunction>(Subscript->GetCallee())
-                            ->_Function._Signature.GetParamType(0)->GetNormalType().GetReferenceValueType()->GetNormalType().AsNullable<CMapType>();
-                        if (ContainerType && ContainerType->IsWeak())
-                        {
-                            AppendGlitch(
-                                *Invocation,
-                                EDiagnostic::ErrSemantic_Unsupported,
-                                CUTF8String("Removing a key from a map stored in a `weak_map` is not supported."));
-                            return ReplaceNodeWithError(Invocation);
-                        }
                         RemovalRoot = AsNullable<CExprMakeTuple>(Subscript->GetArgument())->GetSubExprs()[0];
                         continue;
                     }
@@ -16695,6 +17204,26 @@ private:
                     }
                     RemovalRoot = Field->Context().Get();
                 }
+                // A module-scoped `var` is always a persistent or session `weak_map`, and neither
+                // supports removal yet. Checking the root also rejects maps nested inside one
+                {
+                    const CExpressionBase* RootVarExpr = RemovalRoot;
+                    if (const CExprPointerToReference* RootDeref = AsNullable<CExprPointerToReference>(RootVarExpr))
+                    {
+                        RootVarExpr = RootDeref->Operand().Get();
+                    }
+                    const CExprIdentifierData* RootVar = AsNullable<CExprIdentifierData>(RootVarExpr);
+                    if (RootVar && RootVar->_DataDefinition.IsModuleScopedVar())
+                    {
+                        AppendGlitch(
+                            *Invocation,
+                            EDiagnostic::ErrSemantic_Unsupported,
+                            CUTF8String(
+                                "Removing a key from module-scoped `var` `%s` (a persistent or session `weak_map`) is not supported.",
+                                RootVar->_DataDefinition.AsNameCString()));
+                        return ReplaceNodeWithError(Invocation);
+                    }
+                }
                 // Assignments to these vars call OnPropertyChangedFromVerse, but removal doesn't
                 // yet, so reject it rather than silently skip the notification
                 if (TSPtr<CExprIdentifierData> ChangedVar = FindPropertyInterfaceChangedVar(RemovalMap))
@@ -16707,27 +17236,11 @@ private:
                             ChangedVar->_DataDefinition.AsNameCString()));
                     return ReplaceNodeWithError(Invocation);
                 }
-                // A var with custom accessors reads and writes through its <getter> and <setter>,
-                // which have no way to remove a key yet. Checking the root var found above rejects a
-                // map nested in such a var too (e.g. `set C.Data[1][2] : false` or `set C.S.F[1] : false`)
-                if (const CExprPointerToReference* RemovalDeref = AsNullable<CExprPointerToReference>(RemovalRoot))
-                {
-                    const CExprIdentifierData* AccessorVar = AsNullable<CExprIdentifierData>(RemovalDeref->Operand().Get());
-                    if (AccessorVar && AccessorVar->_DataDefinition._OptionalAccessors)
-                    {
-                        AppendGlitch(
-                            *Invocation,
-                            EDiagnostic::ErrSemantic_Unsupported,
-                            CUTF8String(
-                                "Removing a key from `%s` is not supported yet, because it has custom `<getter(...)>` and `<setter(...)>` accessors.",
-                                AccessorVar->_DataDefinition.AsNameCString()));
-                        return ReplaceNodeWithError(Invocation);
-                    }
-                }
 
-                SInstantiatedFunction InstRemoveKey = Instantiate(*_Program->_MapRemoveKey);
+                CFunction& RemoveKeyFunction = RemovalMapType->IsWeak() ? *_Program->_WeakMapRemoveKey : *_Program->_MapRemoveKey;
+                SInstantiatedFunction InstRemoveKey = Instantiate(RemoveKeyFunction);
                 Invocation->SetCallee(TSRef<CExprIdentifierFunction>::New(
-                    *_Program->_MapRemoveKey,
+                    RemoveKeyFunction,
                     Move(InstRemoveKey._InstantiatedTypeVariables),
                     InstRemoveKey._Type,
                     nullptr,     // ConstructorNegativeReturnType
@@ -19344,7 +19857,8 @@ private:
         else if (auto Identifier = AsNullable<CExprIdentifierData>(Value))
         {
             const CExprDataDefinition* Definition = static_cast<const CExprDataDefinition*>(Identifier->_DataDefinition.GetAstNode());
-            if (Definition && Definition->Value()->GetNodeType() == Cases<EAstNodeType::Invoke_Type, EAstNodeType::External>)
+            // The definition may have no value, e.g. `Reason:string` without an initializer.
+            if (Definition && Definition->Value() && Definition->Value()->GetNodeType() == Cases<EAstNodeType::Invoke_Type, EAstNodeType::External>)
             {
                 MaybeAppendUnsupportedAttributeValueErrors(Definition->Value());
             }
@@ -22358,6 +22872,15 @@ private:
 
             if (DataDefinition.HasPredictsAttribute())
             {
+                if (!DataDefinition._EnclosingScope.CanAccessEpicInternal()
+                    && IsDirectMemberOfParametricClass(DataDefinition._EnclosingScope))
+                {
+                    AppendGlitch(
+                        *DataDefAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "<predicts> data members on parametric types are not supported.");
+                }
+
                 EnqueueDeferredTask(Deferred_OpenFunctionBodyExpressions, [this, DataDefAst]
                 {
                     const CTypeBase* DataType =
@@ -22792,8 +23315,10 @@ private:
             return ReplaceMapping(DefinitionAst, TSRef<CExprError>::New());
         }
 
-        // For now, only allow imports at module scope.
-        if (!_Context._Scope->IsModuleOrSnippet())
+        // For now, only allow imports at module scope. The import must also be a direct member of the module, rather than
+        // nested in another definition such as the type `p:(D:=import(/M))`, which is analyzed in module scope too. A nested
+        // import's expression isn't kept, so the deferred tasks that complete the module alias would read a null AST node.
+        if (!_Context._Scope->IsModuleOrSnippet() || !_Context._EnclosingDefinitions.IsEmpty())
         {
             AppendGlitch(DefinitionAst, EDiagnostic::ErrSemantic_Unimplemented, "`import` may currently only occur in module scope.");
             return ReplaceMapping(DefinitionAst, TSRef<CExprError>::New());
@@ -23609,7 +24134,10 @@ private:
         }
         if (SemanticTypeUtils::IsUnknownType(Type))
         {
-            return {ETypeTypesTag::Error, Type, Type };
+            // `Type` is the expression's (positive) result type, and may merely contain an unknown type, for example
+            // in a positive flow type. It cannot also be used as the negative type.
+            const CTypeBase* UnknownType = _Program->GetDefaultUnknownType();
+            return {ETypeTypesTag::Error, UnknownType, UnknownType };
         }
         return MaybeFunctionTypes(Type);
     }

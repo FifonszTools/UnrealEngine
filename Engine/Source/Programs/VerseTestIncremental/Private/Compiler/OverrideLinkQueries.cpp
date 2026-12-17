@@ -40,13 +40,21 @@
 //     name whose first definition is of the qualifier; not handled of a member that inherits a definition whose first
 //     definition by the links is not the one by the candidates, unless the access test of both is one answer
 // 8 - not handled of a method whose qualifier is not handled, where the candidates did not say so
-static constexpr uint32 GOverrideLinksQueryVersion = 8;
+// 9 - a member of a class the class inherits as an instance of a parametric class is related by its type with the
+//     instance's arguments
+// 10 - reports a data member that inherits data where the value domain of either is a value of a function type
+// 11 - a method with type variables, and one that inherits a function with type variables: each is instantiated for the
+//      subtype test
+// 12 - a method whose qualifier names a type alias of the source: of the nominal type the alias is
+static constexpr uint32 GOverrideLinksQueryVersion = 12;
 
 // 1 - initial version
 // 2 - says where the walk of what the class inherits is not handled
 // 3 - a method with a qualifier on its name: none where the qualifier is its class, else of what the class inherits of the
 //     name whose first definition, by the candidates, is of the qualifier
-static constexpr uint32 GOverrideCandidatesQueryVersion = 3;
+// 4 - a member of a class the class inherits as an instance of a parametric class is a candidate
+// 5 - a method whose qualifier names a type alias of the source needs types: the link says
+static constexpr uint32 GOverrideCandidatesQueryVersion = 5;
 
 static void RegisterOverrideLinkQueries(IQuerySession& Session)
 {
@@ -178,6 +186,9 @@ enum class EMethodQualifier : uint8
 
 	Qualified,
 
+	// The qualifier names a type alias of the source: what it is takes the type of the alias (GetMethodQualifierOfTypes)
+	NeedsTypes,
+
 	NotHandled,
 };
 
@@ -224,6 +235,25 @@ EMethodQualifier GetMethodQualifier(IQueryContext& Context, const TQueryHandle<F
 	if (Analyzed.Kind != EIdentifierLookupKind::Scope)
 	{
 		// TODO: a qualifier that is not handled: one with attributes, the method's own name (AnalyzeDefinitionQualifier)
+		return Analyzed.Alias.IsNullOrEmpty() ? EMethodQualifier::NotHandled : EMethodQualifier::NeedsTypes;
+	}
+	OutQualifier = Analyzed.Qualifier;
+	return OutQualifier.IsUnspecified() ? EMethodQualifier::None : EMethodQualifier::Qualified;
+}
+
+// The same, with the type of an alias asked for: for the links, which read types. Never NeedsTypes.
+EMethodQualifier GetMethodQualifierOfTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Member, FQualifier& OutQualifier)
+{
+	const EMethodQualifier Kind = GetMethodQualifier(Context, Member, OutQualifier);
+	if (Kind != EMethodQualifier::NeedsTypes)
+	{
+		return Kind;
+	}
+
+	const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifierOfTypes(Context, Project, Member);
+	if (Analyzed.Kind != EIdentifierLookupKind::Scope)
+	{
+		// TODO: an alias that is not handled (AnalyzeDefinitionQualifierOfTypes)
 		return EMethodQualifier::NotHandled;
 	}
 	OutQualifier = Analyzed.Qualifier;
@@ -380,6 +410,9 @@ struct FOverrideLinker
 	// As Class->GetPackage(), and _Context._Package of the type tests
 	const TQueryHandle<FDesugaredPackage>& Package;
 
+	// The class whose members are linked
+	const TQueryHandle<FDefinition>& Class;
+
 	FGlitchList Glitches;
 
 	// As AppendGlitch on the member's GetAstNode()
@@ -434,24 +467,37 @@ struct FOverrideLinker
 		return Text.MoveToString();
 	}
 
-	// The type of a method, as Instantiate(Function)._Type of one with no type variables. Null where it is not handled.
-	TQueryHandle<FType> GetFunctionType(const TQueryHandle<FDefinition>& Function)
+	// The type of a method's signature. Null where it is not handled.
+	TQueryHandle<FFunctionType> GetFunctionType(const TQueryHandle<FDefinition>& Function)
 	{
 		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Function).Get();
-		if (Signature.Kind != EFunctionSignatureKind::HasSignature || Signature.PositiveType.Get()->TypeVariables.Num() > 0)
+		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
 		{
-			// TODO: a signature that is not handled, and Instantiate of a function with type variables (LSA:2247-2248,
-			// 23877-23898)
-			return TQueryHandle<FType>();
+			// TODO: a signature that is not handled
+			return TQueryHandle<FFunctionType>();
 		}
-		return TQueryHandle<FType>(Signature.PositiveType);
+		return Signature.PositiveType;
+	}
+
+	// The type an inherited definition has as the definition CClass::FindInstanceMember gives: Type, of a member of a class
+	// the class inherits as an instance of a parametric class with the instance's arguments for the type variables
+	// (InstantiateDefinition). Null where it is not handled.
+	TQueryHandle<FType> GetInheritedType(FTypeRelationContext& Relation, const TQueryHandle<FDefinition>& Inherited, const TQueryHandle<FType>& Type)
+	{
+		if (!IsMemberOfParametricClass(*Inherited.Get()))
+		{
+			return Type;
+		}
+
+		TQueryHandle<FType> InstanceType;
+		return GetInheritedInstanceMemberType(Relation, Class, Inherited, InstanceType) ? InstanceType : TQueryHandle<FType>();
 	}
 
 	// As LinkFunctionOverride (LSA:2204-2327), of the inherited definitions the function can access
 	void LinkFunctionOverride(FOverrideLink& Link, TConstArrayView<TQueryHandle<FDefinition>> Accessible)
 	{
 		const FDefinition& Function = *Link.Member.Get();
-		const TQueryHandle<FType> FunctionType = GetFunctionType(Link.Member);
+		const TQueryHandle<FFunctionType> FunctionType = GetFunctionType(Link.Member);
 		if (FunctionType.Identity.IsZero())
 		{
 			Link.Kind = EOverrideLinkKind::NotHandled;
@@ -470,15 +516,49 @@ struct FOverrideLinker
 				continue;
 			}
 
-			const TQueryHandle<FType> CandidateType = GetFunctionType(OverriddenDefinition);
-			if (CandidateType.Identity.IsZero())
+			FTypeRelationContext Relation{Context, Project, Package.Get()->UploadedAtFNVersion};
+			const TQueryHandle<FFunctionType> CandidateFunctionType = GetFunctionType(OverriddenDefinition);
+			if (CandidateFunctionType.Identity.IsZero())
 			{
 				bNotHandled = true;
 				continue;
 			}
 
-			FTypeRelationContext Relation{Context, Project, Package.Get()->UploadedAtFNVersion};
-			switch (IsSubtype(Relation, FunctionType, CandidateType))
+			// As Instantiate of the function and of the candidate (LSA:2247-2248): each has flow types of its own for its
+			// type variables, which the test of this candidate alone reads
+			FFlowSlotTable FlowSlots;
+			TQueryHandle<FType> InstFunctionType(FunctionType);
+			TQueryHandle<FType> CandidateType(CandidateFunctionType);
+			if (FunctionType.Get()->TypeVariables.Num() > 0 || CandidateFunctionType.Get()->TypeVariables.Num() > 0)
+			{
+				if (IsMemberOfParametricClass(*OverriddenDefinition.Get()))
+				{
+					// TODO: a candidate of an instance of a parametric class, instantiated
+					bNotHandled = true;
+					continue;
+				}
+				Relation.FlowSlots = &FlowSlots;
+				TArray<FTypeVariableSubstitution> FunctionSubstitutions;
+				TArray<FTypeVariableSubstitution> CandidateSubstitutions;
+				InstFunctionType = TQueryHandle<FType>(InstantiateFunction(Relation, FunctionType, FunctionSubstitutions));
+				CandidateType = TQueryHandle<FType>(InstantiateFunction(Relation, CandidateFunctionType, CandidateSubstitutions));
+				if (InstFunctionType.Identity.IsZero() || CandidateType.Identity.IsZero())
+				{
+					bNotHandled = true;
+					continue;
+				}
+			}
+			else
+			{
+				CandidateType = GetInheritedType(Relation, OverriddenDefinition, CandidateType);
+			}
+			if (CandidateType.Identity.IsZero() || CandidateType.Get()->As<FFunctionType>() == nullptr)
+			{
+				bNotHandled = true;
+				continue;
+			}
+
+			switch (IsSubtype(Relation, InstFunctionType, CandidateType))
 			{
 			case ESubtype::Yes:
 				OverriddenFunctionCandidates.Add(OverriddenDefinition);
@@ -548,6 +628,13 @@ struct FOverrideLinker
 		}
 	}
 
+	// As HasFunctionValueDomain (LSA:2329-2347): the value domain is a value of a function type
+	// TODO: a value domain that is not handled for another reason, which may be one: the link is then not handled
+	static bool HasFunctionValueDomain(const FDataDefinitionType& Type)
+	{
+		return !Type.ValueDomain.IsNullOrEmpty() && Type.ValueDomain.Get()->bFunctionValue;
+	}
+
 	// As LinkDataDefinitionOverride (LSA:2350-2448), of the inherited definitions the data member can access
 	// ErrSemantic_AmbiguousDefinition of AnalyzeClass, "Instance data member .. is already defined in .." of a member that
 	// overrides one with no <override> (LSA:6473), and "Interface data member .. is already defined in .." (LSA:6685), are
@@ -557,6 +644,17 @@ struct FOverrideLinker
 		// TODO: a member with no value domain, `X<override> := 1`: the legacy compiler has its type as Unknown, not null
 		// (LSA:2438), and links it by the tests below. DataDefinitionTypeQuery does not handle one.
 		const FDataDefinitionType& DefinitionType = *Context.Execute(DataDefinitionTypeQuery, Project, Link.Member).Get();
+
+		// As LSA:2370-2376, of each inherited data definition, before the type of either is read
+		for (const TQueryHandle<FDefinition>& OverriddenDefinition : Accessible)
+		{
+			if (OverriddenDefinition.Get()->Kind == EDeclarationKind::Data
+				&& (HasFunctionValueDomain(DefinitionType) || HasFunctionValueDomain(*Context.Execute(DataDefinitionTypeQuery, Project, OverriddenDefinition).Get())))
+			{
+				ReportGlitch(Link, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Overriding data with a function as the type is not yet implemented.");
+			}
+		}
+
 		if (DefinitionType.Kind != EDataDefinitionTypeKind::HasType)
 		{
 			Link.Kind = EOverrideLinkKind::NotHandled;
@@ -575,9 +673,6 @@ struct FOverrideLinker
 				continue;
 			}
 
-			// TODO: ErrSemantic_Unimplemented, "Overriding data with a function as the type is not yet implemented.", where the
-			// value domain of either is a function (HasFunctionValueDomain, LSA:2329-2347, 2370-2376)
-
 			// TODO: a candidate with no value domain: its type is Unknown, not null (LSA:2380), and the subtype test below is
 			// asked of it. DataDefinitionTypeQuery does not handle one.
 			const FDataDefinitionType& CandidateType = *Context.Execute(DataDefinitionTypeQuery, Project, OverriddenDefinition).Get();
@@ -587,10 +682,14 @@ struct FOverrideLinker
 				continue;
 			}
 
-			// TODO: of a candidate the class inherits through an instance, its type with the instance's arguments (Substitute):
-			// OverrideCandidatesQuery does not handle one, as its walk has no instance
 			FTypeRelationContext Relation{Context, Project, Package.Get()->UploadedAtFNVersion};
-			switch (IsSubtype(Relation, DefinitionType.PositiveType, CandidateType.PositiveType))
+			const TQueryHandle<FType> InheritedType = GetInheritedType(Relation, OverriddenDefinition, CandidateType.PositiveType);
+			if (InheritedType.Identity.IsZero())
+			{
+				bNotHandled = true;
+				continue;
+			}
+			switch (IsSubtype(Relation, DefinitionType.PositiveType, InheritedType))
 			{
 			case ESubtype::Yes: OverriddenCandidates.Add(OverriddenDefinition); break;
 			case ESubtype::No: IncorrectDomainCandidates.Add(OverriddenDefinition); break;
@@ -643,11 +742,42 @@ EClassDefinitionsKind GetInheritedNameKind(IQueryContext& Context, const TQueryH
 }
 } // namespace
 
+bool IsMemberOfParametricClass(const FDefinition& Member)
+{
+	return !Member.Scope.Identity.IsZero() && Member.Scope.Get()->Kind == EScopeKind::Class && Member.Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function;
+}
+
+// The positive type of Class, of the class of a parametric type with its type variables. Null where it is not handled.
+static TQueryHandle<FType> GetClassPositiveType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class)
+{
+	if (Class.Get()->Kind != EDeclarationKind::Function)
+	{
+		const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Project, Class).Get();
+		return Declared.Kind == ETypeExpressionKind::IsType ? Declared.PositiveType : TQueryHandle<FType>();
+	}
+
+	// The type the function of a parametric type returns is the type of its class
+	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Class).Get();
+	if (Signature.Kind != EFunctionSignatureKind::HasSignature || !Signature.bParametricTypeScope)
+	{
+		return TQueryHandle<FType>();
+	}
+	const FTypeType* ClassTypeType = GetNormalType(Signature.PositiveType.Get()->ReturnType).Get()->As<FTypeType>();
+	return ClassTypeType != nullptr ? ClassTypeType->PositiveType : TQueryHandle<FType>();
+}
+
+bool GetInheritedInstanceMemberType(FTypeRelationContext& Relation, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& Inherited, TQueryHandle<FType>& OutType)
+{
+	// TODO: a member of a class the class inherits as two instances with other arguments, of which the legacy compiler
+	// has the one its walk comes to first (GetInstanceMemberType)
+	const TQueryHandle<FType> ClassType = GetClassPositiveType(Relation.Context, Relation.Project, Class);
+	return !ClassType.Identity.IsZero() && GetInstanceMemberType(Relation, ClassType, Inherited, OutType);
+}
+
 void OverrideCandidatesQuery(IQueryContext& Context, TOutputHandle<FOverrideCandidates> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class, uLang::CUTF8String Name)
 {
 	// As LinkClassOverrides (LSA:2459-2510) for the members of one name, up to the type tests. The classes the class inherits
 	// from are linked first there: here their candidates are asked for where they are read.
-	// TODO: the classes of a compat constraint root (LSA:2531-2533): compat constraints
 	// TODO: the instantiations of the class (LSA:2504-2508): the members of an instance of a parametric class
 	FOverrideCandidates Result;
 	for (const FTypeMember& Member : Context.Execute(TypeMemberQuery, Class, Name).Get()->Members)
@@ -689,15 +819,12 @@ void OverrideCandidatesQuery(IQueryContext& Context, TOutputHandle<FOverrideCand
 			continue;
 		}
 
-		// Before a candidate of another class is read: a ring of classes ends here
-		if (IsSubtypeOf(Context, Project, Class, Definition.Class) != ESubtype::Yes || InheritsThroughInstance(Context, Project, Class, Definition.Class))
+		// Before a candidate of another class is read: a ring of classes ends here. A member of a class the class inherits
+		// as an instance is a candidate by its definition, as the legacy compiler marks what is found by the prototype of
+		// each definition (Def.h:165-187): the link relates its type with the instance's arguments.
+		if (InheritsFrom(Context, Project, Class, Definition.Class) != ESubtype::Yes)
 		{
 			// TODO: a ring of classes, which the legacy compiler cuts at the class it validates first (LSA:6302-6325)
-			// TODO: a member of an instance of a parametric class, and one the class inherits through an instance, whose links
-			// are copies (SetInstantiatedOverriddenDefinition, LegacyDefinition.cpp:302-317): the members of an instance.
-			// The walk gives a candidate by its definition and its class, and not the instance the class is reached through,
-			// whose arguments the candidate's type has for the type variables where the link relates it: `B<override>:?e` in
-			// a class that inherits `B:?t` through `l1(c)` is related to `?c`. Not handled until the walk carries the instance.
 			Result.Visible.Reset();
 			Result.bWalkNotHandled = true;
 			FinalizeAs(EOverrideCandidateKind::NotHandled);
@@ -748,6 +875,12 @@ void OverrideCandidatesQuery(IQueryContext& Context, TOutputHandle<FOverrideCand
 			if (QualifierKind == EMethodQualifier::NotHandled)
 			{
 				Candidate.Kind = EOverrideCandidateKind::NotHandled;
+				continue;
+			}
+			if (QualifierKind == EMethodQualifier::NeedsTypes)
+			{
+				// What the qualifier leaves of what the class inherits takes the type of the alias
+				Candidate.Kind = EOverrideCandidateKind::InheritedNeedsTypes;
 				continue;
 			}
 			if (QualifierKind == EMethodQualifier::Qualified)
@@ -875,7 +1008,7 @@ void OverrideLinksQuery(IQueryContext& Context, TOutputHandle<FOverrideLinks> Ou
 		return;
 	}
 
-	FOverrideLinker Linker{Context, Project, Result.Links[0].Member.Get()->Scope.Get()->Package};
+	FOverrideLinker Linker{Context, Project, Result.Links[0].Member.Get()->Scope.Get()->Package, Class};
 
 	// What a definition found before hides is of its link (Def.h:173-176, LegacySemanticScope.cpp:965): below a link that is
 	// an error it is not what the candidates hide
@@ -891,7 +1024,7 @@ void OverrideLinksQuery(IQueryContext& Context, TOutputHandle<FOverrideLinks> Ou
 		FQualifier Qualifier;
 		FInheritedDefinitions QualifiedInherited;
 		EInherited MemberInheritedKind = InheritedKind;
-		const EMethodQualifier QualifierKind = Candidate.Kind != EOverrideCandidateKind::NotHandled ? GetMethodQualifier(Context, Link.Member, Qualifier) : EMethodQualifier::None;
+		const EMethodQualifier QualifierKind = Candidate.Kind != EOverrideCandidateKind::NotHandled ? GetMethodQualifierOfTypes(Context, Project, Link.Member, Qualifier) : EMethodQualifier::None;
 		if (QualifierKind == EMethodQualifier::NotHandled)
 		{
 			// What the qualifier leaves is not known
@@ -972,7 +1105,7 @@ bool GetInheritedDefinitionsOfName(IQueryContext& Context, const TQueryHandle<FD
 	FQualifier Qualifier;
 	FInheritedDefinitions Inherited;
 	EInherited InheritedKind = EInherited::NotHandled;
-	switch (GetMethodQualifier(Context, Member, Qualifier))
+	switch (GetMethodQualifierOfTypes(Context, Project, Member, Qualifier))
 	{
 	case EMethodQualifier::None:
 		InheritedKind = ListInherited(Context, Project, Candidates.Visible, true, Inherited);
@@ -984,6 +1117,7 @@ bool GetInheritedDefinitionsOfName(IQueryContext& Context, const TQueryHandle<FD
 			return true;
 		}
 		break;
+	case EMethodQualifier::NeedsTypes:
 	case EMethodQualifier::NotHandled:
 		break;
 	}

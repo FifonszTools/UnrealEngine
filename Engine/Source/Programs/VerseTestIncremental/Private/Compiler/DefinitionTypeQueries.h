@@ -54,7 +54,8 @@ struct FClassType : FType
 };
 NESS_REFLECT_STRUCT(, FClassType, void, Kind, Definition, bNegative, TypeVariableSubstitutions);
 
-// The struct of a type that its definition alone says: as CModule, CEnumeration and CUnion of the legacy compiler
+// The struct of a type that its definition alone says: as CModule and CEnumeration of the legacy compiler, and the part of
+// a union that is its definition
 struct FDefinitionType : FType
 {
 	using Super = FType;
@@ -62,6 +63,23 @@ struct FDefinitionType : FType
 	FTypeDefinition Definition;
 };
 NESS_REFLECT_STRUCT(, FDefinitionType, void, Kind, Definition);
+
+// As CUnion of the legacy compiler. A union of no function is its own negative type. Of a parametric union bNegative tells
+// the two apart, as of a class.
+struct FUnionType : FDefinitionType
+{
+	using Super = FDefinitionType;
+
+	static constexpr ETypeKind StaticKind = ETypeKind::Union;
+
+	FUnionType() { Kind = StaticKind; }
+
+	bool bNegative = false;
+
+	// Of a parametric union and its instances, what its type variables are. Of the negative union, those of the positive one.
+	TArray<FTypeVariableSubstitution> TypeVariableSubstitutions;
+};
+NESS_REFLECT_STRUCT(, FUnionType, void, Kind, Definition, bNegative, TypeVariableSubstitutions);
 
 // As CAliasType of the legacy compiler: what a use of a type alias is. Not a normal type: see GetNormalType.
 struct FAliasType : FType
@@ -97,7 +115,9 @@ NESS_REFLECT_STRUCT(, FSlotType, void, Kind, Owner, Index, bNegative);
 
 void ClassTypeQuery(IQueryContext& Context, TOutputHandle<FClassType> OutHandle, FTypeDefinition Definition, bool bNegative, FTypeVariableSubstitutionList TypeVariableSubstitutions);
 
-// Kind is Module, Enumeration or Union
+void UnionTypeQuery(IQueryContext& Context, TOutputHandle<FUnionType> OutHandle, FTypeDefinition Definition, bool bNegative, FTypeVariableSubstitutionList TypeVariableSubstitutions);
+
+// Kind is Module or Enumeration
 void DefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDefinitionType> OutHandle, ETypeKind Kind, FTypeDefinition Definition);
 
 // The type of the module of ModuleDefinition, a definition a lookup gives of a module: as the CModule

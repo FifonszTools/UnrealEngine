@@ -21,7 +21,8 @@
 // 5 - takes the text as a handle, which the caller reads
 // 6 - the Vst is saved with the ids of its nodes
 // 7 - each top-level node has a handle of its own
-static constexpr uint32 GParseSnippetQueryVersion = 7;
+// 8 - the name of `X:t=V` is moved into a type spec that has no left-hand side only: `X:p:s=V` keeps `p:s`
+static constexpr uint32 GParseSnippetQueryVersion = 8;
 
 static void RegisterParseQueries(IQuerySession& Session)
 {

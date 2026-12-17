@@ -38,6 +38,9 @@ struct FModuleParts
 {
 	TQueryHandle<FDesugaredProject> Project;
 
+	// The root the module is under, as GetRootScope: Source of the program, else the compat constraint root of the role
+	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
+
 	// Verse path, as "/Verse.org/Verse"
 	uLang::CUTF8String Path;
 
@@ -52,7 +55,7 @@ struct FModuleParts
 	// False where the order of the parts of `module{..}` definitions is not known to be the legacy compiler's
 	bool bDefinitionOrderKnown = true;
 };
-NESS_REFLECT_STRUCT(, FModuleParts, void, Project, Path, Parts, Submodules, bDefinitionOrderKnown);
+NESS_REFLECT_STRUCT(, FModuleParts, void, Project, Root, Path, Parts, Submodules, bDefinitionOrderKnown);
 
 // Whether Part, a part of Module, is of a directory that is not its package's root: what AnalyzeFileModule makes
 bool IsDirectoryPart(const FModuleParts& Module, const FModulePart& Part);
@@ -64,7 +67,7 @@ bool GetModuleNodePart(const FModuleParts& Module, const FModulePart*& OutPart);
 
 struct FProjectModules
 {
-	// Sorted by path. Without the parts and the modules of `module{..}` definitions.
+	// Sorted by root, then by path. Without the parts and the modules of `module{..}` definitions.
 	TArray<FModuleParts> Modules;
 
 	// The packages that have modules, in the order of the project's compilation units
@@ -72,20 +75,22 @@ struct FProjectModules
 };
 NESS_REFLECT_STRUCT(, FProjectModules, void, Modules, Packages);
 
-// As GetRootScope of the legacy compiler does not give the program: the package's role gives a compat constraint root, and
-// its modules are under that root, apart from the program's
-bool HasCompatConstraintRoot(const FDesugaredPackage& Package);
+// As GetRootScope of the legacy compiler (LSA:7435-7451): the root the modules of a package of Role are under. Source is the
+// program, and a compat constraint role its compat constraint root.
+VerseLegacy::EPackageRole GetRootRole(VerseLegacy::EPackageRole Role);
+VerseLegacy::EPackageRole GetRootRole(const FDesugaredPackage& Package);
 
-// Every module of the program of Project that no snippet makes, as the legacy compiler makes them: the modules of the built-in
-// definitions (PopulateCoreAPI), then those of each package that has no compat constraint root (FindOrCreateModuleByPath,
-// AnalyzeFileModule). Reads package settings and module trees, and no snippet.
+
+// Every module of Project that no snippet makes, as the legacy compiler makes them: the modules of the built-in definitions
+// (PopulateCoreAPI), then those of each package under the root of its role (FindOrCreateModuleByPath, AnalyzeFileModule).
+// Reads package settings and module trees, and no snippet.
 void ProjectModulesQuery(IQueryContext& Context, TOutputHandle<FProjectModules> OutHandle, TQueryHandle<FDesugaredProject> Project);
 
-// The module of Project at Path, with no parts if there is none.
+// The module of Project at Path under Root, with no parts if there is none.
 // Its handle is the module's identity: it changes only when what makes up that one module does.
 // A `module{..}` definition of the module's name, in the module it is in (ModuleMemberQuery), gives it a part where
 // AnalyzeMacroCall_Module of the legacy compiler makes one. No snippet is read but those that module has.
-void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path);
+void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, VerseLegacy::EPackageRole Root, uLang::CUTF8String Path);
 
 // The names of the packages every other package depends on, as SBuildContext::_BuiltInPackageNames of the legacy compiler
 struct FBuiltInPackageNames
@@ -108,6 +113,9 @@ void BuiltInPackagesQuery(IQueryContext& Context, TOutputHandle<FPackageList> Ou
 // list, then, unless it is a built-in package, the built-in packages of the project that are not among them
 // (AnalyzeCompilationUnit, LSA:4158-4168)
 void PackageDependenciesQuery(IQueryContext& Context, TOutputHandle<FPackageList> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDesugaredPackage> Package);
+
+// As TryAnalyzePath of the legacy compiler: the path starts with a `/` and has no empty segment
+bool IsValidVersePath(const uLang::CUTF8String& Path);
 
 // The path of the module that Path is a submodule of, empty if it is not one
 uLang::CUTF8String GetParentModulePath(const uLang::CUTF8String& Path);

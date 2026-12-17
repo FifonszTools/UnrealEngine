@@ -74,11 +74,15 @@ struct FScopedAccessLevelDefinition
 
 	// As _UnresolvedScopePaths of the legacy compiler: paths that name no module of the program, each once, as written
 	TArray<uLang::CUTF8String> UnresolvedScopePaths;
-};
-NESS_REFLECT_STRUCT(, FScopedAccessLevelDefinition, void, Scopes, UnresolvedScopePaths);
 
-// The modules of Definition, a definition of Project whose value is `scoped{..}`, as `z_scope := scoped{..}`.
-// No modules and no paths if not handled, or for any other definition. A handled `scoped{..}` has at least one of the two:
+	// The value of the definition is `scoped{..}` and its modules are not handled
+	bool bNotHandled = false;
+};
+NESS_REFLECT_STRUCT(, FScopedAccessLevelDefinition, void, Scopes, UnresolvedScopePaths, bNotHandled);
+
+// The modules of Definition, a definition of Project whose value is `scoped{..}`, as `z_scope := scoped{..}`, or a function
+// whose body is one, as `F():void = scoped{..}`: the class of the function is then that level.
+// No modules and no paths if not handled, which it then says, or for any other definition. A handled `scoped{..}` has at least one of the two:
 // a name in it that is no module is an error, also where the legacy compiler has a level with neither (GetScopedModule).
 // Its glitch list has the errors of the macro and of its entries.
 void ScopedAccessLevelDefinitionQuery(IQueryContext& Context, TOutputHandle<FScopedAccessLevelDefinition> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
@@ -105,6 +109,7 @@ TQueryHandle<FScope> GetAttributeScope(IQueryContext& Context, const TQueryHandl
 namespace VerseInc
 {
 class CExprIdentifierUnresolved;
+class CExprMacroCall;
 class CExpressionBase;
 struct SAttribute;
 }
@@ -149,6 +154,43 @@ void AddAccessLevelAnalysis(FQueryRegistration& Registration);
 // calls it registers with AddAccessLevelAnalysis.
 bool IsNameTakenBeforeLookup(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier);
 
+// Whether Identifier is the name of an operator that no use may have, which AnalyzeIdentifier of the legacy compiler
+// reports before anything else (LSA:14442-14450). A query that calls it registers with AddAccessLevelAnalysis.
+bool IsReservedOperatorName(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier);
+
+// Reports to Glitches each entry of MacroCall, a `scoped{..}`, that is a name nothing is found of, as AnalyzeIdentifier of
+// the legacy compiler (LSA:14959-15019). Scope and LookupNameFunction: where and how the macro's place looks a name up. The
+// message reads the modules of the program, so no query a lookup waits for calls it. False if a report is not handled. A
+// query that calls it registers as for ReportUnknownName.
+[[nodiscard]] bool ReportUnknownScopedModules(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction,
+	const VerseInc::CExprMacroCall& MacroCall, FGlitchList& Glitches);
+
+// ReportUnknownScopedModules of the macro of Declaration, a definition of a scoped level, looked up as
+// ScopedAccessLevelDefinitionQuery looks its entries up
+[[nodiscard]] bool ReportUnknownScopedLevelModules(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Declaration, FGlitchList& Glitches);
+
+// An entry of a `scoped{..}` that is a name of one definition
+struct FScopedModuleName
+{
+	const VerseInc::CExprIdentifierUnresolved* Identifier = nullptr;
+	TQueryHandle<FDefinition> Definition;
+};
+
+// The entries of MacroCall, a `scoped{..}`, that are names of one definition, a module or not. Scope and
+// LookupNameFunction: where and how the macro's place looks a name up. A query that calls it registers as for
+// ReportUnknownName.
+void GetScopedModuleNames(IQueryContext& Context, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction, const VerseInc::CExprMacroCall& MacroCall,
+	TArray<FScopedModuleName>& OutNames);
+
+// The macro of Declaration, a definition of a scoped level, and the scope its entries are looked up in, as
+// ScopedAccessLevelDefinitionQuery looks them up with LookupNameWithNoAccessFilter. Null: it has no macro.
+const VerseInc::CExprMacroCall* GetScopedLevelMacroCall(IQueryContext& Context, const FDefinition& Declaration, TQueryHandle<FScope>& OutScope);
+
+// Of Definition, a `module{..}` definition after the first explicit one of its module: the level the access attributes of
+// its name say is the one the module has of that first definition, or neither says one. If not, reports on both.
+// False if not handled.
+bool RequireModuleLevelOfFirstDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
 // Whether DefinitionAccessLevelQuery looks no name up for Definition and for each definition it is in: each has the default of
 // its scope, or what specifiers that are names of built-in access classes say. False where a level takes a lookup, as
 // `scoped{..}` and a level of the source do, or is not handled. IsAccessibleFrom of such a definition reads no `using`.
@@ -184,8 +226,11 @@ struct FDefinitionAttribute
 
 	// Which class it is is not handled, or it is none
 	bool bNotHandled = false;
+
+	// Of a call that is not handled, `@f(..)`: the class the one function `f` names returns, as its definition says. Null if not known.
+	TQueryHandle<FDefinition> CalleeReturnClass;
 };
-NESS_REFLECT_STRUCT(, FDefinitionAttribute, void, Node, Type, bName, LookupKind, Resolved, Class, bAlias, bScoped, Scopes, UnresolvedScopePaths, bNotHandled);
+NESS_REFLECT_STRUCT(, FDefinitionAttribute, void, Node, Type, bName, LookupKind, Resolved, Class, bAlias, bScoped, Scopes, UnresolvedScopePaths, bNotHandled, CalleeReturnClass);
 
 // Attribute, an attribute of what is no definition, as a `using`, as AnalyzeAttributes of the legacy compiler analyzes it:
 // written under Root, with its names looked up from Scope as any use. Glitches: what a `scoped{..}` reports.
@@ -205,7 +250,7 @@ struct FDefinitionAttributes
 	// As CDefinition::GetAttributes: those of the name, then those of the definition
 	TArray<FDefinitionAttribute> Attributes;
 
-	// As _EffectAttributable of a class, struct, interface or enumeration: those of the macro's name
+	// As _EffectAttributable of a class, struct, interface, enumeration or union: those of the macro's name
 	TArray<FDefinitionAttribute> MacroAttributes;
 
 	// Those of the `var` of a data definition
@@ -222,9 +267,9 @@ NESS_REFLECT_STRUCT(, FDefinitionAttributes, void, Attributes, MacroAttributes, 
 // The attributes of Definition, a member of the source of Project, as AnalyzeAttributes of the legacy compiler leaves them:
 // which class each is. A name is looked up from the scope the definition is in, of a member of a class from the scope the
 // class is in: an access attribute as DefinitionAccessLevelQuery looks it up, any other as any use. The class is the class the
-// name means, or the class a type alias it means names. None of a parameter or type variable, whose attributes are never
-// analyzed, and of a `module{..}` definition that is not the first explicit one of its module.
-// Not handled: an attribute that is a call or an archetype, as `@f(..)` and `@c{..}`, but `available{..}`; a `union`.
+// name means, or the class a type alias it means names. None of a parameter, a type variable or a variant of a union, whose
+// attributes are never analyzed, and of a `module{..}` definition that is not the first explicit one of its module.
+// Not handled: an attribute that is a call or an archetype, as `@f(..)` and `@c{..}`, but `available{..}`.
 // It does not ask the access level of Definition, and DefinitionAccessLevelQuery does not ask it.
 // Its glitch list has the errors of a `scoped{..}` among the attributes whose level no other query reads: of an
 // enumerator, of the macro's name and of the `var`.
@@ -290,6 +335,9 @@ EAccessible IsConstructorAccessibleFrom(IQueryContext& Context, const TQueryHand
 // As CScope::CanAccessEpicInternal of the legacy compiler: Scope is of a package whose Verse scope is InternalUser, or of a
 // module Epic authors. A query that calls it registers with AddAccessibility.
 bool CanAccessEpicInternal(IQueryContext& Context, const TQueryHandle<FScope>& Scope);
+
+// As CScope::CanAccessEpicInternal of the root module of Package. A query that calls it registers with AddAccessibility.
+bool CanRootModuleAccessEpicInternal(IQueryContext& Context, const TQueryHandle<FDesugaredPackage>& Package);
 
 // As CScope::IsAuthoredByEpic of the legacy compiler: Scope is of a module Epic authors, by its Verse path. A query that
 // calls it registers with AddAccessibility.
@@ -357,3 +405,17 @@ EAccessible IsSubsetOf(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 // As SAccessibilityScope::Describe: "from subpaths of /p, /q". False where the code of the class of a `protected` definition
 // is not handled.
 bool DescribeAccessibilityScope(IQueryContext& Context, const FAccessibilityScope& Scope, uLang::CUTF8String& OutText);
+
+struct FPackageGlitches
+{
+	// Each with no place, where the legacy compiler reports them on the package, or the place of a directory
+	TArray<FGlitchRecord> Glitches;
+};
+NESS_REFLECT_STRUCT(, FPackageGlitches, void, Glitches);
+
+// The glitches the legacy compiler reports on Package of Project where it scopes the package's root module: a scope of its
+// settings that is no Verse path or names no module, and scopes that differ from those of a package with the same root module
+// (ApplyRootModuleScopes, ValidateRootModuleAccessConflict), and what the definitions under the compat constraint roots
+// report of a module of the package that no `module{..}` definition gives a part (CompatConstraintValidationQuery), and what
+// the conflict check reports of a module whose first directory is the package's (DefinitionConflictsQuery)
+void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDesugaredPackage> Package);

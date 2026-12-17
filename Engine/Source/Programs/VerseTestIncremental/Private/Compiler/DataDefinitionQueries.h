@@ -28,16 +28,24 @@ struct FDataDefinitionType
 	EDataDefinitionTypeKind Kind = EDataDefinitionTypeKind::NotHandled;
 
 	// As CDataDefinition::_NegativeType and GetType of the legacy compiler. Null unless HasType.
-	// Of a `var` they are pointer types. Else the positive type is also the result type of the definition and of its element.
+	// Of a `var` and of live data they are pointer types. Else the positive type is also the result type of the definition
+	// and of its element.
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
 
 	// What the value domain denotes, as TypeExpressionQuery outputs it. Null if there is no value domain.
 	TQueryHandle<FTypeExpression> ValueDomain;
 
-	// TODO: the effects of the value domain (CDataDefinition::SetValueDomainEffects).
+	// As CDataDefinition::ValueDomainEffects: those of a function that is the value domain, else none
+	FEffectSet ValueDomainEffects;
 };
-NESS_REFLECT_STRUCT(, FDataDefinitionType, void, Kind, NegativeType, PositiveType, ValueDomain);
+NESS_REFLECT_STRUCT(, FDataDefinitionType, void, Kind, NegativeType, PositiveType, ValueDomain, ValueDomainEffects);
+
+// As CDataDefinition::IsLive: `live` is on its left side, or its value domain is a function with `reads`
+inline bool IsLive(const FDefinition& Declaration, const FDataDefinitionType& Type)
+{
+	return Declaration.bLive || Type.ValueDomainEffects[EVerseEffect::Reads];
+}
 
 // The type of Definition, a data definition of a module of Project or a data member of a class, struct or interface.
 // Of a `var` and of `live` the types are pointer types, with no value domain those of a pointer that takes any value and
@@ -45,7 +53,8 @@ NESS_REFLECT_STRUCT(, FDataDefinitionType, void, Kind, NegativeType, PositiveTyp
 // Its glitches are the output's metadata, an FGlitchList: those of the value domain, and what AnalyzeDataDefinition of the
 // legacy compiler reports of the form of the definition, of its scope and of its type: an extension field (3502), `live`
 // in a class (3552) and in a module (3502), a `var` of a parametric interface (3502), a `var` or `live` with no value
-// domain (3515), and a data member with none (3547).
+// domain (3515), a data member with none (3547), and a function with `reads` as the value domain of data that is no
+// `var` (3552).
 void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 enum class EDataDefinitionValueKind : uint8

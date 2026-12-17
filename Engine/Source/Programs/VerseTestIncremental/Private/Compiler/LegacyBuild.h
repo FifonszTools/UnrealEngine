@@ -28,6 +28,9 @@ struct FSemaFact
 	int32 Column = 0;
 
 	uLang::CUTF8String Text;
+
+	// Of a signature of the legacy side: the return type of its negative type is a flow type, which the text has as its child
+	bool bFlowNegativeReturnType = false;
 };
 
 // One relation between the types of two adjacent definitions of a snippet, at the first of the two
@@ -42,6 +45,9 @@ struct FTypeRelationFact
 
 	// "yes" or "no", of `join` and `meet` the dump of the type, and from the queries also "not handled: <what>"
 	uLang::CUTF8String Answer;
+
+	// The positive types of the two definitions differ, and only where each has an instance of one parametric type
+	bool bSameButInstances = false;
 };
 
 // A glitch as a fact: at where it starts, its reference code, where it ends and its text

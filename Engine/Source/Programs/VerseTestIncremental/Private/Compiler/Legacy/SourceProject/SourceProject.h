@@ -264,6 +264,17 @@ public:
     /// Optional digest to be used instead of source if desired
     TOptional<SVersionedDigest> _Digest;
 
+    /// Optional asset-reflection manifest source text, class imports, and `@import_as` prefab dependencies when this package represents a generated `/Assets` manifest package.
+    TOptional<CUTF8String> _AssetManifest;
+    TArray<CUTF8String> _AssetManifestClassImports;
+    struct SImportAsPrefabDependencies
+    {
+        CUTF8String _PrefabPath;
+        TArray<CUTF8String> _InstancedClasses;
+        TArray<CUTF8String> _ReferencedClasses;
+    };
+    TOptional<TArray<SImportAsPrefabDependencies>> _AssetImportAsDependencies;
+
     /// Construct from name
     CSourcePackage(const CUTF8StringView& Name, const TSRef<CSourceModule>& RootModule) : _RootModule(RootModule), _Name(Name) {}
     CSourcePackage(const CUTF8StringView Name, const CUTF8StringView PublicName, const TSRef<CSourceModule>& RootModule) : _RootModule(RootModule), _Name(Name), _PublicName(PublicName) {}

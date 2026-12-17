@@ -26,7 +26,10 @@
 static constexpr uint32 GBuildQueryVersion = 8;
 
 // 1 - initial version
-static constexpr uint32 GBuildSettingsQueryVersion = 1;
+// 2 - has the build's current version
+// 3 - FBuildSettings has bEnableReactiveProgramming, which must be on
+// 4 - FBuildSettings has bEnableMapRemoval, which must be on
+static constexpr uint32 GBuildSettingsQueryVersion = 4;
 
 static void RegisterBuildQueries(IQuerySession& Session)
 {
@@ -90,12 +93,35 @@ IConsoleVariable& GetEnableUnionsVariable()
 	return *Variable;
 }
 
+IConsoleVariable& GetEnableReactiveProgrammingVariable()
+{
+	IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(TEXT("verse.EnableReactiveProgramming"));
+	if (Variable == nullptr)
+	{
+		Variable = IConsoleManager::Get().RegisterConsoleVariable(
+			TEXT("verse.EnableReactiveProgramming"), false, TEXT("Whether reactive programming is available to every Verse program."));
+	}
+	return *Variable;
+}
+
+IConsoleVariable& GetEnableMapRemovalVariable()
+{
+	IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(TEXT("verse.EnableMapRemoval"));
+	if (Variable == nullptr)
+	{
+		Variable = IConsoleManager::Get().RegisterConsoleVariable(TEXT("verse.EnableMapRemoval"), false, TEXT("Whether `set M[K] : false` removes a key from a map."));
+	}
+	return *Variable;
+}
+
 FBuildSettings MakeBuildSettings()
 {
 	check(GCurrentBuildHost != nullptr);
 
 	FBuildSettings Settings;
 	Settings.bEnableUnions = GetEnableUnionsVariable().GetBool();
+	Settings.bEnableReactiveProgramming = GetEnableReactiveProgrammingVariable().GetBool();
+	Settings.bEnableMapRemoval = GetEnableMapRemovalVariable().GetBool();
 	Settings.Dialect = GCurrentBuildHost->Dialect;
 	return Settings;
 }
@@ -104,6 +130,8 @@ void BuildSettingsQuery(IQueryContext& Context, TOutputHandle<FBuildSettings> Ou
 {
 	FBuildSettings Settings = *Context.GetQueryData<FBuildSettings>();
 	checkf(Settings.bEnableUnions, TEXT("Compiling with verse.EnableUnions off is unsupported."));
+	checkf(Settings.bEnableReactiveProgramming, TEXT("Compiling with verse.EnableReactiveProgramming off is unsupported."));
+	checkf(Settings.bEnableMapRemoval, TEXT("Compiling with verse.EnableMapRemoval off is unsupported."));
 
 	OutHandle.Finalize(MoveTemp(Settings));
 }

@@ -37,20 +37,22 @@ IQuerySession& FQueryContext::GetSession()
 	return Session;
 }
 
-void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash)
+void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash, void* Object)
 {
-	if (ReaderType != nullptr)
-	{
-		OpenedTypes.AddUnique(ReaderType);
-	}
-
 	const int32* Index = OpenedHandleIndices.Find(Identity);
 	if (Index == nullptr)
 	{
 		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{Identity, ContentHash}));
+		OpenedValues.AddDefaulted();
 	}
 	FOpenedHandle* Opened = &OpenedHandles[*Index];
-	
+
+	if (ReaderType != nullptr)
+	{
+		OpenedTypes.AddUnique(ReaderType);
+		OpenedValues[*Index] = FOpenedValue{ReaderType, Object};
+	}
+
 	if (bReadsContent)
 	{
 		Opened->bDependsOnContent = true;
@@ -59,6 +61,29 @@ void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemT
 	{
 		Opened->bDependsOnEmptiness = true;
 	}
+}
+
+bool FQueryContext::FindOpenedHandle(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead)
+{
+	const int32* Index = OpenedHandleIndices.Find(Identity);
+	if (Index == nullptr)
+	{
+		return false;
+	}
+
+	// Only the same read again: that one recorded the handle's forwards with it, and checked the type.
+	const FOpenedHandle& Opened = OpenedHandles[*Index];
+	const FOpenedValue& Value = OpenedValues[*Index];
+	const bool bSameDependency = bReadsContent ? Opened.bDependsOnContent : Opened.bDependsOnEmptiness;
+	if (!bSameDependency || (ReaderType != nullptr && ReaderType != Value.Type))
+	{
+		return false;
+	}
+
+	OutRead.State = EDataItemState::Finalized;
+	OutRead.ContentHash = Opened.ContentHash;
+	OutRead.Object = ReaderType != nullptr ? Value.Object : nullptr;
+	return true;
 }
 
 void FQueryContext::FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)

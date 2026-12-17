@@ -1267,6 +1267,12 @@ void CSemanticProgram::PopulateCoreAPI()
         _setterClass->AddAttributeClass(_attributeScopeName);
         _setterClass->AddAttributeClass(_attributeScopeSpecifier);
     }
+    _removerClass = CreateAttributeClass(VerseModuleBuiltInPart, "remover_attribute", _attributeClass, SAccessLevel::EKind::EpicInternal);
+    {
+        _removerClass->AddAttributeClass(_attributeScopeData);
+        _removerClass->AddAttributeClass(_attributeScopeName);
+        _removerClass->AddAttributeClass(_attributeScopeSpecifier);
+    }
 
     {
         _predictsClass->AddAttributeClass(_attributeScopeData);
@@ -1724,7 +1730,7 @@ void CSemanticProgram::PopulateCoreAPI()
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({&MapReferenceType, KeyType.Get()}),
             _voidType,
-            TransactsEffectSet,
+            TransactsPredictsEffectSet,
             /*bClosed*/ false,
             {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
             true);
@@ -1841,6 +1847,40 @@ void CSemanticProgram::PopulateCoreAPI()
         });
         _WeakMapRefCallOp0->SetAccessLevel({ SAccessLevel::EKind::Public });
         _WeakMapRefCallOp0->AddAttributeClass(_intrinsicClass);
+    }
+
+    {
+        // tuple(ref(weak_map(t, u), weak_map(t, v)), t) -> void
+        _WeakMapRemoveKey = VerseModuleBuiltInPart.CreateFunction(_Symbols->AddChecked("RemoveWeakMapKey"));
+        TSRef<CTypeVariable> KeyType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("t"),
+            &ComparableSubtypeType,
+            &ComparableSubtypeType);
+        TSRef<CTypeVariable> ValueNegativeType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("u"),
+            _typeType,
+            _typeType);
+        TSRef<CTypeVariable> ValuePositiveType = _WeakMapRemoveKey->CreateTypeVariable(
+            _Symbols->AddChecked("v"),
+            _typeType,
+            _typeType);
+        CMapType& WeakMapNegativeType = GetOrCreateWeakMapType(*KeyType, *ValueNegativeType);
+        CMapType& WeakMapPositiveType = GetOrCreateWeakMapType(*KeyType, *ValuePositiveType);
+        CReferenceType& WeakMapReferenceType = GetOrCreateReferenceType(&WeakMapNegativeType, &WeakMapPositiveType);
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&WeakMapReferenceType, KeyType.Get()}),
+            _voidType,
+            TransactsPredictsEffectSet,
+            /*bClosed*/ false,
+            {KeyType.Get(), ValueNegativeType.Get(), ValuePositiveType.Get()},
+            true);
+        _WeakMapRemoveKey->_NegativeType = &FunctionType;
+        _WeakMapRemoveKey->_Signature = SSignature(FunctionType, {
+            _WeakMapRemoveKey->CreateDataDefinition(_Symbols->AddChecked("Map"), &WeakMapReferenceType),
+            _WeakMapRemoveKey->CreateDataDefinition(_Symbols->AddChecked("Key"), KeyType.Get())
+        });
+        _WeakMapRemoveKey->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+        _WeakMapRemoveKey->AddAttributeClass(_intrinsicClass);
     }
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
@@ -2035,7 +2075,7 @@ void CSemanticProgram::PopulateCoreAPI()
     AddAvailableAttribute(*this, _ToChar32FromInt,       _IntrinsicSymbols._MinUploadedAtFNVersion, CharConversionAvailableVersion);
 
     //
-    // getter/setter (for use in attributes)
+    // getter/setter and remover (for use in attributes)
     //
     {
         _Getter = CreateFunction(
@@ -2047,6 +2087,11 @@ void CSemanticProgram::PopulateCoreAPI()
           _Symbols->AddChecked("setter"), {{_Symbols->AddChecked("_"), &_anyType}}, *_setterClass, ComputesEffectSet
         );
         _Setter->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+
+        _Remover = CreateFunction(
+          _Symbols->AddChecked("remover"), {{_Symbols->AddChecked("_"), &_anyType}}, *_removerClass, ComputesEffectSet
+        );
+        _Remover->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
     }
 
 {

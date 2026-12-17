@@ -36,7 +36,8 @@ static constexpr uint32 GDesugarMemberQueryVersion = 1;
 // 1 - initial version
 // 2 - takes the module's own layout handle
 // 3 - FDesugaredModule has the places of its submodules among its snippets: none of a directory
-static constexpr uint32 GDesugarModuleQueryVersion = 3;
+// 4 - FDesugaredModule has its file path, and the place of the macro that makes it in a test script
+static constexpr uint32 GDesugarModuleQueryVersion = 4;
 
 // 1 - initial version
 // 2 - a package compiled from its digest has a root module whose one snippet is the digest
@@ -46,7 +47,9 @@ static constexpr uint32 GDesugarPackageQueryVersion = 2;
 // 2 - takes the build's dialect: in a BPVerse build every package is BPVerse
 // 3 - reads the build's settings from BuildSettingsQuery
 // 4 - reports the packages of one compilation unit that have different roles or allow native definitions
-static constexpr uint32 GDesugarProjectQueryVersion = 4;
+// 5 - the project has the build's current version
+// 6 - the project has the limit of persistent `var`s, which no build sets
+static constexpr uint32 GDesugarProjectQueryVersion = 6;
 
 static void RegisterDesugarQueries(IQuerySession& Session)
 {
@@ -191,6 +194,7 @@ void DesugarModuleQuery(IQueryContext& Context, TOutputHandle<FDesugaredModule> 
 	FDesugaredModule Module;
 	Module.Name = ModuleLayout->Name;
 	Module.bLegacyPublic = ModuleLayout->FilePath.ToStringView().EndsWith(".vmodule");
+	Module.FilePath = ModuleLayout->FilePath;
 
 	for (const uLang::CUTF8String& SnippetPath : ModuleLayout->SnippetPaths)
 	{
@@ -414,6 +418,7 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 	const FProjectLayout* Layout = Context.Execute(ProjectLayoutQuery, ProjectPath).Get();
 
 	FDesugaredProject Project;
+	Project.CurrentFNVersion = Settings.CurrentFNVersion;
 	Project.Name = uLang::FilePathUtils::GetNameFromFileOrDir(ProjectPath);
 	Project.Glitches = Layout->Glitches;
 

@@ -21,7 +21,7 @@ class FQueryRegistration;
 struct FGlitchList;
 
 // What a top-level member of a snippet, a member of the body of a `module{..}` or of a class, a parameter or type variable of
-// a function, or an enumerator declares, as far as its own syntax says
+// a function, an enumerator or a variant of a union declares, as far as its own syntax says
 enum class EDeclarationKind : uint8
 {
 	// Not a definition, `using`, `block` or `assert keep`
@@ -64,9 +64,12 @@ enum class EDeclarationKind : uint8
 
 	// An identifier in the body of an `enum`
 	Enumerator,
+
+	// `Name : type` in the body of a `union`
+	UnionVariant,
 };
 NESS_REFLECT_ENUM(, EDeclarationKind, NotADefinition, NotDefinable, Using, Block, AssertKeep, Function, TypeDefinition, Module, TypeUnlessDefined, TypeIfGenerators, Import, TypeAlias, Data,
-	Parameter, TypeVariable, Enumerator);
+	Parameter, TypeVariable, Enumerator, UnionVariant);
 
 const char* ToString(EDeclarationKind Kind);
 
@@ -90,8 +93,14 @@ enum class EDefinitionSite : uint8
 
 	// A definition in an expression: a local of the root it is in
 	Local,
+
+	// A member of the body of a `union` that is `Name : type`
+	UnionVariant,
+
+	// A local with a name the legacy analyzer generates, as for an expression of `for{..}`: no identifier means it
+	GeneratedLocal,
 };
-NESS_REFLECT_ENUM(, EDefinitionSite, Member, Parameter, TypeVariable, ClassMember, Enumerator, Local);
+NESS_REFLECT_ENUM(, EDefinitionSite, Member, Parameter, TypeVariable, ClassMember, Enumerator, Local, UnionVariant, GeneratedLocal);
 
 // A definition, as CDefinition of the legacy compiler: a member of the source, a built-in definition, or a module.
 // Its handle is the definition's identity. A member that defines nothing, as `using`, has one too, which no lookup gives.
@@ -101,7 +110,7 @@ struct FDefinition
 	SAstNodeRef Node;
 
 	// The scope it is written in, as CDefinition::_EnclosingScope: a snippet, the part of a `module{..}` definition, its
-	// function's, or its class's or enumeration's. Of a local the scope its root is analyzed in: no scope is its own.
+	// function's, or its class's, enumeration's or union's. Of a local the scope its root is analyzed in: no scope is its own.
 	TQueryHandle<FScope> Scope;
 
 	// Member of a built-in definition and of a module
@@ -124,8 +133,8 @@ struct FDefinition
 NESS_REFLECT_STRUCT(, FDefinition, void, Node, Scope, Site, Kind, Name, bVar, bLive, BuiltIn, Module);
 
 // What Member declares: a top-level member of the snippet, a member of the body of the `module{..}` definition or of the class,
-// a parameter or type variable of the function, or an enumerator of the enumeration, whose scope is Scope; or a definition in
-// an expression of a root that is analyzed in Scope, a local. Site says which of these it is, and a node is asked for with
+// a parameter or type variable of the function, an enumerator of the enumeration or a variant of the union, whose scope is
+// Scope; or a definition in an expression of a root that is analyzed in Scope, a local. Site says which of these it is, and a node is asked for with
 // one Site alone.
 // Reads the snippet's Ast alone: no name is resolved, and Scope is not read. Its glitch list has what the legacy compiler
 // reports of a member of a snippet or of the body of a `module{..}` that is no definition (ReportMemberThatIsNoDefinition),
@@ -135,8 +144,12 @@ NESS_REFLECT_STRUCT(, FDefinition, void, Node, Scope, Site, Kind, Name, bVar, bL
 // analysis of its root reports.
 void DefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, SAstNodeRef Member, TLazyQueryHandle<FScope> Scope, EDefinitionSite Site);
 
-// The definition the module of Project at Path is: one, however many parts it has. The module is not read.
-void ModuleDefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path);
+// The local of the name Name the legacy analyzer generates for Value, an expression of a root that is analyzed in Scope:
+// data, as CreateDataDefinition of the generated symbol. Reads nothing.
+void GeneratedLocalQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, SAstNodeRef Value, TLazyQueryHandle<FScope> Scope, uLang::CUTF8String Name);
+
+// The definition the module of Project at Path under Root is: one, however many parts it has. The module is not read.
+void ModuleDefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, TQueryHandle<FDesugaredProject> Project, VerseLegacy::EPackageRole Root, uLang::CUTF8String Path);
 
 // As CDefinition::IsBuiltIn
 bool IsBuiltIn(const FDefinition& Definition);
@@ -153,9 +166,15 @@ bool IsFunctionMember(const FDefinition& Definition);
 // A definition in an expression, which is of a control scope of its root: no member of Definition.Scope
 bool IsLocal(const FDefinition& Definition);
 
+// A local whose name is a generated symbol
+bool IsGeneratedLocal(const FDefinition& Definition);
+
 // The module the declaration is in: the logical scope of the scope it is written in. Opens the scopes on the way.
 // Null of a parameter or type variable, whose logical scope is its function, and of a member of a class or an enumeration.
 TQueryHandle<FModuleParts> GetModule(const FDefinition& Declaration);
+
+// The invocation that is the element of a function's definition, with `var` taken off. Null if it is none.
+const VerseInc::CExprInvocation* GetFunctionInvocation(const VerseInc::CExprDefinition& Definition);
 
 // The identifier a definition names: its element with `var` and `live` taken off, and then the callee of a function's.
 // Null if it is no identifier.
@@ -165,8 +184,16 @@ const VerseInc::CExprIdentifierUnresolved* GetDefinedName(const VerseInc::CExprD
 // `var`, no context and no value domain. A TypeDefinition or Module declaration is of that form, as DefinitionQuery makes it.
 bool IsTypeDefinitionLhsDefineable(const FDefinition& Declaration, const VerseInc::CExprDefinition& Definition);
 
+// As the test of AnalyzeTypeAlias (LSA:22690-22700): Declaration is a type alias whose value is a definition, as
+// `s := r := struct{}`, in a package of an upload version that makes an error of it. The alias is no definition then, and
+// the definition that is its value is not analyzed.
+bool IsDefinitionAsTypeAliasValue(const FDefinition& Declaration, uint32 UploadedAtFNVersion);
+
 // As CIntrinsicSymbols::MakeExtensionFieldOpName of the legacy compiler: the name an extension method `(Lhs).Name(..)` is defined with
 uLang::CUTF8String MakeExtensionFieldOpName(const uLang::CUTF8StringView& Name);
+
+// As VerifyAddSymbol of the legacy analyzer (LSA:24139-24149) fails of Text: a symbol cannot be that long
+bool IsTooLongSymbol(const uLang::CUTF8StringView& Text);
 
 // As CIntrinsicSymbols of the legacy compiler (Legacy/Semantics/LegacySemanticProgram.cpp:181-191, 232-256): what the name
 // of an operator starts and ends with, the names of each kind that are not reserved, and the names of the operators a node
@@ -207,7 +234,8 @@ const VerseInc::CExprIdentifierUnresolved* GetDataMemberName(const FDefinition& 
 
 // As "(/Verse.org/Verse:)int", as GetQualifiedNameString of the legacy compiler. Reads the scopes the member is in, the built-in
 // definition, or the module. A parameter or type variable of `F` is "(/p/F:)t", a member of the class `c` or of the class
-// of the parametric type `c` "(/p/c:)X", and an enumerator of `e` "(/p/e:)A" (CScope::GetScopePath).
+// of the parametric type `c` "(/p/c:)X", and an enumerator of `e` or a variant of the union `e` "(/p/e:)A", of the union of the parametric type `u` "(/p/u/u(t):)A"
+// (CScope::GetScopePath).
 uLang::CUTF8String GetQualifiedName(const FDefinition& Definition);
 
 // As CScope::GetScopePath of the legacy compiler: the names of the logical scopes from the program to Scope, "/p/c"
@@ -221,7 +249,8 @@ struct FSnippetDeclarations
 };
 NESS_REFLECT_STRUCT(, FSnippetDeclarations, void, Declarations);
 
-// The declarations of the top-level members of Snippet, whose scope is Scope, which is not read
+// The declarations of the top-level members of Snippet, whose scope is Scope, and after each those of the type aliases and
+// types written in its types. Scope is read only for the upload version, where a type alias has a definition as its value.
 void SnippetDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetDeclarations> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FScope> Scope);
 
 // As CDefinition::_ParentScopeOrdinal of the legacy compiler: where a definition is written among those of its snippet
@@ -257,6 +286,20 @@ TArray<TQueryHandle<FDefinition>> GetDeclarationsWithBodies(IQueryContext& Conte
 
 // The member of Scope that Node is in or is: a top-level member of a snippet, or a member of the body of a `module{..}` definition
 SAstNodeRef GetScopeMember(const FScope& Scope, const SAstNodeRef& Node);
+
+// The declaration of Scope, a module or snippet, that Node is of: the member Node is in or is, or the definition written in a
+// type of it that Node is or is under
+SAstNodeRef GetScopeDeclaration(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const SAstNodeRef& Node);
+
+// The declaration of Scope that Definition, one written in a type, is written in: as GetScopeDeclaration, but not Definition
+SAstNodeRef GetScopeDeclarationAround(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const SAstNodeRef& Definition);
+
+// Whether Definition is a declaration of Scope, a module or snippet, that is written in a type of a member
+bool IsDeclarationInType(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const SAstNodeRef& Definition);
+
+// The data of a module in whose value domain the class that Scope is or is in is written, null if there is none. As what
+// _Context._DataMembers of the legacy analyzer has of it where it analyzes the members of the class.
+TQueryHandle<FDefinition> GetDataAroundScope(IQueryContext& Context, TQueryHandle<FScope> Scope);
 
 // The scope of the signature of the function Definition defines, which is written in Scope: a function definition, a method
 // of the class of Scope, or the function of a `type{..}`. The one way a query makes it, so that every query looks a name of a
@@ -329,18 +372,31 @@ NESS_REFLECT_STRUCT(, FModuleMembers, void, Members);
 // A `generator(..)` call that is a type and whose left side cannot be defined is an error and no member.
 void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> OutHandle, TQueryHandle<FModuleParts> Module);
 
+struct FProjectModulePath
+{
+	// As FModuleParts::Root
+	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
+
+	uLang::CUTF8String Path;
+};
+NESS_REFLECT_STRUCT(, FProjectModulePath, void, Root, Path);
+
 struct FProjectModulePaths
 {
-	TArray<uLang::CUTF8String> Paths;
+	TArray<FProjectModulePath> Modules;
 };
-NESS_REFLECT_STRUCT(, FProjectModulePaths, void, Paths);
+NESS_REFLECT_STRUCT(, FProjectModulePaths, void, Modules);
 
-// The path of every module of the program that has a part: those of ProjectModulesQuery, then those `module{..}` definitions
-// make, each once. Its content changes only when a module is added or removed.
+// The root and path of every module of the project that has a part: those of ProjectModulesQuery, then those `module{..}`
+// definitions make, each once. Its content changes only when a module is added or removed.
 void ProjectModulePathsQuery(IQueryContext& Context, TOutputHandle<FProjectModulePaths> OutHandle, TQueryHandle<FDesugaredProject> Project);
 
-// The members of every module of the program, in the order of ProjectModulePathsQuery
+// The members of every module of the project, the program's and those of each compat constraint root, in the order of
+// ProjectModulePathsQuery
 TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project);
+
+// The members of every module of the program alone, as a walk of the logical scopes of CSemanticProgram comes to them
+TArray<TQueryHandle<FModuleMembers>> GetProgramModuleMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project);
 
 // The entry of Name in Members, null if there is none
 const FModuleMember* FindMember(const FModuleMembers& Members, const uLang::CUTF8String& Name);
@@ -389,5 +445,23 @@ const VerseInc::CExprMacroCall* GetTypeMacroCall(const FDefinition& Declaration)
 // definition, `using`, `block` or `assert keep`, and a definition with no left side. From the member's syntax alone.
 // A query that calls it registers with AddDeclarationWords.
 void ReportMemberThatIsNoDefinition(IQueryContext& Context, const VerseInc::CExpressionBase& Member, FGlitchList& Glitches);
+
+// Reports Member, a member of the body of a class, struct or interface, where it is a `using`: as AnalyzeMacroCall_Using of
+// the legacy compiler, which takes one in a module, a snippet and a body of code alone
+void ReportUsingInClass(IQueryContext& Context, const VerseInc::CExpressionBase& Member, FGlitchList& Glitches);
+
+// The name of the macro call that Operand is, the operand of a `using` of a module or snippet, where that name is a
+// definition that is a type alias there, with a plain name and no attributes. Null if it is none. The definition is one of
+// the scope: the legacy analyzer analyzes the operand as an expression. A query that calls it registers with
+// AddDeclarationWords.
+const VerseInc::CExprDefinition* GetTypeAliasMacroNameOfUsing(IQueryContext& Context, const VerseInc::CExpressionBase& Operand);
+
+// Operand, the operand of a `using` of a module or snippet, where it is the definition of a function with a plain name and
+// a return type. Null if it is none. The function is one of the scope, as the type alias above. A query that calls it
+// registers with AddDeclarationWords.
+const VerseInc::CExprDefinition* GetFunctionOfUsing(IQueryContext& Context, const VerseInc::CExpressionBase& Operand);
+
+// As AppendExpectedDefinitionError of the legacy analyzer, of Expression before it is analyzed
+void ReportExpectedDefinitionError(const VerseInc::CExpressionBase& Expression, FGlitchList& Glitches);
 
 void AddDeclarationWords(FQueryRegistration& Registration);

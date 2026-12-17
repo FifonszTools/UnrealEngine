@@ -6,6 +6,7 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/GlitchQueries.h"
+#include "Compiler/LookupQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "QueryEngine/QueryContext.h"
 
@@ -15,6 +16,7 @@
 
 namespace VerseInc
 {
+class CExprMacroCall;
 class CExpressionBase;
 }
 
@@ -37,14 +39,20 @@ struct FDefinitionUse
 	// As _Context._Scope: where the name is used from. A control scope of a body is the scope its root is analyzed in.
 	TQueryHandle<FScope> Scope;
 
-	// Where a rule reports. Null: it reports nothing.
+	// Where a rule reports, and tracks a use. Null: it reports and tracks nothing.
 	FGlitchList* Glitches = nullptr;
 
 	// The use is in a control scope of a body
 	bool bControlScope = false;
 
+	// The use is in the expression of a `type{..}`, whose scope a message names as a type
+	bool bTypeScope = false;
+
 	// As those of _Context._EnclosingDefinitions that no scope of Scope is: the definition and each local the use is written in
 	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> EnclosingDefinitions;
+
+	// The use is in the operand of a `using` whose `@deprecated` acknowledges the deprecated module it names
+	bool bAcknowledgedDeprecatedUsing = false;
 };
 
 // A query that calls one of the rules registers with this, with AddIdentifierLookup and with AddAccessLevelAnalysis
@@ -64,8 +72,15 @@ void GetLogicalScopeDescription(const TQueryHandle<FScope>& Scope, bool bControl
 // As ValidateDefinitionUseOrOverride (LSA:13320-13479) of a use of Definition, reported on Node: the warnings and the
 // error of a deprecated, discontinued or experimental definition. OverridingDefinition: the definition that overrides
 // Definition where the use is that override, else null. False if not handled.
+// It adds to the list's uses each use in a user package that the legacy compiler tracks: of an experimental definition, and
+// of a definition an API package deprecates that is no enumerator, discontinued or not by the project's current version.
+// The names it tracks them by are not made.
 [[nodiscard]] bool ValidateDefinitionUseOrOverride(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Node, const TQueryHandle<FDefinition>& Definition,
 	const TQueryHandle<FDefinition>& OverridingDefinition = TQueryHandle<FDefinition>());
+
+// As CDefinition::IsDeprecatedIncludingEnclosing of Definition: it, or a definition it is in, has `deprecated`. False if not
+// handled.
+[[nodiscard]] bool IsDeprecatedIncludingEnclosing(const FDefinitionUse& Use, const TQueryHandle<FDefinition>& Definition, bool& bOutDeprecated);
 
 // As the Function case of ResolveIdentifierToDefinition where the result is used as no attribute (LSA:13863-13876):
 // a function whose return type is an attribute class, reported on Node. ReturnType: the function's, normal as the caller
@@ -84,3 +99,12 @@ void GetLogicalScopeDescription(const TQueryHandle<FScope>& Scope, bool bControl
 // analyzes as an expression (LSA:14470-14476) and LookupIdentifier analyzes here with none of the checks. A path is no
 // use of a definition. False if one is not handled, as an expression that is neither.
 [[nodiscard]] bool RequireUsableNames(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Expression);
+
+// RequireUsable of each entry of MacroCall, a `scoped{..}`, that is a name of one definition, with the names of its
+// qualifier and of the left of its dot: the legacy analyzer analyzes each entry as an expression (LSA:8270-8275).
+// LookupNameFunction: how the macro's place looks a name up. False if one is not handled.
+[[nodiscard]] bool RequireUsableScopedModules(const FDefinitionUse& Use, FLookupNameFunction LookupNameFunction, const VerseInc::CExprMacroCall& MacroCall);
+
+// RequireUsableNames of a qualifier. It tracks no deprecated use: the legacy compiler's walk of the references of a program
+// visits the left of a dot and no qualifier (CExprIdentifierBase::VisitChildren).
+[[nodiscard]] bool RequireUsableQualifier(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Qualifier);

@@ -6,15 +6,28 @@
 #include "Compiler/ArchetypeAnalysis.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/CaseAnalysis.h"
+#include "Compiler/ConcurrencyAnalysis.h"
 #include "Compiler/ControlFlowAnalysis.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+#include "Compiler/LocalFunctionAnalysis.h"
+#include "Compiler/MacroFormAnalysis.h"
+#include "Compiler/ParametricTypeAnalysis.h"
+#include "Compiler/PlaceholderAnalysis.h"
+#include "Compiler/PointerToReferenceAnalysis.h"
+#include "Compiler/ProfileAnalysis.h"
+#include "Compiler/ReactiveAnalysis.h"
 #include "Compiler/SpecifierQueries.h"
+#include "Compiler/TypeApplicationAnalysis.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypeFormerAnalysis.h"
 #include "Compiler/TypeRelations.h"
+#include "Compiler/UsingAnalysis.h"
+#include "Compiler/WhereAnalysis.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -124,7 +137,267 @@
 //      is no integer literal is described of more kinds of node (GetErrorDesc)
 // 41 - a function named where the result is used as an attribute is not asked whether it returns an attribute class
 // 42 - a named value can fail where its value can
-static constexpr uint32 GExpressionAnalysisVersion = 42;
+// 43 - a type that is called on a value, `c[X]`, `c(X)` and `int(X)`: a CExprInvokeType with the type that is written, with
+//      what is reported of an argument the type does not take, of a cast that may fail where failure is not allowed, and
+//      of what a cast that may fail can be of and to
+// 44 - a parametric type that is called in a value, `p(int)`: the call is of the type of types an identifier of the class
+//      has; `p(int){..}`, the archetype of an instance, whose first clause is the argument of the call; the member of an
+//      instance an archetype gives has the instance's arguments in its type
+// 45 - `T{}` of a type parameter and of a value whose type is a `concrete_subtype`: the archetype of a class that is
+//      looked up at runtime, of the type the name is the type of; of a type variable that has no value at runtime, an error
+// 46 - a type former as a value: `[]t`, `[k]t`, `?t`, `t->u`, `tuple(..)`, `generator(..)` and the subtype formers
+// 47 - `type{..}` in the type of a local; `Inf` and `NaN`
+// 48 - the type of a local that the type expression analysis has no type of is analyzed as an expression: a function,
+//      what is no type, and a name of a local
+// 49 - `case`: the value is kept in data with no name, in a scope of the `case`, and the arms are a chain of `if`, each of
+//      the value compared with its pattern, a literal or an enumerator; `_` is the rest, and a `case` with no arm for the
+//      rest fails. A tree has the node of each.
+// 50 - a value with an error in it constrains the type required of it with the rest of its type, as the flow types of a
+//      function called with it
+// 51 - `spawn`, `sync`, `race`, `rush` and `branch`: each has its node, with the effects it requires and its scopes; a
+//      block that is spawned is async or is reported; whether a loop is around is kept for `rush` and `branch`
+// 52 - `profile`, in a package of a version that has the macro: its node, with its tag and its body, or what it reports
+// 53 - `first(..){..}`, in a package of a version that has the macro: as `for`, with the type of its body and `decides`
+// 54 - `X?`, `array{..}`, `map{..}` and the element of a tuple under a `spawn`, a `sync`, a `race`, a `rush` or a `branch`:
+//      whether each is async
+// 55 - a name nothing is found for is an error, with the hint of the modules that have the name and of the version it is
+//      available from; a name no member of a module or of an enumeration has
+// 56 - the qualifier of an identifier is analyzed before the name: what is reported of one that is an error, of `(super:)`
+//      and `(local:)` with a qualifier or a context, of a qualifier on a built-in macro, `true`, `false`, `Self` and
+//      `super`, of a built-in macro that is not called, and of a function that names itself with a class
+// 57 - `.Length` of an array and of a map: a call of the function of the Verse module, with the context of the name
+// 58 - an identifier that means a union of no function or a variant of one, and a variant that is called: the value of
+//      the union
+// 59 - `case` over a union: an arm whose pattern is a call has a scope, with the bindings of the pattern; the tag of the
+//      value is compared with the variant, a value among the arguments with the payload or its element, and the bindings
+//      are defined before the result of the arm
+// 60 - the element of a tuple has its index
+// 61 - `live`: a `live` and a `var live` local, with its pointer, its reference and the read of one, whose value is in a
+//      scope of its own with the effects of a live value; `set live X = Value`; a `return` or a `break` may leave neither
+//      value; `live` where it is no left side is an error. The value of a `live` definition of a module or a class.
+// 62 - `await{..}` and `batch{..}`: the expressions of each are in a scope of their own, with the effects the macro allows,
+//      and it has the type of the last one. A tree has the node of each: an `await` is async, a `batch` never is.
+// 63 - `set X += Value` and the other compound assignments: a call of the functions of the operator's name, of the tuple
+//      of the left side and the right side
+// 64 - `set M[K] : false`: a call of the built-in function that removes a key of a map, with what is reported of a
+//      value none can be removed from
+// 65 - a member of a struct in a `var`: where the struct is written in place the context stays a reference and the
+//      identifier is a reference of the member's types
+// 66 - a member of a `var` whose type has a flow type, as an element of an array in a `var`: the type is constrained to
+//      the reference of the member's scope
+// 67 - `upon(..){..}` and `when(..){..}`: the first clause is in the scope of the macro and the second in a scope in it,
+//      each with the effects the macro allows; its node has both, and the type is the task of the second clause or of `void`
+// 68 - a `block{..}` that is a member of a class, struct or interface
+// 69 - a root that is the default of a parameter: `Inf` and `NaN` in it, a parameter it names that is not before its own,
+//      and the parameter is no definition a use is in
+// 70 - a call of an extension method: the value before the dot, or `Self` where there is none, goes before the
+//      arguments; an overload set may hold functions and extension methods; an unknown member and a set that no
+//      argument matches name the module to use where one has an extension method of the name
+// 71 - a variant of an instance of a parametric union: its type and its payload are the instance's, and an arm of a `case`
+//      that names a wider instance is of the value's
+// 72 - type arguments in a call of a union that is no parametric type
+// 73 - `let` and `dictate` of another form than `let{..}` and `dictate{..}` report the form
+// 74 - the attributes of a `return` and of a `break`; one with `ignore_unreachable` suppresses the warning of what follows it;
+//      `@ignore_unreachable` on an arm of a `case` over an enumeration
+// 75 - the attributes of a local definition; a definition whose left side cannot be defined
+// 76 - `using{..}` in a function or a control scope, and the names found through its instance
+// 77 - the type of a local tracks the deprecated definitions it names
+// 78 - among the filters of an iteration: an arrow with a side that is no identifier, `(local:)` on the variable, and
+//      `X := Value` of a package uploaded before `first`, whose value is analyzed before the variable is made; a use of a
+//      key or a value of the unknown type; `local` that is no qualifier
+// 79 - `for{..}` and `first{..}` with expressions: each expression between commas, or the last, that defines no variable
+//      is the value of a local with a generated name, and the body is the name or the tuple of the names
+// 80 - the generated name of a range, and of a package uploaded before `first`, is made after its value; a name generated
+//      in the scope of a function with a `for{..}` or `first{..}` in a parameter is not handled
+// 81 - a class, and a join of two, that flows into the flow type of a type variable satisfies what the class is castable
+//      and concrete by; a message prints the type of a class alone with constraints
+// 82 - a type alias as a value has the constraints of its type type: of an alias of a class what the class satisfies
+//      where the alias is defined, with those of an alias it names, and none of an alias of any other type
+// 83 - in a function with no return type a parameter is found, and the effects are those the function declares
+// 84 - a constructor function is called as any function, and may not be where `dictates` is not allowed; the archetype
+//      that is the body of one is analyzed
+// 85 - an archetype of a type that is no one class, bounded by two classes of two definitions with a flow type of the
+//      analysis in one, reports that the class is unknown where it is not concrete
+// 86 - a type alias of a type that is no class, as a value, has the constraints of the alias its aliased expression
+//      names; not handled where that is the name of data, or a call whose result is not the callee's own class or union
+// 87 - a function written in a body: a local whose signature is FunctionSignatureQuery's and whose body is analyzed in
+//      the tree of the root, with its own scope
+// 88 - a function written in a body with no body, one whose name has `<public>` or `<internal>`, and one with a
+//      parameter that has no name; a function literal is reported; `type{..}` of a function is a value
+// 89 - a function written in a body may be `suspends`; `converges` on one with a body is reported
+// 90 - the archetype of a built-in class, whose name is a class identifier where it is an attribute or the name of a macro
+// 91 - a call that is an attribute, whose callee is not called; the archetype of an attribute class in a package
+//      uploaded before attributes required `computes`
+// 92 - reports the read of a member with accessors in the default of a member, and the removal of a key from a `var`
+//      with accessors
+// 93 - an identifier that means several functions and is not called, where an accessor attribute takes it, is a node of
+//      the tree
+// 94 - `InitializerSelf` is called, with what is reported of a use and of its type argument
+// 95 - a `where` whose left hand side is no definition is an error
+// 96 - a placeholder, `stub{..}`
+// 97 - an argument of an archetype that is a block or a tuple
+// 98 - `let{..}`, whose definitions are locals of the archetype it is an argument of
+// 99 - a member of a `let` that is no definition is an error
+// 100 - a type whose positive type is a type variable has no member; `super` as a value is the super class of the class
+//      the function is in, and an error where there is none; a name made as that of a property hook is an unknown member
+//      of a class with no `var` an attribute names the hook of
+// 101 - a default of a parameter of the function of `type{_(..):t}` in the type of a local, where it is a literal, is
+//      analyzed and takes the type of its parameter
+// 102 - `void` in a type type of the type of an expression that a type is applied to is `true`
+// 103 - two definitions that name one instance of a parametric type are not handled; the defaults of a `type{_(..):t}`
+//      report nothing of its signature a second time; a name made as that of a property hook, with no context, is not
+//      handled where a hook may exist
+// 104 - a definition in a function whose qualifier is not `(local:)` and is reported, where nothing else has its name:
+//      the glitch of the qualifier
+// 105 - a binding as an argument of a union variant that is no pattern of a `case` is not made, nor is a local under it;
+//      the annotation of a binding in a pattern that is no type is analyzed as an expression; the arm of a `case` over
+//      a value that is no union has no scope; two patterns of a variant whose payloads have an `if`, a block with a
+//      definition, a named argument, an array or an assignment are compared; a block that ends in an error is an error
+//      where a type is expected
+// 106 - a function written in a body with no return type whose body is a `class`, `struct` or `interface` macro, with
+//       parameters `t:type`: the macro is reported; a use of such a function is not handled
+// 107 - the access level attributes on the name of a function written in a body
+// 108 - a name of functions that is used before a function of the root of that name is written means the others
+// 109 - as 106 of an `enum`, a `union` and a `module` macro
+// 110 - a local and a generated name written directly in the scope of a function written in a body
+// 111 - a parameter of a function written in a body may have the name of a local the function sees
+// 112 - a function written in a body whose name has the qualifier `(local:)`
+// 113 - a parameter of a function written in a body that is a function of one parameter with no name
+// 114 - as 113 of a function of no parameter and of several with no name
+// 115 - a name means every function of the root of that name, wherever it is written: a use before each of them is an
+//       unknown identifier, and a call before one of them is resolved by the others where it does not choose one of
+//       those; a name of several functions, one of the root with no return type, is not handled; `(local:)` on a
+//       function written in a body is checked as on a local
+// 116 - a function written in the body of a function with no return type
+// 117 - in a class that is written in the value domain of data of a module, a name of data that is initialized after that
+//      data is reported
+// 118 - a use of a definition with an attribute that is a call of a function that returns a class no test asks for
+//       is handled; an archetype of an attribute class where it is no attribute is reported, but what a constructor
+//       function returns
+// 119 - a function written in a body with type variables, of a `where` and of explicit type parameters, and a return type
+// 120 - a function written in a body with a parameter that is `?Name` or has a default, or with parameters in a tuple
+// 121 - an error node of the desugarer stays an error; `X^` that is written; an identifier and the node of an operator
+//       the desugarer made with no mapping, the `ToString` and the `+` of a string interpolation
+// 122 - a binding with no type of its own in a pattern that names the union of the value has the type of the payload;
+//       an arm of a `case` over a union with the `ignore_unreachable` attribute is not reported as unreachable; a name
+//       that means a type alias of the unknown type
+// 123 - a function written in a body with no return type, with type variables, whose body is a type expression, and a
+//       use of it
+// 124 - an identifier with attributes: of a function, what the analysis of each as one of an identifier reports; of what
+//       is no function, the error that it has attributes
+// 125 - an archetype in a default of a member of the class of a parametric type is not one of the class whose defaults are
+//       initialized
+// 126 - a call of a method with type variables of the class of a parametric type, on an instance
+// 127 - data of a body whose type is a call of a type function written in the body, and an explicit type parameter of a
+//       function written in a body with another bound than `type`
+// 128 - an attribute on the name of a `var` is the error that it has attributes; a definition whose left side is any
+//       other `set` is the error that the left side cannot be defined
+// 129 - a function written in a body with type variables: a default of a parameter, and an explicit type parameter whose
+//       bound is the name of an alias
+// 130 - a pattern of a `case` has the type of its variant's payload only where its union's name means the union of the value
+// 131 - in the class of a parametric type, a method of the class named with no context and `Self`
+// 132 - a function written in a body: its parameters see its own type variables; a signature that names its function and
+//       a type function made of itself are reported; a default that names its function is not handled
+// 133 - a member a class has through a super type that is an instance of a parametric class, named with no context
+// 134 - a callee that is no type of types and is below `type`, as a value of `false`, is cast to: its types are flow types
+// 135 - a macro call as the value of data whose type is a flow type, of a call of a parametric type
+// 136 - an archetype of the class of a function with no type variable in a default of a member of that class is one of
+//       the class whose defaults are initialized
+// 137 - a localized message: the identifiers the desugarer makes of it with unrestricted access, the string of its path,
+//       and `localizes` on data and on a function written in a body
+// 138 - a macro word that is an attribute of an expression is reported
+// 139 - in a class that is written in the value domain of data of a module, a divergent call, an assignment and a `profile`
+//       are in the default of that data; a local with a value there is not handled
+// 140 - the attributes of a local written in the value of a data definition
+// 141 - a function written in a body whose signature, or whose body with no return type, calls functions of the body
+//       written before it as types
+// 142 - a local with a context on its name, an extension field, is an error with no mapping, and no definition is made
+// 143 - the access level of a local is read with a scope that is no class; a definition of a scoped level on a local is
+//       an access level; a local of a `block` clause of a class has its attributes validated with the class
+// 144 - a local whose type is a function with `reads` and that is no `var` is reported and is live; a use of data that is
+//       live by its value domain is a read of a live definition
+// 145 - data with no value in the scope of a `type{..}` or in a scope under one is no error; data of the scope of a
+//       `type{..}` whose expression is the root is analyzed as a local is
+// 146 - the function of a `type{..}` in a body may have a name of its own, as in a type expression
+// 147 - an attribute of a local whose class is a class of the source that is no access level
+// 148 - the scopes and locals under the operand of `^` are found
+// 149 - a qualifier that is a name with a context the lookup finds no one definition of is analyzed as an expression,
+//       and is the error that analysis reports
+// 150 - the name of an innate macro of another upload version is looked up as any name
+// 151 - a built-in class that is named as a value is reported as an attribute that is no class
+// 152 - a definition directly in an attribute expression, in `type{..}` and on the left of a `where` there too, is an error
+// 153 - in the body of a function with no return type and no parameter, a use of the function is of its type; a member
+//       of a module that is no identifier of one, as an element of a tuple of modules
+// 154 - the scopes and locals under the name of a macro call that is no identifier are found
+// 155 - the scopes and locals under the context of a `using` in a body are found
+// 156 - a qualifier that is not `(local:)` on the variable of an iteration is analyzed as that of a local is
+// 157 - no local written under the argument of a call whose callee is an error is made
+// 158 - `if`, `X^`, `for`, `first` and `case` under a root that is written where the type of a declaration is are
+//       reported as not implemented there, and are an error
+// 159 - a code block that is the argument of a call whose callee is an error is a node with no type
+// 160 - a local whose value domain is an expression below every type of types has the two flow types of that expression
+// 161 - a local of a value domain whose type is below every type of types, and whose name is written once
+// 162 - a default that reads a member with an attribute of a class at or below `editable` or `editable_non_concrete` is reported
+// 163 - `if`, `X^`, `for`, `first` and `case` are reported as not implemented in the body of a function with no return
+//       type too, but under the value of a definition, the body of a function with a return type and a clause whose
+//       result is not used; a use there of a local of that body with no type stated is reported and is of the unknown
+//       type
+// 164 - the scopes and locals under the value domain of a local are found
+// 165 - a definition in `type{..}` that is no function is analyzed in the scope of the `type{..}`, and the macro is an error
+// 166 - a member of a module under a compat constraint root is not handled where what a definition of its name constrains
+//       is not known
+// 167 - data with no value domain whose value is an error, written where a type is expected, is of the unknown type
+// 168 - under a root written where the type of a declaration is, the value of a definition and a clause whose result is
+//       not used are analyzed as in any body, and a use of a local with no type stated is reported as in the body of a
+//       function with no return type; a `using` of such a local adds nothing
+// 169 - a type parameter of a parametric type is a value in the bodies and defaults of its class, and `t{}` of one is
+//       reported as not available at runtime
+// 170 - a use of a function in a value written where a type of a declaration is, that closes a ring of types, is
+//       reported on the function and is an error
+// 171 - a `where` whose left side is a data definition of an int or a float is of the range its comparisons leave, and
+//       `type{..}` of it is that type; of any other definition it is an error
+// 172 - the name of the variable of an iteration may have a context and attributes, which are not read
+// 173 - a local conflicts with the definition of a scoped level as with a class
+// 174 - in the body of a function with a return type, a name of a module under a compat constraint root that a function
+//       linked by its type has means what is left once that function is linked
+// 175 - a member of a module with a qualifier is found with it, and one that is called means the extension methods of
+//       its name too
+// 176 - an instance at runtime of one of two classes, one of them made by a call of a parametric class
+// 177 - the names of the entries of a `scoped{..}` on a local are checked as uses
+// 178 - an explicit type parameter among several definitions a name means is a type
+// 179 - in the body of a function with a return type, a name with a qualifier that a function linked by its type has
+// 180 - a `scoped{..}` that is the body of a function is the class of that function, a scoped level
+// 181 - a binding of an arm of `case` over a union whose annotation is of the unknown type and reports nothing is of
+//       its payload, as one with no annotation
+// 182 - an attribute that is a call is no `available` where the definitions a name may have meant are listed
+// 183 - an entry of the `where` of a function written in a body that is no definition has no node
+// 184 - the signature of a function written in a body reports a map key and an operand of a type former whose check
+//       reads other definitions: a key that is a type variable, an operand that is an attribute class
+// 185 - arithmetic of names and numbers written where the return type of a function written in a body is, is analyzed
+//       as an expression in the function
+// 186 - a qualifier whose name means more than one definition and none of them is an error with the glitch of it
+// 187 - an identifier in a class whose extension field name is too long for a symbol is an error
+// 188 - what is reported under the `+` of a string interpolation that has no mapping, on a node that has one
+// 189 - a called name with a context whose extension field name is too long for a symbol is an error
+// 190 - a macro call whose name means several functions, `event(){..}`: the call of the name chooses one by the first clause
+// 191 - `castable_subtype` and `concrete_subtype` of a type variable in a body: the variable is what it is bounded by
+// 192 - the enumerators of an enumeration that is no identifier of one, as a type alias of it
+// 193 - a call of a constructor function in an archetype: of a function with type variables, and in the archetype of an
+//       instance of a parametric class
+// 194 - a qualifier on a name whose context is a value that is no class and no module
+// 195 - a type alias as the qualifier of a name: the nominal type it names
+// 196 - a function that names itself with a type alias as the qualifier
+// 197 - the function of a parametric type as the qualifier of a member of an instance of it
+// 198 - a type alias of the class of a function with no type variable as the qualifier of a name is not handled
+// 199 - a function type in the type of a parameter or in the return type of the function of a `type{..}` or of a function
+//       written in a body: its name is no use of that function's name, a default in it is no name of the signature, and
+//       the defaults of its parameters are analyzed with the state of the body
+// 200 - `set X[K] : false` on a weak map, which calls `RemoveWeakMapKey`, and on a `var` with accessors; not on a `var` of
+//       a module or what is stored in one; the argument of `remover(..)` may name overloaded functions
+// 201 - a `return` in the signature of a function, an `import` that is no member of a module, and `type{..}` in the
+//       operand of a `using` of a module are reported; a value whose type has the unknown type in it denotes the unknown
+//       type; a macro whose name is a call that chooses no function is an error
+static constexpr uint32 GExpressionAnalysisVersion = 201;
 
 void FAllowedEffects::AddAllowedEffects(const FEffectSet& Effects)
 {
@@ -236,6 +509,16 @@ FExprCtx FExprCtx::WithResultIsUsedAsAttribute(const FEffectSets& EffectSets, co
 	return Result;
 }
 
+FExprCtx FExprCtx::WithResultIsUsedAsQualifier(const FEffectSets& EffectSets) const
+{
+	FExprCtx Result = With(FAllowedEffects(EffectSets.Computes | EffectSets.Dictates));
+	Result.ResultContext = EResultContext::ResultIsUsedAsQualifier;
+	Result.RequiredType = TQueryHandle<FType>();
+	Result.bInReferenceableContext = false;
+	Result.bInSetContext = false;
+	return Result;
+}
+
 FExprCtx FExprCtx::WithIsMapRemoval(bool bNewIsMapRemoval) const
 {
 	FExprCtx Result = *this;
@@ -281,12 +564,11 @@ FExprCtx FExprCtx::WithResultIsIgnored() const
 	return Result;
 }
 
-FExprCtx FExprCtx::WithResultIsReturned(const TQueryHandle<FType>& ReturnType) const
+FExprCtx FExprCtx::WithResultIsReturned(const TQueryHandle<FType>& ReturnType, ETypeKind ReturnKind) const
 {
 	// If the return type is void or true (the unit type), allow nested returns since they can't disagree with the outer
 	// return on the value being returned
 	FExprCtx Result = *this;
-	const ETypeKind ReturnKind = GetNormalType(ReturnType).Get()->Kind;
 	if (ReturnKind != ETypeKind::Void && ReturnKind != ETypeKind::True)
 	{
 		Result.ReturnContext = EReturnContext::ReturnIsDisallowedDueToSubexpressionOfAnotherReturn;
@@ -308,6 +590,16 @@ FExprCtx FExprCtx::WithResultIsIterated() const
 	return Result;
 }
 
+FExprCtx FExprCtx::WithResultIsSpawned(const TQueryHandle<FType>& NewRequiredType) const
+{
+	FExprCtx Result = *this;
+	Result.ResultContext = EResultContext::ResultIsSpawned;
+	Result.RequiredType = NewRequiredType;
+	Result.bInReferenceableContext = false;
+	Result.bInSetContext = false;
+	return Result;
+}
+
 FExprCtx FExprCtx::AllowReturnFromLeadingStatementsAsSubexpressionOfReturn() const
 {
 	// Allow returns in statements that are subexpressions of another return, but precede any evaluation steps that
@@ -316,6 +608,21 @@ FExprCtx FExprCtx::AllowReturnFromLeadingStatementsAsSubexpressionOfReturn() con
 	if (EnumHasAnyFlags(ReturnContext, EReturnContext::ReturnIsDisallowedDueToSubexpressionOfAnotherReturn) && ResultContext == EResultContext::ResultIsReturned)
 	{
 		Result.ReturnContext = ReturnContext & ~EReturnContext::ReturnIsDisallowedDueToSubexpressionOfAnotherReturn;
+	}
+	return Result;
+}
+
+FExprCtx FExprCtx::WithResultIsUsedAsType(const FEffectSets& EffectSets, uint32 UploadedAtFNVersion) const
+{
+	FExprCtx Result = With(FAllowedEffects(EffectSets.Computes | EffectSets.Dictates));
+	Result.ResultContext = EResultContext::ResultIsUsedAsType;
+	Result.RequiredType = TQueryHandle<FType>();
+	Result.bInReferenceableContext = false;
+	Result.bInSetContext = false;
+	if (VerseLegacy::VerseFN::UploadedAtFNVersion::TypeExpressionsRequireConverges(UploadedAtFNVersion))
+	{
+		Result = Result.With(FAllowedEffects(EffectSets.Converges | EffectSets.Dictates));
+		Result.ReturnContext |= EReturnContext::ReturnIsDisallowedInTypePosition;
 	}
 	return Result;
 }
@@ -331,6 +638,7 @@ struct FExpressionWords
 	uLang::CUTF8String LoopMacro;
 	uLang::CUTF8String MapMacro;
 	uLang::CUTF8String OptionMacro;
+	uLang::CUTF8String ScopedMacro;
 	uLang::CUTF8String TypeMacro;
 	uLang::CUTF8String UsingMacro;
 
@@ -340,7 +648,7 @@ struct FExpressionWords
 	// As Verse::Version::MapLiteralKeysHandleIterationAndFailure
 	uint32 MapLiteralKeysHandleIterationAndFailureVersion = 0;
 };
-NESS_REFLECT_STRUCT(, FExpressionWords, void, ArrayMacro, BlockMacro, DeferMacro, ExternalMacro, ForMacro, LoopMacro, MapMacro, OptionMacro, TypeMacro, UsingMacro, LogicType, MapLiteralKeysHandleIterationAndFailureVersion);
+NESS_REFLECT_STRUCT(, FExpressionWords, void, ArrayMacro, BlockMacro, DeferMacro, ExternalMacro, ForMacro, LoopMacro, MapMacro, OptionMacro, ScopedMacro, TypeMacro, UsingMacro, LogicType, MapLiteralKeysHandleIterationAndFailureVersion);
 
 // From the reserved symbols of the legacy compiler
 static FExpressionWords MakeExpressionWords()
@@ -357,6 +665,7 @@ static FExpressionWords MakeExpressionWords()
 	Words.ForMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::For));
 	Words.LoopMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Loop));
 	Words.OptionMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Option));
+	Words.ScopedMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Scoped));
 	Words.TypeMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Type));
 	Words.UsingMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Using));
 	Words.LogicType = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Logic));
@@ -368,12 +677,20 @@ void AddExpressionAnalysis(FQueryRegistration& Registration)
 	Registration.AddVersion(GExpressionAnalysisVersion);
 	Registration.AddData(MakeExpressionWords());
 
+	AddReactiveAnalysis(Registration);
+
 	// For the type of a local, and with it the lookup of an identifier and the relations of types
 	AddTypeExpressionAnalysis(Registration);
 	AddIdentifierAnalysis(Registration);
 	AddDefinitionAnalysis(Registration);
 	AddCallAnalysis(Registration);
 	AddAssignmentAnalysis(Registration);
+	AddCaseAnalysis(Registration);
+	AddConcurrencyAnalysis(Registration);
+	AddProfileAnalysis(Registration);
+	AddControlFlowAnalysis(Registration);
+	AddMacroFormAnalysis(Registration);
+	AddWhereAnalysis(Registration);
 }
 
 FExprCtx FExprCtx::WithOuterIsDefaultInitializer(uint32 UploadedAtFNVersion) const
@@ -422,17 +739,19 @@ bool GetMemberContext(IQueryContext& Context, const TQueryHandle<FDesugaredProje
 		// The effects of the context the class is analyzed in are replaced.
 		// TODO: what else that context has, of the class of a parametric type the context of the function's body, as its
 		// return context: with the first node that reads one of them
-		// TODO: a class whose effect specifiers are not handled (ClassSpecifiersQuery): its effects are not known
-		OutExprCtx = MakeDefaultExprCtx(Context).With(Specifiers.bConstructorEffectsNotHandled ? FAllowedEffects() : FAllowedEffects(Specifiers.ConstructorEffects));
+		OutExprCtx = MakeDefaultExprCtx(Context).With(FAllowedEffects(Specifiers.ConstructorEffects));
 		OutSelf = ScopeData.Type;
 		return true;
 	}
 	case EScopeKind::Function:
 		// TODO: a definition of a function's scope, whose context is the body's, as is the context around a class written
-		// in a function (the Class case starts from the default): with the locals of a body
+		// in a function (the Class case starts from the default): with the locals of a body. The body of a function
+		// written there keeps the loop and the breakable of that context (bInLoop, Breakable).
 		return false;
 	case EScopeKind::Program:
+	case EScopeKind::CompatConstraintRoot:
 	case EScopeKind::Enumeration:
+	case EScopeKind::Union:
 		// No definition with a root is a member of one
 		break;
 	}
@@ -524,7 +843,8 @@ bool IsSubscriptCall(FExpressionAnalysis& Analysis, int32 Node, int32& OutContai
 		ParamType = GetNormalType(Analysis, Signature.Params[0].PositiveType);
 	}
 	const FReferenceType* ParamReferenceType = ParamType.Get()->As<FReferenceType>();
-	const ETypeKind ReferenceValueKind = ParamReferenceType != nullptr ? GetNormalType(Analysis, ParamReferenceType->PositiveValueType).Get()->Kind : ParamType.Get()->Kind;
+	const TQueryHandle<FType> ReferenceValueType = ParamReferenceType != nullptr ? GetNormalType(Analysis, ParamReferenceType->PositiveValueType) : ParamType;
+	const ETypeKind ReferenceValueKind = ReferenceValueType.Get()->Kind;
 	if (ReferenceValueKind != ETypeKind::Array && ReferenceValueKind != ETypeKind::Map)
 	{
 		return false;
@@ -538,9 +858,14 @@ bool IsSubscriptCall(FExpressionAnalysis& Analysis, int32 Node, int32& OutContai
 }
 
 // As GetDecidesGlitchSubject (LSA:8558-8620), of TreeNode, a node of the tree, or -1 of none. Empty of a node with no subject.
-static uLang::CUTF8String GetDecidesGlitchSubject(FExpressionAnalysis& Analysis, int32 TreeNode)
+// ConversionTarget: the code of the type a call of a type converts to, null of any other node.
+static uLang::CUTF8String GetDecidesGlitchSubject(FExpressionAnalysis& Analysis, int32 TreeNode, const uLang::CUTF8String* ConversionTarget)
 {
-	// TODO: the target of a type conversion: with casts
+	if (ConversionTarget != nullptr)
+	{
+		return uLang::CUTF8String("`%s` type conversion", ConversionTarget->AsCString());
+	}
+
 	const VerseInc::EAstNodeType NodeType = TreeNode != -1 ? Analysis.Tree.Nodes[TreeNode].GetNodeType() : VerseInc::EAstNodeType::Error_;
 	if (NodeType == VerseInc::EAstNodeType::Invoke_QueryValue)
 	{
@@ -597,9 +922,10 @@ static uLang::CUTF8String GetDecidesGlitchSubject(FExpressionAnalysis& Analysis,
 }
 
 // As TryEmitNiceDecidesErrorMessage (LSA:8622-8691): false if it reports nothing
-static bool TryEmitNiceDecidesErrorMessage(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, int32 TreeNode, EDecidesContext DecidesContext)
+static bool TryEmitNiceDecidesErrorMessage(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, int32 TreeNode, const uLang::CUTF8String* ConversionTarget,
+	EDecidesContext DecidesContext)
 {
-	const uLang::CUTF8String Subject = GetDecidesGlitchSubject(Analysis, TreeNode);
+	const uLang::CUTF8String Subject = GetDecidesGlitchSubject(Analysis, TreeNode, ConversionTarget);
 	if (Subject.IsEmpty())
 	{
 		return false;
@@ -634,13 +960,13 @@ static bool TryEmitNiceDecidesErrorMessage(FExpressionAnalysis& Analysis, const 
 			return false;
 		}
 		const FFunctionSignature& Signature = *Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, Analysis.Function).Get();
-		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+		if (!Signature.HasParams())
 		{
 			return false;
 		}
 
 		// Suggesting `<decides>` on a `<suspends>` function would be wrong: the two effects are mutually exclusive
-		const FEffectSet EnclosingEffects = Signature.PositiveType.Get()->Effects;
+		const FEffectSet EnclosingEffects = Signature.Effects;
 		if (EnclosingEffects[EVerseEffect::Decides] || EnclosingEffects[EVerseEffect::Suspends])
 		{
 			return false;
@@ -717,9 +1043,10 @@ void ReportMissingEffects(FGlitchList& Glitches, const FBuiltInTable& Table, con
 }
 
 // The glitch of RequireEffects (LSA:8730-8796): those of RequiredEffects that AllowedEffects has not, reported on Node, which
-// is null of a node of the tree with no mapping. TreeNode: the node of the tree, or -1 of none. False if not handled.
+// is null of a node of the tree with no mapping. TreeNode: the node of the tree, or -1 of none. ConversionTargetType: as
+// that of RequireEffects, null of none. False if not handled.
 static bool ReportEffectsNotAllowed(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase* Node, int32 TreeNode, const FEffectSet& RequiredEffects, const FAllowedEffects& AllowedEffects,
-	const char* RequiredEffectSourceString)
+	const char* RequiredEffectSourceString, const TQueryHandle<FType>& ConversionTargetType = TQueryHandle<FType>())
 {
 	FEffectSet Allowed;
 	if (!AllowedEffects.GetAllowedEffects(Allowed))
@@ -738,7 +1065,20 @@ static bool ReportEffectsNotAllowed(FExpressionAnalysis& Analysis, const VerseIn
 	}
 
 	// Produce a more helpful error if the decides effect is missing, since the generic error message is confusing for new users
-	if (!IsDecidesAloneMissing(RequiredEffects, Allowed) || !TryEmitNiceDecidesErrorMessage(Analysis, *Node, TreeNode, AllowedEffects.DecidesContext))
+	const bool bDecidesAloneMissing = IsDecidesAloneMissing(RequiredEffects, Allowed);
+	uLang::CUTF8String ConversionTarget;
+	if (bDecidesAloneMissing && !ConversionTargetType.IsNullOrEmpty())
+	{
+		const TQueryHandle<FType> PrintedTargetType = GetPrintedType(Analysis, ConversionTargetType);
+		if (PrintedTargetType.IsNullOrEmpty())
+		{
+			// TODO: the code of a type that is not handled (IsCodeNotHandled)
+			return false;
+		}
+		ConversionTarget = AsCode(Analysis.Context, *PrintedTargetType.Get());
+	}
+	if (!bDecidesAloneMissing
+		|| !TryEmitNiceDecidesErrorMessage(Analysis, *Node, TreeNode, ConversionTargetType.IsNullOrEmpty() ? nullptr : &ConversionTarget, AllowedEffects.DecidesContext))
 	{
 		ReportMissingEffects(Analysis.Glitches, *Analysis.Context.Execute(BuiltInTableQuery).Get(), *Node, RequiredEffects, Allowed, RequiredEffectSourceString, "its context",
 			VerseLegacy::EDiagnostic::ErrSemantic_EffectNotAllowed);
@@ -766,6 +1106,16 @@ bool RequireEffects(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBa
 		return true;
 	}
 	return ReportEffectsNotAllowed(Analysis, &Node, -1, RequiredEffects, AllowedEffects, RequiredEffectSourceString);
+}
+
+bool RequireEffects(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, const FEffectSet& RequiredEffects, const FAllowedEffects& AllowedEffects,
+	const char* RequiredEffectSourceString, const TQueryHandle<FType>& ConversionTargetType)
+{
+	if (!VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceEffects(Analysis.UploadedAtFNVersion))
+	{
+		return true;
+	}
+	return ReportEffectsNotAllowed(Analysis, &Node, -1, RequiredEffects, AllowedEffects, RequiredEffectSourceString, ConversionTargetType);
 }
 
 // As AnalyzeNumberLiteral (LSA:12569-12673). bIsNegative: a `-` is folded into the literal.
@@ -844,6 +1194,33 @@ static bool AnalyzeStringLiteral(FExpressionAnalysis& Analysis, const VerseInc::
 	return true;
 }
 
+// As AnalyzePathPlusSymbol (LSA:11889-11905)
+static bool AnalyzePathPlusSymbol(FExpressionAnalysis& Analysis, const VerseInc::CExprPathPlusSymbol& PathPlusSymbol, int32& OutNode)
+{
+	// As GetScopePath of the scope the analysis is in: the logical scopes alone, so of the scopes of the root those of the
+	// functions written in it
+	uLang::CUTF8String LocalPath;
+	for (int32 Scope = Analysis.CurrentScope; Scope != -1; Scope = Analysis.Tree.Scopes[Scope].Parent)
+	{
+		if (Analysis.Tree.Scopes[Scope].bType)
+		{
+			// TODO: in a `type{..}`
+			return false;
+		}
+		if (!Analysis.Tree.Scopes[Scope].Function.Identity.IsZero())
+		{
+			LocalPath = uLang::CUTF8String("/%s%s", Analysis.Tree.Scopes[Scope].Function.Get()->Name.AsCString(), LocalPath.AsCString());
+		}
+	}
+
+	// A string takes its place, with its mapping: the path of the scope, and the symbol
+	const uLang::CUTF8String ScopePath("%s%s", GetScopePath(Analysis.Scope).AsCString(), LocalPath.AsCString());
+	const uLang::CUTF8String String =
+		PathPlusSymbol._Symbol.IsNull() ? ScopePath : uLang::CUTF8String("%s/%s", ScopePath.AsCString(), uLang::CUTF8String(PathPlusSymbol._Symbol.GetText()).AsCString());
+	OutNode = Analysis.Tree.AddString(GetSourceId(Analysis, PathPlusSymbol), IsMapped(PathPlusSymbol), Analysis.Context.Execute(BuiltInTableQuery).Get()->StringAliasType, String);
+	return true;
+}
+
 // As AnalyzePathLiteral (LSA:12701-12709)
 static bool AnalyzePathLiteral(FExpressionAnalysis& Analysis, const VerseInc::CExprPath& PathLiteral, const FExprCtx& ExprCtx, int32& OutNode)
 {
@@ -891,13 +1268,46 @@ static bool AnalyzeMacroCall_External(FExpressionAnalysis& Analysis, const Verse
 
 bool IsControlScope(const FExpressionAnalysis& Analysis)
 {
-	return Analysis.CurrentScope != -1 || Analysis.Scope.Get()->Kind == EScopeKind::Function;
+	return Analysis.CurrentScope != -1 ? !Analysis.Tree.Scopes[Analysis.CurrentScope].bType : Analysis.Scope.Get()->Kind == EScopeKind::Function;
+}
+
+bool IsInsideTypeScope(const FExpressionAnalysis& Analysis)
+{
+	for (int32 Scope = Analysis.CurrentScope; Scope != -1; Scope = Analysis.Tree.Scopes[Scope].Parent)
+	{
+		if (Analysis.Tree.Scopes[Scope].bType)
+		{
+			return true;
+		}
+	}
+	return Analysis.bTypeScopeRoot;
+}
+
+bool IsDirectlyInAttribute(const FExpressionAnalysis& Analysis)
+{
+	return !Analysis.AttributeScope.Identity.IsZero() && (Analysis.CurrentScope == -1 || Analysis.Tree.Scopes[Analysis.CurrentScope].bType);
+}
+
+bool IsModuleUsingOperand(const FExpressionAnalysis& Analysis)
+{
+	if (!Analysis.AttributeScope.Identity.IsZero() || !IsModuleOrSnippet(*Analysis.Scope.Get()))
+	{
+		return false;
+	}
+	const VerseInc::CExpressionBase* Owner = Analysis.Owner.Get();
+	return Owner != nullptr && Owner->GetNodeType() == VerseInc::EAstNodeType::MacroCall
+		&& VerseInc::IsPlainIdentifier(*static_cast<const VerseInc::CExprMacroCall&>(*Owner).Name(), Analysis.Context.GetQueryData<FExpressionWords>()->UsingMacro);
 }
 
 bool EnclosingScopeIsNotControl(const TQueryHandle<FDefinition>& Definition)
 {
 	const FDefinition& Declaration = *Definition.Get();
 	return !IsLocal(Declaration) && Declaration.Scope.Get()->Kind != EScopeKind::Function;
+}
+
+bool IsInDataOfNoControlScope(const FExpressionAnalysis& Analysis)
+{
+	return Analysis.DataMembers.ContainsByPredicate(&EnclosingScopeIsNotControl) || !GetDataAroundScope(Analysis.Context, Analysis.Scope).Identity.IsZero();
 }
 
 bool EnterControlScope(FExpressionAnalysis& Analysis, const VerseInc::SAstNodeId& Source, int32& OutScope)
@@ -919,9 +1329,33 @@ static bool IsMacroCallOf(const VerseInc::CExprMacroCall& MacroCall, const uLang
 	return !Identifier.Context() && !Identifier.Qualifier() && Identifier._Symbol.GetText() == Word.ToStringView();
 }
 
+bool IsTypeWord(IQueryContext& Context, const VerseInc::CExpressionBase& Node)
+{
+	return VerseInc::IsPlainIdentifier(Node, Context.GetQueryData<FExpressionWords>()->TypeMacro);
+}
+
 bool IsLogicMacroCall(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall)
 {
 	return IsMacroCallOf(MacroCall, Context.GetQueryData<FExpressionWords>()->LogicType);
+}
+
+bool HasBraceIteration(IQueryContext& Context, const VerseInc::CAstNode& Node)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::MacroCall)
+	{
+		const VerseInc::CExprMacroCall& MacroCall = static_cast<const VerseInc::CExprMacroCall&>(Node);
+		if (MacroCall.Clauses().Num() == 1 && (IsMacroCallOf(MacroCall, Context.GetQueryData<FExpressionWords>()->ForMacro) || IsMacroCallOf(MacroCall, GetFirstMacroWord(Context))))
+		{
+			return true;
+		}
+	}
+
+	bool bFound = false;
+	Node.VisitChildrenLambda([&Context, &bFound](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bFound = bFound || HasBraceIteration(Context, Child);
+	});
+	return bFound;
 }
 
 // The scopes, the locals and the `using`s of Node and of what is under it, into the tree. Scope: the scope Node is written
@@ -934,7 +1368,11 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 {
 	FAnalyzedExpression& Tree = Analysis.Tree;
 	const FExpressionWords& Words = *Analysis.Context.GetQueryData<FExpressionWords>();
-	const bool bControlScope = Scope != -1 || Analysis.Scope.Get()->Kind == EScopeKind::Function;
+	// The scope of a `type{..}` whose expression the root is has its definitions as a control scope has
+	const bool bControlScope = Scope != -1 || Analysis.Scope.Get()->Kind == EScopeKind::Function || Analysis.bTypeScopeRoot;
+
+	// A root that is a member of a class and the value of no definition
+	const bool bClassBlockClause = Scope == -1 && Analysis.Scope.Get()->Kind == EScopeKind::Class && Analysis.DataMembers.IsEmpty();
 
 	const auto CollectChildren = [&Analysis, bDefaultInitializer](const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Children, int32 ChildScope)
 	{
@@ -961,6 +1399,11 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 	case VerseInc::EAstNodeType::MacroCall:
 	{
 		const VerseInc::CExprMacroCall& MacroCall = static_cast<const VerseInc::CExprMacroCall&>(Node);
+		if (MacroCall.Name()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			// A name that is no identifier is analyzed first, in the scope the macro is in (AnalyzeMacroCall, LSA:20399)
+			CollectLocals(Analysis, *MacroCall.Name(), Scope, bDefaultInitializer);
+		}
 		VerseLegacy::EDiagnostic Glitch{};
 		if (IsMacroCallOf(MacroCall, Words.ArrayMacro))
 		{
@@ -990,7 +1433,8 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 		else if (IsMacroCallOf(MacroCall, Words.BlockMacro))
 		{
 			// As AnalyzeMacroCall_Block: the clause is a code block where the form is `block{..}` and the scope a control scope
-			if (bControlScope && VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, Glitch))
+			// or a class
+			if ((bControlScope || bClassBlockClause) && VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, Glitch))
 			{
 				CollectChildren(MacroCall.Clauses()[0].Exprs(), Tree.AddScope(Scope, GetSourceId(Analysis, Node)));
 			}
@@ -1015,28 +1459,120 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 		}
 		else if (IsMacroCallOf(MacroCall, Words.ForMacro))
 		{
-			CollectIterationLocals(Analysis, MacroCall, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			CollectIterationLocals(Analysis, MacroCall, Scope, bDefaultInitializer, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
 			{
 				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
 			});
 		}
+		else if (const EReactiveMacro ReactiveMacro = GetReactiveMacro(Analysis.Context, MacroCall, Analysis.UploadedAtFNVersion); ReactiveMacro != EReactiveMacro::None)
+		{
+			CollectReactiveLocals(Analysis, MacroCall, ReactiveMacro, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+		}
+		else if (IsMacroCallOf(MacroCall, Words.TypeMacro))
+		{
+			// As AnalyzeMacroCall_Type: the one expression of the clause is analyzed in a scope of its own, where the form is
+			// `type{..}` and the macro is no error
+			if (VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, Glitch) && MacroCall.Clauses()[0].Exprs().Num() == 1
+				&& !IsModuleUsingOperand(Analysis))
+			{
+				CollectChildren(MacroCall.Clauses()[0].Exprs(), Tree.AddTypeScope(Scope, GetSourceId(Analysis, Node)));
+			}
+		}
 		else if (IsMacroCallOf(MacroCall, Words.UsingMacro))
 		{
-			// TODO: a `using` in a body, which a name is looked up through from where it is written on (AnalyzeMacroCall_Using,
-			// LSA:20647-20747): collected with its scope and its position as a local is, and read by nothing
+			// A `using` in a body, which a name is looked up through from where it is written on (AnalyzeMacroCall_Using):
+			// collected with its scope and its position as a local is
 			Tree.Usings.Add(FCollectedUsing{Scope, GetPosition(Analysis, Node)});
+
+			// The context is analyzed in the scope the macro is in, where the form is `using{..}` of one expression in a
+			// control scope
+			if (bControlScope && VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, Glitch) && MacroCall.Clauses()[0].Exprs().Num() == 1)
+			{
+				CollectChildren(MacroCall.Clauses()[0].Exprs(), Scope);
+			}
+		}
+		else if (IsQualifiedMacroName(Analysis, *MacroCall.Name()))
+		{
+			// The name is an error, and no clause is analyzed
+		}
+		else if (IsMacroCallOf(MacroCall, GetCaseMacroWord(Analysis.Context)))
+		{
+			CollectCaseLocals(Analysis, MacroCall, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+		}
+		else if (const EConcurrencyMacro ConcurrencyMacro = GetConcurrencyMacro(Analysis.Context, MacroCall); ConcurrencyMacro != EConcurrencyMacro::None)
+		{
+			CollectConcurrencyLocals(Analysis, MacroCall, ConcurrencyMacro, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+		}
+		else if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnableProfileMacro(Analysis.UploadedAtFNVersion) && IsMacroCallOf(MacroCall, GetProfileMacroWord(Analysis.Context)))
+		{
+			CollectProfileLocals(Analysis, MacroCall, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+		}
+		else if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFirstMacro(Analysis.UploadedAtFNVersion) && IsMacroCallOf(MacroCall, GetFirstMacroWord(Analysis.Context)))
+		{
+			CollectIterationLocals(Analysis, MacroCall, Scope, bDefaultInitializer, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+		}
+		else if (IsMacroCallOf(MacroCall, GetLetMacroWord(Analysis.Context)))
+		{
+			CollectLetLocals(MacroCall, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
 		}
 		else if (!IsMacroCallOf(MacroCall, Words.ExternalMacro) && GetDefinitionMacro(Analysis.Context, MacroCall) == EDefinitionMacro::None
 			&& VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, Glitch))
 		{
 			// As AnalyzeArchetypeInstantiation, of a macro call whose name is looked up: the scope of the archetype, in which
 			// the value of an argument that is a definition, which makes no local, and every other argument are analyzed.
-			// TODO: the name, which may have a scope of its own where it is no identifier, as the archetype of `c{}{}`
-			// (LSA:20398): nothing is collected under it, and a name that enters a scope is not handled
+			// TODO: a name that is an identifier with a context: nothing is collected under it, and a context that enters a
+			// scope is not handled
 			const int32 ArchetypeScope = Tree.AddScope(Scope, GetSourceId(Analysis, Node));
 			for (const uLang::TSRef<VerseInc::CExpressionBase>& Argument : MacroCall.Clauses()[0].Exprs())
 			{
-				if (Argument->GetNodeType() != VerseInc::EAstNodeType::Definition)
+				if (Argument->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+				{
+					// A call is analyzed in a capture scope of its own (LSA:19468-19474)
+					CollectLocals(Analysis, *Argument, Tree.AddScope(ArchetypeScope, GetSourceId(Analysis, *Argument)), bDefaultInitializer);
+				}
+				else if (Argument->GetNodeType() != VerseInc::EAstNodeType::Definition)
+				{
+					CollectLocals(Analysis, *Argument, ArchetypeScope, bDefaultInitializer);
+				}
+				else if (static_cast<const VerseInc::CExprDefinition&>(*Argument).Value())
+				{
+					CollectLocals(Analysis, *static_cast<const VerseInc::CExprDefinition&>(*Argument).Value(), ArchetypeScope, bDefaultInitializer);
+				}
+			}
+		}
+		else if (!IsMacroCallOf(MacroCall, Words.ExternalMacro) && GetDefinitionMacro(Analysis.Context, MacroCall) == EDefinitionMacro::None
+			&& VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m2, VerseInc::EMacroClauseTag::None, Glitch) && !IsMacroClauseCodeBlock(MacroCall.Clauses()[0]))
+		{
+			// As AnalyzeFunctionMacroCall, of `p(int){..}`: the first clause is the argument of a call, analyzed in the
+			// scope the macro is in, and the second the archetype, as above
+			CollectChildren(MacroCall.Clauses()[0].Exprs(), Scope);
+			const int32 ArchetypeScope = Tree.AddScope(Scope, GetSourceId(Analysis, Node));
+			for (const uLang::TSRef<VerseInc::CExpressionBase>& Argument : MacroCall.Clauses()[1].Exprs())
+			{
+				if (Argument->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+				{
+					// A call is analyzed in a capture scope of its own (LSA:19468-19474)
+					CollectLocals(Analysis, *Argument, Tree.AddScope(ArchetypeScope, GetSourceId(Analysis, *Argument)), bDefaultInitializer);
+				}
+				else if (Argument->GetNodeType() != VerseInc::EAstNodeType::Definition)
 				{
 					CollectLocals(Analysis, *Argument, ArchetypeScope, bDefaultInitializer);
 				}
@@ -1053,19 +1589,55 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 		// As AnalyzeDefinition: data in a control scope is a local, whose value is analyzed next
 		const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(Node);
 		const VerseInc::CExpressionBase* Element = Definition.Element().Get();
+		if (bControlScope && IsMapRemoval(Analysis.Context, Definition))
+		{
+			// As AnalyzeDefinition of `set M[K] : false`: the `set` is analyzed in the scope it is in
+			CollectLocals(Analysis, *Element, Scope, bDefaultInitializer);
+			break;
+		}
 		if (!bControlScope || Element == nullptr || Element->GetNodeType() == VerseInc::EAstNodeType::Invoke_Set)
 		{
 			break;
 		}
 		const TQueryHandle<FDefinition> Local = Analysis.Context.Execute(DefinitionQuery, MakeAstNodeRef(Analysis.Owner, Definition), TLazyQueryHandle<FScope>(Analysis.Scope), EDefinitionSite::Local);
+		if (Local.Get()->Kind == EDeclarationKind::Function)
+		{
+			CollectLocalFunction(Analysis, Definition, Local, Scope, [&Analysis, bDefaultInitializer](const VerseInc::CExpressionBase& Child, int32 ChildScope)
+			{
+				CollectLocals(Analysis, Child, ChildScope, bDefaultInitializer);
+			});
+			break;
+		}
 		if (Local.Get()->Kind != EDeclarationKind::Data)
 		{
 			break;
 		}
 		Tree.AddLocal(Local, Scope, GetPosition(Analysis, Node));
+		if (Definition.ValueDomain())
+		{
+			// As AnalyzeDataDefinition: the type expression is analyzed in the scope the local is in (LSA:21776-21783)
+			CollectLocals(Analysis, *Definition.ValueDomain(), Scope, bDefaultInitializer);
+		}
 		if (Definition.Value())
 		{
-			CollectLocals(Analysis, *Definition.Value(), bDefaultInitializer ? Tree.AddScope(Scope, GetSourceId(Analysis, Node)) : Scope, bDefaultInitializer);
+			// The value of a live definition is in a scope of its own, inside that of a default initializer
+			int32 ValueScope = bDefaultInitializer ? Tree.AddScope(Scope, GetSourceId(Analysis, Node)) : Scope;
+			ValueScope = Local.Get()->bLive ? Tree.AddScope(ValueScope, GetSourceId(Analysis, Node)) : ValueScope;
+			CollectLocals(Analysis, *Definition.Value(), ValueScope, bDefaultInitializer);
+		}
+		break;
+	}
+	case VerseInc::EAstNodeType::Definition_Where:
+	{
+		// As AnalyzeWhere: the left side and the comparisons are analyzed in the scope the `where` is in
+		const VerseInc::CExprWhere& Where = static_cast<const VerseInc::CExprWhere&>(Node);
+		if (Where.Lhs())
+		{
+			CollectLocals(Analysis, *Where.Lhs(), Scope, bDefaultInitializer);
+		}
+		for (const uLang::TSPtr<VerseInc::CExpressionBase>& Clause : Where.Rhs())
+		{
+			CollectLocals(Analysis, *Clause, Scope, bDefaultInitializer);
 		}
 		break;
 	}
@@ -1107,11 +1679,20 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 		}
 		break;
 	}
+	case VerseInc::EAstNodeType::Assignment:
+	{
+		// As AnalyzeAssignment_Internal: the right side of `set live` is in a scope of its own
+		const VerseInc::CExprAssignment& Assignment = static_cast<const VerseInc::CExprAssignment&>(Node);
+		const bool bLive = Assignment.Lhs()->GetNodeType() == VerseInc::EAstNodeType::Invoke_Set && static_cast<const VerseInc::CExprSet&>(*Assignment.Lhs())._bIsLive;
+		CollectLocals(Analysis, *Assignment.Lhs(), Scope, bDefaultInitializer);
+		CollectLocals(Analysis, *Assignment.Rhs(), bLive ? Tree.AddScope(Scope, GetSourceId(Analysis, Node)) : Scope, bDefaultInitializer);
+		break;
+	}
 	case VerseInc::EAstNodeType::Flow_Return:
-		if (Analysis.Function.IsNullOrEmpty() || IsScriptBody(Analysis.Function))
+		if (Analysis.Function.IsNullOrEmpty() || IsScriptBody(Analysis.Function) || IsInSignature(Analysis.Function, static_cast<const VerseInc::CExprReturn&>(Node)))
 		{
-			// As AnalyzeReturn: an error where the root is no body of a function or the body of a script, and its value
-			// is not analyzed
+			// As AnalyzeReturn: an error where the root is no body of a function or the body of a script, or where it is
+			// written in the signature of the function, and its value is not analyzed
 			break;
 		}
 		[[fallthrough]];
@@ -1123,8 +1704,12 @@ static void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpres
 	case VerseInc::EAstNodeType::Invoke_Comparison:
 	case VerseInc::EAstNodeType::Invoke_QueryValue:
 	case VerseInc::EAstNodeType::Invoke_Set:
-	case VerseInc::EAstNodeType::Assignment:
 	case VerseInc::EAstNodeType::Invoke_MakeRange:
+	case VerseInc::EAstNodeType::Invoke_ArrayFormer:
+	case VerseInc::EAstNodeType::Invoke_MapFormer:
+	case VerseInc::EAstNodeType::Invoke_OptionFormer:
+	case VerseInc::EAstNodeType::Invoke_Arrow:
+	case VerseInc::EAstNodeType::Invoke_PointerToReference:
 		// What is under it is analyzed in the scope it is in
 		Node.VisitChildrenLambda([&Analysis, Scope, bDefaultInitializer](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
 		{
@@ -1147,7 +1732,13 @@ void CollectLocals(FExpressionAnalysis& Analysis, const VerseInc::CExprDefinitio
 	// (AnalyzeDataDefinitionValue): the root is the default of a definition of a scope that is no control scope
 	const bool bDefaultInitializer = Analysis.DataMembers.ContainsByPredicate(&EnclosingScopeIsNotControl)
 		&& VerseLegacy::VerseFN::UploadedAtFNVersion::ScopeDefinitionsToDefaultInitializers(Analysis.UploadedAtFNVersion);
-	const int32 Scope = bDefaultInitializer ? Analysis.Tree.AddScope(-1, GetSourceId(Analysis, Owner)) : -1;
+	int32 Scope = bDefaultInitializer ? Analysis.Tree.AddScope(-1, GetSourceId(Analysis, Owner)) : -1;
+
+	// The value of a live definition is in a scope of its own, inside that of a default initializer
+	if (!Analysis.DataMembers.IsEmpty() && Analysis.DataMembers.Last().Get()->bLive)
+	{
+		Scope = Analysis.Tree.AddScope(Scope, GetSourceId(Analysis, Owner));
+	}
 	CollectLocals(Analysis, *Owner.Value(), Scope, bDefaultInitializer);
 }
 
@@ -1166,7 +1757,7 @@ FExprCtx WithControlFlowResultReferenceableContext(const FExprCtx& ExprCtx)
 }
 
 static bool AnalyzeTupleValue(FExpressionAnalysis& Analysis, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Elements, const VerseInc::SAstNodeId& Source, bool bMapped,
-	const FExprCtx& ExprCtx, int32& OutNode);
+	const FExprCtx& ExprCtx, int32 FirstElementNode, int32& OutNode);
 
 // As AnalyzeCodeBlock (LSA:11747-11793), of the code block of Statements. Source and bMapped: of the node of the tree.
 // bTuple: the block's one statement is the tuple of Statements, which the legacy analyzer makes of a clause with commas and
@@ -1183,14 +1774,9 @@ static bool AnalyzeCodeBlock(FExpressionAnalysis& Analysis, const uLang::TArray<
 	}
 	TGuardValue<int32> ScopeGuard(Analysis.CurrentScope, BlockScope);
 
-	if (ExprCtx.ResultContext == EResultContext::ResultIsSpawned)
-	{
-		// TODO: the last statement of a spawned block is used, and ErrSemantic_ExpectedAsyncExprs of a block that is not
-		// async (LSA:11756-11759, 11776-11788): with `spawn`
-		return false;
-	}
+	const bool bSpawned = ExprCtx.ResultContext == EResultContext::ResultIsSpawned;
 	const FExprCtx LeadingStatementExprCtx = ExprCtx.AllowReturnFromLeadingStatementsAsSubexpressionOfReturn().WithResultIsIgnored();
-	const FExprCtx& LastStatementExprCtx = ExprCtx;
+	const FExprCtx LastStatementExprCtx = bSpawned ? ExprCtx.WithResultIsUsed(ExprCtx.RequiredType) : ExprCtx;
 
 	// Analyze the statements in the code block. The tuple of a clause with commas is its one statement, and reads no argument.
 	FExprArgs StatementExprArgs;
@@ -1199,7 +1785,7 @@ static bool AnalyzeCodeBlock(FExpressionAnalysis& Analysis, const uLang::TArray<
 	if (bTuple)
 	{
 		int32 TupleNode = -1;
-		if (!AnalyzeTupleValue(Analysis, Statements, Source, bMapped, LastStatementExprCtx, TupleNode))
+		if (!AnalyzeTupleValue(Analysis, Statements, Source, bMapped, LastStatementExprCtx, -1, TupleNode))
 		{
 			return false;
 		}
@@ -1220,6 +1806,27 @@ static bool AnalyzeCodeBlock(FExpressionAnalysis& Analysis, const uLang::TArray<
 	// Null where the last statement is an error, as the unknown type.
 	const TQueryHandle<FType> ResultType = StatementNodes.IsEmpty() ? TQueryHandle<FType>(Analysis.Context.Execute(GlobalTypeQuery, ETypeKind::True)) : Analysis.Tree.Nodes[StatementNodes.Last()].ResultType;
 	OutNode = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Flow_CodeBlock, Source, bMapped, ResultType, StatementNodes);
+
+	// The converse (an async expression used in an immediate context) is handled at the locus where it occurs
+	if (bSpawned)
+	{
+		bool bAsync = false;
+		if (!Analysis.Tree.IsAsync(OutNode, bAsync))
+		{
+			return false;
+		}
+		if (!bAsync && !IsUnknownType(Analysis, ResultType))
+		{
+			const VerseInc::CExpressionBase* GlitchNode = FindMappedNode(Analysis, OutNode);
+			if (GlitchNode == nullptr)
+			{
+				// TODO: the glitch of a block with no mapping of its own
+				return false;
+			}
+			ReportGlitch(Analysis.Glitches, *GlitchNode, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedAsyncExprs,
+				"Expected async expression(s) (such as a coroutine or concurrency primitive) and only found immediate expression(s) (such as an immediate function call).");
+		}
+	}
 	return true;
 }
 
@@ -1350,22 +1957,22 @@ TQueryHandle<FType> GetPrintedType(FExpressionAnalysis& Analysis, const TQueryHa
 	// TODO: "..." of a flow type that is in its own child (CFlowType::AsCodeRecursive, LST:698-714)
 	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
 	const TQueryHandle<FType> Printed = ReplaceFlowTypes(Relation, Type);
-	return Printed.IsNullOrEmpty() || IsCodeNotHandled(Printed) ? TQueryHandle<FType>() : Printed;
+	return Printed.IsNullOrEmpty() || IsCodeNotHandled(Analysis.Context, Printed) ? TQueryHandle<FType>() : Printed;
 }
 
 // As GetRequiredTupleType (LSA:17246-17284): what is required of each element of the tuple of Elements, the first
 // FirstNamedIndex not named, that RequiredType is required of. A flow type each, of a named element the named type of one,
 // which the tuple of their positive ones being below RequiredType constrains. Empty if it cannot be: no type is then
 // required of them. False if not handled.
-static bool GetRequiredTupleType(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& RequiredType, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Elements, int32 FirstNamedIndex,
-	TArray<TQueryHandle<FType>>& OutElementTypes)
+static bool GetRequiredTupleType(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& RequiredType, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>* Elements, int32 NumElements,
+	int32 FirstNamedIndex, TArray<TQueryHandle<FType>>& OutElementTypes)
 {
 	IQueryContext& Context = Analysis.Context;
 	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
 
 	TArray<TQueryHandle<FType>> NegativeElementTypes;
 	FTypeList PositiveElementTypes;
-	for (int32 I = 0; I != Elements.Num(); ++I)
+	for (int32 I = 0; I != NumElements; ++I)
 	{
 		const TQueryHandle<FType> NegativeType = CreateFlowType(Relation, ETypePolarity::Negative);
 		const TQueryHandle<FType> PositiveType = CreateFlowType(Relation, ETypePolarity::Positive);
@@ -1377,8 +1984,8 @@ static bool GetRequiredTupleType(FExpressionAnalysis& Analysis, const TQueryHand
 		}
 		else
 		{
-			checkf(Elements[I]->GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeNamed, TEXT("Unexpected unnamed element"));
-			const uLang::CUTF8String Name(static_cast<const VerseInc::CExprMakeNamed&>(*Elements[I]).GetName().GetText());
+			checkf(Elements != nullptr && (*Elements)[I]->GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeNamed, TEXT("Unexpected unnamed element"));
+			const uLang::CUTF8String Name(static_cast<const VerseInc::CExprMakeNamed&>(*(*Elements)[I]).GetName().GetText());
 			NegativeElementTypes.Add(Context.Execute(NamedTypeQuery, Name, NegativeType, false));
 			PositiveElementTypes.Types.Add(Context.Execute(NamedTypeQuery, Name, PositiveType, false));
 		}
@@ -1397,34 +2004,36 @@ static bool GetRequiredTupleType(FExpressionAnalysis& Analysis, const TQueryHand
 	return false;
 }
 
-// As AnalyzeTupleValue (LSA:17335-17387), of the tuple of Elements. Source and bMapped: of the node of the tree.
-static bool AnalyzeTupleValue(FExpressionAnalysis& Analysis, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Elements, const VerseInc::SAstNodeId& Source, bool bMapped,
-	const FExprCtx& ExprCtx, int32& OutNode)
+// As AnalyzeTupleValue (LSA:17335-17387), of the tuple of Elements, or of NumElements elements with no name where Elements
+// is null. Source and bMapped: of the node of the tree. FirstElementNode: the node of the first element where it is
+// analyzed already (FirstTupleElementAlreadyAnalyzed), -1 where it is not. AnalyzeElement: analyzes the element of an index.
+static bool AnalyzeTupleElements(FExpressionAnalysis& Analysis, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>* Elements, int32 NumElements, const VerseInc::SAstNodeId& Source,
+	bool bMapped, const FExprCtx& ExprCtx, int32 FirstElementNode, TFunctionRef<bool(int32, const FExprCtx&, int32&)> AnalyzeElement, int32& OutNode)
 {
 	IQueryContext& Context = Analysis.Context;
 
-	const int32 FirstNamedIndex = GetFirstNamedIndex(Analysis, Elements);
+	const int32 FirstNamedIndex = Elements != nullptr ? GetFirstNamedIndex(Analysis, *Elements) : NumElements;
 
 	// Specific tuple type already desired?
 	TArray<TQueryHandle<FType>> RequiredTypes;
 	if (!ExprCtx.RequiredType.IsNullOrEmpty())
 	{
 		// A relation that is not handled may have changed the flow types: nothing of the root is known then
-		if (!GetRequiredTupleType(Analysis, ExprCtx.RequiredType, Elements, FirstNamedIndex, RequiredTypes))
+		if (!GetRequiredTupleType(Analysis, ExprCtx.RequiredType, Elements, NumElements, FirstNamedIndex, RequiredTypes))
 		{
 			return false;
 		}
 	}
 
-	// The tuple whose first element is analyzed already (FirstTupleElementAlreadyAnalyzed, LSA:17371) is made by the call
-	// (CallAnalysis.cpp)
+	// The tuple of a value that is called and the argument, whose first element is analyzed already too (LSA:16624-16630),
+	// is made by the call where no type is required of it (CallAnalysis.cpp)
 	FTypeList ElementTypes;
 	TArray<int32> ElementNodes;
-	for (int32 Idx = 0; Idx < Elements.Num(); ++Idx)
+	for (int32 Idx = 0; Idx < NumElements; ++Idx)
 	{
 		const TQueryHandle<FType> RequiredType = RequiredTypes.IsValidIndex(Idx) ? RequiredTypes[Idx] : TQueryHandle<FType>();
-		int32 ElementNode = -1;
-		if (!AnalyzeExpression(Analysis, *Elements[Idx], ExprCtx.WithResultIsUsed(RequiredType), ElementNode))
+		int32 ElementNode = FirstElementNode;
+		if ((FirstElementNode == -1 || Idx != 0) && !AnalyzeElement(Idx, ExprCtx.WithResultIsUsed(RequiredType), ElementNode))
 		{
 			return false;
 		}
@@ -1439,6 +2048,25 @@ static bool AnalyzeTupleValue(FExpressionAnalysis& Analysis, const uLang::TArray
 	const TQueryHandle<FType> TupleType = Context.Execute(TupleTypeQuery, MoveTemp(ElementTypes), FirstNamedIndex);
 	OutNode = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Invoke_MakeTuple, Source, bMapped, TupleType, ElementNodes);
 	return true;
+}
+
+static bool AnalyzeTupleValue(FExpressionAnalysis& Analysis, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Elements, const VerseInc::SAstNodeId& Source, bool bMapped,
+	const FExprCtx& ExprCtx, int32 FirstElementNode, int32& OutNode)
+{
+	return AnalyzeTupleElements(Analysis, &Elements, Elements.Num(), Source, bMapped, ExprCtx, FirstElementNode,
+		[&Analysis, &Elements](int32 Index, const FExprCtx& ElementExprCtx, int32& OutElementNode) { return AnalyzeExpression(Analysis, *Elements[Index], ElementExprCtx, OutElementNode); }, OutNode);
+}
+
+bool AnalyzeMadeTuple(FExpressionAnalysis& Analysis, int32 NumElements, const VerseInc::SAstNodeId& Source, bool bMapped, const FExprCtx& ExprCtx,
+	TFunctionRef<bool(int32, const FExprCtx&, int32&)> AnalyzeElement, int32& OutNode)
+{
+	return AnalyzeTupleElements(Analysis, nullptr, NumElements, Source, bMapped, ExprCtx, -1, AnalyzeElement, OutNode);
+}
+
+bool AnalyzeTupleValueAfterFirst(FExpressionAnalysis& Analysis, const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Elements, const VerseInc::SAstNodeId& Source, bool bMapped,
+	const FExprCtx& ExprCtx, int32 FirstElementNode, int32& OutNode)
+{
+	return AnalyzeTupleValue(Analysis, Elements, Source, bMapped, ExprCtx, FirstElementNode, OutNode);
 }
 
 // As AnalyzeMakeNamed (LSA:12155-12173)
@@ -1468,9 +2096,14 @@ static bool AnalyzeMakeNamed(FExpressionAnalysis& Analysis, const VerseInc::CExp
 	return true;
 }
 
-bool AnalyzeMacroClauseAsCodeBlock(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode, int32 ClauseIndex)
+bool AnalyzeMacroClauseAsCodeBlock(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode, int32 ClauseIndex, bool bResultTypeRequired)
 {
 	const VerseInc::CExprMacroCall::CClause& Clause = MacroCall.Clauses()[ClauseIndex];
+
+	// A clause whose result is not used is analyzed as that of any body is, and so is one in no control scope
+	// (LSA:11838-11850)
+	TGuardValue<bool> FormsNotImplementedGuard(Analysis.bFormsNotImplemented,
+		Analysis.bFormsNotImplemented && IsControlScope(Analysis) && (bResultTypeRequired || ExprCtx.ResultContext != EResultContext::ResultIsIgnored));
 
 	// If there are multiple comma separated subexpressions, wrap them in a CExprMakeTuple that is the sole subexpression of
 	// the resulting code block
@@ -1498,7 +2131,7 @@ bool AnalyzeMacroClauseAsExpression(FExpressionAnalysis& Analysis, const VerseIn
 	// If this is an empty or comma separated list, a tuple of the subexpressions; otherwise a code block of them. Either
 	// is mapped as the macro call is, and is analyzed as AnalyzeExpressionAst analyzes it.
 	const VerseInc::SAstNodeId Source = GetSourceId(Analysis, MacroCall);
-	if (!(IsMacroClauseCodeBlock(Clause) ? AnalyzeCodeBlock(Analysis, Clause.Exprs(), false, Source, true, ExprCtx, OutNode) : AnalyzeTupleValue(Analysis, Clause.Exprs(), Source, true, ExprCtx, OutNode)))
+	if (!(IsMacroClauseCodeBlock(Clause) ? AnalyzeCodeBlock(Analysis, Clause.Exprs(), false, Source, true, ExprCtx, OutNode) : AnalyzeTupleValue(Analysis, Clause.Exprs(), Source, true, ExprCtx, -1, OutNode)))
 	{
 		return false;
 	}
@@ -1526,19 +2159,40 @@ static bool AnalyzeMacroCall_Block(FExpressionAnalysis& Analysis, const VerseInc
 			return true;
 		}
 
-		// TODO: the block clause of a class (bIsClassBlockClause, LSA:20622-20642), which the default of a member is not in
-		// from the upload version that scopes definitions to default initializers on: with the block clauses of classes.
-		// With it what the legacy analyzer reports in one: a call by the effects of the class (LSA:6309), 3512, and a
-		// `break`, which is in no function (LSA:11968-11975), 3548
-		return false;
+		if (!Analysis.DataMembers.IsEmpty())
+		{
+			// TODO: a `block{..}` in the default of a member, which is in the scope of the class before the upload version
+			// that scopes definitions to default initializers: the legacy analyzer applies the type of the member to the
+			// code block before it analyzes the block (the queued task of AnalyzeMacroClauseAsCodeBlock, LSA:11838-11850)
+			return false;
+		}
+
+		// The block clause of a class (bIsClassBlockClause, LSA:20622-20642). Its statements are in the control scope of the
+		// code block, where `(local:)` is allowed with no _ClassBlockClause (LSA:14899-14901).
+		if (!AnalyzeMacroClauseAsCodeBlock(Analysis, MacroCall, WithControlFlowResultReferenceableContext(ExprCtx), OutNode))
+		{
+			return false;
+		}
+
+		// 'block' clauses are only allowed on classes
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		if (GetClassMacroCall(Analysis.Context, *Analysis.Scope.Get()->Type.Get(), ClassKind) == nullptr)
+		{
+			return false;
+		}
+		if (ClassKind != EClassDefinitionKind::Class)
+		{
+			ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_InvalidContextForBlock);
+			OutNode = AddError(Analysis, MacroCall);
+		}
+		return true;
 	}
 
 	// Analyze the macro clause as a code block, which takes the place of the macro call, with its mapping
 	return AnalyzeMacroClauseAsCodeBlock(Analysis, MacroCall, WithControlFlowResultReferenceableContext(ExprCtx), OutNode);
 }
 
-// As AppendAttributesNotAllowedError (LSA:24224-24230). ErrorDesc: as GetErrorDesc of the node the legacy analyzer reports it on.
-static void AppendAttributesNotAllowedError(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, const uLang::CUTF8String& ErrorDesc)
+void AppendAttributesNotAllowedError(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, const uLang::CUTF8String& ErrorDesc)
 {
 	ReportGlitch(Analysis.Glitches, Node, VerseLegacy::EDiagnostic::ErrSemantic_AttributeNotAllowed, uLang::CUTF8String("Attributes are not allowed on %s expressions.", ErrorDesc.AsCString()));
 }
@@ -1685,6 +2339,104 @@ static bool AnalyzeMacroCall_Module(FExpressionAnalysis& Analysis, const VerseIn
 	return false;
 }
 
+// As AnalyzeMacroCall_Scoped, AnalyzeScopedAccessLevelDefinition and ResolveScopedModulePaths (LSA:8246-8434): `scoped{..}`
+static bool AnalyzeMacroCall_Scoped(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs, int32& OutNode)
+{
+	IQueryContext& Context = Analysis.Context;
+
+	if (!ValidateMacroForm(Analysis, MacroCall, VerseInc::ESimpleMacroForm::m1))
+	{
+		OutNode = AddError(Analysis, MacroCall);
+		return true;
+	}
+
+	if (MacroCall.Clauses()[0].Exprs().IsEmpty())
+	{
+		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_MalformedMacro, "`scoped` clause must contain 1 or more module references.");
+		OutNode = AddError(Analysis, MacroCall);
+		return true;
+	}
+
+	if (ExprArgs.MacroCallDefinitionContext == nullptr || ExprArgs.MacroCallDefinitionContext->Name.IsEmpty())
+	{
+		// TODO: a level with no name (CreateNewScopedAttributeClass of no name, LSA:8378), which is anywhere in a body but
+		// where the body itself is: a class of its own that is no definition, of which a class type has no key. And the
+		// level that is the body of a function in a body.
+		return false;
+	}
+
+	// The level is a class of the function, of the name the class of a parametric type has (LSA:10319). The body of a
+	// function has no attributes on that name, so the level of the class is the default one and nothing is reported of it.
+	FTypeDefinition ClassDefinition;
+	ClassDefinition.Declaration = Analysis.Function;
+	ClassDefinition.ClassName = ExprArgs.MacroCallDefinitionContext->Name;
+
+	// The entries are analyzed in the scope the level is in, the function
+	TArray<int32> EntryNodes;
+	for (const uLang::TSRef<VerseInc::CExpressionBase>& Entry : MacroCall.Clauses()[0].Exprs())
+	{
+		int32 EntryNode = -1;
+		if (Entry->GetNodeType() == VerseInc::EAstNodeType::Literal_Path)
+		{
+			// A path that names no module of the program is kept as written, and is no error
+			FExprCtx PathExprCtx = ExprCtx;
+			PathExprCtx.ResultContext = EResultContext::ResultIsImported;
+			PathExprCtx.RequiredType = Context.Execute(GlobalTypeQuery, ETypeKind::Path);
+			if (!AnalyzePathLiteral(Analysis, static_cast<const VerseInc::CExprPath&>(*Entry), PathExprCtx, EntryNode))
+			{
+				return false;
+			}
+		}
+		else if (Entry->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			// Probably just a module reference, so do a generic semantic analysis and see if what comes back is a module
+			FExprCtx ContextExprCtx = ExprCtx.WithResultIsDotted();
+			ContextExprCtx.bInUsingContext = true;
+			if (!AnalyzeExpression(Analysis, *Entry, ContextExprCtx, EntryNode))
+			{
+				return false;
+			}
+
+			// An error is of the unknown type
+			const TQueryHandle<FType> ResultType = Analysis.Tree.Nodes[EntryNode].ResultType;
+			if (!ResultType.IsNullOrEmpty() && GetNormalType(Analysis, ResultType).Get()->Kind != ETypeKind::Module && !IsUnknownType(Analysis, ResultType))
+			{
+				// As CExprIdentifierClass::GetErrorDesc: the code of its type
+				uLang::CUTF8String Description;
+				if (Analysis.Tree.Nodes[EntryNode].GetNodeType() == VerseInc::EAstNodeType::Identifier_Class)
+				{
+					const TQueryHandle<FType> PrintedType = GetPrintedType(Analysis, ResultType);
+					if (PrintedType.IsNullOrEmpty())
+					{
+						return false;
+					}
+					Description = AsCode(Context, *PrintedType.Get());
+				}
+				else if (!GetErrorDesc(Analysis.Tree, EntryNode, Description))
+				{
+					return false;
+				}
+				ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedModule,
+					uLang::CUTF8String("Found %s in scoped-macro and expected a module reference", Description.AsCString()));
+			}
+		}
+		else
+		{
+			// TODO: ErrSemantic_ExpectedModule of an entry that is no path and no name (LSA:8291-8297), which stays as it is
+			// written under the level: a node that is not analyzed
+			return false;
+		}
+		EntryNodes.Add(EntryNode);
+	}
+
+	// As CClass::GetTypeType with no scope: never concrete, and a subclass of `scoped`, an attribute, is not castable
+	const TQueryHandle<FType> NegativeClass = Context.Execute(ClassTypeQuery, ClassDefinition, true, FTypeVariableSubstitutionList());
+	const TQueryHandle<FType> PositiveClass = Context.Execute(ClassTypeQuery, ClassDefinition, false, FTypeVariableSubstitutionList());
+	OutNode = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Definition_ScopedAccessLevel, GetSourceId(Analysis, MacroCall), true,
+		TQueryHandle<FType>(Context.Execute(TypeTypeQuery, NegativeClass, PositiveClass, Verse::ETypeConstraintFlags::None)), EntryNodes);
+	return true;
+}
+
 bool AnalyzeDefinitionMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprArgs& ExprArgs, int32& OutNode)
 {
 	// As the branches of AnalyzeMacroCall for them (LSA:20450-20454, 20475)
@@ -1766,8 +2518,7 @@ static bool AnalyzeMacroCall_Array(FExpressionAnalysis& Analysis, const VerseInc
 	return true;
 }
 
-// As ValidateMapKeyType (LSA:15229-15284) of the key type a map literal infers. False if not handled.
-static bool ValidateInferredMapKeyType(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& KeyType, const VerseInc::CExprMacroCall& ErrorNode)
+bool ValidateMapKeyType(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& KeyType, const VerseInc::CExpressionBase& ErrorNode, bool bIsInferred)
 {
 	// Don't bother validating a type that was the result of an erroneous type expression.
 	if (IsUnknownType(Analysis, KeyType))
@@ -1802,13 +2553,13 @@ static bool ValidateInferredMapKeyType(FExpressionAnalysis& Analysis, const TQue
 	if (Comparability == EComparability::Incomparable)
 	{
 		ReportGlitch(Analysis.Glitches, ErrorNode, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleArgument,
-			uLang::CUTF8String("Inferred key type '%s' cannot be used as the type of map keys because it is not comparable for equality.", KeyTypeCode.AsCString()));
+			uLang::CUTF8String("%s'%s' cannot be used as the type of map keys because it is not comparable for equality.", bIsInferred ? "Inferred key type " : "", KeyTypeCode.AsCString()));
 	}
 	else
 	{
 		// Temporarily, some types are comparable but not hashable and can't be used as a key.
 		ReportGlitch(Analysis.Glitches, ErrorNode, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented,
-			uLang::CUTF8String("Use of inferred key type '%s' as a map key is not yet implemented.", KeyTypeCode.AsCString()));
+			uLang::CUTF8String("Use of %s'%s' as a map key is not yet implemented.", bIsInferred ? "inferred key type " : "", KeyTypeCode.AsCString()));
 	}
 	return true;
 }
@@ -1902,7 +2653,7 @@ static bool AnalyzeMacroCall_Map(FExpressionAnalysis& Analysis, const VerseInc::
 		PairNodes.Add(Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Literal_Function, GetSourceId(Analysis, *Pair), IsMapped(*Pair), PairType, {KeyNode, ValueNode}));
 	}
 
-	if (!ValidateInferredMapKeyType(Analysis, KeyType, MacroCall))
+	if (!ValidateMapKeyType(Analysis, KeyType, MacroCall, true))
 	{
 		return false;
 	}
@@ -1979,11 +2730,47 @@ static bool AnalyzeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExp
 		{
 			return AnalyzeMacroCall_Option(Analysis, MacroCall, ExprCtx, OutNode);
 		}
-		if (Identifier._Symbol.GetText() == Words.TypeMacro.ToStringView())
+		if (IsMacro(GetCaseMacroWord(Analysis.Context)))
 		{
-			// TODO: `type{..}` in a value, which is the built-in macro where it is called as one (LSA:14738-14741) and that
-			// AnalyzeMacroCall_Type analyzes (LSA:20482): with types as values
-			return false;
+			return AnalyzeMacroCall_Case(Analysis, MacroCall, ExprCtx, OutNode);
+		}
+		if (const EConcurrencyMacro ConcurrencyMacro = GetConcurrencyMacro(Analysis.Context, MacroCall);
+			ConcurrencyMacro != EConcurrencyMacro::None && IsMacro(GetConcurrencyMacroWord(Analysis.Context, ConcurrencyMacro)))
+		{
+			return AnalyzeConcurrencyMacroCall(Analysis, MacroCall, ConcurrencyMacro, ExprCtx, OutNode);
+		}
+		if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnableProfileMacro(Analysis.UploadedAtFNVersion) && IsMacro(GetProfileMacroWord(Analysis.Context)))
+		{
+			return AnalyzeMacroCall_Profile(Analysis, MacroCall, ExprCtx, OutNode);
+		}
+		if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFirstMacro(Analysis.UploadedAtFNVersion) && IsMacro(GetFirstMacroWord(Analysis.Context)))
+		{
+			return AnalyzeMacroCall_First(Analysis, MacroCall, ExprCtx, OutNode);
+		}
+		if (const EReactiveMacro ReactiveMacro = GetReactiveMacro(Analysis.Context, MacroCall, Analysis.UploadedAtFNVersion);
+			ReactiveMacro != EReactiveMacro::None && IsMacro(GetReactiveMacroWord(Analysis.Context, ReactiveMacro)))
+		{
+			return AnalyzeReactiveMacroCall(Analysis, MacroCall, ReactiveMacro, ExprCtx, OutNode);
+		}
+		if (IsMacro(GetLetMacroWord(Analysis.Context)))
+		{
+			return AnalyzeMacroCall_Let(Analysis, MacroCall, ExprCtx, ExprArgs, OutNode);
+		}
+		if (IsMacro(GetDictateMacroWord(Analysis.Context)))
+		{
+			return AnalyzeMacroCall_Dictate(Analysis, MacroCall, OutNode);
+		}
+		if (IsMacro(Words.UsingMacro))
+		{
+			return AnalyzeMacroCall_Using(Analysis, MacroCall, ExprCtx, OutNode);
+		}
+		if (IsMacro(Words.ScopedMacro))
+		{
+			return AnalyzeMacroCall_Scoped(Analysis, MacroCall, ExprCtx, ExprArgs, OutNode);
+		}
+		if (IsMacro(Words.TypeMacro))
+		{
+			return AnalyzeMacroCall_Type(Analysis, MacroCall, OutNode);
 		}
 		if (GetDefinitionMacro(Analysis.Context, MacroCall) != EDefinitionMacro::None)
 		{
@@ -1994,14 +2781,20 @@ static bool AnalyzeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExp
 	// TODO: every other built-in macro, one branch each as AnalyzeMacroCall has them (LSA:20446-20491): AnalyzeIdentifier is
 	// not handled of the word of one
 	// TODO: ErrSemantic_AmbiguousDefinition, "The pattern binding .. conflicts with an existing definition.", of an arm of
-	// `case` (DeclareVariantArmBindings, LSA:17649): with `case`
-	// TODO: ErrSemantic_ExpectedDefinition of a member of `let` that is no definition (AnalyzeMacroCall_Let): with `let`
+	// `case` (DeclareVariantArmBindings, LSA:17649): with `case` over a union
 
-	// A name that is looked up, or that is no identifier: analyze the macro name
+	// A name that is looked up, or that is no identifier: analyze the macro name. One that means several functions,
+	// Identifier_OverloadedFunction, has no node, and is taken as a function is (LSA:20410).
 	int32 NameNode = -1;
-	if (!AnalyzeExpression(Analysis, Name, ExprCtx.WithResultIsCalledAsMacro(Analysis.Context.Execute(BuiltInTableQuery).Get()->EffectSets), NameNode))
+	FOverloadedCallee OverloadedName;
+	if (!AnalyzeCallee(Analysis, Name, ExprCtx.WithResultIsCalledAsMacro(Analysis.Context.Execute(BuiltInTableQuery).Get()->EffectSets), FExprArgs(), NameNode, OverloadedName))
 	{
 		return false;
+	}
+	if (NameNode == -1)
+	{
+		// TODO: the error of a macro call of another form, which has the identifier of the several functions
+		return ValidateMacroForm(Analysis, MacroCall, VerseInc::ESimpleMacroForm::m2) && AnalyzeFunctionMacroCall(Analysis, MacroCall, NameNode, &OverloadedName, ExprCtx, OutNode);
 	}
 
 	// As MaybeFunctionTypes of the name (LSA:23539-23615): a type of types is a type, an error and the unknown type an error
@@ -2030,8 +2823,6 @@ static bool AnalyzeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExp
 		}
 		return AnalyzeTypeMacroCall(Analysis, MacroCall, NameNode, ExprCtx, OutNode);
 	}
-	// TODO: Identifier_OverloadedFunction, which is taken here as a function is (LSA:20410): AnalyzeIdentifier is not handled
-	// of a name that means several functions and is the callee of no call
 	if (NameNodeType == VerseInc::EAstNodeType::Identifier_Function)
 	{
 		// Interpret a macro in the form parametric_type(...){...} as (parametric_type(...)){...}
@@ -2041,10 +2832,7 @@ static bool AnalyzeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExp
 			return true;
 		}
 
-		// TODO: the first clause is the argument of a call of the name, whose callee is analyzed already and whose result
-		// is the type of the macro (LSA:20418-20444): the instance of a parametric class, `p(int){..}`, and the result of a
-		// function with type variables, `Id(c){..}`. With the call of a parametric type and of a callee analyzed already.
-		return false;
+		return AnalyzeFunctionMacroCall(Analysis, MacroCall, NameNode, nullptr, ExprCtx, OutNode);
 	}
 	if (!bError)
 	{
@@ -2141,11 +2929,13 @@ static bool AnalyzeExpressionImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		return AnalyzeStringLiteral(Analysis, static_cast<const VerseInc::CExprString&>(Node), OutNode);
 	case VerseInc::EAstNodeType::Literal_Path:
 		return AnalyzePathLiteral(Analysis, static_cast<const VerseInc::CExprPath&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::PathPlusSymbol:
+		return AnalyzePathPlusSymbol(Analysis, static_cast<const VerseInc::CExprPathPlusSymbol&>(Node), OutNode);
 	case VerseInc::EAstNodeType::MacroCall:
 		return AnalyzeMacroCall(Analysis, static_cast<const VerseInc::CExprMacroCall&>(Node), ExprCtx, ExprArgs, OutNode);
 	case VerseInc::EAstNodeType::Invoke_MakeTuple:
 		// The tuple stays where it is, with its mapping
-		return AnalyzeTupleValue(Analysis, static_cast<const VerseInc::CExprMakeTuple&>(Node).GetSubExprs(), GetSourceId(Analysis, Node), IsMapped(Node), ExprCtx, OutNode);
+		return AnalyzeTupleValue(Analysis, static_cast<const VerseInc::CExprMakeTuple&>(Node).GetSubExprs(), GetSourceId(Analysis, Node), IsMapped(Node), ExprCtx, -1, OutNode);
 	case VerseInc::EAstNodeType::Flow_CodeBlock:
 		return AnalyzeCodeBlock(Analysis, static_cast<const VerseInc::CExprCodeBlock&>(Node), ExprCtx, OutNode);
 	case VerseInc::EAstNodeType::Invoke_UnaryArithmetic:
@@ -2155,7 +2945,7 @@ static bool AnalyzeExpressionImpl(FExpressionAnalysis& Analysis, const VerseInc:
 			? AnalyzeCalleeIdentifier(Analysis, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node), ExprCtx, ExprArgs, OutNode, *OutOverloaded)
 			: AnalyzeIdentifier(Analysis, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node), ExprCtx, ExprArgs, OutNode);
 	case VerseInc::EAstNodeType::Invoke_Invocation:
-		return AnalyzeInvocation(Analysis, static_cast<const VerseInc::CExprInvocation&>(Node), ExprCtx, OutNode);
+		return AnalyzeInvocation(Analysis, static_cast<const VerseInc::CExprInvocation&>(Node), ExprCtx, ExprArgs, OutNode);
 	case VerseInc::EAstNodeType::Invoke_BinaryArithmetic:
 		return AnalyzeBinaryArithmetic(Analysis, static_cast<const VerseInc::CExprBinaryArithmetic&>(Node), ExprCtx, OutNode);
 	case VerseInc::EAstNodeType::Invoke_Comparison:
@@ -2170,6 +2960,9 @@ static bool AnalyzeExpressionImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		// As AnalyzeVar (LSA:12548-12556): one that is the left side of a definition is analyzed with the definition
 		ReportGlitch(Analysis.Glitches, Node, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "`var` is only supported on the left-hand side of a definition.");
 		OutNode = AddError(Analysis, Node);
+		return true;
+	case VerseInc::EAstNodeType::Definition_Live:
+		AnalyzeLive(Analysis, static_cast<const VerseInc::CExprLive&>(Node), OutNode);
 		return true;
 	case VerseInc::EAstNodeType::Invoke_Set:
 		return AnalyzeSet(Analysis, static_cast<const VerseInc::CExprSet&>(Node), ExprCtx, OutNode);
@@ -2189,6 +2982,34 @@ static bool AnalyzeExpressionImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		return AnalyzeBreak(Analysis, static_cast<const VerseInc::CExprBreak&>(Node), ExprCtx, OutNode);
 	case VerseInc::EAstNodeType::Invoke_MakeRange:
 		return AnalyzeMakeRange(Analysis, static_cast<const VerseInc::CExprMakeRange&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Invoke_ArrayFormer:
+		return AnalyzeArrayTypeFormer(Analysis, static_cast<const VerseInc::CExprArrayTypeFormer&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Invoke_MapFormer:
+		return AnalyzeMapTypeFormer(Analysis, static_cast<const VerseInc::CExprMapTypeFormer&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Invoke_OptionFormer:
+		return AnalyzeOptionTypeFormer(Analysis, static_cast<const VerseInc::CExprOptionTypeFormer&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Invoke_Arrow:
+		return AnalyzeArrow(Analysis, static_cast<const VerseInc::CExprArrow&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Definition_Where:
+		return AnalyzeWhere(Analysis, static_cast<const VerseInc::CExprWhere&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Placeholder_:
+		return AnalyzePlaceholder(Analysis, Node, OutNode);
+	case VerseInc::EAstNodeType::Literal_Function:
+		// As AnalyzeFunctionLiteral (LSA:12712-12716)
+		ReportGlitch(Analysis.Glitches, Node, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Function literals are not yet implemented.");
+		OutNode = AddError(Analysis, Node);
+		return true;
+	case VerseInc::EAstNodeType::Invoke_PointerToReference:
+		return AnalyzePointerToReference(Analysis, static_cast<const VerseInc::CExprPointerToReference&>(Node), ExprCtx, OutNode);
+	case VerseInc::EAstNodeType::Error_:
+		// Ignore errors, as they correspond to a glitch produced during desugaring: the node stays as it is (LSA:11579-11581)
+		if (!IsMapped(Node) || Node.CanFail(nullptr))
+		{
+			// TODO: an error of the desugarer that can fail, which the tree has no flag for, and one with no mapping
+			return false;
+		}
+		OutNode = AddError(Analysis, Node);
+		return true;
 	default:
 		// TODO: every other node, one case each as the switch of AnalyzeExpressionAstImpl has them
 		return false;
@@ -2241,106 +3062,6 @@ bool AnalyzeCallee(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBas
 	return true;
 }
 
-// Whether ApplyTypeToType changes nothing of Type, as SemanticTypeUtils::Transform goes into a type
-// (LegacySemanticTypes.cpp:1240-1359): of a flow type into its child. bInTypeType: Type is in a type type, where `void`
-// becomes `true` (AsIdentityType, LSA:23924-23950). VisitedTypes: the normal types it is in, none of which is gone into again.
-static bool HasNoTypeToApplyTo(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type, TArray<TQueryHandle<FType>, TInlineAllocator<8>>& VisitedTypes, bool bInTypeType = false)
-{
-	const TQueryHandle<FType> NormalTypeHandle = GetNormalTypeOrVariable(Relation, Type);
-	if (VisitedTypes.Contains(NormalTypeHandle))
-	{
-		return true;
-	}
-	VisitedTypes.Push(NormalTypeHandle);
-	ON_SCOPE_EXIT { VisitedTypes.Pop(); };
-	const auto HasNone = [&Relation, &VisitedTypes](const TQueryHandle<FType>& Part, bool bPartInTypeType) { return HasNoTypeToApplyTo(Relation, Part, VisitedTypes, bPartInTypeType); };
-
-	const FType& NormalType = *NormalTypeHandle.Get();
-	switch (NormalType.Kind)
-	{
-	case ETypeKind::Array:
-		return HasNone(NormalType.As<FArrayType>()->InnerType, bInTypeType);
-	case ETypeKind::Generator:
-		return HasNone(NormalType.As<FGeneratorType>()->InnerType, bInTypeType);
-	case ETypeKind::Option:
-		return HasNone(NormalType.As<FOptionType>()->ValueType, bInTypeType);
-	case ETypeKind::Named:
-		return HasNone(NormalType.As<FNamedType>()->ValueType, bInTypeType);
-	case ETypeKind::Map:
-		return HasNone(NormalType.As<FMapType>()->KeyType, bInTypeType) && HasNone(NormalType.As<FMapType>()->ValueType, bInTypeType);
-	case ETypeKind::Tuple:
-		for (const TQueryHandle<FType>& Element : NormalType.As<FTupleType>()->Elements)
-		{
-			if (!HasNone(Element, bInTypeType))
-			{
-				return false;
-			}
-		}
-		return true;
-	case ETypeKind::TypeType:
-		// The two types of a type type are made identity types (LSA:23982-23998).
-		// TODO: a type type in a type type, which Transform goes into: types as values
-		return !bInTypeType && HasNone(NormalType.As<FTypeType>()->NegativeType, true) && HasNone(NormalType.As<FTypeType>()->PositiveType, true);
-	case ETypeKind::Void:
-		// TODO: `void` in a type type becomes `true` (TypeAppliedToVoidIsTrue, LSA:23937-23945): types as values
-		return !bInTypeType;
-	case ETypeKind::Function:
-		// As TransformFunction (LegacySemanticTypes.cpp:1185-1211)
-		return HasNone(NormalType.As<FFunctionType>()->ParamsType, bInTypeType) && HasNone(NormalType.As<FFunctionType>()->ReturnType, bInTypeType);
-	case ETypeKind::Pointer:
-		// As TransformInvariant (LegacySemanticTypes.cpp:1266-1291)
-		return HasNone(NormalType.As<FPointerType>()->NegativeValueType, bInTypeType) && HasNone(NormalType.As<FPointerType>()->PositiveValueType, bInTypeType);
-	case ETypeKind::Reference:
-		return HasNone(NormalType.As<FReferenceType>()->NegativeValueType, bInTypeType) && HasNone(NormalType.As<FReferenceType>()->PositiveValueType, bInTypeType);
-	case ETypeKind::Comparable:
-	case ETypeKind::Object:
-	case ETypeKind::Persistable:
-	case ETypeKind::Class:
-	case ETypeKind::Unknown:
-	case ETypeKind::False:
-	case ETypeKind::True:
-	case ETypeKind::Any:
-	case ETypeKind::Logic:
-	case ETypeKind::Int:
-	case ETypeKind::Rational:
-	case ETypeKind::Float:
-	case ETypeKind::Char8:
-	case ETypeKind::Char32:
-	case ETypeKind::Path:
-	case ETypeKind::Range:
-	case ETypeKind::Module:
-	case ETypeKind::Enumeration:
-	case ETypeKind::Union:
-	case ETypeKind::Variable:
-		// Transform leaves each as it is
-		return true;
-	case ETypeKind::Slot:
-		// TODO: a flow type that is of no slot of the analysis, whose child Transform goes into (CFlowType::GetNormalType,
-		// LegacySemanticTypes.cpp:1240-1359): no analysis makes one
-		return false;
-	case ETypeKind::Alias:
-		// No normal type is one
-		break;
-	}
-	checkNoEntry();
-	return false;
-}
-
-// As ApplyTypeToType (LSA:23952-24000): Type as the argument of a type that is applied to it. False if not handled.
-static bool ApplyTypeToType(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& Type, TQueryHandle<FType>& OutType)
-{
-	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
-	TArray<TQueryHandle<FType>, TInlineAllocator<8>> VisitedTypes;
-	if (HasNoTypeToApplyTo(Relation, Type, VisitedTypes))
-	{
-		OutType = Type;
-		return true;
-	}
-
-	// TODO: a type with a type type in it whose `void` becomes `true` (AsIdentityType, LSA:23924-23950): types as values
-	return false;
-}
-
 const VerseInc::CExpressionBase* FindMappedNode(const FExpressionAnalysis& Analysis, int32 Node)
 {
 	if (!Analysis.Tree.Nodes[Node].bMapped)
@@ -2357,19 +3078,21 @@ bool ConstrainExpressionToType(FExpressionAnalysis& Analysis, int32 Expression, 
 	IQueryContext& Context = Analysis.Context;
 	const FAnalyzedNode& Node = Analysis.Tree.Nodes[Expression];
 
-	if (IsUnknownType(Analysis, Node.ResultType))
-	{
-		// An error, whose type is the unknown type, or a tuple of one: nothing is reported of it (IsUnknownType, LSA:24044)
-		return true;
-	}
 	if (GetNormalType(Analysis, NegativeType).Get()->Kind == ETypeKind::Unknown)
 	{
 		// The unknown type takes the type as a suggestion, which nothing reads (LSA:24036-24040): nothing is constrained
 		return true;
 	}
 
+	// An error has the unknown type. One, or a tuple of one, constrains the type as any other, and nothing is reported of it
+	// (IsUnknownType, LSA:24044).
+	const bool bLeftUnknown = IsUnknownType(Analysis, Node.ResultType);
 	TQueryHandle<FType> LeftType;
-	if (!ApplyTypeToType(Analysis, Node.ResultType, LeftType))
+	if (Node.ResultType.IsNullOrEmpty())
+	{
+		LeftType = Context.Execute(GlobalTypeQuery, ETypeKind::Unknown);
+	}
+	else if (!ApplyTypeToType(Analysis, Node.ResultType, LeftType))
 	{
 		return false;
 	}
@@ -2381,6 +3104,11 @@ bool ConstrainExpressionToType(FExpressionAnalysis& Analysis, int32 Expression, 
 		return true;
 	case ESubtype::No:
 	{
+		if (bLeftUnknown)
+		{
+			return true;
+		}
+
 		// The code of a flow type is its child's, as the failed relation left it
 		const TQueryHandle<FType> PrintedNegativeType = GetPrintedType(Analysis, NegativeType);
 		const TQueryHandle<FType> PrintedLeftType = GetPrintedType(Analysis, LeftType);
@@ -2439,8 +3167,8 @@ bool ApplyTypeToExpression(FExpressionAnalysis& Analysis, const TQueryHandle<FTy
 
 int32 AddNewPointer(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& PointerType, int32 Value)
 {
-	// The node has no mapping.
-	// TODO: _LiveScope, the capture scope of a `live` value (LSA:21955-21961): scopes of locals
+	// The node has no mapping. _LiveScope, the capture scope of a `live` value (LSA:21955-21961), is a scope of the tree
+	// that no node names (AnalyzeDataDefinitionValue).
 	FAnalyzedExpression& Tree = Analysis.Tree;
 	const VerseInc::SAstNodeId Source = Tree.Nodes[Value].Source;
 	return Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Invoke_NewPointer, Source, false, PointerType, MakeArrayView(&Value, 1));

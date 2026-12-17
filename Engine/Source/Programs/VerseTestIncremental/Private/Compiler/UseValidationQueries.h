@@ -18,7 +18,7 @@
 // checks no use: an access level, an attribute and an override link read those queries, and a rule reads all three. This
 // query analyzes the same expressions again from the same scopes with every name checked, and keeps what the rules report:
 // - data: its value domain
-// - a function: its signature
+// - a function: its signature, but the defaults of its parameters, whose analysis checks their uses (ParameterDefaultsQuery)
 // - a type alias: what it names
 // - a class and an interface, the class of a parametric type too: its super types
 // - a module alias: the module at its path, as ResolvePathToModule (LSA:7569)
@@ -26,14 +26,14 @@
 // The same use of the same name gets the same answer here as in a body. Not asked of a definition in a body, whose uses
 // the analysis of the body checks.
 // A check that is not handled reports nothing and the output says not handled; the glitches are those of the other checks.
-// Not handled: an expression the analysis does not handle, a member TypeMembersQuery does not handle, a function with a
-// parameter that has a default, a module alias ModuleAliasQuery does not handle, and a qualifier
-// AnalyzeDefinitionQualifier does not handle before it looks its names up.
+// Not handled: an expression the analysis does not handle, a member TypeMembersQuery does not handle, a module alias
+// ModuleAliasQuery does not handle, and a qualifier AnalyzeDefinitionQualifier does not handle before it looks its names up.
 void DefinitionUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
-// The same of Using in Scope, both as of UsingQuery, which checks no use: of each name of its operand
-// (ResolveIdentifierToDefinition), of the module at its path (ResolvePathToModule, LSA:7569), and of each module from the
-// outermost one to the one that is used, which is to be accessible from the `using` (LSA:7959-7984).
-// Not handled: a `using` with attributes, one in a package with a compat constraint root, and a name that is not one
-// definition.
-void UsingUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FScope> Scope, SAstNodeRef Using);
+// The same of Using, a `using` of a module or snippet of Project, whose module UsingQuery says and checks no use: of each
+// name of its operand (ResolveIdentifierToDefinition), of the module at its path (ResolvePathToModule, LSA:7569), and of
+// each module from the outermost one to the one that is used, which is to be accessible from the `using` (LSA:7959-7984).
+// A `using` whose `@deprecated` acknowledges its module (UsingAttributeGlitchesQuery) warns of no deprecated definition.
+// Not handled: a `using` whose attributes are not, one in a package with a compat constraint root, and a name that is not
+// one definition.
+void UsingUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using);

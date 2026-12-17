@@ -13,11 +13,13 @@
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/DefinitionUseChecks.h"
 #include "Compiler/EffectSet.h"
+#include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
@@ -139,10 +141,36 @@ void ArchetypeInstantiationMemberIndexQuery(IQueryContext& Context, TOutputHandl
 	OutHandle.Finalize(MoveTemp(Result));
 }
 
+// The name of a member of the source or of a built-in class
+static const uLang::CUTF8String& GetMemberName(const FDefinition& Member)
+{
+	return IsBuiltIn(Member) ? Member.BuiltIn.Get()->Name : Member.Name;
+}
+
 // As SDataMemberIndex::FindByName (LSA:19112-19124): the first member of the name, -1 if the index has none
 static int32 FindByName(const FDataMemberIndex& DataMemberIndex, const uLang::CUTF8StringView& Name)
 {
-	return DataMemberIndex.DataMemberInfos.IndexOfByPredicate([&Name](const FDataMemberInfo& Info) { return Info.Member.Get()->Name.ToStringView() == Name; });
+	return DataMemberIndex.DataMemberInfos.IndexOfByPredicate([&Name](const FDataMemberInfo& Info) { return GetMemberName(*Info.Member.Get()).ToStringView() == Name; });
+}
+
+// As PopulateArchetypeInstantiationMemberIndex of a built-in class (LSA:19151-19179): its data members and those of the
+// classes up its super class chain, each with a default
+static FDataMemberIndex MakeBuiltInDataMemberIndex(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Class)
+{
+	FDataMemberIndex Index;
+	for (TQueryHandle<FBuiltInDefinition> IndexingClass = Class; !IndexingClass.Identity.IsZero(); IndexingClass = IndexingClass.Get()->Super)
+	{
+		const FBuiltInDefinition& ClassDefinition = *IndexingClass.Get();
+		const TQueryHandle<FDefinition> IndexingDefinition = FindLookupDefinition(Table, IndexingClass);
+		for (int32 MemberIndex = 0; MemberIndex < ClassDefinition.MemberDefinitions.Num(); ++MemberIndex)
+		{
+			FDataMemberInfo& Info = Index.DataMemberInfos.AddDefaulted_GetRef();
+			Info.Member = ClassDefinition.MemberDefinitions[MemberIndex];
+			Info.MemberClass = IndexingDefinition;
+			Info.bNeedsToBeInitialized = !ClassDefinition.Members[MemberIndex].Get()->bHasDefault;
+		}
+	}
+	return Index;
 }
 
 // Reports on Node, which has a mapping. False if not handled: it has none.
@@ -157,14 +185,32 @@ static bool Report(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBas
 	return true;
 }
 
+// As AsNameCString of the class Class is: of the class of a parametric type, the name of its function with its parameters
+static const uLang::CUTF8String& GetClassName(const FClassType& Class)
+{
+	if (Class.Definition.Declaration.Identity.IsZero())
+	{
+		return Class.Definition.BuiltIn.Get()->Name;
+	}
+	const FDefinition& Declaration = *Class.Definition.Declaration.Get();
+	return Declaration.Kind == EDeclarationKind::Function ? Class.Definition.ClassName : Declaration.Name;
+}
+
 // What the arguments of an archetype are held against: the class and what it may give
 struct FArchetypeClass
 {
 	TQueryHandle<FDefinition> Definition;
 	const FDataMemberIndex& DataMemberIndex;
 
+	// The class, a normal type: of an instance of a parametric class, with its arguments
+	TQueryHandle<FType> Type;
+
 	// As SDataMemberInfo::bHasInitializer, one per member of the index: an argument gives it
 	TArray<bool> HasInitializer;
+
+	// As ConstructorPositiveReturnType of AnalyzeArchetypeInstantiation: what the constructor function an argument
+	// invokes returns. Null where none does.
+	TQueryHandle<FType> ConstructorPositiveReturnType;
 };
 
 // As AnalyzeArchetypeDefinitionArgument (LSA:19181-19289): OutNode is the node of Definition, an argument `Member := Value`
@@ -210,7 +256,7 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	}
 
 	// Find the data member named by the LHS of the definition
-	const uLang::CUTF8String& ClassName = Class.Definition.Get()->Name;
+	const uLang::CUTF8String& ClassName = GetClassName(*Class.Type.Get()->As<FClassType>());
 	const int32 MemberIndex = FindByName(Class.DataMemberIndex, Identifier._Symbol.GetText());
 	if (MemberIndex == -1)
 	{
@@ -222,8 +268,9 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	const FDefinition& Member = *MemberHandle.Get();
 
 	// Don't allow the archetype to define the same member multiple times
+	const uLang::CUTF8String& MemberName = GetMemberName(Member);
 	if (Class.HasInitializer[MemberIndex]
-		&& !Report(Analysis, Definition, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition, uLang::CUTF8String("`%s.%s` already defined.", ClassName.AsCString(), Member.Name.AsCString())))
+		&& !Report(Analysis, Definition, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition, uLang::CUTF8String("`%s.%s` already defined.", ClassName.AsCString(), MemberName.AsCString())))
 	{
 		return false;
 	}
@@ -236,8 +283,8 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	}
 
 	// Check that the member isn't final (DeferredRequireOverridableByArchetype, LSA:2095-2107). A member of the source is
-	// its own prototype, so of every upload version (CDefinition::IsFinal).
-	if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFinalSpecifierFixes(Analysis.UploadedAtFNVersion))
+	// its own prototype, so of every upload version (CDefinition::IsFinal). A member of a built-in class has no attribute.
+	if (!IsBuiltIn(Member) && VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFinalSpecifierFixes(Analysis.UploadedAtFNVersion))
 	{
 		switch (IsFinal(*Context.Execute(BuiltInTableQuery).Get(), *Context.Execute(DefinitionAttributesQuery, Analysis.Project, MemberHandle).Get()))
 		{
@@ -261,25 +308,44 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 		return false;
 	}
 
-	if (Member.Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function)
+	TQueryHandle<FType> NegativeMemberType;
+	TQueryHandle<FType> PositiveMemberType;
+	if (IsBuiltIn(Member))
 	{
-		// TODO: a member of the class of a parametric type, which the class inherits through an instance: its types have the
-		// instance's arguments for the type variables (GetInstanceMemberType gives the positive one)
-		return false;
+		NegativeMemberType = Member.BuiltIn.Get()->NegativeType;
+		PositiveMemberType = Member.BuiltIn.Get()->Type;
 	}
-	const FDataDefinitionType& MemberType = *Context.Execute(DataDefinitionTypeQuery, Analysis.Project, MemberHandle).Get();
-	if (MemberType.Kind != EDataDefinitionTypeKind::HasType)
+	else if (Member.Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function)
 	{
-		// TODO: a member whose type is not handled
-		return false;
+		// A member of the class of a parametric type, which the class is an instance of or inherits through one: the
+		// definition is the instance's, whose types have the instance's arguments for the type variables
+		// (InstantiateDefinition)
+		const FClassType& ClassType = *Class.Type.Get()->As<FClassType>();
+		const TQueryHandle<FType> NegativeClassType = Context.Execute(ClassTypeQuery, ClassType.Definition, true, FTypeVariableSubstitutionList{ClassType.TypeVariableSubstitutions});
+		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+		if (!GetInstanceMemberType(Relation, NegativeClassType, MemberHandle, NegativeMemberType) || !GetInstanceMemberType(Relation, Class.Type, MemberHandle, PositiveMemberType))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		const FDataDefinitionType& MemberType = *Context.Execute(DataDefinitionTypeQuery, Analysis.Project, MemberHandle).Get();
+		if (MemberType.Kind != EDataDefinitionTypeKind::HasType)
+		{
+			// TODO: a member whose type is not handled
+			return false;
+		}
+		NegativeMemberType = MemberType.NegativeType;
+		PositiveMemberType = MemberType.PositiveType;
 	}
 
 	// If the data member is a unique pointer, the initializer should be of the pointer's value type
-	TQueryHandle<FType> NegativeMemberValueType = MemberType.NegativeType;
-	TQueryHandle<FType> PositiveMemberValueType = MemberType.PositiveType;
-	if (Member.bVar || Member.bLive)
+	TQueryHandle<FType> NegativeMemberValueType = NegativeMemberType;
+	TQueryHandle<FType> PositiveMemberValueType = PositiveMemberType;
+	if (Member.bVar || Member.bLive || (!IsBuiltIn(Member) && Context.Execute(DataDefinitionTypeQuery, Analysis.Project, MemberHandle).Get()->ValueDomainEffects[EVerseEffect::Reads]))
 	{
-		const FPointerType* PositiveMemberPointerType = GetNormalType(PositiveMemberValueType).Get()->As<FPointerType>();
+		const FPointerType* PositiveMemberPointerType = GetNormalType(Analysis, PositiveMemberValueType).Get()->As<FPointerType>();
 		check(PositiveMemberPointerType != nullptr);
 		NegativeMemberValueType = PositiveMemberPointerType->NegativeValueType;
 		PositiveMemberValueType = PositiveMemberPointerType->PositiveValueType;
@@ -289,7 +355,7 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	FAnalyzedDefinition Argument;
 	FAnalyzedIdentifier Element;
 	Element.Definition = MemberHandle;
-	Argument.Element = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, GetSourceId(Analysis, Identifier), false, MemberType.PositiveType, Element);
+	Argument.Element = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, GetSourceId(Analysis, Identifier), false, PositiveMemberType, Element);
 
 	// Analyze the definition value
 	if (!Definition.Value())
@@ -321,10 +387,146 @@ static bool AnalyzeArchetypeDefinitionArgument(FExpressionAnalysis& Analysis, co
 	return true;
 }
 
+// As IsConstructorInvocation (GetConstructorInvocationCallee) of Node: a call whose callee is the identifier of a function
+// that has `<constructor>`
+static bool IsConstructorInvocation(const FAnalyzedExpression& Tree, int32 Node)
+{
+	if (Tree.Nodes[Node].GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
+	{
+		return false;
+	}
+	const int32 Callee = Tree.GetInvocation(Node).Callee;
+	return Callee != -1 && Tree.Nodes[Callee].GetNodeType() == VerseInc::EAstNodeType::Identifier_Function && !Tree.GetIdentifier(Callee).ConstructorNegativeReturnType.IsNullOrEmpty();
+}
+
+// As MemberClass->_Negative of MemberClass, the class of Class or one up its super class chain: the negative class as the
+// super type expression of the class below it denotes it, of an instance of a parametric class with the instance's
+// arguments (InstantiatePositiveClass). False if not handled.
+static bool GetNegativeChainClass(FExpressionAnalysis& Analysis, const FArchetypeClass& Class, const TQueryHandle<FDefinition>& MemberClass, TQueryHandle<FType>& OutType)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FClassType& ClassType = *Class.Type.Get()->As<FClassType>();
+	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+	TArray<FTypeVariableSubstitution> Arguments = ClassType.TypeVariableSubstitutions;
+	OutType = Context.Execute(ClassTypeQuery, ClassType.Definition, true, FTypeVariableSubstitutionList{Arguments});
+	for (TQueryHandle<FDefinition> ChainClass = Class.Definition; ChainClass != MemberClass;)
+	{
+		const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Analysis.Project, ChainClass).Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled || SuperTypes.SuperClass.Definition.Identity.IsZero())
+		{
+			return false;
+		}
+		OutType = SuperTypes.SuperClass.NegativeType;
+		if (Arguments.Num() > 0)
+		{
+			OutType = Substitute(Relation, OutType, ETypePolarity::Negative, Arguments);
+			if (OutType.Identity.IsZero())
+			{
+				// TODO: as Substitute
+				return false;
+			}
+		}
+		const FClassType* SuperClassType = GetNormalType(Analysis, OutType).Get()->As<FClassType>();
+		if (SuperClassType == nullptr)
+		{
+			return false;
+		}
+		Arguments = SuperClassType->TypeVariableSubstitutions;
+		ChainClass = SuperTypes.SuperClass.Definition;
+	}
+	return true;
+}
+
+// As what AnalyzeArchetypeInstantiation does of an argument that invokes a constructor function (LSA:19496-19538): Node,
+// the call that Expr is analyzed to, in an archetype of Class, whose type is ClassType. False if not handled.
+static bool AnalyzeConstructorInvocation(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Expr, int32 Node, const TQueryHandle<FType>& ClassType, FArchetypeClass& Class)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FAnalyzedExpression& Tree = Analysis.Tree;
+	const int32 Callee = Tree.GetInvocation(Node).Callee;
+	const FAnalyzedIdentifier& ConstructorIdentifier = Tree.GetIdentifier(Callee);
+
+	bool bConstructor = false;
+	if (!IsConstructorFunction(Analysis, ConstructorIdentifier.Definition, bConstructor))
+	{
+		return false;
+	}
+	if (VerseLegacy::VerseFN::UploadedAtFNVersion::RejectNonConstructorDelegation(Analysis.UploadedAtFNVersion) && !bConstructor
+		&& !Report(Analysis, Expr, VerseLegacy::EDiagnostic::ErrSemantic_IdentifierConstructorAttribute, "Function invoked with <constructor> is not a constructor."))
+	{
+		return false;
+	}
+	if (!Class.ConstructorPositiveReturnType.IsNullOrEmpty() && !Report(Analysis, Expr, VerseLegacy::EDiagnostic::ErrSemantic_MultipleConstructorInvocations))
+	{
+		return false;
+	}
+	const FFunctionType* FunctionType = GetNormalType(Analysis, Tree.Nodes[Callee].ResultType).Get()->As<FFunctionType>();
+	check(FunctionType != nullptr);
+	Class.ConstructorPositiveReturnType = FunctionType->ReturnType;
+
+	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+	const bool bStrict = VerseLegacy::VerseFN::UploadedAtFNVersion::StrictConstructorFunctionInvocation(Analysis.UploadedAtFNVersion);
+	const char* Message = bStrict ? "Constructor invocation in archetype instantiation must be the same class or immediate superclass of the instantiated class."
+		: "Constructor invocation in archetype instantiation must be the same class or superclass of the instantiated class.";
+	switch (Constrain(Relation, ClassType, ConstructorIdentifier.ConstructorNegativeReturnType))
+	{
+	case ESubtype::Yes:
+		break;
+	case ESubtype::No:
+		if (!Report(Analysis, Expr, VerseLegacy::EDiagnostic::ErrSemantic_ConstructorInvocationResultType, Message))
+		{
+			return false;
+		}
+		break;
+	case ESubtype::NotHandled:
+	default:
+		return false;
+	}
+	if (!bStrict)
+	{
+		return true;
+	}
+
+	// As Class->_Superclass->_Negative
+	const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Analysis.Project, Class.Definition).Get();
+	if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+	{
+		// TODO: a super type list that is not handled
+		return false;
+	}
+	if (SuperTypes.SuperClass.Definition.Identity.IsZero())
+	{
+		return true;
+	}
+
+	// Of an instance of a parametric class the super class has the instance's arguments
+	TQueryHandle<FType> SuperClassNegativeType = SuperTypes.SuperClass.NegativeType;
+	const TArray<FTypeVariableSubstitution>& InstanceArguments = ClassType.Get()->As<FClassType>()->TypeVariableSubstitutions;
+	if (InstanceArguments.Num() > 0)
+	{
+		SuperClassNegativeType = Substitute(Relation, SuperClassNegativeType, ETypePolarity::Negative, InstanceArguments);
+		if (SuperClassNegativeType.Identity.IsZero())
+		{
+			// TODO: as Substitute
+			return false;
+		}
+	}
+	switch (Constrain(Relation, Class.ConstructorPositiveReturnType, SuperClassNegativeType))
+	{
+	case ESubtype::Yes:
+		return true;
+	case ESubtype::No:
+		return Report(Analysis, Expr, VerseLegacy::EDiagnostic::ErrSemantic_ConstructorInvocationResultType, Message);
+	case ESubtype::NotHandled:
+	default:
+		return false;
+	}
+}
+
 // As AnalyzeArchetypeInstantiation (LSA:19381-19591), of an archetype of a class that is known: OutArguments are the nodes
-// of the arguments of Instantiation. ClassType: the class. False if not handled.
-static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& Instantiation, const TQueryHandle<FType>& ClassType, FArchetypeClass& Class,
-	const FExprCtx& ExprCtx, TArray<int32>& OutArguments)
+// of the arguments of Instantiation, which its clause ClauseIndex has. ClassType: the class. False if not handled.
+static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& Instantiation, int32 ClauseIndex, const TQueryHandle<FType>& ClassType,
+	FArchetypeClass& Class, const FExprCtx& ExprCtx, TArray<int32>& OutArguments)
 {
 	// Retract the ability to return or break out of an archetype expression
 	const FSkipContext Archetype{true, VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation, GetSourceId(Analysis, Instantiation)};
@@ -352,7 +554,7 @@ static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const V
 	}
 
 	// Analyze each expression in the body of the archetype
-	for (const uLang::TSRef<VerseInc::CExpressionBase>& Expr : Instantiation.Clauses()[0].Exprs())
+	for (const uLang::TSRef<VerseInc::CExpressionBase>& Expr : Instantiation.Clauses()[ClauseIndex].Exprs())
 	{
 		int32 Argument = -1;
 		if (Expr->GetNodeType() == VerseInc::EAstNodeType::Definition)
@@ -372,6 +574,12 @@ static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const V
 					return false;
 				}
 			}
+
+			if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceAllInitializersBeforeDelegatingConstructor(Analysis.UploadedAtFNVersion) && !Class.ConstructorPositiveReturnType.IsNullOrEmpty()
+				&& !Report(Analysis, *Expr, VerseLegacy::EDiagnostic::ErrSemantic_FieldInitializerAfterConstructorInvocation))
+			{
+				return false;
+			}
 		}
 		else if (ExprCtx.ResultContext == EResultContext::ResultIsUsedAsAttribute)
 		{
@@ -384,33 +592,58 @@ static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const V
 		}
 		else
 		{
+			// Wrap delegating <constructor> calls in a capture scope
 			const VerseInc::EAstNodeType ExprType = Expr->GetNodeType();
-			if (ExprType == VerseInc::EAstNodeType::Invoke_Invocation || ExprType == VerseInc::EAstNodeType::MacroCall || ExprType == VerseInc::EAstNodeType::Flow_CodeBlock
-				|| ExprType == VerseInc::EAstNodeType::Invoke_MakeTuple)
+			int32 CaptureScope = Analysis.CurrentScope;
+			if (ExprType == VerseInc::EAstNodeType::Invoke_Invocation && !EnterControlScope(Analysis, GetSourceId(Analysis, *Expr), CaptureScope))
 			{
-				// TODO: the call of a constructor function, which is analyzed in a capture scope and stands for the members its
-				// class gives (LSA:19468-19538, 19579-19582); `block` and `let`, which stay (LSA:19491-19495); two arguments
-				// between which a `;` or a new line is, a tuple that is wrapped in a block with a warning (LSA:19542-19552);
-				// and what a `using` reads of an archetype (ArchetypeInstantiationArgument, LSA:20654)
+				return false;
+			}
+			TGuardValue<int32> CaptureScopeGuard(Analysis.CurrentScope, CaptureScope);
+
+			FExprArgs AnalyzeExprArgs;
+			AnalyzeExprArgs.ArchetypeInstantiationContext = EArchetypeInstantiationContext::ArchetypeInstantiationArgument;
+			if (!AnalyzeExpression(Analysis, *Expr, ExprCtx.WithResultIsIgnored().With(ExprCtx.AllowedEffects.Without(EVerseEffect::Suspends)), Argument, AnalyzeExprArgs))
+			{
 				return false;
 			}
 
-			if (!AnalyzeExpression(Analysis, *Expr, ExprCtx.WithResultIsIgnored().With(ExprCtx.AllowedEffects.Without(EVerseEffect::Suspends)), Argument))
-			{
-				return false;
-			}
+			// As a node the analysis put in the place of the expression, which is no macro call: a code block is analyzed as it is
 			const VerseInc::EAstNodeType ArgumentType = Analysis.Tree.Nodes[Argument].GetNodeType();
-			if (ArgumentType == VerseInc::EAstNodeType::Flow_CodeBlock || ArgumentType == VerseInc::EAstNodeType::Invoke_Invocation)
+			const bool bSynthesizedBlock = ExprType != VerseInc::EAstNodeType::MacroCall && ExprType != ArgumentType;
+			if ((ArgumentType == VerseInc::EAstNodeType::Flow_CodeBlock || ArgumentType == VerseInc::EAstNodeType::Flow_Let)
+				&& (!VerseLegacy::VerseFN::UploadedAtFNVersion::RejectAssignmentsInArchetypeExpressions(Analysis.UploadedAtFNVersion) || !bSynthesizedBlock))
 			{
-				// TODO: an expression that is analyzed to a block, which stays before the version of
-				// RejectAssignmentsInArchetypeExpressions, and to a call (LSA:19491-19538)
-				return false;
+				// Allow but do nothing
 			}
-			if (!Report(Analysis, *Expr, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, "Unsupported argument to archetype instantiation."))
+			else if (IsConstructorInvocation(Analysis.Tree, Argument))
 			{
-				return false;
+				if (!AnalyzeConstructorInvocation(Analysis, *Expr, Argument, ClassType, Class))
+				{
+					return false;
+				}
 			}
-			Argument = Analysis.Tree.AddReplacingNode(VerseInc::EAstNodeType::Error_, TQueryHandle<FType>(), Argument);
+			else if (ArgumentType == VerseInc::EAstNodeType::Invoke_MakeTuple
+				&& VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceDontMixCommaAndSemicolonInBlocks(Analysis.UploadedAtFNVersion))
+			{
+				if (!Report(Analysis, *Expr, VerseLegacy::EDiagnostic::WarnSemantic_StricterErrorCheck,
+						"Mixing comma and semicolon/newline in an instantiation is incorrect. In a future version of Verse this will be an error, now the parts deliminated by comma will not be used when instaniating."))
+				{
+					return false;
+				}
+
+				// Wrap the MakeTuple in a code block to mimic the old behavior
+				Argument = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Flow_CodeBlock, GetSourceId(Analysis, *Expr), false, Analysis.Tree.Nodes[Argument].ResultType,
+					MakeArrayView(&Argument, 1));
+			}
+			else
+			{
+				if (!Report(Analysis, *Expr, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, "Unsupported argument to archetype instantiation."))
+				{
+					return false;
+				}
+				Argument = Analysis.Tree.AddReplacingNode(VerseInc::EAstNodeType::Error_, TQueryHandle<FType>(), Argument);
+			}
 		}
 		OutArguments.Add(Argument);
 	}
@@ -423,8 +656,27 @@ static bool AnalyzeArchetypeInstantiation(FExpressionAnalysis& Analysis, const V
 		{
 			continue;
 		}
+		if (!Class.ConstructorPositiveReturnType.IsNullOrEmpty())
+		{
+			// The class a constructor that is invoked makes gives the members of the classes it is and inherits
+			FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+			TQueryHandle<FType> NegativeMemberClass;
+			if (!GetNegativeChainClass(Analysis, Class, MemberInfo.MemberClass, NegativeMemberClass))
+			{
+				return false;
+			}
+			const ESubtype Initialized = Constrain(Relation, Class.ConstructorPositiveReturnType, NegativeMemberClass);
+			if (Initialized == ESubtype::NotHandled)
+			{
+				return false;
+			}
+			if (Initialized == ESubtype::Yes)
+			{
+				continue;
+			}
+		}
 		if (!Report(Analysis, Instantiation, VerseLegacy::EDiagnostic::ErrSemantic_MissingDataMemberInitializer,
-				uLang::CUTF8String("Object archetype must initialize data member `%s`.", MemberInfo.Member.Get()->Name.AsCString())))
+				uLang::CUTF8String("Object archetype must initialize data member `%s`.", GetMemberName(*MemberInfo.Member.Get()).AsCString())))
 		{
 			return false;
 		}
@@ -478,6 +730,16 @@ static bool IsInitializingDefaultsOf(FExpressionAnalysis& Analysis, const TQuery
 		{
 			continue;
 		}
+		if (DataMember.Scope.Get()->Parent.Get()->Kind == EScopeKind::Function)
+		{
+			// The class of a parametric type: an archetype is of an instance of it, another class. The class of a function
+			// with no type variable has no instance but itself.
+			const FFunctionSignature& Signature = *Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, DataMember.Scope.Get()->Type).Get();
+			if (Signature.Kind != EFunctionSignatureKind::HasSignature || !Signature.bParametricTypeScope || Signature.Params.Num() > 0)
+			{
+				continue;
+			}
+		}
 
 		// As CClass::IsSubtypeOf: the class of the member is among what Class is and inherits
 		const FInheritanceClosure& Closure = *Analysis.Context.Execute(InheritanceClosureQuery, Analysis.Project, Class).Get();
@@ -496,61 +758,71 @@ static bool IsInitializingDefaultsOf(FExpressionAnalysis& Analysis, const TQuery
 	return true;
 }
 
-// As AnalyzeMacroCall_InstantiateClass (LSA:19600-19732) of a class that is known, with what the task it defers does.
-// NameNode: the analyzed name of MacroCall. ClassType: the class it is, a normal type. False if not handled.
-static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, const TQueryHandle<FType>& ClassType,
-	const FExprCtx& ExprCtx, int32& OutNode)
+// As AnalyzeMacroCall_InstantiateClass (LSA:19600-19732), with what the task it defers does. NameNode: the analyzed name
+// of MacroCall. ClauseIndex: the clause the archetype is. ClassType: the class, a normal type. ResultType: the type of the
+// archetype. bIsDynamicConcreteType: the class is looked up at runtime, and is ClassType or below it. False if not handled.
+static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, int32 ClauseIndex, const TQueryHandle<FType>& ClassType,
+	const TQueryHandle<FType>& ResultType, bool bIsDynamicConcreteType, const FExprCtx& ExprCtx, int32& OutNode)
 {
 	IQueryContext& Context = Analysis.Context;
 	const TQueryHandle<FDesugaredProject>& Project = Analysis.Project;
 
-	// Validate that the macro is the right form
-	if (!ValidateMacroForm(Analysis, MacroCall, VerseInc::ESimpleMacroForm::m1))
+	// Validate that the macro is the right form. Of `p(int){..}` the macro call has the second clause alone here.
+	if (ClauseIndex == 0 && !ValidateMacroForm(Analysis, MacroCall, VerseInc::ESimpleMacroForm::m1))
 	{
 		OutNode = AddMacroCallError(Analysis, MacroCall, NameNode);
 		return true;
 	}
 
-	const TQueryHandle<FDefinition>& ClassDefinition = ClassType.Get()->As<FClassType>()->Definition.Declaration;
-	if (ClassDefinition.Identity.IsZero() || ClassDefinition.Get()->Kind == EDeclarationKind::Function)
-	{
-		// TODO: a built-in class. An instance of a parametric class, whose name is a call (LSA:20410-20445): the members
-		// have the instance's arguments in their types, and so has the name of the class in a message.
-		return false;
-	}
+	// A built-in class is a class with no macro call, known by the definition a lookup gives of it
+	const FTypeDefinition& TypeDefinition = ClassType.Get()->As<FClassType>()->Definition;
+	const bool bBuiltIn = TypeDefinition.Declaration.Identity.IsZero();
+	const TQueryHandle<FDefinition> ClassDefinition = bBuiltIn ? FindLookupDefinition(*Context.Execute(BuiltInTableQuery).Get(), TypeDefinition.BuiltIn) : TypeDefinition.Declaration;
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	const FClassSpecifiers& Specifiers = *Context.Execute(ClassSpecifiersQuery, Project, ClassDefinition).Get();
-	if (GetClassMacroCall(Context, *ClassDefinition.Get(), ClassKind) == nullptr || !Specifiers.bClass)
+	if ((!bBuiltIn && GetClassMacroCall(Context, *ClassDefinition.Get(), ClassKind) == nullptr) || !Specifiers.bClass)
 	{
 		return false;
 	}
 	const ESpecifier AttributeType = IsAttributeType(Context, Project, ClassDefinition);
-	if (AttributeType == ESpecifier::NotHandled
-		|| (AttributeType == ESpecifier::Yes
-			&& (ExprCtx.ResultContext != EResultContext::ResultIsUsedAsAttribute || !VerseLegacy::VerseFN::UploadedAtFNVersion::AttributesRequireComputes(Analysis.UploadedAtFNVersion))))
+	if (AttributeType == ESpecifier::NotHandled)
 	{
-		// TODO: a class whose super class list is not handled; an archetype of an attribute class where it is no attribute,
-		// which is ErrSemantic_IncorrectUseOfAttributeType but in a constructor function (LSA:19674-19687); and an attribute
-		// before the version of AttributesRequireComputes, which is analyzed with `transacts` allowed and held against no
-		// effects (LSA:19693-19701)
+		// TODO: a class whose super class list is not handled
 		return false;
 	}
-	if (!Analysis.Function.Identity.IsZero())
+
+	// As the test of an attribute class (LSA:19674-19687): one is instantiated as an attribute, and as what a constructor
+	// function returns. False if not handled.
+	const auto RequireAttributeUse = [&Analysis, &ExprCtx, &MacroCall, AttributeType]()
 	{
-		const FDefinitionAttributes& FunctionAttributes = *Context.Execute(DefinitionAttributesQuery, Project, Analysis.Function).Get();
-		if (FunctionAttributes.bNotHandled || IsConstructor(*Context.Execute(BuiltInTableQuery).Get(), FunctionAttributes) != ESpecifier::No)
+		if (ExprCtx.ResultContext == EResultContext::ResultIsUsedAsAttribute || AttributeType != ESpecifier::Yes)
 		{
-			// TODO: the body of a constructor function, which is its archetype and is held against the return type another
-			// way (ValidateConstructorFunctionBody, LSA:9655-9702): with constructor functions
-			return false;
+			return true;
 		}
-	}
+		if (ExprCtx.ResultContext == EResultContext::ResultIsReturned)
+		{
+			check(!Analysis.Function.IsNullOrEmpty());
+			const FBuiltInTable& Table = *Analysis.Context.Execute(BuiltInTableQuery).Get();
+			switch (IsConstructor(Table, *Analysis.Context.Execute(DefinitionAttributesQuery, Analysis.Project, Analysis.Function).Get()))
+			{
+			case ESpecifier::Yes:
+				return true;
+			case ESpecifier::No:
+				break;
+			case ESpecifier::NotHandled:
+			default:
+				return false;
+			}
+		}
+		return Report(Analysis, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_IncorrectUseOfAttributeType, "Attribute class types can only be used as attributes.");
+	};
 
 	// As the task the legacy analyzer defers until all types and data members are analyzed (LSA:19634-19729)
 	TArray<int32> Arguments;
+	// Whether the effects of the class's constructor are required of the context
 	bool bConstructs = false;
 	bool bInitializingDefaults = false;
-	if (ClassKind == EClassDefinitionKind::Interface)
+	if (!bIsDynamicConcreteType && ClassKind == EClassDefinitionKind::Interface)
 	{
 		// Can't do archetype instancing though an interface type unless we're using a concrete_subtype(interface)
 		if (!Report(Analysis, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Archetype construction of interface types is not allowed."))
@@ -558,16 +830,16 @@ static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, con
 			return false;
 		}
 	}
-	else if (Specifiers.Abstract != ESpecifier::No)
+	else if (!bIsDynamicConcreteType && Specifiers.Abstract != ESpecifier::No)
 	{
 		if (Specifiers.Abstract != ESpecifier::Yes
 			|| !Report(Analysis, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_UnexpectedAbstractClass,
-				uLang::CUTF8String("Cannot instantiate class `%s` because it has the `abstract` attribute. Use a subclass of it.", ClassDefinition.Get()->Name.AsCString())))
+				uLang::CUTF8String("Cannot instantiate class `%s` because it has the `abstract` attribute. Use a subclass of it.", GetClassName(*ClassType.Get()->As<FClassType>()).AsCString())))
 		{
 			return false;
 		}
 	}
-	else if (!IsInitializingDefaultsOf(Analysis, ClassDefinition, bInitializingDefaults))
+	else if (!bBuiltIn && !IsInitializingDefaultsOf(Analysis, ClassDefinition, bInitializingDefaults))
 	{
 		return false;
 	}
@@ -579,6 +851,28 @@ static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, con
 			return false;
 		}
 	}
+	else if (!RequireAttributeUse())
+	{
+		return false;
+	}
+	else if (bIsDynamicConcreteType)
+	{
+		// A concrete_subtype() instantiation cannot have arguments (AnalyzeArchetypeInstantiation, LSA:19406-19417): the
+		// first is an error, and none is analyzed
+		const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Exprs = MacroCall.Clauses()[ClauseIndex].Exprs();
+		if (Exprs.Num() > 0)
+		{
+			uLang::CUTF8String ClassDesc;
+			if (!GetErrorDesc(Analysis.Tree, NameNode, ClassDesc)
+				|| !Report(Analysis, *Exprs[0], VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+					uLang::CUTF8String("Cannot initialize archetype values through a concrete_subtype definition `%s`", ClassDesc.AsCString())))
+			{
+				return false;
+			}
+			Arguments.Add(AddError(Analysis, *Exprs[0]));
+		}
+		bConstructs = true;
+	}
 	else
 	{
 		// Check that the class and its constructor are accessible
@@ -587,15 +881,20 @@ static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, con
 			return false;
 		}
 
+		// Attributes previously allowed <transacts> and accepted some expressions which the custom attribute processor
+		// ignored: the constructor's effects are held against nothing
+		const bool bTransactsAllowed = AttributeType == ESpecifier::Yes && !VerseLegacy::VerseFN::UploadedAtFNVersion::AttributesRequireComputes(Analysis.UploadedAtFNVersion);
+
 		bool bDictatesAllowed = false;
-		if (Specifiers.bConstructorEffectsNotHandled || !ExprCtx.AllowedEffects.Allows(EVerseEffect::Dictates, bDictatesAllowed))
+		if (!bTransactsAllowed && !ExprCtx.AllowedEffects.Allows(EVerseEffect::Dictates, bDictatesAllowed))
 		{
-			// TODO: a class whose effect specifiers are not handled (ClassSpecifiersQuery), and a context whose effects are not known
+			// TODO: a context whose effects are not known
 			return false;
 		}
 
 		// As IsUserPredictsContext (LSA:8805-8808): user code gets a reduced <predicts> feature set
-		if (ClassKind != EClassDefinitionKind::Struct && !Specifiers.ConstructorEffects[EVerseEffect::Dictates] && !bDictatesAllowed && !CanAccessEpicInternal(Context, Analysis.Scope))
+		if (!bTransactsAllowed && ClassKind != EClassDefinitionKind::Struct && !Specifiers.ConstructorEffects[EVerseEffect::Dictates] && !bDictatesAllowed
+			&& !CanAccessEpicInternal(Context, Analysis.Scope))
 		{
 			const TQueryHandle<FType> PrintedClassType = GetPrintedType(Analysis, ClassType);
 			if (PrintedClassType.IsNullOrEmpty()
@@ -606,33 +905,38 @@ static bool AnalyzeMacroCall_InstantiateClass(FExpressionAnalysis& Analysis, con
 			}
 		}
 
-		const FDataMemberIndex& DataMemberIndex = *Context.Execute(ArchetypeInstantiationMemberIndexQuery, Project, ClassDefinition).Get();
+		const FDataMemberIndex BuiltInDataMemberIndex = bBuiltIn ? MakeBuiltInDataMemberIndex(*Context.Execute(BuiltInTableQuery).Get(), TypeDefinition.BuiltIn) : FDataMemberIndex();
+		const FDataMemberIndex& DataMemberIndex = bBuiltIn ? BuiltInDataMemberIndex : *Context.Execute(ArchetypeInstantiationMemberIndexQuery, Project, ClassDefinition).Get();
 		if (DataMemberIndex.bNotHandled)
 		{
 			return false;
 		}
-		FArchetypeClass Class{ClassDefinition, DataMemberIndex};
+		FArchetypeClass Class{ClassDefinition, DataMemberIndex, ClassType};
 		Class.HasInitializer.SetNumZeroed(DataMemberIndex.DataMemberInfos.Num());
-		if (!AnalyzeArchetypeInstantiation(Analysis, MacroCall, ClassType, Class, ExprCtx, Arguments))
+		if (!AnalyzeArchetypeInstantiation(Analysis, MacroCall, ClauseIndex, ClassType, Class,
+				bTransactsAllowed ? ExprCtx.With(FAllowedEffects(Context.Execute(BuiltInTableQuery).Get()->EffectSets.Transacts)) : ExprCtx, Arguments))
 		{
 			return false;
 		}
-		bConstructs = true;
+		bConstructs = !bTransactsAllowed;
 	}
 
-	// The CExprArchetypeInstantiation takes the place of the macro call, with its mapping. Its type is the class. Where it
-	// is an error the clause is as the desugarer made it, and it has no arguments.
-	OutNode = Analysis.Tree.AddArchetypeInstantiation(GetSourceId(Analysis, MacroCall), IsMapped(MacroCall), ClassType, NameNode, Arguments);
+	// The CExprArchetypeInstantiation takes the place of the macro call, with its mapping. Its type is the class, or the
+	// type parameter the class is the bound of. Where it is an error the clause is as the desugarer made it, and it has
+	// no arguments.
+	OutNode = Analysis.Tree.AddArchetypeInstantiation(GetSourceId(Analysis, MacroCall), IsMapped(MacroCall), ResultType, NameNode, Arguments,
+		FAnalyzedArchetypeInstantiation{bIsDynamicConcreteType});
 	if (!bConstructs)
 	{
 		return true;
 	}
 
-	// Require that the class's constructor effects are allowed in the current context
+	// Require that the class's constructor effects are allowed in the current context. The actual concrete type may have
+	// greater constructor effects than the class, so require the maximum allowed for a constructor.
 	FEffectSet AllowedConstructorEffects;
 	const bool bAllowedKnown = ExprCtx.AllowedEffects.GetAllowedConstructorEffects(AllowedConstructorEffects);
-	return RequireEffects(Analysis, OutNode, Specifiers.ConstructorEffects, bAllowedKnown ? FAllowedEffects(AllowedConstructorEffects) : FAllowedEffects(),
-		"archetype instantiation constructs a class that");
+	return RequireEffects(Analysis, OutNode, bIsDynamicConcreteType ? Context.Execute(BuiltInTableQuery).Get()->EffectSets.Transacts : Specifiers.ConstructorEffects,
+		bAllowedKnown ? FAllowedEffects(AllowedConstructorEffects) : FAllowedEffects(), "archetype instantiation constructs a class that");
 }
 
 // As SemanticTypeUtils::AsSingleClass (LegacySemanticTypes.cpp:5972-5980), of two normal types
@@ -641,7 +945,7 @@ static bool IsSingleClass(IQueryContext& Context, const TQueryHandle<FType>& Neg
 	return PositiveNormalType.Get()->Kind == ETypeKind::Class && AsPositive(Context, NegativeNormalType) == AsPositive(Context, PositiveNormalType);
 }
 
-bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, const FExprCtx& ExprCtx, int32& OutNode)
+bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, const FExprCtx& ExprCtx, int32& OutNode, int32 ClauseIndex)
 {
 	IQueryContext& Context = Analysis.Context;
 	const TQueryHandle<FType> NameType = Analysis.Tree.Nodes[NameNode].ResultType;
@@ -649,21 +953,41 @@ bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMa
 	const FTypeType* TypeType = GetNormalType(Analysis, NameType).Get()->As<FTypeType>();
 	check(TypeType != nullptr);
 
+	// A type parameter is a type variable; the class it may be instantiated as is the upper bound of the variable. The
+	// instance is of the parameter's type. The lower bound is left as is, so that a parameter is not taken for its bound
+	// by the single known class case below.
+	const TQueryHandle<FType> InstanceType = TypeType->PositiveType;
 	const TQueryHandle<FType> NegativeNormalType = GetNormalType(Analysis, TypeType->NegativeType);
-	const TQueryHandle<FType> PositiveNormalType = GetNormalType(Analysis, TypeType->PositiveType);
-	if (MentionsSlotType(NegativeNormalType) || MentionsSlotType(PositiveNormalType))
-	{
-		// TODO: a type with a flow type of the analysis in it, as the instance of a parametric class with one for an argument,
-		// whose members' types the archetype reads (LSA:19381-19591, 19634-19729)
-		return false;
-	}
+	const TQueryHandle<FType> PositiveNormalType = StripTypeVariables(Analysis, GetNormalType(Analysis, InstanceType));
 	const ETypeKind NegativeKind = NegativeNormalType.Get()->Kind;
 	const ETypeKind PositiveKind = PositiveNormalType.Get()->Kind;
-	if (PositiveKind == ETypeKind::Variable)
+	bool bUnknownClass = false;
+	if (MentionsSlotType(NegativeNormalType) || MentionsSlotType(PositiveNormalType))
 	{
-		// TODO: a type parameter, which may be instantiated as the class its upper bound is where it has a value at runtime
-		// (StripTypeVariables, LSA:20517-20522, 20546-20555): with parametric functions
-		return false;
+		// An instance of a parametric class with a flow type of the analysis for an argument, as a call of the class gives:
+		// the one class where the two are the two classes of one instance (AsSingleClass)
+		const FClassType* NegativeClass = NegativeNormalType.Get()->As<FClassType>();
+		if (NegativeClass != nullptr && PositiveKind == ETypeKind::Class
+			&& Context.Execute(ClassTypeQuery, NegativeClass->Definition, false, FTypeVariableSubstitutionList{NegativeClass->TypeVariableSubstitutions}) == PositiveNormalType)
+		{
+			return AnalyzeMacroCall_InstantiateClass(Analysis, MacroCall, NameNode, ClauseIndex, PositiveNormalType, PositiveNormalType, false, ExprCtx, OutNode);
+		}
+
+		// Two classes of two definitions are no one class
+		const FClassType* PositiveClass = PositiveNormalType.Get()->As<FClassType>();
+		if (NegativeClass == nullptr || PositiveClass == nullptr || NegativeClass->Definition == PositiveClass->Definition || ClauseIndex != 0)
+		{
+			// TODO: any other type with a flow type of the analysis in it
+			return false;
+		}
+		bUnknownClass = true;
+	}
+	else if (ClauseIndex != 0)
+	{
+		// TODO: `p(int){..}` whose call is the type of no one class: `logic{..}` of the second clause, and what is reported
+		// on the name, which is the call
+		return IsSingleClass(Context, NegativeNormalType, PositiveNormalType)
+			&& AnalyzeMacroCall_InstantiateClass(Analysis, MacroCall, NameNode, ClauseIndex, PositiveNormalType, PositiveNormalType, false, ExprCtx, OutNode);
 	}
 	const bool bLogicType = NegativeKind == ETypeKind::Logic && PositiveKind == ETypeKind::Logic;
 	if (IsLogicMacroCall(Context, MacroCall) != bLogicType)
@@ -676,21 +1000,66 @@ bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMa
 	{
 		return AnalyzeMacroCall_Logic(Analysis, MacroCall, NameNode, ExprCtx, OutNode);
 	}
-	if (IsSingleClass(Context, NegativeNormalType, PositiveNormalType))
+	if (!bUnknownClass && IsSingleClass(Context, NegativeNormalType, PositiveNormalType))
 	{
-		return AnalyzeMacroCall_InstantiateClass(Analysis, MacroCall, NameNode, PositiveNormalType, ExprCtx, OutNode);
+		return AnalyzeMacroCall_InstantiateClass(Analysis, MacroCall, NameNode, ClauseIndex, PositiveNormalType, PositiveNormalType, false, ExprCtx, OutNode);
 	}
 	if (PositiveKind == ETypeKind::Class)
 	{
-		// The type is not a single known class, but every type it may be is concrete, so it may be looked up and
-		// instantiated at runtime
+		// The type is not a single known class, but every type it may be is concrete (it is a `concrete_subtype`, or the
+		// join of type literals of classes that may each be constructed as `t{}`), so it may be looked up and instantiated
+		// at runtime
 		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
 		const TQueryHandle<FType> ConcreteType =
 			Context.Execute(TypeTypeQuery, Context.Execute(GlobalTypeQuery, ETypeKind::False), Context.Execute(GlobalTypeQuery, ETypeKind::Any), Verse::ETypeConstraintFlags::Concrete);
-		if (Constrain(Relation, NameType, ConcreteType) != ESubtype::No)
+		switch (Constrain(Relation, NameType, ConcreteType))
 		{
-			// TODO: the archetype of a `concrete_subtype`, whose class is looked up at runtime (bIsDynamicConcreteType,
-			// LSA:20537-20556, 19406-19417, 19718-19727), and a relation that is not handled
+		case ESubtype::Yes:
+		{
+			// Only a function's type parameter has a value at runtime. A type variable introduced by `where`, and a
+			// parametric class's type parameter, are erased.
+			const TQueryHandle<FType> InstanceNormalType = GetNormalType(Analysis, InstanceType);
+			if (const FTypeVariableType* TypeVariable = InstanceNormalType.Get()->As<FTypeVariableType>())
+			{
+				bool bParametricTypeParam = false;
+				for (TQueryHandle<FScope> Scope = Analysis.Scope; !Scope.Identity.IsZero() && !bParametricTypeParam; Scope = Scope.Get()->Parent)
+				{
+					// As _ExplicitParam->_EnclosingScope._bIsParametricTypeScope: the root is in the class of the parametric type
+					const TQueryHandle<FDefinition>& ScopeFunction = Scope.Get()->Function;
+					if (Scope.Get()->Kind != EScopeKind::Function || ScopeFunction.Identity.IsZero() || ScopeFunction.Get()->Kind != EDeclarationKind::Function)
+					{
+						continue;
+					}
+					const FFunctionSignature& ScopeSignature = *Context.Execute(FunctionSignatureQuery, Analysis.Project, ScopeFunction).Get();
+					bParametricTypeParam = ScopeSignature.HasParams() && ScopeSignature.bParametricTypeScope
+						&& ScopeSignature.Params.ContainsByPredicate([&InstanceNormalType](const FFunctionParam& Param) { return TQueryHandle<FType>(Param.ImplicitParam) == InstanceNormalType; });
+				}
+				if (TypeVariable->ExplicitParamVariable.IsNullOrEmpty() || bParametricTypeParam)
+				{
+					const TQueryHandle<FType> PrintedInstanceType = GetPrintedType(Analysis, InstanceType);
+					if (PrintedInstanceType.IsNullOrEmpty()
+						|| !Report(Analysis, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+							uLang::CUTF8String("The type `%s` is not available at runtime, so may not be instantiated.", AsCode(Context, *PrintedInstanceType.Get()).AsCString())))
+					{
+						return false;
+					}
+					OutNode = AddMacroCallError(Analysis, MacroCall, NameNode);
+					return true;
+				}
+				if (Analysis.FunctionState == nullptr
+					|| !Analysis.FunctionState->TypeVariables.ContainsByPredicate(
+						[&InstanceNormalType](const FFunctionTypeVariable& Candidate) { return TQueryHandle<FType>(Candidate.Variable) == InstanceNormalType; }))
+				{
+					// TODO: a type parameter of a function the root is not the body of and that is no parametric type
+					return false;
+				}
+			}
+			return AnalyzeMacroCall_InstantiateClass(Analysis, MacroCall, NameNode, ClauseIndex, PositiveNormalType, InstanceType, true, ExprCtx, OutNode);
+		}
+		case ESubtype::No:
+			break;
+		case ESubtype::NotHandled:
+		default:
 			return false;
 		}
 	}

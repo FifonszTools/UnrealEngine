@@ -43,15 +43,32 @@ struct FBuildSettings
 	// What verse.EnableUnions is, which the legacy compiler reads (AreVerseUnionsGloballyEnabled). Only on is supported.
 	bool bEnableUnions = false;
 
+	// What verse.EnableReactiveProgramming is (IsReactiveProgrammingGloballyEnabled). Only on is supported.
+	bool bEnableReactiveProgramming = false;
+
+	// What verse.EnableMapRemoval is (IsMapRemovalEnabled). Only on is supported.
+	bool bEnableMapRemoval = false;
+
 	bool bUObjectLeniency = false;
 	bool bQualifyIdentifiers = false;
 	uint32 UploadedAtFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest;
+
+	// As SBuildParams::_CurrentFNVersion
+	uint32 CurrentFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest;
+
 	VerseLegacy::EVerseDialect Dialect = VerseLegacy::EVerseDialect::Standard;
 };
-NESS_REFLECT_STRUCT(, FBuildSettings, void, bTargetVerseVM, bEnableUnions, bUObjectLeniency, bQualifyIdentifiers, UploadedAtFNVersion, Dialect);
+NESS_REFLECT_STRUCT(, FBuildSettings, void, bTargetVerseVM, bEnableUnions, bEnableReactiveProgramming, bEnableMapRemoval, bUObjectLeniency, bQualifyIdentifiers, UploadedAtFNVersion, CurrentFNVersion,
+	Dialect);
 
 // The console variable verse.EnableUnions. Registered if the program has none.
 IConsoleVariable& GetEnableUnionsVariable();
+
+// The console variable verse.EnableReactiveProgramming. Registered if the program has none.
+IConsoleVariable& GetEnableReactiveProgrammingVariable();
+
+// The console variable verse.EnableMapRemoval. Registered if the program has none.
+IConsoleVariable& GetEnableMapRemovalVariable();
 
 // What BuildQuery uses that is not a query input.
 struct FBuildHost

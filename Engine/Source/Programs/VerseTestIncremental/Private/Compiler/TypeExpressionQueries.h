@@ -16,6 +16,7 @@
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "HAL/Platform.h"
 #include "Templates/UniquePtr.h"
 
@@ -33,27 +34,36 @@ enum class ETypeExpressionKind : uint8
 
 	// Analyzed, and no type or function: as ETypeTypesTag::NotFunction of the legacy compiler. What reads it reports it.
 	NotType,
+
+	// A closed function with no effect but `computes`, `reads` and `dictates` (ETypeTypesTag::Function): data takes it, any other reader reports it
+	IsFunction,
 };
-NESS_REFLECT_ENUM(, ETypeExpressionKind, NotHandled, IsType, NotType);
+NESS_REFLECT_ENUM(, ETypeExpressionKind, NotHandled, IsType, NotType, IsFunction);
 
 // What an expression in type position denotes
 struct FTypeExpression
 {
 	ETypeExpressionKind Kind = ETypeExpressionKind::NotHandled;
 
-	// As STypeTypes of the legacy compiler: what a value has to be to be taken, and what a value read is. Null unless IsType.
+	// As STypeTypes: what a value has to be to be taken and what a value read is, of IsFunction its parameters and result. Null of the other kinds.
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
 
 	// Of an identifier: the one definition it means, as LookupIdentifier says it. Null if it means none, and for any other expression.
 	TQueryHandle<FDefinition> Definition;
 
-	// Of NotType: as CExpressionBase::GetErrorDesc of the analyzed expression, "integer literal"
+	// Of NotType and IsFunction: as CExpressionBase::GetErrorDesc of the analyzed expression, "integer literal"
 	uLang::CUTF8String ErrorDesc;
 
-	// TODO: the effects of a function in type position (STypeTypes::_Effects), and its Function tag and _Constraints.
+	// The expression is a value whose type is a function type, whatever Kind says of it
+	bool bFunctionValue = false;
+
+	// Of IsFunction: the effects of the function (STypeTypes::_Effects)
+	FEffectSet Effects;
+
+	// TODO: the constraints of a type of types (STypeTypes::_Constraints).
 };
-NESS_REFLECT_STRUCT(, FTypeExpression, void, Kind, NegativeType, PositiveType, Definition, ErrorDesc);
+NESS_REFLECT_STRUCT(, FTypeExpression, void, Kind, NegativeType, PositiveType, Definition, ErrorDesc, bFunctionValue, Effects);
 
 // The type Expression denotes, an expression in type position that is written in Scope, a scope of Project: of a module,
 // or of a class, struct or interface for an expression of a member.
@@ -77,6 +87,10 @@ struct FFunctionTypeVariable
 	// Until then, what has flowed into the bounds, which are flow types (CreateImplicitParamTypeVariable). Null once Variable has them.
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
+
+	// Until then: the meet of the types of the parameters it is an argument of where the names are checked, the first of
+	// them elsewhere. Null if of none.
+	TQueryHandle<FType> RequiredType;
 };
 
 // What the analysis of a function's signature knows of the function's parameters and type variables while it runs: what the
@@ -110,8 +124,16 @@ struct FFunctionState
 	// The names GenerateUnnamedParamName made: definitions of the CFunction that no scope has here
 	TArray<uLang::CUTF8String> GeneratedNames;
 
+	// As CScope::_NextUniqueSymbolId of the function once its signature is analyzed: of the state of a body alone
+	uint64 NextUniqueSymbolId = 0;
+
 	// Of each function of a `type{..}` whose signature was analyzed in this one's, as the functions a CFunction's scope has
 	TArray<TUniquePtr<FFunctionState>> Inner;
+
+	// As _NegativeType and _Signature.GetFunctionType() of a function with no return type while its body is analyzed: the
+	// return types are flow types of that analysis. Null of any other.
+	TQueryHandle<FFunctionType> NegativeType;
+	TQueryHandle<FFunctionType> PositiveType;
 };
 
 // How far the running analysis of a signature has come with a parameter or type variable of a function
@@ -160,6 +182,26 @@ FFunctionTypeVariable* FindUnknownBound(FFunctionState* Function, const TQueryHa
 const FTypeType* AsTypeType(FFunctionState* Function, const TQueryHandle<FType>& Type);
 
 struct FDefinitionUse;
+struct FTypePositionValue;
+
+// The key type of a map type former, whose comparability is asked once the types exist
+struct FMapKeyUse
+{
+	TQueryHandle<FType> KeyType;
+
+	// What the key type is written as
+	const VerseInc::CExpressionBase* Node = nullptr;
+};
+
+// An operand of a type former, which is to be no attribute class: asked once the types exist
+struct FTypeOperandUse
+{
+	TQueryHandle<FType> NegativeType;
+	TQueryHandle<FType> PositiveType;
+
+	// What the operand is written as
+	const VerseInc::CExpressionBase* Node = nullptr;
+};
 
 // Where a type expression is analyzed
 struct FTypeExpressionScope
@@ -186,6 +228,22 @@ struct FTypeExpressionScope
 
 	// The use each name is checked as (DefinitionUseChecks.h). Null: no name is checked, as in what a type or a level reads.
 	const FDefinitionUse* UseChecks = nullptr;
+
+	// Gets each value that is written where a type is and is of the unknown type (AnalyzeValueInTypePosition). Null: none is kept.
+	TArray<FTypePositionValue>* Values = nullptr;
+
+	// Gets the key of each map type whose comparability is not asked here (ValidateMapKeyType). Null: none is kept.
+	TArray<FMapKeyUse>* MapKeys = nullptr;
+
+	// Gets each operand of a type former that is a type (ValidateNonAttributeType). Null: none is kept.
+	TArray<FTypeOperandUse>* Operands = nullptr;
+
+	// The functions written in a body that Root, the signature of a function of that body, sees: those written before it.
+	// Null of any other root.
+	const TArray<TQueryHandle<FDefinition>>* BodyFunctions = nullptr;
+
+	// Gets each identifier that is analyzed as one of BodyFunctions. Null: none is kept.
+	TArray<const VerseInc::CExprIdentifierUnresolved*>* BodyFunctionUses = nullptr;
 
 	// Where the signature of a function written in an expression of this scope is analyzed: all this one says, in InFunction's scope
 	FTypeExpressionScope MakeFunctionScope(FFunctionState& InFunction) const;
@@ -237,6 +295,11 @@ enum class EDataUse : uint8
 // Of Data, where the expression of Scope names it. AnalyzeTypeExpression asks this of an identifier that means data.
 EDataUse GetDataUse(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const TQueryHandle<FDefinition>& Data);
 
+// The identifier Node starts with, under the name of a macro call, the callee of a call and the context of a member, where it
+// is an unknown identifier or means data of a module that has no type yet there (GetDataUse): AnalyzeTypeExpression answers
+// the error of that identifier and analyzes nothing else of Node. Null of any other expression.
+const VerseInc::CExprIdentifierUnresolved* GetErrorHead(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& Node);
+
 // A call in type position whose callee is the word of a type former, and no use of a name
 enum class ETypeFormerCall : uint8
 {
@@ -279,14 +342,49 @@ struct FParametricTypeCall
 	// The callee is a parametric type whose signature is not handled as one that may be used in its own body
 	bool bUsedInBody = false;
 
-	// The callee is a function that is a parametric type, and the call has an argument for each parameter: they are analyzed
+	// The callee is a function with no return type whose types are made of themselves: it is an error, reported on the
+	// function's definee
+	bool bMadeOfItself = false;
+
+	// The callee is a function that is a parametric type: the arguments are analyzed
 	bool bParametricType = false;
 
-	// The callee, of a parametric type and of a function in a ring
+	// The call of a parametric type has not one argument for each parameter: an error
+	bool bWrongArgumentCount = false;
+
+	// The callee is a type of the source: the call is of the type, as a value's, and is no type
+	bool bType = false;
+
+	// The callee is a built-in function of explicit type parameters that returns a type, `weak_map(k, v)`: the arguments
+	// are analyzed
+	bool bBuiltInTypeFunction = false;
+
+	// The callee is a function of a module with a return type, in no ring: the call is a value
+	bool bFunction = false;
+
+	// The callee is data of a module: the call is a value
+	bool bData = false;
+
+	// Overloads of the callee whose signature the call is in or closes a ring with. Each is an error on its definee.
+	TArray<TQueryHandle<FDefinition>> OverloadsInProgress;
+
+	// The callee, of a parametric type, of a function in a ring, of a function with a return type and of data
 	TQueryHandle<FDefinition> Function;
 	TArray<const VerseInc::CExpressionBase*> Arguments;
 };
 FParametricTypeCall GetParametricTypeCall(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprInvocation& Invocation);
+
+// The constraints of the type type a use of Alias as a value has, a type alias whose alias types are NegativeType and
+// PositiveType: those of the type type of the aliased expression (CTypeAlias::_Constraints), and those the one type the
+// alias names satisfies where the alias is defined. False if not handled.
+[[nodiscard]] bool GetTypeAliasConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Alias, const TQueryHandle<FType>& NegativeType,
+	const TQueryHandle<FType>& PositiveType, Verse::ETypeConstraintFlags& OutConstraints);
+
+// The constraints of the type type that Argument, what Node denotes as a type in Scope, has as a value: as
+// CExprIdentifierClass and CExprIdentifierTypeVariable have them, as the invocation of a parametric type has them, and none
+// of a type former (LSA:15157-15579). False if not handled.
+[[nodiscard]] bool GetTypeArgumentConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const FTypeExpression& Argument,
+	const VerseInc::CExpressionBase& Node, Verse::ETypeConstraintFlags& OutConstraints);
 
 // The key type AnalyzeTypeExpression analyzes of a map type former. Null if it does not handle the former.
 const VerseInc::CExpressionBase* GetMapKeyType(const VerseInc::CExprMapTypeFormer& Former);
@@ -294,6 +392,15 @@ const VerseInc::CExpressionBase* GetMapKeyType(const VerseInc::CExprMapTypeForme
 // Whether AnalyzeTypeExpression in Scope knows what ValidateMapKeyType of the legacy compiler reports of KeyType, the key
 // type of a map type. False where the check is not made.
 bool IsMapKeyTypeChecked(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const TQueryHandle<FType>& KeyType);
+
+// As the task ValidateMapKeyType of the legacy compiler queues (LSA:15243-15280) of MapKey, a key FTypeExpressionScope::MapKeys
+// got in Scope: what it reports once every type exists, into Glitches. No type and no lookup may read it. False if not handled.
+[[nodiscard]] bool ValidateMapKeyUse(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const FMapKeyUse& MapKey, FGlitchList& Glitches);
+
+// As the tasks ValidateNonAttributeType of the legacy compiler queues (LSA:24382-24403) of Operand, an operand
+// FTypeExpressionScope::Operands got: the task of the negative type and that of the positive type report one glitch.
+// False if not handled.
+[[nodiscard]] bool ValidateTypeOperandUse(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeOperandUse& Operand, FGlitchList& Glitches);
 
 // Whether MacroCall is a `type{..}`, by the word of its name with no qualifier and no context, whatever attributes the name has.
 // A query that calls it registers with AddTypeExpressionAnalysis.
@@ -306,8 +413,9 @@ bool IsNoSubtypeOfTypeKind(ETypeKind Kind);
 // The expression of `type{..}` that AnalyzeTypeExpression analyzes. Null if MacroCall is none it handles.
 const VerseInc::CExpressionBase* GetTypeMacroValue(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall);
 
-// Whether Definition, the expression of a `type{..}`, is a function with no body that AnalyzeTypeExpression asks the signature of: `_(:t):u`
-bool IsFunctionTypeDefinition(IQueryContext& Context, const VerseInc::CExprDefinition& Definition);
+// Whether Definition, the expression of a `type{..}` written in Scope, is a function with no body that AnalyzeTypeExpression
+// asks the signature of: `_(:t):u`, or one with a name of its own that nothing is reported of
+bool IsFunctionTypeDefinition(IQueryContext& Context, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition);
 
 // The definition on the left of Where, the expression of a `type{..}`, whose value domain AnalyzeTypeExpression analyzes: `X:t`.
 // Null if it does not handle the `where`.
@@ -330,11 +438,15 @@ void ReportExpectedType(FGlitchList& Glitches, const VerseInc::CExpressionBase& 
 // Scope, where one that is no type is reported as ErrSemantic_ExpectedType and is of the unknown type
 void AnalyzeTypeTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& Node, FTypeExpression& Result);
 
+// As MaybeFunctionTypes (LSA:23539-23612) of Type, the result type of an analyzed expression whose GetErrorDesc is ErrorDesc.
+// Not handled: a type whose relation to `type` is not known without its super types or flow types.
+void AnalyzeValueTypeTypes(IQueryContext& Context, const FTypeExpressionScope& Scope, const TQueryHandle<FType>& Type, const char* ErrorDesc, FTypeExpression& Result);
+
 // As IsAttributeHack of the legacy compiler: the attribute is the name of the class, which is not resolved
 bool IsAttributeHack(const VerseInc::SAttribute& Attribute, const uLang::CUTF8String& ClassName);
 
-// As GetEffectsFromAttributes of the legacy compiler. False if not handled. What it reports is added to Glitches unless null.
-bool GetEffectsFromAttributes(const FScope& Scope, const VerseInc::CExpressionBase& Attributed, const FBuiltInTable& Table, const FEffectSet& DefaultEffects, FGlitchList* Glitches, FEffectSet& OutEffects);
+// As GetEffectsFromAttributes of the legacy compiler, of what is written in Scope. What it reports is added to Glitches unless null.
+FEffectSet GetEffectsFromAttributes(const FScope& Scope, const VerseInc::CExpressionBase& Attributed, const FBuiltInTable& Table, const FEffectSet& DefaultEffects, FGlitchList* Glitches);
 
 // Adds the names of the parameters that are data definitions of the function, as AddParamDefinitionsFromExpression of the legacy compiler
 void AddParamNames(const VerseInc::CExpressionBase& Param, TArray<uLang::CUTF8String>& Names);
@@ -343,3 +455,39 @@ void AddParamNames(const VerseInc::CExpressionBase& Param, TArray<uLang::CUTF8St
 // The legacy compiler makes either in a scope inside the one Node is analyzed in, and checks it against what that one defines.
 // Not the parameters of the function of a `type{..}`: one of them changes a type only where its name is used (AnalyzeTypeIdentifier).
 bool DefinesInInnerType(const VerseInc::CAstNode& Node, const uLang::CUTF8String& TypeMacro, const TArray<uLang::CUTF8String>& Names);
+
+// What a type former denotes, of what its operands denote, each a type: as the types the type formers of the legacy compiler
+// make. A former in type position and one that is a value in an expression both make theirs here.
+FTypeExpression MakeArrayTypeFormer(IQueryContext& Context, const FTypeExpression& Element);
+FTypeExpression MakeGeneratorTypeFormer(IQueryContext& Context, const FTypeExpression& Element);
+FTypeExpression MakeMapTypeFormer(IQueryContext& Context, const FTypeExpression& Key, const FTypeExpression& Value);
+FTypeExpression MakeOptionTypeFormer(IQueryContext& Context, const FTypeExpression& Value);
+FTypeExpression MakeTupleType(IQueryContext& Context, TConstArrayView<FTypeExpression> Elements);
+FTypeExpression MakeArrow(IQueryContext& Context, const FTypeExpression& Domain, const FTypeExpression& Range);
+FTypeExpression MakeSubtype(IQueryContext& Context, Verse::ETypeConstraintFlags ConstraintFlags, const FTypeExpression& Inner);
+
+// The element types of `tuple(..)`: the argument of Invocation, or what the tuple it is has
+TArray<const VerseInc::CExpressionBase*> GetTupleTypeElements(const VerseInc::CExprInvocation& Invocation);
+
+// The constraints of the subtype former TypeFormer is, none of any other
+Verse::ETypeConstraintFlags GetSubtypeConstraints(ETypeFormerCall TypeFormer);
+
+// As CExprSubtype::GetErrorDesc: "castable_subtype(..)"
+uLang::CUTF8String GetSubtypeErrorDesc(Verse::ETypeConstraintFlags ConstraintFlags);
+
+// What `tuple`, `generator` and the subtype formers report of Invocation, the call each is written as, where its brackets are square
+void ReportTypeFormerBrackets(const FTypeExpressionScope& Scope, const VerseInc::CExprInvocation& Invocation, ETypeFormerCall TypeFormer);
+
+// What `castable_subtype` and `concrete_subtype` report of Argument, which denotes NegativeType, where that is no class
+// (IsValidCastableSubtypeArgument, IsValidConcreteSubtypeArgument). StrippedType: of a type variable, what it is bounded
+// by; null where that is not known.
+void ReportSubtypeArgument(IQueryContext& Context, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& Argument, Verse::ETypeConstraintFlags ConstraintFlags,
+	const TQueryHandle<FType>& NegativeType, const TQueryHandle<FType>& StrippedType);
+
+// As the end of AnalyzeIdentifier of the legacy compiler (LSA:14949-15019) for Identifier, a name with no context that
+// the lookup from Scope finds nothing of, and that is no type expression, as a qualifier is, or has a qualifier: reports its
+// ErrSemantic_UnknownIdentifier to Glitches. LookupNameFunction: how its place looks a name up. False if not handled, and
+// nothing is reported. The caller has tested IsNameTakenBeforeLookup. A query that calls it registers with
+// AddAccessLevelAnalysis and AddUnknownIdentifierAnalysis.
+[[nodiscard]] bool ReportUnknownName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier,
+	FLookupNameFunction LookupNameFunction, FGlitchList& Glitches);

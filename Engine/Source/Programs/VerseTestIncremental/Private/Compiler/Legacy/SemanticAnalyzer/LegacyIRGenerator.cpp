@@ -15,6 +15,7 @@
 
 #include "uLang/Common/Algo/Cases.h"
 #include "uLang/Common/Algo/FindIf.h"
+#include "uLang/Common/Containers/Set.h"
 #include "uLang/Common/Containers/SharedPointer.h"
 #include "uLang/Common/Containers/UniquePointer.h"
 #include "Compiler/Legacy/Diagnostics/Glitch.h"
@@ -306,6 +307,7 @@ private:
 
         TGuardValue<CScope*> ScopeGuard(_Scope, IrNode->_RootModule);
         InitIrMemberDefinitions(*IrNode, AstNode);
+        GeneratePendingClassCoercedOverrides();
         return IrNode;
     }
 
@@ -2972,14 +2974,9 @@ private:
         }
 
         const TArray<TSRef<CDefinition>>& Definitions = AstNode._Class.GetDefinitions();
-        // Iterate `Definitions` using explicit indices.
-        // `CreateCoercedOverridingFunctionDefinition` may add to `Definitions`,
-        // possibly invalidating iterators.  Furthermore, such added functions
-        // do not need to be visited.  Computing `NumFunctions` before iterating
-        // ensures this.
-        for (int32_t I = 0, NumDefinitions = Definitions.Num(); I != NumDefinitions; ++I)
+        for (int32_t Index = 0, NumDefinitions = Definitions.Num(); Index != NumDefinitions; ++Index)
         {
-            if (CDataDefinition* DataDefinition = Definitions[I]->AsNullable<CDataDefinition>())
+            if (CDataDefinition* DataDefinition = Definitions[Index]->AsNullable<CDataDefinition>())
             {
                 if (bIsInterface && _TargetVM == SBuildParams::EWhichVM::BPVM)
                 {
@@ -3020,102 +3017,159 @@ private:
                     }
                 }
             }
-            else if (CFunction* Function = Definitions[I]->AsNullable<CFunction>())
-            {
-                if (bIsInterface)
-                {
-                    continue;
-                }
-
-                if (Function->HasAttributeClass(_Program._nativeClass, _Program))
-                {
-                    // Native methods are required to implement the prototype of
-                    // the base overridden definition - i.e., the type-erased
-                    // form of the root-most method signature.  No coercion
-                    // should be generated.
-                    continue;
-                }
-                const CFunctionType* Type = Function->_Signature.GetFunctionType();
-                const CFunctionType& CanonicalType = SemanticTypeUtils::Canonicalize(*Type);
-                TArray<const CFunctionType*> CanonicalBaseOverriddenTypes;
-                const CFunction* Next = Function;
-                for (;;)
-                {
-                    const CFunction* OverriddenFunction = Next->GetOverriddenDefinition();
-                    // If there is no overridden function, no coercion is
-                    // needed.
-                    if (!OverriddenFunction)
-                    {
-                        break;
-                    }
-
-                    const CFunction& BaseOverriddenFunction = OverriddenFunction->GetBaseCoercedOverriddenFunction();
-                    const CFunctionType* BaseOverriddenType = BaseOverriddenFunction._Signature.GetFunctionType();
-                    const CFunctionType& CanonicalBaseOverridenType = SemanticTypeUtils::Canonicalize(*BaseOverriddenType);
-
-                    const CFunction* PrototypeBaseOverriddenFunction = BaseOverriddenFunction.GetPrototypeDefinition();
-                    const CFunctionType* PrototypeBaseOverriddenFunctionType = PrototypeBaseOverriddenFunction->_Signature.GetFunctionType();
-                    const CFunctionType& CanonicalPrototypeBaseOverriddenType = SemanticTypeUtils::Canonicalize(*PrototypeBaseOverriddenFunctionType);
-
-                    // In the BPVerse dialect a `<suspends>` override of a non-suspending function is admitted for a
-                    // host-provided (engine-reflected) base (see IsSuspendingOverrideOfHostProvidedFunction). It is
-                    // not coerced: a synchronous wrapper could not run the coroutine, and the backend dispatches to
-                    // the override through a trampoline of its own that spawns it.
-                    if (_Dialect == EVerseDialect::BPVerse
-                        && CanonicalType.GetEffects()[EEffect::suspends]
-                        && !CanonicalPrototypeBaseOverriddenType.GetEffects()[EEffect::suspends])
-                    {
-                        break;
-                    }
-
-                    // If the original function matches the overridden function
-                    // for which code will be generated (i.e., the prototype
-                    // function), no coercion is needed.
-                    if (!NeedsCoercion(CanonicalPrototypeBaseOverriddenType, CanonicalType))
-                    {
-                        break;
-                    }
-                    // Add `CanonicalBaseOverridenType` to
-                    // `CanonicalBaseOverriddenTypes` before coercing to each of
-                    // `CanonicalBaseOverriddenTypes` (and before coercing to
-                    // `CanonicalPrototypeBaseOverriddenType`).  An override may
-                    // both not match the instantiated base type nor the
-                    // prototype base type, and require coercion first to the
-                    // instantiated base type, then the prototype base type.
-                    CanonicalBaseOverriddenTypes.Add(&CanonicalBaseOverridenType);
-
-                    TSPtr<CExprFunctionDefinition> OverridingFunctionDefinition = CreateCoercedOverridingFunctionDefinition(
-                        *Function,
-                        CanonicalBaseOverriddenTypes,
-                        CanonicalPrototypeBaseOverriddenType);
-                    // If a coercion is needed, but cannot be created,
-                    // `CreateCoercedOverridingFunctionDefinition` produces a
-                    // glitch.
-                    if (!OverridingFunctionDefinition)
-                    {
-                        break;
-                    }
-                    // Mark the coercion as overriding the function for which
-                    // its type matches (i.e., the prototype function).
-                    OverridingFunctionDefinition->_Function->SetOverriddenDefinition(PrototypeBaseOverriddenFunction);
-                    IrMembers.Add(Move(OverridingFunctionDefinition.AsRef()));
-                    // If the overridden function matches the prototype
-                    // function, all further needed coercions from ancestors
-                    // classes are handled when generating coercions for the
-                    // prototype function.
-                    if (&CanonicalBaseOverridenType == &CanonicalPrototypeBaseOverriddenType)
-                    {
-                        break;
-                    }
-                    Next = &BaseOverriddenFunction;
-                }
-            }
         }
 
         IrNode->SetMembers(Move(IrMembers));
         AstNode._Class.SetIrNode(IrNode);
 
+        if (!bIsInterface)
+        {
+            _PendingCoercedOverrideClasses.Add(&AstNode._Class);
+        }
+
         return IrNode;
+    }
+
+    void GenerateCoercedOverridesForClass(CClass& Class, TSet<const CClass*>& PendingClassSet)
+    {
+        if (!PendingClassSet.Remove(&Class))
+        {
+            return;
+        }
+
+        // Generate coerced overrides for base classes before subclasses so GetBaseCoercedOverriddenFunction()
+        // observes every ancestor's IsCoercedOverride() state regardless of source declaration order.
+        if (Class._Superclass && Class._Superclass->_Generalized)
+        {
+            GenerateCoercedOverridesForClass(*Class._Superclass->_Generalized, PendingClassSet);
+        }
+
+        CExprClassDefinition* ClassIrNode = Class.GetIrNode();
+        if (!ClassIrNode)
+        {
+            return;
+        }
+
+        TGuardValue<CScope*> ScopeGuard(_Scope, &Class);
+        const TArray<TSRef<CDefinition>>& Definitions = Class.GetDefinitions();
+        // Iterate `Definitions` using explicit indices.
+        // `CreateCoercedOverridingFunctionDefinition` may add to `Definitions`,
+        // possibly invalidating iterators.  Furthermore, such added functions
+        // do not need to be visited.  Computing `NumFunctions` before iterating
+        // ensures this.
+        for (int32_t Index = 0, NumDefinitions = Definitions.Num(); Index != NumDefinitions; ++Index)
+        {
+            CFunction* Function = Definitions[Index]->AsNullable<CFunction>();
+            if (!Function)
+            {
+                continue;
+            }
+            if (Function->HasAttributeClass(_Program._nativeClass, _Program))
+            {
+                // Native methods are required to implement the prototype of
+                // the base overridden definition - i.e., the type-erased
+                // form of the root-most method signature.  No coercion
+                // should be generated.
+                continue;
+            }
+
+            const CFunctionType* Type = Function->_Signature.GetFunctionType();
+            const CFunctionType& CanonicalType = SemanticTypeUtils::Canonicalize(*Type);
+            TArray<const CFunctionType*> CanonicalBaseOverriddenTypes;
+            const CFunction* Next = Function;
+            for (;;)
+            {
+                const CFunction* OverriddenFunction = Next->GetOverriddenDefinition();
+                // If there is no overridden function, no coercion is
+                // needed.
+                if (!OverriddenFunction)
+                {
+                    break;
+                }
+
+                const CFunction& BaseOverriddenFunction = OverriddenFunction->GetBaseCoercedOverriddenFunction();
+                const CFunctionType* BaseOverriddenType = BaseOverriddenFunction._Signature.GetFunctionType();
+                const CFunctionType& CanonicalBaseOverridenType = SemanticTypeUtils::Canonicalize(*BaseOverriddenType);
+
+                const CFunction* PrototypeBaseOverriddenFunction = BaseOverriddenFunction.GetPrototypeDefinition();
+                const CFunctionType* PrototypeBaseOverriddenFunctionType = PrototypeBaseOverriddenFunction->_Signature.GetFunctionType();
+                const CFunctionType& CanonicalPrototypeBaseOverriddenType = SemanticTypeUtils::Canonicalize(*PrototypeBaseOverriddenFunctionType);
+
+                // In the BPVerse dialect a `<suspends>` override of a non-suspending function is admitted for a
+                // host-provided (engine-reflected) base (see IsSuspendingOverrideOfHostProvidedFunction). It is
+                // not coerced: a synchronous wrapper could not run the coroutine, and the backend dispatches to
+                // the override through a trampoline of its own that spawns it.
+                if (_Dialect == EVerseDialect::BPVerse
+                    && CanonicalType.GetEffects()[EEffect::suspends]
+                    && !CanonicalPrototypeBaseOverriddenType.GetEffects()[EEffect::suspends])
+                {
+                    break;
+                }
+
+                // If the original function matches the overridden function
+                // for which code will be generated (i.e., the prototype
+                // function), no coercion is needed.
+                if (!NeedsCoercion(CanonicalPrototypeBaseOverriddenType, CanonicalType))
+                {
+                    break;
+                }
+                // Add `CanonicalBaseOverridenType` to
+                // `CanonicalBaseOverriddenTypes` before coercing to each of
+                // `CanonicalBaseOverriddenTypes` (and before coercing to
+                // `CanonicalPrototypeBaseOverriddenType`).  An override may
+                // both not match the instantiated base type nor the
+                // prototype base type, and require coercion first to the
+                // instantiated base type, then the prototype base type.
+                CanonicalBaseOverriddenTypes.Add(&CanonicalBaseOverridenType);
+
+                TSPtr<CExprFunctionDefinition> OverridingFunctionDefinition = CreateCoercedOverridingFunctionDefinition(
+                    *Function,
+                    CanonicalBaseOverriddenTypes,
+                    CanonicalPrototypeBaseOverriddenType);
+                // If a coercion is needed, but cannot be created,
+                // `CreateCoercedOverridingFunctionDefinition` produces a
+                // glitch.
+                if (!OverridingFunctionDefinition)
+                {
+                    break;
+                }
+                // Mark the coercion as overriding the function for which
+                // its type matches (i.e., the prototype function).
+                OverridingFunctionDefinition->_Function->SetOverriddenDefinition(PrototypeBaseOverriddenFunction);
+                CollectEffects(*OverridingFunctionDefinition);
+                ClassIrNode->Effects |= OverridingFunctionDefinition->Effects;
+                ClassIrNode->AppendMember(Move(OverridingFunctionDefinition.AsRef()));
+                // If the overridden function matches the prototype
+                // function, all further needed coercions from ancestors
+                // classes are handled when generating coercions for the
+                // prototype function.
+                if (&CanonicalBaseOverridenType == &CanonicalPrototypeBaseOverriddenType)
+                {
+                    break;
+                }
+                Next = &BaseOverriddenFunction;
+            }
+        }
+    }
+
+    void GeneratePendingClassCoercedOverrides()
+    {
+        if (_PendingCoercedOverrideClasses.IsEmpty())
+        {
+            return;
+        }
+
+        TSet<const CClass*> PendingClassSet;
+        for (const CClass* PendingClass : _PendingCoercedOverrideClasses)
+        {
+            PendingClassSet.Insert(PendingClass);
+        }
+
+        for (CClass* PendingClass : _PendingCoercedOverrideClasses)
+        {
+            GenerateCoercedOverridesForClass(*PendingClass, PendingClassSet);
+        }
+        _PendingCoercedOverrideClasses.Empty();
     }
 
     TSRef<CExprDataDefinition> GenDataDefinition(CExprDataDefinition& AstNode)
@@ -3325,6 +3379,7 @@ private:
     TArray<SCoercedFunctionDefinition> _CoercedFunctions;
 
     TArray<CDataDefinition*> _FunctionParamDefinitions;
+    TArray<CClass*> _PendingCoercedOverrideClasses;
 
     CScope* _Scope{nullptr};
     SBuildParams::EWhichVM _TargetVM;

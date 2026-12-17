@@ -19,7 +19,8 @@
 static constexpr uint32 GFilterSnippetQueryVersion = 5;
 
 // 1 - initial version
-static constexpr uint32 GFilterMemberQueryVersion = 1;
+// 2 - a filter macro is expanded only in a list of expressions, and is left as it is anywhere else
+static constexpr uint32 GFilterMemberQueryVersion = 2;
 
 static void RegisterFilterQueries(IQuerySession& Session)
 {

@@ -72,6 +72,11 @@ ESpecifier IsUnique(IQueryContext& Context, const TQueryHandle<FDesugaredProject
 // type: by its super class chain
 ESpecifier IsAttributeType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class);
 
+// As ValidateNonAttributeType (LSA:24382-24403): reports on Node a Type that is a class `attribute` or below it. False if
+// not handled.
+bool ValidateNonAttributeType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FType>& Type, const VerseInc::CExpressionBase& Node,
+	FGlitchList& Glitches);
+
 struct FClassSpecifiers
 {
 	// False of a definition the legacy compiler makes no class, struct or interface of, which has nothing else
@@ -79,7 +84,6 @@ struct FClassSpecifiers
 
 	// As CClass::_ConstructorEffects
 	FEffectSet ConstructorEffects;
-	bool bConstructorEffectsNotHandled = false;
 
 	// As CClass::DerivedConstructorAccessLevel, stated where _ConstructorAccessLevel is set
 	FDefinitionAccessLevel ConstructorAccess;
@@ -91,7 +95,7 @@ struct FClassSpecifiers
 	ESpecifier Persistable = ESpecifier::No;
 	ESpecifier Castable = ESpecifier::No;
 };
-NESS_REFLECT_STRUCT(, FClassSpecifiers, void, bClass, ConstructorEffects, bConstructorEffectsNotHandled, ConstructorAccess, Abstract, Unique, Final, Persistable, Castable);
+NESS_REFLECT_STRUCT(, FClassSpecifiers, void, bClass, ConstructorEffects, ConstructorAccess, Abstract, Unique, Final, Persistable, Castable);
 
 // What the specifiers of `class<..>`, `struct<..>` or `interface<..>` say of Class, the definition of one of Project, or the
 // function's of a parametric type, with what it inherits of them. It reads the super types and the attributes of each class

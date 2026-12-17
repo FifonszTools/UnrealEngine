@@ -10,11 +10,16 @@
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionNameQueries.h"
 #include "Compiler/EffectSet.h"
+#include "Compiler/ExpressionAttributeAnalysis.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
+#include "Compiler/LocalQualifierAnalysis.h"
 #include "Compiler/ParseQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
+#include "NessCtti.h"
+#include "QueryEngine/QueryContext.h"
+#include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
@@ -26,6 +31,7 @@
 #include "uLang/Common/Text/UTF8String.h"
 
 #include "Compiler/Legacy/Diagnostics/Glitch.h"
+#include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
@@ -37,8 +43,8 @@ static void ValidateReturnContext(FExpressionAnalysis& Analysis, const VerseInc:
 	const FSkipContext& Returnable = VerseLegacy::VerseFN::UploadedAtFNVersion::RejectReturnFromLoopInUnbreakable(Analysis.UploadedAtFNVersion) ? Analysis.Returnable : Analysis.Breakable;
 
 	// Invalid uses of return with specific error messages:
-	// `defer` and an archetype set the context, and `loop` what a `break` reads: `spawn`, `branch`, `when`, `upon`, `set live`
-	// and `var live` each will, with its analysis.
+	// `defer`, an archetype, `spawn`, `branch`, `when`, `upon`, `set live` and a live definition set the context, and `loop`
+	// what a `break` reads.
 	if (!Returnable.bSet)
 	{
 		return;
@@ -87,6 +93,33 @@ bool IsScriptBody(const TQueryHandle<FDefinition>& Function)
 	return Snippet._bScript && !Snippet.GetChildren().IsEmpty() && VstNode.Get() == Snippet.GetChildren()[0].Get();
 }
 
+// Whether Target is at or under Node, and under the value of no definition
+static bool FindOutsideValues(const VerseInc::CAstNode& Node, const VerseInc::CAstNode& Target)
+{
+	if (&Node == &Target)
+	{
+		return true;
+	}
+	const VerseInc::CAstNode* Value = Node.GetNodeType() == VerseInc::EAstNodeType::Definition ? static_cast<const VerseInc::CExprDefinition&>(Node).Value().Get() : nullptr;
+	bool bFound = false;
+	Node.VisitChildrenLambda([&bFound, &Target, Value](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bFound = bFound || (&Child != Value && FindOutsideValues(Child, Target));
+	});
+	return bFound;
+}
+
+bool IsInSignature(const TQueryHandle<FDefinition>& Function, const VerseInc::CExprReturn& Return)
+{
+	const VerseInc::CExpressionBase* Node = Function.Get()->Node.Get();
+	if (Node == nullptr || Node->GetNodeType() != VerseInc::EAstNodeType::Definition)
+	{
+		return false;
+	}
+	const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*Node);
+	return (Definition.Element() && FindOutsideValues(*Definition.Element(), Return)) || (Definition.ValueDomain() && FindOutsideValues(*Definition.ValueDomain(), Return));
+}
+
 bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& Return, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs, int32& OutNode)
 {
 	IQueryContext& Context = Analysis.Context;
@@ -106,11 +139,12 @@ bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& R
 		return true;
 	}
 
-	if (Return.HasAttributes())
+	// The function has no type where its signature is analyzed
+	if (IsInSignature(Analysis.Function, Return))
 	{
-		// TODO: the attributes of a `return`, `ignore_unreachable` among them, which the reachability reads (LSA:12144-12150,
-		// 509-514): with attributes on expressions
-		return false;
+		ReportGlitch(Analysis.Glitches, Return, VerseLegacy::EDiagnostic::ErrSemantic_UnexpectedIdentifier, "`return` may only be used in the body of a routine.");
+		OutNode = AddError(Analysis, Return);
+		return true;
 	}
 
 	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Analysis.Project, Analysis.Function).Get();
@@ -160,7 +194,7 @@ bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& R
 	int32 ResultNode = -1;
 	if (Return.Result())
 	{
-		FExprCtx ResultCtx = ExprCtx.WithResultIsReturned(NegativeReturnType);
+		FExprCtx ResultCtx = ExprCtx.WithResultIsReturned(NegativeReturnType, GetNormalType(NegativeReturnType).Get()->Kind);
 		ResultCtx.ReturnContext = ExprCtx.ReturnContext | EReturnContext::ReturnIsDisallowedDueToSubexpressionOfAnotherReturn;
 		if (!AnalyzeExpression(Analysis, *Return.Result(), ResultCtx, ResultNode))
 		{
@@ -202,9 +236,9 @@ bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& R
 	}
 	else if (!bExpectedReturnTypeIsVoid)
 	{
-		if (IsCodeNotHandled(NegativeReturnType))
+		if (IsCodeNotHandled(Analysis.Context, NegativeReturnType))
 		{
-			// TODO: the code of a type with the type of a class identifier in it: with what a class satisfies in AsCode
+			// TODO: the code of a type with the type of a class identifier in it whose castable or concrete answer is not handled
 			return false;
 		}
 		ReportGlitch(Analysis.Glitches, Return, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleReturnValue,
@@ -215,7 +249,9 @@ bool AnalyzeReturn(FExpressionAnalysis& Analysis, const VerseInc::CExprReturn& R
 	// TODO: _Function, the function that is returned from: the root's, until a function is defined in a body
 	OutNode = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Flow_Return, GetSourceId(Analysis, Return), IsMapped(Return),
 		TQueryHandle<FType>(Context.Execute(GlobalTypeQuery, ETypeKind::False)), MakeArrayView(&ResultNode, ResultNode == -1 ? 0 : 1));
-	return true;
+
+	// Analyze the attributes on the return expression
+	return AnalyzeExpressionAttributes(Analysis, Return, OutNode);
 }
 
 bool AnalyzeMacroCall_Defer(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode)
@@ -538,9 +574,18 @@ bool AnalyzeMacroCall_Logic(FExpressionAnalysis& Analysis, const VerseInc::CExpr
 
 bool AnalyzeIf(FExpressionAnalysis& Analysis, const VerseInc::CExprIf& If, const FExprCtx& ExprCtx, int32& OutNode)
 {
-	// TODO: ErrSemantic_Unimplemented of an `if` the legacy analyzer comes to before the stage of the values of data
-	// (LSA:17479-17483): one directly in the body of a function with no return type, and one in a type. Neither is
-	// analyzed, and no stage is read here.
+	if (Analysis.bFormsNotImplemented)
+	{
+		// As LSA:17479-17483, of an `if` in a type of a declaration and in the body of a function with no return type: no
+		// local under it is made
+		if (!SetLocalsNotMade(Analysis, If))
+		{
+			return false;
+		}
+		ReportGlitch(Analysis.Glitches, If, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Support for 'if' in this context is not yet implemented.");
+		OutNode = AddError(Analysis, If);
+		return true;
+	}
 
 	// Analyze the condition subexpression
 	FAnalyzedIf AnalyzedIf;
@@ -608,6 +653,7 @@ bool AnalyzeMacroCall_Loop(FExpressionAnalysis& Analysis, const VerseInc::CExprM
 	const VerseInc::SAstNodeId Source = GetSourceId(Analysis, MacroCall);
 	const FSkipContext Loop{true, VerseInc::EAstNodeType::Flow_Loop, Source};
 	TGuardValue<FSkipContext> BreakableGuard(Analysis.Breakable, Loop);
+	TGuardValue<bool> LoopGuard(Analysis.bInLoop, true);
 
 	// Analyze the macro clause as a code block, and set it as the loop body
 	FAllowedEffects BodyAllowedEffects = ExprCtx.AllowedEffects.With(EVerseEffect::Decides, false);
@@ -633,13 +679,25 @@ bool IsIterationGenerator(const VerseInc::CExprDefinition& Definition)
 		&& (Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Invoke_Arrow || Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved);
 }
 
-// Node and every node under it, the expressions of attributes with them
+// `X := Value` among the filters of a package uploaded before `first`, which is no generator: its value is analyzed as what
+// is iterated and before the variable is made (AnalyzeFilterExpressionAst, LSA:18981)
+static bool IsValueFirstDefinition(const FExpressionAnalysis& Analysis, const VerseInc::CExprDefinition& Definition)
+{
+	return !VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFirstMacro(Analysis.UploadedAtFNVersion) && Definition.Element()
+		&& Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && Definition.Value();
+}
+
+// Node and every node under it, the expressions of attributes and the qualifier of an identifier with them
 static void ListNodesUnder(const VerseInc::CExpressionBase& Node, TSet<const VerseInc::CExpressionBase*>& OutNodes)
 {
 	OutNodes.Add(&Node);
 	for (const VerseInc::SAttribute& Attribute : Node._Attributes)
 	{
 		ListNodesUnder(*Attribute._Expression, OutNodes);
+	}
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node).Qualifier())
+	{
+		ListNodesUnder(*static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node).Qualifier(), OutNodes);
 	}
 	Node.VisitChildrenLambda([&OutNodes](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
 	{
@@ -650,8 +708,7 @@ static void ListNodesUnder(const VerseInc::CExpressionBase& Node, TSet<const Ver
 	});
 }
 
-// Where the last node under Node is written, as GetPosition: the nodes under a node follow it
-static int32 GetLastPosition(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node)
+int32 GetLastPosition(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node)
 {
 	TSet<const VerseInc::CExpressionBase*> Under;
 	ListNodesUnder(Node, Under);
@@ -666,13 +723,134 @@ static int32 GetLastPosition(const FExpressionAnalysis& Analysis, const VerseInc
 	return Position;
 }
 
-void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 Scope, TFunctionRef<void(const VerseInc::CExpressionBase&, int32)> CollectChild)
+// As BindExpressionResultToFreshIdentifier (LSA:18595-18637), of Expr, an expression of `for{..}` or `first{..}` the body
+// has the value of: whether it becomes the value of a name the legacy analyzer generates. Else OutVariable is the
+// identifier whose name the body has, of `X : ..`, `X := ..` or `Key -> X : ..`.
+static bool IsBoundToFreshIdentifier(const VerseInc::CExpressionBase& Expr, const VerseInc::CExprIdentifierUnresolved*& OutVariable)
+{
+	OutVariable = nullptr;
+	const VerseInc::CExpressionBase* Element = Expr.GetNodeType() == VerseInc::EAstNodeType::Definition ? static_cast<const VerseInc::CExprDefinition&>(Expr).Element().Get() : nullptr;
+	if (Element != nullptr && Element->GetNodeType() == VerseInc::EAstNodeType::Invoke_Arrow)
+	{
+		Element = static_cast<const VerseInc::CExprArrow&>(*Element).Range().Get();
+	}
+	if (Element != nullptr && Element->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		OutVariable = static_cast<const VerseInc::CExprIdentifierUnresolved*>(Element);
+		return false;
+	}
+	return true;
+}
+
+// As DesugarBraceIterationForm (LSA:18641-18688), of MacroCall, a `for{..}` or `first{..}` with expressions: whether the
+// expression of an index becomes the value of a name. With commas each one the rule binds, else the last.
+static bool IsBraceIterationBinding(const VerseInc::CExprMacroCall& MacroCall, int32 Index)
+{
+	const VerseInc::CExprMacroCall::CClause& Clause = MacroCall.Clauses()[0];
+	const bool bMakeTuple = Clause.Exprs().Num() > 1 && Clause.Form() == VerseLegacy::Verse::Vst::Clause::EForm::NoSemicolonOrNewline;
+	const VerseInc::CExprIdentifierUnresolved* Variable = nullptr;
+	return MacroCall.Clauses().Num() == 1 && (bMakeTuple || Index == Clause.Exprs().Num() - 1) && IsBoundToFreshIdentifier(*Clause.Exprs()[Index], Variable);
+}
+
+// Whether the names GenerateUniqueName makes in Scope, a scope of the tree or -1, are known: a control scope counts from
+// zero, and the scope of a function from where its signature left off
+static bool AreGeneratedNamesKnown(const FExpressionAnalysis& Analysis, int32 Scope)
+{
+	if (Scope != -1 && Analysis.Tree.Scopes[Scope].Function.Identity.IsZero())
+	{
+		return true;
+	}
+	const VerseInc::CExpressionBase* Function = nullptr;
+	if (Scope != -1)
+	{
+		// The scope of a function written in the root: its signature has where it left off
+		const TQueryHandle<FDefinition>& Local = Analysis.Tree.Scopes[Scope].Function;
+		if (Analysis.bCollectedForSignatures || Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, Local).Get()->Kind != EFunctionSignatureKind::HasSignature)
+		{
+			return false;
+		}
+		Function = Local.Get()->Node.Get();
+	}
+	else
+	{
+		if (Analysis.Function.IsNullOrEmpty() || Analysis.FunctionState == nullptr || Analysis.Scope.Get()->Kind != EScopeKind::Function)
+		{
+			return false;
+		}
+		Function = Analysis.Function.Get()->Node.Get();
+	}
+
+	// TODO: the names a `for{..}` or `first{..}` in the default of a parameter generates in the function's scope, which
+	// the legacy analyzer counts before those of the body (LSA:9568-9596, 18623): the body does not read the defaults
+	const VerseInc::CExpressionBase* Signature = Function != nullptr && Function->GetNodeType() == VerseInc::EAstNodeType::Definition
+		? static_cast<const VerseInc::CExprDefinition&>(*Function).Element().Get()
+		: nullptr;
+	return Signature == nullptr || !HasBraceIteration(Analysis.Context, *Signature);
+}
+
+// As GenerateUniqueName of "__tmp" (LSA:23718-23731) in Scope, the scope a `for{..}` or `first{..}` that is written at
+// Position is in: until no definition the scope sees has the name. Of generated names it sees those of the locals of the
+// scopes around that are made by then.
+static uLang::CUTF8String GenerateBraceIterationName(FExpressionAnalysis& Analysis, int32 Scope, int32 Position)
+{
+	const FAnalyzedExpression& Tree = Analysis.Tree;
+	uint64 First = 0;
+	if (Scope == -1)
+	{
+		First = Analysis.FunctionState->NextUniqueSymbolId;
+	}
+	else if (!Tree.Scopes[Scope].Function.Identity.IsZero())
+	{
+		First = Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, Tree.Scopes[Scope].Function).Get()->NextUniqueSymbolId;
+	}
+	uint64& NextUniqueSymbolId = Analysis.NextUniqueSymbolIds.FindOrAdd(Scope, First);
+	for (;;)
+	{
+		const uLang::CUTF8String Name("__dupe___tmp_%llu", static_cast<unsigned long long>(NextUniqueSymbolId++));
+		const bool bMade = Tree.FindVisibleLocals(Scope, Name.ToStringView(), true).ContainsByPredicate([&Tree, Position](int32 Local) { return Tree.Locals[Local].Position <= Position; });
+		if (!bMade)
+		{
+			return Name;
+		}
+	}
+}
+
+// Of Value, an expression of `for{..}` or `first{..}` that is the value of a generated name: whether the legacy analyzer
+// analyzes `Name := Value` as a local definition, which it makes before the value (LSA:19060-19064). Else as a generator
+// of a range (LSA:18783-18898), or as `X := Value` of a package uploaded before `first` (LSA:18981-19056): the name is
+// made after the value.
+static bool IsDefinitionValue(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Value)
+{
+	return Value.GetNodeType() != VerseInc::EAstNodeType::Invoke_MakeRange && VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFirstMacro(Analysis.UploadedAtFNVersion);
+}
+
+// The local the collection made of the name generated for Value, an expression of `for{..}` or `first{..}`: a row of the
+// tree, -1 if there is none
+static int32 FindGeneratedLocal(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Value)
+{
+	const uint64 Source = GetSourceId(Analysis, Value).Hash;
+	return Analysis.Tree.Locals.IndexOfByPredicate([Source](const FCollectedLocal& Local)
+	{
+		const FDefinition& Definition = *Local.Definition.Get();
+		return IsGeneratedLocal(Definition) && Definition.Node.Id.Hash == Source;
+	});
+}
+
+void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 Scope, bool bDefaultInitializer,
+	TFunctionRef<void(const VerseInc::CExpressionBase&, int32)> CollectChild)
 {
 	FAnalyzedExpression& Tree = Analysis.Tree;
 
-	// As AnalyzeMacroCall_For: an error where the form is not `for(..){..}`, and `for{..}` is not analyzed
+	// As AnalyzeMacroCall_For: an error where the form is not `for(..){..}` or `for{..}`, and where `for{..}` is empty.
+	// Nothing is collected of a `for{..}` in a scope whose generated names are not known: it is not analyzed.
 	VerseLegacy::EDiagnostic Glitch{};
-	if (!VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1m2, VerseInc::EMacroClauseTag::Do | VerseInc::EMacroClauseTag::None, Glitch) || MacroCall.Clauses().Num() != 2)
+	if (!VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1m2, VerseInc::EMacroClauseTag::Do | VerseInc::EMacroClauseTag::None, Glitch))
+	{
+		return;
+	}
+	const bool bBraceForm = MacroCall.Clauses().Num() == 1;
+	const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Filters = MacroCall.Clauses()[0].Exprs();
+	if (bBraceForm && (Filters.Num() == 0 || !AreGeneratedNamesKnown(Analysis, Scope)))
 	{
 		return;
 	}
@@ -680,6 +858,19 @@ void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpr
 	// As AnalyzeFilterBlock: the scope of the filters, which the body is in too
 	const VerseInc::SAstNodeId Source = GetSourceId(Analysis, MacroCall);
 	const int32 FilterScope = Tree.AddScope(Scope, Source);
+
+	// As DesugarBraceIterationForm: the names are generated before a filter is analyzed, in the scope the macro is in. The
+	// local of each is made where the filter it is the name of is analyzed: before its value where the value is that of
+	// a local definition, and after it of a range and of a package uploaded before `first` (IsDefinitionValue).
+	for (int32 Index = 0; Index < Filters.Num(); ++Index)
+	{
+		if (IsBraceIterationBinding(MacroCall, Index))
+		{
+			const uLang::CUTF8String Name = GenerateBraceIterationName(Analysis, Scope, GetPosition(Analysis, MacroCall));
+			Tree.AddLocal(Analysis.Context.Execute(GeneratedLocalQuery, MakeAstNodeRef(Analysis.Owner, *Filters[Index]), TLazyQueryHandle<FScope>(Analysis.Scope), Name), FilterScope,
+				IsDefinitionValue(Analysis, *Filters[Index]) ? GetPosition(Analysis, *Filters[Index]) : GetLastPosition(Analysis, *Filters[Index]));
+		}
+	}
 	const auto AddVariable = [&Analysis, &Tree, FilterScope](const VerseInc::CExpressionBase& Node, int32 Position)
 	{
 		const TQueryHandle<FDefinition> Local = Analysis.Context.Execute(DefinitionQuery, MakeAstNodeRef(Analysis.Owner, Node), TLazyQueryHandle<FScope>(Analysis.Scope), EDefinitionSite::Local);
@@ -688,10 +879,18 @@ void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpr
 			Tree.AddLocal(Local, FilterScope, Position);
 		}
 	};
-	for (const uLang::TSRef<VerseInc::CExpressionBase>& Filter : MacroCall.Clauses()[0].Exprs())
+	for (int32 Index = 0; Index < Filters.Num(); ++Index)
 	{
+		const uLang::TSRef<VerseInc::CExpressionBase>& Filter = Filters[Index];
+		if (IsBraceIterationBinding(MacroCall, Index))
+		{
+			// The value of the generated name: of a range, and of a package uploaded before `first`, it is analyzed in the scope
+			// of the filters, else as the value of a local (AnalyzeDataDefinitionValue)
+			CollectChild(*Filter, IsDefinitionValue(Analysis, *Filter) && bDefaultInitializer ? Tree.AddScope(FilterScope, GetSourceId(Analysis, *Filter)) : FilterScope);
+			continue;
+		}
 		const VerseInc::CExprDefinition* Definition = Filter->GetNodeType() == VerseInc::EAstNodeType::Definition ? static_cast<const VerseInc::CExprDefinition*>(Filter.Get()) : nullptr;
-		if (Definition == nullptr || !IsIterationGenerator(*Definition))
+		if (Definition == nullptr || !(IsIterationGenerator(*Definition) || IsValueFirstDefinition(Analysis, *Definition)))
 		{
 			CollectChild(*Filter, FilterScope);
 			continue;
@@ -725,11 +924,11 @@ void CollectIterationLocals(FExpressionAnalysis& Analysis, const VerseInc::CExpr
 		}
 	}
 
-	// As AnalyzeMacroClauseAsCodeBlock of the body: a code block in the scope of the filters
+	// As AnalyzeMacroClauseAsCodeBlock of the body: a code block in the scope of the filters. That of `for{..}` is names.
 	const int32 BodyScope = Tree.AddScope(FilterScope, Source);
-	for (const uLang::TSRef<VerseInc::CExpressionBase>& Statement : MacroCall.Clauses()[1].Exprs())
+	for (int32 Index = 0; !bBraceForm && Index < MacroCall.Clauses()[1].Exprs().Num(); ++Index)
 	{
-		CollectChild(*Statement, BodyScope);
+		CollectChild(*MacroCall.Clauses()[1].Exprs()[Index], BodyScope);
 	}
 }
 
@@ -828,16 +1027,16 @@ static TQueryHandle<FType> GetIterationResultType(FExpressionAnalysis& Analysis,
 
 // The variable of an iteration that Node, its definition or its identifier, makes, as CreateDataDefinition of Identifier's
 // symbol with Type (LSA:18872-18877, 18916-18921): OutDefinition is the local the collection made of it, and OutNode the
-// CExprIdentifierData that takes the place of Identifier, with its mapping. Type: null of the unknown type. False if not handled.
+// CExprIdentifierData that takes the place of Identifier, with its mapping. Type: null of the unknown type.
+// bAnalyzeQualifier: as AnalyzeDefinitionQualifier of the variable (LSA:18879-18885, 19036-19042), which nothing calls of
+// a key or a value. A context and attributes on the name are not read, as there. False if not handled.
 static bool AnalyzeIterationVariable(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Node, const VerseInc::CExprIdentifierUnresolved& Identifier,
-	const TQueryHandle<FType>& Type, TQueryHandle<FDefinition>& OutDefinition, int32& OutNode)
+	const TQueryHandle<FType>& Type, bool bAnalyzeQualifier, TQueryHandle<FDefinition>& OutDefinition, int32& OutNode)
 {
 	FAnalyzedExpression& Tree = Analysis.Tree;
-	if (Identifier.Context() || Identifier.Qualifier() || Identifier.HasAttributes())
+	if (Identifier.Qualifier() && !bAnalyzeQualifier)
 	{
-		// TODO: a variable with a context, which the legacy analyzer does not read, with a qualifier, which
-		// AnalyzeDefinitionQualifier analyzes of the variable of `X : Domain` and of `X := A..B` (LSA:18879-18885) and nothing
-		// of a key or a value, and with attributes, which nothing analyzes
+		// TODO: a qualifier on a key or a value, which the legacy analyzer does not read
 		return false;
 	}
 
@@ -853,6 +1052,17 @@ static bool AnalyzeIterationVariable(FExpressionAnalysis& Analysis, const VerseI
 		return false;
 	}
 	Tree.SetLocalType(Local, TQueryHandle<FType>(), Type);
+	if (Identifier.Qualifier())
+	{
+		if (IsLocalQualifier(Analysis.Context, Analysis.Scope, *Identifier.Qualifier()))
+		{
+			RequireLocalQualifierInFunction(Analysis, *Identifier.Qualifier(), Local);
+		}
+		else if (!AnalyzeLocalDefinitionQualifier(Analysis, Identifier, Local))
+		{
+			return false;
+		}
+	}
 
 	FAnalyzedIdentifier AnalyzedIdentifier;
 	AnalyzedIdentifier.Definition = OutDefinition;
@@ -861,8 +1071,10 @@ static bool AnalyzeIterationVariable(FExpressionAnalysis& Analysis, const VerseI
 }
 
 // As the branch of AnalyzeFilterExpressionAst of a definition that IsTypeIterator or IsRangeIterator answers for
-// (LSA:18765-18977): `X := A..B`, `X : Domain` or `Key -> Value : Domain`. False if not handled.
-static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const VerseInc::CExprDefinition& Definition, const FExprCtx& ExprCtx, int32& OutNode)
+// (LSA:18765-18977): `X := A..B`, `X : Domain` or `Key -> Value : Domain`. bValueFirst: as its branch of `X := Value` of a
+// package uploaded before `first` (LSA:18979-19056), which is no generator. False if not handled.
+static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const char* ScopeName, const VerseInc::CExprDefinition& Definition, bool bValueFirst, const FExprCtx& ExprCtx,
+	int32& OutNode)
 {
 	IQueryContext& Context = Analysis.Context;
 	FAnalyzedExpression& Tree = Analysis.Tree;
@@ -884,7 +1096,7 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 	// If the definition node is in the form x^ :??= ??, then it's something we don't want in an iteration
 	if (Element.GetNodeType() == VerseInc::EAstNodeType::Invoke_PointerToReference)
 	{
-		ReportGlitch(Analysis.Glitches, Definition, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleArgument, "No mutable variables inside for");
+		ReportGlitch(Analysis.Glitches, Definition, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleArgument, uLang::CUTF8String("No mutable variables inside %s", ScopeName));
 		OutNode = AddError(Analysis, Definition);
 		return true;
 	}
@@ -904,9 +1116,9 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 			return false;
 		}
 		// TODO: ErrSemantic_ExpectedIterationIterable of a value, and below of what is iterated, whose node has no type
-		// (LSA:18792-18795, 18843-18846): no counterpart, as every node here has a type, null of the unknown type
-		check(Tree.Nodes[ValueNode].GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeRange);
-		IterationValueType = IntType;
+		// (LSA:18792-18795, 18843-18846, 18996-18999): no counterpart, as every node here has a type, null of the unknown type
+		check(bValueFirst || Tree.Nodes[ValueNode].GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeRange);
+		IterationValueType = bValueFirst ? Tree.Nodes[ValueNode].ResultType : IntType;
 
 		if (Definition.ValueDomain())
 		{
@@ -918,8 +1130,10 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 			{
 				return false;
 			}
+
+			// A value that is an error is of the unknown type, which every type takes
 			FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
-			switch (Constrain(Relation, IterationValueType, DesiredNegativeType))
+			switch (IterationValueType.IsNullOrEmpty() ? ESubtype::Yes : Constrain(Relation, IterationValueType, DesiredNegativeType))
 			{
 			case ESubtype::Yes:
 				break;
@@ -953,7 +1167,7 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 		bHasIterationKeyType = GetIterationTypes(Analysis, Tree.Nodes[ValueDomainNode].ResultType, IterationKeyType, IterationValueType);
 		if (!bHasIterationKeyType)
 		{
-			ReportGlitch(Analysis.Glitches, Definition, VerseLegacy::EDiagnostic::ErrSemantic_ExpectIterable, "Must be an array, map, or generator after ':' inside for");
+			ReportGlitch(Analysis.Glitches, Definition, VerseLegacy::EDiagnostic::ErrSemantic_ExpectIterable, uLang::CUTF8String("Must be an array, map, or generator after ':' inside %s", ScopeName));
 		}
 	}
 
@@ -970,7 +1184,8 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 		// the definition, with its mapping. As CExprDataDefinition::GetResultType: the type of its variable.
 		// RequireUnambiguousDefinition of the variable: CheckLocals.
 		FAnalyzedDataDefinition DataDefinition;
-		if (!AnalyzeIterationVariable(Analysis, Definition, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Element), IterationValueType, DataDefinition.Definition, DataDefinition.Element))
+		if (!AnalyzeIterationVariable(Analysis, Definition, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Element), IterationValueType, true, DataDefinition.Definition,
+				DataDefinition.Element))
 		{
 			return false;
 		}
@@ -983,26 +1198,31 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 	if (Element.GetNodeType() == VerseInc::EAstNodeType::Invoke_Arrow)
 	{
 		const VerseInc::CExprArrow& Arrow = static_cast<const VerseInc::CExprArrow&>(Element);
-		if (Arrow.Domain()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved || Arrow.Range()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
-		{
-			// TODO: an arrow with a side that is no identifier, as `1 -> Value : Domain`: ErrSemantic_ExpectedIdentifier of the
-			// side, the variable of the other side with no node of its definition, and the definition left as it is
-			// (LSA:18926-18976)
-			return false;
-		}
 		if (!bHasIterationKeyType)
 		{
 			ReportGlitch(Analysis.Glitches, Arrow, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedIdentifier, "Expected identifier: definition pattern does not match value");
 		}
 
 		// If the LHS is in the form identifier->identifier, use the first identifier as the name of iteration key, and the
-		// second as the name of the iteration value
+		// second as the name of the iteration value. A side that is no identifier is an error, and is not analyzed.
 		FAnalyzedIterationPairDefinition PairDefinition;
 		TArray<int32, TInlineAllocator<2>> ArrowSides;
 		const auto AnalyzeSide = [&Analysis, &ArrowSides](const VerseInc::CExpressionBase& Side, const TQueryHandle<FType>& Type, TQueryHandle<FDefinition>& OutDefinition)
 		{
+			if (Side.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+			{
+				// As FindMappedVstNode (LSA:24109-24119), of the side
+				const VerseInc::CExpressionBase* GlitchNode = IsMapped(Side) ? &Side : Analysis.VstNode;
+				if (GlitchNode == nullptr)
+				{
+					// TODO: the glitch of a side with no mapping where nothing around has one
+					return false;
+				}
+				ReportGlitch(Analysis.Glitches, *GlitchNode, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedIdentifier);
+				return true;
+			}
 			int32 SideNode = -1;
-			if (!AnalyzeIterationVariable(Analysis, Side, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Side), Type, OutDefinition, SideNode))
+			if (!AnalyzeIterationVariable(Analysis, Side, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Side), Type, false, OutDefinition, SideNode))
 			{
 				return false;
 			}
@@ -1012,6 +1232,24 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 		if (!AnalyzeSide(*Arrow.Domain(), IterationKeyType, PairDefinition.KeyDefinition) || !AnalyzeSide(*Arrow.Range(), IterationValueType, PairDefinition.ValueDefinition))
 		{
 			return false;
+		}
+		if (ArrowSides.Num() != 2)
+		{
+			// The definition stays as it is, with its mapping, its arrow with the variable of a side that is an identifier in
+			// the place of it. That variable is made, and nothing is required of it (CheckLocals).
+			FAnalyzedDefinition AnalyzedDefinition;
+			AnalyzedDefinition.Element = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Invoke_Arrow, GetSourceId(Analysis, Arrow), IsMapped(Arrow), TQueryHandle<FType>(), ArrowSides);
+			AnalyzedDefinition.ValueDomain = ValueDomainNode;
+			AnalyzedDefinition.Value = ValueNode;
+			OutNode = Tree.AddDefinition(Source, IsMapped(Definition), TQueryHandle<FType>(), AnalyzedDefinition);
+			for (const TQueryHandle<FDefinition>& Variable : {PairDefinition.KeyDefinition, PairDefinition.ValueDefinition})
+			{
+				if (!Variable.IsNullOrEmpty())
+				{
+					Tree.AnalyzedLocals[Tree.FindLocal(Variable)].Node = OutNode;
+				}
+			}
+			return true;
 		}
 
 		// Transform the CExprDefinition to a CExprIterationPairDefinition, of the type of the pair: as GetOrCreatePairType
@@ -1046,11 +1284,64 @@ static bool AnalyzeIterationGenerator(FExpressionAnalysis& Analysis, const Verse
 	return true;
 }
 
-// As AnalyzeFilterExpressionAst (LSA:18749-19071), of Filter, a filter of `for`. bOutIsGenerator: as bIsGenerator.
-// False if not handled.
-static bool AnalyzeFilterExpression(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Filter, const FExprCtx& ExprCtx, bool& bOutIsGenerator, int32& OutNode)
+// As AnalyzeFilterExpressionAst of `Name := Value`, the definition DesugarBraceIterationForm makes of Value, an expression
+// of `for{..}` or `first{..}`, with a name it generates. The definition has no mapping of its own: it is mapped as Value
+// is. False if not handled.
+static bool AnalyzeBoundFilter(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Value, const FExprCtx& ExprCtx, bool& bOutIsGenerator, int32& OutNode)
+{
+	FAnalyzedExpression& Tree = Analysis.Tree;
+	const int32 Local = FindGeneratedLocal(Analysis, Value);
+	if (Local == -1 || Tree.Locals[Local].Scope != Analysis.CurrentScope || Tree.AnalyzedLocals[Local].Node != -1)
+	{
+		// TODO: a name the collection made no local of, or one of another scope: one the analysis comes to another way than
+		// CollectIterationLocals walks
+		return false;
+	}
+
+	const bool bRange = Value.GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeRange;
+	if (IsDefinitionValue(Analysis, Value))
+	{
+		// Do generic analyze: a local definition
+		bOutIsGenerator = false;
+		return AnalyzeGeneratedLocalDefinition(Analysis, Value, Local, ExprCtx, OutNode);
+	}
+
+	// `Name := A..B`, a generator whose variable is an `int` (LSA:18783-18799, 18869-18898), and `Name := Value` of a
+	// package uploaded before `first`, whose variable has the type of the value (LSA:18981-19056). The variable is made
+	// after its value is analyzed. Its name is no reserved symbol and has no qualifier.
+	bOutIsGenerator = bRange;
+	FAnalyzedDataDefinition DataDefinition;
+	DataDefinition.Definition = Tree.Locals[Local].Definition;
+	if (!AnalyzeExpression(Analysis, Value, ExprCtx.WithDecides().WithResultIsIterated(), DataDefinition.Value))
+	{
+		return false;
+	}
+	TQueryHandle<FType> VariableType = bRange ? TQueryHandle<FType>(Analysis.Context.Execute(IntTypeQuery, FIntBound{}, FIntBound{})) : Tree.Nodes[DataDefinition.Value].ResultType;
+	if (IsUnknownType(Analysis, VariableType))
+	{
+		VariableType = TQueryHandle<FType>();
+	}
+	Tree.SetLocalType(Local, TQueryHandle<FType>(), VariableType);
+
+	// The CExprIdentifierData of the name has no mapping
+	const VerseInc::SAstNodeId Source = GetSourceId(Analysis, Value);
+	FAnalyzedIdentifier AnalyzedIdentifier;
+	AnalyzedIdentifier.Definition = DataDefinition.Definition;
+	DataDefinition.Element = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, Source, false, VariableType, AnalyzedIdentifier);
+	OutNode = Tree.AddDataDefinition(Source, IsMapped(Value), VariableType, DataDefinition);
+	return true;
+}
+
+// As AnalyzeFilterExpressionAst (LSA:18749-19071), of Filter, a filter of `for` or `first`. bOutIsGenerator: as bIsGenerator.
+// bBound: the filter is the value of a name the legacy analyzer generates (IsBraceIterationBinding). False if not handled.
+static bool AnalyzeFilterExpression(FExpressionAnalysis& Analysis, const char* ScopeName, const VerseInc::CExpressionBase& Filter, bool bBound, const FExprCtx& ExprCtx, bool& bOutIsGenerator,
+	int32& OutNode)
 {
 	bOutIsGenerator = true;
+	if (bBound)
+	{
+		return AnalyzeBoundFilter(Analysis, Filter, ExprCtx, bOutIsGenerator, OutNode);
+	}
 	if (Filter.GetNodeType() == VerseInc::EAstNodeType::Definition)
 	{
 		const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(Filter);
@@ -1062,16 +1353,15 @@ static bool AnalyzeFilterExpression(FExpressionAnalysis& Analysis, const VerseIn
 		// If it is then process it, otherwise do generic analyze.
 		if (IsIterationGenerator(Definition))
 		{
-			return AnalyzeIterationGenerator(Analysis, Definition, ExprCtx, OutNode);
+			return AnalyzeIterationGenerator(Analysis, ScopeName, Definition, false, ExprCtx, OutNode);
 		}
 
-		if (!VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFirstMacro(Analysis.UploadedAtFNVersion) && Definition.Element()
-			&& Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && Definition.Value())
+		// When 'first' got implemented it also fixed an incorrect binding behaviour in the implementation of 'for'. This is
+		// here to restore that error if uploaded before.
+		if (IsValueFirstDefinition(Analysis, Definition))
 		{
-			// TODO: `X := Value` among the filters of a package below the upload version of `first`, whose value is analyzed
-			// as what is iterated and before the variable is made (LSA:18979-19056). The collection gives that variable the
-			// position of its definition node, and the legacy analyzer makes it after its value (LSA:18990, 19033).
-			return false;
+			bOutIsGenerator = false;
+			return AnalyzeIterationGenerator(Analysis, ScopeName, Definition, true, ExprCtx, OutNode);
 		}
 	}
 
@@ -1079,9 +1369,10 @@ static bool AnalyzeFilterExpression(FExpressionAnalysis& Analysis, const VerseIn
 	return AnalyzeExpression(Analysis, Filter, ExprCtx, OutNode);
 }
 
-// As AnalyzeFilterBlock (LSA:17414-17474), of the filters of MacroCall, a `for`, in the scope of them, which the caller
-// has entered: OutNode is the code block of them. False if not handled.
-static bool AnalyzeFilterBlock(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, bool bRequiresGeneratorOrFallible, int32& OutNode)
+// As AnalyzeFilterBlock (LSA:17414-17474), of the filters of MacroCall, a `for` or a `first`, in the scope of them, which
+// the caller has entered: OutNode is the code block of them. False if not handled.
+static bool AnalyzeFilterBlock(FExpressionAnalysis& Analysis, const char* ScopeName, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, bool bRequiresGeneratorOrFallible,
+	int32& OutNode)
 {
 	FAnalyzedExpression& Tree = Analysis.Tree;
 	const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Filters = MacroCall.Clauses()[0].Exprs();
@@ -1094,12 +1385,14 @@ static bool AnalyzeFilterBlock(FExpressionAnalysis& Analysis, const VerseInc::CE
 	const int32 NumStatements = Filters.Num();
 	for (int32 StatementIndex = 0; StatementIndex < NumStatements; ++StatementIndex)
 	{
+		// The value of a generated name is in a definition
 		const VerseInc::CExpressionBase& FilterExpression = *Filters[StatementIndex];
-		const bool bRequiresFallible = bRequiresGeneratorOrFallible && FilterExpression.GetNodeType() != VerseInc::EAstNodeType::Definition;
+		const bool bBound = IsBraceIterationBinding(MacroCall, StatementIndex);
+		const bool bRequiresFallible = bRequiresGeneratorOrFallible && !bBound && FilterExpression.GetNodeType() != VerseInc::EAstNodeType::Definition;
 
 		bool bIsGenerator = true;
 		int32 FilterNode = -1;
-		if (!AnalyzeFilterExpression(Analysis, FilterExpression, SubExprCtx, bIsGenerator, FilterNode))
+		if (!AnalyzeFilterExpression(Analysis, ScopeName, FilterExpression, bBound, SubExprCtx, bIsGenerator, FilterNode))
 		{
 			return false;
 		}
@@ -1122,13 +1415,13 @@ static bool AnalyzeFilterBlock(FExpressionAnalysis& Analysis, const VerseInc::CE
 	if (bRequiresGeneratorOrFallible && !(NumStatements == 0 || bFoundGenerator || bFoundFallible))
 	{
 		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_ExpectIterable,
-			"Arguments to for must include either a <decides> expression or a generator expression (X:=range, X:array, or X:map)");
+			uLang::CUTF8String("Arguments to %s must include either a <decides> expression or a generator expression (X:=range, X:array, or X:map)", ScopeName));
 	}
 	else
 	{
 		for (const int32 StatementIndex : FallibleFilterExpressionIndices)
 		{
-			if (!RequireExpressionCanFail(Analysis, FilterNodes[StatementIndex], "the 'for' filter expression"))
+			if (!RequireExpressionCanFail(Analysis, FilterNodes[StatementIndex], uLang::CUTF8String("the '%s' filter expression", ScopeName).AsCString()))
 			{
 				return false;
 			}
@@ -1137,21 +1430,97 @@ static bool AnalyzeFilterBlock(FExpressionAnalysis& Analysis, const VerseInc::CE
 	return true;
 }
 
-// As AnalyzeAnyIterated (LSA:17532-17610), of MacroCall, a `for` of two clauses. False if not handled.
-static bool AnalyzeAnyIterated(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode)
+// As AnalyzeMacroClauseAsCodeBlock of the clause DesugarBraceIterationForm appends to MacroCall, a `for{..}` or
+// `first{..}` (LSA:18652-18685): a code block of one expression, the name of the last expression or the tuple of the
+// names of the expressions between commas. The block, and the name or the tuple, are mapped as the macro call is; a name
+// in the tuple has no mapping. The name of a definition is that of its variable, as the source writes it, else the
+// generated name the expression is the value of. False if not handled.
+static bool AnalyzeBraceIterationBody(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode)
 {
-	check(MacroCall.Clauses().Num() == 2);
+	FAnalyzedExpression& Tree = Analysis.Tree;
+	const VerseInc::CExprMacroCall::CClause& Clause = MacroCall.Clauses()[0];
+	const uLang::TArray<uLang::TSRef<VerseInc::CExpressionBase>>& Exprs = Clause.Exprs();
+	const bool bMakeTuple = Exprs.Num() > 1 && Clause.Form() == VerseLegacy::Verse::Vst::Clause::EForm::NoSemicolonOrNewline;
 
-	// TODO: ErrSemantic_Unimplemented of a `for` the legacy analyzer comes to before the stage of the values of data
-	// (LSA:17536-17543): one directly in the body of a function with no return type, and one in a type. Neither is
-	// analyzed, and no stage is read here.
+	// The nested control scope the block makes
+	const VerseInc::SAstNodeId Source = GetSourceId(Analysis, MacroCall);
+	int32 BlockScope = -1;
+	if (!EnterControlScope(Analysis, Source, BlockScope))
+	{
+		return false;
+	}
+	TGuardValue<int32> ScopeGuard(Analysis.CurrentScope, BlockScope);
+
+	// A name is analyzed after everything the macro call has under it
+	const int32 Position = GetLastPosition(Analysis, MacroCall) + 1;
+	const auto AnalyzeName = [&Analysis, &Tree, &MacroCall, &Exprs, Position](int32 Index, bool bMapped, const FExprCtx& NameExprCtx, int32& OutNameNode)
+	{
+		const VerseInc::CExprIdentifierUnresolved* Variable = nullptr;
+		if (!IsBoundToFreshIdentifier(*Exprs[Index], Variable))
+		{
+			return AnalyzeMadeIdentifier(Analysis, MacroCall, bMapped, uLang::CUTF8String(Variable->_Symbol.GetText()), Position, NameExprCtx, OutNameNode);
+		}
+		const int32 Local = FindGeneratedLocal(Analysis, *Exprs[Index]);
+		return Local != -1 && AnalyzeGeneratedLocalUse(Analysis, MacroCall, bMapped, Tree.Locals[Local].Definition, Position, NameExprCtx, OutNameNode);
+	};
+
+	int32 StatementNode = -1;
+	if (bMakeTuple)
+	{
+		if (!AnalyzeMadeTuple(Analysis, Exprs.Num(), Source, true, ExprCtx,
+				[&AnalyzeName](int32 Index, const FExprCtx& ElementExprCtx, int32& OutElementNode) { return AnalyzeName(Index, false, ElementExprCtx, OutElementNode); }, StatementNode))
+		{
+			return false;
+		}
+	}
+	else if (!AnalyzeName(Exprs.Num() - 1, true, ExprCtx, StatementNode))
+	{
+		return false;
+	}
+
+	// As CExprCodeBlock::GetResultType: the type of its one statement
+	OutNode = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Flow_CodeBlock, Source, true, Tree.Nodes[StatementNode].ResultType, MakeArrayView(&StatementNode, 1));
+	return true;
+}
+
+// As AnalyzeAnyIterated (LSA:17532-17610), of MacroCall, a `for` or a `first`, whose node is of NodeType and whose name is
+// ScopeName: of two clauses, or of the one clause of `for{..}`, whose body DesugarBraceIterationForm makes. False if not
+// handled.
+static bool AnalyzeAnyIterated(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, VerseInc::EAstNodeType NodeType, const char* ScopeName, const FExprCtx& ExprCtx,
+	int32& OutNode)
+{
+	if (Analysis.bFormsNotImplemented)
+	{
+		// As LSA:17536-17543, of an iteration in a type of a declaration and in the body of a function with no return type:
+		// the error has the macro call, and no local under it is made
+		if (!SetLocalsNotMade(Analysis, MacroCall))
+		{
+			return false;
+		}
+		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented,
+			uLang::CUTF8String("Support for macro '%s' in this context is not yet implemented.", ScopeName));
+		const int32 MacroCallNode = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::MacroCall, GetSourceId(Analysis, MacroCall), true, TQueryHandle<FType>());
+		OutNode = Analysis.Tree.AddReplacingNode(VerseInc::EAstNodeType::Error_, TQueryHandle<FType>(), MacroCallNode);
+		return true;
+	}
+
+	const bool bBraceForm = MacroCall.Clauses().Num() == 1;
+	if (bBraceForm && !AreGeneratedNamesKnown(Analysis, Analysis.CurrentScope))
+	{
+		// TODO: the names GenerateUniqueName makes (LSA:23718-23731) in a scope that is no control scope and not that of the
+		// function whose body the root is: the scope's count of them is not known from the root alone
+		return false;
+	}
+
+	// TODO: ErrSemantic_Unimplemented of a `for` directly in the body of a function with no return type (LSA:17536-17543),
+	// which is not analyzed
 
 	// Analyze the of clause
 	const VerseInc::CExprMacroCall::CClause& OfClause = MacroCall.Clauses()[0];
 	if (OfClause.Exprs().Num() == 0)
 	{
 		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_MalformedMacro,
-			"The macro 'for' cannot have zero arguments - it expects iterator mapping such as for(Value:Iterable).");
+			uLang::CUTF8String("The macro '%s' cannot have zero arguments - it expects iterator mapping such as %s(Value:Iterable).", ScopeName, ScopeName));
 	}
 
 	// The filters are a code block in a scope of their own, which the body is in too.
@@ -1165,24 +1534,27 @@ static bool AnalyzeAnyIterated(FExpressionAnalysis& Analysis, const VerseInc::CE
 	}
 	TGuardValue<int32> CurrentScopeGuard(Analysis.CurrentScope, FilterScope);
 	int32 Children[2] = {-1, -1};
-	if (!AnalyzeFilterBlock(Analysis, MacroCall, ExprCtx.WithDecides().WithResultIsIgnored(), !bMakeTuple, Children[0]))
+	if (!AnalyzeFilterBlock(Analysis, ScopeName, MacroCall, ExprCtx.WithDecides().WithResultIsIgnored(), !bMakeTuple, Children[0]))
 	{
 		return false;
 	}
 
-	// Analyze body. Propagate the required type into the body subexpression.
-	const TQueryHandle<FType> RequiredBodyType = GetArrayElementType(Analysis, ExprCtx.RequiredType);
+	// Analyze body. Propagate the required type into the body subexpression: of a `for` the element type of the array that
+	// is required, of a `first` what is required.
+	const bool bFor = NodeType == VerseInc::EAstNodeType::Flow_Iteration;
+	const TQueryHandle<FType> RequiredBodyType = bFor ? GetArrayElementType(Analysis, ExprCtx.RequiredType) : ExprCtx.RequiredType;
 
 	// Analyze the body clause as a code block with the iteration variable: it is mapped as the macro call is
 	const FExprCtx BodyExprContext = ExprCtx.ResultContext == EResultContext::ResultIsIgnored ? ExprCtx.WithResultIsIgnored() : ExprCtx.WithResultIsUsed(RequiredBodyType);
-	if (!AnalyzeMacroClauseAsCodeBlock(Analysis, MacroCall, BodyExprContext, Children[1], 1))
+	if (!(bBraceForm ? AnalyzeBraceIterationBody(Analysis, MacroCall, BodyExprContext, Children[1]) : AnalyzeMacroClauseAsCodeBlock(Analysis, MacroCall, BodyExprContext, Children[1], 1)))
 	{
 		return false;
 	}
 
-	// The result is an array of the element type: the type of the body, the unknown type of one that is an error. The
-	// CExprIteration takes the place of the macro call, with its mapping.
-	OutNode = Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Flow_Iteration, Source, true, GetIterationResultType(Analysis, Analysis.Tree.Nodes[Children[1]].ResultType), MakeArrayView(Children));
+	// The result of a `for` is an array of the element type: the type of the body, the unknown type of one that is an error.
+	// That of a `first` is the type of the body. The CExprIteration takes the place of the macro call, with its mapping.
+	const TQueryHandle<FType>& BodyType = Analysis.Tree.Nodes[Children[1]].ResultType;
+	OutNode = Analysis.Tree.AddAnalyzedNode(NodeType, Source, true, bFor ? GetIterationResultType(Analysis, BodyType) : BodyType, MakeArrayView(Children));
 	return true;
 }
 
@@ -1197,23 +1569,62 @@ bool AnalyzeMacroCall_For(FExpressionAnalysis& Analysis, const VerseInc::CExprMa
 		return true;
 	}
 
-	// Desugar m1 form: for{exprs} -> for(exprs){bodyExpr}
-	if (MacroCall.Clauses().Num() == 1)
+	// Desugar m1 form: for{exprs} -> for(exprs){bodyExpr}. The body is made where it is analyzed (AnalyzeBraceIterationBody).
+	if (MacroCall.Clauses().Num() == 1 && MacroCall.Clauses()[0].Exprs().Num() == 0)
 	{
-		if (MacroCall.Clauses()[0].Exprs().Num() == 0)
-		{
-			ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag, "Empty clause, must be at least one expression in for{...}.");
-			OutNode = AddError(Analysis, MacroCall);
-			return true;
-		}
-
-		// TODO: `for{..}` with expressions, which the legacy analyzer rewrites into the form of two clauses, the value of each
-		// expression or of the last bound to a name it makes (DesugarBraceIterationForm, LSA:18641-18688)
-		return false;
+		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag, "Empty clause, must be at least one expression in for{...}.");
+		OutNode = AddError(Analysis, MacroCall);
+		return true;
 	}
 
-	// As _Context._Loop, which `rush` and `branch` read: with them. A `break` under a `for` reads what is around the `for`.
-	return AnalyzeAnyIterated(Analysis, MacroCall, ExprCtx, OutNode);
+	// As _Context._Loop, which `rush` and `branch` read. A `break` under a `for` reads what is around the `for`.
+	TGuardValue<bool> LoopGuard(Analysis.bInLoop, true);
+	return AnalyzeAnyIterated(Analysis, MacroCall, VerseInc::EAstNodeType::Flow_Iteration, "for", ExprCtx, OutNode);
+}
+
+// The word AnalyzeMacroCall_First takes by name
+struct FControlFlowWords
+{
+	// As _InnateMacros._first
+	uLang::CUTF8String FirstMacro;
+};
+NESS_REFLECT_STRUCT(, FControlFlowWords, void, FirstMacro);
+
+void AddControlFlowAnalysis(FQueryRegistration& Registration)
+{
+	FControlFlowWords Words;
+	Words.FirstMacro = uLang::CUTF8String(VerseLegacy::GetReservedSymbol(VerseLegacy::EReservedSymbol::First));
+	Registration.AddData(MoveTemp(Words));
+}
+
+const uLang::CUTF8String& GetFirstMacroWord(IQueryContext& Context)
+{
+	return Context.GetQueryData<FControlFlowWords>()->FirstMacro;
+}
+
+bool AnalyzeMacroCall_First(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, const FExprCtx& ExprCtx, int32& OutNode)
+{
+	// Verify that macro is of the form 'first{}', 'first(){}' or 'first() do {}'
+	VerseLegacy::EDiagnostic Glitch{};
+	if (!VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1m2, VerseInc::EMacroClauseTag::Do | VerseInc::EMacroClauseTag::None, Glitch))
+	{
+		ReportGlitch(Analysis.Glitches, MacroCall, Glitch, Glitch == VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag ? "Unexpected clause tag for macro." : "");
+		OutNode = AddError(Analysis, MacroCall);
+		return true;
+	}
+
+	// Desugar m1 form: first{exprs} -> first(exprs){bodyExpr}. The body is made where it is analyzed (AnalyzeBraceIterationBody).
+	if (MacroCall.Clauses().Num() == 1 && MacroCall.Clauses()[0].Exprs().Num() == 0)
+	{
+		ReportGlitch(Analysis.Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag, "Empty clause, must be at least one expression in first{...}.");
+		OutNode = AddError(Analysis, MacroCall);
+		return true;
+	}
+
+	// The CExprFirst has what the macro requires
+	TGuardValue<bool> LoopGuard(Analysis.bInLoop, true);
+	return AnalyzeAnyIterated(Analysis, MacroCall, VerseInc::EAstNodeType::Flow_First, "first", ExprCtx, OutNode)
+		&& RequireEffects(Analysis, OutNode, FEffectSet(EVerseEffect::Decides), ExprCtx.AllowedEffects, "first");
 }
 
 // As ValidateBreakContext (LSA:11908-11964): produce an error message for a break that is in an invalid context
@@ -1272,13 +1683,6 @@ bool AnalyzeBreak(FExpressionAnalysis& Analysis, const VerseInc::CExprBreak& Bre
 		return true;
 	}
 
-	if (Break.HasAttributes())
-	{
-		// TODO: the attributes of a `break`, `ignore_unreachable` among them, which the reachability reads (LSA:11989-11996,
-		// 509-514): with attributes on expressions
-		return false;
-	}
-
 	ValidateBreakContext(Analysis, Break);
 
 	bool bDecidesIsAllowed = false;
@@ -1296,7 +1700,9 @@ bool AnalyzeBreak(FExpressionAnalysis& Analysis, const VerseInc::CExprBreak& Bre
 	// As CExprBreak::GetResultType (LegacyExpression.cpp): `false`.
 	OutNode = Analysis.Tree.AddBreak(GetSourceId(Analysis, Break), IsMapped(Break), TQueryHandle<FType>(Analysis.Context.Execute(GlobalTypeQuery, ETypeKind::False)),
 		FAnalyzedBreak{Analysis.Breakable.bSet, Analysis.Breakable.Source});
-	return true;
+
+	// Analyze the attributes on the break expression
+	return AnalyzeExpressionAttributes(Analysis, Break, OutNode);
 }
 
 // As SReachabilityAnalysisVisitor (LSA:285-335)
@@ -1413,6 +1819,7 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 		return true;
 	}
 	case VerseInc::EAstNodeType::Flow_Iteration:
+	case VerseInc::EAstNodeType::Flow_First:
 	{
 		// A skip in an iteration may skip what follows it, from the upload version that analyzes skips from `for` on
 		FReachabilityAnalysisVisitor ChildVisitor = Visitor;
@@ -1426,11 +1833,10 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 		}
 		return true;
 	}
-	case VerseInc::EAstNodeType::Flow_First:
 	case VerseInc::EAstNodeType::Concurrent_SyncIterated:
 	case VerseInc::EAstNodeType::Concurrent_RushIterated:
 	case VerseInc::EAstNodeType::Concurrent_RaceIterated:
-		// TODO: as `for` (LSA:387-400): with `first` and the iterated `sync`, `rush` and `race`
+		// TODO: as `for` (LSA:387-400): with the iterated `sync`, `rush` and `race`
 		return false;
 	case VerseInc::EAstNodeType::Flow_Defer:
 	{
@@ -1443,8 +1849,12 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 	}
 	case VerseInc::EAstNodeType::Concurrent_Branch:
 	case VerseInc::EAstNodeType::Concurrent_Spawn:
-		// TODO: as `defer` (LSA:401-413): with `branch` and `spawn`
-		return false;
+	{
+		// As `defer`: branch and spawn should not have jumps that skip outside them
+		FReachabilityAnalysisVisitor ChildVisitor = Visitor;
+		ChildVisitor.DominatingSkips = FConditionalSkipFlags{ESkipFlags::None, ESkipFlags::None};
+		return VisitChildren(ChildVisitor, Node);
+	}
 	case VerseInc::EAstNodeType::Flow_Loop:
 	{
 		// A break in a loop doesn't dominate expressions dominated by the loop, but a return does
@@ -1477,18 +1887,62 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 		return true;
 	}
 	case VerseInc::EAstNodeType::Concurrent_Sync:
+	{
+		// sync has independent subexpressions that dominate the subsequent expressions, meaning that they will all be
+		// evaluated before the subsequent expressions are evaluated
+		FConditionalSkipFlags EarlyExits{ESkipFlags::None, ESkipFlags::None};
+		for (const int32 Subexpression : Tree.GetChildren(Node))
+		{
+			FReachabilityAnalysisVisitor SubexpressionVisitor = Visitor;
+			if (!Visit(SubexpressionVisitor, Subexpression))
+			{
+				return false;
+			}
+			EarlyExits.Unconditional |= SubexpressionVisitor.DominatingSkips.Unconditional;
+			EarlyExits.Conditional |= SubexpressionVisitor.DominatingSkips.Conditional;
+		}
+		Visitor.DominatingSkips.Unconditional |= EarlyExits.Unconditional;
+		Visitor.DominatingSkips.Conditional |= EarlyExits.Conditional;
+		return true;
+	}
 	case VerseInc::EAstNodeType::Concurrent_Rush:
 	case VerseInc::EAstNodeType::Concurrent_Race:
-		// TODO: the skips of the independent subexpressions of `sync`, `rush` and `race` (LSA:438-479): with them
-		return false;
+	{
+		// rush and race have independent subexpressions that don't dominate the subsequent expressions, meaning that they
+		// might not be evaluated before the subsequent expressions are evaluated
+		FConditionalSkipFlags AllSubexpressionSkips{ESkipFlags::All, ESkipFlags::All};
+		FConditionalSkipFlags AnySubexpressionSkips{ESkipFlags::None, ESkipFlags::None};
+		for (const int32 Subexpression : Tree.GetChildren(Node))
+		{
+			FReachabilityAnalysisVisitor SubexpressionVisitor = Visitor;
+			if (!Visit(SubexpressionVisitor, Subexpression))
+			{
+				return false;
+			}
+			AllSubexpressionSkips.Unconditional &= SubexpressionVisitor.DominatingSkips.Unconditional;
+			AllSubexpressionSkips.Conditional &= SubexpressionVisitor.DominatingSkips.Conditional;
+			AnySubexpressionSkips.Unconditional |= SubexpressionVisitor.DominatingSkips.Unconditional;
+			AnySubexpressionSkips.Conditional |= SubexpressionVisitor.DominatingSkips.Conditional;
+		}
+
+		// Propagate skips from some subexpressions as conditional skips
+		Visitor.DominatingSkips.Conditional |= AnySubexpressionSkips.Conditional;
+		Visitor.DominatingSkips.Conditional |= AnySubexpressionSkips.Unconditional;
+
+		// Propagate unconditional skips from *all* subexpressions as unconditional skips
+		Visitor.DominatingSkips.Unconditional |= AllSubexpressionSkips.Unconditional;
+		return true;
+	}
 	case VerseInc::EAstNodeType::Flow_CodeBlock:
 		// Recurse on the code block's children. Don't produce an error that the code block is unreachable if one of the
 		// children is a skipping jump.
 		return VisitChildren(Visitor, Node);
 	case VerseInc::EAstNodeType::Flow_Let:
+		// As a code block
+		return VisitChildren(Visitor, Node);
 	case VerseInc::EAstNodeType::Flow_ProfileBlock:
-		// TODO: as a code block (LSA:481-489): with `let` and `profile`
-		return false;
+		// As a code block
+		return VisitChildren(Visitor, Node);
 	case VerseInc::EAstNodeType::Flow_Return:
 	case VerseInc::EAstNodeType::Flow_Break:
 	{
@@ -1502,14 +1956,22 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 		ProduceWarningIfUnreachable(Visitor);
 
 		// Record the return/break as dominating the subsequent expressions.
-		// One with the ignore_unreachable attribute, which suppresses what follows it, is in no tree (AnalyzeReturn, AnalyzeBreak).
 		const ESkipFlags Skip = Tree.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Flow_Break ? ESkipFlags::Break : ESkipFlags::Return;
 		Visitor.DominatingSkips.Unconditional |= Skip;
 		Visitor.DominatingSkips.Conditional |= Skip;
+
+		// If the return/break has the ignore_unreachable attribute, suppress reachability errors following it
+		if (Tree.HasAttributes(Node) && Tree.HasAttributeClass(Node, FindIgnoreUnreachableClass(*Visitor.Analysis.Context.Execute(BuiltInTableQuery).Get())))
+		{
+			Visitor.DominatingSkips.Unconditional |= ESkipFlags::Suppressed;
+			Visitor.DominatingSkips.Conditional |= ESkipFlags::Suppressed;
+		}
 		return true;
 	}
-	case VerseInc::EAstNodeType::Definition_Class:
 	case VerseInc::EAstNodeType::Definition_Function:
+		// Don't recurse into nested function definitions
+		return true;
+	case VerseInc::EAstNodeType::Definition_Class:
 		// TODO: a node the reachability does not go into (LSA:517-520): with the definitions in a body
 		return false;
 	case VerseInc::EAstNodeType::Ir_AllOne:
@@ -1527,6 +1989,12 @@ static bool Visit(FReachabilityAnalysisVisitor& Visitor, int32 Node)
 		// No tree has one (LSA:522-541)
 		checkNoEntry();
 		return false;
+	case VerseInc::EAstNodeType::Concurrent_Upon:
+	case VerseInc::EAstNodeType::Concurrent_When:
+		// As the default, of a node the legacy visitor finds no child of (CExprBinaryAwaitOp has no VisitChildren): what is
+		// under an `upon` or a `when` is not visited
+		ProduceWarningIfUnreachable(Visitor);
+		return true;
 	default:
 		// Every other node, as the cases of the default (LSA:543-630). Recurse on the node's children.
 		if (!VisitChildren(Visitor, Node))

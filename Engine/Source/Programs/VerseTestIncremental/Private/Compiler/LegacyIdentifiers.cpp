@@ -18,9 +18,11 @@
 #include "Compiler/Legacy/Semantics/ScopedAccessLevelType.h"
 #include "Compiler/Legacy/Semantics/SemanticClass.h"
 #include "Compiler/Legacy/Semantics/SemanticEnumeration.h"
+#include "Compiler/Legacy/Semantics/SemanticUnion.h"
 #include "Compiler/Legacy/Semantics/SemanticFunction.h"
 #include "Compiler/Legacy/Semantics/SemanticProgram.h"
 #include "Compiler/Legacy/Semantics/SemanticScope.h"
+#include "Compiler/Legacy/Semantics/SemanticTypes.h"
 #include "Compiler/Legacy/Semantics/SemanticUnion.h"
 #include "Compiler/Legacy/Semantics/TypeAlias.h"
 #include "Compiler/Legacy/Semantics/TypeVariable.h"
@@ -80,7 +82,7 @@ bool IsDefinitionNode(VerseLegacy::EAstNodeType NodeType)
 }
 
 // The Vst node of the name that defines Definition: its node is the macro of a class, enumeration, `module{}` or `scoped{}`,
-// and the definition of a module alias. Null of a module, which has parts and no one place, and of what the compiler defines.
+// the definition of a module alias, and the variant of a union. Null of a module, which has parts and no one place, and of what the compiler defines.
 const Vst::Node* FindDefinedNameVst(const VerseLegacy::CDefinition& Definition)
 {
 	if (Definition.GetKind() == VerseLegacy::CDefinition::EKind::Module)
@@ -102,12 +104,30 @@ const Vst::Node* FindDefinedNameVst(const VerseLegacy::CDefinition& Definition)
 	}
 	if (IsDefinitionNode(AstNode->GetNodeType()))
 	{
-		const VerseLegacy::CExpressionBase* Name = GetDefinedName(static_cast<const VerseLegacy::CExprDefinition&>(*AstNode).Element().Get());
+		const VerseLegacy::CExprDefinition& DefinitionNode = static_cast<const VerseLegacy::CExprDefinition&>(*AstNode);
+		if (!DefinitionNode.Element() && DefinitionNode.ValueDomain())
+		{
+			// A binding of the pattern of an arm of a `case`, `u.A(Name : type)`, whose definition is made with its type and
+			// no name: the left side of what the type is the right side of, the nearest `:` around where the type is mapped
+			const Vst::Node* TypeSpecNode = DefinitionNode.ValueDomain()->GetMappedVstNode();
+			while (TypeSpecNode != nullptr && !TypeSpecNode->IsA<Vst::TypeSpec>())
+			{
+				TypeSpecNode = TypeSpecNode->GetParent();
+			}
+			return TypeSpecNode != nullptr && TypeSpecNode->IsA<Vst::TypeSpec>() && TypeSpecNode->As<Vst::TypeSpec>().HasLhs() ? TypeSpecNode->As<Vst::TypeSpec>().GetLhs().Get() : nullptr;
+		}
+		const VerseLegacy::CExpressionBase* Name = GetDefinedName(DefinitionNode.Element().Get());
 		return Name != nullptr ? Name->GetMappedVstNode() : nullptr;
 	}
 	if (AstNode->GetNodeType() == VerseLegacy::EAstNodeType::Literal_Enum)
 	{
 		return AstNode->GetMappedVstNode();
+	}
+	if (AstNode->GetNodeType() == VerseLegacy::EAstNodeType::Definition_UnionVariant)
+	{
+		// The name of a variant, `Name : type`
+		const Vst::Node* VariantNode = AstNode->GetMappedVstNode();
+		return VariantNode != nullptr && VariantNode->IsA<Vst::TypeSpec>() && VariantNode->As<Vst::TypeSpec>().HasLhs() ? VariantNode->As<Vst::TypeSpec>().GetLhs().Get() : nullptr;
 	}
 
 	// The left side of the definition the macro is the value of, which is in a clause
@@ -160,7 +180,8 @@ struct FLegacyIdentifierWalk
 
 	FMacroWords MacroWords = MakeMacroWords();
 
-	// The definition an identifier's final node means, as QualifierOf reads it, and `_Enumerator` of an enumerator
+	// The definition an identifier's final node means, as QualifierOf reads it, `_Enumerator` of an enumerator and `_Variant`
+	// of a variant of a union
 	const VerseLegacy::CDefinition* GetDefinition(const VerseLegacy::CExpressionBase& Node) const
 	{
 		switch (Node.GetNodeType())
@@ -175,6 +196,7 @@ struct FLegacyIdentifierWalk
 		case VerseLegacy::EAstNodeType::Identifier_Data: return &static_cast<const VerseLegacy::CExprIdentifierData&>(Node)._DataDefinition;
 		case VerseLegacy::EAstNodeType::Identifier_TypeVariable: return &static_cast<const VerseLegacy::CExprIdentifierTypeVariable&>(Node)._TypeVariable;
 		case VerseLegacy::EAstNodeType::Literal_Enum: return static_cast<const VerseLegacy::CExprEnumLiteral&>(Node)._Enumerator;
+		case VerseLegacy::EAstNodeType::Literal_UnionVariant: return static_cast<const VerseLegacy::CExprUnionLiteral&>(Node)._Variant;
 		case VerseLegacy::EAstNodeType::Definition_Data: return &*static_cast<const VerseLegacy::CExprDataDefinition&>(Node)._DataMember;
 		default: return nullptr;
 		}
@@ -195,6 +217,7 @@ struct FLegacyIdentifierWalk
 		case VerseLegacy::EAstNodeType::Identifier_Data: return "DataDefinition";
 		case VerseLegacy::EAstNodeType::Identifier_TypeVariable: return "TypeVariable";
 		case VerseLegacy::EAstNodeType::Literal_Enum: return "Enumerator";
+		case VerseLegacy::EAstNodeType::Literal_UnionVariant: return "Variant";
 		case VerseLegacy::EAstNodeType::Definition_Data: return "DataMember";
 		default: return "Definition";
 		}
@@ -317,6 +340,12 @@ struct FLegacyIdentifierWalk
 		case VerseLegacy::EAstNodeType::Literal_Logic:
 			Text.AppendFormat(" Value %s", static_cast<const VerseLegacy::CExprLogic&>(Node)._Value ? "true" : "false");
 			break;
+		case VerseLegacy::EAstNodeType::Invoke_ArchetypeInstantiation:
+			if (static_cast<const VerseLegacy::CExprArchetypeInstantiation&>(Node)._bIsDynamicConcreteType)
+			{
+				Text.Append(" bIsDynamicConcreteType");
+			}
+			break;
 		case VerseLegacy::EAstNodeType::Literal_Char:
 			Text.AppendFormat(" CodePoint %u", static_cast<const VerseLegacy::CExprChar&>(Node)._CodePoint);
 			break;
@@ -338,6 +367,9 @@ struct FLegacyIdentifierWalk
 			Text.Append(InvokeType._bIsFallible ? " bIsFallible true" : " bIsFallible false");
 			break;
 		}
+		case VerseLegacy::EAstNodeType::Invoke_TupleElement:
+			Text.AppendFormat(" ElemIdx %lld", static_cast<long long>(static_cast<const VerseLegacy::CExprTupleElement&>(Node)._ElemIdx));
+			break;
 		case VerseLegacy::EAstNodeType::Invoke_Invocation:
 		case VerseLegacy::EAstNodeType::Invoke_UnaryArithmetic:
 		case VerseLegacy::EAstNodeType::Invoke_QueryValue:
@@ -548,11 +580,34 @@ struct FLegacyIdentifierWalk
 		return VstNode != nullptr && VstNode->IsA<Vst::TypeSpec>() && VstNode->GetChildCount() > 0 ? VstNode->As<Vst::TypeSpec>().GetRhs().Get() : nullptr;
 	}
 
+	// The nodes under Node, an analyzed node, in their order: what VisitChildren visits, and of a CExprUpon or a CExprWhen,
+	// of which it visits nothing, the expressions of the first clause and then those of the second
+	template <typename FunctionType>
+	static void VisitAnalyzedChildren(const VerseLegacy::CAstNode& Node, FunctionType&& Function)
+	{
+		Node.VisitChildrenLambda([&Function](const VerseLegacy::SAstVisitor&, const VerseLegacy::CAstNode& Child)
+		{
+			Function(Child);
+		});
+		if (Node.GetNodeType() == VerseLegacy::EAstNodeType::Concurrent_Upon || Node.GetNodeType() == VerseLegacy::EAstNodeType::Concurrent_When)
+		{
+			const VerseLegacy::CExprBinaryAwaitOp& BinaryAwait = static_cast<const VerseLegacy::CExprBinaryAwaitOp&>(Node);
+			for (const uLang::TSRef<VerseLegacy::CExpressionBase>& DomainExpr : BinaryAwait.GetDomainExprs())
+			{
+				Function(*DomainExpr);
+			}
+			for (const uLang::TSRef<VerseLegacy::CExpressionBase>& RangeExpr : BinaryAwait.GetRangeExprs())
+			{
+				Function(*RangeExpr);
+			}
+		}
+	}
+
 	// The Vst node Node is mapped to, or that of the first node under it that is mapped to one. Null if none is.
 	static const Vst::Node* GetFirstMappedVstNode(const VerseLegacy::CAstNode& Node)
 	{
 		const Vst::Node* VstNode = Node.GetMappedVstNode();
-		Node.VisitChildrenLambda([&VstNode](const VerseLegacy::SAstVisitor&, const VerseLegacy::CAstNode& Child)
+		VisitAnalyzedChildren(Node, [&VstNode](const VerseLegacy::CAstNode& Child)
 		{
 			VstNode = VstNode != nullptr ? VstNode : GetFirstMappedVstNode(Child);
 		});
@@ -582,7 +637,19 @@ struct FLegacyIdentifierWalk
 
 		// The Vst node of the line the node is in
 		const Vst::Node* Place;
+
+		// At or under the value domain of a data definition
+		bool bValueDomain = false;
 	};
+
+	// Whether ValueDomain, the analyzed value domain of a data definition, evaluates to a type: its type is a type of types.
+	// One that does not, as a function, a number or an error, is listed as a value.
+	bool IsTypeValueDomain(const VerseLegacy::CAstNode& ValueDomain) const
+	{
+		const VerseLegacy::CExpressionBase* Expression = ValueDomain.AsExpression();
+		const VerseLegacy::CTypeBase* Type = Expression != nullptr ? Expression->GetResultType(*Program) : nullptr;
+		return Type != nullptr && Type->GetNormalType().IsA<VerseLegacy::CTypeType>();
+	}
 
 	// Whether Node is a macro call the analyzer took the name or an expression of a clause of, for the node it made of it,
 	// and that a node of the tree still has: its children are not visited
@@ -612,12 +679,13 @@ struct FLegacyIdentifierWalk
 
 	// Node and the nodes under it in pre-order, each with its own Vst node as its place, or that of the first node under it
 	// that has one. Returns Node's place. Not the value domain of a definition, which is in type position: OutTypes has it,
-	// unless the definition is an error, which leaves the value domain as the desugarer made it. What an iteration goes over
-	// is a value. Filters: the code block of the filters of an iteration, where Node is it or a filter of it.
+	// unless the definition is an error, which leaves the value domain as the desugarer made it, or it is that of a data
+	// definition and evaluates to no type (IsTypeValueDomain), which is listed. What an iteration goes over is a value.
+	// Filters: the code block of the filters of an iteration, where Node is it or a filter of it.
 	const Vst::Node* ListValueNodes(const VerseLegacy::CAstNode& Node, int32 Depth, TArray<FValueNode>& OutNodes, TArray<const VerseLegacy::CAstNode*>& OutTypes,
-		const VerseLegacy::CAstNode* Filters = nullptr) const
+		const VerseLegacy::CAstNode* Filters = nullptr, bool bValueDomain = false) const
 	{
-		const int32 Index = OutNodes.Add(FValueNode{&Node, Depth, Node.GetMappedVstNode()});
+		const int32 Index = OutNodes.Add(FValueNode{&Node, Depth, Node.GetMappedVstNode(), bValueDomain});
 		const Vst::Node* Place = OutNodes[Index].Place;
 		if (IsTakenMacroCall(Node))
 		{
@@ -627,11 +695,17 @@ struct FLegacyIdentifierWalk
 		const VerseLegacy::CExpressionBase* ValueDomain = !bGenerator && IsDefinitionNode(Node.GetNodeType()) ? static_cast<const VerseLegacy::CExprDefinition&>(Node).ValueDomain().Get() : nullptr;
 		const Vst::Node* ErrorValueDomainVst = GetErrorValueDomainVst(Node);
 		const VerseLegacy::CAstNode* NodeFilters = GetIterationFilters(Node);
-		Node.VisitChildrenLambda([this, Depth, ValueDomain, ErrorValueDomainVst, &Node, Filters, NodeFilters, &OutNodes, &OutTypes, &Place](const VerseLegacy::SAstVisitor&, const VerseLegacy::CAstNode& Child)
+		VisitAnalyzedChildren(Node, [this, Depth, ValueDomain, ErrorValueDomainVst, &Node, Filters, NodeFilters, bValueDomain, &OutNodes, &OutTypes, &Place](const VerseLegacy::CAstNode& Child)
 		{
 			if (&Child == ValueDomain)
 			{
-				OutTypes.Add(&Child);
+				if (Node.GetNodeType() != VerseLegacy::EAstNodeType::Definition_Data || IsTypeValueDomain(Child))
+				{
+					OutTypes.Add(&Child);
+					return;
+				}
+				const Vst::Node* ChildPlace = ListValueNodes(Child, Depth + 1, OutNodes, OutTypes, nullptr, true);
+				Place = Place != nullptr ? Place : ChildPlace;
 				return;
 			}
 			if (ErrorValueDomainVst != nullptr && IsAtOrUnder(GetFirstMappedVstNode(Child), ErrorValueDomainVst))
@@ -640,7 +714,7 @@ struct FLegacyIdentifierWalk
 				return;
 			}
 			const VerseLegacy::CAstNode* ChildFilters = &Child == NodeFilters ? NodeFilters : &Node == Filters ? Filters : nullptr;
-			const Vst::Node* ChildPlace = ListValueNodes(Child, Depth + 1, OutNodes, OutTypes, ChildFilters);
+			const Vst::Node* ChildPlace = ListValueNodes(Child, Depth + 1, OutNodes, OutTypes, ChildFilters, bValueDomain);
 			Place = Place != nullptr ? Place : ChildPlace;
 		});
 		OutNodes[Index].Place = Place;
@@ -680,6 +754,8 @@ struct FLegacyIdentifierWalk
 		TSet<int32> AnalyzedLines;
 		for (FValueNode& ValueNode : Nodes)
 		{
+			// The queries have a place of a value domain where their analysis kept its nodes
+			const bool bMayBeNoPlace = ValueNode.bValueDomain && ValueNode.Place != nullptr;
 			if (ValueNode.Place == nullptr)
 			{
 				ValueNode.Place = ValueNode.Depth > 0 ? PlaceAtDepth[ValueNode.Depth - 1] : DefinitionVst;
@@ -695,6 +771,7 @@ struct FLegacyIdentifierWalk
 
 			const bool bHasIdentifierLine = AddIdentifier(*Expression);
 			const int32 LineIndex = FindOrAddPlace(*ValueNode.Place, FirstLine);
+			(*Lines)[LineIndex].bMayBeNoUse |= bMayBeNoPlace;
 			uLang::CUTF8StringBuilder Chain;
 			Chain.Append((*Lines)[LineIndex].Resolution);
 			if (const int32* LastDepth = LastDepthOfLine.Find(LineIndex))
@@ -750,7 +827,8 @@ struct FLegacyIdentifierWalk
 		case VerseLegacy::EAstNodeType::MacroCall:
 			return !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Struct) && !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Class)
 				&& !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Interface) && !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Module)
-				&& !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Enum) && !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Scoped);
+				&& !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Enum) && !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Scoped)
+				&& !IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Union);
 		case VerseLegacy::EAstNodeType::Invoke_Invocation:
 		{
 			const VerseLegacy::CExpressionBase* Callee = static_cast<const VerseLegacy::CExprInvocation&>(Value).GetCallee().Get();
@@ -766,7 +844,7 @@ struct FLegacyIdentifierWalk
 			}
 			const uLang::CUTF8String& MacroName = VstNode->As<Vst::Macro>().GetName()->As<Vst::Identifier>().GetSourceText();
 			for (const VerseLegacy::EReservedSymbol Symbol : {VerseLegacy::EReservedSymbol::Struct, VerseLegacy::EReservedSymbol::Class, VerseLegacy::EReservedSymbol::Interface,
-					VerseLegacy::EReservedSymbol::Module, VerseLegacy::EReservedSymbol::Enum, VerseLegacy::EReservedSymbol::Scoped})
+					VerseLegacy::EReservedSymbol::Module, VerseLegacy::EReservedSymbol::Enum, VerseLegacy::EReservedSymbol::Scoped, VerseLegacy::EReservedSymbol::Union})
 			{
 				if (MacroName.ToStringView() == VerseLegacy::GetReservedSymbol(Symbol))
 				{
@@ -1315,8 +1393,8 @@ struct FLegacyIdentifierWalk
 			break;
 		}
 
-		// A type alias, or the body of a function with no return type
-		if (!bFunction)
+		// A type alias, a `union` the analyzer made no union of, or the body of a function with no return type
+		if (!bFunction || (Value.GetNodeType() == VerseLegacy::EAstNodeType::MacroCall && IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Union)))
 		{
 			VisitType(Value);
 		}
@@ -1369,6 +1447,112 @@ struct FLegacyIdentifierWalk
 		}
 	}
 
+	// The definitions written in the types of Definition, a member of a module, that are members of the module too: a type
+	// alias and a type definition, each as a member. Its name is no use of a name where it is written (VisitInnerDefinition).
+	void VisitDefinitionsInTypes(const VerseLegacy::CExprDefinition& Definition)
+	{
+		const VerseLegacy::CExpressionBase* Element = Definition.Element().Get();
+		if (Element == nullptr || Element->GetNodeType() == VerseLegacy::EAstNodeType::Invoke_Invocation || Element->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Var
+			|| Element->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Live)
+		{
+			return;
+		}
+		if (Definition.ValueDomain())
+		{
+			VisitDefinitionsInType(*Definition.ValueDomain());
+		}
+		else if (Definition.Value())
+		{
+			const VerseLegacy::CExpressionBase& Value = *Definition.Value();
+			if (IsDefinitionNode(Value.GetNodeType()) && VerseLegacy::VerseFN::UploadedAtFNVersion::DisallowDefinitionAsTypeAliasValue(UploadedAtFNVersion))
+			{
+				// An error, and the definition is not analyzed
+				return;
+			}
+			if (Value.GetNodeType() == VerseLegacy::EAstNodeType::Definition_Class)
+			{
+				const VerseLegacy::CExprClassDefinition& ClassDefinition = static_cast<const VerseLegacy::CExprClassDefinition&>(Value);
+				if (ClassDefinition._Class.GetClassKind() != VerseLegacy::EClassKind::Struct)
+				{
+					for (const uLang::TSRef<VerseLegacy::CExpressionBase>& SuperType : ClassDefinition.SuperTypes())
+					{
+						VisitDefinitionsInType(*SuperType);
+					}
+				}
+				return;
+			}
+			if (Value.GetNodeType() == VerseLegacy::EAstNodeType::MacroCall && (IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Class) || IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Interface)))
+			{
+				// As the desugarer made it
+				const VerseLegacy::CExprMacroCall& MacroCall = static_cast<const VerseLegacy::CExprMacroCall&>(Value);
+				if (MacroCall.Clauses().Num() == 2)
+				{
+					for (const uLang::TSRef<VerseLegacy::CExpressionBase>& SuperType : MacroCall.Clauses()[0].Exprs())
+					{
+						VisitDefinitionsInType(*SuperType);
+					}
+				}
+				return;
+			}
+			VisitDefinitionsInType(Value);
+		}
+	}
+
+	void VisitDefinitionsInType(const VerseLegacy::CAstNode& Node)
+	{
+		const VerseLegacy::EAstNodeType NodeType = Node.GetNodeType();
+		if (NodeType == VerseLegacy::EAstNodeType::MacroCall || NodeType == VerseLegacy::EAstNodeType::Literal_Type || NodeType == VerseLegacy::EAstNodeType::Definition_Class
+			|| NodeType == VerseLegacy::EAstNodeType::Definition_Enum || NodeType == VerseLegacy::EAstNodeType::Definition_Union || NodeType == VerseLegacy::EAstNodeType::Definition_Module
+			|| NodeType == VerseLegacy::EAstNodeType::Definition_ScopedAccessLevel || NodeType == VerseLegacy::EAstNodeType::Flow_CodeBlock)
+		{
+			// A scope of its own, or a value. Data that is the name of a macro is a member too: its value, as the value
+			// of a member; what is in its type is with the macro (VisitType).
+			const VerseLegacy::EAstNodeType NameType = NodeType == VerseLegacy::EAstNodeType::MacroCall ? static_cast<const VerseLegacy::CExprMacroCall&>(Node).Name()->GetNodeType() : NodeType;
+			if (NameType == VerseLegacy::EAstNodeType::Definition_Data || NameType == VerseLegacy::EAstNodeType::Definition)
+			{
+				// Before the analysis: a definition with a plain name and a value domain
+				const VerseLegacy::CExprDefinition& MacroName = static_cast<const VerseLegacy::CExprDefinition&>(*static_cast<const VerseLegacy::CExprMacroCall&>(Node).Name());
+				const VerseLegacy::CExpressionBase* Element = MacroName.Element().Get();
+				const bool bPlainName = Element != nullptr && Element->GetNodeType() == VerseLegacy::EAstNodeType::Identifier_Unresolved
+					&& !static_cast<const VerseLegacy::CExprIdentifierUnresolved&>(*Element).Context() && !static_cast<const VerseLegacy::CExprIdentifierUnresolved&>(*Element).Qualifier();
+				if (MacroName.ValueDomain() && (NameType == VerseLegacy::EAstNodeType::Definition_Data || bPlainName))
+				{
+					VisitDefinitionSpecifiers(MacroName, MacroName.Element().Get(), MacroName.Value().Get());
+					if (MacroName.Value())
+					{
+						VisitDataValue(*MacroName.Value(), MacroName.GetMappedVstNode());
+					}
+					VisitDefinitionsInType(*MacroName.ValueDomain());
+				}
+			}
+			return;
+		}
+		if (IsDefinitionNode(NodeType))
+		{
+			const VerseLegacy::CExprDefinition& Definition = static_cast<const VerseLegacy::CExprDefinition&>(Node);
+			if (!Definition.ValueDomain() && Definition.Value())
+			{
+				// As the desugarer made it, a type is a macro call
+				const VerseLegacy::CExpressionBase& Value = *Definition.Value();
+				const VerseLegacy::EAstNodeType ValueType = Value.GetNodeType();
+				const bool bTypeMacro = ValueType == VerseLegacy::EAstNodeType::MacroCall
+					&& (IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Class) || IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Interface) || IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Struct)
+						|| IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Enum) || IsMacroNamed(Value, VerseLegacy::EReservedSymbol::Union));
+				if (NodeType == VerseLegacy::EAstNodeType::Definition_TypeAlias
+					|| (NodeType == VerseLegacy::EAstNodeType::Definition && (bTypeMacro || (ValueType != VerseLegacy::EAstNodeType::MacroCall && ValueType != VerseLegacy::EAstNodeType::Definition_Module))))
+				{
+					VisitDefinition(Definition);
+				}
+			}
+			VisitDefinitionsInTypes(Definition);
+			return;
+		}
+		Node.VisitChildrenLambda([this](const VerseLegacy::SAstVisitor&, const VerseLegacy::CAstNode& Child)
+		{
+			VisitDefinitionsInType(Child);
+		});
+	}
+
 	// A top-level member of a snippet, or a member of a `module{}`
 	void VisitMember(const VerseLegacy::CExpressionBase& Member)
 	{
@@ -1399,6 +1583,7 @@ struct FLegacyIdentifierWalk
 		else if (IsDefinitionNode(NodeType))
 		{
 			VisitDefinition(static_cast<const VerseLegacy::CExprDefinition&>(Member));
+			VisitDefinitionsInTypes(static_cast<const VerseLegacy::CExprDefinition&>(Member));
 		}
 	}
 

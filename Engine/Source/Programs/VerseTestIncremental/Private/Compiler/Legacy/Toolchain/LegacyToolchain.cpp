@@ -99,13 +99,20 @@ namespace Private_ToolchainImpl
     {
         using namespace VerseLegacy::Verse::Vst;
 
+        // A filtered macro is removed, or replaced by any number of the expressions in its clause, so only filter the
+        // macros in a list of expressions. Elsewhere, e.g. the operand of `w/verse_vm_only{}`, the parent needs exactly
+        // one child, and the macro is left to be reported as an unknown identifier.
+        const bool bIsExpressionList =
+            Vst->IsA<Project>() || Vst->IsA<Package>() || Vst->IsA<Module>() || Vst->IsA<Snippet>()
+            || Vst->IsA<Clause>() || Vst->IsA<Parens>() || Vst->IsA<Commas>();
+
         for (int32_t TopLevelChildIndex = 0; TopLevelChildIndex < Vst->GetChildCount(); ++TopLevelChildIndex)
         {
             TNodeRef<Node> TopLevelNode = Vst->GetChildren()[TopLevelChildIndex];
 
             HackVerseVMFilterInternal(TopLevelNode, BuildContext);
 
-            if (TopLevelNode->IsA<Macro>())
+            if (bIsExpressionList && TopLevelNode->IsA<Macro>())
             {
                 Macro& MacroNode = TopLevelNode->As<Macro>();
 
@@ -281,6 +288,20 @@ void CToolchain::FillInVst(VerseLegacy::Verse::Vst::Project* VstProject, SBuildR
         VstPackage->_AdditionalScopedAccessPaths = PackageSettings._AdditionalScopedAccessPaths;
         VstPackage->_bEnableVNI = PackageSettings._bEnableVNI;
         VstPackage->_RootModuleScopes = PackageSettings._RootModuleScopes;
+        VstPackage->_AssetManifest = Package._Package->_AssetManifest;
+        VstPackage->_AssetManifestClassImports = Package._Package->_AssetManifestClassImports;
+        if (Package._Package->_AssetImportAsDependencies.IsSet())
+        {
+            VstPackage->_AssetImportAsDependencies.Emplace();
+            VstPackage->_AssetImportAsDependencies->Reserve(Package._Package->_AssetImportAsDependencies->Num());
+            for (const CSourcePackage::SImportAsPrefabDependencies& Prefab : *Package._Package->_AssetImportAsDependencies)
+            {
+                Verse::Vst::Package::SImportAsPrefabDependencies& DestPrefab = VstPackage->_AssetImportAsDependencies->Add_GetRef({});
+                DestPrefab._PrefabPath = Prefab._PrefabPath;
+                DestPrefab._InstancedClasses = Prefab._InstancedClasses;
+                DestPrefab._ReferencedClasses = Prefab._ReferencedClasses;
+            }
+        }
         if (VstPackage->_FilePath.IsFilled())
         {
             VstPackage->SetWhence(VerseLegacy::Verse::SLocus(0, 0, 0, 0)); // Set locus to beginning of package file

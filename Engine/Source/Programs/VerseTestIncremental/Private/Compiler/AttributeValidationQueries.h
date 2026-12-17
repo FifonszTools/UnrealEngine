@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/AstSerializer.h"
 #include "Compiler/AttributeArgumentQueries.h"
 #include "Compiler/DeclarationQueries.h"
@@ -12,6 +13,8 @@
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
+
+struct FDefinitionUse;
 
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
@@ -81,10 +84,49 @@ NESS_REFLECT_STRUCT(, FAttributeValidationResult, void, bNotHandled, WithArgumen
 // Not checked: the effects of a function, which are the attributes of its invocation, and the attributes of a super type.
 void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAttributeValidationResult> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
+// What the checks of the attributes of a `using` say
+struct FUsingAttributeValidation
+{
+	// As FDefinitionValidation has it
+	bool bNotHandled = false;
+
+	// As _AcknowledgedDeprecatedUsingNodes has the `using`: its `@deprecated` acknowledges the deprecated module it uses
+	bool bAcknowledgesDeprecated = false;
+};
+NESS_REFLECT_STRUCT(, FUsingAttributeValidation, void, bNotHandled, bAcknowledgesDeprecated);
+
 // The checks of the attributes of Using, a `using` of a module or snippet of Project: as AnalyzeUsingAttributes of the legacy
 // compiler, only `@deprecated` is allowed (3604), and attributes on the name of the macro are not (3604). Each attribute is
 // analyzed as one of a definition is, with the checks of its name's use. Its glitches are the metadata of its output.
 // It is a query of its own because it looks names up from the scope the `using` is in, which UsingQuery makes.
-// Not handled: an attribute whose class is not; a `@deprecated` alone in Epic's code on a `using` that uses a module, which
-// warns where the module is not deprecated (2309).
-void UsingAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using);
+// A `@deprecated` alone, in Epic's code, on a `using` that uses a module acknowledges that the module is deprecated, and
+// warns where it is not (2309).
+// Not handled: an attribute whose class is not, and a module whose attributes are not.
+void UsingAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FUsingAttributeValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using);
+
+// Where an attribute of a body is written
+enum class EBodyAttributeSource : uint8
+{
+	// On an expression, as a `return`
+	Expression,
+
+	// On the name of a local, on its definition and on its `var`
+	LocalName,
+	LocalDefinition,
+	LocalVar,
+
+	// On the name of a function written in a body
+	LocalFunctionName,
+
+	// On an identifier that means a function
+	FunctionIdentifier,
+};
+
+// The checks of the attributes of Attributed, written at Source in the body of Function, or in the value of the data
+// definition or in a `block` clause of the class Function is: each is analyzed as
+// AnalyzeAttributes of the legacy compiler analyzes one (LSA:11016-11067), with its names looked up from the scope of Use,
+// and validated as DeferredValidateAndPropagateAttributes validates one written there (LSA:11070-11459). Use: the use of a
+// name of an attribute, whose list has what is reported. OutAttributes: each as it is analyzed.
+// False if not handled. A query that calls it registers with AddTypeExpressionAnalysis.
+[[nodiscard]] bool ValidateBodyAttributes(const FDefinitionUse& Use, const TQueryHandle<FDefinition>& Function, const VerseInc::CExpressionBase& Attributed, EBodyAttributeSource Source,
+	TArray<FDefinitionAttribute>& OutAttributes);

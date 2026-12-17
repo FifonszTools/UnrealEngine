@@ -15,6 +15,9 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+struct FType;
+struct FTypeRelationContext;
+
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // What a member of a class, struct or interface overrides: as CDefinition::_OverriddenDefinition of the legacy compiler, which
@@ -121,6 +124,15 @@ NESS_REFLECT_STRUCT(, FOverrideCandidates, void, Candidates, Visible, bWalkNotHa
 // Not handled: as OverrideLinksQuery, but for the types.
 void OverrideCandidatesQuery(IQueryContext& Context, TOutputHandle<FOverrideCandidates> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class, uLang::CUTF8String Name);
 
+// Whether Member is a member of the class of a parametric type
+bool IsMemberOfParametricClass(const FDefinition& Member);
+
+// The type Inherited, a member of a parametric class that Class inherits as an instance, has as the definition
+// CClass::FindInstanceMember gives from Class: with the instance's arguments for the type variables. Class: the definition
+// of a class or an interface, or the function's of a parametric type. False if not handled: also a member of a class
+// that Class inherits as two instances.
+[[nodiscard]] bool GetInheritedInstanceMemberType(FTypeRelationContext& Relation, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& Inherited, TQueryHandle<FType>& OutType);
+
 // The candidate of Member, a definition of Project, in OutOverridden. None, with no query asked, of a definition that is no
 // member of a class and of a member whose name no class its class inherits from has.
 EOverrideCandidateKind GetOverrideCandidate(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Member, TQueryHandle<FDefinition>& OutOverridden);
@@ -136,7 +148,8 @@ bool GetAccessibilityRoot(IQueryContext& Context, const TQueryHandle<FDesugaredP
 // What each member of the name Name of Class overrides, Class the definition of a class, struct or interface of Project, or the
 // function's of a parametric type. As LinkFunctionOverride and LinkDataDefinitionOverride of the legacy compiler: of what the
 // class inherits of the name for its own package, with what a definition found before overrides dropped, the one the member
-// can access and whose type its own is a subtype of. The types are related for the class's own package.
+// can access and whose type its own is a subtype of. The types are related for the class's own package. A member of a
+// class the class inherits as an instance of a parametric class has its type with the instance's arguments.
 // What the class inherits of the name is OverrideCandidatesQuery's. What a definition of it hides is of that definition's
 // link, as the legacy compiler's, not of its candidate.
 // Its glitch list has what LinkFunctionOverride and LinkDataDefinitionOverride report of each member: a link that reports
@@ -148,8 +161,8 @@ bool GetAccessibilityRoot(IQueryContext& Context, const TQueryHandle<FDesugaredP
 // Not handled: a method with type variables; a method with a qualifier that has attributes, that is neither a name nor a
 // path, that has a name which means members of a class of which one may override another, that is the method's own name,
 // `(F:)F()`, or that names a parametric type,
-// and one in the class of a parametric type; a class in a ring of classes; a candidate that is a member of an instance of a
-// parametric class, or that the class inherits through one; a type, a level or a relation that is not handled; a member
+// and one in the class of a parametric type; a class in a ring of classes; a candidate that is a member of a parametric
+// class the class inherits as two instances with other arguments; a type, a level or a relation that is not handled; a member
 // that inherits a definition whose first definition by the links is not the one by the candidates, where the access test
 // of the two is not one answer (IsInheritedAccessibleFrom): a method that is linked with no `override` and has another
 // level than what it is linked to, and a definition whose link is an error.

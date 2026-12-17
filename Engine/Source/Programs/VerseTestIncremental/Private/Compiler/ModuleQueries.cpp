@@ -35,7 +35,8 @@
 // 7 - a part says whether it is an explicit definition
 // 8 - no module of a package whose Verse path is not valid
 // 9 - a module says whether the order of its `module{..}` parts is known: the table has none
-static constexpr uint32 GProjectModulesQueryVersion = 9;
+// 10 - a module has its root, and the modules of a package whose role gives a compat constraint root are under that root
+static constexpr uint32 GProjectModulesQueryVersion = 10;
 
 // 1 - initial version
 // 2 - a module has its project
@@ -47,7 +48,8 @@ static constexpr uint32 GProjectModulesQueryVersion = 9;
 // 8 - reports a `module{..}` definition that gives no part, a second explicit definition of a public user's module, and
 //     the first part whose `@available` is not the module's
 // 9 - says whether the order of the parts of `module{..}` definitions is known
-static constexpr uint32 GModulePartsQueryVersion = 9;
+// 10 - keyed by the root the module is under
+static constexpr uint32 GModulePartsQueryVersion = 10;
 
 // 1 - initial version
 static constexpr uint32 GBuiltInPackagesQueryVersion = 1;
@@ -85,16 +87,17 @@ static void RegisterModuleQueries(IQuerySession& Session)
 }
 static const FQueryRegistrar GModuleQueriesRegistrar(&RegisterModuleQueries);
 
-// Index of the first element whose Member is not less than Value. Algo::LowerBound is ambiguous on uLang types.
-template <typename TElement, typename TValue>
-static int32 LowerBound(const TArray<TElement>& Elements, const TValue& Value, TValue TElement::* Member)
+
+// Index of the first module that is not before the one of Root at Path, in the order of the table: by root, then by path
+static int32 LowerBoundModule(const TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
 {
 	int32 Begin = 0;
-	int32 End = Elements.Num();
+	int32 End = Modules.Num();
 	while (Begin < End)
 	{
 		const int32 Middle = (Begin + End) / 2;
-		if (Elements[Middle].*Member < Value)
+		const FModuleParts& Module = Modules[Middle];
+		if (Module.Root < Root || (Module.Root == Root && Module.Path < Path))
 		{
 			Begin = Middle + 1;
 		}
@@ -106,12 +109,19 @@ static int32 LowerBound(const TArray<TElement>& Elements, const TValue& Value, T
 	return Begin;
 }
 
-static FModuleParts& FindOrAddModule(TArray<FModuleParts>& Modules, const uLang::CUTF8String& Path)
+static const FModuleParts* FindModule(const TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
 {
-	const int32 Index = LowerBound(Modules, Path, &FModuleParts::Path);
-	if (!Modules.IsValidIndex(Index) || !(Modules[Index].Path == Path))
+	const int32 Index = LowerBoundModule(Modules, Root, Path);
+	return Modules.IsValidIndex(Index) && Modules[Index].Root == Root && Modules[Index].Path == Path ? &Modules[Index] : nullptr;
+}
+
+static FModuleParts& FindOrAddModule(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path)
+{
+	const int32 Index = LowerBoundModule(Modules, Root, Path);
+	if (!Modules.IsValidIndex(Index) || Modules[Index].Root != Root || !(Modules[Index].Path == Path))
 	{
 		Modules.InsertDefaulted(Index);
+		Modules[Index].Root = Root;
 		Modules[Index].Path = Path;
 	}
 	return Modules[Index];
@@ -132,9 +142,9 @@ static void AddSubmoduleName(TArray<uLang::CUTF8String>& Names, const uLang::CUT
 
 // As AnalyzeFileModule of the legacy compiler (LSA:4297-4372): the package's part of the module at Path, then of each directory
 // module in it. The root module's part is of FindOrCreateModuleByPath, which has no test.
-static void AddModuleTree(TArray<FModuleParts>& Modules, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& ModuleHandle)
+static void AddModuleTree(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& ModuleHandle)
 {
-	FindOrAddModule(Modules, Path).Parts.Add(FModulePart{Package, ModuleHandle});
+	FindOrAddModule(Modules, Root, Path).Parts.Add(FModulePart{Package, ModuleHandle});
 
 	const bool bPublicUser = Package.Get()->Settings.Get()->Settings._VerseScope == VerseLegacy::EVerseScope::PublicUser;
 	for (const TQueryHandle<FDesugaredModule>& Submodule : ModuleHandle.Get()->Submodules)
@@ -145,8 +155,8 @@ static void AddModuleTree(TArray<FModuleParts>& Modules, const uLang::CUTF8Strin
 		// As Module->HasParts() && AstPackage._VerseScope == EVerseScope::PublicUser of the module the parent's logical scope has
 		// of the name (LSA:4303-4311). The modules there are when a directory is come to are those of this table so far: every
 		// directory is made before a snippet is analyzed (LSA:24626-24627).
-		const int32 Index = LowerBound(Modules, SubmodulePath, &FModuleParts::Path);
-		if (Modules.IsValidIndex(Index) && Modules[Index].Path == SubmodulePath && Modules[Index].Parts.Num() > 0 && bPublicUser)
+		const FModuleParts* Existing = FindModule(Modules, Root, SubmodulePath);
+		if (Existing != nullptr && Existing->Parts.Num() > 0 && bPublicUser)
 		{
 			// TODO: ErrSemantic_AmbiguousDefinition, "Duplicate explicit module definition" (LSA:4309), on the directory: the
 			// glitches of a package, which no query lists yet.
@@ -154,21 +164,20 @@ static void AddModuleTree(TArray<FModuleParts>& Modules, const uLang::CUTF8Strin
 			continue;
 		}
 
-		// TODO: ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "file module") (LSA:4361) where the
-		// module's node is the directory, which keeps its part: waits for a query that lists the glitches of a package's
-		// directories, as SnippetGlitchesQuery does a snippet's; it asks DefinitionConflictsQuery of the module's definition
-		// (ModuleDefinitionQuery), and a glitch needs a place that is a directory. Where a `module{..}` definition is the
-		// module's node, DefinitionConflictsQuery of that definition reports it.
+		// ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "file module") (LSA:4361) is
+		// DefinitionConflictsQuery's: of the module's definition where the module's node is the directory, of the
+		// `module{..}` definition that is the node elsewhere.
 
 		// Found again each time, as the recursion below adds modules
-		AddSubmoduleName(FindOrAddModule(Modules, Path).Submodules, Name);
-		AddModuleTree(Modules, SubmodulePath, Package, Submodule);
+		AddSubmoduleName(FindOrAddModule(Modules, Root, Path).Submodules, Name);
+		AddModuleTree(Modules, Root, SubmodulePath, Package, Submodule);
 	}
 }
 
 // As FindOrCreateModuleByPath of the legacy compiler: a module for each segment of the package's Verse path, each with a part of
-// the package and a member of its name in the module before it. The last one is the package's root module.
-static void AddPackageModules(TArray<FModuleParts>& Modules, const uLang::CUTF8String& VersePath, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& RootModule)
+// the package and a member of its name in the module before it, under Root (GetRootScope). The last one is the package's
+// root module.
+static void AddPackageModules(TArray<FModuleParts>& Modules, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& VersePath, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& RootModule)
 {
 	const char* Begin = VersePath.AsCString();
 	for (const char* Slash = *Begin != 0 ? std::strchr(Begin + 1, '/') : nullptr; Slash != nullptr; Slash = std::strchr(Slash + 1, '/'))
@@ -177,16 +186,15 @@ static void AddPackageModules(TArray<FModuleParts>& Modules, const uLang::CUTF8S
 		const char* NameEnd = std::strchr(NameBegin, '/');
 		const uLang::CUTF8String Name = NameEnd != nullptr ? uLang::CUTF8String("%.*s", static_cast<int>(NameEnd - NameBegin), NameBegin) : uLang::CUTF8String(NameBegin);
 
-		FModuleParts& Implied = FindOrAddModule(Modules, uLang::CUTF8String("%.*s", static_cast<int>(Slash - Begin), Begin));
+		FModuleParts& Implied = FindOrAddModule(Modules, Root, uLang::CUTF8String("%.*s", static_cast<int>(Slash - Begin), Begin));
 		Implied.Parts.Add(FModulePart{Package, TQueryHandle<FDesugaredModule>()});
 		AddSubmoduleName(Implied.Submodules, Name);
 	}
 
-	AddModuleTree(Modules, VersePath, Package, RootModule);
+	AddModuleTree(Modules, Root, VersePath, Package, RootModule);
 }
 
-// As TryAnalyzePath of the legacy compiler: the path starts with a `/` and has no empty segment
-static bool IsValidVersePath(const uLang::CUTF8String& Path)
+bool IsValidVersePath(const uLang::CUTF8String& Path)
 {
 	const char* Begin = Path.AsCString();
 	if (*Begin != '/')
@@ -210,7 +218,7 @@ static void AddBuiltInModules(TArray<FModuleParts>& Modules, const uLang::CUTF8S
 	const char* Begin = Path.AsCString();
 	for (const char* Slash = *Begin != 0 ? std::strchr(Begin + 1, '/') : nullptr;; Slash = std::strchr(Slash + 1, '/'))
 	{
-		FModuleParts& Module = FindOrAddModule(Modules, Slash != nullptr ? uLang::CUTF8String("%.*s", static_cast<int>(Slash - Begin), Begin) : Path);
+		FModuleParts& Module = FindOrAddModule(Modules, VerseLegacy::EPackageRole::Source, Slash != nullptr ? uLang::CUTF8String("%.*s", static_cast<int>(Slash - Begin), Begin) : Path);
 		if (Module.Parts.Num() == 0)
 		{
 			// As CreatePart(ParentScope, true) of MakeBuiltInModule
@@ -228,10 +236,26 @@ static void AddBuiltInModules(TArray<FModuleParts>& Modules, const uLang::CUTF8S
 	}
 }
 
-bool HasCompatConstraintRoot(const FDesugaredPackage& Package)
+VerseLegacy::EPackageRole GetRootRole(VerseLegacy::EPackageRole Role)
 {
-	return Package.Settings.Get()->Settings._Role == VerseLegacy::ConstraintPackageRole;
+	switch (Role)
+	{
+	case VerseLegacy::EPackageRole::GeneralCompatConstraint:
+	case VerseLegacy::EPackageRole::PersistenceCompatConstraint:
+	case VerseLegacy::EPackageRole::PersistenceSoftCompatConstraint:
+		return Role;
+	case VerseLegacy::EPackageRole::Source:
+	case VerseLegacy::EPackageRole::External:
+	default:
+		return VerseLegacy::EPackageRole::Source;
+	}
 }
+
+VerseLegacy::EPackageRole GetRootRole(const FDesugaredPackage& Package)
+{
+	return GetRootRole(Package.Settings.Get()->Settings._Role);
+}
+
 
 void ProjectModulesQuery(IQueryContext& Context, TOutputHandle<FProjectModules> OutHandle, TQueryHandle<FDesugaredProject> Project)
 {
@@ -246,19 +270,12 @@ void ProjectModulesQuery(IQueryContext& Context, TOutputHandle<FProjectModules> 
 		for (const FCompilationUnitPackage& UnitPackage : Unit.Get()->Packages)
 		{
 			const FDesugaredPackage* Package = UnitPackage.Package.Get();
-			if (HasCompatConstraintRoot(*Package))
-			{
-				// TODO: the modules of such a package are under its compat constraint root, apart from the program's
-				// (GetRootScope, LSA:7336-7351): compat constraints
-				continue;
-			}
 			if (!IsValidVersePath(Package->Settings.Get()->Settings._VersePath))
 			{
 				// As AnalyzePackage (LSA:4222-4227): no root module, and nothing of the package is analyzed
-				// TODO: ErrSemantic_InvalidScopePath on the package (AnalyzePath)
 				continue;
 			}
-			AddPackageModules(Result.Modules, Package->Settings.Get()->Settings._VersePath, UnitPackage.Package, Package->RootModule);
+			AddPackageModules(Result.Modules, GetRootRole(*Package), Package->Settings.Get()->Settings._VersePath, UnitPackage.Package, Package->RootModule);
 			Result.Packages.Add(UnitPackage.Package);
 		}
 	}
@@ -445,12 +462,12 @@ static bool IsModuleDefinition(const FDefinition& Declaration, bool& bOutHasAttr
 // module at Path gives it, in the order the legacy compiler comes to them, which is that of the name's entry in the module
 // they are written in: package by package, and of one the snippets of a module, each `module{..}` body in its place in the
 // source, before those of the directories in it (the Deferred_Module tasks, LSA:4390-4399, 4451-4485)
-static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const uLang::CUTF8String& Path, FGlitchList& OutGlitches, bool& bOutOrderKnown)
+static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, VerseLegacy::EPackageRole Root, const uLang::CUTF8String& Path, FGlitchList& OutGlitches, bool& bOutOrderKnown)
 {
 	TArray<FModulePart> Parts;
 	bOutOrderKnown = true;
 
-	// The first module of a Verse path is in the program, where nothing is written
+	// The first module of a Verse path is in the program or a compat constraint root, where nothing is written
 	const uLang::CUTF8String ParentPath = GetParentModulePath(Path);
 	if (ParentPath.IsEmpty())
 	{
@@ -459,7 +476,7 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 
 	// As FindFirstDefinitionOfKind<CModule> in the logical scope the definition is written in: one module for the name there
 	const uLang::CUTF8String Name(Path.AsCString() + ParentPath.ByteLen() + 1);
-	const FModuleMember& Member = *Context.Execute(ModuleMemberQuery, Context.Execute(ModulePartsQuery, Project, ParentPath), Name).Get();
+	const FModuleMember& Member = *Context.Execute(ModuleMemberQuery, Context.Execute(ModulePartsQuery, Project, Root, ParentPath), Name).Get();
 	if (!Member.bModuleDefinition)
 	{
 		return Parts;
@@ -588,19 +605,19 @@ static void ReportModulePartVersions(IQueryContext& Context, const TArray<FModul
 	}
 }
 
-void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path)
+void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, VerseLegacy::EPackageRole Root, uLang::CUTF8String Path)
 {
 	const FProjectModules& Table = *Context.Execute(ProjectModulesQuery, Project).Get();
 
 	FModuleParts Result;
-	const int32 Index = LowerBound(Table.Modules, Path, &FModuleParts::Path);
-	if (Table.Modules.IsValidIndex(Index) && Table.Modules[Index].Path == Path)
+	if (const FModuleParts* Module = FindModule(Table.Modules, Root, Path))
 	{
-		Result = Table.Modules[Index];
+		Result = *Module;
 	}
 	else
 	{
 		Result.Project = Project;
+		Result.Root = Root;
 		Result.Path = Path;
 	}
 
@@ -609,7 +626,7 @@ void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHan
 	// `module{..}` definitions as the snippets are analyzed after that (AnalyzeMacroCall_Module, LSA:5175)
 	FGlitchList Glitches;
 	bool bOrderKnown = true;
-	Result.Parts.Append(MakeDefinitionParts(Context, Project, Path, Glitches, bOrderKnown));
+	Result.Parts.Append(MakeDefinitionParts(Context, Project, Root, Path, Glitches, bOrderKnown));
 	Result.bDefinitionOrderKnown = bOrderKnown;
 	if (bOrderKnown)
 	{

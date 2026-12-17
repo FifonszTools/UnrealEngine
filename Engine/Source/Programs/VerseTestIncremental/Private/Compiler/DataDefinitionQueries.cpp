@@ -4,9 +4,11 @@
 #include "Compiler/DataDefinitionQueries.h"
 
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/DataAccessorQueries.h"
 #include "Compiler/ExpressionAnalysis.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/ProjectQueries.h"
+#include "Compiler/ReactiveAnalysis.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -30,7 +32,12 @@
 // 9 - reports an extension field, `live` in a class and in a module, a `var` and a `live` with no value domain, whose
 //     pointer types are of `any` and `false`, and a `var` of a parametric interface. `live` has pointer types, and so
 //     has a `var` of a module.
-static constexpr uint32 GDataDefinitionTypeQueryVersion = 9;
+// 10 - a function in type position as the value domain: the types are those of its parameters and of what it returns, and
+//      the output has its effects
+// 11 - a function with `reads` as the value domain of data that is no `var` is reported; the data is live, with pointer types
+// 12 - a function as the value domain of a `var` or `live` with no attributes, in no class with attributes
+// 13 - a function as the value domain of any `var` or `live`
+static constexpr uint32 GDataDefinitionTypeQueryVersion = 13;
 
 struct FDataDefinitionWords
 {
@@ -68,7 +75,12 @@ static FDataDefinitionWords MakeDataDefinitionWords()
 //      of a data member of a class with no value domain.
 // 13 - an extension field has no value, and reports none that is missing. The value of a `var` of a module is analyzed.
 // 14 - no type of the tree names a flow type of the analysis: each is the type with the child of the flow type
-static constexpr uint32 GDataDefinitionValueQueryVersion = 14;
+// 15 - the value of a `live` definition is analyzed, in the pointer made of it
+// 16 - the value of a definition whose name has a call as a specifier; one with accessors takes `external{}`
+// 17 - the effects of a function that is the value domain are held against those the value may have
+// 18 - the value of data that is live by its value domain is analyzed as that of a live definition, in the pointer made
+//      of it
+static constexpr uint32 GDataDefinitionValueQueryVersion = 18;
 
 static void RegisterDataDefinitionQueries(IQuerySession& Session)
 {
@@ -107,7 +119,11 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 	const bool bModule = GetLogicalScope(Declaration.Scope).Get()->Kind == EScopeKind::ModulePart;
 	if (Declaration.bLive)
 	{
-		// Reactive programming is on in every build of the host (IsReactiveProgrammingEnabled, LSA:21668-21674)
+		// As LSA:21666-21681
+		if (!IsReactiveProgrammingEnabled(Context))
+		{
+			ReportGlitch(Glitches, *Node, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier, "Unknown identifier `live`.");
+		}
 		if (ScopeKind == EScopeKind::Class)
 		{
 			ReportGlitch(Glitches, *Node, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, "`live` is not supported on `class` definitions.");
@@ -166,8 +182,10 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 		Result.ValueDomain = Context.Execute(TypeExpressionQuery, Project, Declaration.Scope, MakeAstNodeRef(Declaration.Node, *ValueDomain));
 		const FTypeExpression& TypeExpression = *Result.ValueDomain.Get();
 
-		// As GetFunctionTypes (LSA:21789): what is no type is reported, and the types are the unknown type
-		bool bIsType = TypeExpression.Kind == ETypeExpressionKind::IsType;
+		// As GetFunctionTypes (LSA:21789): what is no type is reported, and the types are the unknown type. Of a function
+		// they are the type of its parameters and what it returns.
+		const bool bFunction = TypeExpression.Kind == ETypeExpressionKind::IsFunction;
+		bool bIsType = TypeExpression.Kind == ETypeExpressionKind::IsType || bFunction;
 		TQueryHandle<FType> NegativeType = TypeExpression.NegativeType;
 		TQueryHandle<FType> PositiveType = TypeExpression.PositiveType;
 		if (TypeExpression.Kind == ETypeExpressionKind::NotType)
@@ -195,17 +213,28 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 			}
 		}
 
-		// TODO: an attribute class is not a type of data, ErrSemantic_Unsupported (ValidateNonAttributeType, LSA:21802),
-		// which IsAttributeType answers: with a built-in class as a type (the type identifier of TypeExpressionQueries.cpp)
-		// TODO: ErrSemantic_Unsupported, "Functions with `reads` effect may only be used in type position on mutable data."
-		// (LSA:21805-21810), and of a `var` or `live` what a function in type position reports (LSA:21814-21830): with a
-		// function in type position, which is not handled
+		// An attribute class is not a type of data, ErrSemantic_Unsupported (ValidateNonAttributeType, LSA:21802):
+		// DataDefinitionValidationQuery's.
+		// TODO: a built-in class as a type (the type identifier of TypeExpressionQueries.cpp)
 		if (!bIsType)
 		{
 			// TODO: not handled
 		}
-		else if (bPointer)
+		else if (bPointer || TypeExpression.Effects[EVerseEffect::Reads])
 		{
+			// What a function in type position reports of data that is native or has accessors (LSA:21814-21830) is
+			// DataDefinitionValidationQuery's
+			if (!bPointer)
+			{
+				// A function with `reads` makes the data live (CDataDefinition::IsLive): of data that is no `var` and has
+				// no `live` on its left side (LSA:21803-21810)
+				ReportGlitch(Glitches, *Node, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, "Functions with `reads` effect may only be used in type position on mutable data.");
+			}
+			if (bFunction)
+			{
+				Result.ValueDomainEffects = TypeExpression.Effects;
+			}
+
 			// TODO: the reference type of the element (GetOrCreateReferenceType)
 			// The weak map a `var` of a module must be (LSA:21717-21725) is DataDefinitionValidationQuery's
 			Result.Kind = EDataDefinitionTypeKind::HasType;
@@ -217,6 +246,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 			Result.Kind = EDataDefinitionTypeKind::HasType;
 			Result.NegativeType = NegativeType;
 			Result.PositiveType = PositiveType;
+			Result.ValueDomainEffects = TypeExpression.Effects;
 		}
 	}
 
@@ -229,13 +259,6 @@ static bool AnalyzeValue(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 	FAnalyzedExpression& Tree, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Definition.Get();
-	if (Declaration.bLive)
-	{
-		// TODO: `live`: the value is analyzed in a capture scope, with other allowed effects (LSA:21933-21961), and is in a
-		// CExprNewPointer with that scope: with the defaults of members and `var`
-		return false;
-	}
-
 	const FScope& Scope = *Declaration.Scope.Get();
 	const FDataDefinitionType& Type = *Context.Execute(DataDefinitionTypeQuery, Project, Definition).Get();
 	if (Type.Kind != EDataDefinitionTypeKind::HasType)
@@ -246,29 +269,24 @@ static bool AnalyzeValue(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 	}
 	if (!Type.ValueDomain.IsNullOrEmpty() && Type.ValueDomain.Get()->Kind == ETypeExpressionKind::NotHandled)
 	{
-		// The value domain's effects are none where it denotes a type, where it is no type (MaybeFunctionTypes,
-		// ETypeTypesTag::Type and NotFunction, LSA:23540-23578) and where there is none.
-		// TODO: a function in type position has its own (ETypeTypesTag::Function), which RequireEffects holds against the
-		// allowed effects, "default value" (LSA:21803, 21966): with the effects of expressions
+		// The effects of the value domain are not known
 		return false;
 	}
 	const VerseInc::CExprIdentifierUnresolved* Name = GetDataMemberName(Declaration);
 	check(Name != nullptr);
-	for (const VerseInc::SAttribute& Attribute : Name->_Attributes)
+	// A definition with accessors takes `external{}` in any package (LSA:21918-21923)
+	const EDataAccessorsKind Accessors = GetDataAccessorsKind(Context, Project, Definition);
+	if (Accessors == EDataAccessorsKind::NotHandled)
 	{
-		if (Attribute._Expression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
-		{
-			// TODO: a call as a specifier of the name may be `getter(..)` or `setter(..)` (FindAccessorFunctions, LSA:10483-10496):
-			// a definition with accessors takes `external{}` in any package (LSA:21918-21923). With calls.
-			return false;
-		}
+		return false;
 	}
 
-	// The types of the value: of a `var` what its pointer holds
+	// The types of the value: of a `var` and of a `live` what its pointer holds
 	TQueryHandle<FType> NegativeValueType = Type.NegativeType;
 	TQueryHandle<FType> PositiveValueType = Type.PositiveType;
 	const TQueryHandle<FType> PointerType = GetNormalType(Type.PositiveType);
-	if (Declaration.bVar)
+	const bool bPointer = Declaration.bVar || IsLive(Declaration, Type);
+	if (bPointer)
 	{
 		const FPointerType* Pointer = PointerType.Get()->As<FPointerType>();
 		check(Pointer != nullptr);
@@ -287,9 +305,12 @@ static bool AnalyzeValue(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 		return false;
 	}
 
+	ExprCtx.bAllowExternalMacroCallInNonExternalRole = Accessors == EDataAccessorsKind::Valid;
+
 	CollectLocals(Analysis, DefinitionNode);
 	int32 ValueNode = -1;
-	if (!AnalyzeDataDefinitionValue(Analysis, DefinitionNode, NegativeValueType, PositiveValueType, Declaration.bVar ? PointerType : TQueryHandle<FType>(), ExprCtx, ValueNode)
+	if (!AnalyzeDataDefinitionValue(Analysis, DefinitionNode, *DefinitionNode.Value(), NegativeValueType, PositiveValueType, bPointer ? PointerType : TQueryHandle<FType>(), IsLive(Declaration, Type),
+			Type.ValueDomainEffects, ExprCtx, ValueNode)
 		|| !CheckLocals(Analysis))
 	{
 		return false;

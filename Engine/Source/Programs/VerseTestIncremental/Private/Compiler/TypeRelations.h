@@ -28,8 +28,8 @@ class FQueryRegistration;
 // An answer is NotHandled, and never a guess, where the legacy compiler reads what no query has:
 // - a type variable of FTypeRelationContext::Function whose bounds are not known yet, unless the two types are that one
 //   variable: its bounds are flow types of the legacy compiler that no query has
-// - a slot type where the context has no table of flow types, and what a class satisfies (CClass::IsCastable, IsConcrete)
-//   where a class, or a slot one flowed into, flows into a slot that requires a constraint
+// - a slot type where the context has no table of flow types, and a slot that requires a constraint of a class, or of a
+//   slot one flowed into, whose castable or concrete answer is not handled (GetClassTypeConstraints)
 // - whether a class or a struct is comparable where an attribute, a super type list or the type of a member that says so is
 //   not handled, and of a struct that is native or imported
 // - whether a class, a struct or an enumeration is persistable where an attribute of its macro is not handled, and of a
@@ -41,25 +41,27 @@ class FQueryRegistration;
 //   has for each written use. And whether two classes are, where one is a subtype of the other by two instances of one
 //   parametric class whose arguments are not equivalent, also through its super classes: the legacy compiler's subtype
 //   test reads the castable and concrete flags of the arguments too, and may say no there
-// - two classes of other definitions, neither an interface, for a package uploaded before agent inherits from entity
+// - a class named as the agent class is, for a package uploaded before agent inherits from entity, where the module of
+//   the agent class has more than one definition of the name
 // - unions
 // The super types and the members of an instance of a parametric class are those of the class with the instance's arguments
 // for the type variables (Substitute): no query has them. Two instances of one class open the types and signatures of the
 // class's members (DataDefinitionTypeQuery, FunctionSignatureQuery).
-// Whether a type is castable or concrete takes part in the relation of two types of types alone, by the constraints they
-// state (MatchTypeConstraintFlags). To the legacy compiler an argument of an instance written in a type is a flow type with
-// the flags of its child, two instances of one class are related only where the flags of their arguments are too
-// (MatchFlowConstraints in Subsumes, LST:3009-3018), and a join that lacks a flag both its types have is a flow type with it
-// (JoinConstraints, LST:3509-3529). Here an argument is its type, the instances are related by their members alone, and a
-// join is the join: no relation reads whether a class is castable or concrete, and none opens ClassConcreteQuery or
-// ClassSpecifiersQuery (persistable and unique are read by name).
+// Whether a type is castable or concrete takes part in the relation of two types of types, by the constraints they state
+// (MatchTypeConstraintFlags), and where a type flows into a flow type: a class is castable and concrete there as
+// GetClassTypeConstraints says, which opens ClassSpecifiersQuery and ClassConcreteQuery. A join of two classes, or with a
+// type variable, that lacks a constraint both its types satisfy is a new flow type with it (JoinConstraints,
+// LST:3509-3529) where the context has a table of flow types, and the join alone where it has none.
+// To the legacy compiler an argument of an instance written in a type is a flow type with the flags of its child, and two
+// instances of one class are related only where the flags of their arguments are too (MatchFlowConstraints in Subsumes,
+// LST:3009-3018). Here an argument is its type, and the instances are related by their members alone.
 // A flow type that can still change is a slot of the table of the analysis that made it (FFlowSlotTable), which a slot type
 // names. The relations act on one as the legacy compiler does on a CFlowType: its normal type is its child's, Constrain
 // merges what flows into it and into the slots it has edges to, Join and Meet with one make a new slot. That changes the
 // table, and no handle. Substitute replaces one by its child, whatever its constraints are.
-// A class that flows into a positive slot leaves it with no constraint, where the legacy compiler leaves those the class
-// satisfies: an edge of the slot is then removed where the children alone say so, which the legacy compiler keeps for a
-// class that is castable or concrete. A kept edge merges what the children already imply.
+// A class whose castable or concrete answer is not handled flows into a positive slot as one that satisfies no constraint,
+// and marks the slot: an edge of the slot is then removed where the children alone say so, which the legacy compiler
+// keeps for a class that is castable or concrete. A kept edge merges what the children already imply.
 // A query that calls one registers with AddTypeRelations, which AddTypeExpressionAnalysis does for it, and with
 // AddTypeDeclarationWords if nothing else it registers with has those. AddTypeRelations adds a version and no data, so each
 // of what a query registers with may call it.
@@ -72,11 +74,11 @@ struct FFlowSlot
 	// Never a slot type
 	TQueryHandle<FType> Child;
 
-	// As CFlowType::Constraints. Of a positive one a class flowed into: none, as of a class that satisfies none.
+	// As CFlowType::Constraints
 	Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
 
-	// A class flowed into Constraints: what requires a constraint of the slot is not handled
-	bool bClassConstraints = false;
+	// A class whose castable or concrete answer is not handled flowed in: what requires a constraint of the slot is not handled
+	bool bConstraintsNotHandled = false;
 
 	// Slots of the other polarity, in the order they were added
 	TArray<int32> FlowEdges;
@@ -109,8 +111,15 @@ struct FTypeRelationContext
 	// Of an answer that is NotHandled: what is not. The first reason met, which nothing resets.
 	const char* NotHandled = nullptr;
 
-	// The structs whose members GetComparability is asking of: as CClass::_bComparabilityInProgress
+	// The structs and unions whose members GetComparability is asking of: as CClass::_bComparabilityInProgress
 	TArray<TQueryHandle<FType>, TInlineAllocator<4>> ComparabilityInProgress;
+
+	// The unions AreDomainsDistinct is asking the payloads of: as CUnion::_DistinctnessComparands
+	TArray<TQueryHandle<FType>, TInlineAllocator<4>> DistinctnessInProgress;
+
+	// The pairs of types Join is asking of, and those Meet is
+	TArray<TQueryHandle<FType>, TInlineAllocator<8>> JoinsInProgress;
+	TArray<TQueryHandle<FType>, TInlineAllocator<8>> MeetsInProgress;
 };
 
 // As EComparability of the legacy compiler
@@ -151,6 +160,16 @@ void AddTypeRelations(FQueryRegistration& Registration);
 
 // Whether Class is an instance of a parametric class, and not the class itself, whose type variables are themselves
 [[nodiscard]] bool IsInstance(const FClassType& Class);
+[[nodiscard]] bool IsInstance(const FUnionType& Union);
+
+// As GetType of the payload field of Variant, a variant of the definition of Union: of the negative union the negative type
+// (SetNegativeMemberTypes), and of an instance the union's with the instance's arguments for the type variables
+// (CUnionVariant::InstantiateDefinition). False if not handled.
+bool GetVariantPayloadType(FTypeRelationContext& Relation, const FUnionType& Union, const TQueryHandle<FDefinition>& Variant, TQueryHandle<FType>& OutType);
+
+// As CUnionVariant::_ConstructorType of Variant, a variant of the definition of the positive union Union: of an instance the
+// union's with the instance's arguments for the type variables (CUnionVariant::InstantiateDefinition). False if not handled.
+bool GetVariantConstructorType(FTypeRelationContext& Relation, const FUnionType& Union, const TQueryHandle<FDefinition>& Variant, TQueryHandle<FType>& OutType);
 
 // As CSemanticProgram::CreateFlowType: a new slot of Relation.FlowSlots, and its slot type. A positive one starts with
 // `false` and every constraint, a negative one with `any` and none.
@@ -197,6 +216,12 @@ bool IsUnknownType(FTypeRelationContext& Relation, const TQueryHandle<FType>& Ty
 // class, struct or interface the definition CClass::FindInstanceMember gives is of.
 // ClassType and Member as of GetInstanceMemberType. False if not handled.
 [[nodiscard]] bool GetNegativeMemberScopeType(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FDefinition>& Member, TQueryHandle<FType>& OutType);
+
+// What a `var` on the left of the dot, whose positive value type is ClassType and whose negative one NegativeValueType, is
+// constrained to for the definition Member: the reference of the class that has Member among what ClassType inherits, and
+// of the one among what NegativeValueType inherits, `false` if none has. False if not handled.
+[[nodiscard]] bool GetReferenceMemberScopeType(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, const TQueryHandle<FType>& NegativeValueType,
+	const TQueryHandle<FDefinition>& Member, TQueryHandle<FType>& OutType);
 
 // As SemanticTypeUtils::Constrain: whether Type1, a positive type, can be required to be below Type2, a negative type. It
 // changes the slots of Relation.FlowSlots it meets, also where the answer is no, and nothing else. Not handled where a type

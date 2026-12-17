@@ -5,8 +5,10 @@
 
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ClassValidationQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
+#include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
@@ -29,7 +31,9 @@
 // supported." (LSA:7272-7277): no query makes a union or its variants
 
 // 1 - initial version
-static constexpr uint32 GPersistableValidationQueryVersion = 1;
+// 2 - a class may have a super class that is persistable and of its package (3665, 3708), and then no data member of a
+//     name a class up the super class chain has unless it overrides one (3707); a class need not be `final`
+static constexpr uint32 GPersistableValidationQueryVersion = 2;
 
 static void RegisterPersistableValidationQueries(IQuerySession& Session)
 {
@@ -51,7 +55,6 @@ struct FPersistableCheck
 
 	// As Class and DefinitionAst of AnalyzeClass
 	const TQueryHandle<FDefinition>& Class;
-	const FClassSpecifiers& Specifiers;
 	const VerseInc::CExprMacroCall& MacroCall;
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 
@@ -78,7 +81,137 @@ struct FPersistableCheck
 		return Class.Get()->Kind == EDeclarationKind::Function;
 	}
 
-	// As the super class and the super interfaces of ValidatePersistableClass (LSA:5804-5821)
+	// The first class up the super class chain from SuperClass that has a data member of the name Name, null with none.
+	// False where the chain is not known up to it.
+	bool FindAncestorWithDataMember(const TQueryHandle<FDefinition>& SuperClass, const uLang::CUTF8String& Name, TQueryHandle<FDefinition>& OutAncestor)
+	{
+		for (TQueryHandle<FDefinition> Ancestor = SuperClass; !Ancestor.Identity.IsZero();)
+		{
+			if (IsBuiltIn(*Ancestor.Get()))
+			{
+				// TODO: the data members of a built-in class
+				return false;
+			}
+
+			// A definition in the default value of a data member is a data member of the class for a package of an upload
+			// version before ScopeDefinitionsToDefaultInitializers, and no query lists it
+			const bool bValueMembers = !VerseLegacy::VerseFN::UploadedAtFNVersion::ScopeDefinitionsToDefaultInitializers(GetUploadedAtFNVersion(*Ancestor.Get()->Scope.Get()));
+			const FTypeMembers& Members = bValueMembers ? *Context.Execute(TypeMembersQuery, Ancestor).Get() : *Context.Execute(TypeMemberQuery, Ancestor, Name).Get();
+			for (const FTypeMember& Member : Members.Members)
+			{
+				if (Member.bNotHandled)
+				{
+					// TODO: a member TypeMembersQuery does not handle
+					return false;
+				}
+				if (Member.Definition.Get()->Kind != EDeclarationKind::Data)
+				{
+					continue;
+				}
+				if (HasMemberDefinitionInValue(*Member.Definition.Get()))
+				{
+					return false;
+				}
+				if (Member.Name == Name)
+				{
+					OutAncestor = Ancestor;
+					return true;
+				}
+			}
+
+			const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Ancestor).Get();
+			if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+			{
+				return false;
+			}
+			Ancestor = SuperTypes.SuperClass.Definition;
+		}
+		return true;
+	}
+
+	// As ValidatePersistableClassFieldNames (LSA:6066-6102): a data member that overrides none has no name that a data
+	// member of a class up the super class chain has
+	void ValidateFieldNames(const TQueryHandle<FDefinition>& SuperClass)
+	{
+		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Class).Get()->Members)
+		{
+			if (Member.bNotHandled)
+			{
+				// TODO: a member TypeMembersQuery does not handle
+				bNotHandled = true;
+				continue;
+			}
+			if (Member.Definition.Get()->Kind != EDeclarationKind::Data)
+			{
+				continue;
+			}
+
+			TQueryHandle<FDefinition> CollidingAncestor;
+			if (!FindAncestorWithDataMember(SuperClass, Member.Name, CollidingAncestor))
+			{
+				bNotHandled = true;
+				continue;
+			}
+			if (CollidingAncestor.Identity.IsZero())
+			{
+				continue;
+			}
+
+			TQueryHandle<FDefinition> Overridden;
+			uLang::CUTF8String AncestorName;
+			switch (GetOverriddenDefinition(Context, Project, Member.Definition, Overridden))
+			{
+			case EOverrideLinkKind::Overrides:
+				break;
+			case EOverrideLinkKind::None:
+				if (!GetClassName(Context, Project, CollidingAncestor, AncestorName))
+				{
+					bNotHandled = true;
+					break;
+				}
+				Report(*Member.Definition.Get()->Node.Get(), VerseLegacy::EDiagnostic::ErrSemantic_PersistableClassFieldNameCollision,
+					uLang::CUTF8String(
+						"Data member `%s` of `persistable` class `%s` has the same name as a data member of its superclass `%s`. "
+						"Fields of `persistable` classes are saved by name, so names must be unique across the inheritance chain.",
+						Member.Name.AsCString(), ClassName.AsCString(), AncestorName.AsCString()));
+				break;
+			case EOverrideLinkKind::NotHandled:
+			default:
+				// TODO: a link that is not handled (OverrideLinksQuery)
+				bNotHandled = true;
+				break;
+			}
+		}
+	}
+
+	// As the super class of ValidatePersistableClass (LSA:6013-6039): it is persistable and of the package of the class
+	void ValidateSuperClass(const TQueryHandle<FDefinition>& SuperClass)
+	{
+		uLang::CUTF8String SuperClassName;
+		const ESpecifier SuperPersistable = Context.Execute(ClassSpecifiersQuery, Project, SuperClass).Get()->Persistable;
+		if (SuperPersistable == ESpecifier::NotHandled || !GetSuperClassName(Context, Project, SuperClass, SuperClassName))
+		{
+			// TODO: an attribute of the super class's macro that is not handled (DefinitionAttributesQuery) may be `persistable`
+			bNotHandled = true;
+			return;
+		}
+		if (SuperPersistable == ESpecifier::No)
+		{
+			Report(MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
+				uLang::CUTF8String("Superclass `%s` of `persistable` class `%s` must be `persistable`.", SuperClassName.AsCString(), ClassName.AsCString()));
+			return;
+		}
+
+		// As CClass::GetPackage of the two
+		if (SuperClass.Get()->Scope.Get()->Package != Class.Get()->Scope.Get()->Package)
+		{
+			Report(MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_PersistableClassSuperclassInOtherPackage,
+				uLang::CUTF8String("Superclass `%s` of `persistable` class `%s` must be in the same package.", SuperClassName.AsCString(), ClassName.AsCString()));
+		}
+		ValidateFieldNames(SuperClass);
+	}
+
+	// As the super class and the super interfaces of ValidatePersistableClass (LSA:6013-6048)
 	void ValidateSuperTypes()
 	{
 		// TODO: a class that inherits from itself, whose super types the legacy compiler drops where it validates that class
@@ -98,8 +231,7 @@ struct FPersistableCheck
 
 		if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
 		{
-			Report(MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
-				uLang::CUTF8String("`persistable` class `%s` must not have a superclass.", ClassName.AsCString()));
+			ValidateSuperClass(SuperTypes.SuperClass.Definition);
 		}
 		if (VerseLegacy::VerseFN::UploadedAtFNVersion::PersistableClassesMustNotImplementInterfaces(UploadedAtFNVersion) && !SuperTypes.SuperInterfaces.IsEmpty())
 		{
@@ -108,7 +240,7 @@ struct FPersistableCheck
 		}
 	}
 
-	// As ValidatePersistableClass (LSA:5802-5841)
+	// As ValidatePersistableClass (LSA:6011-6062)
 	void ValidatePersistableClass()
 	{
 		ValidateSuperTypes();
@@ -118,18 +250,6 @@ struct FPersistableCheck
 			Report(MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "`persistable` parametric classes are not supported.");
 		}
 
-		switch (Specifiers.Final)
-		{
-		case ESpecifier::No:
-			Report(MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_PersistableClassMustBeFinal);
-			break;
-		case ESpecifier::Yes:
-			break;
-		case ESpecifier::NotHandled:
-			// TODO: an attribute of the macro that is not handled (DefinitionAttributesQuery) may be `final`
-			bNotHandled = true;
-			break;
-		}
 		switch (HasAttributeClass(GetEffectAttributes(Context, Project, Class), Table.UniqueClass))
 		{
 		case ESpecifier::Yes:
@@ -241,7 +361,7 @@ void PersistableValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitio
 		return;
 	}
 
-	FPersistableCheck Check{Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Class, Specifiers, *MacroCall, ClassKind, GetUploadedAtFNVersion(*Declaration.Scope.Get())};
+	FPersistableCheck Check{Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Class, *MacroCall, ClassKind, GetUploadedAtFNVersion(*Declaration.Scope.Get())};
 	Check.Check();
 
 	// The glitches are of the parts that were made, also where another part is not handled

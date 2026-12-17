@@ -42,3 +42,6 @@ NESS_REFLECT_STRUCT(, FFunctionBody, void, Kind, Body);
 // It reads the signature of the function, and no other body and no value: what a name of the body means is the type of
 // its definition.
 void FunctionBodyQuery(IQueryContext& Context, TOutputHandle<FFunctionBody> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// The right side of the Vst definition that Definition is mapped to: the clause of the body. Null if it is mapped to none.
+SVstNodeRef GetRightVstNode(const VerseInc::CExprDefinition& Definition);

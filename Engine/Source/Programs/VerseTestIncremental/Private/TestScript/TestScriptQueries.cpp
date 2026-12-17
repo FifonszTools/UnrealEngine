@@ -5,6 +5,7 @@
 
 #include "TestScript/LegacyVerseTestScriptCmd.h"
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/FilterQueries.h"
 #include "Compiler/IdentifierQueries.h"
@@ -50,7 +51,12 @@ static constexpr uint32 GTestAssertTextQueryVersion = 2;
 // 5 - a setting a `vpackage` states again keeps its value where the runner sets none, and the case of a package type is ignored
 // 6 - the project has the glitches of the packages of one compilation unit
 // 7 - a module has the places of its `vmodule`s among its snippets
-static constexpr uint32 GTestAssertBodyQueryVersion = 7;
+// 8 - the project has the CurrentFNVersion of the arguments of an assert_valid
+// 9 - also where another argument is one the runner reports and goes on from
+// 10 - the place of each package
+// 11 - the project has the limit of persistent `var`s of the runner
+// 12 - the place of each module
+static constexpr uint32 GTestAssertBodyQueryVersion = 12;
 
 // 1 - initial version
 static constexpr uint32 GTestBodySnippetQueryVersion = 1;
@@ -61,7 +67,11 @@ static constexpr uint32 GTestBodySnippetQueryVersion = 1;
 // 4 - the glitches are those of the body's snippet with its scope
 // 5 - the glitches are asked with the body's project
 // 6 - the glitches of the body's macros and project, then of every snippet of its packages that is analyzed
-static constexpr uint32 GTestSemanticAssertQueryVersion = 6;
+// 7 - has the uses the analysis of each snippet tracked
+// 8 - has the checks of each snippet that are not made
+// 9 - the glitches of the packages
+// 10 - a glitch of a module of the body is at the module's place
+static constexpr uint32 GTestSemanticAssertQueryVersion = 10;
 
 // 1 - initial version
 // 2 - filters the script for the Verse VM
@@ -75,7 +85,19 @@ static constexpr uint32 GTestSemanticAssertQueryVersion = 6;
 // 10 - runs an assert whose body has a package macro, and dumps every snippet of the body's packages
 // 11 - given an environment, runs each assert_valid with no arguments, one with an empty body too
 // 12 - a line of the dump of a body has bInstantiatedType, which only the Legacy runner sets
-static constexpr uint32 GTestScriptQueryVersion = 12;
+// 13 - reads the script with the lines its entries of the override file give it; the glitches of an assert_semantic_error and
+//      an assert_valid are in the order of their places, and the codes of an assert_semantic_error are compared in that order
+// 14 - an assert with a `phase` or `decided` entry that does not pass has the glitches its new line does not list
+// 15 - given an environment, runs each assert_valid with arguments: one that reports no glitch passes if the uses its
+//      analysis tracked are those the arguments expect
+// 16 - an assert_valid that reports no glitch has the kinds of use its analysis tracked; one with an argument the runner
+//      reports and goes on from is run
+// 17 - an assert_valid that reports no glitch does not pass if a check of its body says it is not made, and an
+//      assert_semantic_error that does not pass has those checks
+// 18 - an assert_valid and an assert_semantic_error have the checks of their body that are not made, which do not change
+//      whether one passes
+// 19 - an assert with a `phase` or `decided` entry has the head of the line the script has and that of the entry's new line
+static constexpr uint32 GTestScriptQueryVersion = 19;
 
 TOptional<EVersePackageType> ToVersePackageType(const FStringView String)
 {
@@ -98,6 +120,13 @@ TOptional<EVersePackageType> ToVersePackageType(const FStringView String)
 	return {};
 }
 
+// What the runner sets of every build it makes
+struct FTestRunnerBuildParams
+{
+	int32 MaxNumPersistentVars = 4;
+};
+NESS_REFLECT_STRUCT(, FTestRunnerBuildParams, void, MaxNumPersistentVars);
+
 static void RegisterTestScriptQueries(IQuerySession& Session)
 {
 	Session.RegisterQuery(&TestAssertTextQuery, "TestAssertTextQuery")
@@ -107,7 +136,8 @@ static void RegisterTestScriptQueries(IQuerySession& Session)
 		.AddVersion(GTestBodySnippetQueryVersion);
 
 	Session.RegisterQuery(&TestAssertBodyQuery, "TestAssertBodyQuery")
-		.AddVersion(GTestAssertBodyQueryVersion);
+		.AddVersion(GTestAssertBodyQueryVersion)
+		.AddData(FTestRunnerBuildParams());
 
 	Session.RegisterQuery(&TestSemanticAssertQuery, "TestSemanticAssertQuery")
 		.AddVersion(GTestSemanticAssertQueryVersion);
@@ -116,6 +146,15 @@ static void RegisterTestScriptQueries(IQuerySession& Session)
 		.AddVersion(GTestScriptQueryVersion);
 }
 static const FQueryRegistrar GTestScriptQueriesRegistrar(&RegisterTestScriptQueries);
+
+// The checks of the body of Assert that say they are not made. Whether it passes is not changed.
+static void AddNotHandledChecks(FTestAssertResult& Assert, const FSnippetGlitches& Analysis)
+{
+	for (const FNotHandledCheck& NotHandled : Analysis.NotHandled)
+	{
+		Assert.NotHandled.Add(uLang::CUTF8String("%s at (%u,%u) are not handled", NotHandled.What.AsCString(), NotHandled.Row + 1, NotHandled.Column + 1));
+	}
+}
 
 static bool HoldsOnlyStrings(const VerseLegacy::Verse::Vst::Clause& Clause)
 {
@@ -299,6 +338,9 @@ struct FBodyModule
 
 	// As FDesugaredModule::SubmodulePlaces
 	TArray<int32> SubmodulePlaces;
+
+	// Of the macro that makes it, none of the root module of a package
+	uLang::STextRange Whence;
 };
 
 struct FBodyPackage
@@ -773,6 +815,7 @@ struct FBodyMacros
 
 		FBodyModule NewModule;
 		NewModule.Name = MacroNode.GetClause(0)->GetChildren()[0]->As<Identifier>().GetSourceText();
+		NewModule.Whence = MacroNode.Whence();
 		ProcessPackageOrModuleChildren(MacroNode, NewModule);
 		Parent.Submodules.Add(MoveTemp(NewModule));
 		Parent.SubmodulePlaces.Add(Parent.Snippets.Num());
@@ -899,6 +942,66 @@ struct FBodyMacros
 	}
 };
 
+// What the arguments of an assert_valid state
+struct FAssertValidArguments
+{
+	TOptional<bool> ExpectUseOfExperimentalDefinition;
+	TOptional<bool> ExpectUseOfDeprecatedDefinition;
+	TOptional<bool> ExpectUseOfDiscontinuedDefinition;
+	TOptional<uint32> CurrentFNVersion;
+};
+
+// As ProcessAssertValid reads the clause of arguments of an assert_valid. An argument with a name or a value it reports is
+// left out, as it goes on to run the assert. False if one is no named argument: it does not run the assert.
+// TODO: what it reports of an argument, an error of the script
+bool ReadAssertValidArguments(const VerseLegacy::Verse::Vst::Clause& ArgClause, FAssertValidArguments& OutArguments)
+{
+	using namespace VerseLegacy::Verse::Vst;
+
+	FBodyMacros Reader;
+	for (const TNodeRef<Node>& ArgNode : ArgClause.GetChildren())
+	{
+		FBodyMacros::FNamedArgument NamedArgument;
+		if (!Reader.ReadNamedArgument(*ArgNode, NamedArgument))
+		{
+			return false;
+		}
+		const uLang::CUTF8String& ArgName = NamedArgument.Name->GetSourceText();
+		const Node& ArgValueNode = *NamedArgument.Value;
+
+		const auto ReadBool = [&ArgValueNode](TOptional<bool>& OutValue)
+		{
+			bool bValue = false;
+			if (ArgValueNode.IsA<Identifier>() && ParseBoolLiteral(ArgValueNode.As<Identifier>().GetSourceText(), bValue))
+			{
+				OutValue = bValue;
+			}
+		};
+
+		if (ArgName == "ExpectUseOfExperimentalDefinition")
+		{
+			ReadBool(OutArguments.ExpectUseOfExperimentalDefinition);
+		}
+		else if (ArgName == "ExpectUseOfDeprecatedDefinition")
+		{
+			ReadBool(OutArguments.ExpectUseOfDeprecatedDefinition);
+		}
+		else if (ArgName == "ExpectUseOfDiscontinuedDefinition")
+		{
+			ReadBool(OutArguments.ExpectUseOfDiscontinuedDefinition);
+		}
+		else if (ArgName == "CurrentFNVersion")
+		{
+			uint32 CurrentFNVersion = 0;
+			if (ArgValueNode.IsA<IntLiteral>() && ParseIntLiteral(ArgValueNode.As<IntLiteral>().GetStringValue(), 0u, MAX_uint32, CurrentFNVersion))
+			{
+				OutArguments.CurrentFNVersion = CurrentFNVersion;
+			}
+		}
+	}
+	return true;
+}
+
 // The module of Source, a module of a package whose snippets are desugared with ParseSettings, and the modules in it
 TQueryHandle<FDesugaredModule> MakeBodyModule(IQueryContext& Context, const TQueryHandle<FParsedMember>& Script, const FBodyModule& Source, const FParseSettings& ParseSettings)
 {
@@ -907,6 +1010,14 @@ TQueryHandle<FDesugaredModule> MakeBodyModule(IQueryContext& Context, const TQue
 
 	// As ProcessModuleMacro: "Mark as a vmodule file so the module is public"
 	Module.bLegacyPublic = Source.Name.IsFilled();
+	if (Source.Name.IsFilled())
+	{
+		Module.FilePath = uLang::CUTF8String("%s.vmodule", Source.Name.AsCString());
+		Module.BeginRow = Source.Whence.BeginRow();
+		Module.BeginColumn = Source.Whence.BeginColumn();
+		Module.EndRow = Source.Whence.EndRow();
+		Module.EndColumn = Source.Whence.EndColumn();
+	}
 
 	for (const FBodySnippet& Snippet : Source.Snippets)
 	{
@@ -960,6 +1071,16 @@ void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> 
 	// The packages of the environment the body can use, in their units
 	FDesugaredProject Project;
 	Project.Name = uLang::CUTF8String("%sProject", Prefix);
+
+	Project.MaxNumPersistentVars = Context.GetQueryData<FTestRunnerBuildParams>()->MaxNumPersistentVars;
+
+	// As ProcessAssertValid sets the version of the build it makes
+	FAssertValidArguments Arguments;
+	if (MacroNode.GetChildCount() == 3 && MacroNode.GetName()->As<Identifier>().GetSourceText() == "assert_valid" && ReadAssertValidArguments(*MacroNode.GetClause(0), Arguments)
+		&& Arguments.CurrentFNVersion.IsSet())
+	{
+		Project.CurrentFNVersion = Arguments.CurrentFNVersion.GetValue();
+	}
 	TArray<TQueryHandle<FDesugaredPackage>> EnvironmentPackages;
 	FPackageDialect Dialect;
 	for (const TQueryHandle<FCompilationUnit>& UnitHandle : Environment.Get()->CompilationUnits)
@@ -1019,6 +1140,13 @@ void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> 
 		UnitPackages.AddDefaulted_GetRef().Package = PackageHandle;
 		Whences.Add(Source.Whence);
 		Body.Packages.Add(PackageHandle);
+
+		// On the package's node, which has no path
+		FGlitchRecord& Place = Body.PackagePlaces.AddDefaulted_GetRef();
+		Place.BeginRow = Source.Whence.BeginRow();
+		Place.BeginColumn = Source.Whence.BeginColumn();
+		Place.EndRow = Source.Whence.EndRow();
+		Place.EndColumn = Source.Whence.EndColumn();
 	}
 
 	// A dependency is a package of the environment before one of the body
@@ -1044,15 +1172,11 @@ struct FAnalyzedBodySnippet
 void AddAnalyzedSnippets(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDesugaredPackage>& Package, const uLang::CUTF8String& Path,
 	const TQueryHandle<FDesugaredModule>& ModuleHandle, TArray<FAnalyzedBodySnippet>& OutSnippets)
 {
-	// A package with a compat constraint root has no module of the program
-	if (!HasCompatConstraintRoot(*Package.Get()))
+	const FModuleParts& Parts = *Context.Execute(ModulePartsQuery, Project, GetRootRole(*Package.Get()), Path).Get();
+	if (!Parts.Parts.ContainsByPredicate([&Package, &ModuleHandle](const FModulePart& Part) { return Part.Package == Package && Part.Module == ModuleHandle; }))
 	{
-		const FModuleParts& Parts = *Context.Execute(ModulePartsQuery, Project, Path).Get();
-		if (!Parts.Parts.ContainsByPredicate([&Package, &ModuleHandle](const FModulePart& Part) { return Part.Package == Package && Part.Module == ModuleHandle; }))
-		{
-			// A directory that is an error (AnalyzeFileModule): nothing in it is analyzed
-			return;
-		}
+		// A directory that is an error (AnalyzeFileModule): nothing in it is analyzed
+		return;
 	}
 
 	const FDesugaredModule& Module = *ModuleHandle.Get();
@@ -1087,9 +1211,22 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 	{
 		Result.Glitches = Body.Glitches;
 		Result.Glitches.Append(Body.Project.Get()->Glitches);
+		for (int32 Index = 0; Index < Body.Packages.Num(); ++Index)
+		{
+			for (const FGlitchRecord& Glitch : Context.Execute(PackageGlitchesQuery, Body.Project, Body.Packages[Index]).Get()->Glitches)
+			{
+				// On the package's node, but for one of a module of the body, which is on the module's
+				FGlitchRecord& Placed = Result.Glitches.Add_GetRef(Glitch.SnippetPath.IsFilled() ? Glitch : Body.PackagePlaces[Index]);
+				Placed.Id = Glitch.Id;
+				Placed.Message = Glitch.Message;
+			}
+		}
 		for (const FAnalyzedBodySnippet& Snippet : GetAnalyzedSnippets(Context, Body))
 		{
-			Result.Glitches.Append(Context.Execute(SnippetGlitchesQuery, Body.Project, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)).Get()->Glitches);
+			const FSnippetGlitches& SnippetGlitches = *Context.Execute(SnippetGlitchesQuery, Body.Project, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)).Get();
+			Result.Glitches.Append(SnippetGlitches.Glitches);
+			Result.Uses.Append(SnippetGlitches.Uses);
+			Result.NotHandled.Append(SnippetGlitches.NotHandled);
 		}
 	}
 	OutHandle.Finalize(MoveTemp(Result));
@@ -1185,6 +1322,23 @@ static bool IsBodyHandled(IQueryContext& Context, const TQueryHandle<FParsedMemb
 	return !Context.Execute(TestAssertBodyQuery, SVstNodeRef{Member, Member.Get()->Vst.GetId(MacroNode)}, Environment, bDependsOnLibrary).Get()->bNotHandled;
 }
 
+// By where the range begins, then by code
+static void SortByPlace(TArray<FGlitchRecord>& Glitches)
+{
+	Glitches.StableSort([](const FGlitchRecord& A, const FGlitchRecord& B)
+	{
+		if (A.BeginRow != B.BeginRow)
+		{
+			return A.BeginRow < B.BeginRow;
+		}
+		if (A.BeginColumn != B.BeginColumn)
+		{
+			return A.BeginColumn < B.BeginColumn;
+		}
+		return VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(A.Id)).ReferenceCode < VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(B.Id)).ReferenceCode;
+	});
+}
+
 static FTestAssertResult& AddAssert(FTestScriptResult& Result, const uLang::CUTF8String& MacroName, const VerseLegacy::Verse::Vst::Macro& MacroNode)
 {
 	FTestAssertResult& Assert = Result.Asserts.AddDefaulted_GetRef();
@@ -1194,16 +1348,46 @@ static FTestAssertResult& AddAssert(FTestScriptResult& Result, const uLang::CUTF
 	return Assert;
 }
 
-void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers)
+void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers,
+	TQueryHandle<FAssertOverrides> Overrides)
 {
 	using namespace VerseLegacy::Verse::Vst;
 
 	FTestScriptResult Result;
 	Result.Path = Path;
 
+	const auto AddOverrideGlitch = [&Result, &Path](const FAssertOverride& Entry, const char* Message)
+	{
+		FGlitchRecord& Glitch = Result.OverrideGlitches.AddDefaulted_GetRef();
+		Glitch.Id = static_cast<uint16>(VerseLegacy::EDiagnostic::ErrSemantic_Internal);
+		Glitch.Message = Message;
+		Glitch.SnippetPath = Path;
+		Glitch.BeginRow = static_cast<uint32>(Entry.Line - 1);
+		Glitch.EndRow = static_cast<uint32>(Entry.Line - 1);
+	};
+
+	// The entries of the override file that fit the script. The text has their new lines.
+	const TArray<FAssertOverride>& Entries = Overrides.Get()->Entries;
+	TArray<const FAssertOverride*> EntriesRead;
+	if (!Entries.IsEmpty())
+	{
+		const TArray<uLang::CUTF8StringView> Lines = SplitLines(Context.ReadFile(Path).GetBytes());
+		for (const FAssertOverride& Entry : Entries)
+		{
+			if (IsOldLineAt(Lines, Entry))
+			{
+				EntriesRead.Add(&Entry);
+			}
+			else
+			{
+				AddOverrideGlitch(Entry, "The old line of the entry of the override file is not at this line of the script.");
+			}
+		}
+	}
+
 	// The script is parsed as a snippet of the package the Legacy runner makes for it: newest version, not user code,
 	// so filtered, for the Verse VM.
-	const TQueryHandleUntyped Text = Context.ReadFile(Path);
+	const TQueryHandleUntyped Text = EntriesRead.IsEmpty() ? Context.ReadFile(Path) : Context.Execute(TestScriptTextQuery, Path, Overrides);
 	const FParseSettings ScriptSettings{VerseLegacy::Verse::Version::LatestUnstable, VerseLegacy::VerseFN::UploadedAtFNVersion::Latest};
 	const FVstFilterSettings FilterSettings;
 	const TQueryHandle<FParsedSnippet> Script = Context.Execute(FilterSnippetQuery, Context.Execute(ParseSnippetQuery, Text, Path, ScriptSettings), FilterSettings);
@@ -1212,9 +1396,18 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 
 	if (Parsed->HasErrors())
 	{
+		if (!EntriesRead.IsEmpty())
+		{
+			AddOverrideGlitch(*EntriesRead[0], "The script has errors as the queries read it, with the new lines of its entries of the override file.");
+		}
 		OutHandle.Finalize(MoveTemp(Result));
 		return;
 	}
+
+	// The rows where an assert_semantic_error or an assert_valid starts at the top level, and of those the rows of the asserts
+	// that are run with an entry
+	TArray<uint32> SemanticAssertRows;
+	TArray<uint32> OverriddenRows;
 
 	// The positions in the Vst count from after the byte order mark
 	FMemoryView Bytes = Text.GetBytes();
@@ -1245,6 +1438,13 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 			continue;
 		}
 		const uLang::CUTF8String& MacroName = MacroIdentifier->GetSourceText();
+		if (MacroName == "assert_semantic_error" || MacroName == "assert_valid")
+		{
+			SemanticAssertRows.Add(MacroNode.Whence().BeginRow());
+		}
+
+		// Of an assert_semantic_error or assert_valid that does not pass, the glitches its line does not list
+		TArray<FGlitchRecord> Unlisted;
 
 		// A macro of another shape is an error of the script, which the Legacy runner reports and does not run.
 		if (MacroName == "assert_valid_syntax")
@@ -1326,17 +1526,29 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
 
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				Assert.Glitches = Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get()->Glitches;
+				const FSnippetGlitches& Analysis = *Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get();
+				Assert.Glitches = Analysis.Glitches;
+				SortByPlace(Assert.Glitches);
 
-				// In no order: the queries do not report in the order of the Legacy analyzer
+				// As ProcessAssertBuildError: the codes in the order they are reported, which for the queries is that of their places
 				TArray<uint16> Codes;
 				for (const FGlitchRecord& Glitch : Assert.Glitches)
 				{
 					Codes.Add(VerseLegacy::GetDiagnosticInfo(static_cast<VerseLegacy::EDiagnostic>(Glitch.Id)).ReferenceCode);
 				}
-				Codes.Sort();
-				Expected.Codes.Sort();
 				Assert.bPassed = Expected.bAny ? !Codes.IsEmpty() : Codes == Expected.Codes;
+
+				// Of one that does not pass, the glitches the line does not list
+				TArray<uint16> Listed = Expected.Codes;
+				for (int32 Index = 0; !Assert.bPassed && Index < Codes.Num(); ++Index)
+				{
+					if (Listed.RemoveSingle(Codes[Index]) == 0)
+					{
+						Unlisted.Add(Assert.Glitches[Index]);
+					}
+				}
+
+				AddNotHandledChecks(Assert, Analysis);
 
 				if (bIdentifiers)
 				{
@@ -1346,24 +1558,82 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 		}
 		else if (MacroName == "assert_valid" && !Environment.IsNullOrEmpty())
 		{
-			// TODO: an assert_valid with arguments, of which CurrentFNVersion changes what is available (ProcessAssertValid)
 			// TODO: what generating the IR reports. The runner analyzes an assert_valid that far.
-			if (MacroNode.GetChildCount() == 2
-				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
-				&& IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
+			FAssertValidArguments Arguments;
+			const bool bNoArguments = MacroNode.GetChildCount() == 2 && MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none;
+			const bool bArguments = MacroNode.GetChildCount() == 3
+				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
+				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
+				&& ReadAssertValidArguments(*MacroNode.GetClause(0), Arguments);
+			if ((bNoArguments || bArguments) && IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
 			{
 				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
 
 				// As ProcessValidBuildError: any glitch fails it
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				Assert.Glitches = Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get()->Glitches;
+				const FSnippetGlitches& Analysis = *Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get();
+				Assert.Glitches = Analysis.Glitches;
+				SortByPlace(Assert.Glitches);
 				Assert.bPassed = Assert.Glitches.IsEmpty();
+				Unlisted = Assert.Glitches;
+
+				// As ProcessAssertValid: of a body that built, the uses the arguments expect
+				if (Assert.bPassed)
+				{
+					const auto CheckExpectedUse = [&Assert, &Analysis](const TOptional<bool>& Expected, ETrackedUse Kind, const char* MetadataName)
+					{
+						const bool bActual = Analysis.Uses.ContainsByPredicate([Kind](const FTrackedUse& Use) { return Use.Kind == Kind; });
+						if (bActual)
+						{
+							Assert.Uses.Add(uLang::CUTF8String("%s", MetadataName));
+						}
+						if (Expected.IsSet() && Expected.GetValue() != bActual)
+						{
+							Assert.Errors.Add(uLang::CUTF8String("assert_valid successfully compiled, but with unexpected %s metadata. Expected: %s, Actual: %s", MetadataName,
+								Expected.GetValue() ? "true" : "false", bActual ? "true" : "false"));
+							Assert.bPassed = false;
+						}
+					};
+					CheckExpectedUse(Arguments.ExpectUseOfExperimentalDefinition, ETrackedUse::Experimental, "use-of-experimental-definitions");
+					CheckExpectedUse(Arguments.ExpectUseOfDeprecatedDefinition, ETrackedUse::Deprecated, "use-of-deprecated-definitions");
+					CheckExpectedUse(Arguments.ExpectUseOfDiscontinuedDefinition, ETrackedUse::Discontinued, "use-of-discontinued-definitions");
+				}
+				AddNotHandledChecks(Assert, Analysis);
 
 				if (bIdentifiers)
 				{
 					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
 				}
 			}
+		}
+
+		// An assert whose line an entry replaces. The entry moves what the body has on that line if the two lines differ in length.
+		const FAssertOverride* const* Entry = EntriesRead.FindByPredicate([&MacroNode](const FAssertOverride* Other) { return static_cast<uint32>(Other->Line - 1) == MacroNode.Whence().BeginRow(); });
+		if (Entry != nullptr && !Result.Asserts.IsEmpty() && Result.Asserts.Last().Row == MacroNode.Whence().BeginRow() && (MacroName == "assert_semantic_error" || MacroName == "assert_valid"))
+		{
+			const Clause& Body = *MacroNode.GetClause(MacroNode.GetChildCount() - 2);
+			OverriddenRows.Add(MacroNode.Whence().BeginRow());
+			Result.Asserts.Last().Override = (*Entry)->Reason;
+			if ((*Entry)->Reason == EAssertOverrideReason::Phase || (*Entry)->Reason == EAssertOverrideReason::Decided)
+			{
+				Result.Asserts.Last().Unlisted = MoveTemp(Unlisted);
+				Result.Asserts.Last().OverrideChange = DescribeAssertHeadChange(**Entry);
+			}
+			Result.Asserts.Last().bOverrideMovesBody = (*Entry)->OldLine.ByteLen() != (*Entry)->NewLine.ByteLen()
+				&& Body.GetChildCount() != 0 && Body.GetChildren()[0]->Whence().BeginRow() == MacroNode.Whence().BeginRow();
+		}
+	}
+
+	for (const FAssertOverride* Entry : EntriesRead)
+	{
+		const uint32 Row = static_cast<uint32>(Entry->Line - 1);
+		if (!SemanticAssertRows.Contains(Row))
+		{
+			AddOverrideGlitch(*Entry, "No assert_semantic_error or assert_valid starts at this line at the top level of the script, and the line has an entry of the override file.");
+		}
+		else if (!Environment.IsNullOrEmpty() && !OverriddenRows.Contains(Row))
+		{
+			AddOverrideGlitch(*Entry, "The queries do not run the assert at this line, which has an entry of the override file.");
 		}
 	}
 

@@ -362,7 +362,7 @@ TQueryHandle<FDesugaredPackage> GetEnclosingScopePackage(IQueryContext& Context,
 		{
 			return TQueryHandle<FDesugaredPackage>();
 		}
-		const FModuleParts& Parent = *Context.Execute(ModulePartsQuery, Project, ParentPath).Get();
+		const FModuleParts& Parent = *Context.Execute(ModulePartsQuery, Project, Parts.Root, ParentPath).Get();
 		return Parent.Parts.Num() > 0 ? Parent.Parts[0].Package : TQueryHandle<FDesugaredPackage>();
 	}
 	if (IsBuiltIn(Definition))
@@ -411,6 +411,13 @@ bool IsAvailableVersionByName(IQueryContext& Context, const TQueryHandle<FDesuga
 		{
 			if (Attribute.bNotHandled)
 			{
+				// A call, `@f(..)`, is no `available` to the legacy compiler, which tells one by the form of its expression
+				const VerseInc::CExpressionBase* NotHandledExpression = SAstNodeRef{Attributed.Get()->Node.Member, Attribute.Node}.Get();
+				if (NotHandledExpression != nullptr && NotHandledExpression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+				{
+					continue;
+				}
+
 				// It may be the class written another way: with a qualifier, through an alias, as a member of its module
 				return false;
 			}

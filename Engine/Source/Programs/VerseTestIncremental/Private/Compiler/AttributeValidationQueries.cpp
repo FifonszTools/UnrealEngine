@@ -8,6 +8,7 @@
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/AttributeArgumentQueries.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/DataAccessorQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
@@ -15,11 +16,13 @@
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
+#include "Compiler/NativeTypeValidation.h"
 #include "Compiler/ProjectQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypePositionValueQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/UsingQueries.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -52,22 +55,72 @@
 // 8 - an attribute with arguments is of the class its analyzed archetype is of, and of none where it is an error; what
 //     its analysis reports stays where its part is not handled; the output lists each one that is analyzed; a use in an
 //     attribute is in the definition the legacy analyzer has around it
-static constexpr uint32 GDefinitionAttributeGlitchesQueryVersion = 8;
+// 9 - the effect specifiers of a function and of its parameters that are functions, those of an invocation, are checked:
+//     reports `varies`, and one that is no effect
+// 10 - reports a class, struct or interface in the type of a native member that has no native representation
+// 11 - the attributes of the super type expressions of a class and of an interface are checked
+// 12 - the attributes of a `module{..}` definition after the first explicit one of its module are checked
+// 13 - tracks no deprecated use
+// 14 - the attributes of a union and of its macro's name are checked; a variant of a union has none that are analyzed
+// 15 - reports the name of an access specifier class, as that of `@available{..}`, and an entry of `scoped{..}` that
+//      nothing is found of
+// 16 - the attributes of the macro of a parametric union are checked
+// 17 - an archetype whose class DefinitionAttributesQuery says is analyzed with its arguments, and that of a built-in
+//      class is checked as its name
+// 18 - an attribute that is the archetype of a built-in class is checked with its arguments, `available{..}` too
+// 19 - an attribute that is a call is checked with its arguments, by the type the function returns; reports a
+//      `deprecated{..}` with `DiscontinuedAtFNVersion` and no `Message`
+// 20 - `getter(..)` and `setter(..)` are checked with their arguments, and a data definition with them reports what its
+//      accessors do
+// 21 - the message a discontinued deprecation needs is reported on the macro of a class, an enumeration, a module and a
+//      scoped level; an argument of `deprecated{..}` whose member is not resolved is not handled
+// 22 - reports a `module{..}` definition after the first explicit one of its module whose name says another level
+// 23 - reports the word of a built-in macro that is written as an attribute
+// 24 - an attribute that is a function definition has the attributes of its invocation validated as effects
+// 25 - a name with a context reports what its analysis as an expression does, where that is an error
+// 26 - an archetype of an instance of a parametric class reports what the analysis of its arguments does
+// 27 - the names of the entries of a `scoped{..}` are checked as uses
+static constexpr uint32 GDefinitionAttributeGlitchesQueryVersion = 27;
 
 // 1 - initial version
 // 2 - an attribute with arguments, as DefinitionAttributeGlitchesQuery has it
 // 3 - as version 8 of DefinitionAttributeGlitchesQuery
 // 4 - its output is whether a part is not handled alone
-static constexpr uint32 GUsingAttributeGlitchesQueryVersion = 4;
+// 5 - tracks no deprecated use
+// 6 - a `@deprecated` that acknowledges a deprecated module, which the output says, and the warning of one on a module
+//     that is not deprecated
+// 7 - as version 18 of DefinitionAttributeGlitchesQuery
+// 8 - as version 19 of DefinitionAttributeGlitchesQuery
+// 9 - as version 20 of DefinitionAttributeGlitchesQuery
+// 10 - as version 26 of DefinitionAttributeGlitchesQuery
+static constexpr uint32 GUsingAttributeGlitchesQueryVersion = 10;
+
+// The names of the members of `deprecated`, as _IntrinsicSymbols._Message and _DiscontinuedAtFNVersion
+struct FDeprecatedMemberWords
+{
+	uLang::CUTF8String Message;
+	uLang::CUTF8String DiscontinuedAtFNVersion;
+};
+NESS_REFLECT_STRUCT(, FDeprecatedMemberWords, void, Message, DiscontinuedAtFNVersion);
+
+static FDeprecatedMemberWords MakeDeprecatedMemberWords()
+{
+	FDeprecatedMemberWords Words;
+	Words.Message = "Message";
+	Words.DiscontinuedAtFNVersion = "DiscontinuedAtFNVersion";
+	return Words;
+}
 
 static void RegisterAttributeValidationQueries(IQuerySession& Session)
 {
 	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionAttributeGlitchesQuery, "DefinitionAttributeGlitchesQuery")
 		.AddVersion(GDefinitionAttributeGlitchesQueryVersion);
+	Registration.AddData(MakeDeprecatedMemberWords());
 
 	// For IsTypeMacroCall, and for IsConstructorFunctionBody, the lookups, the attributes (AddAttributeAnalysis) and the
 	// checks of a use (AddDefinitionUseChecks), which it adds
 	AddTypeExpressionAnalysis(Registration);
+	AddNativeTypeValidation(Registration);
 
 	// The checks of an attribute are those of DefinitionAttributeGlitchesQuery
 	FQueryRegistration& Using = Session.RegisterQuery(&UsingAttributeGlitchesQuery, "UsingAttributeGlitchesQuery")
@@ -82,17 +135,21 @@ namespace
 using VerseLegacy::EDiagnostic;
 using EAttributableScope = VerseInc::CAttributable::EAttributableScope;
 
-// As EAttributeSource of the legacy analyzer (LSA:10419-10433): where an attribute is written. Those of a definition: the
-// others are of an expression in a body, of a `union`, of an invocation and of a super type.
+// As EAttributeSource of the legacy analyzer (LSA:10419-10433): where an attribute is written
 enum class EAttributeSource : uint8
 {
 	Name,
+	Effect,
 	ClassEffect,
 	StructEffect,
 	InterfaceEffect,
 	EnumEffect,
+	UnionEffect,
 	Definition,
 	Var,
+	SuperTypeExpression,
+	Expression,
+	Identifier,
 };
 
 // As GetClassEffectAttributeSource (LSA:10446-10455)
@@ -142,17 +199,29 @@ struct FAttributeValidation
 	TArray<FAttributeWithArguments> WithArguments;
 	FGlitchList ArgumentGlitches;
 
+	// The attributes being checked are those of the invocation a function definition defines
+	bool bEffectAttributes = false;
+
+	// A `module{..}` definition after the first explicit one of its module, whose attributes DefinitionAttributesQuery does not list
+	bool bLaterModuleDefinition = false;
+
+	// Of the attributes written in the body of the definition: the use of a name of one, as the analysis of the body has
+	// it. Null of the attributes of the definition.
+	const FDefinitionUse* BodyUse = nullptr;
+
 	// Makes one part of the check: one attribute, or a rule that reads several. A part that is not handled reports nothing,
 	// and the other parts are made.
 	template <typename PartType>
 	void MakePart(PartType&& Part)
 	{
 		const int32 NumGlitches = Glitches.Glitches.Num();
+		const int32 NumUses = Glitches.Uses.Num();
 		bNotHandled = false;
 		Part();
 		if (bNotHandled)
 		{
 			Glitches.Glitches.SetNum(NumGlitches);
+			Glitches.Uses.SetNum(NumUses);
 			bPartNotHandled = true;
 		}
 		bNotHandled = false;
@@ -258,9 +327,14 @@ struct FAttributeValidation
 	// where AnalyzeAttributes analyzes it
 	TQueryHandle<FScope> GetLookupScope(EAttributableScope AttributedExprType, EAttributeSource AttributeSource, FLookupNameFunction& LookupNameFunction)
 	{
-		// Those of the enumeration's macro and of `var`: as any use, from where the definition's are
+		// Those of the macro of an enumeration and of a union and of `var`: as any use, from where the definition's are
 		TQueryHandle<FScope> Scope = Declaration.Scope;
 		LookupNameFunction = &LookupName;
+		if (BodyUse != nullptr)
+		{
+			// As any use, from where the analysis of the body looks the names of an attribute up
+			return BodyUse->Scope;
+		}
 		switch (AttributeSource)
 		{
 		case EAttributeSource::Name:
@@ -286,8 +360,20 @@ struct FAttributeValidation
 			}
 			LookupNameFunction = &LookupNameWithNoAccessFilter;
 			break;
+		case EAttributeSource::SuperTypeExpression:
+			// From the scope the class is in, which of the class of a parametric type is its function (LSA:6283)
+			if (Declaration.Kind == EDeclarationKind::Function)
+			{
+				Scope = GetFunctionScope(Context, Declaration.Node, Declaration.Scope);
+			}
+			break;
+		case EAttributeSource::Effect:
 		case EAttributeSource::EnumEffect:
+		case EAttributeSource::UnionEffect:
 		case EAttributeSource::Var:
+			break;
+		case EAttributeSource::Expression:
+		case EAttributeSource::Identifier:
 			break;
 		}
 		return GetAttributeScope(Context, Scope);
@@ -298,6 +384,12 @@ struct FAttributeValidation
 	// a module (LSA:5243-5246), of a scoped level (LSA:8390) and of a `using`
 	TQueryHandle<FDefinition> GetEnclosingDefinition()
 	{
+		if (bEffectAttributes)
+		{
+			// Analyzed where the function is not made yet (LSA:22996-23004, 9861-9862): the class a method is in is the last
+			const FScope& Scope = *Declaration.Scope.Get();
+			return Scope.Kind == EScopeKind::Class ? Scope.Type : TQueryHandle<FDefinition>();
+		}
 		if (Declaration.Kind == EDeclarationKind::Enumerator)
 		{
 			return Declaration.Scope.Get()->Type;
@@ -311,6 +403,23 @@ struct FAttributeValidation
 
 	// As DeferredRequireAccessible and ValidateDefinitionUseOrOverride of the name of an attribute (LSA:13763-13769), from
 	// Scope, the scope the name is looked up in: the legacy compiler analyzes the name as any identifier (LSA:11016-11067)
+	// A use in an attribute, reported to List
+	FDefinitionUse MakeUse(const TQueryHandle<FScope>& Scope, FGlitchList& List)
+	{
+		FDefinitionUse Use{Context, Project, Scope, &List};
+		const TQueryHandle<FDefinition> EnclosingDefinition = GetEnclosingDefinition();
+		if (BodyUse != nullptr)
+		{
+			Use.bControlScope = BodyUse->bControlScope;
+			Use.EnclosingDefinitions = BodyUse->EnclosingDefinitions;
+		}
+		else if (!EnclosingDefinition.Identity.IsZero())
+		{
+			Use.EnclosingDefinitions.Add(EnclosingDefinition);
+		}
+		return Use;
+	}
+
 	void ValidateUse(const VerseInc::CExpressionBase& AttributeExpr, const FDefinitionAttribute& Attribute, const TQueryHandle<FScope>& Scope)
 	{
 		if (Attribute.bScoped)
@@ -327,12 +436,7 @@ struct FAttributeValidation
 			return;
 		}
 
-		FDefinitionUse Use{Context, Project, Scope, &Glitches};
-		const TQueryHandle<FDefinition> EnclosingDefinition = GetEnclosingDefinition();
-		if (!EnclosingDefinition.Identity.IsZero())
-		{
-			Use.EnclosingDefinitions.Add(EnclosingDefinition);
-		}
+		const FDefinitionUse Use = MakeUse(Scope, Glitches);
 		if (AttributeExpr.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
 		{
 			// Each name of the qualifier and of the left of the dot is a use too
@@ -386,13 +490,12 @@ struct FAttributeValidation
 		{
 			const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(*ResidualElement);
 			ResidualElement = Invocation.GetCallee().Get();
-			if (Invocation.HasAttributes() || Invocation._CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets
+			if (Invocation._CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets
 				|| (ResidualElement->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && static_cast<const VerseInc::CExprIdentifierUnresolved&>(*ResidualElement).Context()))
 			{
-				// TODO: what TryAnalyzeDefinitionLhs reports of the left side before the definition is made an error: the effects
-				// of the invocation, which it analyzes as attributes (LSA:22996-23004), ErrSemantic_SquareBracketFuncDefsDisallowed
-				// (LSA:22991-22994), and of an extension method the name of its operator and ErrSyntax_Unimplemented of a tuple
-				// context (LSA:22946-22981)
+				// TODO: what TryAnalyzeDefinitionLhs reports of the left side before the definition is made an error:
+				// ErrSemantic_SquareBracketFuncDefsDisallowed (LSA:22991-22994), and of an extension method the name of its
+				// operator and ErrSyntax_Unimplemented of a tuple context (LSA:22946-22981)
 				return false;
 			}
 		}
@@ -402,6 +505,9 @@ struct FAttributeValidation
 			// (LSA:20870-20912)
 			return false;
 		}
+
+		// The attributes of the invocation are the effects of a function all the same (LSA:22996-23004)
+		ValidateInvocationEffectAttributes(DefinitionAst);
 		Report(DefinitionAst, EDiagnostic::ErrSemantic_InvalidAttribute, "Definitions are not allowed directly in attribute expressions.");
 		return true;
 	}
@@ -411,8 +517,7 @@ struct FAttributeValidation
 	// is written (AnalyzeTypeTypes), with ErrSemantic_ExpectedType of one that is no type. Scope: where the attribute's names
 	// are looked up from. OutCode: of a type, as its AsCode.
 	// TODO: goes, with FTypeExpressionScope::bAttribute, when AttributeArgumentsQuery, which analyzes an attribute as an
-	// expression root as AnalyzeAttributes does (LSA:11016-11067), takes these too: the expression analysis has no type
-	// former and no built-in class yet
+	// expression root as AnalyzeAttributes does (LSA:11016-11067), takes a name, a type former and a literal too
 	EAttributeType AnalyzeTypeAttribute(const VerseInc::CExpressionBase& AttributeExpr, const FDefinitionAttribute& Attribute, const TQueryHandle<FScope>& Scope, uLang::CUTF8String& OutCode)
 	{
 		// As GetTypePositiveType: of what is no type the type is unknown. What the analysis reports before it finds something
@@ -456,7 +561,7 @@ struct FAttributeValidation
 		{
 			return EAttributeType::Unknown;
 		}
-		if (GetNormalType(Type.PositiveType).Get()->Kind == ETypeKind::Class || IsCodeNotHandled(Type.PositiveType))
+		if (GetNormalType(Type.PositiveType).Get()->Kind == ETypeKind::Class || IsCodeNotHandled(Context, Type.PositiveType))
 		{
 			// TODO: a class DefinitionAttributesQuery does not say, as an instance of a parametric class, which is an attribute
 			// class by its super types (SemanticTypeUtils::IsAttributeType, LSA:11079-11091, and the rules of LSA:11093-11459)
@@ -466,10 +571,27 @@ struct FAttributeValidation
 		return EAttributeType::NoClass;
 	}
 
-	// As GetAttributeType of an attribute that is a macro call (LSA:10995-11001), as AttributeArgumentsQuery analyzes it
-	// from Scope: the class of an archetype, which OutAttribute then has, and the unknown type of an error. What the
-	// analysis reports is kept whatever the part does.
-	EAttributeType AnalyzeAttributeWithArguments(const VerseInc::CExpressionBase& AttributeExpr, const TQueryHandle<FScope>& Scope, FDefinitionAttribute& OutAttribute)
+	// The class an attribute with arguments was analyzed to be of, which OutAttribute then has. False of one of no class,
+	// and of the instance of a parametric class.
+	bool GetArgumentsClass(const FAttributeArguments& Analyzed, FDefinitionAttribute& OutAttribute) const
+	{
+		const FClassType* ClassType = Analyzed.Type.IsNullOrEmpty() ? nullptr : GetNormalType(Analyzed.Type).Get()->As<FClassType>();
+		if (ClassType == nullptr || !ClassType->Definition.ClassName.IsEmpty())
+		{
+			return false;
+		}
+		// A built-in class is known by the definition a lookup gives of it
+		OutAttribute.Class = ClassType->Definition.Declaration.IsNullOrEmpty() ? FindLookupDefinition(Table, ClassType->Definition.BuiltIn) : ClassType->Definition.Declaration;
+		OutAttribute.bNotHandled = false;
+		return true;
+	}
+
+	// As GetAttributeType of an attribute that is a macro call or a call (LSA:10975-11001), as AttributeArgumentsQuery
+	// analyzes it from Scope: the class of an archetype and of what a function returns, which OutAttribute then has, a type
+	// that is no class, whose code OutCode then is, and the unknown type of an error. What the analysis reports is kept
+	// whatever the part does.
+	EAttributeType AnalyzeAttributeWithArguments(const VerseInc::CExpressionBase& AttributeExpr, const TQueryHandle<FScope>& Scope, FDefinitionAttribute& OutAttribute,
+		uLang::CUTF8String& OutCode)
 	{
 		const SAstNodeRef Node = MakeAstNodeRef(Declaration.Node, AttributeExpr);
 		const TQueryHandle<FAttributeArguments> Arguments = Context.Execute(AttributeArgumentsQuery, Project, Scope, Node, GetEnclosingDefinition());
@@ -479,19 +601,14 @@ struct FAttributeValidation
 			// TODO: an attribute AttributeArgumentsQuery does not handle, and a `scoped{..}` that is not handled
 			return EAttributeType::NotHandled;
 		}
-		const FAnalyzedExpression& Tree = Analyzed.Expression;
-		const VerseInc::EAstNodeType RootType = Tree.Nodes[Tree.Root].GetNodeType();
-		if (RootType != VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation && RootType != VerseInc::EAstNodeType::Error_)
+		// As SemanticTypeUtils::IsUnknownType: a type with the unknown type in it too
+		const bool bUnknown = Analyzed.Type.IsNullOrEmpty() || IsUnknownType(Analyzed.Type);
+		const bool bClass = !bUnknown && GetNormalType(Analyzed.Type).Get()->Kind == ETypeKind::Class;
+		FDefinitionAttribute ClassAttribute = OutAttribute;
+		const bool bInstance = bClass && !GetArgumentsClass(Analyzed, ClassAttribute);
+		if (!bUnknown && !bClass && IsCodeNotHandled(Context, Analyzed.Type))
 		{
-			// TODO: a macro call that is analyzed to another node, as `logic{..}`, of which GetAttributeType reports that it
-			// is no type (LSA:11003-11010)
-			return EAttributeType::NotHandled;
-		}
-		const FClassType* ClassType = RootType == VerseInc::EAstNodeType::Error_ ? nullptr : GetNormalType(Tree.Nodes[Tree.Root].ResultType).Get()->As<FClassType>();
-		if (RootType != VerseInc::EAstNodeType::Error_ && (ClassType == nullptr || ClassType->Definition.Declaration.IsNullOrEmpty() || !ClassType->Definition.ClassName.IsEmpty()))
-		{
-			// TODO: the archetype of a class that is no definition of the source, as the instance of a parametric class
-			// (SemanticTypeUtils::IsAttributeType, LSA:11079-11091)
+			// TODO: a type whose code is not handled
 			return EAttributeType::NotHandled;
 		}
 		if (!WithArguments.ContainsByPredicate([&Node](const FAttributeWithArguments& Other) { return Other.Node.Hash == Node.Id.Hash; }))
@@ -499,17 +616,27 @@ struct FAttributeValidation
 			WithArguments.Add(FAttributeWithArguments{Node.Id, Arguments});
 			if (const FGlitchList* List = Arguments.GetMetadataHandle<FGlitchList>().Get())
 			{
-				ArgumentGlitches.Glitches.Append(List->Glitches);
+				Append(ArgumentGlitches, *List);
 			}
 		}
 
-		if (RootType == VerseInc::EAstNodeType::Error_)
+		if (bInstance)
 		{
-			// A macro call that is an error: no type, and nothing more is reported (GetTypeTypes, LSA:23627-23635)
+			// TODO: the instance of a parametric class (SemanticTypeUtils::IsAttributeType, LSA:11079-11091): what its
+			// analysis reports is kept
+			return EAttributeType::NotHandled;
+		}
+		if (bUnknown)
+		{
+			// An error: no type, and nothing more is reported (GetTypeTypes, LSA:23627-23635)
 			return EAttributeType::Unknown;
 		}
-		OutAttribute.Class = ClassType->Definition.Declaration;
-		OutAttribute.bNotHandled = false;
+		if (!bClass)
+		{
+			OutCode = AsCode(Context, *Analyzed.Type.Get());
+			return EAttributeType::NoClass;
+		}
+		OutAttribute = MoveTemp(ClassAttribute);
 		return EAttributeType::Class;
 	}
 
@@ -527,6 +654,23 @@ struct FAttributeValidation
 
 		case VerseInc::EAstNodeType::Identifier_Unresolved:
 		{
+			const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(AttributeExpr);
+			if (!Attribute.bName && !Identifier.HasAttributes() && IsMacroWordNotCalled(Context, Scope, Identifier))
+			{
+				// A built-in macro that is not called is an error before any lookup, whatever the name means (LSA:14698-14741)
+				Report(Identifier, EDiagnostic::ErrSemantic_Unimplemented, "Can't use built-in macros other than to invoke them.");
+				return EAttributeType::Unknown;
+			}
+			if (Identifier.Context())
+			{
+				// A name with a context is analyzed as any expression, and one that is an error has the unknown type, an
+				// access attribute or not: as where the context means several definitions or has no such member
+				FDefinitionAttribute Analyzed = OutAttribute;
+				if (AnalyzeAttributeWithArguments(AttributeExpr, Scope, Analyzed, OutCode) == EAttributeType::Unknown)
+				{
+					return EAttributeType::Unknown;
+				}
+			}
 			if (!Attribute.bName || Attribute.LookupKind != EIdentifierLookupKind::Scope)
 			{
 				// TODO: a name DefinitionAttributesQuery does not look up as any use: one the legacy compiler takes before any
@@ -556,11 +700,11 @@ struct FAttributeValidation
 			return AnalyzeTypeAttribute(AttributeExpr, Attribute, Scope, OutCode);
 
 		case VerseInc::EAstNodeType::MacroCall:
-			return AnalyzeAttributeWithArguments(AttributeExpr, Scope, OutAttribute);
+		case VerseInc::EAstNodeType::Invoke_Invocation:
+			return AnalyzeAttributeWithArguments(AttributeExpr, Scope, OutAttribute, OutCode);
 
 		default:
-			// TODO: a call, as `@f(..)`: the type of its callee (GetAttributeType, LSA:10982-10998) and what its analysis
-			// reports; any other expression, of which the legacy compiler reports what its analysis does and then
+			// TODO: any other expression, of which the legacy compiler reports what its analysis does and then
 			// ErrSemantic_ExpectedType
 			return EAttributeType::NotHandled;
 		}
@@ -576,6 +720,16 @@ struct FAttributeValidation
 	{
 		OutAttribute = Listed;
 		const FDefinitionAttribute& Attribute = OutAttribute;
+		// What the analysis of the entries of a `scoped{..}` reports, which no part drops
+		if (AttributeExpr.GetNodeType() == VerseInc::EAstNodeType::MacroCall)
+		{
+			const VerseInc::CExprMacroCall& MacroCall = static_cast<const VerseInc::CExprMacroCall&>(AttributeExpr);
+			if (!ReportUnknownScopedModules(Context, Project, Scope, LookupNameFunction, MacroCall, ArgumentGlitches)
+				|| !RequireUsableScopedModules(MakeUse(Scope, ArgumentGlitches), LookupNameFunction, MacroCall))
+			{
+				bNotHandled = true;
+			}
+		}
 		if (Listed.bNotHandled)
 		{
 			// The uses in an attribute with arguments are checked where it is analyzed
@@ -586,6 +740,16 @@ struct FAttributeValidation
 
 		if (!Attribute.bScoped && FindAccessSpecifierClass(Table, AttributeExpr) != nullptr && !MeansAccessSpecifierClass(Context, Scope, AttributeExpr, LookupNameFunction))
 		{
+			// As AnalyzeIdentifier of a name nothing is found of (LSA:14959-15019): the attribute is of the unknown type
+			const VerseInc::CExpressionBase& NameExpr = AttributeExpr.GetNodeType() == VerseInc::EAstNodeType::MacroCall ? *static_cast<const VerseInc::CExprMacroCall&>(AttributeExpr).Name() : AttributeExpr;
+			const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(NameExpr);
+			const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Name, LookupNameFunction);
+			if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Nothing
+				&& ReportUnknownName(Context, Project, Scope, Name, LookupNameFunction, Glitches))
+			{
+				return EAttributeType::Unknown;
+			}
+
 			// TODO: read the class the attribute resolves to, once a query answers it. DefinitionAttributesQuery has the class
 			// of these names with no lookup, and the legacy compiler reports what the lookup says and skips an attribute of
 			// unknown type (LSA:11083).
@@ -602,16 +766,52 @@ struct FAttributeValidation
 				// As AnalyzeExpressionAstImpl and AnalyzeMacroCall of `scoped{..}` (LSA:11568-11571, 20455-20458)
 				ValidateMacroAttributes(MacroCall, false);
 			}
-			else if (MacroCall.HasAttributes() || MacroCall.Name()->HasAttributes())
+			else
 			{
-				// TODO: attributes on `available{..}` and on its name, which is a class (MaybeAppendAttributesNotAllowedError,
-				// LSA:11568-11571, 13778, 20407)
-				bNotHandled = true;
-				return EAttributeType::NotHandled;
+				// An archetype, `available{..}` too: the uses in it are checked where it is analyzed
+				FDefinitionAttribute Archetype = Listed;
+				const EAttributeType Type = AnalyzeAttributeWithArguments(AttributeExpr, Scope, Archetype, OutCode);
+				if (Type == EAttributeType::Class && Archetype.Class == Listed.Class)
+				{
+					OutAttribute = Archetype;
+					return Type;
+				}
+				if (Type != EAttributeType::NotHandled)
+				{
+					// TODO: an archetype whose analysis is an error, or is of another class, where its name is a class
+					bNotHandled = true;
+					return EAttributeType::NotHandled;
+				}
+				if (MacroCall.HasAttributes() || MacroCall.Name()->HasAttributes())
+				{
+					// TODO: attributes on an archetype and on its name, which is a class
+					// (MaybeAppendAttributesNotAllowedError, LSA:11568-11571, 13778, 20407)
+					bNotHandled = true;
+					return EAttributeType::NotHandled;
+				}
+
+				// TODO: what the arguments report where AttributeArgumentsQuery does not handle the archetype. The class is
+				// that of its name, and the use of the name is checked as that of any name.
+				bPartNotHandled = true;
 			}
 
-			// Of `available{..}` the name is the macro's
+			// Of an archetype the name is the macro's
 			Name = MacroCall.Name().Get();
+		}
+		else if (AttributeExpr.GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+		{
+			// `getter(..)` or `setter(..)`: the uses in it are checked where it is analyzed
+			FDefinitionAttribute Call = Listed;
+			const EAttributeType Type = AnalyzeAttributeWithArguments(AttributeExpr, Scope, Call, OutCode);
+			if (Type == EAttributeType::Unknown || (Type == EAttributeType::Class && Call.Class == Listed.Class))
+			{
+				OutAttribute = Call;
+				return Type;
+			}
+
+			// TODO: a call AttributeArgumentsQuery does not handle, and one of another type than its callee's name says
+			bNotHandled = true;
+			return EAttributeType::NotHandled;
 		}
 
 		// The checks of the use of the name, which are tasks of their own
@@ -885,6 +1085,12 @@ struct FAttributeValidation
 				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used with names.", AttrClass));
 			}
 			break;
+		case EAttributeSource::Effect:
+			if (!Has(Attribute, Scopes.Effect))
+			{
+				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used as an effect.", AttrClass));
+			}
+			break;
 		case EAttributeSource::ClassEffect:
 			if (!Has(Attribute, Scopes.Effect) && !Has(Attribute, Scopes.ClassMacro))
 			{
@@ -909,6 +1115,8 @@ struct FAttributeValidation
 				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used as an `enum` effect.", AttrClass));
 			}
 			break;
+		case EAttributeSource::UnionEffect:
+			break;
 		case EAttributeSource::Definition:
 			if (Has(Attribute, Scopes.Name))
 			{
@@ -925,6 +1133,21 @@ struct FAttributeValidation
 				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used with var.", AttrClass));
 			}
 			break;
+		case EAttributeSource::SuperTypeExpression:
+			if (!Has(Attribute, Scopes.SuperType))
+			{
+				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used with super type expressions.", AttrClass));
+			}
+			break;
+		case EAttributeSource::Expression:
+			// Use outside of a definition on an arbitrary expression. Expression scope checked earlier.
+			break;
+		case EAttributeSource::Identifier:
+			if (!Has(Attribute, Scopes.Identifier) && !Has(Attribute, Scopes.Expression))
+			{
+				Report(AttributeExpr, EDiagnostic::ErrSemantic_InvalidAttributeScope, uLang::CUTF8String("Attribute %s cannot be used with identifiers.", AttrClass));
+			}
+			break;
 		}
 
 		// Check for disallowed native attribute. As CAstPackage::_bAllowNative (LegacyDesugarer.cpp:169).
@@ -938,8 +1161,13 @@ struct FAttributeValidation
 			}
 		}
 
-		// `localizes` on a definition of a control scope (ErrSemantic_AttributeNotAllowedOnLocalVars, LSA:11446-11458) is of a
-		// definition in a body, which is not asked
+		// 'localizes' attribute is not allowed on function-local data: what is written in a body is of a control scope
+		if (BodyUse != nullptr && IsAttributeClass(Attribute, Table.LocalizesClass)
+			&& VerseLegacy::VerseFN::UploadedAtFNVersion::ImprovedCheckForIncorrectUseOfLocalized(UploadedAtFNVersion))
+		{
+			Report(AttributeExpr, EDiagnostic::ErrSemantic_AttributeNotAllowedOnLocalVars, uLang::CUTF8String("Attribute %s is not allowed on local variables.", AttrClass));
+			return;
+		}
 	}
 
 	// Each attribute written on Attributed, with what Analyzed, a list of DefinitionAttributesQuery, has of it. Each is a
@@ -958,16 +1186,131 @@ struct FAttributeValidation
 				{
 					Attribute = Moved.FindByPredicate(IsOfNode);
 				}
+				if (Attribute == nullptr && bLaterModuleDefinition)
+				{
+					// Analyzed as any use from the scope the module is in, validated and dropped (LSA:5275-5311)
+					FLookupNameFunction LookupNameFunction = nullptr;
+					const TQueryHandle<FScope> Scope = GetLookupScope(AttributedExprType, AttributeSource, LookupNameFunction);
+					const FDefinitionAttribute Dropped = AnalyzeUseAttribute(Context, Project, Declaration.Node, Scope, Syntax, Glitches);
+					ValidateAttribute(Syntax, Dropped, AttributedExprType, AttributeSource);
+					return;
+				}
 				if (Attribute == nullptr)
 				{
-					// TODO: an attribute DefinitionAttributesQuery does not list: those of a `module{..}` definition after the
-					// first explicit one of its module, which the legacy compiler validates and drops (LSA:5275-5311), and a
-					// `native` after the first on the function of a parametric type
+					// TODO: an attribute DefinitionAttributesQuery does not list: a `native` after the first on the function of a
+					// parametric type
 					bNotHandled = true;
 					return;
 				}
 				ValidateAttribute(Syntax, *Attribute, AttributedExprType, AttributeSource);
 			});
+		}
+	}
+
+	// As the task TryAnalyzeDefinitionLhs makes of the attributes of the invocation a definition defines (LSA:22996-23004),
+	// which no other task analyzes: each is analyzed as any use, from the scope the function definition is in, and is an
+	// effect of a function. The invocation, or null: what a callee that is a name is called with.
+	const VerseInc::CExprInvocation* ValidateInvocationEffectAttributes(const VerseInc::CExprDefinition& DefinitionNode)
+	{
+		// The invocation, under one `var` or `live` (LSA:22909-22931)
+		const VerseInc::CExpressionBase* Element = DefinitionNode.Element().Get();
+		if (Element != nullptr && (Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Var || Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Live))
+		{
+			Element = static_cast<const VerseInc::CExprUnaryOp&>(*Element).Operand().Get();
+		}
+		if (Element == nullptr || Element->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
+		{
+			return nullptr;
+		}
+
+		FLookupNameFunction LookupNameFunction = nullptr;
+		const TQueryHandle<FScope> Scope = GetLookupScope(EAttributableScope::Function, EAttributeSource::Effect, LookupNameFunction);
+		for (const VerseInc::SAttribute& Syntax : Element->_Attributes)
+		{
+			MakePart([&]
+			{
+				const FDefinitionAttribute Listed = AnalyzeUseAttribute(Context, Project, Declaration.Node, Scope, Syntax, Glitches);
+				ValidateAttribute(Syntax, Listed, EAttributableScope::Function, EAttributeSource::Effect);
+			});
+		}
+
+		const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(*Element);
+		return Invocation.GetCallee()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved ? &Invocation : nullptr;
+	}
+
+	// As AddParamDefinitionsFromExpression, of the parameters that are functions: TryAnalyzeDefinitionLhs of each makes the
+	// task of the attributes of its invocation (LSA:9104), and of its parameters in turn (LSA:9181-9188). bFunction: the
+	// parameters are those of the function definition, whose `where` makes its type variables (LSA:9051-9060, 8924).
+	void ValidateParamEffectAttributes(const VerseInc::CExpressionBase& ParamAst, bool bFunction)
+	{
+		if (ParamAst.GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple)
+		{
+			for (const uLang::TSRef<VerseInc::CExpressionBase>& SubExpr : static_cast<const VerseInc::CExprMakeTuple&>(ParamAst).GetSubExprs())
+			{
+				ValidateParamEffectAttributes(*SubExpr, bFunction);
+			}
+		}
+		else if (ParamAst.GetNodeType() == VerseInc::EAstNodeType::Definition_Where)
+		{
+			const VerseInc::CExprWhere& Where = static_cast<const VerseInc::CExprWhere&>(ParamAst);
+			ValidateParamEffectAttributes(*Where.Lhs(), bFunction);
+			if (bFunction)
+			{
+				for (const uLang::TSPtr<VerseInc::CExpressionBase>& ImplicitParam : Where.Rhs())
+				{
+					if (ImplicitParam->GetNodeType() == VerseInc::EAstNodeType::Definition)
+					{
+						ValidateInvocationEffectAttributes(static_cast<const VerseInc::CExprDefinition&>(*ImplicitParam));
+					}
+				}
+			}
+		}
+		else if (ParamAst.GetNodeType() == VerseInc::EAstNodeType::Definition)
+		{
+			if (const VerseInc::CExprInvocation* Invocation = ValidateInvocationEffectAttributes(static_cast<const VerseInc::CExprDefinition&>(ParamAst)))
+			{
+				ValidateParamEffectAttributes(*Invocation->GetArgument(), false);
+			}
+		}
+	}
+
+	// The effect specifiers of a function definition, and those of its parameters that are functions
+	void ValidateEffectAttributes(const VerseInc::CExprDefinition& DefinitionNode)
+	{
+		const VerseInc::CExprInvocation* Invocation = nullptr;
+		{
+			TGuardValue<bool> EffectAttributesGuard(bEffectAttributes, true);
+			Invocation = ValidateInvocationEffectAttributes(DefinitionNode);
+		}
+		if (Invocation != nullptr)
+		{
+			// Those of the parameters are analyzed where the function is made (LSA:9990-10009)
+			ValidateParamEffectAttributes(*Invocation->GetArgument(), true);
+		}
+	}
+
+	// As the task the super types task of AnalyzeClass makes of the attributes of each super type expression of a class or
+	// an interface (LSA:6283-6296): each is analyzed as any use, from the scope the class is in. The super types of a struct
+	// are never analyzed.
+	void ValidateSuperTypeAttributes(const VerseInc::CExprMacroCall& ClassMacro, EClassDefinitionKind ClassKind)
+	{
+		if (ClassKind == EClassDefinitionKind::Struct || ClassMacro.Clauses().Num() < 2)
+		{
+			return;
+		}
+		const EAttributableScope ClassScope = ClassKind == EClassDefinitionKind::Class ? EAttributableScope::Class : EAttributableScope::Interface;
+		FLookupNameFunction LookupNameFunction = nullptr;
+		const TQueryHandle<FScope> Scope = GetLookupScope(ClassScope, EAttributeSource::SuperTypeExpression, LookupNameFunction);
+		for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperTypeAst : ClassMacro.Clauses()[0].Exprs())
+		{
+			for (const VerseInc::SAttribute& Syntax : SuperTypeAst->_Attributes)
+			{
+				MakePart([&]
+				{
+					const FDefinitionAttribute Listed = AnalyzeUseAttribute(Context, Project, Declaration.Node, Scope, Syntax, Glitches);
+					ValidateAttribute(Syntax, Listed, ClassScope, EAttributeSource::SuperTypeExpression);
+				});
+			}
 		}
 	}
 
@@ -1000,8 +1343,8 @@ struct FAttributeValidation
 	}
 
 	// As AnalyzeMacroCall of the name of `using` (LSA:20455-20458) and AnalyzeUsingAttributes (LSA:13273-13316), of Using, the
-	// macro of the `using` that is the definition
-	void ValidateUsingAttributes(const VerseInc::CExprMacroCall& Using)
+	// macro of the `using` that is the definition. bOutAcknowledgesDeprecated: as _AcknowledgedDeprecatedUsingNodes has it.
+	void ValidateUsingAttributes(const VerseInc::CExprMacroCall& Using, bool& bOutAcknowledgesDeprecated)
 	{
 		// The name of the macro may have no attributes, and the `using` is analyzed all the same
 		const VerseInc::CExpressionBase& MacroName = *Using.Name();
@@ -1076,15 +1419,114 @@ struct FAttributeValidation
 			{
 				return;
 			}
-			const EModuleReferenceKind UsedKind = Context.Execute(UsingQuery, Context.Execute(ScopeQuery, MakeScopeSeenFromKey(Declaration.Scope, Declaration.Node)), Declaration.Node).Get()->Kind;
-			if (UsedKind != EModuleReferenceKind::Nothing)
+			const FModuleReference& Used = *Context.Execute(UsingQuery, Context.Execute(ScopeQuery, MakeScopeSeenFromKey(Declaration.Scope, Declaration.Node)), Declaration.Node).Get();
+			if (Used.Kind == EModuleReferenceKind::Nothing)
 			{
-				// TODO: WarnSemantic_DeprecatedUsingOfLiveModule of a module that is not deprecated, and of one that is the
-				// `using` whose warning is acknowledged (LSA:13306-13316): CModule::IsDeprecatedIncludingEnclosing, with the
-				// warnings of the use of a deprecated definition (ValidateDefinitionUseOrOverride)
-				bNotHandled = true;
+				return;
 			}
+			if (Used.Kind == EModuleReferenceKind::NotHandled)
+			{
+				bNotHandled = true;
+				return;
+			}
+
+			// As Module->IsDeprecatedIncludingEnclosing()
+			const TQueryHandle<FDefinition> Module = Context.Execute(ModuleDefinitionQuery, Used.Module.Get()->Project, Used.Module.Get()->Root, Used.Module.Get()->Path);
+			bool bDeprecated = false;
+			if (!IsDeprecatedIncludingEnclosing(FDefinitionUse{Context, Project, Scope}, Module, bDeprecated))
+			{
+				// TODO: a module whose attributes, or those of a module it is in, are not handled
+				bNotHandled = true;
+				return;
+			}
+			if (!bDeprecated)
+			{
+				Report(Using, EDiagnostic::WarnSemantic_DeprecatedUsingOfLiveModule,
+					uLang::CUTF8String("`@deprecated` on a `using` acknowledges importing a deprecated module, but `%s` is not deprecated.", GetQualifiedName(*Module.Get()).AsCString()));
+				return;
+			}
+			bOutAcknowledgesDeprecated = true;
 		});
+	}
+
+	// As ValidateExperimentalAttribute of a definition that is deprecated (LSA:13506-13518), of the attributes of the
+	// definition: setting `DiscontinuedAtFNVersion` requires a non-empty `Message`. DefinitionNode: as CDefinition::GetAstNode.
+	// The rule of `experimental` on an override is with the checks of what a member overrides.
+	void ValidateDiscontinuedMessage(const VerseInc::CExpressionBase& DefinitionNode, const FDefinitionAttributes& Attributes)
+	{
+		for (const FDefinitionAttribute& Listed : Attributes.Attributes)
+		{
+			// The class of one with arguments is that of its analysis
+			const FAttributeWithArguments* Analyzed = WithArguments.FindByPredicate([&Listed](const FAttributeWithArguments& Other) { return Other.Node.Hash == Listed.Node.Hash; });
+			FDefinitionAttribute Attribute = Listed;
+			if (Listed.bNotHandled && (Analyzed == nullptr || !GetArgumentsClass(*Analyzed->Arguments.Get(), Attribute)))
+			{
+				// TODO: an attribute whose class is not handled (DefinitionAttributesQuery, AttributeArgumentsQuery)
+				bNotHandled = true;
+				return;
+			}
+			if (!IsAttributeClass(Attribute, Table.DeprecatedClass))
+			{
+				continue;
+			}
+
+			// As FindAttribute: the first one has the arguments. One that is no archetype has none.
+			const VerseInc::CExpressionBase* Expression = SAstNodeRef{Declaration.Node.Member, Listed.Node}.Get();
+			if (Expression == nullptr || Expression->GetNodeType() != VerseInc::EAstNodeType::MacroCall)
+			{
+				return;
+			}
+			if (Analyzed == nullptr)
+			{
+				// TODO: an archetype AttributeArgumentsQuery does not handle
+				bNotHandled = true;
+				return;
+			}
+			const FAnalyzedExpression& Tree = Analyzed->Arguments.Get()->Expression;
+			if (Tree.Nodes[Tree.Root].GetNodeType() != VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation)
+			{
+				return;
+			}
+
+			// As ExtractVersion and ExtractMessage (LegacyDeprecatedAttributeUtils.cpp:49-116, LSA:13212-13249)
+			const FDeprecatedMemberWords& Words = *Context.GetQueryData<FDeprecatedMemberWords>();
+			bool bDiscontinued = false;
+			bool bMessage = false;
+			for (const int32 Argument : Tree.GetArchetypeArguments(Tree.Root))
+			{
+				if (Tree.Nodes[Argument].GetNodeType() != VerseInc::EAstNodeType::Definition)
+				{
+					continue;
+				}
+				const FAnalyzedDefinition& ArgumentDefinition = Tree.GetDefinition(Argument);
+				if (ArgumentDefinition.Element == -1 || Tree.Nodes[ArgumentDefinition.Element].GetNodeType() != VerseInc::EAstNodeType::Identifier_Data)
+				{
+					// TODO: a member that is not resolved, which the legacy compiler takes by its name
+					bNotHandled = true;
+					return;
+				}
+				if (ArgumentDefinition.Value == -1)
+				{
+					continue;
+				}
+				const FDefinition& Member = *Tree.GetIdentifier(ArgumentDefinition.Element).Definition.Get();
+				const uLang::CUTF8String& MemberName = IsBuiltIn(Member) ? Member.BuiltIn.Get()->Name : Member.Name;
+				const int32 Value = Tree.Nodes[ArgumentDefinition.Value].GetNodeType() == VerseInc::EAstNodeType::Invoke_Type ? Tree.GetInvokeType(ArgumentDefinition.Value).Argument : ArgumentDefinition.Value;
+				if (MemberName == Words.DiscontinuedAtFNVersion)
+				{
+					bDiscontinued |= Tree.Nodes[Value].GetNodeType() == VerseInc::EAstNodeType::Literal_Number && !Tree.GetNumber(Value).bFloat;
+				}
+				else if (MemberName == Words.Message)
+				{
+					bMessage |= Tree.Nodes[Value].GetNodeType() == VerseInc::EAstNodeType::Literal_String && !Tree.GetString(Value).IsEmpty();
+				}
+			}
+			if (bDiscontinued && !bMessage)
+			{
+				Report(DefinitionNode, EDiagnostic::ErrSemantic_DiscontinuedAtFNVersionRequiresMessage, "@deprecated{DiscontinuedAtFNVersion := ...} requires a non-empty Message to be set as well.");
+			}
+			return;
+		}
 	}
 
 	// As the Deferred_ValidateAttributes task of AnalyzeMacroCall_Enum (LSA:7052-7060), of the attributes of the macro's name:
@@ -1157,15 +1599,31 @@ struct FAttributeValidation
 	// (AnalyzeDataDefinition, LSA:22128-22172, 22263-22288): a check that returns ends it
 	void ValidateDataAttributes(const VerseInc::CExprDefinition& DefinitionNode, const VerseInc::CExprIdentifierUnresolved& Name, const FDefinitionAttributes& Attributes)
 	{
-		for (const VerseInc::SAttribute& Attribute : Name._Attributes)
+		// As FindAccessorFunctions and AnalyzeAccessorFunctions: what the second reports ends the task (LSA:22128-22135)
+		EDataAccessorsKind AccessorsKind = EDataAccessorsKind::None;
+		if (Name._Attributes.ContainsByPredicate([](const VerseInc::SAttribute& Attribute) { return Attribute._Expression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation; }))
 		{
-			if (Attribute._Expression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+			if (!IsSourceMember(Declaration) || Declaration.Kind != EDeclarationKind::Data)
 			{
-				// TODO: a call as a specifier of the name may be `getter(..)` or `setter(..)`, and what AnalyzeAccessorFunctions
-				// reports ends the task (FindAccessorFunctions, LSA:22128-22135): with calls
+				// TODO: `getter(..)` and `setter(..)` on data that is written as no data definition
 				bNotHandled = true;
 				return;
 			}
+			const TQueryHandle<FDataAccessors> Accessors = Context.Execute(DataAccessorsQuery, Project, Definition);
+			AccessorsKind = Accessors.Get()->Kind;
+			if (const FGlitchList* List = Accessors.GetMetadataHandle<FGlitchList>().Get())
+			{
+				Append(Glitches, *List);
+			}
+		}
+		if (AccessorsKind == EDataAccessorsKind::NotHandled)
+		{
+			bNotHandled = true;
+			return;
+		}
+		if (AccessorsKind == EDataAccessorsKind::Invalid)
+		{
+			return;
 		}
 
 		// As SelfHasPredictsAttribute, SelfHasPredictsExternAttribute and IsNative: a definition of the source is its own prototype
@@ -1214,14 +1672,49 @@ struct FAttributeValidation
 		if (bClass)
 		{
 			ValidateNativeMember(DefinitionNode, Scope);
-
-			// TODO: ValidateTypeIsNative of the member's type (LSA:22278): with the types that have a native representation
 		}
 		else if (IsModuleOrSnippet(Scope))
 		{
 			Report(DefinitionNode, EDiagnostic::ErrSemantic_Unimplemented, "Module data definitions cannot be marked as `<native>`.");
 		}
 		// Else a definition in a body, ErrSemantic_AttributeNotAllowed, which is not asked
+	}
+
+	// As the ValidateTypeIsNative of the type of a native member of a class, struct or interface (LSA:22264-22279), which
+	// the task makes after the checks of ValidateDataAttributes. A part of its own: a type that is not handled drops no other
+	// glitch.
+	void ValidateNativeMemberType(const VerseInc::CExprDefinition& DefinitionNode, const FDefinitionAttributes& Attributes)
+	{
+		if (Declaration.Scope.Get()->Kind != EScopeKind::Class)
+		{
+			return;
+		}
+		const ESpecifier Native = IsNative(Table, Attributes);
+		if (Native == ESpecifier::No)
+		{
+			return;
+		}
+		switch (GetDataAccessorsKind(Context, Project, Definition))
+		{
+		case EDataAccessorsKind::NotHandled:
+			bNotHandled = true;
+			return;
+		case EDataAccessorsKind::Invalid:
+			// The task ended before this check
+			return;
+		case EDataAccessorsKind::None:
+		case EDataAccessorsKind::Valid:
+		default:
+			break;
+		}
+		const FDataDefinitionType& Type = *Context.Execute(DataDefinitionTypeQuery, Project, Definition).Get();
+		if (Native == ESpecifier::NotHandled || Type.Kind != EDataDefinitionTypeKind::HasType
+			|| !ValidateTypeIsNative(Context, Project, Table, Type.PositiveType, EValidateTypeIsNativeContext::NativeMember, DefinitionNode, Glitches))
+		{
+			// TODO: an attribute or a type that is not handled (DefinitionAttributesQuery, DataDefinitionTypeQuery,
+			// ValidateTypeIsNative)
+			bNotHandled = true;
+		}
 	}
 
 	// As the test of a native member's class (LSA:22270-22276, 9912-9918), Scope the scope of that class. As
@@ -1318,14 +1811,26 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 	const FScope& Scope = *Declaration.Scope.Get();
 	FAttributeValidation Validation{Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Definition, Declaration, GetUploadedAtFNVersion(Scope)};
 
+	// The effect specifiers are analyzed before what the definition is, is: reported of a function that is an error too
+	// (TryAnalyzeDefinitionLhs, AnalyzeFunctionDefinition, LSA:9793-9799)
+	FGlitchList EffectGlitches;
+	if (Declaration.Kind == EDeclarationKind::Function && Node->GetNodeType() == VerseInc::EAstNodeType::Definition)
+	{
+		Validation.ValidateEffectAttributes(static_cast<const VerseInc::CExprDefinition&>(*Node));
+		EffectGlitches = MoveTemp(Validation.Glitches);
+		Validation.Glitches = FGlitchList();
+	}
+
 	using EAttributableScope = VerseInc::CAttributable::EAttributableScope;
 	EDefinitionKind Kind = EDefinitionKind::Data;
 	if (Attributes.bNotHandled)
 	{
-		// TODO: a `union` (AnalyzeMacroCall_Union, LSA:7272-7342), with RequireNonDuplicateAttributes of its macro and
-		// MaybeAppendAttributesNotAllowedError of its variants (LSA:7172-7173, 7279-7288), and the forms
-		// DefinitionAttributesQuery does not handle
+		// TODO: the forms DefinitionAttributesQuery does not handle
 		Validation.bAllNotHandled = true;
+	}
+	else if (Scope.Kind == EScopeKind::Union)
+	{
+		// The attributes of a variant are an error and are never analyzed (AnalyzeMacroCall_Union, LSA:7170-7171)
 	}
 	else if (Scope.Kind == EScopeKind::Enumeration)
 	{
@@ -1375,6 +1880,16 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			Validation.ValidateAttributes(*Node, Attributes.Attributes, Attributes.MovedAttributes, AttributedExprType, DefinitionSource);
 		};
 
+		// The rule of `deprecated{..}` over the attributes of the definition, where it has any. ReportNode: as
+		// CDefinition::GetAstNode, which of a class, an enumeration, a module and a scoped level is its macro.
+		const auto ValidateDiscontinuedMessage = [&](const VerseInc::CExpressionBase& ReportNode)
+		{
+			if (Attributes.Attributes.Num() > 0)
+			{
+				Validation.MakePart([&] { Validation.ValidateDiscontinuedMessage(ReportNode, Validation.DropNoClassAttributes(Attributes)); });
+			}
+		};
+
 		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 		const VerseInc::CExprMacroCall* ClassMacro = GetClassMacroCall(Context, Declaration, ClassKind);
 
@@ -1386,6 +1901,7 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			// As AnalyzeNameAndDefAttributes of AnalyzeDataDefinition, of the access attributes and of the others
 			// (LSA:22056, 22084)
 			ValidateNameAndDefinition(EAttributableScope::Data, EAttributeSource::Definition);
+			ValidateDiscontinuedMessage(*Node);
 			Validation.MakePart([&] { Validation.AnalyzeFinalAttribute(*Node, Validation.DropNoClassAttributes(Attributes), false); });
 
 			// Those of `var` (LSA:22091-22124)
@@ -1428,13 +1944,30 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			// An extension field is no Data
 			check(Name != nullptr);
 			Validation.MakePart([&] { Validation.ValidateDataAttributes(DefinitionNode, *Name, Validation.DropNoClassAttributes(Attributes)); });
+			Validation.MakePart([&] { Validation.ValidateNativeMemberType(DefinitionNode, Validation.DropNoClassAttributes(Attributes)); });
 			break;
 		}
 
 		case EDefinitionKind::Module:
-			// As AnalyzeMacroCall_Module (LSA:5241-5251, 5275-5311)
+		{
+			// As AnalyzeMacroCall_Module (LSA:5241-5251, 5275-5311): the attributes of a definition after the first explicit
+			// one of its module are validated as those of the first, and the level of its name is that of the module
+			const TQueryHandle<FModuleParts> Module = GetDefinedModule(Context, Definition);
+			const FModulePart* NodePart = nullptr;
+			Validation.bLaterModuleDefinition = !Module.Identity.IsZero() && GetModuleNodePart(*Module.Get(), NodePart)
+				&& (NodePart == nullptr || !NodePart->bExplicitDefinition || NodePart->Definition != Definition);
 			ValidateNameAndDefinition(EAttributableScope::Module, EAttributeSource::Definition);
+			if (Validation.bLaterModuleDefinition && !RequireModuleLevelOfFirstDefinition(Context, Project, Definition, Validation.Glitches))
+			{
+				Validation.bPartNotHandled = true;
+			}
+			if (!Validation.bLaterModuleDefinition)
+			{
+				const VerseInc::CExprMacroCall* ModuleMacro = GetTypeMacroCall(Declaration);
+				ValidateDiscontinuedMessage(ModuleMacro != nullptr ? static_cast<const VerseInc::CExpressionBase&>(*ModuleMacro) : *Node);
+			}
 			break;
+		}
 
 		case EDefinitionKind::Class:
 			if (IsScopedLevelDefinition(Context, Declaration))
@@ -1450,6 +1983,7 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 				{
 					// As AnalyzeScopedAccessLevelDefinition, of those of its name alone (LSA:8380-8397)
 					Validation.ValidateAttributes(*Name, Attributes.Attributes, {}, EAttributableScope::ScopedAccessLevel, EAttributeSource::Name);
+					ValidateDiscontinuedMessage(ScopedMacro);
 				}
 			}
 			else if (ClassMacro != nullptr)
@@ -1464,12 +1998,14 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 				{
 					ValidateNameAndDefinition(ClassScope, EAttributeSource::Definition);
 					Validation.ValidateAttributes(*ClassMacro->Name(), Attributes.MacroAttributes, {}, ClassScope, GetClassEffectAttributeSource(ClassKind));
+					ValidateDiscontinuedMessage(*ClassMacro);
 				}
+
+				Validation.ValidateSuperTypeAttributes(*ClassMacro, ClassKind);
 
 				// TODO: ErrSemantic_ConflictingAttributeScope, of a class with `attribscope_name` and `attribscope_effect`
 				// (LSA:5628-5637). The legacy compiler stops on a source that has one ("Expected valid whence", LSA:24181), so
 				// there is nothing to compare it with.
-				// TODO: the attributes of its super types (LSA:6283-6296)
 			}
 			else
 			{
@@ -1479,9 +2015,8 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 
 		case EDefinitionKind::Function:
 			// As AnalyzeFunctionDefinition (LSA:10147-10159)
-			// TODO: the effects, which are the attributes of the invocation (LSA:22996-23004), with the `varies` they have.
-			// No query has their classes.
 			ValidateNameAndDefinition(EAttributableScope::Function, EAttributeSource::Definition);
+			ValidateDiscontinuedMessage(*Node);
 			if (DefinitionNode.Element())
 			{
 				Validation.MakePart([&] { Validation.AnalyzeFinalAttribute(*DefinitionNode.Element(), Validation.DropNoClassAttributes(Attributes), true); });
@@ -1492,6 +2027,7 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			{
 				// As AnalyzeExpressionAstImpl of the body of the function of a parametric type (LSA:11568-11571)
 				Validation.ValidateMacroAttributes(*ClassMacro, true);
+				Validation.ValidateSuperTypeAttributes(*ClassMacro, ClassKind);
 			}
 			if (ClassMacro != nullptr && ClassMacro->Name()->_Attributes.Num() > 0)
 			{
@@ -1504,6 +2040,13 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 					Validation.ValidateAttributes(*ClassMacro->Name(), Attributes.MacroAttributes, {}, ClassScope, GetClassEffectAttributeSource(ClassKind));
 				}
 			}
+			if (const VerseInc::CExprMacroCall* UnionMacro = ClassMacro == nullptr ? GetUnionMacroCall(Context, Declaration) : nullptr)
+			{
+				// As AnalyzeExpressionAstImpl of the body of the function, and the union of a parametric type has the
+				// attributes of its macro alone (LSA:7334-7340)
+				Validation.ValidateMacroAttributes(*UnionMacro, true);
+				Validation.ValidateAttributes(*UnionMacro->Name(), Attributes.MacroAttributes, {}, EAttributableScope::Union, EAttributeSource::UnionEffect);
+			}
 			break;
 
 		case EDefinitionKind::Enumeration:
@@ -1511,6 +2054,7 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			{
 				// As AnalyzeMacroCall_Enum (LSA:7009-7037)
 				ValidateNameAndDefinition(EAttributableScope::Enum, EAttributeSource::Definition);
+				ValidateDiscontinuedMessage(*EnumMacro);
 				Validation.ValidateAttributes(*EnumMacro->Name(), Attributes.MacroAttributes, {}, EAttributableScope::Enum, EAttributeSource::EnumEffect);
 				Validation.MakePart([&] { Validation.ValidateEnumOpenness(*EnumMacro, Validation.DropNoClassAttributes(Attributes)); });
 			}
@@ -1522,9 +2066,26 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 			}
 			break;
 
+		case EDefinitionKind::Union:
+			if (const VerseInc::CExprMacroCall* UnionMacro = GetUnionMacroCall(Context, Declaration))
+			{
+				// As AnalyzeMacroCall_Union (LSA:7303-7343). The rules over all the attributes of its macro are
+				// UnionValidationQuery's.
+				ValidateNameAndDefinition(EAttributableScope::Union, EAttributeSource::Definition);
+				Validation.ValidateAttributes(*UnionMacro->Name(), Attributes.MacroAttributes, {}, EAttributableScope::Union, EAttributeSource::UnionEffect);
+			}
+			else
+			{
+				// A `union` whose macro is not of one clause is an error, and the attributes of its name and of the definition
+				// are not analyzed (LSA:7084-7087). Those on its macro were reported before.
+				Validation.bPartNotHandled = true;
+			}
+			break;
+
 		case EDefinitionKind::TypeAlias:
 			// As AnalyzeTypeAlias (LSA:22718-22729)
 			ValidateNameAndDefinition(EAttributableScope::TypeDefinition, EAttributeSource::Definition);
+			ValidateDiscontinuedMessage(*Node);
 			break;
 
 		case EDefinitionKind::ModuleAlias:
@@ -1541,6 +2102,7 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 
 			// As AnalyzeImport, which validates those of the definition as those of the name (LSA:22853-22864)
 			ValidateNameAndDefinition(EAttributableScope::Module, EAttributeSource::Name);
+			ValidateDiscontinuedMessage(*Node);
 			break;
 		}
 
@@ -1554,17 +2116,21 @@ void DefinitionAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FAtt
 	Result.bNotHandled = Validation.bAllNotHandled || Validation.bPartNotHandled;
 	if (Validation.bAllNotHandled)
 	{
-		Validation.Glitches.Glitches.Reset();
+		Validation.Glitches = FGlitchList();
 	}
 	else
 	{
 		Result.WithArguments = MoveTemp(Validation.WithArguments);
-		Validation.Glitches.Glitches.Append(MoveTemp(Validation.ArgumentGlitches.Glitches));
+		Append(Validation.Glitches, Validation.ArgumentGlitches);
 	}
+	Validation.Glitches.Glitches.Append(MoveTemp(EffectGlitches.Glitches));
+
+	// The legacy compiler's walk of the references of a program visits no attribute
+	RemoveDeprecatedUses(Validation.Glitches);
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
 }
 
-void UsingAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using)
+void UsingAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FUsingAttributeValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using)
 {
 	// TODO: a `using` in the body of a class, struct or interface, of which no query is asked: attributes on the macro's name
 	// are an error (AnalyzeMacroCall, LSA:20455-20458), and then the `using` is, with its attributes not analyzed
@@ -1576,10 +2142,79 @@ void UsingAttributeGlitchesQuery(IQueryContext& Context, TOutputHandle<FDefiniti
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::MacroCall);
 
 	FAttributeValidation Validation{Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Using, Declaration, GetUploadedAtFNVersion(Scope)};
-	Validation.ValidateUsingAttributes(static_cast<const VerseInc::CExprMacroCall&>(*Node));
-
-	FDefinitionValidation Result;
+	FUsingAttributeValidation Result;
+	Validation.ValidateUsingAttributes(static_cast<const VerseInc::CExprMacroCall&>(*Node), Result.bAcknowledgesDeprecated);
 	Result.bNotHandled = Validation.bPartNotHandled;
-	Validation.Glitches.Glitches.Append(MoveTemp(Validation.ArgumentGlitches.Glitches));
+	Append(Validation.Glitches, Validation.ArgumentGlitches);
+	RemoveDeprecatedUses(Validation.Glitches);
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
+}
+
+bool ValidateBodyAttributes(const FDefinitionUse& Use, const TQueryHandle<FDefinition>& Function, const VerseInc::CExpressionBase& Attributed, EBodyAttributeSource Source,
+	TArray<FDefinitionAttribute>& OutAttributes)
+{
+	EAttributableScope AttributedExprType = EAttributableScope::Expression;
+	EAttributeSource AttributeSource = EAttributeSource::Expression;
+	switch (Source)
+	{
+	case EBodyAttributeSource::Expression:
+		break;
+	case EBodyAttributeSource::LocalName:
+		AttributedExprType = EAttributableScope::Data;
+		AttributeSource = EAttributeSource::Name;
+		break;
+	case EBodyAttributeSource::LocalDefinition:
+		AttributedExprType = EAttributableScope::Data;
+		AttributeSource = EAttributeSource::Definition;
+		break;
+	case EBodyAttributeSource::LocalVar:
+		// As the scope of the `var` of data of a function or of a control scope (LSA:22104-22113)
+		AttributedExprType = EAttributableScope::Module;
+		AttributeSource = EAttributeSource::Var;
+		break;
+	case EBodyAttributeSource::LocalFunctionName:
+		// As the attributes of the name of a function (LSA:10149-10157)
+		AttributedExprType = EAttributableScope::Function;
+		AttributeSource = EAttributeSource::Name;
+		break;
+	case EBodyAttributeSource::FunctionIdentifier:
+		// As the attributes of an identifier that means a function (LSA:13114, 13121, 13907)
+		AttributedExprType = EAttributableScope::Function;
+		AttributeSource = EAttributeSource::Identifier;
+		break;
+	default:
+		checkNoEntry();
+	}
+
+	IQueryContext& Context = Use.Context;
+	const FDefinition& Declaration = *Function.Get();
+	FAttributeValidation Validation{Context, Use.Project, *Context.Execute(BuiltInTableQuery).Get(), Function, Declaration, GetUploadedAtFNVersion(*Use.Scope.Get())};
+	Validation.BodyUse = &Use;
+	for (const VerseInc::SAttribute& Syntax : Attributed._Attributes)
+	{
+		Validation.MakePart([&]
+		{
+			const FDefinitionAttribute Listed = AnalyzeUseAttribute(Context, Use.Project, Declaration.Node, Use.Scope, Syntax, Validation.Glitches);
+			Validation.ValidateAttribute(Syntax, Listed, AttributedExprType, AttributeSource);
+			if (!Listed.bNotHandled)
+			{
+				OutAttributes.Add(Listed);
+			}
+			else if (Source != EBodyAttributeSource::Expression && !Validation.NoClassAttributes.Contains(Listed.Node.Hash))
+			{
+				// TODO: an attribute of a local whose class is not known, and is no error
+				Validation.bNotHandled = true;
+			}
+		});
+	}
+	if (Validation.bPartNotHandled)
+	{
+		return false;
+	}
+
+	// The legacy compiler's walk of the references of a program visits no attribute
+	Append(Validation.Glitches, Validation.ArgumentGlitches);
+	RemoveDeprecatedUses(Validation.Glitches);
+	Append(*Use.Glitches, Validation.Glitches);
+	return true;
 }

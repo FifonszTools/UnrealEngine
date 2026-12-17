@@ -4,7 +4,10 @@
 #include "Compiler/DependencyValidationQueries.h"
 
 #include "Compiler/AccessLevelQueries.h"
+#include "Compiler/AnalyzedExpression.h"
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/AttributeArgumentQueries.h"
+#include "Compiler/AttributeValidationQueries.h"
 #include "Compiler/AvailableQueries.h"
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
@@ -15,6 +18,7 @@
 #include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "Compiler/TypeFormerAnalysis.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
@@ -36,7 +40,14 @@
 // 2 - not handled where the `@available` is of a module whose first explicit definition is not known
 // 3 - a member whose first definition by its links is not the one by its candidates is not handled also where its
 //     candidate is none: a method that is linked with no `override`
-static constexpr uint32 GDefinitionDependenciesQueryVersion = 3;
+// 4 - a union in a type is a dependency
+// 5 - a `castable_subtype` family or `generator` call that is a type alias is checked as one
+// 6 - a parametric union is a dependency as its function, and the arguments of an instance are dependencies
+// 7 - the function that is the value domain of data is a dependency
+// 8 - an attribute that is a call is no `available`, and what its analyzed expression names is a dependency
+// 9 - a function that is the value domain of data may be named with a qualifier, and after a dot: the modules on the left
+//     of the dot are dependencies
+static constexpr uint32 GDefinitionDependenciesQueryVersion = 9;
 
 static void RegisterDependencyValidationQueries(IQuerySession& Session)
 {
@@ -172,16 +183,18 @@ struct FDefinitionDependencies
 		if (!Dependency.ClassName.IsEmpty())
 		{
 			// The class of a parametric type is as accessible as its function. For a package uploaded before that it is a
-			// definition of a function's scope that is no data, of which nothing is checked.
-			if (!VerseLegacy::VerseFN::UploadedAtFNVersion::DetectInaccessibleParametricTypeDependencies(UploadedAtFNVersion))
+			// definition of a function's scope that is no data, of which nothing is checked. "A parametric union is as
+			// accessible as its type function", for a package of any version.
+			if (GetUnionMacroCall(Context, *Dependency.Definition.Get()) == nullptr
+				&& !VerseLegacy::VerseFN::UploadedAtFNVersion::DetectInaccessibleParametricTypeDependencies(UploadedAtFNVersion))
 			{
 				return;
 			}
 			Dependency.ClassName = uLang::CUTF8String();
 		}
 
-		// TODO: a `union` of a parametric type, and a parameter with a default value, which a type names none of: what an
-		// expression names (VisitAllDefinitions of an Ast node, LSA:1225-1276)
+		// TODO: a parameter with a default value, which a type names none of: what an expression names (VisitAllDefinitions
+		// of an Ast node, LSA:1225-1276)
 
 		FAccessibilityScope DependencyAccessibility;
 		if (!GetAccessibilityScope(Context, Project, Dependency.Definition, DependencyAccessibility))
@@ -364,9 +377,26 @@ struct FDefinitionDependencies
 			VisitDependency(static_cast<const FDefinitionType&>(NormalType).Definition);
 			return;
 
-		case ETypeKind::Module:
 		case ETypeKind::Union:
-			// TODO: a module as a type, which no type of a definition is, and a `union`
+		{
+			// As the Union case (LST:5368-5388): the union, and the arguments of an instance. "A negative union's type
+			// arguments live on its positive counterpart."
+			const FUnionType& Union = static_cast<const FUnionType&>(NormalType);
+			VisitDependency(Union.Definition);
+			if ((!Union.bNegative && !IsInstance(Union)) || !DetectInaccessibleTypeArguments(UploadedAtFNVersion))
+			{
+				return;
+			}
+			for (const FTypeVariableSubstitution& Substitution : Union.TypeVariableSubstitutions)
+			{
+				VisitType(Substitution.NegativeType);
+				VisitType(Substitution.PositiveType);
+			}
+			return;
+		}
+
+		case ETypeKind::Module:
+			// TODO: a module as a type, which no type of a definition is
 			bNotHandled = true;
 			return;
 
@@ -482,9 +512,29 @@ struct FDefinitionDependencies
 		{
 			if (Attribute.bNotHandled)
 			{
-				// TODO: an attribute whose class is not handled (DefinitionAttributesQuery)
-				bNotHandled = true;
-				return;
+				// A call, `@f(..)`: what its expression names once it is analyzed
+				const VerseInc::CExpressionBase* Expression = SAstNodeRef{Self.Node.Member, Attribute.Node}.Get();
+				const FAttributeWithArguments* Call = Expression != nullptr && Expression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation
+					? Context.Execute(DefinitionAttributeGlitchesQuery, Project, Definition).Get()->WithArguments.FindByPredicate(
+						[&Attribute](const FAttributeWithArguments& Candidate) { return Candidate.Node.Hash == Attribute.Node.Hash; })
+					: nullptr;
+				TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> Named;
+				if (Call == nullptr || Call->Arguments.Get()->Kind != EAttributeArgumentsKind::Analyzed
+					|| !ListNamedDefinitions(Call->Arguments.Get()->Expression, Call->Arguments.Get()->Expression.Root, Named))
+				{
+					// TODO: an attribute whose class is not handled (DefinitionAttributesQuery), and a call that is not analyzed
+					bNotHandled = true;
+					return;
+				}
+				for (const TQueryHandle<FDefinition>& Dependency : Named)
+				{
+					Visit(Dependency);
+				}
+				if (bNotHandled)
+				{
+					return;
+				}
+				continue;
 			}
 
 			if (Attribute.bName)
@@ -535,7 +585,7 @@ struct FDefinitionDependencies
 				}
 				for (const TQueryHandle<FModuleParts>& Module : Attribute.Scopes)
 				{
-					Visit(Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Path));
+					Visit(Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Root, Module.Get()->Path));
 				}
 			}
 
@@ -581,19 +631,107 @@ struct FDefinitionDependencies
 	void CheckDataDefinition()
 	{
 		GlitchNode = Self.Node.Get();
-		if (!BeginTypeDependencies())
+		const bool bTypeDependencies = BeginTypeDependencies();
+		if (bNotHandled)
 		{
 			return;
 		}
 		const FDataDefinitionType& Type = *Context.Execute(DataDefinitionTypeQuery, Project, Definition).Get();
+		const bool bFunction = !Type.ValueDomain.IsNullOrEmpty() && Type.ValueDomain.Get()->Kind == ETypeExpressionKind::IsFunction;
 		if (Type.Kind != EDataDefinitionTypeKind::HasType)
 		{
-			// TODO: a type that is not handled. A value domain that is a function is one: what its expression names is
-			// checked too (LSA:22405-22424).
+			// TODO: a type that is not handled
+			bNotHandled = bTypeDependencies || bFunction;
+			return;
+		}
+		if (bTypeDependencies)
+		{
+			DetectInaccessibleTypeDependencies(Type.PositiveType);
+		}
+		if (bFunction && !bNotHandled)
+		{
+			DetectInaccessibleValueDomain(*Type.ValueDomain.Get());
+		}
+	}
+
+	// As VisitAllDefinitions of a value domain that is a function (LSA:22405-22423): what the expression names is checked
+	// whatever the level of the definition is
+	void DetectInaccessibleValueDomain(const FTypeExpression& Function)
+	{
+		const VerseInc::CExpressionBase* ValueDomain = static_cast<const VerseInc::CExprDefinition&>(*Self.Node.Get()).ValueDomain().Get();
+		const VerseInc::CExprIdentifierUnresolved* Identifier = ValueDomain != nullptr && ValueDomain->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved
+			? static_cast<const VerseInc::CExprIdentifierUnresolved*>(ValueDomain) : nullptr;
+		if (Identifier == nullptr || Function.Definition.Identity.IsZero())
+		{
 			bNotHandled = true;
 			return;
 		}
-		DetectInaccessibleTypeDependencies(Type.PositiveType);
+
+		// The function, then what is on the left of its dot. The qualifier of a name is the expression as it is written
+		// (TakeQualifier, LSA:14686), which names no definition.
+		TArray<FDependency, TInlineAllocator<4>> Dependencies;
+		Dependencies.AddDefaulted_GetRef().Definition = Function.Definition;
+		if (Identifier->Context() && IsVariantOfPlainUnion(*Function.Definition.Get()))
+		{
+			// A variant is as accessible as its union, which is named with it
+			const VerseInc::CExpressionBase& UnionName = *Identifier->Context();
+			if (Identifier->Qualifier() || UnionName.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+			{
+				// TODO: any other context, and a variant with a qualifier
+				bNotHandled = true;
+				return;
+			}
+			const VerseInc::CExprIdentifierUnresolved& UnionIdentifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(UnionName);
+			Dependencies[0].Definition = Function.Definition.Get()->Scope.Get()->Type;
+			if (UnionIdentifier.Context() || UnionIdentifier.Qualifier() || Dependencies[0].Definition.Get()->Name.ToStringView() != UnionIdentifier._Symbol.GetText())
+			{
+				// TODO: a union named by its path or by a type alias, which are dependencies too
+				bNotHandled = true;
+				return;
+			}
+		}
+		else
+		{
+			// The modules a function of a module is named in, `M.F` and `M.N.F`: each an identifier of the analyzed context
+			for (const VerseInc::CExpressionBase* Step = Identifier->Context().Get(); Step != nullptr;)
+			{
+				if (Step->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+				{
+					// TODO: a context that is no name
+					bNotHandled = true;
+					return;
+				}
+				const VerseInc::CExprIdentifierUnresolved& ModuleName = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Step);
+				const FIdentifierLookup Lookup = LookupIdentifier(Context, Self.Scope, ModuleName);
+				if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition || !IsModule(*Lookup.Resolved.Definition.Get()))
+				{
+					// TODO: a context that is no module: a module alias, data
+					bNotHandled = true;
+					return;
+				}
+				Dependencies.AddDefaulted_GetRef().Definition = Lookup.Resolved.Definition;
+				Step = ModuleName.Context().Get();
+			}
+		}
+
+		for (const FDependency& Dependency : Dependencies)
+		{
+			if (VisitedDependencies.Contains(Dependency))
+			{
+				continue;
+			}
+			if (!bRunFullAccessibilityCheck && !GetAccessibilityScope(Context, Project, Definition, Accessibility))
+			{
+				bNotHandled = true;
+				return;
+			}
+			DetectInaccessibleDependency(Dependency);
+			if (bNotHandled)
+			{
+				return;
+			}
+			VisitedDependencies.Add(Dependency);
+		}
 	}
 
 	// As the task of AnalyzeFunctionDefinition (LSA:10284-10300)
@@ -666,9 +804,10 @@ struct FDefinitionDependencies
 				// built-in classes with no version: nothing is reported of it
 				CheckFunction();
 			}
-			else if (Self.Kind == EDeclarationKind::TypeUnlessDefined || Self.Kind == EDeclarationKind::TypeIfGenerators)
+			else if ((Self.Kind == EDeclarationKind::TypeUnlessDefined || Self.Kind == EDeclarationKind::TypeIfGenerators)
+				&& GetAliasedExpression(Context, Self) == nullptr)
 			{
-				// TODO: a `castable_subtype` family or `generator` call that is data or a type alias (AnalyzeDefinition,
+				// TODO: a `castable_subtype` family or `generator` call that is data or an error (AnalyzeDefinition,
 				// LSA:21318-21334)
 				bNotHandled = true;
 			}
@@ -684,7 +823,7 @@ struct FDefinitionDependencies
 				}
 			}
 
-			// Nothing is checked of an enumeration, a module, an import or a scoped level
+			// Nothing is checked of an enumeration, a union, a module, an import or a scoped level
 		}
 		else if (Self.Site == EDefinitionSite::ClassMember && (Self.Kind == EDeclarationKind::Data || Self.Kind == EDeclarationKind::Function))
 		{
@@ -714,7 +853,7 @@ struct FDefinitionDependencies
 			}
 		}
 
-		// Nothing is checked of a parameter, a type variable or an enumerator
+		// Nothing is checked of a parameter, a type variable, an enumerator or a variant of a union
 	}
 };
 } // namespace

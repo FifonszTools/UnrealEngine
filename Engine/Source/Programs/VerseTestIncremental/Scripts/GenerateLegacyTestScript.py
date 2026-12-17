@@ -77,9 +77,11 @@ index = find('#include "VerseTestScriptCore.h"')
 switch_off(index, index)
 # The printer of the Vst is the one include of the compiler among those of the engine.
 vst_print = find('#include "uLang/Syntax/VstPrint.h"')
+index = find('#include "Assets.h"', exact=True)
+switch_off(index, index)
 switch_off(find('#include "AutoRTFM/AutoRTFMTestingUE.h"'), vst_print - 1)
 switch_off(vst_print + 1, find('#include "test_vni.h"'))
-switch_off(find('#include "Assets.h"'), find('#include "IVersePrintModule.h"'))
+switch_off(find('#include "Assets.h" //'), find('#include "IVersePrintModule.h"'))
 third_party = find('ULANG_THIRD_PARTY_INCLUDES_START')
 for include in ['Tests/CaptureWarningContext.h', 'Tests/EnsureScope.h', 'UObject/Script.h', 'UObject/Stack.h', 'rapidjson/document.h']:
     index = find('#include "%s"' % include, third_party)
@@ -172,7 +174,7 @@ switch_off(first, last, [
     '            }'])
 
 # --- What the host adds: a run that stops after parsing, and a record of what each assert did.
-# GParseOnly, IsParserAssertMacroName and RecordAssert are in the stand-ins file.
+# GParseOnly, IsParserAssertMacroName, RecordAssert and RecordExpectedUse are in the stand-ins file.
 index = find('            if (IsEvaluationAssertMacroName(MacroName))', process_assert_macro, exact=True)
 insert_before(index, ['#if !' + RUNTIME,
                       '            // In a run that stops after parsing, an assert that needs more than the parser is not run.',
@@ -190,6 +192,11 @@ insert_before(index, ['#if !' + RUNTIME,
 index = find('    int32_t GlitchNum = Glitches.Num();', find('AUTORTFM_DISABLE void ProcessValidBuildError('), exact=True)
 insert_after(index, ['#if !' + RUNTIME,
                      '    RecordAssert(AssertLocus, MacroName, bSucceeded && GlitchNum == 0, Glitches);',
+                     '#endif'])
+index = find('        auto CheckExpectedUse = [&](const TOptional<bool>& Maybe, bool bActual, const char* MetadataName) {',
+             find('AUTORTFM_DISABLE void ProcessAssertValid('), exact=True)
+insert_after(index, ['#if !' + RUNTIME,
+                     '            RecordExpectedUse(AssertLocus, Maybe, bActual, MetadataName);',
                      '#endif'])
 index = find('                        const bool bMatchedExpectedResult = PrintedSourceUtf8 == ExpectedString;', exact=True)
 insert_after(index, ['#if !' + RUNTIME,

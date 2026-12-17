@@ -18,6 +18,7 @@
 
 #include "uLang/Common/Text/TextRange.h"
 #include "uLang/Common/Text/UTF8String.h"
+#include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 
 // The Ast of a top-level member of a snippet
 struct FDesugaredMember
@@ -90,8 +91,16 @@ struct FDesugaredModule
 
 	// How many of the snippets are before each submodule in a body of a test script. Empty of a directory: all of them.
 	TArray<int32> SubmodulePlaces;
+
+	// Where the legacy compiler reports a glitch of the module: its .vmodule file, or its directory with a slash at the end.
+	// In a body of a test script `Name.vmodule`, and the place of the macro that makes it, as a uLang::STextRange.
+	uLang::CUTF8String FilePath;
+	uint32 BeginRow = 0;
+	uint32 BeginColumn = 0;
+	uint32 EndRow = 0;
+	uint32 EndColumn = 0;
 };
-NESS_REFLECT_STRUCT(, FDesugaredModule, void, Name, bLegacyPublic, Snippets, Submodules, SubmodulePlaces);
+NESS_REFLECT_STRUCT(, FDesugaredModule, void, Name, bLegacyPublic, Snippets, Submodules, SubmodulePlaces, FilePath, BeginRow, BeginColumn, EndRow, EndColumn);
 
 // The module Layout describes.
 // The settings are those of the module's package: its snippets are filtered if bFilter, as FilterSnippetQuery says.
@@ -170,8 +179,14 @@ struct FDesugaredProject
 
 	// Those of the project file, then the desugarer's. Not those of the packages.
 	TArray<FGlitchRecord> Glitches;
+
+	// As SBuildParams::_CurrentFNVersion: the release a use of a deprecated definition is tracked against
+	uint32 CurrentFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest;
+
+	// As SBuildParams::_MaxNumPersistentVars: how many persistent `var`s a package may have
+	int32 MaxNumPersistentVars = 0;
 };
-NESS_REFLECT_STRUCT(, FDesugaredProject, void, Name, CompilationUnits, Glitches);
+NESS_REFLECT_STRUCT(, FDesugaredProject, void, Name, CompilationUnits, Glitches, CurrentFNVersion, MaxNumPersistentVars);
 
 // The project of the project file at ProjectPath, with the settings of BuildSettingsQuery.
 // If the build's dialect is BPVerse every package is BPVerse.

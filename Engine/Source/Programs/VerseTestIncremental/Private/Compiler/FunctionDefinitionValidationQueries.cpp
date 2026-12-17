@@ -6,10 +6,12 @@
 #include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ClassValidationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/EffectSet.h"
 #include "Compiler/ExpressionAnalysis.h"
 #include "Compiler/FunctionSignatureQueries.h"
+#include "Compiler/NativeTypeValidation.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
@@ -35,7 +37,16 @@
 // 1 - initial version
 // 2 - reports an implicit type variable that no parameter determines, and one in the type of a `var` member, once for each
 //     variable and member
-static constexpr uint32 GFunctionDefinitionValidationQueryVersion = 2;
+// 3 - the effects of a function are known of a package uploaded at any version
+// 4 - reports a class, struct or interface in the type of a parameter or in the return type of a native function that is
+//     not native
+// 5 - a union in a type is walked into no further
+// 6 - an instance of a parametric union is walked into the payload types of its variants
+// 7 - reports a return type that is an attribute class, of a function of a class, struct or interface that is none
+// 8 - `var F()` with a return type is validated as any function
+// 9 - reports a native function with data in a type of its signature whose type is that of its value (3502), and a
+//     `predicts` method of the class of a parametric type in a package that cannot access `epic_internal` (3502)
+static constexpr uint32 GFunctionDefinitionValidationQueryVersion = 9;
 
 static void RegisterFunctionDefinitionValidationQueries(IQuerySession& Session)
 {
@@ -45,9 +56,13 @@ static void RegisterFunctionDefinitionValidationQueries(IQuerySession& Session)
 	// For GetFunctionDefinitionEffects and GetClassMacroCall
 	AddFunctionSignatureAnalysis(Registration);
 	AddTypeDeclarationWords(Registration);
+	AddNativeTypeValidation(Registration);
 
 	// For Substitute and GetInstanceMemberType
 	AddTypeRelations(Registration);
+
+	// For CanAccessEpicInternal
+	AddAccessibility(Registration);
 }
 static const FQueryRegistrar GFunctionDefinitionValidationQueriesRegistrar(&RegisterFunctionDefinitionValidationQueries);
 
@@ -88,6 +103,12 @@ bool IsClassOfFunction(const FClassType& Class)
 	return !Class.Definition.Declaration.IsNullOrEmpty() && Class.Definition.Declaration.Get()->Kind == EDeclarationKind::Function;
 }
 
+// As a union whose parent scope is a function
+bool IsUnionOfFunction(const FUnionType& Union)
+{
+	return !Union.Definition.Declaration.IsNullOrEmpty() && Union.Definition.Declaration.Get()->Kind == EDeclarationKind::Function;
+}
+
 // The types NormalType is made of, each at the polarity it has where NormalType is at Polarity: as ForEachType and
 // FillTypeVariablePolaritiesImpl have them of a type that is no class and no type variable (LST:5146-5241, 6077-6230).
 // False if not handled.
@@ -115,14 +136,13 @@ bool ForEachPart(const FType& NormalType, ETypePolarity Polarity, FVisitType Vis
 		return true;
 
 	case ETypeKind::Class:
+	case ETypeKind::Union:
 	case ETypeKind::Variable:
 		// The caller's
 		return true;
 
 	case ETypeKind::Module:
-	case ETypeKind::Union:
-		// TODO: a module as a type, which no type of a definition is, and a `union`, whose payload types are walked
-		// (LST:5242-5250, 6231-6246): no query makes a union type
+		// TODO: a module as a type, which no type of a definition is
 		return false;
 
 	case ETypeKind::TypeType:
@@ -203,6 +223,10 @@ bool HasPart(const FType& NormalType)
 	if (const FClassType* Class = NormalType.As<FClassType>())
 	{
 		return IsClassOfFunction(*Class);
+	}
+	if (const FUnionType* Union = NormalType.As<FUnionType>())
+	{
+		return IsUnionOfFunction(*Union);
 	}
 	bool bHasPart = false;
 	return !ForEachPart(NormalType, ETypePolarity::Positive, [&bHasPart](const TQueryHandle<FType>&, ETypePolarity) { bHasPart = true; }) || bHasPart;
@@ -334,6 +358,38 @@ struct FTypeVariableUseWalk
 		return true;
 	}
 
+	// The payload types of the variants of Union, a union of a function, as members of Union: as GetType of the payload field
+	// of each variant (LST:5242-5250, 6231-6246). A union of no function has no type variable of a function in a payload, and
+	// is not walked, as a class of no function is not. False if not handled.
+	bool GetPayloadTypes(const FUnionType& Union, TArray<TQueryHandle<FType>, TInlineAllocator<8>>& OutTypes)
+	{
+		for (const FTypeMember& Member : Relation.Context.Execute(TypeMembersQuery, Union.Definition.Declaration).Get()->Members)
+		{
+			// TODO: a variant whose payload type is not handled (UnionVariantTypeQuery)
+			TQueryHandle<FType> Type;
+			if (Member.bNotHandled || !GetVariantPayloadType(Relation, Union, Member.Definition, Type))
+			{
+				return NotHandled();
+			}
+			OutTypes.Add(Type);
+		}
+		return true;
+	}
+
+	// The walk of Union at Polarity: of a union of a function each payload type, at Polarity
+	void ForEachPayload(const FUnionType& Union, ETypePolarity Polarity, FVisitType Visit)
+	{
+		TArray<TQueryHandle<FType>, TInlineAllocator<8>> PayloadTypes;
+		if (!IsUnionOfFunction(Union) || !GetPayloadTypes(Union, PayloadTypes))
+		{
+			return;
+		}
+		for (const TQueryHandle<FType>& PayloadType : PayloadTypes)
+		{
+			Visit(PayloadType, Polarity);
+		}
+	}
+
 	// As FillTypeVariablePolaritiesImpl (LST:6011-6250): Uses gets each type variable Type has, with the polarity it is met at.
 	// The legacy compiler walks the type as the function has it, with no type variable instantiated.
 	void FillTypeVariablePolarities(const TQueryHandle<FType>& Type, ETypePolarity Polarity, FTypesAtPolarity& Uses)
@@ -357,6 +413,10 @@ struct FTypeVariableUseWalk
 			{
 				Fill(ClassType.Type, Polarity);
 			}
+		}
+		else if (const FUnionType* Union = NormalType.As<FUnionType>())
+		{
+			ForEachPayload(*Union, Polarity, Fill);
 		}
 		else if (const FTypeVariableType* TypeVariable = NormalType.As<FTypeVariableType>())
 		{
@@ -438,6 +498,11 @@ struct FTypeVariableUseWalk
 			{
 				Visit(Bound, Polarity);
 			}
+			return;
+		}
+		if (const FUnionType* Union = NormalType.Get()->As<FUnionType>())
+		{
+			ForEachPayload(*Union, Polarity, Visit);
 			return;
 		}
 		if (!ForEachPart(*NormalType.Get(), Polarity, Visit))
@@ -542,7 +607,6 @@ struct FFunctionDefinitionValidation
 	ESpecifier Final = ESpecifier::NotHandled;
 
 	// The effects as AnalyzeFunctionDefinition reads them of the invocation, by name (LSA:9815-9845)
-	bool bHasEffects = false;
 	FFunctionDefinitionEffects Effects;
 
 	// As AppendGlitch on the CExprFunctionDefinition, which has the mapping of the definition
@@ -562,19 +626,9 @@ struct FFunctionDefinitionValidation
 		return true;
 	}
 
-	bool HasEffects()
-	{
-		if (!bHasEffects)
-		{
-			// TODO: the effects of a package uploaded before 31.00 (GetEffectsFromAttributes)
-			bNotHandled = true;
-		}
-		return bHasEffects;
-	}
-
 	void ReadSpecifiers(const FDefinitionAttributes& Attributes)
 	{
-		bHasEffects = GetFunctionDefinitionEffects(Context, Scope, Table, DefinitionNode, InvocationNode, nullptr, Effects);
+		Effects = GetFunctionDefinitionEffects(Context, Scope, Table, DefinitionNode, InvocationNode, nullptr);
 
 		Native = IsNative(Table, Attributes);
 		Constructor = IsConstructor(Table, Attributes);
@@ -598,10 +652,12 @@ struct FFunctionDefinitionValidation
 		// ValidateDefinitionUseOrOverride of the definition the function overrides (LSA:9923-9926) is OverrideValidationQuery's
 		ValidateConverges();
 		ValidateConstructorEffects();
+		ValidateParametricPredicts();
 
 		// TODO: ValidateRpcFunction of a function with an RPC attribute, which is a class of a package (LSA:9969-9981)
 
 		ValidateConstructorReturnType();
+		ValidateNonAttributeReturnType();
 		ValidateTypeVariables();
 		ValidateImplementation();
 		ValidateNativeBody();
@@ -617,13 +673,183 @@ struct FFunctionDefinitionValidation
 		}
 		if (Native == ESpecifier::Yes)
 		{
-			// TODO: ValidateTypeIsNative of the types of the parameters and of the return type (LSA:9930-9938): with the types
-			// that have a native representation
+			ValidateNativeTypes();
 			return;
 		}
-		if (HasEffects() && Effects.DefaultEffects[EVerseEffect::Diverges] && !Effects.Effects[EVerseEffect::Diverges] && DefinitionNode.Value())
+		if (Effects.DefaultEffects[EVerseEffect::Diverges] && !Effects.Effects[EVerseEffect::Diverges] && DefinitionNode.Value())
 		{
 			Report(VerseLegacy::EDiagnostic::ErrSemantic_InvalidEffectDeclaration, "The 'converges' effect is only allowed on native functions.");
+		}
+	}
+
+	// Whether Type, a type of the signature, has data with no value domain in it, whose type is that of its value. A macro
+	// there is a scope of its own, and `if` and `X^` are not analyzed.
+	bool HasDataTypedByValue(const VerseInc::CAstNode& Type)
+	{
+		const VerseInc::EAstNodeType NodeType = Type.GetNodeType();
+		if (NodeType == VerseInc::EAstNodeType::MacroCall || NodeType == VerseInc::EAstNodeType::Flow_If || NodeType == VerseInc::EAstNodeType::Invoke_PointerToReference)
+		{
+			return false;
+		}
+		if (NodeType == VerseInc::EAstNodeType::Definition)
+		{
+			const VerseInc::CExprDefinition& Data = static_cast<const VerseInc::CExprDefinition&>(Type);
+			if (!Data.Element())
+			{
+				return false;
+			}
+
+			// As AnalyzeDefinition chooses: a type definition and a function are no data
+			const FDefinition& Declaration = *Context.Execute(DefinitionQuery, MakeAstNodeRef(Self.Node, Data), TLazyQueryHandle<FScope>(Self.Scope), EDefinitionSite::Local).Get();
+			if (Declaration.Kind == EDeclarationKind::TypeUnlessDefined || Declaration.Kind == EDeclarationKind::TypeIfGenerators)
+			{
+				// TODO: a call that is a type by what is in scope or by the upload version of the package
+				bNotHandled = true;
+				return false;
+			}
+			if (Declaration.Kind != EDeclarationKind::Data)
+			{
+				return false;
+			}
+			if (Data.ValueDomain())
+			{
+				return HasDataTypedByValue(*Data.ValueDomain());
+			}
+			return Data.Value() && !Declaration.bVar && !Declaration.bLive;
+		}
+
+		bool bHas = false;
+		Type.VisitChildrenLambda([this, &bHas](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+		{
+			bHas = HasDataTypedByValue(Child) || bHas;
+		});
+		return bHas;
+	}
+
+	// The same of the types of Params, the parameters of the function or of a parameter that is a function. A default is
+	// no type.
+	bool HasParamDataTypedByValue(const VerseInc::CExpressionBase& Params)
+	{
+		bool bHas = false;
+		if (Params.GetNodeType() == VerseInc::EAstNodeType::Invoke_MakeTuple)
+		{
+			for (const uLang::TSRef<VerseInc::CExpressionBase>& SubExpr : static_cast<const VerseInc::CExprMakeTuple&>(Params).GetSubExprs())
+			{
+				bHas = HasParamDataTypedByValue(*SubExpr) || bHas;
+			}
+		}
+		else if (Params.GetNodeType() == VerseInc::EAstNodeType::Definition_Where)
+		{
+			const VerseInc::CExprWhere& Where = static_cast<const VerseInc::CExprWhere&>(Params);
+			bHas = HasParamDataTypedByValue(*Where.Lhs());
+			for (const uLang::TSPtr<VerseInc::CExpressionBase>& Rhs : Where.Rhs())
+			{
+				if (Rhs->GetNodeType() == VerseInc::EAstNodeType::Definition && static_cast<const VerseInc::CExprDefinition&>(*Rhs).ValueDomain())
+				{
+					bHas = HasDataTypedByValue(*static_cast<const VerseInc::CExprDefinition&>(*Rhs).ValueDomain()) || bHas;
+				}
+			}
+		}
+		else if (Params.GetNodeType() == VerseInc::EAstNodeType::Definition)
+		{
+			const VerseInc::CExprDefinition& Param = static_cast<const VerseInc::CExprDefinition&>(Params);
+			bHas = Param.ValueDomain() && HasDataTypedByValue(*Param.ValueDomain());
+			const VerseInc::CExprInvocation* ParamInvocation = GetFunctionInvocation(Param);
+			if (ParamInvocation != nullptr && ParamInvocation->GetArgument())
+			{
+				bHas = HasParamDataTypedByValue(*ParamInvocation->GetArgument()) || bHas;
+			}
+		}
+		return bHas;
+	}
+
+	// Whether IsTypeKnown of the legacy analyzer is false of the type of a parameter or of the return type where
+	// AnalyzeFunctionDefinition validates them (LSA:10230-10252): the function's parameters have each data definition its
+	// signature makes, and one with no value domain has no type until its value is analyzed
+	bool HasSignatureDataTypedByValue()
+	{
+		bool bHas = false;
+		const VerseInc::CExpressionBase* ExtensionParam = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*InvocationNode.GetCallee()).Context().Get();
+		const VerseInc::CExpressionBase* ExtensionCore = ExtensionParam;
+		while (ExtensionCore != nullptr && ExtensionCore->GetNodeType() == VerseInc::EAstNodeType::Definition_Where)
+		{
+			ExtensionCore = static_cast<const VerseInc::CExprWhere*>(ExtensionCore)->Lhs().Get();
+		}
+		if (ExtensionCore != nullptr && ExtensionCore->GetNodeType() == VerseInc::EAstNodeType::Definition)
+		{
+			bHas = HasParamDataTypedByValue(*ExtensionParam);
+		}
+		if (InvocationNode.GetArgument())
+		{
+			bHas = HasParamDataTypedByValue(*InvocationNode.GetArgument()) || bHas;
+		}
+		if (DefinitionNode.ValueDomain())
+		{
+			bHas = HasDataTypedByValue(*DefinitionNode.ValueDomain()) || bHas;
+		}
+		return bHas;
+	}
+
+	// As the ValidateTypeIsNative of the type of each parameter and of the return type of a native function, and what is
+	// reported once of the types that are not known there (LSA:10223-10253)
+	void ValidateNativeTypes()
+	{
+		if (HasSignatureDataTypedByValue())
+		{
+			Report(VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "The parameter and result types of a native function can't be inferred from a definition's value.");
+		}
+
+		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Definition).Get();
+		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+		{
+			// TODO: a function whose signature is not handled (FunctionSignatureQuery)
+			bNotHandled = true;
+			return;
+		}
+
+		const int32 NumGlitches = Glitches.Glitches.Num();
+		bool bHandled = true;
+		for (const FFunctionParam& Param : Signature.Params)
+		{
+			bHandled = ValidateTypeIsNative(Context, Project, Table, Param.PositiveType, EValidateTypeIsNativeContext::Parameter, DefinitionNode, Glitches) && bHandled;
+		}
+		bHandled = ValidateTypeIsNative(Context, Project, Table, Signature.PositiveType.Get()->ReturnType, EValidateTypeIsNativeContext::Parameter, DefinitionNode, Glitches) && bHandled;
+		if (!bHandled)
+		{
+			Glitches.Glitches.SetNum(NumGlitches);
+			bNotHandled = true;
+		}
+	}
+
+	// As the test of the type task of AnalyzeFunctionDefinition, of a function with no type variable whose effects have no
+	// `dictates` in a package that cannot access `epic_internal` (LSA:10455-10461). Of one with a type variable the
+	// analysis of its signature reports.
+	void ValidateParametricPredicts()
+	{
+		if (Effects.Effects[EVerseEffect::Dictates] || CanAccessEpicInternal(Context, Self.Scope))
+		{
+			return;
+		}
+		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Definition).Get();
+		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+		{
+			// TODO: the type variables of a function whose signature is not handled (FunctionSignatureQuery)
+			bNotHandled = true;
+			return;
+		}
+		if (Signature.PositiveType.Get()->TypeVariables.Num() > 0)
+		{
+			return;
+		}
+
+		bool bParametric = false;
+		if (!IsDirectMemberOfParametricClass(Context, Project, Self, bParametric))
+		{
+			bNotHandled = true;
+		}
+		else if (bParametric)
+		{
+			Report(VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "<predicts> methods on parametric types are not supported.");
 		}
 	}
 
@@ -634,7 +860,7 @@ struct FFunctionDefinitionValidation
 		{
 			return;
 		}
-		if (HasEffects() && Effects.Effects[EVerseEffect::Suspends])
+		if (Effects.Effects[EVerseEffect::Suspends])
 		{
 			Report(VerseLegacy::EDiagnostic::ErrSemantic_AttributeNotAllowed, "Constructor functions cannot be marked `<suspends>`.");
 		}
@@ -666,6 +892,37 @@ struct FFunctionDefinitionValidation
 		else if (DefinitionNode.ValueDomain())
 		{
 			Report(VerseLegacy::EDiagnostic::ErrSemantic_InvalidReturnType, "Constructor functions must not declare a return type.");
+		}
+	}
+
+	// As the Deferred_ValidateType task the type task of AnalyzeFunctionDefinition makes of a return type that is written
+	// (LSA:10052-10060): of a function of a class, struct or interface that is not `attribute` or below it, the return type
+	// is no attribute class
+	void ValidateNonAttributeReturnType()
+	{
+		if (!DefinitionNode.ValueDomain() || Scope.Kind != EScopeKind::Class)
+		{
+			return;
+		}
+		switch (IsAttributeType(Context, Project, Scope.Type))
+		{
+		case ESpecifier::Yes:
+			return;
+		case ESpecifier::No:
+			break;
+		case ESpecifier::NotHandled:
+		default:
+			// TODO: a super class list that is not handled (SuperTypesQuery)
+			bNotHandled = true;
+			return;
+		}
+
+		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Definition).Get();
+		if (Signature.Kind != EFunctionSignatureKind::HasSignature
+			|| !ValidateNonAttributeType(Context, Project, Signature.PositiveType.Get()->ReturnType, *DefinitionNode.ValueDomain(), Glitches))
+		{
+			// TODO: a function whose signature is not handled (FunctionSignatureQuery)
+			bNotHandled = true;
 		}
 	}
 
@@ -820,12 +1077,11 @@ void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDe
 	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Node);
 
 	FDefinitionValidation Result;
-	const VerseInc::CExpressionBase* Element = DefinitionNode.Element().Get();
-	const VerseInc::CExprInvocation* Invocation = Element != nullptr && Element->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation
-		? static_cast<const VerseInc::CExprInvocation*>(Element) : nullptr;
+	const VerseInc::CExprInvocation* Invocation = Self.bLive || (Self.bVar && !DefinitionNode.ValueDomain()) ? nullptr : GetFunctionInvocation(DefinitionNode);
 	if (Invocation == nullptr || !Invocation->GetCallee() || Invocation->GetCallee()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
 	{
-		// TODO: the function `var F()` defines, and one whose callee is no identifier (TryAnalyzeDefinitionLhs)
+		// TODO: the function `var F()` with no return type defines, a live function, and one whose callee is no identifier
+		// (TryAnalyzeDefinitionLhs)
 		Result.bNotHandled = true;
 		OutHandle.Finalize(MoveTemp(Result));
 		return;
@@ -847,4 +1103,16 @@ void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDe
 	Validation.Validate();
 	Result.bNotHandled = Validation.bNotHandled;
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
+}
+
+bool ValidateLocalFunctionTypeVariables(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition,
+	FGlitchList& OutGlitches)
+{
+	const FDefinition& Self = *Definition.Get();
+	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Self.Node.Get());
+	const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(*DefinitionNode.Element());
+	FFunctionDefinitionValidation Validation{Context, Project, Definition, Self, DefinitionNode, Invocation, *Self.Scope.Get(), *Context.Execute(BuiltInTableQuery).Get()};
+	Validation.ValidateTypeVariables();
+	OutGlitches.Glitches.Append(Validation.Glitches.Glitches);
+	return !Validation.bNotHandled;
 }

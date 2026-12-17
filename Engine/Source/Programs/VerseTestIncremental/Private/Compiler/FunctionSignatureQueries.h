@@ -25,12 +25,21 @@ enum class EFunctionSignatureKind : uint8
 	// A form that is not analyzed yet, or a function whose signature is an error
 	NotHandled,
 
-	// Not handled: a parametric type that may be used in what its body's analysis runs (MayBeUsedInBody)
+	// Not handled: a function with no return type whose body is a type expression or an archetype, and that may be used in
+	// what its body's analysis runs (MayBeUsedInBody)
 	UsedInBody,
 
 	HasSignature,
+
+	// Not handled: a function with no return type whose body is no class. Its parameters are analyzed. Its return types are
+	// what the type of its body flows into, which FunctionBodyQuery analyzes.
+	NoReturnType,
+
+	// Not handled: a function with no return type whose types are made of themselves, and that the types of other
+	// definitions alone use. Each such use is reported and is of the unknown type. Its parameters are analyzed.
+	MadeOfItself,
 };
-NESS_REFLECT_ENUM(, EFunctionSignatureKind, NotHandled, UsedInBody, HasSignature);
+NESS_REFLECT_ENUM(, EFunctionSignatureKind, NotHandled, UsedInBody, HasSignature, NoReturnType, MadeOfItself);
 
 // A data definition of a function that is a parameter of it
 struct FFunctionParam
@@ -53,6 +62,18 @@ struct FFunctionParam
 };
 NESS_REFLECT_STRUCT(, FFunctionParam, void, Name, NegativeType, PositiveType, bNamed, Node, ImplicitParam);
 
+// The default of a parameter of a parameter that is a function, `F(G(?X:int = 1):int)`
+struct FInnerParamDefault
+{
+	// The definition with the default
+	SAstNodeRef Node;
+
+	// The types the default is to have: those of the definition, with no name on them
+	TQueryHandle<FType> NegativeType;
+	TQueryHandle<FType> PositiveType;
+};
+NESS_REFLECT_STRUCT(, FInnerParamDefault, void, Node, NegativeType, PositiveType);
+
 // The signature of a function, as CFunction of the legacy compiler has it
 struct FFunctionSignature
 {
@@ -62,16 +83,28 @@ struct FFunctionSignature
 	TQueryHandle<FFunctionType> NegativeType;
 	TQueryHandle<FFunctionType> PositiveType;
 
-	// As _Signature.GetParams(): the data definitions of the function, in the order they are made
+	// As _Signature.GetParams(): the data definitions of the function, in the order they are made. Of NoReturnType too.
 	TArray<FFunctionParam> Params;
+
+	// The defaults of the parameters of the function's parameters, in the order they are analyzed. Of NoReturnType too.
+	TArray<FInnerParamDefault> InnerDefaults;
+
+	// As _Signature.GetEffects(). Of NoReturnType too.
+	FEffectSet Effects;
 
 	// ExtensionMethod of `(Lhs).Name(Rhs)`
 	EExtensionFieldAccessorKind ExtensionFieldAccessorKind = EExtensionFieldAccessorKind::Function;
 
 	// Its body is the class of a parametric type (_bIsParametricTypeScope)
 	bool bParametricTypeScope = false;
+
+	// As CScope::_NextUniqueSymbolId of the function once its parameters are made
+	uint64 NextUniqueSymbolId = 0;
+
+	// Whether the parameters and the effects are analyzed
+	bool HasParams() const { return Kind == EFunctionSignatureKind::HasSignature || Kind == EFunctionSignatureKind::NoReturnType || Kind == EFunctionSignatureKind::MadeOfItself; }
 };
-NESS_REFLECT_STRUCT(, FFunctionSignature, void, Kind, NegativeType, PositiveType, Params, ExtensionFieldAccessorKind, bParametricTypeScope);
+NESS_REFLECT_STRUCT(, FFunctionSignature, void, Kind, NegativeType, PositiveType, Params, InnerDefaults, Effects, ExtensionFieldAccessorKind, bParametricTypeScope, NextUniqueSymbolId);
 
 struct FFunctionSignatureWords
 {
@@ -107,6 +140,28 @@ bool IsMarkedAsConstructor(IQueryContext& Context, const VerseInc::CExprIdentifi
 // class is a definition (ValidateConstructorFunctionBody).
 bool IsConstructorFunctionBody(IQueryContext& Context, const FDefinition& Class);
 
+// The body FunctionSignatureQuery reads the return type of Function from, as a type expression in the function's scope:
+// of a function of a module with no return type that is not marked `constructor`, a body that is no macro that defines a
+// type or a module. Null of any other. A query that calls it registers with AddFunctionSignatureAnalysis and
+// AddTypeDeclarationWords.
+const VerseInc::CExpressionBase* GetReturnTypeBody(IQueryContext& Context, const FDefinition& Function);
+
+// Whether Function is a function with such a body that is written with no parameter. It has no type variable, so a use of
+// it is of the one function wherever the use is. A query that calls it registers as for GetReturnTypeBody.
+bool IsTypeFunctionWithNoParameter(IQueryContext& Context, const FDefinition& Function);
+
+// The name of the archetype that is the body of Function, which FunctionSignatureQuery reads the return types of Function
+// from as a type expression in the function's scope: of a function of a module marked `constructor` with no return type,
+// whose body is a macro call of one clause that defines no type and no module. Null of any other. A query that calls it
+// registers with AddFunctionSignatureAnalysis and AddTypeDeclarationWords.
+const VerseInc::CExpressionBase* GetConstructedClassName(IQueryContext& Context, const FDefinition& Function);
+
+// The archetype that is the body of Function where it is of a call, `c(int){..}`: FunctionSignatureQuery reads the return
+// types of Function from its name and its first clause, type expressions in the function's scope. Of such a function whose
+// body is a macro call of two clauses, the first no code block. Null of any other. A query that calls it registers as for
+// GetConstructedClassName.
+const VerseInc::CExprMacroCall* GetConstructedInstanceArchetype(IQueryContext& Context, const FDefinition& Function);
+
 // The effects of a function definition, as AnalyzeFunctionDefinition reads them before anything else of the function
 // (LSA:9815-9845)
 struct FFunctionDefinitionEffects
@@ -123,9 +178,9 @@ struct FFunctionDefinitionEffects
 };
 
 // The effects of the function Definition defines in Scope. Invocation: its left side, whose callee is the function's name.
-// False if the effects are not handled (GetEffectsFromAttributes). What the attributes report is added to Glitches unless null.
-bool GetFunctionDefinitionEffects(IQueryContext& Context, const FScope& Scope, const FBuiltInTable& Table, const VerseInc::CExprDefinition& Definition,
-	const VerseInc::CExprInvocation& Invocation, FGlitchList* Glitches, FFunctionDefinitionEffects& OutEffects);
+// What the attributes report is added to Glitches unless null.
+FFunctionDefinitionEffects GetFunctionDefinitionEffects(IQueryContext& Context, const FScope& Scope, const FBuiltInTable& Table, const VerseInc::CExprDefinition& Definition,
+	const VerseInc::CExprInvocation& Invocation, FGlitchList* Glitches);
 
 // Adds the version and the data of AnalyzeFunctionSignature alone. A query that calls it registers with AddTypeExpressionAnalysis.
 void AddFunctionSignatureAnalysis(FQueryRegistration& Registration);
@@ -147,7 +202,8 @@ bool MakeFunctionState(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 // that the variables are the handles the function's type has. False if the function is no parametric type a query handles.
 bool MakeParametricTypeState(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Function, FFunctionState& OutState);
 
-// The parameters and type variables of Function, no parametric type, for its body: from FunctionSignatureQuery's output. False if not handled.
+// The parameters and type variables of Function, whose body is no class of a parametric type, for its body: from
+// FunctionSignatureQuery's output, of a function with no return type too (NoReturnType). False if not handled.
 bool MakeBodyFunctionState(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Function, FFunctionState& OutState);
 
 // The signature of Definition, a function declaration of a module of Project or a method of a class, struct or interface.
@@ -155,10 +211,15 @@ bool MakeBodyFunctionState(IQueryContext& Context, const TQueryHandle<FDesugared
 // So far one with a return type: parameters with and without a name, named ones, tuples of them, ones that are functions,
 // explicit type parameters, the type variables of a `where`, an extension method, and its effects. And one with no return type
 // whose body is a class, struct or interface: a parametric type. The type variables of the function are handles this query makes.
-// The member is one handle, so the query runs again when the body changes. Its output changes with the body only of a parametric
-// type: a use of the function in what the body's analysis runs changes its return type (MayBeUsedInBody).
+// The member is one handle, so the query runs again when the body changes. Its output changes with the body only of a function
+// with no return type whose body is a type expression or an archetype, which its return types are read from. The signature of
+// a parametric type reads no member of its class, struct, interface or union.
 void FunctionSignatureQuery(IQueryContext& Context, TOutputHandle<FFunctionSignature> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 // As CClass::AsNameCString: the name of Class, the definition of a class, struct or interface of Project, and of the class
 // of a parametric type, whose definition is the function's, "c(t)". False of a parametric type whose signature is not handled.
 bool GetClassName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, uLang::CUTF8String& OutName);
+
+// As ScopeAsType of the class of a parametric type: the positive class Function returns the type of, with the function's
+// type variables as its arguments. Null if Function is no parametric type with a class whose signature is handled.
+TQueryHandle<FType> GetParametricClassType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Function);

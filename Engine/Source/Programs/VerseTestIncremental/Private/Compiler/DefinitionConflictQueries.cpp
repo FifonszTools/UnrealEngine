@@ -18,6 +18,7 @@
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
+#include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -28,6 +29,8 @@
 #include "Compiler/Legacy/Diagnostics/Glitch.h"
 #include "Compiler/Legacy/SourceProject/PackageRole.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+
+#include <cstring>
 
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
@@ -41,7 +44,24 @@
 //     a conflict of a member or a module is not handled where a function of the message cannot be described
 // 5 - the key or the value of an iteration that is ambiguous with a `var` alone is reported as a `set`, by the definition
 //     of the two
-static constexpr uint32 GDefinitionConflictsQueryVersion = 5;
+// 6 - a union is checked, on its macro; a variant is not
+// 7 - a member of a parametric class that the class the definition is in inherits as an instance is held against the
+//     definition by its type with the instance's arguments
+// 8 - a function written in a body is checked as a function, and its parameters from its scope, with the locals of the root
+// 9 - the module of a `module{..}` definition in a package with a compat constraint root is checked, under that root
+// 10 - a type alias or a type written in a type is made after the members of every snippet of its module
+// 11 - asked of a module's own definition, a module that directories alone give parts is checked, with no place
+// 12 - the definition of a scoped level is a class a definition conflicts with, and is not checked itself
+// 13 - a name of a function under a compat constraint root that is linked by its type is looked up with the links of
+//      those functions: what such a function constrains is not found
+// 14 - a parameter with a qualifier is checked, looked up with its qualifier
+// 15 - a method of the class of a parametric type is checked against the extension methods of its name, with that class
+//      as the type of the first parameter
+// 16 - a module in one made for the built-in definitions is looked up for no package: no conflict where the lookup finds
+//      the module alone
+// 17 - a name whose qualifier names a type alias of the source is looked up with the nominal type the alias is
+// 18 - with no qualifier where the type of that alias names a function the definition is in the class of
+static constexpr uint32 GDefinitionConflictsQueryVersion = 18;
 
 struct FDefinitionConflictWords
 {
@@ -88,6 +108,9 @@ struct FLogicalScopeId
 {
 	EScopeKind Kind = EScopeKind::Program;
 
+	// Of a module, and of a compat constraint root
+	VerseLegacy::EPackageRole Root = VerseLegacy::EPackageRole::Source;
+
 	// Of a module
 	uLang::CUTF8String ModulePath;
 
@@ -99,7 +122,7 @@ struct FLogicalScopeId
 
 	bool operator==(const FLogicalScopeId& Other) const
 	{
-		return Kind == Other.Kind && ModulePath == Other.ModulePath && Definition == Other.Definition && ControlScope == Other.ControlScope;
+		return Kind == Other.Kind && Root == Other.Root && ModulePath == Other.ModulePath && Definition == Other.Definition && ControlScope == Other.ControlScope;
 	}
 };
 
@@ -114,9 +137,17 @@ FLogicalScopeId GetEnclosingLogicalScope(const FDefinition& Definition)
 	}
 	else if (IsModule(Definition))
 	{
-		// The module it is in, or the program
+		// The module it is in, or the root it is under
+		Id.Root = Definition.Module.Get()->Root;
 		Id.ModulePath = GetParentModulePath(Definition.Module.Get()->Path);
-		Id.Kind = Id.ModulePath.IsEmpty() ? EScopeKind::Program : EScopeKind::ModulePart;
+		if (Id.ModulePath.IsFilled())
+		{
+			Id.Kind = EScopeKind::ModulePart;
+		}
+		else
+		{
+			Id.Kind = Id.Root == VerseLegacy::EPackageRole::Source ? EScopeKind::Program : EScopeKind::CompatConstraintRoot;
+		}
 	}
 	else
 	{
@@ -124,13 +155,14 @@ FLogicalScopeId GetEnclosingLogicalScope(const FDefinition& Definition)
 		Id.Kind = LogicalScope.Kind;
 		if (LogicalScope.Kind == EScopeKind::ModulePart)
 		{
+			Id.Root = LogicalScope.Module.Get()->Root;
 			Id.ModulePath = LogicalScope.Module.Get()->Path;
 		}
 		else if (LogicalScope.Kind == EScopeKind::Function)
 		{
 			Id.Definition = LogicalScope.Function;
 		}
-		else if (LogicalScope.Kind == EScopeKind::Class || LogicalScope.Kind == EScopeKind::Enumeration)
+		else if (LogicalScope.Kind == EScopeKind::Class || LogicalScope.Kind == EScopeKind::Enumeration || LogicalScope.Kind == EScopeKind::Union)
 		{
 			Id.Definition = LogicalScope.Type;
 		}
@@ -173,13 +205,21 @@ struct FDefinitionConflicts
 	// As Definition._EnclosingScope: the scope it is written in, of a module a part of the module it is in
 	TQueryHandle<FScope> EnclosingScope;
 
+	// As a null _EnclosingScope.GetPackage(): of a module in one the legacy compiler makes for its built-in definitions.
+	// EnclosingScope is then the part a package of the module has of that one.
+	bool bNoPackage = false;
+
 	FDefinitionFacts SelfFacts;
 
 	// As _Context._Package->_UploadedAtFNVersion of the task, which is the package of the definition
 	uint32 UploadedAtFNVersion = 0;
 
-	// Of a local: the analysis of its root, whose tree has the locals, with their scopes and their types. Null of a member.
+	// Of a local, and of a parameter of a function written in a root: the analysis of the root, whose tree has the locals,
+	// with their scopes and their types. Null of a member.
 	FExpressionAnalysis* Analysis = nullptr;
+
+	// With Analysis: the scope of the tree the definition is found from
+	int32 TreeScope = -1;
 
 	// As Definition._Qualifier: `(local:)` of a local whose name has it, else the qualifier of the definition's name
 	FQualifier Qualifier;
@@ -187,14 +227,14 @@ struct FDefinitionConflicts
 	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> ConflictingDefinitions;
 
 	// As _EnclosingScope.GetLogicalScope() of a definition the lookup of Self finds: a nested control scope is a logical scope
-	// of its own, and a local of the scope of the root is of the function's
+	// of its own, and a local of the scope of the root or of a function written in it is of the function's
 	FLogicalScopeId GetLogicalScopeId(const TQueryHandle<FDefinition>& Handle) const
 	{
 		const FDefinition& Found = *Handle.Get();
 		if (IsLocal(Found))
 		{
 			const int32 Scope = Analysis->Tree.Locals[Analysis->Tree.FindLocal(Handle)].Scope;
-			if (Scope != -1)
+			if (Scope != -1 && Analysis->Tree.Scopes[Scope].Function.Identity.IsZero())
 			{
 				FLogicalScopeId Id;
 				Id.ControlScope = Scope;
@@ -210,7 +250,8 @@ struct FDefinitionConflicts
 		const FDefinition& Found = *Handle.Get();
 		if (IsLocal(Found))
 		{
-			OutFacts.Kind = EDefinitionKind::Data;
+			// A function written in a body is a function as any other
+			OutFacts.Kind = Found.Kind == EDeclarationKind::Function ? EDefinitionKind::Function : EDefinitionKind::Data;
 			return true;
 		}
 		if (Found.Kind == EDeclarationKind::Parameter && IsSourceMember(Found))
@@ -243,12 +284,16 @@ struct FDefinitionConflicts
 		{
 			if (OutFacts.Kind == EDefinitionKind::Class)
 			{
-				// TODO: a definition of a scoped level, which is a class too (CScopedAccessLevelDefinition)
-				return GetClassMacroCall(Context, Found, OutFacts.ClassKind) != nullptr;
+				// The definition of a scoped level is a class too (CScopedAccessLevelDefinition), of the kind of a class
+				return GetClassMacroCall(Context, Found, OutFacts.ClassKind) != nullptr || GetScopedMacroCall(Context, Found) != nullptr;
 			}
 			if (OutFacts.Kind == EDefinitionKind::Enumeration)
 			{
 				return GetEnumMacroCall(Context, Found) != nullptr;
+			}
+			if (OutFacts.Kind == EDefinitionKind::Union)
+			{
+				return GetUnionMacroCall(Context, Found) != nullptr;
 			}
 			if (OutFacts.Kind == EDefinitionKind::Module)
 			{
@@ -322,6 +367,48 @@ struct FDefinitionConflicts
 		return OutFunctionType != nullptr ? EConflictAnswer::Yes : EConflictAnswer::No;
 	}
 
+	// As DefinitionAsFunctionOfType of the definition the lookup of Self finds of Handle. A member of a parametric class that
+	// the class Self is in inherits as an instance is the copy of the instance, whose type has the instance's arguments
+	// (CClass::FindInstanceMember): OutInstanceType then holds it.
+	EConflictAnswer GetFoundFunctionOfType(FTypeRelationContext& Relation, const TQueryHandle<FDefinition>& Handle, const FDefinitionFacts& Facts, TQueryHandle<FType>& OutInstanceType,
+		const FFunctionType*& OutFunctionType)
+	{
+		OutFunctionType = nullptr;
+		if ((Facts.Kind != EDefinitionKind::Function && Facts.Kind != EDefinitionKind::Data) || IsBuiltIn(*Handle.Get()) || !IsMemberOfParametricClass(*Handle.Get()))
+		{
+			return GetFunctionOfType(Handle, Facts, OutFunctionType);
+		}
+
+		// The class Self is in, or is in a member of
+		TQueryHandle<FDefinition> Class;
+		for (TQueryHandle<FScope> Step = EnclosingScope; !Step.Identity.IsZero() && Class.Identity.IsZero(); Step = Step.Get()->Parent)
+		{
+			if (Step.Get()->Kind == EScopeKind::Class)
+			{
+				Class = Step.Get()->Type;
+			}
+		}
+		const TQueryHandle<FDefinition>& ParametricClass = Handle.Get()->Scope.Get()->Type;
+		if (Class == ParametricClass)
+		{
+			// In the parametric class itself the member is its own
+			return GetFunctionOfType(Handle, Facts, OutFunctionType);
+		}
+		if (Class.Identity.IsZero() || InheritsFrom(Context, Project, Class, ParametricClass) != ESubtype::Yes
+			|| !GetInheritedInstanceMemberType(Relation, Class, Handle, OutInstanceType))
+		{
+			// TODO: a member of an instance of a parametric class that is found from no class that inherits the instance,
+			// and one whose type as a member of the instance is not handled (GetInstanceMemberType)
+			return EConflictAnswer::NotHandled;
+		}
+		OutFunctionType = GetNormalType(OutInstanceType).Get()->As<FFunctionType>();
+		if (OutFunctionType == nullptr)
+		{
+			return Facts.Kind == EDefinitionKind::Data ? EConflictAnswer::No : EConflictAnswer::NotHandled;
+		}
+		return EConflictAnswer::Yes;
+	}
+
 	// As IsDefinitionInExternalPackage (LSA:4848-4865): of a module, every part is in an external package
 	bool IsInExternalPackage() const
 	{
@@ -366,7 +453,7 @@ struct FDefinitionConflicts
 		{
 			return TQueryHandle<FDesugaredPackage>();
 		}
-		const FModuleParts& Parent = *Context.Execute(ModulePartsQuery, Project, ParentPath).Get();
+		const FModuleParts& Parent = *Context.Execute(ModulePartsQuery, Project, Module.Root, ParentPath).Get();
 		return Parent.Parts.Num() > 0 ? Parent.Parts[0].Package : TQueryHandle<FDesugaredPackage>();
 	}
 
@@ -384,15 +471,24 @@ struct FDefinitionConflicts
 		OutParamType = FunctionOfType->ParamsType;
 		if (bExtension)
 		{
-			// As Function->GetParentScope()->ScopeAsType()
-			const FDeclaredType& Class = *Context.Execute(DeclaredTypeQuery, Project, Self.Scope.Get()->Type).Get();
-			if (Class.Kind != ETypeExpressionKind::IsType)
+			// As Function->GetParentScope()->ScopeAsType(): of the class of a parametric type, `c(t)`
+			const TQueryHandle<FDefinition>& ClassDefinition = Self.Scope.Get()->Type;
+			TQueryHandle<FType> ClassType;
+			if (ClassDefinition.Get()->Kind == EDeclarationKind::Function)
 			{
-				// TODO: the class of a parametric type, and a class whose type is not handled
+				ClassType = GetParametricClassType(Context, Project, ClassDefinition);
+			}
+			else if (const FDeclaredType& Class = *Context.Execute(DeclaredTypeQuery, Project, ClassDefinition).Get(); Class.Kind == ETypeExpressionKind::IsType)
+			{
+				ClassType = Class.PositiveType;
+			}
+			if (ClassType.IsNullOrEmpty())
+			{
+				// TODO: a class whose type is not handled
 				return EConflictAnswer::NotHandled;
 			}
 			FTypeList ExtensionParamTypes;
-			ExtensionParamTypes.Types.Add(Class.PositiveType);
+			ExtensionParamTypes.Types.Add(ClassType);
 			ExtensionParamTypes.Types.Add(FunctionOfType->ParamsType);
 			OutParamType = GetOrCreateParamType(Context, MoveTemp(ExtensionParamTypes));
 		}
@@ -402,19 +498,39 @@ struct FDefinitionConflicts
 	// As CollectConflictingDefinitions (LSA:4917-5008). False if not handled.
 	bool CollectConflictingDefinitions(const uLang::CUTF8String& Name, bool bExtension)
 	{
-		if (GetResolveDefinitionKind(Context, EnclosingScope, Name, Qualifier) != EIdentifierLookupKind::Scope)
+		// The task runs once the functions under a compat constraint root are linked (LSA:4040, 5030). The check of a member
+		// is read by the link of no function; that of a local is where its root is
+		const bool bReadByNoLink = Analysis == nullptr || Analysis->bReadByNoLink;
+		if (GetResolveDefinitionKind(Context, EnclosingScope, Name, Qualifier, bReadByNoLink) != EIdentifierLookupKind::Scope)
 		{
 			return false;
 		}
 
 		// Of a local, from the control scope it is in: the task runs when every local of the root is made
 		const FScope& Scope = *EnclosingScope.Get();
-		const TArray<TQueryHandle<FDefinition>> ResolvedDefns = Analysis != nullptr
-			? ResolveDefinitionWithLocals(*Analysis, Analysis->Tree.Locals[Analysis->Tree.FindLocal(Definition)].Scope, Name, Qualifier)
-			: Context.Execute(ResolveDefinitionQuery, EnclosingScope, Name, Qualifier, Scope.Package).Get()->Definitions;
+		TArray<TQueryHandle<FDefinition>> ResolvedDefns;
+		if (Analysis == nullptr)
+		{
+			ResolvedDefns = Context.Execute(ResolveDefinitionQuery, EnclosingScope, Name, Qualifier, bNoPackage ? TQueryHandle<FDesugaredPackage>() : Scope.Package).Get()->Definitions;
+		}
+		else if (!ResolveDefinitionWithLocals(*Analysis, TreeScope, Name, Qualifier, ResolvedDefns))
+		{
+			return false;
+		}
+		if (bReadByNoLink && !RemoveConstrainedByLinkedFunctions(Context, Project, ResolvedDefns))
+		{
+			// TODO: a link that is not handled (ConstrainedDefinitionQuery)
+			return false;
+		}
 		if (ResolvedDefns.IsEmpty() || (ResolvedDefns.Num() == 1 && ResolvedDefns[0] == Definition))
 		{
 			return true;
+		}
+		if (bNoPackage)
+		{
+			// TODO: whether what is found is accessible from a scope with no package, and whether a package of a part of the
+			// module can see it (CanDefinitionSeeConflict, LSA:4895-4915)
+			return false;
 		}
 
 		const FLogicalScopeId LogicalScope = GetLogicalScopeId(Definition);
@@ -488,15 +604,16 @@ struct FDefinitionConflicts
 			}
 			if (HasDomain == EConflictAnswer::Yes && !bClosed)
 			{
+				FTypeRelationContext Relation = Analysis != nullptr ? MakeTypeRelationContext(*Analysis) : FTypeRelationContext{Context, Project, UploadedAtFNVersion};
 				const FFunctionType* FunctionOfType2 = nullptr;
-				const EConflictAnswer IsFunction2 = GetFunctionOfType(Existing, ExistingFacts, FunctionOfType2);
+				TQueryHandle<FType> InstanceType2;
+				const EConflictAnswer IsFunction2 = GetFoundFunctionOfType(Relation, Existing, ExistingFacts, InstanceType2, FunctionOfType2);
 				if (IsFunction2 == EConflictAnswer::NotHandled)
 				{
 					return false;
 				}
 				if (IsFunction2 == EConflictAnswer::Yes && !FunctionOfType2->bClosed)
 				{
-					FTypeRelationContext Relation = Analysis != nullptr ? MakeTypeRelationContext(*Analysis) : FTypeRelationContext{Context, Project, UploadedAtFNVersion};
 					const ESubtype Distinct = AreDomainsDistinct(Relation, ParamType, FunctionOfType2->ParamsType);
 					if (Distinct == ESubtype::NotHandled)
 					{
@@ -552,6 +669,11 @@ struct FDefinitionConflicts
 	EConflictAnswer DoesDefinitionPrecede(const TQueryHandle<FDefinition>& Conflicting, uint32 ContextVersion)
 	{
 		const FDefinition& Other = *Conflicting.Get();
+		if (!IsLocal(Self) && IsLocal(Other))
+		{
+			// A parameter of a function written in a body is made before any local of that function's scope
+			return EConflictAnswer::Yes;
+		}
 		if (IsLocal(Self))
 		{
 			// A parameter is made before any local of its function's scope, and two locals of a scope in the order they are written
@@ -613,8 +735,7 @@ struct FDefinitionConflicts
 				const int32 MemberIndex = Packages.IndexOfByKey(MemberPackage);
 				if (ModuleIndex == INDEX_NONE || MemberIndex == INDEX_NONE)
 				{
-					// TODO: a package with a compat constraint root, which ProjectModulesQuery does not list (GetRootScope,
-					// LSA:7336-7351)
+					// A package with no root module, which has no module
 					return EConflictAnswer::NotHandled;
 				}
 				bFileModulePrecedes = ModuleIndex < MemberIndex;
@@ -665,6 +786,14 @@ struct FDefinitionConflicts
 			// (_ParentScopeOrdinal, LSA:5024)
 			return EConflictAnswer::NotHandled;
 		}
+
+		// A definition written in a type is made where the type is analyzed, after the members of every snippet
+		const bool bInType = IsDeclarationInType(Context, PlacedData.Scope, PlacedData.Node);
+		if (bInType != IsDeclarationInType(Context, OtherPlacedData.Scope, OtherPlacedData.Node))
+		{
+			return bInType ? EConflictAnswer::No : EConflictAnswer::Yes;
+		}
+
 		const TArray<TQueryHandle<FDefinition>>& Declarations = Context.Execute(ModuleMemberQuery, Module, PlacedData.Name).Get()->Declarations;
 		const int32 Index = Declarations.IndexOfByKey(Placed);
 		const int32 OtherIndex = Declarations.IndexOfByKey(OtherPlaced);
@@ -712,9 +841,11 @@ struct FDefinitionConflicts
 		{
 			// TODO: the parameters of a function whose signature is not handled, and the code of a type FormatParameterList
 			// does not handle
+			FTypeRelationContext Relation = Analysis != nullptr ? MakeTypeRelationContext(*Analysis) : FTypeRelationContext{Context, Project, UploadedAtFNVersion};
 			const FFunctionType* FunctionType = nullptr;
+			TQueryHandle<FType> InstanceType;
 			uLang::CUTF8String Parameters("..");
-			bDescribed = GetFunctionOfType(Handle, Facts, FunctionType) == EConflictAnswer::Yes && FormatParameterList(Context, FunctionType->ParamsType, Parameters);
+			bDescribed = GetFoundFunctionOfType(Relation, Handle, Facts, InstanceType, FunctionType) == EConflictAnswer::Yes && FormatParameterList(Context, FunctionType->ParamsType, Parameters);
 			Text.Append("(");
 			Text.Append(Parameters);
 			Text.Append(")");
@@ -782,10 +913,11 @@ struct FDefinitionConflicts
 		}
 		else if (Name->Qualifier())
 		{
-			const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifier(Context, Definition);
+			// In the analysis of a root the type of an alias is not asked for: that type may read the root
+			const FDefinitionQualifier Analyzed = Analysis == nullptr ? AnalyzeDefinitionQualifierOfTypes(Context, Project, Definition) : AnalyzeDefinitionQualifier(Context, Definition);
 			if (Analyzed.Kind != EIdentifierLookupKind::Scope)
 			{
-				// TODO: a qualifier that is not handled: of a parameter, one with attributes (AnalyzeDefinitionQualifier)
+				// TODO: a qualifier that is not handled: one with attributes (AnalyzeDefinitionQualifier)
 				return false;
 			}
 			Qualifier = Analyzed.Qualifier;
@@ -798,6 +930,16 @@ struct FDefinitionConflicts
 		if (SelfFacts.Kind == EDefinitionKind::Enumerator && !VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceUnambiguousEnumerators(UploadedAtFNVersion))
 		{
 			// Not checked (LSA:7069)
+			return true;
+		}
+		if (SelfFacts.Kind == EDefinitionKind::UnionVariant)
+		{
+			// AnalyzeMacroCall_Union checks the union alone (LSA:7346)
+			return true;
+		}
+		if (SelfFacts.Kind == EDefinitionKind::Class && IsSourceMember(Self) && GetScopedMacroCall(Context, Self) != nullptr)
+		{
+			// AnalyzeScopedAccessLevelDefinition does not check the definition of the level (LSA:8371-8437)
 			return true;
 		}
 
@@ -813,7 +955,7 @@ struct FDefinitionConflicts
 			return false;
 		}
 
-		// As Definition.GetAstNode(): the macro of a class or an enumeration, else the definition, of an enumerator its
+		// As Definition.GetAstNode(): the macro of a class, an enumeration or a union, else the definition, of an enumerator its
 		// identifier, and of the key or the value of an iteration the definition of the two
 		const VerseInc::CExpressionBase* ErrorNode = &Node;
 		if (IsLocal(Self) && Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
@@ -830,13 +972,31 @@ struct FDefinitionConflicts
 		{
 			ErrorNode = GetEnumMacroCall(Context, Self);
 		}
-		return ReportConflicts(*ErrorNode, UploadedAtFNVersion, Glitches);
+		else if (SelfFacts.Kind == EDefinitionKind::Union)
+		{
+			ErrorNode = GetUnionMacroCall(Context, Self);
+		}
+		return ReportConflicts(ErrorNode, UploadedAtFNVersion, Glitches);
 	}
 
-	// What the task does with the conflicting definitions (LSA:5079-5120), on ErrorNode. ContextVersion: as
-	// _Context._Package->_UploadedAtFNVersion of the task. False if not handled.
-	bool ReportConflicts(const VerseInc::CExpressionBase& ErrorNode, uint32 ContextVersion, FGlitchList& Glitches)
+	// What the task does with the conflicting definitions (LSA:5079-5120), on ErrorNode, with no place if null.
+	// ContextVersion: as _Context._Package->_UploadedAtFNVersion of the task. False if not handled.
+	bool ReportConflicts(const VerseInc::CExpressionBase* ErrorNode, uint32 ContextVersion, FGlitchList& Glitches)
 	{
+		const auto Report = [&Glitches, ErrorNode](VerseLegacy::EDiagnostic Id, uLang::CUTF8String Message)
+		{
+			if (ErrorNode != nullptr)
+			{
+				ReportGlitch(Glitches, *ErrorNode, Id, MoveTemp(Message));
+			}
+			else
+			{
+				FGlitch& Glitch = Glitches.Glitches.AddDefaulted_GetRef();
+				Glitch.Id = static_cast<uint16>(Id);
+				Glitch.Message = MoveTemp(Message);
+			}
+		};
+
 		TArray<FDefinitionFacts, TInlineAllocator<4>> ConflictingFacts;
 		for (const TQueryHandle<FDefinition>& Conflicting : ConflictingDefinitions)
 		{
@@ -861,7 +1021,7 @@ struct FDefinitionConflicts
 			const VerseInc::CExpressionBase* Node = Self.Node.Get();
 			if (IsLocal(Self) && Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
 			{
-				Node = &ErrorNode;
+				Node = ErrorNode;
 			}
 			const VerseInc::CExprDefinition* DefinitionNode = Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition ? static_cast<const VerseInc::CExprDefinition*>(Node) : nullptr;
 			if (SelfFacts.Kind == EDefinitionKind::Data && ConflictingFacts[0].Kind == EDefinitionKind::Data && !Self.bVar && DefinitionNode != nullptr && !DefinitionNode->ValueDomain()
@@ -876,7 +1036,7 @@ struct FDefinitionConflicts
 				Message.Append(". Did you mean to write 'set ");
 				Message.Append(Self.Name);
 				Message.Append(" = ...'?");
-				ReportGlitch(Glitches, ErrorNode, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinitionDidYouMeanToSet, Message.MoveToString());
+				Report(VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinitionDidYouMeanToSet, Message.MoveToString());
 				return true;
 			}
 		}
@@ -900,54 +1060,37 @@ struct FDefinitionConflicts
 				// local the conflict is what its lookup reads, and the glitch is reported with the text as it is.
 				return false;
 			}
-			ReportGlitch(Glitches, ErrorNode, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition, Message.MoveToString());
+			Report(VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition, Message.MoveToString());
 		}
 		return true;
 	}
 };
 
-// As the tasks RequireUnambiguousDefinition queues of the module that Written, a `module{..}` definition, gives a part
-// (LSA:5319), and of the module of a directory (LSA:4361): one for each such part, each on the module's node, so they are
-// reported at the definition that is that node. False if not handled.
-bool RequireUnambiguousModule(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Written, FGlitchList& Glitches)
+// As the tasks RequireUnambiguousDefinition queues of Module, one for each part a `module{..}` definition gives it
+// (LSA:5319) and one for each directory of it (LSA:4361), each on the module's node: ErrorNode, with no place if null.
+// UploadedAtFNVersion: of the package of the node. False if not handled.
+bool RequireUnambiguousModuleParts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FModuleParts& Module, uint32 UploadedAtFNVersion,
+	const VerseInc::CExpressionBase* ErrorNode, FGlitchList& Glitches)
 {
-	const FDefinition& WrittenData = *Written.Get();
-	if (HasCompatConstraintRoot(*WrittenData.Scope.Get()->Package.Get()))
-	{
-		// TODO: the module is under the compat constraint root of its package (GetRootScope, LSA:7336-7351)
-		return false;
-	}
-
-	// A definition the legacy compiler makes an error of gives no part and queues no task (LSA:5134-5176)
-	const TQueryHandle<FModuleParts> ModuleHandle = GetDefinedModule(Context, Written);
-	if (ModuleHandle.Identity.IsZero())
-	{
-		return true;
-	}
-	const FModuleParts& Module = *ModuleHandle.Get();
-	const FModulePart* NodePart = nullptr;
-	if (!GetModuleNodePart(Module, NodePart))
-	{
-		return false;
-	}
-	check(NodePart != nullptr);
-	if (!(NodePart->Definition == Written))
-	{
-		return true;
-	}
-
-	const TQueryHandle<FDefinition> ModuleDefinition = Context.Execute(ModuleDefinitionQuery, Project, Module.Path);
+	const TQueryHandle<FDefinition> ModuleDefinition = Context.Execute(ModuleDefinitionQuery, Project, Module.Root, Module.Path);
 	FDefinitionConflicts Conflicts{Context, Project, *Context.GetQueryData<FDefinitionConflictWords>(), ModuleDefinition, *ModuleDefinition.Get()};
-	Conflicts.UploadedAtFNVersion = GetUploadedAtFNVersion(*WrittenData.Scope.Get());
+	Conflicts.UploadedAtFNVersion = UploadedAtFNVersion;
 	Conflicts.SelfFacts.Kind = EDefinitionKind::Module;
 
 	// As _EnclosingScope of a module: the module it is in, which has no `using`, with the package that makes it
-	const TQueryHandle<FDesugaredPackage> Package = Conflicts.GetModulePackage(Module);
+	TQueryHandle<FDesugaredPackage> Package = Conflicts.GetModulePackage(Module);
 	if (Package.Identity.IsZero())
 	{
-		// TODO: a module in one the legacy compiler makes for its built-in definitions, which has no package: the lookup is
-		// for no package, and a conflict is one a package of a part can see (CanDefinitionSeeConflict, LSA:4895-4915)
-		return false;
+		// A module in one the legacy compiler makes for its built-in definitions, which has no package: the lookup is for no
+		// package, from that module, which the part of any package stands for
+		const FModulePart* Part = Module.Parts.FindByPredicate([](const FModulePart& Listed) { return !Listed.Package.Identity.IsZero(); });
+		if (Part == nullptr || GetParentModulePath(Module.Path).IsEmpty())
+		{
+			// TODO: a module of the program, whose enclosing scope is the root
+			return false;
+		}
+		Package = Part->Package;
+		Conflicts.bNoPackage = true;
 	}
 	Conflicts.EnclosingScope = Context.Execute(ScopeQuery, MakeModulePartScopeKey(Project, Package, GetParentModulePath(Module.Path)));
 
@@ -978,25 +1121,72 @@ bool RequireUnambiguousModule(IQueryContext& Context, const TQueryHandle<FDesuga
 		Conflicts.Qualifier = Analyzed.Qualifier;
 	}
 
-	if (!Conflicts.CollectConflictingDefinitions(WrittenData.Name, false))
+	const char* LastSlash = std::strrchr(Module.Path.AsCString(), '/');
+	check(LastSlash != nullptr);
+	if (!Conflicts.CollectConflictingDefinitions(uLang::CUTF8String(LastSlash + 1), false))
 	{
 		return false;
 	}
 
-	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(WrittenData);
-	check(MacroCall != nullptr);
 	for (const FModulePart& Part : Module.Parts)
 	{
 		if (Part.Definition.Identity.IsZero() && !IsDirectoryPart(Module, Part))
 		{
 			continue;
 		}
-		if (!Conflicts.ReportConflicts(*MacroCall, Part.Package.Get()->UploadedAtFNVersion, Glitches))
+		if (!Conflicts.ReportConflicts(ErrorNode, Part.Package.Get()->UploadedAtFNVersion, Glitches))
 		{
 			return false;
 		}
 	}
 	return true;
+}
+
+// The same of the module that Written, a `module{..}` definition, gives a part: reported at the definition that is the
+// module's node. False if not handled.
+bool RequireUnambiguousModule(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Written, FGlitchList& Glitches)
+{
+	const FDefinition& WrittenData = *Written.Get();
+
+	// A definition the legacy compiler makes an error of gives no part and queues no task (LSA:5134-5176)
+	const TQueryHandle<FModuleParts> ModuleHandle = GetDefinedModule(Context, Written);
+	if (ModuleHandle.Identity.IsZero())
+	{
+		return true;
+	}
+	const FModuleParts& Module = *ModuleHandle.Get();
+	const FModulePart* NodePart = nullptr;
+	if (!GetModuleNodePart(Module, NodePart))
+	{
+		return false;
+	}
+	check(NodePart != nullptr);
+	if (!(NodePart->Definition == Written))
+	{
+		return true;
+	}
+
+	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(WrittenData);
+	check(MacroCall != nullptr);
+	return RequireUnambiguousModuleParts(Context, Project, Module, GetUploadedAtFNVersion(*WrittenData.Scope.Get()), MacroCall, Glitches);
+}
+
+// The same of Module, a module that directories alone give parts: its node is the first of them, which has no place in
+// a file. False if not handled.
+bool RequireUnambiguousFileModule(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FModuleParts& Module, FGlitchList& Glitches)
+{
+	const FModulePart* NodePart = nullptr;
+	if (!GetModuleNodePart(Module, NodePart))
+	{
+		return false;
+	}
+	const FModulePart* Directory = Module.Parts.FindByPredicate([&Module](const FModulePart& Part) { return IsDirectoryPart(Module, Part); });
+	if (NodePart != nullptr || Directory == nullptr)
+	{
+		// The module of a `module{..}` definition is reported at that definition, and no task is queued of any other
+		return true;
+	}
+	return RequireUnambiguousModuleParts(Context, Project, Module, Directory->Package.Get()->UploadedAtFNVersion, nullptr, Glitches);
 }
 } // namespace
 
@@ -1007,6 +1197,7 @@ bool RequireUnambiguousLocal(FExpressionAnalysis& Analysis, int32 Local, TArray<
 	Conflicts.EnclosingScope = Definition.Get()->Scope;
 	Conflicts.UploadedAtFNVersion = Analysis.UploadedAtFNVersion;
 	Conflicts.Analysis = &Analysis;
+	Conflicts.TreeScope = Analysis.Tree.Locals[Local].Scope;
 
 	if (!Conflicts.RequireUnambiguousDefinition(Analysis.Glitches))
 	{
@@ -1023,14 +1214,28 @@ bool RequireUnambiguousLocal(FExpressionAnalysis& Analysis, int32 Local, TArray<
 	return true;
 }
 
+bool RequireUnambiguousLocalFunctionParameter(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Parameter, int32 Scope)
+{
+	FDefinitionConflicts Conflicts{Analysis.Context, Analysis.Project, *Analysis.Context.GetQueryData<FDefinitionConflictWords>(), Parameter, *Parameter.Get()};
+	Conflicts.EnclosingScope = Parameter.Get()->Scope;
+	Conflicts.UploadedAtFNVersion = Analysis.UploadedAtFNVersion;
+	Conflicts.Analysis = &Analysis;
+	Conflicts.TreeScope = Scope;
+	return Conflicts.RequireUnambiguousDefinition(Analysis.Glitches);
+}
+
 void DefinitionConflictsQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
 {
 	const FDefinition& Self = *Definition.Get();
-	check(IsSourceMember(Self));
+	check(IsSourceMember(Self) || IsModule(Self));
 
 	FDefinitionValidation Result;
 	FGlitchList Glitches;
-	if (Self.Kind == EDeclarationKind::Module)
+	if (IsModule(Self))
+	{
+		Result.bNotHandled = !RequireUnambiguousFileModule(Context, Project, *Self.Module.Get(), Glitches);
+	}
+	else if (Self.Kind == EDeclarationKind::Module)
 	{
 		// What is checked is the module, not the definition that gives it a part
 		Result.bNotHandled = !RequireUnambiguousModule(Context, Project, Definition, Glitches);

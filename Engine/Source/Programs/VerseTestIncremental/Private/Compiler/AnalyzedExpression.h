@@ -95,6 +95,14 @@ struct FAnalyzedLogic
 };
 NESS_REFLECT_STRUCT(, FAnalyzedLogic, void, Value);
 
+// As CExprTupleElement
+struct FAnalyzedTupleElement
+{
+	// As _ElemIdx: -1 where the index is no integer literal
+	int64 ElemIdx = -1;
+};
+NESS_REFLECT_STRUCT(, FAnalyzedTupleElement, void, ElemIdx);
+
 // As a mapped Vst node that no node of the desugarer has: the analyzer maps a node it makes to it
 struct FAnalyzedVstNode
 {
@@ -129,10 +137,33 @@ struct FAnalyzedIdentifier
 	int32 FirstInstantiatedTypeVariable = 0;
 	int32 NumInstantiatedTypeVariables = 0;
 
+	// As CExprIdentifierFunction::_ConstructorNegativeReturnType: of a function identifier with `<constructor>` the
+	// negative return type of the function. Null of any other.
+	TQueryHandle<FType> ConstructorNegativeReturnType;
+
+	// As CExprIdentifierFunction::_ConstructorCaptureScope: the scope of the tree such an identifier is in, -1 of the
+	// scope the root is analyzed in and of any other identifier
+	int32 ConstructorCaptureScope = -1;
+
 	// TODO: _Qualifier, which VisitChildren does not visit: with the first reader of an analyzed qualifier
-	// TODO: _ConstructorNegativeReturnType and _ConstructorCaptureScope: with the call of a constructor function in an archetype
 };
-NESS_REFLECT_STRUCT(, FAnalyzedIdentifier, void, Definition, Context, bSuperQualified, FirstInstantiatedTypeVariable, NumInstantiatedTypeVariables);
+NESS_REFLECT_STRUCT(, FAnalyzedIdentifier, void, Definition, Context, bSuperQualified, FirstInstantiatedTypeVariable, NumInstantiatedTypeVariables, ConstructorNegativeReturnType,
+	ConstructorCaptureScope);
+
+// As CExprIdentifierOverloadedFunction: an identifier that means several functions and is not called, which stays in the
+// tree where an accessor attribute takes it
+struct FAnalyzedOverloadedFunction
+{
+	// As _FunctionOverloads: FAnalyzedExpression::FunctionOverloads[First .. First + Num), in the lookup's order
+	int32 FirstFunctionOverload = 0;
+	int32 NumFunctionOverloads = 0;
+
+	// A node of the tree, which repeats the node's one child: what is on the left of the dot. -1 if nothing is.
+	int32 Context = -1;
+
+	// TODO: _TypeOverload and _Qualifier: with their first reader
+};
+NESS_REFLECT_STRUCT(, FAnalyzedOverloadedFunction, void, FirstFunctionOverload, NumFunctionOverloads, Context);
 
 // As CExprInvocation, and CExprUnaryArithmetic, CExprBinaryArithmetic and CExprComparison, which are invocations
 struct FAnalyzedInvocation
@@ -161,8 +192,14 @@ struct FAnalyzedScope
 
 	// The desugared node that makes it: a code block, a `block` macro call, or the definition whose default it is the scope of
 	VerseInc::SAstNodeId Source;
+
+	// As a CFunction: the function written in the root whose scope this is, null of a control scope
+	TQueryHandle<FDefinition> Function;
+
+	// As CScope::EKind::Type: the scope of a `type{..}` that is a value, which is no control scope
+	bool bType = false;
 };
-NESS_REFLECT_STRUCT(, FAnalyzedScope, void, Parent, Source);
+NESS_REFLECT_STRUCT(, FAnalyzedScope, void, Parent, Source, Function, bType);
 
 // As a CDataDefinition of a scope of the root: a local. Collected from the syntax of the root before it is analyzed, in the
 // order they are written: a name is looked up in these, whatever the analysis has reached.
@@ -186,19 +223,29 @@ struct FAnalyzedLocal
 	// Its CExprDataDefinition or CExprIterationPairDefinition, a node of the tree. -1 until the definition is analyzed.
 	int32 Node = -1;
 
-	// As GetType and _NegativeType, of a `var` pointer types. Null of a value with the unknown type.
+	// As GetType and _NegativeType, of a `var` and of a live local pointer types. Null of a value with the unknown type.
 	TQueryHandle<FType> Type;
 	TQueryHandle<FType> NegativeType;
-};
-NESS_REFLECT_STRUCT(, FAnalyzedLocal, void, Node, Type, NegativeType);
 
-// TODO: a `using` in a scope of the root, collected with the locals and read by nothing: with `using` in a body
+	// The analysis found it under a node that is not analyzed, where the legacy analyzer makes no definition: no name means it
+	bool bNotMade = false;
+
+	// As CDataDefinition::ValueDomainEffects: those of a function that is the value domain, else none
+	FEffectSet ValueDomainEffects;
+};
+NESS_REFLECT_STRUCT(, FAnalyzedLocal, void, Node, Type, NegativeType, bNotMade, ValueDomainEffects);
+
+// A `using` in a scope of the root, collected with the locals
 struct FCollectedUsing
 {
 	int32 Scope = -1;
 	int32 Position = 0;
+
+	// As an entry of CScope::_UsingInstances of the scope: the identifier of the data the `using` names, a node of the
+	// tree. -1 until the `using` is analyzed, and of one that adds no instance.
+	int32 Context = -1;
 };
-NESS_REFLECT_STRUCT(, FCollectedUsing, void, Scope, Position);
+NESS_REFLECT_STRUCT(, FCollectedUsing, void, Scope, Position, Context);
 
 // A use that found, beside another definition of its name, a local that is written after it. The legacy analyzer has not
 // made the local where it analyzes the use, and means what it finds without it.
@@ -218,8 +265,9 @@ struct FAnalyzedDataDefinition
 	// As _DataMember: a definition of Locals
 	TQueryHandle<FDefinition> Definition;
 
-	// Nodes of the tree, which repeat the node's children. Value is -1 of a definition with none.
-	// ValueDomain is what an iteration goes over, `X : Domain`.
+	// Nodes of the tree, which repeat the node's children. Value is -1 of a definition with none, Element of the value of a
+	// `case`, which has no name.
+	// ValueDomain is what an iteration goes over, `X : Domain`, and the type of a local that is analyzed as an expression.
 	// TODO: of any other definition it is -1, and no child: the analyzed value domain comes with types as expressions
 	int32 Element = -1;
 	int32 ValueDomain = -1;
@@ -242,6 +290,23 @@ struct FAnalyzedIterationPairDefinition
 };
 NESS_REFLECT_STRUCT(, FAnalyzedIterationPairDefinition, void, KeyDefinition, ValueDefinition, Element, ValueDomain, Value);
 
+// As CExprFunctionDefinition: a function written in a scope of the root
+struct FAnalyzedFunctionDefinition
+{
+	// As _Function: a definition of Locals
+	TQueryHandle<FDefinition> Function;
+
+	// The CExprInvocation of the name and the parameters, a child of the node
+	int32 Element = -1;
+
+	// TODO: -1, and no child: the analyzed return type comes with types as expressions
+	int32 ValueDomain = -1;
+
+	// The body, a child of the node, -1 of a function with none
+	int32 Value = -1;
+};
+NESS_REFLECT_STRUCT(, FAnalyzedFunctionDefinition, void, Function, Element, ValueDomain, Value);
+
 // As CExprAssignment
 struct FAnalyzedAssignment
 {
@@ -257,7 +322,7 @@ NESS_REFLECT_STRUCT(, FAnalyzedAssignment, void, Op, Lhs, Rhs);
 // As CExprDefinition where the analysis leaves one: `Member := Value`, an argument of an archetype
 struct FAnalyzedDefinition
 {
-	// The member's CExprIdentifierData, a node of the tree with no mapping. -1 of an argument that names no member.
+	// Of an argument the member's CExprIdentifierData, with no mapping; of a filter of an iteration its arrow. -1 if none.
 	int32 Element = -1;
 
 	// A node of the tree, -1 where it is not analyzed: every definition but the filter of an iteration that defines nothing
@@ -289,13 +354,43 @@ struct FAnalyzedBreak
 };
 NESS_REFLECT_STRUCT(, FAnalyzedBreak, void, bHasAssociatedControlFlow, AssociatedControlFlow);
 
+// As CExprBinaryAwaitOp: a CExprUpon or a CExprWhen
+struct FAnalyzedBinaryAwait
+{
+	// How many of the node's children are _DomainExprs, which are first; the rest are _RangeExprs
+	int32 NumDomainExprs = 0;
+
+	// TODO: _DomainScope: with the code that is generated of the node
+};
+NESS_REFLECT_STRUCT(, FAnalyzedBinaryAwait, void, NumDomainExprs);
+
 // Whether a node of Type has an FAnalyzedIdentifier: the classes of CExprIdentifierBase that mean one definition
 inline bool IsIdentifierNode(VerseInc::EAstNodeType Type)
 {
 	return Type == VerseInc::EAstNodeType::Identifier_Class || Type == VerseInc::EAstNodeType::Identifier_Module || Type == VerseInc::EAstNodeType::Identifier_ModuleAlias
 		|| Type == VerseInc::EAstNodeType::Identifier_Enum || Type == VerseInc::EAstNodeType::Identifier_Data || Type == VerseInc::EAstNodeType::Identifier_TypeAlias
-		|| Type == VerseInc::EAstNodeType::Identifier_TypeVariable || Type == VerseInc::EAstNodeType::Identifier_Function || Type == VerseInc::EAstNodeType::Literal_Enum;
+		|| Type == VerseInc::EAstNodeType::Identifier_TypeVariable || Type == VerseInc::EAstNodeType::Identifier_Function || Type == VerseInc::EAstNodeType::Literal_Enum
+		|| Type == VerseInc::EAstNodeType::Identifier_Union || Type == VerseInc::EAstNodeType::Literal_UnionVariant;
 }
+
+// As CExprArchetypeInstantiation
+struct FAnalyzedArchetypeInstantiation
+{
+	// As _bIsDynamicConcreteType: the archetype of a `concrete_subtype`, whose class is looked up at runtime
+	bool bIsDynamicConcreteType = false;
+};
+NESS_REFLECT_STRUCT(, FAnalyzedArchetypeInstantiation, void, bIsDynamicConcreteType);
+
+// As SAttribute of CAttributable::_Attributes of a node, once AnalyzeAttributes has analyzed it
+struct FAnalyzedAttribute
+{
+	// The node it is written on
+	int32 Node = -1;
+
+	// The class it is
+	TQueryHandle<FDefinition> Class;
+};
+NESS_REFLECT_STRUCT(, FAnalyzedAttribute, void, Node, Class);
 
 // Whether a node of Type has an FAnalyzedInvocation: CExprInvocation and its classes that a tree has
 inline bool IsInvocationNode(VerseInc::EAstNodeType Type)
@@ -321,6 +416,7 @@ struct FAnalyzedExpression
 	TArray<FAnalyzedNumber> Numbers;
 	TArray<FAnalyzedInvokeType> InvokeTypes;
 	TArray<FAnalyzedLogic> Logics;
+	TArray<FAnalyzedTupleElement> TupleElements;
 	TArray<FAnalyzedIdentifier> Identifiers;
 	TArray<FInstantiatedTypeVariable> InstantiatedTypeVariables;
 	TArray<FAnalyzedInvocation> Invocations;
@@ -344,6 +440,17 @@ struct FAnalyzedExpression
 	TArray<FAnalyzedIf> Ifs;
 	TArray<FAnalyzedBreak> Breaks;
 	TArray<FAnalyzedIterationPairDefinition> IterationPairDefinitions;
+	TArray<FAnalyzedArchetypeInstantiation> ArchetypeInstantiations;
+	TArray<FAnalyzedBinaryAwait> BinaryAwaits;
+	TArray<FAnalyzedOverloadedFunction> OverloadedFunctions;
+	TArray<TQueryHandle<FDefinition>> FunctionOverloads;
+	TArray<FAnalyzedFunctionDefinition> FunctionDefinitions;
+
+	// The text of each string the analysis made, which no literal of the desugarer has
+	TArray<uLang::CUTF8String> Strings;
+
+	// The attributes of the nodes that have some
+	TArray<FAnalyzedAttribute> Attributes;
 
 	// TODO: the scope a node makes (_AssociatedScope of CExprCodeBlock and of the other nodes with one, LSA:11749-11753),
 	// an index into Scopes on the node: with its first reader. CExprNewPointer::_LiveScope with it.
@@ -394,6 +501,9 @@ struct FAnalyzedExpression
 	// As CExprString::_String
 	const uLang::CUTF8String& GetString(int32 Node) const;
 
+	// A string the analysis made, of String
+	int32 AddString(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const uLang::CUTF8String& String);
+
 	// As CExprPath::_Path
 	const uLang::CUTF8String& GetPath(int32 Node) const;
 
@@ -414,10 +524,24 @@ struct FAnalyzedExpression
 
 	int32 AddLogic(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const FAnalyzedLogic& Logic);
 
+	const FAnalyzedTupleElement& GetTupleElement(int32 Node) const
+	{
+		check(Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Invoke_TupleElement);
+		return TupleElements[Nodes[Node].Data];
+	}
+
+	// ChildNodes: the tuple, and then the index where one is written
+	int32 AddTupleElement(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const FAnalyzedTupleElement& TupleElement, TConstArrayView<int32> ChildNodes);
+
 	// As CExprMakeOption. Operand: a node of the tree, the node's one child, -1 of the empty option.
 	int32 AddMakeOption(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, int32 Operand);
 
 	const FAnalyzedIdentifier& GetIdentifier(int32 Node) const
+	{
+		check(IsIdentifierNode(Nodes[Node].GetNodeType()));
+		return Identifiers[Nodes[Node].Data];
+	}
+	FAnalyzedIdentifier& GetIdentifier(int32 Node)
 	{
 		check(IsIdentifierNode(Nodes[Node].GetNodeType()));
 		return Identifiers[Nodes[Node].Data];
@@ -434,19 +558,52 @@ struct FAnalyzedExpression
 		return MakeArrayView(InstantiatedTypeVariables).Mid(Identifier.FirstInstantiatedTypeVariable, Identifier.NumInstantiatedTypeVariables);
 	}
 
-	// The row of Locals that Definition is, -1 if it is no local of the tree
+	const FAnalyzedOverloadedFunction& GetOverloadedFunction(int32 Node) const
+	{
+		check(Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Identifier_OverloadedFunction);
+		return OverloadedFunctions[Nodes[Node].Data];
+	}
+
+	TConstArrayView<TQueryHandle<FDefinition>> GetFunctionOverloads(int32 Node) const
+	{
+		const FAnalyzedOverloadedFunction& Overloaded = GetOverloadedFunction(Node);
+		return MakeArrayView(FunctionOverloads).Mid(Overloaded.FirstFunctionOverload, Overloaded.NumFunctionOverloads);
+	}
+
+	// As CExprIdentifierOverloadedFunction. Context: a node of the tree, the node's one child, or -1.
+	int32 AddOverloadedFunction(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, int32 Context, TConstArrayView<TQueryHandle<FDefinition>> Overloads);
+
+	// The row of Locals that Definition is, -1 if it is no local of the tree or one that is not made
 	int32 FindLocal(const TQueryHandle<FDefinition>& Definition) const;
+
+	// The locals written from FirstPosition to LastPosition are not made
+	void SetLocalsNotMade(int32 FirstPosition, int32 LastPosition);
+
+	// Scope, a scope of the tree, is none: what is written in it is of its parent
+	void DissolveScope(int32 Scope);
 
 	// As CreateNestedControlScope: a scope in Parent, a scope of the tree or -1, that the node Source makes
 	int32 AddScope(int32 Parent, const VerseInc::SAstNodeId& Source);
+
+	// As CreateFunction: the scope in Parent of Function, a local whose definition is the node Source
+	int32 AddFunctionScope(int32 Parent, const VerseInc::SAstNodeId& Source, const TQueryHandle<FDefinition>& Function);
+
+	// As CreateNestedTypeScope: the scope in Parent of the `type{..}` Source
+	int32 AddTypeScope(int32 Parent, const VerseInc::SAstNodeId& Source);
+
+	// The function whose scope Scope is or is in, the nearest: null of a scope that is in no function of the tree, and of -1
+	TQueryHandle<FDefinition> FindEnclosingFunction(int32 Scope) const;
+
+	// The scope of Function, a function written in the root, -1 if the tree has none
+	int32 FindFunctionScope(const TQueryHandle<FDefinition>& Function) const;
 
 	// The scope in Parent that the node Source makes, -1 if the tree has none
 	int32 FindScope(int32 Parent, const VerseInc::SAstNodeId& Source) const;
 
 	// As what CScope::ResolveDefinition finds of Name in the control scopes from Scope, a scope of the tree or -1, out to the
 	// scope of the root: the rows of the locals of the name that are written in Scope or in a scope around it, the nearest
-	// scope first, whatever the analysis has reached
-	TArray<int32> FindVisibleLocals(int32 Scope, const uLang::CUTF8StringView& Name) const;
+	// scope first, whatever the analysis has reached. bGenerated: Name is a generated symbol, which no other local has.
+	TArray<int32> FindVisibleLocals(int32 Scope, const uLang::CUTF8StringView& Name, bool bGenerated = false) const;
 
 	// As CreateDataDefinition in Scope, a scope of the tree or -1: the row of the local, which is written at Position
 	int32 AddLocal(const TQueryHandle<FDefinition>& Definition, int32 Scope, int32 Position);
@@ -470,7 +627,7 @@ struct FAnalyzedExpression
 		return DataDefinitions[Nodes[Node].Data];
 	}
 
-	// The children are DataDefinition's Element, and its ValueDomain and its Value, each if it has one. The local of
+	// The children are DataDefinition's Element, its ValueDomain and its Value, each if it has one. The local of
 	// DataDefinition has the node.
 	int32 AddDataDefinition(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const FAnalyzedDataDefinition& DataDefinition);
 
@@ -518,9 +675,15 @@ struct FAnalyzedExpression
 
 	// As CExprArchetypeInstantiation: the children are ClassAst, the name of the class, and then Arguments. The clause it is
 	// made of has no expression left once it is analyzed (_BodyAst), and its tag and form are those of the macro call.
-	// TODO: _bIsDynamicConcreteType, with the archetype of a `concrete_subtype`; _AssociatedScope, with the first reader of it
+	// TODO: _AssociatedScope, with the first reader of it
 	int32 AddArchetypeInstantiation(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, int32 ClassAst,
-		TConstArrayView<int32> Arguments);
+		TConstArrayView<int32> Arguments, const FAnalyzedArchetypeInstantiation& ArchetypeInstantiation);
+
+	const FAnalyzedArchetypeInstantiation& GetArchetypeInstantiation(int32 Node) const
+	{
+		check(Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation);
+		return ArchetypeInstantiations[Nodes[Node].Data];
+	}
 
 	// As CExprArchetypeInstantiation::Arguments
 	TConstArrayView<int32> GetArchetypeArguments(int32 Node) const
@@ -546,6 +709,37 @@ struct FAnalyzedExpression
 
 	int32 AddBreak(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const FAnalyzedBreak& Break);
 
+	bool IsBinaryAwait(int32 Node) const
+	{
+		return Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Concurrent_Upon || Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Concurrent_When;
+	}
+
+	const FAnalyzedBinaryAwait& GetBinaryAwait(int32 Node) const
+	{
+		check(IsBinaryAwait(Node));
+		return BinaryAwaits[Nodes[Node].Data];
+	}
+
+	// A node of Type, Concurrent_Upon or Concurrent_When. The children are DomainExprs and then RangeExprs.
+	int32 AddBinaryAwait(VerseInc::EAstNodeType Type, const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, TConstArrayView<int32> DomainExprs,
+		TConstArrayView<int32> RangeExprs);
+
+	const FAnalyzedFunctionDefinition& GetFunctionDefinition(int32 Node) const
+	{
+		check(Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Definition_Function);
+		return FunctionDefinitions[Nodes[Node].Data];
+	}
+
+	// The children are FunctionDefinition's Element and its Value, if it has one. The local of FunctionDefinition has the node.
+	int32 AddFunctionDefinition(const VerseInc::SAstNodeId& Source, bool bMapped, const TQueryHandle<FType>& ResultType, const FAnalyzedFunctionDefinition& FunctionDefinition);
+
+	// As CAttributable::HasAttributes and HasAttributeClass of Node
+	bool HasAttributes(int32 Node) const;
+	bool HasAttributeClass(int32 Node, const TQueryHandle<FDefinition>& Class) const;
+
+	// An attribute of Node that is Class
+	void AddAttribute(int32 Node, const TQueryHandle<FDefinition>& Class);
+
 	// As CExpressionBase::CanFail, of the classes a tree has. UploadedAtFNVersion: as Package->_UploadedAtFNVersion.
 	bool CanFail(int32 Node, uint32 UploadedAtFNVersion) const;
 
@@ -553,5 +747,6 @@ struct FAnalyzedExpression
 	// async, as FindFirstAsyncSubExpr finds one. False if not handled: a node of a class that has no case here.
 	[[nodiscard]] bool IsAsync(int32 Node, bool& bOutAsync) const;
 };
-NESS_REFLECT_STRUCT(, FAnalyzedExpression, void, Member, Nodes, Root, Children, Numbers, InvokeTypes, Logics, Identifiers, InstantiatedTypeVariables, Invocations, Assignments, VstNodes,
-	Scopes, Locals, Usings, AnalyzedLocals, UsesBeforeLocal, DataDefinitions, Definitions, Ifs, Breaks, IterationPairDefinitions);
+NESS_REFLECT_STRUCT(, FAnalyzedExpression, void, Member, Nodes, Root, Children, Numbers, InvokeTypes, Logics, TupleElements, Identifiers, InstantiatedTypeVariables, Invocations, Assignments, VstNodes,
+	Scopes, Locals, Usings, AnalyzedLocals, UsesBeforeLocal, DataDefinitions, Definitions, Ifs, Breaks, IterationPairDefinitions,
+	ArchetypeInstantiations, BinaryAwaits, OverloadedFunctions, FunctionOverloads, Attributes, FunctionDefinitions, Strings);

@@ -23,7 +23,7 @@
 // A class, a struct or an interface is one kind of scope, as CClass of the legacy compiler. A type is known by its definition's
 // handle; the class of a parametric type, `c(t:type) := class{}`, by the handle of its function's definition.
 
-// A member of a class, or an enumerator
+// A member of a class, an enumerator, or a variant of a union
 struct FTypeMember
 {
 	uLang::CUTF8String Name;
@@ -43,9 +43,10 @@ struct FTypeMembers
 };
 NESS_REFLECT_STRUCT(, FTypeMembers, void, Members);
 
-// The definitions of the scope of Type, the definition of a class, struct, interface or enumeration: the data definitions and
-// functions of a class's body, and the enumerators of an enumeration. As AnalyzeMemberDefinitions and AnalyzeMacroCall_Enum of
-// the legacy compiler make them: from the syntax of the body alone. None of a definition that makes no such type.
+// The definitions of the scope of Type, the definition of a class, struct, interface, enumeration or union: the data
+// definitions and functions of a class's body, the enumerators of an enumeration and the variants of a union. As
+// AnalyzeMemberDefinitions, AnalyzeMacroCall_Enum and AnalyzeMacroCall_Union of the legacy compiler make them: from the syntax
+// of the body alone. None of a definition that makes no such type.
 // Not the members a class inherits. Its glitch list has what the legacy compiler reports of a member of a class's body that
 // is no definition (ReportMemberThatIsNoDefinition), of a type, a `module{..}` and an `import` there, which are none of
 // the class (AnalyzeTypeDefinition, AnalyzeImport), and of an extension field, which is no member.
@@ -79,7 +80,8 @@ enum class ESuperTypesKind : uint8
 	// A struct, whose super types are never analyzed, or a definition the legacy compiler makes no class of
 	NoClass,
 
-	// An expression that is not handled or is no type, or a function whose signature is not handled
+	// An expression that is not handled or is no type, a function whose signature is not handled, or a class that names
+	// itself and other super types
 	NotHandled,
 
 	// A class or an interface, with the super types it has
@@ -108,6 +110,8 @@ NESS_REFLECT_STRUCT(, FSuperTypes, void, Kind, SuperClass, SuperInterfaces);
 // The first `@available` attribute of an expression that says a version says from which the class has that super type.
 // Its glitch list has what the analysis of the expressions reports and the errors of the list as written: a struct that has
 // super types, a super type that is no class or interface, a second super class and an interface that is written twice.
+// A class or an interface that names itself has no super type here, and ErrSemantic_InterfaceOrClassInheritsFromItself;
+// one that names another super type too is reported the same and is not handled.
 void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class);
 
 // As CClass::SClassAtVersion of the legacy compiler
@@ -209,6 +213,10 @@ enum class ESubtype : uint8
 // parametric class to what the class inherits from, and the instance is no class a member is found in: a class is no
 // subtype of the class of a parametric type but itself.
 ESubtype IsSubtypeOf(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType);
+
+// Whether SuperType is Class or in its closure (InheritanceClosureQuery), an instance of a parametric class being its class:
+// what Class inherits from, as itself or as an instance
+ESubtype InheritsFrom(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType);
 
 // Whether a class Class inherits from that is the class of a parametric type, which it then inherits as an instance, is
 // SuperType or inherits from it: what Class has of SuperType may be through an instance.

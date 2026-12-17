@@ -4,7 +4,11 @@
 #include "Compiler/AccessLevelQueries.h"
 
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/CompatConstraintQueries.h"
+#include "Compiler/CompatConstraintValidationQueries.h"
+#include "Compiler/DefinitionConflictQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
+#include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/IdentifierQueries.h"
 #include "Compiler/Legacy/CompilerPasses/VerseDialect.h"
@@ -31,6 +35,8 @@
 #include "uLang/Common/Text/UTF8StringBuilder.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
+
+#include <cstring>
 
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
@@ -69,7 +75,17 @@
 // 26 - reports what GetAccessLevelFromAttributes and ResolveScopedModulePaths of the legacy compiler report of the access
 //      attributes of the definition, of a module those of its first explicit definition
 // 27 - the level and the access attributes of a module whose first explicit definition is not known are not handled
-static constexpr uint32 GDefinitionAccessLevelQueryVersion = 27;
+// 28 - a union has the level of its attributes, a variant the default of its union
+// 29 - the root module of a package that scopes it has the scoped level of the modules the package's settings name; the
+//      default level of a module in a module of packages with implicit modules
+// 30 - a scoped level by name on a definition that is no data is an access attribute where the scope has that one
+//      definition of the name
+// 31 - a path of the settings of a package that ends in `/` names no module
+// 32 - a function written in a body has the level of its attributes
+// 33 - in a package with a compat constraint root: a name is looked up, and a path of `scoped{..}` is a module under that root
+// 34 - `true` and `false` as an entry of `scoped{..}` are reported as no module
+// 35 - the function of a `type{..}` written in a function, with no attribute, has the default level
+static constexpr uint32 GDefinitionAccessLevelQueryVersion = 35;
 
 // 1 - initial version
 // 2 - names are looked up from the scope the definition is written in
@@ -80,7 +96,11 @@ static constexpr uint32 GDefinitionAccessLevelQueryVersion = 27;
 // 7 - a module's name is looked up for the scope's package, and no definition of it is dropped for its access level
 // 8 - a path that names no module is kept as an unresolved path
 // 9 - reports the macro and each entry that is an error
-static constexpr uint32 GScopedAccessLevelDefinitionQueryVersion = 9;
+// 10 - in a package with a compat constraint root a path is a module under that root
+// 11 - says where the modules of a `scoped{..}` are not handled
+// 12 - of a function whose body is `scoped{..}`: the modules of the class of the function, which the body is
+// 13 - `true` and `false` as an entry of `scoped{..}` are reported as no module
+static constexpr uint32 GScopedAccessLevelDefinitionQueryVersion = 13;
 
 // 1 - initial version
 // 2 - a type alias of a type alias of a built-in class names that class
@@ -92,7 +112,19 @@ static constexpr uint32 GScopedAccessLevelDefinitionQueryVersion = 9;
 // 7 - as DefinitionAccessLevelQuery version 24
 // 8 - reports the errors of a `scoped{..}` of an enumerator, of the macro's name and of `var`
 // 9 - a name the legacy compiler takes before any lookup, as that of a built-in macro, is not handled
-static constexpr uint32 GDefinitionAttributesQueryVersion = 9;
+// 10 - the attributes of a union and of its macro's name; a variant has none
+// 11 - as DefinitionAccessLevelQuery version 30
+// 12 - the class of an archetype, `@c{..}`, is the class its name means
+// 13 - the attributes of a function written in a body
+// 14 - the class of `getter(..)` and of `setter(..)` on a name or a definition
+// 15 - `getter(..)` and `setter(..)` are told by the callee's name, with no lookup
+// 16 - of any other call, the class the one function its callee names returns, as the function's definition says it
+// 17 - `true` and `false` as an entry of `scoped{..}` are reported as no module
+// 18 - the attributes of the `var` of a function are not analyzed
+// 19 - the function of a `type{..}` written in a function, with no attribute written, has none
+// 20 - of a call whose callee is a function named after the names of modules and dots, the class the function returns
+// 21 - `remover(..)` is told by the callee's name, as `getter(..)` and `setter(..)` are
+static constexpr uint32 GDefinitionAttributesQueryVersion = 21;
 
 // 1 - initial version
 // 2 - a `var` that overrides one has the level of the first definition of its chain (OverrideLinksQuery)
@@ -100,6 +132,14 @@ static constexpr uint32 GDefinitionAttributesQueryVersion = 9;
 // 4 - reports what GetAccessLevelFromAttributes of the legacy compiler reports of the attributes of the `var`
 // 5 - an attribute of the `var` whose class is a class of the source that is no subclass of `scoped` is no level
 static constexpr uint32 GDefinitionVarAccessLevelQueryVersion = 5;
+
+// 1 - the glitches of the scopes the settings of a package give its root module
+// 2 - a Verse path of the package that is none
+// 3 - a scope path that ends in `/` names no module
+// 4 - what the compat constraints report of a module of the package that no `module{..}` definition gives a part
+// 5 - what the conflict check reports of a module whose first directory is the package's and that no `module{..}`
+//     definition gives a part, at the place of that directory
+static constexpr uint32 GPackageGlitchesQueryVersion = 5;
 
 // 1 - initial version
 // 2 - the upload version of a scope in no package is data of the query
@@ -128,12 +168,25 @@ static constexpr uint32 GDefinitionVarAccessLevelQueryVersion = 5;
 // 16 - GetAccessibilityScope constrains first by an initial level; GetConstructorAccessibilityScope, the scope of a class
 //      with the level of its constructor as the initial one; a `protected` level in a module has the module as its type
 // 17 - GetAccessibilityScope of a `scoped{..}` level with a path that names no module of the program: the path adds none
-static constexpr uint32 GAccessibilityVersion = 17;
+// 18 - IsAccessibleFrom of a `scoped{..}` level with such a path: the path grants nothing
+// 19 - a path that ends in `/` is such a path
+// 20 - DescribeAccessibilityScope of a super type with the type of a class alone with constraints in it, where what the
+//      class satisfies is handled
+// 21 - IsAccessibleFrom of a function written in a body, and through it of its parameters: accessible, as any local
+// 22 - a scope in a module that constrains one is in that module too, for an internal and a scoped level
+// 23 - GetAccessibilityScope of a `protected` level in the class of a parametric type: the class its function returns
+// 24 - GetAccessAttributes of the function of a `type{..}` written in a function, with no attribute written
+static constexpr uint32 GAccessibilityVersion = 24;
 
 struct FAccessLevelWords
 {
 	/** The name of the scoped macro */
 	uLang::CUTF8String ScopedMacro;
+
+	// The names of the three functions whose call is an accessor attribute of a `var`
+	uLang::CUTF8String Getter;
+	uLang::CUTF8String Setter;
+	uLang::CUTF8String Remover;
 
 	// The Verse version from which the default level of a struct's field is `public`, and a field says no other
 	uint32 StructFieldsMustBePublicVersion = 0;
@@ -144,16 +197,30 @@ struct FAccessLevelWords
 	// The upload version from which a module of a package with implicit modules is not internal by default
 	uint32 AssetModulesDefaultToProjectScopeVersion = 0;
 
+	// The upload version from which the settings of a package may scope its root module
+	uint32 RootModuleScopesVersion = 0;
+
 	// The names AnalyzeIdentifier takes before any lookup (LSA:14556-14775), of whatever version
 	TArray<uLang::CUTF8String> NamesBeforeLookup;
+
+	// The two of them that are logic values
+	uLang::CUTF8String True;
+	uLang::CUTF8String False;
+
+	// The names of operators that are reserved (IsReservedOperatorSymbol)
+	FOperatorNames Operators;
 };
-NESS_REFLECT_STRUCT(, FAccessLevelWords, void, ScopedMacro, StructFieldsMustBePublicVersion, AttributeScopeVersion, AssetModulesDefaultToProjectScopeVersion, NamesBeforeLookup);
+NESS_REFLECT_STRUCT(, FAccessLevelWords, void, ScopedMacro, Getter, Setter, Remover, StructFieldsMustBePublicVersion, AttributeScopeVersion, AssetModulesDefaultToProjectScopeVersion, RootModuleScopesVersion,
+	NamesBeforeLookup, True, False, Operators);
 
 // From the reserved symbols, the Verse versions and the upload version tests (UploadedAtFNVersion.h) of the legacy compiler
 static FAccessLevelWords MakeAccessLevelWords()
 {
 	FAccessLevelWords Words;
 	Words.ScopedMacro = uLang::CUTF8String(VerseLegacy::GetReservedSymbol(VerseLegacy::EReservedSymbol::Scoped));
+	Words.Getter = "getter";
+	Words.Setter = "setter";
+	Words.Remover = "remover";
 	Words.StructFieldsMustBePublicVersion = VerseLegacy::Verse::Version::StructFieldsMustBePublic;
 
 	// DisallowInstanceInAttributeExpression
@@ -161,6 +228,9 @@ static FAccessLevelWords MakeAccessLevelWords()
 
 	// AssetModulesDefaultToProjectScope
 	Words.AssetModulesDefaultToProjectScopeVersion = 4300;
+
+	// EnableRootModuleScopes
+	Words.RootModuleScopesVersion = 4410;
 
 	// The innate macros but `type`, which is one only where it is called, then `true`, `false`, `Self`, `super` and `local`
 	// TODO: one list of these names. The others are MakeIdentifierWords (IdentifierAnalysis.cpp), which has `true`, `false`,
@@ -185,6 +255,9 @@ static FAccessLevelWords MakeAccessLevelWords()
 	{
 		Words.NamesBeforeLookup.Add(uLang::CUTF8String(VerseLegacy::GetReservedSymbol(Symbol)));
 	}
+	Words.True = uLang::CUTF8String(VerseLegacy::GetReservedSymbol(EReservedSymbol::True));
+	Words.False = uLang::CUTF8String(VerseLegacy::GetReservedSymbol(EReservedSymbol::False));
+	Words.Operators = MakeOperatorNames();
 
 	return Words;
 }
@@ -208,6 +281,11 @@ bool IsNameTakenBeforeLookup(IQueryContext& Context, const VerseInc::CExprIdenti
 	{
 		return Word.ToStringView() == Identifier._Symbol.GetText();
 	});
+}
+
+bool IsReservedOperatorName(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier)
+{
+	return !Identifier._bAllowReservedOperators && IsReservedOperatorSymbol(Context.GetQueryData<FAccessLevelWords>()->Operators, Identifier._Symbol.GetText());
 }
 
 // What CScope::CanAccess of the legacy compiler tests a scope with
@@ -263,9 +341,14 @@ static void RegisterAccessLevelQueries(IQuerySession& Session)
 	AddAccessLevelAnalysis(VarAccessLevel);
 	AddTypeDeclarationWords(VarAccessLevel);
 
-	AddIdentifierLookup(Session.RegisterQuery(&ScopedAccessLevelDefinitionQuery, "ScopedAccessLevelDefinitionQuery")
-			.AddVersion(GScopedAccessLevelDefinitionQueryVersion)
-			.AddData(MakeAccessLevelWords()));
+	FQueryRegistration& ScopedLevel = Session.RegisterQuery(&ScopedAccessLevelDefinitionQuery, "ScopedAccessLevelDefinitionQuery")
+		.AddVersion(GScopedAccessLevelDefinitionQueryVersion)
+		.AddData(MakeAccessLevelWords());
+	AddIdentifierLookup(ScopedLevel);
+
+	Session.RegisterQuery(&PackageGlitchesQuery, "PackageGlitchesQuery")
+		.AddVersion(GPackageGlitchesQueryVersion)
+		.AddData(MakeAccessLevelWords());
 }
 static const FQueryRegistrar GAccessLevelQueriesRegistrar(&RegisterAccessLevelQueries);
 
@@ -311,6 +394,14 @@ static bool GetScopedModule(IQueryContext& Context, const TQueryHandle<FDesugare
 	case VerseInc::EAstNodeType::Identifier_Unresolved:
 	{
 		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(ModuleReference);
+		const FAccessLevelWords& Words = *Context.GetQueryData<FAccessLevelWords>();
+		const bool bTrue = Words.True.ToStringView() == Identifier._Symbol.GetText();
+		if ((bTrue || Words.False.ToStringView() == Identifier._Symbol.GetText()) && !Identifier.Context() && !Identifier.Qualifier() && !Identifier.HasAttributes())
+		{
+			// A logic value before any lookup (LSA:14742-14802), which is no module: on the macro, as CExprLogic::GetErrorDesc
+			ReportExpectedModule(MacroCall, bTrue ? Words.True : Words.False);
+			return false;
+		}
 		if (ReadsOverrideLink(Context, Scope, Identifier, LookupNameFunction))
 		{
 			// TODO: a name that means members of a class of which one may override another, as in AnalyzeAttribute
@@ -327,7 +418,9 @@ static bool GetScopedModule(IQueryContext& Context, const TQueryHandle<FDesugare
 		const FResolvedIdentifier& Resolved = Lookup.Resolved;
 		if (Resolved.Kind != EResolvedKind::Definition)
 		{
-			// TODO: nothing, more than one definition, or none that is accessible: the checks of one use
+			// A name nothing is found of is an error, which ReportUnknownScopedModules reports
+			// TODO: nothing after a qualifier or a dot, more than one definition, or none that is accessible: the checks of
+			// one use
 			return false;
 		}
 		const FDefinition& Definition = *Resolved.Definition.Get();
@@ -354,6 +447,10 @@ static bool GetScopedModule(IQueryContext& Context, const TQueryHandle<FDesugare
 			else if (Kind == EDefinitionKind::Enumerator)
 			{
 				ReportExpectedModule(MacroCall, "enumerator");
+			}
+			else if (Kind == EDefinitionKind::Union)
+			{
+				ReportExpectedModule(MacroCall, "union type identifier");
 			}
 			else if (Kind == EDefinitionKind::Data)
 			{
@@ -385,6 +482,15 @@ static bool GetScopedModule(IQueryContext& Context, const TQueryHandle<FDesugare
 }
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
+// The body of the function Declaration where it is a macro call, null of any other
+static const VerseInc::CExprMacroCall* GetFunctionBodyMacroCall(const FDefinition& Declaration)
+{
+	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
+	check(Declaration.Kind == EDeclarationKind::Function && Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
+	const uLang::TSPtr<VerseInc::CExpressionBase>& Value = static_cast<const VerseInc::CExprDefinition&>(*Node).Value();
+	return Value && Value->GetNodeType() == VerseInc::EAstNodeType::MacroCall ? static_cast<const VerseInc::CExprMacroCall*>(Value.Get()) : nullptr;
+}
+
 // The modules of `scoped{..}` and its paths that name none, each once, as AnalyzeMacroCall_Scoped of the legacy compiler.
 // Scope is the scope the macro is written in, and LookupNameFunction how the position of the macro looks a name up. False if
 // not handled, and where the macro or an entry is an error. Glitches: where the errors are reported, null of a caller that
@@ -401,13 +507,6 @@ static bool GetScopedModules(IQueryContext& Context, const TQueryHandle<FDesugar
 	if (MacroCall.Name()->_Attributes.Num() > 0)
 	{
 		// TODO: ErrSemantic_AttributesNotAllowed, "Attributes are not allowed on scoped expressions." (MaybeAppendAttributesNotAllowedError)
-		return false;
-	}
-
-	if (HasCompatConstraintRoot(*Scope.Get()))
-	{
-		// TODO: in a compat constraint package a path is a module under its compat constraint root
-		// (TryResolvePathToModule, LSA:7490-7516; GetRootScope, LSA:7336-7351): compat constraints
 		return false;
 	}
 
@@ -467,6 +566,92 @@ struct FStatedLevel
 	TArray<TQueryHandle<FModuleParts>> Scopes;
 	TArray<uLang::CUTF8String> UnresolvedScopePaths;
 };
+
+// Whether GetScopedModules comes to the entries of MacroCall
+static bool HasScopedModuleEntries(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall)
+{
+	VerseLegacy::EDiagnostic FormGlitch{};
+	return VerseInc::IsPlainIdentifier(*MacroCall.Name(), Context.GetQueryData<FAccessLevelWords>()->ScopedMacro) && MacroCall.Name()->_Attributes.Num() == 0
+		&& VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, FormGlitch);
+}
+
+bool ReportUnknownScopedModules(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction,
+	const VerseInc::CExprMacroCall& MacroCall, FGlitchList& Glitches)
+{
+	if (!HasScopedModuleEntries(Context, MacroCall))
+	{
+		return true;
+	}
+
+	bool bHandled = true;
+	for (const uLang::TSRef<VerseInc::CExpressionBase>& ModuleReference : MacroCall.Clauses()[0].Exprs())
+	{
+		if (ModuleReference->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			continue;
+		}
+		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*ModuleReference);
+		if (Identifier.Qualifier() || Identifier.Context() || IsNameTakenBeforeLookup(Context, Identifier) || ReadsOverrideLink(Context, Scope, Identifier, LookupNameFunction))
+		{
+			continue;
+		}
+		const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Identifier, LookupNameFunction);
+		if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Nothing
+			&& !ReportUnknownName(Context, Project, Scope, Identifier, LookupNameFunction, Glitches))
+		{
+			bHandled = false;
+		}
+	}
+	return bHandled;
+}
+
+void GetScopedModuleNames(IQueryContext& Context, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction, const VerseInc::CExprMacroCall& MacroCall,
+	TArray<FScopedModuleName>& OutNames)
+{
+	if (!HasScopedModuleEntries(Context, MacroCall))
+	{
+		return;
+	}
+
+	for (const uLang::TSRef<VerseInc::CExpressionBase>& ModuleReference : MacroCall.Clauses()[0].Exprs())
+	{
+		if (ModuleReference->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			continue;
+		}
+		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*ModuleReference);
+		if (IsNameTakenBeforeLookup(Context, Identifier) || ReadsOverrideLink(Context, Scope, Identifier, LookupNameFunction))
+		{
+			continue;
+		}
+		const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Identifier, LookupNameFunction);
+		if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Definition)
+		{
+			OutNames.Add(FScopedModuleName{&Identifier, Lookup.Resolved.Definition});
+		}
+	}
+}
+
+const VerseInc::CExprMacroCall* GetScopedLevelMacroCall(IQueryContext& Context, const FDefinition& Declaration, TQueryHandle<FScope>& OutScope)
+{
+	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
+	if (MacroCall != nullptr)
+	{
+		OutScope = Context.Execute(ScopeQuery, MakeScopeSeenFromKey(Declaration.Scope, Declaration.Node));
+	}
+	return MacroCall;
+}
+
+bool ReportUnknownScopedLevelModules(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Declaration, FGlitchList& Glitches)
+{
+	TQueryHandle<FScope> Scope;
+	const VerseInc::CExprMacroCall* MacroCall = GetScopedLevelMacroCall(Context, Declaration, Scope);
+	if (MacroCall == nullptr)
+	{
+		return true;
+	}
+	return ReportUnknownScopedModules(Context, Project, Scope, &LookupNameWithNoAccessFilter, *MacroCall, Glitches);
+}
 
 bool IsScopedLevelDefinition(IQueryContext& Context, const FDefinition& Declaration)
 {
@@ -650,30 +835,118 @@ static bool GetStatedLevel(IQueryContext& Context, const TQueryHandle<FDesugared
 }
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
-// As CModule::GetDefaultDefinitionAccessLevel of the legacy compiler. False if the default is not handled.
-static bool GetModuleDefaultLevel(IQueryContext& Context, const FModuleParts& Module, EAccessLevel& OutLevel)
+// As CSemanticProgram::FindDefinitionByVersePath of a module (LegacySemanticProgram.cpp:2387-2433): the module at Path, by
+// the first definition of each segment's name. Null if there is none. False if not handled.
+static bool FindModuleByVersePath(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const uLang::CUTF8String& Path, TQueryHandle<FModuleParts>& OutModule)
 {
+	OutModule = TQueryHandle<FModuleParts>();
+
+	// The leaf is the segment that ends the path: after a `/` at the end there is none
+	bool bLeaf = false;
+	TQueryHandle<FModuleParts> Module;
+	const char* Segment = Path.AsCString();
+	while (*Segment != 0)
+	{
+		// An empty part of the path is skipped
+		if (*Segment == '/')
+		{
+			++Segment;
+			continue;
+		}
+		const char* SegmentEnd = std::strchr(Segment, '/');
+		const int32 SegmentLength = SegmentEnd != nullptr ? static_cast<int32>(SegmentEnd - Segment) : static_cast<int32>(std::strlen(Segment));
+		const uLang::CUTF8String Name("%.*s", SegmentLength, Segment);
+		Segment += SegmentLength;
+		bLeaf = *Segment == 0;
+
+		const TArray<TQueryHandle<FDefinition>> Definitions = Module.Identity.IsZero() ? FindProgramDefinitions(Context, Project, Name) : FindModuleDefinitions(Context, Module, Name);
+		if (!Definitions.ContainsByPredicate([](const TQueryHandle<FDefinition>& Definition) { return IsModule(*Definition.Get()); }))
+		{
+			// Nothing, or what has no module in it
+			return true;
+		}
+		if (Definitions.Num() > 1)
+		{
+			// TODO: a module and another definition of one name: which of them the program or the module has first
+			return false;
+		}
+		Module = Definitions[0].Get()->Module;
+	}
+
+	if (bLeaf)
+	{
+		OutModule = Module;
+	}
+	return true;
+}
+
+// As CModule::GetDefaultDefinitionAccessLevel of the legacy compiler. False if the default is not handled.
+static bool GetModuleDefaultLevel(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FModuleParts& Module, FStatedLevel& OutLevel)
+{
+	OutLevel = FStatedLevel();
+	if (Module.Parts.Num() == 0)
+	{
+		return false;
+	}
+
 	const FAccessLevelWords& Words = *Context.GetQueryData<FAccessLevelWords>();
+	FStatedLevel Access;
+	Access.Level = EAccessLevel::Scoped;
 	for (const FModulePart& Part : Module.Parts)
 	{
 		if (Part.Package.Identity.IsZero())
 		{
 			// The built-in part, whose package does not treat its modules as implicit (PopulateCoreAPI, LegacySemanticProgram.cpp:797-813)
-			OutLevel = EAccessLevel::Internal;
 			return true;
 		}
 
 		const FDesugaredPackage& Package = *Part.Package.Get();
-		if (!Package.Settings.Get()->Settings._bTreatModulesAsImplicit
-			|| Package.UploadedAtFNVersion < Words.AssetModulesDefaultToProjectScopeVersion)
+		const VerseLegacy::CSourcePackage::SSettings& Settings = Package.Settings.Get()->Settings;
+		if (!Settings._bTreatModulesAsImplicit || Package.UploadedAtFNVersion < Words.AssetModulesDefaultToProjectScopeVersion)
 		{
-			OutLevel = EAccessLevel::Internal;
 			return true;
 		}
-	}
 
-	// TODO: a module whose parts are all of packages with implicit modules: scoped to the packages' root modules, or epic_internal
-	return false;
+		switch (Settings._DefaultAssetAccessSpecifier)
+		{
+		case VerseLegacy::EAssetAccessSpecifier::Private:
+		{
+			// The root module of the package
+			const TQueryHandle<FModuleParts> RootModule = Context.Execute(ModulePartsQuery, Project, GetRootRole(Package), Settings._VersePath);
+			if (RootModule.Get()->Parts.Num() == 0)
+			{
+				return false;
+			}
+			Access.Scopes.AddUnique(RootModule);
+
+			// A path that names no module is skipped
+			for (const uLang::CUTF8String& ScopedAccessPath : Settings._AdditionalScopedAccessPaths)
+			{
+				TQueryHandle<FModuleParts> ScopedModule;
+				if (!FindModuleByVersePath(Context, Project, ScopedAccessPath, ScopedModule))
+				{
+					return false;
+				}
+				if (!ScopedModule.Identity.IsZero())
+				{
+					Access.Scopes.AddUnique(ScopedModule);
+				}
+			}
+			break;
+		}
+		case VerseLegacy::EAssetAccessSpecifier::EpicInternal:
+			Access.Level = EAccessLevel::EpicInternal;
+			break;
+		default:
+			return false;
+		}
+	}
+	if (Access.Level != EAccessLevel::Scoped)
+	{
+		Access.Scopes.Empty();
+	}
+	OutLevel = MoveTemp(Access);
+	return true;
 }
 
 // As CScope::GetKind() == CScope::EKind::Class of the scope a definition is in: a class, a struct or an interface
@@ -697,6 +970,7 @@ static EAccessLevel GetDefaultLevel(IQueryContext& Context, const FScope& Scope)
 	{
 	// CScope::GetDefaultDefinitionAccessLevel, which none of these overrides
 	case EScopeKind::Program:
+	case EScopeKind::CompatConstraintRoot:
 	case EScopeKind::ModulePart:
 	case EScopeKind::Snippet:
 	case EScopeKind::Function:
@@ -711,6 +985,9 @@ static EAccessLevel GetDefaultLevel(IQueryContext& Context, const FScope& Scope)
 		break;
 	case EScopeKind::Enumeration:
 		// As CEnumeration::GetDefaultDefinitionAccessLevel (LegacySemanticEnumeration.cpp:82-85)
+		return EAccessLevel::Public;
+	case EScopeKind::Union:
+		// As CUnion::GetDefaultDefinitionAccessLevel (LegacySemanticUnion.cpp:122)
 		return EAccessLevel::Public;
 	}
 	return EAccessLevel::Internal;
@@ -938,29 +1215,16 @@ static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<
 
 			// As CScope::ResolveDefinition for the scope's package (_Context._Package), with no filter by package or access (LSA:8342)
 			const FResolvedDefinitions& Definitions = *Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get();
-			if (bData)
+
+			// The one definition of the name, a scoped level or one of the listed classes (LSA:8347-8358). With none or more
+			// than one, as where a class the data is in inherits a member of the name, it is no access attribute.
+			// Of a definition that is no data the legacy compiler looks the name up when it first comes to the definition, with
+			// no `using` and with the definitions made earlier in its order of work alone: here every definition is known, as
+			// of data.
+			if (Definitions.Definitions.Num() == 1)
 			{
-				// The one definition of the name, a scoped level or one of the listed classes (LSA:8347-8358). With none or more
-				// than one, as where a class the data is in inherits a member of the name, it is no access attribute.
-				if (Definitions.Definitions.Num() == 1)
-				{
-					const FDefinition& Resolved = *Definitions.Definitions[0].Get();
-					bIsAccessSpecifierType = IsScopedLevelDefinition(Context, Resolved) || (IsBuiltIn(Resolved) && IsAccessSpecifierClass(Table, Resolved.BuiltIn));
-				}
-			}
-			else if (Definitions.Definitions.ContainsByPredicate([&Context](const TQueryHandle<FDefinition>& Candidate) { return IsScopedLevelDefinition(Context, *Candidate.Get()); }))
-			{
-				// TODO: a scoped level of the source (LSA:8237-8252). The legacy compiler takes the name only if its lookup, made
-				// when it first comes to the definition, gives that one definition: with no `using`, and with the definitions
-				// made earlier in its order of work.
-				SetNotHandled(Attribute);
-				continue;
-			}
-			else if (Definitions.Definitions.Num() == 1)
-			{
-				// One of the listed classes
 				const FDefinition& Resolved = *Definitions.Definitions[0].Get();
-				bIsAccessSpecifierType = IsBuiltIn(Resolved) && IsAccessSpecifierClass(Table, Resolved.BuiltIn);
+				bIsAccessSpecifierType = IsScopedLevelDefinition(Context, Resolved) || (IsBuiltIn(Resolved) && IsAccessSpecifierClass(Table, Resolved.BuiltIn));
 			}
 		}
 
@@ -1057,8 +1321,8 @@ TQueryHandle<FScope> GetAttributeScope(IQueryContext& Context, const TQueryHandl
 	if (GetUploadedAtFNVersion(*Scope.Get()) >= Context.GetQueryData<FAccessLevelWords>()->AttributeScopeVersion)
 	{
 		// As GetEnclosingClassOrInterface: the first class, struct or interface from the scope outwards, and the scope it is in
-		// TODO: a `getter(..)` or `setter(..)` attribute, which is looked up from the class (LSA:10915-10926): the analysis of
-		// an attribute that is a call, which GetStatedLevel does not handle
+		// `getter(..)` and `setter(..)` are analyzed from the class all the same (LSA:11040-11050): AttributeArgumentsQuery
+		// picks that scope
 		for (TQueryHandle<FScope> Step = Scope; !Step.Identity.IsZero(); Step = Step.Get()->Parent)
 		{
 			if (Step.Get()->Kind == EScopeKind::Class)
@@ -1108,18 +1372,29 @@ static FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQuer
 		// default of its enumeration
 		return Result;
 	}
+	if (DefinitionScope.Kind == EScopeKind::Union)
+	{
+		// Nor of a variant (AnalyzeMacroCall_Union, LSA:7176), whose attributes are an error: it has the default of its union
+		return Result;
+	}
 
 	// A member of a class, struct or interface: a function or a data definition, as TypeMembersQuery lists it
 	const bool bClassMember = DefinitionScope.Kind == EScopeKind::Class
 		&& (Declaration.Kind == EDeclarationKind::Function || (Declaration.Kind == EDeclarationKind::Data && GetDataMemberName(Declaration) != nullptr));
 
+	// A function written in a body: its attributes are analyzed in the scope it is written in, as of any function (LSA:10154)
+	const bool bLocalFunction = IsLocal(Declaration) && Declaration.Kind == EDeclarationKind::Function;
+
+	// The function of a `type{..}` written in a function, which the legacy compiler makes in a scope of its own
+	// (AnalyzeMacroCall_Type, LSA:8172) that has the default level of any scope
+	const bool bTypeMacroFunction = Declaration.Kind == EDeclarationKind::Function && Declaration.Site == EDefinitionSite::Member && DefinitionScope.Kind == EScopeKind::Function;
+
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
 	EDefinitionKind Kind = EDefinitionKind::Data;
-	if ((!IsModuleOrSnippet(DefinitionScope) && !bClassMember) || Node == nullptr || Node->GetNodeType() != VerseInc::EAstNodeType::Definition
-		|| !GetDefinitionKind(Context, Declaration, Kind))
+	if ((!IsModuleOrSnippet(DefinitionScope) && !bClassMember && !bLocalFunction && !bTypeMacroFunction) || Node == nullptr
+		|| Node->GetNodeType() != VerseInc::EAstNodeType::Definition || !GetDefinitionKind(Context, Declaration, Kind))
 	{
-		// TODO: a `union` (AnalyzeMacroCall_Union, LSA:7235), the function of a `type{..}`, and the forms the legacy compiler
-		// makes no definition of, in a class too
+		// TODO: the forms the legacy compiler makes no definition of, in a class too
 		Result.bNotHandled = true;
 		return Result;
 	}
@@ -1127,6 +1402,13 @@ static FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQuer
 	const VerseInc::CExprIdentifierUnresolved* Name = GetDefinedName(DefinitionNode);
 	if (Name == nullptr)
 	{
+		Result.bNotHandled = true;
+		return Result;
+	}
+	if (bTypeMacroFunction && (Kind != EDefinitionKind::Function || Name->HasAttributes() || Node->HasAttributes()))
+	{
+		// TODO: the attributes of the function of a `type{..}` written in a function, which are analyzed from the scope the
+		// legacy compiler makes it in
 		Result.bNotHandled = true;
 		return Result;
 	}
@@ -1151,7 +1433,6 @@ static FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQuer
 	{
 		// As AnalyzeMacroCall_Module (LSA:5207-5240): the module has the attributes of its first explicit definition.
 		// Those of a later one are analyzed and dropped (LSA:5258-5298).
-		// TODO: ErrSemantic_MismatchedPartialAttributes for a later definition whose level is another
 		const TQueryHandle<FModuleParts> Module = GetDefinedModule(Context, Definition);
 		if (Module.Identity.IsZero())
 		{
@@ -1199,7 +1480,8 @@ static FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQuer
 	case EDefinitionKind::Enumeration:
 	case EDefinitionKind::TypeAlias:
 	case EDefinitionKind::ModuleAlias:
-		// LSA:10018-10038, 6952-6975, 22468-22486, 22603-22621
+	case EDefinitionKind::Union:
+		// LSA:10018-10038, 6952-6975, 22468-22486, 22603-22621, 7301-7320
 		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, false, Result);
 		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, false, Result);
 		break;
@@ -1300,12 +1582,195 @@ static bool GetNamedAttributeClass(IQueryContext& Context, const TQueryHandle<FD
 	return false;
 }
 
+// The class of an archetype, `@c{..}`, as GetAttributeType has it (LSA:10995-11001): the result type of the archetype
+// instantiation, which is the class its name means whatever its arguments report (AnalyzeMacroCall_InstantiateClass,
+// LSA:19600-19622). False if not handled.
+static bool GetArchetypeAttributeClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction,
+	const VerseInc::CExprMacroCall& Archetype, TQueryHandle<FDefinition>& OutClass)
+{
+	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+	if (Archetype.Name()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved || !VerseInc::ValidateMacroForm(Archetype, VerseInc::ESimpleMacroForm::m1))
+	{
+		// TODO: a name that is no identifier, as that of an instance of a parametric class, and a macro of another form,
+		// which is an error
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Archetype.Name());
+	if (Name._Attributes.Num() > 0 || FindAccessSpecifierClass(Table, Name) != nullptr || IsNameTakenBeforeLookup(Context, Name)
+		|| ReadsOverrideLink(Context, Scope, Name, LookupNameFunction))
+	{
+		// TODO: a name with attributes; a built-in macro, which is no archetype; the name of a built-in access class, which
+		// the queries that say a level take with no lookup; a name that means members of a class
+		return false;
+	}
+
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Name, LookupNameFunction);
+	FDefinitionAttribute Named;
+	if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition || !GetNamedAttributeClass(Context, Project, Lookup.Resolved.Definition, Named)
+		|| Named.bAlias)
+	{
+		// TODO: a name that is not one class: a lookup that is not handled, a name with no definition or with more than one,
+		// a type alias, and what is no class (AnalyzeTypeMacroCall, LSA:20507-20575)
+		return false;
+	}
+	OutClass = Named.Class;
+	return true;
+}
+
+// The class of `getter(..)`, of `setter(..)` and of `remover(..)`: the three are told by the name of the callee, as the
+// legacy compiler tells them where it picks their scope (LSA:11040-11050), with no lookup. False of any other call.
+static bool GetAccessorAttributeClass(IQueryContext& Context, const VerseInc::CExprInvocation& Call, TQueryHandle<FDefinition>& OutClass)
+{
+	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+	const FAccessLevelWords& Words = *Context.GetQueryData<FAccessLevelWords>();
+	const VerseInc::CExpressionBase* Callee = Call.GetCallee().Get();
+	if (Callee == nullptr || Callee->_Attributes.Num() > 0)
+	{
+		return false;
+	}
+	if (VerseInc::IsPlainIdentifier(*Callee, Words.Getter))
+	{
+		OutClass = FindLookupDefinition(Table, Table.AttributeClasses.GetterClass);
+		return true;
+	}
+	if (VerseInc::IsPlainIdentifier(*Callee, Words.Setter))
+	{
+		OutClass = FindLookupDefinition(Table, Table.AttributeClasses.SetterClass);
+		return true;
+	}
+	if (VerseInc::IsPlainIdentifier(*Callee, Words.Remover))
+	{
+		OutClass = FindLookupDefinition(Table, Table.AttributeClasses.RemoverClass);
+		return true;
+	}
+	return false;
+}
+
+// Whether Node or a node under it is the name Symbol
+static bool NamesSymbol(const VerseInc::CExpressionBase& Node, const VerseInc::SAstName& Symbol)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node)._Symbol.GetText() == Symbol.GetText())
+	{
+		return true;
+	}
+	bool bNames = false;
+	Node.VisitChildrenLambda([&bNames, &Symbol](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bNames = bNames || (Child.AsExpression() != nullptr && NamesSymbol(*Child.AsExpression(), Symbol));
+	});
+	return bNames;
+}
+
+// Whether Expression, on the left of a dot, is a name of one module, with nothing or such a name on its left
+static bool IsModuleContext(IQueryContext& Context, const TQueryHandle<FScope>& Scope, FLookupNameFunction LookupNameFunction, const VerseInc::CExpressionBase& Expression)
+{
+	if (Expression.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Expression);
+	if (Name.Qualifier() || Name._Attributes.Num() > 0 || IsNameTakenBeforeLookup(Context, Name))
+	{
+		return false;
+	}
+	if (Name.Context() ? !IsModuleContext(Context, Scope, LookupNameFunction, *Name.Context()) : ReadsOverrideLink(Context, Scope, Name, LookupNameFunction))
+	{
+		return false;
+	}
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Name, LookupNameFunction);
+	return Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Definition && IsModule(*Lookup.Resolved.Definition.Get());
+}
+
+// The class a call of the one function the callee of Call names returns, as GetAttributeType has it of a call that is
+// analyzed (LSA:10982-10993), read from the function's definition with no analysis of the call, of a signature or of a body:
+// the class the function's return type names, or the class of the archetype that is the body of a constructor function
+// with no return type, which is what its return types are constrained to (ValidateConstructorFunctionBody, LSA:9667-9686).
+// Null if the callee names no one function, and where the class is not handled.
+static TQueryHandle<FDefinition> GetCalleeReturnClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& Scope,
+	FLookupNameFunction LookupNameFunction, const VerseInc::CExprInvocation& Call)
+{
+	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+	if (!Call.GetCallee() || Call.GetCallee()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return TQueryHandle<FDefinition>();
+	}
+	const VerseInc::CExprIdentifierUnresolved& Callee = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Call.GetCallee());
+	if (Callee.Qualifier() || Callee._Attributes.Num() > 0 || FindAccessSpecifierClass(Table, Callee) != nullptr || IsNameTakenBeforeLookup(Context, Callee)
+		|| (Callee.Context() ? !IsModuleContext(Context, Scope, LookupNameFunction, *Callee.Context()) : ReadsOverrideLink(Context, Scope, Callee, LookupNameFunction)))
+	{
+		// TODO: a callee with a context that is no module, a qualifier or attributes, and a name that is taken before any
+		// lookup or means members of a class
+		return TQueryHandle<FDefinition>();
+	}
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Callee, LookupNameFunction);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+	{
+		// TODO: a name of several functions, of which the analysis of the call chooses one
+		return TQueryHandle<FDefinition>();
+	}
+	const FDefinition& Function = *Lookup.Resolved.Definition.Get();
+	const VerseInc::CExpressionBase* FunctionNode = IsSourceMember(Function) && Function.Kind == EDeclarationKind::Function ? Function.Node.Get() : nullptr;
+	if (FunctionNode == nullptr || FunctionNode->GetNodeType() != VerseInc::EAstNodeType::Definition)
+	{
+		return TQueryHandle<FDefinition>();
+	}
+	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*FunctionNode);
+	const VerseInc::CExprIdentifierUnresolved* FunctionName = GetDefinedName(DefinitionNode);
+	if (FunctionName == nullptr || !DefinitionNode.Element() || !DefinitionNode.Value())
+	{
+		return TQueryHandle<FDefinition>();
+	}
+
+	// The name of the class: looked up where the function is, so it may be no name of the function's own
+	const VerseInc::CExprIdentifierUnresolved* ClassName = nullptr;
+	TQueryHandle<FDefinition> Class;
+	if (DefinitionNode.ValueDomain())
+	{
+		if (DefinitionNode.ValueDomain()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			// TODO: a return type that is no name
+			return TQueryHandle<FDefinition>();
+		}
+		ClassName = static_cast<const VerseInc::CExprIdentifierUnresolved*>(DefinitionNode.ValueDomain().Get());
+		if (ClassName->Context() || ClassName->Qualifier() || ClassName->_Attributes.Num() > 0 || FindAccessSpecifierClass(Table, *ClassName) != nullptr
+			|| IsNameTakenBeforeLookup(Context, *ClassName) || NamesSymbol(*DefinitionNode.Element(), ClassName->_Symbol)
+			|| ReadsOverrideLink(Context, Function.Scope, *ClassName, LookupNameFunction))
+		{
+			return TQueryHandle<FDefinition>();
+		}
+		const FIdentifierLookup ClassLookup = LookupIdentifier(Context, Function.Scope, *ClassName, LookupNameFunction);
+		FDefinitionAttribute Named;
+		if (ClassLookup.Kind != EIdentifierLookupKind::Scope || ClassLookup.Resolved.Kind != EResolvedKind::Definition
+			|| !GetNamedAttributeClass(Context, Project, ClassLookup.Resolved.Definition, Named))
+		{
+			return TQueryHandle<FDefinition>();
+		}
+		return Named.Class;
+	}
+
+	if (!FunctionName->_Attributes.ContainsByPredicate([&Table](const VerseInc::SAttribute& Attribute) { return IsAttributeHack(Attribute, Table.ConstructorClass.Get()->Name); }) || DefinitionNode.Value()->GetNodeType() != VerseInc::EAstNodeType::MacroCall
+		|| (!Function.Scope.Get()->Package.Identity.IsZero() && Function.Scope.Get()->Package.Get()->Settings.Get()->Settings._Role == VerseLegacy::EPackageRole::External))
+	{
+		// TODO: a function with no return type that is no constructor function: its return types are what its body flows into
+		return TQueryHandle<FDefinition>();
+	}
+	const VerseInc::CExprMacroCall& Archetype = static_cast<const VerseInc::CExprMacroCall&>(*DefinitionNode.Value());
+	if (Archetype.Name()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved
+		|| NamesSymbol(*DefinitionNode.Element(), static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Archetype.Name())._Symbol)
+		|| !GetArchetypeAttributeClass(Context, Project, Function.Scope, LookupNameFunction, Archetype, Class))
+	{
+		return TQueryHandle<FDefinition>();
+	}
+	return Class;
+}
+
 // One attribute as AnalyzeAttributes analyzes it (LSA:11016-11067), with the class GetAttributeType says it is. Root is the
-// definition's node, Scope where its names are looked up from, and LookupNameFunction how. Glitches: where a `scoped{..}`
-// reports, null where another query reports of the attribute.
+// definition's node, Scope where its names are looked up from, and LookupNameFunction how. bAccessorCalls: whether
+// `getter(..)` and `setter(..)` are taken, false where a call is not handled. Glitches: where a `scoped{..}` reports, null
+// where another query reports of the attribute.
 PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 static FDefinitionAttribute AnalyzeAttribute(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const SAstNodeRef& Root, const TQueryHandle<FScope>& Scope,
-	FLookupNameFunction LookupNameFunction, const VerseInc::SAttribute& Attribute, FGlitchList* Glitches)
+	FLookupNameFunction LookupNameFunction, bool bAccessorCalls, const VerseInc::SAttribute& Attribute, FGlitchList* Glitches)
 {
 	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
 
@@ -1374,17 +1839,24 @@ static FDefinitionAttribute AnalyzeAttribute(IQueryContext& Context, const TQuer
 		}
 		else
 		{
-			// TODO: a `scoped{..}` that is not handled, and the class of an archetype, `@c{..}` (GetAttributeType,
-			// LSA:10995-11001): the analysis of an archetype instantiation
+			// TODO: a `scoped{..}` that is not handled
 			Result.Scopes.Reset();
 			Result.UnresolvedScopePaths.Reset();
-			Result.bNotHandled = true;
+			Result.bNotHandled = !GetArchetypeAttributeClass(Context, Project, Scope, LookupNameFunction, MacroCall, Result.Class);
 		}
 		return Result;
 	}
+	case VerseInc::EAstNodeType::Invoke_Invocation:
+		// TODO: the class of any other call, `@f(..)`, is the return type of its callee (GetAttributeType, LSA:10982-10993),
+		// which the analysis of the invocation chooses among overloads and instantiates
+		Result.bNotHandled = !bAccessorCalls || !GetAccessorAttributeClass(Context, static_cast<const VerseInc::CExprInvocation&>(*Attribute._Expression), Result.Class);
+		if (Result.bNotHandled)
+		{
+			Result.CalleeReturnClass = GetCalleeReturnClass(Context, Project, Scope, LookupNameFunction, static_cast<const VerseInc::CExprInvocation&>(*Attribute._Expression));
+		}
+		return Result;
 	default:
-		// TODO: the class of a call, `@f(..)`, is the return type of its callee (GetAttributeType, LSA:10982-10993), which the
-		// analysis of the invocation chooses among overloads and instantiates: calls, and choosing among several definitions
+		// TODO: any other expression
 		Result.bNotHandled = true;
 		return Result;
 	}
@@ -1394,14 +1866,15 @@ PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 FDefinitionAttribute AnalyzeUseAttribute(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const SAstNodeRef& Root, const TQueryHandle<FScope>& Scope,
 	const VerseInc::SAttribute& Attribute, FGlitchList& Glitches)
 {
-	return AnalyzeAttribute(Context, Project, Root, Scope, &LookupName, Attribute, &Glitches);
+	return AnalyzeAttribute(Context, Project, Root, Scope, &LookupName, false, Attribute, &Glitches);
 }
 
 // Adds each attribute of Attributed, analyzed in Scope. Access: what SeparateAccessAttributes said of them, null where the
 // legacy compiler does not separate them. An access attribute is looked up as DefinitionAccessLevelQuery looks it up
-// (Deferred_AccessSpecifiers), any other as any use (Deferred_Attributes). Glitches: as of AnalyzeAttribute.
+// (Deferred_AccessSpecifiers), any other as any use (Deferred_Attributes). bAccessorCalls and Glitches: as of
+// AnalyzeAttribute.
 static void AddAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const SAstNodeRef& Root, const FAccessAttributes* Access, const TQueryHandle<FScope>& Scope,
-	const VerseInc::CExpressionBase& Attributed, TArray<FDefinitionAttribute>& OutAttributes, FGlitchList* Glitches)
+	bool bAccessorCalls, const VerseInc::CExpressionBase& Attributed, TArray<FDefinitionAttribute>& OutAttributes, FGlitchList* Glitches)
 {
 	for (const VerseInc::SAttribute& Attribute : Attributed._Attributes)
 	{
@@ -1427,7 +1900,7 @@ static void AddAttributes(IQueryContext& Context, const TQueryHandle<FDesugaredP
 			// Of data the name is looked up the same way if it is an access attribute or not
 			LookupNameFunction = Access->LookupNameFunction;
 		}
-		OutAttributes.Add(AnalyzeAttribute(Context, Project, Root, Scope, LookupNameFunction, Attribute, Glitches));
+		OutAttributes.Add(AnalyzeAttribute(Context, Project, Root, Scope, LookupNameFunction, bAccessorCalls, Attribute, Glitches));
 	}
 }
 
@@ -1469,8 +1942,14 @@ void DefinitionAttributesQuery(IQueryContext& Context, TOutputHandle<FDefinition
 	{
 		// As AnalyzeMacroCall_Enum (LSA:6978-6993): the attributes of an enumerator are analyzed as any use, in the scope the
 		// enumeration is in
-		AddAttributes(Context, Project, Declaration.Node, nullptr, GetAttributeScope(Context, Declaration.Scope.Get()->Parent), *Node, Result.Attributes, &Glitches);
+		AddAttributes(Context, Project, Declaration.Node, nullptr, GetAttributeScope(Context, Declaration.Scope.Get()->Parent), false, *Node, Result.Attributes, &Glitches);
 		FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+		return;
+	}
+	if (Declaration.Scope.Get()->Kind == EScopeKind::Union)
+	{
+		// The attributes of a variant are an error and are never analyzed (MaybeAppendAttributesNotAllowedError, LSA:7170-7171)
+		OutHandle.Finalize(MoveTemp(Result));
 		return;
 	}
 
@@ -1479,16 +1958,16 @@ void DefinitionAttributesQuery(IQueryContext& Context, TOutputHandle<FDefinition
 	if (Access.Name == nullptr)
 	{
 		// A `module{..}` definition after the first explicit one of its module has none (LSA:5258-5298)
-		// TODO: a `union` (AnalyzeMacroCall_Union, LSA:7272-7342), and the forms GetAccessAttributes does not handle
+		// TODO: the forms GetAccessAttributes does not handle
 		Result.bNotHandled = Access.bNotHandled;
 		OutHandle.Finalize(MoveTemp(Result));
 		return;
 	}
 	// DefinitionAccessLevelQuery reports of a `scoped{..}` among these
-	AddAttributes(Context, Project, Declaration.Node, &Access, Access.Scope, *Access.Name, Result.Attributes, nullptr);
+	AddAttributes(Context, Project, Declaration.Node, &Access, Access.Scope, true, *Access.Name, Result.Attributes, nullptr);
 	if (Access.Definition != nullptr)
 	{
-		AddAttributes(Context, Project, Declaration.Node, &Access, Access.Scope, *Access.Definition, Result.Attributes, nullptr);
+		AddAttributes(Context, Project, Declaration.Node, &Access, Access.Scope, true, *Access.Definition, Result.Attributes, nullptr);
 	}
 
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
@@ -1498,7 +1977,7 @@ void DefinitionAttributesQuery(IQueryContext& Context, TOutputHandle<FDefinition
 		// the class of a parametric type its function's: the access attributes among those of the macro's name are
 		// separated as those of the class's name are, and say who can construct the class
 		const FAccessAttributes MacroAccess = GetClassMacroAccessAttributes(Context, Declaration, *ClassMacro);
-		AddAttributes(Context, Project, Declaration.Node, &MacroAccess, MacroAccess.Scope, *ClassMacro->Name(), Result.MacroAttributes, &Glitches);
+		AddAttributes(Context, Project, Declaration.Node, &MacroAccess, MacroAccess.Scope, false, *ClassMacro->Name(), Result.MacroAttributes, &Glitches);
 
 		if (Declaration.Kind == EDeclarationKind::Function)
 		{
@@ -1530,17 +2009,23 @@ void DefinitionAttributesQuery(IQueryContext& Context, TOutputHandle<FDefinition
 	else if (const VerseInc::CExprMacroCall* EnumMacro = GetEnumMacroCall(Context, Declaration))
 	{
 		// As AnalyzeMacroCall_Enum (LSA:7029-7037): each is analyzed as any use, in the scope the enumeration is in
-		AddAttributes(Context, Project, Declaration.Node, nullptr, Access.Scope, *EnumMacro->Name(), Result.MacroAttributes, &Glitches);
+		AddAttributes(Context, Project, Declaration.Node, nullptr, Access.Scope, false, *EnumMacro->Name(), Result.MacroAttributes, &Glitches);
+	}
+	else if (const VerseInc::CExprMacroCall* UnionMacro = GetUnionMacroCall(Context, Declaration))
+	{
+		// As AnalyzeMacroCall_Union (LSA:7333-7339): each is analyzed as any use, in the scope the union is in. What
+		// GetAccessLevelFromAttributes reports of them is UnionSpecifiersQuery's.
+		AddAttributes(Context, Project, Declaration.Node, nullptr, Access.Scope, false, *UnionMacro->Name(), Result.MacroAttributes, &Glitches);
 	}
 
 	// As the Deferred_Attributes task of AnalyzeDataDefinition (LSA:22123-22124): those of `var` are analyzed as any use.
-	// The level they say is DefinitionVarAccessLevelQuery's.
-	for (const VerseInc::CExpressionBase* Element = static_cast<const VerseInc::CExprDefinition&>(*Node).Element().Get(); Element != nullptr;
+	// The level they say is DefinitionVarAccessLevelQuery's. Those of the `var` of a function are not analyzed.
+	for (const VerseInc::CExpressionBase* Element = Declaration.Kind != EDeclarationKind::Function ? static_cast<const VerseInc::CExprDefinition&>(*Node).Element().Get() : nullptr; Element != nullptr;
 		Element = static_cast<const VerseInc::CExprUnaryOp&>(*Element).Operand().Get())
 	{
 		if (Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Var)
 		{
-			AddAttributes(Context, Project, Declaration.Node, nullptr, Access.Scope, *Element, Result.VarAttributes, &Glitches);
+			AddAttributes(Context, Project, Declaration.Node, nullptr, Access.Scope, false, *Element, Result.VarAttributes, &Glitches);
 		}
 		else if (Element->GetNodeType() != VerseInc::EAstNodeType::Definition_Live)
 		{
@@ -1602,10 +2087,10 @@ FDefinitionAccessLevel GetAttributesAccessLevel(IQueryContext& Context, const TQ
 }
 
 // As the ErrorNode of GetAccessLevelFromAttributes where the level of a definition of Kind is set: the macro of a class, a
-// struct, an interface, an enumeration, a scoped level and a `module{..}`, and the definition of any other
+// struct, an interface, an enumeration, a union, a scoped level and a `module{..}`, and the definition of any other
 static const VerseInc::CExpressionBase& GetAccessLevelErrorNode(const FDefinition& Declaration, EDefinitionKind Kind)
 {
-	if (Kind == EDefinitionKind::Class || Kind == EDefinitionKind::Enumeration || Kind == EDefinitionKind::Module)
+	if (Kind == EDefinitionKind::Class || Kind == EDefinitionKind::Enumeration || Kind == EDefinitionKind::Union || Kind == EDefinitionKind::Module)
 	{
 		if (const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration))
 		{
@@ -1650,8 +2135,206 @@ static bool GetDefinitionLevelFromAttributes(IQueryContext& Context, const FDefi
 	return GetAccessLevelFromAttributes(Context, Levels, *Declaration.Scope.Get(), OutLevel, false, Errors);
 }
 
-// The level of a module, as CModule has it at the end of a compile: set where the module is made, and then by each `module{..}`
-// definition of it up to the first explicit one, which sets what its access attributes say or nothing (LSA:5186-5240).
+namespace
+{
+// A glitch on a package, as AppendGlitch of its CAstPackage
+struct FPackageGlitch
+{
+	TQueryHandle<FDesugaredPackage> Package;
+	VerseLegacy::EDiagnostic Id;
+	uLang::CUTF8String Message;
+};
+} // namespace
+
+// The level the settings of the packages whose root module Module is give it, as AnalyzePackage (LSA:4236-4253),
+// ApplyRootModuleScopes and ValidateRootModuleAccessConflict (LSA:7651-7717) of the legacy compiler: that of the first
+// package that scopes it, unless a package that does not scope it is checked before it. bOutScoped: a package gives it one.
+// Glitches: where the packages report, null of a caller that does not ask for them. False if not handled.
+static bool AnalyzeRootModuleScopes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FModuleParts& Module, FStatedLevel& OutLevel, bool& bOutScoped,
+	TArray<FPackageGlitch>* Glitches)
+{
+	bOutScoped = false;
+
+	// The root module scopes are on wherever the console variable of AreRootModuleScopesEnabled is not defined
+	const uint32 RootModuleScopesVersion = Context.GetQueryData<FAccessLevelWords>()->RootModuleScopesVersion;
+	const auto IsRootPart = [&Module, RootModuleScopesVersion](const FModulePart& Part)
+	{
+		return !Part.Package.Identity.IsZero() && Part.Definition.Identity.IsZero() && Part.Package.Get()->Settings.Get()->Settings._VersePath == Module.Path
+			&& Part.Package.Get()->UploadedAtFNVersion >= RootModuleScopesVersion;
+	};
+
+	// As _AppliedRootModuleScopes of the module
+	TQueryHandle<FDesugaredPackage> AppliedPackage;
+	FStatedLevel Applied;
+	const auto ValidateRootModuleAccessConflict = [&AppliedPackage, &Applied, Glitches](const TQueryHandle<FDesugaredPackage>& Package, const FStatedLevel& RootModuleAccess)
+	{
+		if (AppliedPackage.Identity.IsZero())
+		{
+			AppliedPackage = Package;
+			Applied = RootModuleAccess;
+			return true;
+		}
+
+		const bool bSameAccess = Applied.Level == RootModuleAccess.Level && Applied.Scopes.Num() == RootModuleAccess.Scopes.Num()
+			&& !RootModuleAccess.Scopes.ContainsByPredicate([&Applied](const TQueryHandle<FModuleParts>& Scope) { return !Applied.Scopes.Contains(Scope); });
+		if (!bSameAccess && Glitches != nullptr)
+		{
+			const FPackageSettings& Settings = *Package.Get()->Settings.Get();
+			Glitches->Add(FPackageGlitch{Package, VerseLegacy::EDiagnostic::ErrSemantic_RootModuleScopeMismatch,
+				uLang::CUTF8String("Package '%s' specifies different root module scopes for '%s' than package '%s'.", Settings.Name.AsCString(), Settings.Settings._VersePath.AsCString(),
+					AppliedPackage.Get()->Settings.Get()->Name.AsCString())});
+		}
+		return bSameAccess;
+	};
+
+	// A package that keeps the module public is checked where it is analyzed, before any that scopes it is applied
+	for (const FModulePart& Part : Module.Parts)
+	{
+		if (IsRootPart(Part) && Part.Package.Get()->Settings.Get()->Settings._RootModuleScopes.Num() == 0)
+		{
+			FStatedLevel RootModuleAccess;
+			RootModuleAccess.Level = EAccessLevel::Public;
+			ValidateRootModuleAccessConflict(Part.Package, RootModuleAccess);
+		}
+	}
+
+	// One that scopes it, once every module is made (Deferred_ModuleReferences)
+	for (const FModulePart& Part : Module.Parts)
+	{
+		if (!IsRootPart(Part) || Part.Package.Get()->Settings.Get()->Settings._RootModuleScopes.Num() == 0)
+		{
+			continue;
+		}
+
+		const FPackageSettings& Settings = *Part.Package.Get()->Settings.Get();
+		FStatedLevel RootModuleAccess;
+		RootModuleAccess.Level = EAccessLevel::Scoped;
+		bool bAllScopesFound = true;
+		for (const uLang::CUTF8String& ScopePath : Settings.Settings._RootModuleScopes)
+		{
+			if (!IsValidVersePath(ScopePath))
+			{
+				// As AnalyzePath (LSA:7417-7432)
+				if (Glitches != nullptr)
+				{
+					Glitches->Add(FPackageGlitch{Part.Package, VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath,
+						ScopePath.AsCString()[0] != '/' ? "Verse path does not start with a '/'" : "Verse path contains empty segment"});
+				}
+				bAllScopesFound = false;
+				continue;
+			}
+
+			TQueryHandle<FModuleParts> ScopeModule;
+			if (!FindModuleByVersePath(Context, Project, ScopePath, ScopeModule))
+			{
+				return false;
+			}
+			if (ScopeModule.Identity.IsZero())
+			{
+				if (Glitches != nullptr)
+				{
+					Glitches->Add(FPackageGlitch{Part.Package, VerseLegacy::EDiagnostic::ErrSemantic_InvalidRootModuleScope,
+						uLang::CUTF8String("The root module scope path '%s' of package '%s' does not name a module.", ScopePath.AsCString(), Settings.Name.AsCString())});
+				}
+				bAllScopesFound = false;
+				continue;
+			}
+			RootModuleAccess.Scopes.AddUnique(ScopeModule);
+		}
+		if (!bAllScopesFound)
+		{
+			continue;
+		}
+
+		if (ValidateRootModuleAccessConflict(Part.Package, RootModuleAccess))
+		{
+			bOutScoped = true;
+			OutLevel = MoveTemp(RootModuleAccess);
+		}
+	}
+	return true;
+}
+
+void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDesugaredPackage> Package)
+{
+	FPackageGlitches Result;
+
+	// A package with no root module is not analyzed, and one with no part of it has none in this program
+	const uLang::CUTF8String& VersePath = Package.Get()->Settings.Get()->Settings._VersePath;
+	const FModuleParts* RootModule = IsValidVersePath(VersePath) ? Context.Execute(ModulePartsQuery, Project, GetRootRole(*Package.Get()), VersePath).Get() : nullptr;
+	if (!IsValidVersePath(VersePath))
+	{
+		// As AnalyzePath of the package's path (LSA:4222-4227, 7417-7432)
+		FGlitchRecord& Record = Result.Glitches.AddDefaulted_GetRef();
+		Record.Id = static_cast<uint16>(VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath);
+		Record.Message = VersePath.AsCString()[0] != '/' ? "Verse path does not start with a '/'" : "Verse path contains empty segment";
+	}
+	else if (RootModule != nullptr && RootModule->Parts.ContainsByPredicate([&Package](const FModulePart& Part) { return Part.Package == Package; }))
+	{
+		bool bScoped = false;
+		FStatedLevel Level;
+		TArray<FPackageGlitch> Glitches;
+		if (AnalyzeRootModuleScopes(Context, Project, *RootModule, Level, bScoped, &Glitches))
+		{
+			for (const FPackageGlitch& Glitch : Glitches)
+			{
+				if (Glitch.Package == Package)
+				{
+					FGlitchRecord& Record = Result.Glitches.AddDefaulted_GetRef();
+					Record.Id = static_cast<uint16>(Glitch.Id);
+					Record.Message = Glitch.Message;
+				}
+			}
+		}
+	}
+
+	// What the definitions under the compat constraint roots report of a module of the program with no `module{..}`
+	// definition, which the legacy compiler reports on the package of the module's first part
+	if (GetRootRole(*Package.Get()) == VerseLegacy::EPackageRole::Source)
+	{
+		for (const TQueryHandle<FDefinition>& Module : Context.Execute(ConstrainedModulesQuery, Project).Get()->Modules)
+		{
+			const FCompatConstraintValidation& Validation = *Context.Execute(CompatConstraintValidationQuery, Project, Module).Get();
+			if (Validation.Package == Package)
+			{
+				Result.Glitches.Append(Validation.PackageGlitches);
+			}
+		}
+	}
+
+	// What the conflict check reports of a module that directories alone give parts, which the legacy compiler reports
+	// on the first of them (AnalyzeFileModule, LSA:4361)
+	for (const FModuleParts& Module : Context.Execute(ProjectModulesQuery, Project).Get()->Modules)
+	{
+		const FModulePart* Directory = Module.Parts.FindByPredicate([&Module](const FModulePart& Part) { return IsDirectoryPart(Module, Part); });
+		if (Directory == nullptr || !(Directory->Package == Package))
+		{
+			continue;
+		}
+		const TQueryHandle<FDefinitionValidation> Conflicts = Context.Execute(DefinitionConflictsQuery, Project, Context.Execute(ModuleDefinitionQuery, Project, Module.Root, Module.Path));
+		const FGlitchList* Glitches = Conflicts.GetMetadataHandle<FGlitchList>().Get();
+		if (Conflicts.Get()->bNotHandled || Glitches == nullptr)
+		{
+			continue;
+		}
+		for (const FGlitch& Glitch : Glitches->Glitches)
+		{
+			FGlitchRecord& Record = Result.Glitches.AddDefaulted_GetRef();
+			Record.Id = Glitch.Id;
+			Record.Message = Glitch.Message;
+			Record.SnippetPath = Directory->Module.Get()->FilePath;
+			Record.BeginRow = Directory->Module.Get()->BeginRow;
+			Record.BeginColumn = Directory->Module.Get()->BeginColumn;
+			Record.EndRow = Directory->Module.Get()->EndRow;
+			Record.EndColumn = Directory->Module.Get()->EndColumn;
+		}
+	}
+	OutHandle.Finalize(MoveTemp(Result));
+}
+
+// The level of a module, as CModule has it at the end of a compile: set where the module is made, then by the settings of a
+// package that scope it as its root module, and then by each `module{..}` definition of it up to the first explicit one,
+// which sets what its access attributes say or nothing (LSA:5186-5240).
 // Glitches: where that definition's attributes report, null of a caller that is not the query of the level.
 static FDefinitionAccessLevel AnalyzeModuleAccessLevel(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FModuleParts& Module, bool bNoLookup,
 	FGlitchList* Glitches)
@@ -1662,24 +2345,22 @@ static FDefinitionAccessLevel AnalyzeModuleAccessLevel(IQueryContext& Context, c
 		return Result;
 	}
 
-	for (const FModulePart& Part : Module.Parts)
-	{
-		if (Part.Package.Identity.IsZero())
-		{
-			continue;
-		}
-		const VerseLegacy::CSourcePackage::SSettings& Settings = Part.Package.Get()->Settings.Get()->Settings;
-		if (Settings._RootModuleScopes.Num() > 0 && Settings._VersePath == Module.Path)
-		{
-			// TODO: the root module of a package that scopes it (ApplyRootModuleScopes, LSA:7552-7590; AreRootModuleScopesEnabled)
-			return Result;
-		}
-	}
-
 	const FModulePart* NodePart = nullptr;
 	if (!GetModuleNodePart(Module, NodePart))
 	{
 		// Which definition is the first explicit one is not known
+		return Result;
+	}
+
+	bool bRootModuleScoped = false;
+	FStatedLevel RootModuleLevel;
+	if (!AnalyzeRootModuleScopes(Context, Project, Module, RootModuleLevel, bRootModuleScoped, nullptr))
+	{
+		return Result;
+	}
+	if (bRootModuleScoped && NodePart != nullptr && !NodePart->bExplicitDefinition)
+	{
+		// TODO: a root module that is scoped and has `module{..}` definitions with none that is explicit, which set nothing
 		return Result;
 	}
 
@@ -1724,6 +2405,13 @@ static FDefinitionAccessLevel AnalyzeModuleAccessLevel(IQueryContext& Context, c
 			bStated = First.Module.Get()->bLegacyPublic;
 		}
 		Stated.Level = EAccessLevel::Public;
+
+		// Set once every module is made (Deferred_ModuleReferences)
+		if (bRootModuleScoped)
+		{
+			bStated = true;
+			Stated = MoveTemp(RootModuleLevel);
+		}
 	}
 
 	if (bStated)
@@ -1743,9 +2431,15 @@ static FDefinitionAccessLevel AnalyzeModuleAccessLevel(IQueryContext& Context, c
 		Result.Kind = EDefinitionAccessLevelKind::HasLevel;
 		Result.Level = EAccessLevel::Internal;
 	}
-	else if (GetModuleDefaultLevel(Context, *Context.Execute(ModulePartsQuery, Project, ParentPath).Get(), Result.Level))
+	else
 	{
-		Result.Kind = EDefinitionAccessLevelKind::HasLevel;
+		FStatedLevel Default;
+		if (GetModuleDefaultLevel(Context, Project, *Context.Execute(ModulePartsQuery, Project, Module.Root, ParentPath).Get(), Default))
+		{
+			Result.Kind = EDefinitionAccessLevelKind::HasLevel;
+			Result.Level = Default.Level;
+			Result.Scopes = MoveTemp(Default.Scopes);
+		}
 	}
 	return Result;
 }
@@ -1879,6 +2573,73 @@ void DefinitionAccessLevelQuery(IQueryContext& Context, TOutputHandle<FDefinitio
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }
 
+bool RequireModuleLevelOfFirstDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
+{
+	const FDefinition& Declaration = *Definition.Get();
+	const TQueryHandle<FModuleParts> Module = GetDefinedModule(Context, Definition);
+	const FModulePart* First = nullptr;
+	if (Module.Identity.IsZero() || !GetModuleNodePart(*Module.Get(), First))
+	{
+		return false;
+	}
+	const FModulePart* Part = Module.Get()->Parts.FindByPredicate([&Definition](const FModulePart& Candidate) { return Candidate.Definition == Definition; });
+	if (First == nullptr || !First->bExplicitDefinition || Part == nullptr || Part <= First)
+	{
+		// The first explicit definition, or one before it: it sets the level
+		return true;
+	}
+
+	// As AnalyzeMacroCall_Module of a definition after the first explicit one (LSA:5276-5287): the access attributes of the name alone
+	const VerseInc::CExprIdentifierUnresolved* Name = GetDefinedName(static_cast<const VerseInc::CExprDefinition&>(*Declaration.Node.Get()));
+	if (Name == nullptr)
+	{
+		return false;
+	}
+	FAccessAttributes Attributes;
+	Attributes.LookupNameFunction = &LookupNameWithNoAccessFilter;
+	Attributes.Scope = GetAttributeScope(Context, Declaration.Scope);
+	SeparateAccessAttributes(Context, Declaration.Scope, *Name, false, false, Attributes);
+	if (Attributes.bNotHandled)
+	{
+		return false;
+	}
+	if (Attributes.Attributes.Num() == 0)
+	{
+		// With none there is nothing to analyze, and no test (DeferredAnalyzeAttributes)
+		return true;
+	}
+	TArray<FStatedLevel> Levels;
+	if (!GetStatedLevels(Context, Project, Attributes, false, Levels, nullptr) || Levels.Num() > 1)
+	{
+		// TODO: what GetAccessLevelFromAttributes reports of the name's attributes where they say more than one level (LSA:5279)
+		return false;
+	}
+	FStatedLevel Stated;
+	const bool bStated = GetDefinitionLevelFromAttributes(Context, Declaration, EDefinitionKind::Module, Levels, Stated, nullptr);
+
+	// As Module->SelfAccessLevel(): what the first explicit definition set
+	const FDefinitionAccessLevel& ModuleLevel = *Context.Execute(DefinitionAccessLevelQuery, Project, Context.Execute(ModuleDefinitionQuery, Project, Module.Get()->Root, Module.Get()->Path)).Get();
+	if (ModuleLevel.Kind != EDefinitionAccessLevelKind::HasLevel)
+	{
+		return false;
+	}
+	if (bStated == ModuleLevel.bStated
+		&& (!bStated || (Stated.Level == ModuleLevel.Level && Stated.Scopes == ModuleLevel.Scopes && Stated.UnresolvedScopePaths == ModuleLevel.UnresolvedScopePaths)))
+	{
+		return true;
+	}
+
+	const VerseInc::CExprMacroCall* FirstMacro = GetTypeMacroCall(*First->Definition.Get());
+	const VerseInc::CExprMacroCall* PartMacro = GetTypeMacroCall(Declaration);
+	if (FirstMacro == nullptr || PartMacro == nullptr)
+	{
+		return false;
+	}
+	ReportGlitch(Glitches, *FirstMacro, VerseLegacy::EDiagnostic::ErrSemantic_MismatchedPartialAttributes);
+	ReportGlitch(Glitches, *PartMacro, VerseLegacy::EDiagnostic::ErrSemantic_MismatchedPartialAttributes);
+	return true;
+}
+
 // The `var` of a data definition, null if it has none
 static const VerseInc::CExpressionBase* GetVarElement(const VerseInc::CExpressionBase& Node)
 {
@@ -1999,6 +2760,15 @@ bool HasAccessLevelWithNoLookup(IQueryContext& Context, const TQueryHandle<FDesu
 static bool GetDefinedScopes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Declaration, FScopedAccessLevelDefinition& OutLevel,
 	FGlitchList& Glitches)
 {
+	if (Declaration.Kind == EDeclarationKind::Function)
+	{
+		// The level that is the body of a function is the class of that function, and its entries are names of the body:
+		// what they report the body reports
+		const VerseInc::CExprMacroCall* Body = GetFunctionBodyMacroCall(Declaration);
+		return Body != nullptr
+			&& GetScopedModules(Context, Project, GetFunctionScope(Context, Declaration.Node, Declaration.Scope), &LookupName, *Body, OutLevel.Scopes, OutLevel.UnresolvedScopePaths, nullptr);
+	}
+
 	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
 	if (MacroCall == nullptr)
 	{
@@ -2015,7 +2785,9 @@ void ScopedAccessLevelDefinitionQuery(IQueryContext& Context, TOutputHandle<FSco
 	FGlitchList Glitches;
 	if (!GetDefinedScopes(Context, Project, *Definition.Get(), Result, Glitches))
 	{
+		const VerseInc::CExprMacroCall* MacroCall = Definition.Get()->Kind == EDeclarationKind::Function ? GetFunctionBodyMacroCall(*Definition.Get()) : GetTypeMacroCall(*Definition.Get());
 		Result = FScopedAccessLevelDefinition();
+		Result.bNotHandled = MacroCall != nullptr && VerseInc::IsPlainIdentifier(*MacroCall->Name(), Context.GetQueryData<FAccessLevelWords>()->ScopedMacro);
 	}
 
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
@@ -2065,11 +2837,11 @@ static TQueryHandle<FModuleParts> GetEnclosingScopeModule(IQueryContext& Context
 	{
 		const FModuleParts& Parts = *Definition.Module.Get();
 		const uLang::CUTF8String ParentPath = GetParentModulePath(Parts.Path);
-		return ParentPath.IsEmpty() ? TQueryHandle<FModuleParts>() : Context.Execute(ModulePartsQuery, Parts.Project, ParentPath);
+		return ParentPath.IsEmpty() ? TQueryHandle<FModuleParts>() : Context.Execute(ModulePartsQuery, Parts.Project, Parts.Root, ParentPath);
 	}
 	if (IsBuiltIn(Definition))
 	{
-		return Context.Execute(ModulePartsQuery, Project, Definition.BuiltIn.Get()->ModulePath);
+		return Context.Execute(ModulePartsQuery, Project, VerseLegacy::EPackageRole::Source, Definition.BuiltIn.Get()->ModulePath);
 	}
 	return GetScopeModule(Definition.Scope);
 }
@@ -2079,7 +2851,23 @@ static bool IsSameOrChildOf(const FModuleParts& Module, const FModuleParts& Othe
 {
 	const uLang::CUTF8StringView Path = Module.Path.ToStringView();
 	const uLang::CUTF8StringView OtherPath = Other.Path.ToStringView();
-	return Module.Project == Other.Project && Path.StartsWith(OtherPath) && (Path.ByteLen() == OtherPath.ByteLen() || Path[OtherPath.ByteLen()] == '/');
+	return Module.Project == Other.Project && Module.Root == Other.Root && Path.StartsWith(OtherPath) && (Path.ByteLen() == OtherPath.ByteLen() || Path[OtherPath.ByteLen()] == '/');
+}
+
+// As OrConstrained of IsSameOrChildOf (LegacySemanticScope.cpp:639-651): Module is Other or in it, or the module it constrains is
+static EAccessible IsSameOrChildOfOrConstrained(IQueryContext& Context, const FModuleParts& Module, const FModuleParts& Other)
+{
+	if (IsSameOrChildOf(Module, Other))
+	{
+		return EAccessible::Yes;
+	}
+	bool bNotHandled = false;
+	const TQueryHandle<FModuleParts> Constrained = GetConstrainedModule(Context, Module, nullptr, &bNotHandled);
+	if (bNotHandled)
+	{
+		return EAccessible::NotHandled;
+	}
+	return !Constrained.Identity.IsZero() && IsSameOrChildOf(*Constrained.Get(), Other) ? EAccessible::Yes : EAccessible::No;
 }
 
 // As CScope::IsAuthoredByEpic: the path of a scope is that of its module, then the names of the functions it is in
@@ -2102,6 +2890,18 @@ bool CanAccessEpicInternal(IQueryContext& Context, const TQueryHandle<FScope>& S
 	return CanAccessEpicInternal(*Context.GetQueryData<FAccessRules>(), Scope);
 }
 
+bool CanRootModuleAccessEpicInternal(IQueryContext& Context, const TQueryHandle<FDesugaredPackage>& Package)
+{
+	const VerseLegacy::CSourcePackage::SSettings& Settings = Package.Get()->Settings.Get()->Settings;
+	if (Settings._VerseScope == VerseLegacy::EVerseScope::InternalUser)
+	{
+		return true;
+	}
+	const uLang::CUTF8String ScopePath("%s/", Settings._VersePath.AsCString());
+	return Context.GetQueryData<FAccessRules>()->EpicInternalModulePrefixes.ContainsByPredicate(
+		[&ScopePath](const uLang::CUTF8String& Prefix) { return ScopePath.ToStringView().StartsWith(Prefix.ToStringView()); });
+}
+
 bool IsAuthoredByEpic(IQueryContext& Context, const TQueryHandle<FScope>& Scope)
 {
 	return IsAuthoredByEpic(*Context.GetQueryData<FAccessRules>(), Scope);
@@ -2121,27 +2921,48 @@ static TQueryHandle<FScope> GetScopeClass(const TQueryHandle<FScope>& Scope)
 	return TQueryHandle<FScope>();
 }
 
-static bool IsSameOrChildOf(const FModuleParts& Module, const FModuleParts& Other);
+static EAccessible IsSameOrChildOfOrConstrained(IQueryContext& Context, const FModuleParts& Module, const FModuleParts& Other);
 
 // As ScopedAccessLevelGrantsAccess (LegacySemanticScope.cpp:654-684): whether one of the modules the scoped level names is
 // ReferenceModule or has it.
-static EAccessible ScopedAccessLevelGrantsAccess(const FDefinitionAccessLevel& Level, const FModuleParts& ReferenceModule)
+static EAccessible ScopedAccessLevelGrantsAccess(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinitionAccessLevel& Level, const FModuleParts& ReferenceModule)
 {
-	// TODO: OrConstrained, the module the reference module constrains: compat constraints. No lookup is made from such a scope.
+	EAccessible Result = EAccessible::No;
 	for (const TQueryHandle<FModuleParts>& Scope : Level.Scopes)
 	{
-		if (IsSameOrChildOf(ReferenceModule, *Scope.Get()))
+		const EAccessible Granted = IsSameOrChildOfOrConstrained(Context, ReferenceModule, *Scope.Get());
+		if (Granted == EAccessible::Yes)
 		{
 			return EAccessible::Yes;
 		}
+		if (Granted == EAccessible::NotHandled)
+		{
+			Result = EAccessible::NotHandled;
+		}
 	}
-	if (Level.UnresolvedScopePaths.Num() > 0)
+
+	// A path that named no module where the level was analyzed is looked up again (LegacySemanticScope.cpp:671-682)
+	for (const uLang::CUTF8String& Path : Level.UnresolvedScopePaths)
 	{
-		// TODO: a path that named no module when the level was analyzed, which the legacy compiler looks up again here
-		// (FindDefinitionByVersePath, LegacySemanticScope.cpp:671-682): whether that finds what ResolvePathToModule does not
-		return EAccessible::NotHandled;
+		TQueryHandle<FModuleParts> Scope;
+		if (!FindModuleByVersePath(Context, Project, Path, Scope))
+		{
+			Result = EAccessible::NotHandled;
+		}
+		else if (!Scope.Identity.IsZero())
+		{
+			const EAccessible Granted = IsSameOrChildOfOrConstrained(Context, ReferenceModule, *Scope.Get());
+			if (Granted == EAccessible::Yes)
+			{
+				return EAccessible::Yes;
+			}
+			if (Granted == EAccessible::NotHandled)
+			{
+				Result = EAccessible::NotHandled;
+			}
+		}
 	}
-	return EAccessible::No;
+	return Result;
 }
 
 // As CheckScopedAccessLevelHelper (LegacySemanticScope.cpp:686-721), where ReferenceModule, the module of the scope, is not in
@@ -2153,7 +2974,7 @@ static EAccessible CheckScopedAccessLevelHelper(IQueryContext& Context, const TQ
 	EAccessible Result = EAccessible::No;
 	if (Level.Level == EAccessLevel::Scoped)
 	{
-		Result = ScopedAccessLevelGrantsAccess(Level, ReferenceModule);
+		Result = ScopedAccessLevelGrantsAccess(Context, Project, Level, ReferenceModule);
 		if (Result == EAccessible::Yes)
 		{
 			return Result;
@@ -2173,7 +2994,7 @@ static EAccessible CheckScopedAccessLevelHelper(IQueryContext& Context, const TQ
 			}
 			else if (EnclosingLevel.Level == EAccessLevel::Scoped)
 			{
-				const EAccessible Granted = ScopedAccessLevelGrantsAccess(EnclosingLevel, ReferenceModule);
+				const EAccessible Granted = ScopedAccessLevelGrantsAccess(Context, Project, EnclosingLevel, ReferenceModule);
 				if (Granted == EAccessible::Yes)
 				{
 					return Granted;
@@ -2214,10 +3035,10 @@ static EAccessible CanAccessLevel(IQueryContext& Context, const TQueryHandle<FDe
 		// A definition with one of these levels is in a module: a module of the program is public, or its level is not handled
 		const TQueryHandle<FModuleParts> DefinitionModule = GetEnclosingScopeModule(Context, Project, Definition);
 
-		// TODO: OrConstrained, the module the scope's module constrains: compat constraints. No lookup is made from such a scope.
-		if (IsSameOrChildOf(*ReferenceSiteModule.Get(), *DefinitionModule.Get()))
+		const EAccessible InModule = IsSameOrChildOfOrConstrained(Context, *ReferenceSiteModule.Get(), *DefinitionModule.Get());
+		if (InModule != EAccessible::No)
 		{
-			return EAccessible::Yes;
+			return InModule;
 		}
 		return CheckScopedAccessLevelHelper(Context, Project, EnclosingDefinition, Level, *ReferenceSiteModule.Get(), UploadedAtFNVersion);
 	}
@@ -2232,7 +3053,7 @@ static EAccessible CanAccessLevel(IQueryContext& Context, const TQueryHandle<FDe
 		}
 		if (!IsSourceMember(Definition))
 		{
-			// TODO: a member of a built-in class, which is in the class. No lookup finds one yet.
+			// TODO: a member of a built-in class, which is in the class. Each there is is public.
 			return EAccessible::NotHandled;
 		}
 		// As DefinitionAsLogicalScopeNullable, or else _EnclosingScope: a class tested with the level of its constructor is
@@ -2318,6 +3139,13 @@ static EAccessible CanAccess(IQueryContext& Context, const TQueryHandle<FDesugar
 static EAccessible IsAccessibleFrom(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Tested, const TQueryHandle<FScope>& Scope, bool bNoLink,
 	EAccessNotHandled& OutNotHandled)
 {
+	if (IsLocal(*Tested.Get()))
+	{
+		// A local is accessible from every scope of its root, which is of its package: a function written in a body, which
+		// a parameter of it is in
+		return EAccessible::Yes;
+	}
+
 	// As GetDefinitionAccessibilityRoot (LegacyDefinition.cpp:243-247): of a member that overrides one, the first definition
 	// of its chain is what is tested
 	bool bNeedsTypes = false;
@@ -2470,29 +3298,37 @@ bool GetAccessibilityScope(IQueryContext& Context, const TQueryHandle<FDesugared
 			{
 				if (IsBuiltIn(Of))
 				{
-					// TODO: a member of a built-in class, which is in the class. No lookup finds one yet.
+					// TODO: a member of a built-in class, which is in the class. Each there is is public.
 					return false;
 				}
 				const TQueryHandle<FModuleParts> Module = GetEnclosingScopeModule(Context, Project, Of);
 				if (!Module.Identity.IsZero())
 				{
-					OutScope.SuperType = GetModuleType(Context, Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Path));
+					OutScope.SuperType = GetModuleType(Context, Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Root, Module.Get()->Path));
 				}
 			}
 			else if (Scope.Get()->Kind == EScopeKind::Class)
 			{
 				if (Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function)
 				{
-					// TODO: the class of a parametric type as a type, `c(t)`
-					return false;
+					// The class of a parametric type, `c(t)`
+					OutScope.SuperType = GetParametricClassType(Context, Project, Scope.Get()->Type);
+					if (OutScope.SuperType.IsNullOrEmpty())
+					{
+						// TODO: a signature that is not handled
+						return false;
+					}
 				}
-				const FDeclaredType& Class = *Context.Execute(DeclaredTypeQuery, Project, Scope.Get()->Type).Get();
-				if (Class.Kind != ETypeExpressionKind::IsType)
+				else
 				{
-					// TODO: a class whose type is not handled
-					return false;
+					const FDeclaredType& Class = *Context.Execute(DeclaredTypeQuery, Project, Scope.Get()->Type).Get();
+					if (Class.Kind != ETypeExpressionKind::IsType)
+					{
+						// TODO: a class whose type is not handled
+						return false;
+					}
+					OutScope.SuperType = Class.PositiveType;
 				}
-				OutScope.SuperType = Class.PositiveType;
 			}
 			else if (Scope.Get()->Kind == EScopeKind::Enumeration)
 			{
@@ -2519,7 +3355,7 @@ bool GetAccessibilityScope(IQueryContext& Context, const TQueryHandle<FDesugared
 		{
 			if (Level.Level == EAccessLevel::Private && IsBuiltIn(Of))
 			{
-				// TODO: a member of a built-in class, which is in the class. No lookup finds one yet.
+				// TODO: a member of a built-in class, which is in the class. Each there is is public.
 				return false;
 			}
 
@@ -2540,7 +3376,7 @@ bool GetAccessibilityScope(IQueryContext& Context, const TQueryHandle<FDesugared
 				// As LegacyAccessibilityScope.cpp:149-155: a path that names no module of the program adds none
 				for (const uLang::CUTF8String& Path : Level.UnresolvedScopePaths)
 				{
-					if (Context.Execute(ModulePartsQuery, Project, Path).Get()->Parts.Num() > 0)
+					if (Context.Execute(ModulePartsQuery, Project, VerseLegacy::EPackageRole::Source, Path).Get()->Parts.Num() > 0)
 					{
 						// TODO: a module at a path of which a segment names two things, where FindDefinitionByVersePath takes
 						// the first definition of the name (LegacySemanticProgram.cpp:2387-2430)
@@ -2681,7 +3517,7 @@ bool DescribeAccessibilityScope(IQueryContext& Context, const FAccessibilityScop
 	uLang::CUTF8StringBuilder Result;
 	if (!Scope.SuperType.Identity.IsZero())
 	{
-		if (IsCodeNotHandled(Scope.SuperType))
+		if (IsCodeNotHandled(Context, Scope.SuperType))
 		{
 			return false;
 		}

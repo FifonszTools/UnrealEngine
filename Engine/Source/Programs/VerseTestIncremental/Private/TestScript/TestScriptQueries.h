@@ -9,6 +9,7 @@
 #include "Compiler/ScopeQueries.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
+#include "TestScript/AssertOverrideQueries.h"
 #include "TestScript/TestScriptResult.h"
 
 #include "HAL/Platform.h"
@@ -27,13 +28,16 @@ struct FTestAssertBody
 	// The body's own, then one per `vpackage` of the body
 	TArray<TQueryHandle<FDesugaredPackage>> Packages;
 
+	// Of each of Packages, the place of the macro that makes it: where a glitch on the package is. With no Id or Message.
+	TArray<FGlitchRecord> PackagePlaces;
+
 	// What the Legacy runner reports of the macros of the body, each with its place
 	TArray<FGlitchRecord> Glitches;
 
 	// The body has a macro no query makes a snippet of: an assert that is evaluated, in a `snippet`. Nothing else is set.
 	bool bNotHandled = false;
 };
-NESS_REFLECT_STRUCT(, FTestAssertBody, void, Project, Packages, Glitches, bNotHandled);
+NESS_REFLECT_STRUCT(, FTestAssertBody, void, Project, Packages, PackagePlaces, Glitches, bNotHandled);
 
 // A snippet the Legacy runner makes of the body of the assert at MacroRef, at Path: of the assert what its body has beside the
 // package macros at its top, of a `snippet` what is in it, of a `script` its parameter clause and what is in it.
@@ -41,19 +45,24 @@ void TestBodySnippetQuery(IQueryContext& Context, TOutputHandle<FParsedSnippet> 
 
 // The project the Legacy runner makes of the body of the assert_valid or assert_semantic_error at MacroRef: the packages,
 // modules and snippets of its `vpackage`, `vmodule`, `snippet` and `script` macros, beside the built-in package of Environment,
-// or every package of it if bDependsOnLibrary.
+// or every package of it if bDependsOnLibrary. Its current version is the CurrentFNVersion of the arguments of an assert_valid.
 void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary);
 
 // What analyzing the body of an assert_valid or assert_semantic_error reports, in the project TestAssertBodyQuery makes of it:
-// the glitches of its macros and of that project, then those of each snippet the compiler analyzes. None for a body that is
-// not handled.
+// the glitches of its macros, of that project and of its packages, then those of each snippet the compiler analyzes, and the
+// uses the analysis of each snippet tracked. None for a body that is not handled.
 void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary);
 
 // Runs the asserts of the .versetest file at Path that the parser alone decides:
 // assert_valid_syntax, assert_syntax_error and assert_roundtrip.
-// If Environment is not null, also each assert_semantic_error and each assert_valid with no arguments, against the packages
-// of Environment. The codes of an assert_semantic_error are compared in no order. One whose body TestAssertBodyQuery does
-// not handle is not run.
+// If Environment is not null, also each assert_semantic_error and each assert_valid, against the packages of Environment.
+// The glitches of such an assert are in the order of where their ranges begin, then of their codes, and the codes of an
+// assert_semantic_error are compared in that order. An assert_valid that reports no glitch passes if the uses its analysis
+// tracked are those its arguments expect, and has an error for each that is not. One whose body TestAssertBodyQuery does not
+// handle is not run.
 // An assert is a top-level macro. Those inside toggle_compile_features are not run.
 // If bIdentifiers, also the identifier dump of the body of each of those that is run.
-void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers);
+// The script is read with the line of each entry of Overrides, the entries of the override file for it, replaced by the
+// entry's new line. An entry that does not fit the script is reported in OverrideGlitches and replaces nothing.
+void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers,
+	TQueryHandle<FAssertOverrides> Overrides);

@@ -158,5 +158,30 @@ void RecordAssert(const STextRange& AssertLocus,
     bGHasBodyIdentifiers = false;
 }
 
+// One kind of use of the assert_valid recorded last, which built: whether its build tracked one, and the error
+// ProcessAssertValid reports where its arguments expect otherwise
+void RecordExpectedUse(const STextRange& AssertLocus, const TOptional<bool>& Expected, bool bActual, const char* MetadataName)
+{
+    if (GScriptResult == nullptr)
+    {
+        return;
+    }
+
+    FTestAssertResult& Assert = GScriptResult->Asserts.Last();
+    check(Assert.Row == AssertLocus.BeginRow() && Assert.Column == AssertLocus.BeginColumn());
+    if (bActual)
+    {
+        Assert.Uses.Add(CUTF8String("%s", MetadataName));
+    }
+    if (Expected.IsSet() && Expected.GetValue() != bActual)
+    {
+        Assert.bPassed = false;
+        Assert.Errors.Add(CUTF8String("assert_valid successfully compiled, but with unexpected %s metadata. Expected: %s, Actual: %s",
+                                      MetadataName,
+                                      Expected.GetValue() ? "true" : "false",
+                                      bActual ? "true" : "false"));
+    }
+}
+
 } // namespace
 } // namespace VerseLegacy

@@ -7,7 +7,7 @@ This host has two copies of mainline code that mainline keeps changing:
 | `Private/Compiler/Legacy/` | `Engine/Source/Runtime/VerseCompiler/{Private,Public}/uLang/`, and `VerseProgramHostServices` for `HostServices/` | Namespace `VerseLegacy`, includes of `Compiler/Legacy/...`, no export macros. A `.cpp` is named `Legacy<Name>.cpp`; headers keep their names. |
 | `Private/TestScript/LegacyVerseTestScriptCmd.cpp` | `Engine/Plugins/Tests/VerseTestScript/Source/VerseTestScriptCore/Private/VerseTestScriptCore.cpp` | The same, plus everything that needs code generation, the Verse runtime or the engine is inside `#if VERSE_TEST_SCRIPT_RUNTIME`, which is 0. |
 
-State on 2026-12-11: both copies are level with mainline at CL 61609687. The runner copy is written from `VerseTestScriptCore.cpp`, where mainline moved the runner (CL 61341466); `VerseTestScriptCmd/Private` has the program's `main` alone. `test` passes 963 files with 0 errors.
+State on 2026-12-16: both copies are level with mainline at CL 61747225. The runner copy is written from `VerseTestScriptCore.cpp`, where mainline moved the runner (CL 61341466); `VerseTestScriptCmd/Private` has the program's `main` alone. `test` passes 975 files with 0 errors.
 
 A third kind of copy is not handled by either script: the code that has been converted to `VerseInc`, in `Private/Compiler/Ast/` (`AstName`, `Attributable`, `Desugarer`, `Expression`, `UnknownType`, from the mainline files of those names). After a sync, read what mainline changed in those files and carry it over by hand:
 
@@ -83,7 +83,7 @@ What the script does not do:
 
 `LegacyVerseTestScriptCmd.cpp` is written by the script. Do not edit it. What is hand-written is in two files next to it:
 
-- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, among them `UE::VerseTestScript::FOptions`, what the program that hosts the mainline runner passes to it, and what the host adds to the runner: `GParseOnly`, `RecordAssert`, and the globals of the identifier dump of an assert's body, `GBodyIdentifierPlaces`, `GBodyIdentifiers`, `bGHasBodyIdentifiers` and `bGBodyHasErrors`.
+- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, among them `UE::VerseTestScript::FOptions`, what the program that hosts the mainline runner passes to it, and what the host adds to the runner: `GParseOnly`, `RecordAssert`, `RecordExpectedUse`, and the globals of the identifier dump of an assert's body, `GBodyIdentifierPlaces`, `GBodyIdentifiers`, `bGHasBodyIdentifiers` and `bGBodyHasErrors`.
 - `LegacyTestScriptHost.inl`: `RunTestScripts`, which the host's `test` and `testcompare` commands call and which points the runner's `GOptions` at a default `FOptions`, and the two injections of `testcompare -idents`: `CListBodyIdentifierPlaces` (an `IPreSemAnalysisInjection`, before the body is desugared) and `CListBodyIdentifiers` (an `IIntraSemAnalysisInjection`, after the last pass). They fill the globals, which the first clears at the start of each body, and `RecordAssert` moves the lines to the assert's record.
 
 The injections depend on two things in mainline's runner that the script does not check:
@@ -93,7 +93,7 @@ The injections depend on two things in mainline's runner that the script does no
 
 If mainline renames the packages or moves the build, Legacy lists no body, and `testcompare -idents` prints the lines of every body as `queries only`.
 
-The script also puts four host lines into the runner (the step "What the host adds"): one that skips the asserts needing more than the parser when `GParseOnly` is set, and three `RecordAssert` calls where an assert's outcome is known.
+The script also puts five host lines into the runner (the step "What the host adds"): one that skips the asserts needing more than the parser when `GParseOnly` is set, three `RecordAssert` calls where an assert's outcome is known, and a `RecordExpectedUse` call in `ProcessAssertValid`, where the runner checks each kind of use the build of an `assert_valid` tracked. It adds the kind to the assert's record and, where the runner reports that the arguments expect otherwise, the error, with which the record fails.
 
 To bring it up to the mainline revision the workspace has:
 
@@ -108,6 +108,6 @@ The integrate and `resolve -ay` only record which mainline revision the copy is 
 
 The script puts the include of `LegacyTestScriptStandIns.inl` before the `namespace VerseLegacy` it wraps the mainline code in, as the stand-ins have includes and names of other namespaces.
 
-Each step of the script finds its place by the text of a mainline line. When mainline changes such a line, the script stops and prints the line it could not find; update that step. When mainline adds code that needs the engine, the build fails in the new code: add a `switch_off` step for it, or a stand-in if the code is wanted.
+Each step of the script finds its place by the text of a mainline line. A step that looks for an include finds the first line with that text, so where mainline has the same include twice (`Assets.h`, once on a line of its own and once with a comment after it), each step names the one it means. When mainline changes such a line, the script stops and prints the line it could not find; update that step. When mainline adds code that needs the engine, the build fails in the new code: add a `switch_off` step for it, or a stand-in if the code is wanted.
 
 To turn a part back on once the host can run it, remove its `switch_off` step from the script and regenerate.

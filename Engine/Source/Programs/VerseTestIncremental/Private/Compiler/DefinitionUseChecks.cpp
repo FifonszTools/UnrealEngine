@@ -32,7 +32,16 @@
 // 1 - the four rules of a use, each one function: RequirePackageDependencyIsDeclared, RequireAccessible,
 //     ValidateDefinitionUseOrOverride and RequireNoAttributeFunction
 // 2 - RequireNoAttributeClass, the rule of a class below `attribute` that is used as no type, attribute or macro
-static constexpr uint32 GDefinitionUseChecksVersion = 2;
+// 3 - ValidateDefinitionUseOrOverride tracks the uses, in a user package, of an experimental definition and of one an API
+//     package deprecates
+// 4 - no deprecated use is tracked of an enumerator, nor of the names of a qualifier (RequireUsableQualifier)
+// 5 - a use in a union has the union around it
+// 6 - the class of an archetype among the attributes is DefinitionAttributesQuery's
+// 7 - a use in the operand of a `using` whose `@deprecated` acknowledges it warns of no deprecated definition
+// 8 - a definition with an attribute that is a call of a function that returns a class that is no marker is handled
+// 9 - a use in the expression of a `type{..}` names the scope it is from as a type
+// 10 - RequireNoAttributeFunction names a built-in function
+static constexpr uint32 GDefinitionUseChecksVersion = 10;
 
 // The names of the arguments of `deprecated{..}` that ValidateDefinitionUseOrOverride reads
 struct FDefinitionUseWords
@@ -67,6 +76,9 @@ void GetLogicalScopeDescription(const TQueryHandle<FScope>& Scope, bool bControl
 	case EScopeKind::Program:
 		OutKind = "program";
 		break;
+	case EScopeKind::CompatConstraintRoot:
+		OutKind = "compatibility constraint root";
+		break;
 	case EScopeKind::ModulePart:
 	case EScopeKind::Snippet:
 		break;
@@ -78,6 +90,9 @@ void GetLogicalScopeDescription(const TQueryHandle<FScope>& Scope, bool bControl
 		break;
 	case EScopeKind::Enumeration:
 		OutKind = "enumeration";
+		break;
+	case EScopeKind::Union:
+		OutKind = "union";
 		break;
 	}
 	if (bControlScope)
@@ -272,7 +287,7 @@ static bool GetDefinitionKindString(IQueryContext& Context, const FDefinition& D
 	if (!IsSourceMember(Definition) || !GetDefinitionKind(Context, Definition, Kind))
 	{
 		// TODO: a parameter or type variable, which is not accessible where its function is not, and a definition whose kind
-		// is not stated, as a `union`
+		// is not stated
 		return false;
 	}
 	OutKind = ToString(Kind);
@@ -358,6 +373,11 @@ bool RequireAccessible(const FDefinitionUse& Use, const VerseInc::CExpressionBas
 	const char* ScopeKind = nullptr;
 	uLang::CUTF8String ScopePath;
 	GetLogicalScopeDescription(Use.Scope, Use.bControlScope, ScopeKind, ScopePath);
+	if (Use.bTypeScope)
+	{
+		// As CScope::KindToCString of the scope of the `type`, which has the path of the scope it is in
+		ScopeKind = "type";
+	}
 	return Report(Use, Node, VerseLegacy::EDiagnostic::ErrSemantic_Inaccessible,
 		uLang::CUTF8String("Invalid access of %s %s `%s` from %s `%s`. %s", GetLevelCode(Level).AsCString(), KindString, GetQualifiedName(Definition).AsCString(), ScopeKind,
 			ScopePath.AsCString(), HelpString));
@@ -385,7 +405,8 @@ static bool IsLiteral(const VerseInc::CExpressionBase& Node)
 
 // The arguments of Archetype, a `deprecated{..}`, as ExtractVersion and ExtractMessage read them
 // (LegacyDeprecatedAttributeUtils.cpp:27-134, LSA:13191-13268). False if not handled.
-// TODO: the one reader of the arguments of an attribute is to be the query that analyzes them, which no query does yet
+// TODO: the one reader of the arguments of an attribute is to be AttributeArgumentsQuery, which a use in the arguments of
+// the `deprecated{..}` itself would ask while it runs
 static bool ReadDeprecatedArguments(IQueryContext& Context, const VerseInc::CExprMacroCall& Archetype, FUseMarkers& OutMarkers)
 {
 	const FDefinitionUseWords& Words = *Context.GetQueryData<FDefinitionUseWords>();
@@ -461,7 +482,7 @@ static bool GetDefinitionUseMarkers(const FDefinitionUse& Use, const TQueryHandl
 	}
 	if (IsLocal(Definition) || IsFunctionMember(Definition))
 	{
-		// The attributes of a parameter are never analyzed, and a local has none of the two (AnalyzeLocalAttributes)
+		// The attributes of a parameter are never analyzed, and a local has none of the two (AnalyzeLocalDefinitionAttributes)
 		return true;
 	}
 
@@ -475,37 +496,22 @@ static bool GetDefinitionUseMarkers(const FDefinitionUse& Use, const TQueryHandl
 		const VerseInc::CExpressionBase* Expression = SAstNodeRef{Definition.Node.Member, Attribute.Node}.Get();
 		const VerseInc::CExprMacroCall* Archetype = Expression != nullptr && Expression->GetNodeType() == VerseInc::EAstNodeType::MacroCall ? static_cast<const VerseInc::CExprMacroCall*>(Expression) : nullptr;
 
-		bool bDeprecated = false;
-		bool bExperimental = false;
-		if (!Attribute.bNotHandled)
+		if (Attribute.bNotHandled)
 		{
-			bDeprecated = IsAttributeClass(Attribute, Table.DeprecatedClass);
-			bExperimental = IsAttributeClass(Attribute, Table.ExperimentalClass);
-		}
-		else if (Archetype != nullptr && !Attribute.bScoped && Archetype->Name()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
-		{
-			// As GetAttributeType of an archetype (LSA:10995-11001): the class its name means, looked up as any use from
-			// where the attributes of the definition are, and as the attributes look a name up: no name that means members
-			// of which one may override another
-			// TODO: the one reader of the class of an attribute is to be DefinitionAttributesQuery, which handles no archetype
-			const FAccessAttributes Access = GetAccessAttributes(Context, DefinitionHandle);
-			const VerseInc::CExprIdentifierUnresolved& ArchetypeName = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Archetype->Name());
-			const FIdentifierLookup Lookup = Access.Scope.Identity.IsZero() || GetOverriddenMembers(Context, Access.Scope, ArchetypeName) != EOverriddenMembers::None ? FIdentifierLookup()
-				: LookupIdentifier(Context, Access.Scope, ArchetypeName);
-			if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition || !IsBuiltIn(*Lookup.Resolved.Definition.Get())
-				|| Lookup.Resolved.Definition.Get()->BuiltIn.Get()->Kind != EDefinitionKind::Class)
+			// A call, `@f(..)`, is of the class `f` returns, or of no class where the call is an error (IsAttributeClassImpl
+			// of the result type of the call): it is neither of the two where `f` returns another class
+			const TQueryHandle<FDefinition>& ReturnClass = Attribute.CalleeReturnClass;
+			if (ReturnClass.Identity.IsZero()
+				|| (IsBuiltIn(*ReturnClass.Get()) && (ReturnClass.Get()->BuiltIn == Table.DeprecatedClass || ReturnClass.Get()->BuiltIn == Table.ExperimentalClass)))
 			{
-				// TODO: an archetype of a class of the source or of a type alias, and a name that is not one definition
+				// TODO: an attribute whose class is not handled (DefinitionAttributesQuery), and a call of a function that
+				// returns one of the two classes: with the arguments of the call
 				return false;
 			}
-			bDeprecated = Lookup.Resolved.Definition.Get()->BuiltIn == Table.DeprecatedClass;
-			bExperimental = Lookup.Resolved.Definition.Get()->BuiltIn == Table.ExperimentalClass;
+			continue;
 		}
-		else
-		{
-			// TODO: an attribute whose class is not handled (DefinitionAttributesQuery)
-			return false;
-		}
+		const bool bDeprecated = IsAttributeClass(Attribute, Table.DeprecatedClass);
+		const bool bExperimental = IsAttributeClass(Attribute, Table.ExperimentalClass);
 
 		if (bDeprecated && !OutMarkers.bDeprecated)
 		{
@@ -579,6 +585,24 @@ static bool GetUseMarkerSources(const FDefinitionUse& Use, const TQueryHandle<FD
 	return true;
 }
 
+// As GetDefiningPackage (LegacyDeprecatedUsageTelemetryInjection.cpp:24-43): the package that declares Definition. A
+// module is declared by the package of its first part that has one. Null if there is none.
+static TQueryHandle<FDesugaredPackage> GetDefiningPackage(const FDefinition& Definition)
+{
+	if (IsModule(Definition))
+	{
+		for (const FModulePart& Part : Definition.Module.Get()->Parts)
+		{
+			if (!Part.Package.Identity.IsZero())
+			{
+				return Part.Package;
+			}
+		}
+		return TQueryHandle<FDesugaredPackage>();
+	}
+	return Definition.Scope.Identity.IsZero() ? TQueryHandle<FDesugaredPackage>() : Definition.Scope.Get()->Package;
+}
+
 // As MakePropagationClause (LSA:13379-13392): where the marker is of a definition around Leaf
 static bool MakePropagationClause(IQueryContext& Context, const TQueryHandle<FDefinition>& Leaf, const TQueryHandle<FDefinition>& Source, uLang::CUTF8String& OutClause)
 {
@@ -630,7 +654,7 @@ bool ValidateDefinitionUseOrOverride(const FDefinitionUse& Use, const VerseInc::
 	bool bAllowDeprecated = false;
 	bool bAllowExperimental = PackageSettings._bAllowExperimental;
 
-	// As _Context._EnclosingDefinitions: each class, enumeration and function the scope is in, and those the use says
+	// As _Context._EnclosingDefinitions: each class, enumeration, union and function the scope is in, and those the use says
 	TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> EnclosingDefinitions;
 	for (TQueryHandle<FScope> Scope = Use.Scope; !Scope.Identity.IsZero(); Scope = Scope.Get()->Parent)
 	{
@@ -639,7 +663,7 @@ bool ValidateDefinitionUseOrOverride(const FDefinitionUse& Use, const VerseInc::
 		{
 			EnclosingDefinitions.AddUnique(ScopeData.Function);
 		}
-		else if (ScopeData.Kind == EScopeKind::Class || ScopeData.Kind == EScopeKind::Enumeration)
+		else if (ScopeData.Kind == EScopeKind::Class || ScopeData.Kind == EScopeKind::Enumeration || ScopeData.Kind == EScopeKind::Union)
 		{
 			EnclosingDefinitions.AddUnique(ScopeData.Type);
 		}
@@ -681,11 +705,31 @@ bool ValidateDefinitionUseOrOverride(const FDefinitionUse& Use, const VerseInc::
 			|| (!OverridingPackage.Identity.IsZero() && VerseLegacy::IsAPIScope(OverridingPackage.Get()->Settings.Get()->Settings._VerseScope));
 	}
 
+	// The uses in a user package that the legacy compiler tracks for the build's statistics: of an experimental definition
+	// here (LSA:13466-13475), and of a definition an API package deprecates where it walks the references of the analyzed
+	// program (CDeprecatedUsageTelemetryInjection::RecordIfRelevant), against the build's current version and not the package's.
+	// The walk reports no enumerator (Literal_Enum, LegacyDefinitionReferenceVisitor.cpp:164).
+	if (Use.Glitches != nullptr && (PackageSettings._VerseScope == VerseLegacy::EVerseScope::PublicUser || PackageSettings._VerseScope == VerseLegacy::EVerseScope::InternalUser))
+	{
+		if (bIsExperimental)
+		{
+			Use.Glitches->Uses.Add(FTrackedUse{ETrackedUse::Experimental, DefinitionAccessibilityRoot});
+		}
+		const TQueryHandle<FDesugaredPackage> DefiningPackage = GetDefiningPackage(*DefinitionAccessibilityRoot.Get());
+		if (bIsDeprecated && DefinitionHandle.Get()->Kind != EDeclarationKind::Enumerator && !DefiningPackage.Identity.IsZero()
+			&& VerseLegacy::IsAPIScope(DefiningPackage.Get()->Settings.Get()->Settings._VerseScope))
+		{
+			const bool bIsDiscontinued = Sources.Deprecated.DiscontinuedAtFNVersion.IsSet() && Use.Project.Get()->CurrentFNVersion >= Sources.Deprecated.DiscontinuedAtFNVersion.GetValue();
+			Use.Glitches->Uses.Add(FTrackedUse{bIsDiscontinued ? ETrackedUse::Discontinued : ETrackedUse::Deprecated, DefinitionAccessibilityRoot});
+		}
+	}
+
 	const uint32 PackageFNVersion = Package.Get()->UploadedAtFNVersion;
 	const bool bIsAtOrAboveCutoff = bIsDeprecated && Sources.Deprecated.DiscontinuedAtFNVersion.IsSet() && PackageFNVersion >= Sources.Deprecated.DiscontinuedAtFNVersion.GetValue();
 
-	// TODO: a `using` with `@deprecated` acknowledges the deprecated modules it names (_AcknowledgedDeprecatedUsingNodes,
-	// LSA:13355-13371): the attributes of a `using` are not analyzed, and one that has any makes none of the checks
+	// A `using` with `@deprecated` acknowledges the deprecated modules it names (_AcknowledgedDeprecatedUsingNodes,
+	// LSA:13355-13371)
+	bAllowDeprecated = bAllowDeprecated || Use.bAcknowledgedDeprecatedUsing;
 
 	const uLang::CUTF8String QualifiedName = GetQualifiedName(*DefinitionHandle.Get());
 	bool bReported = true;
@@ -737,9 +781,18 @@ bool ValidateDefinitionUseOrOverride(const FDefinitionUse& Use, const VerseInc::
 			uLang::CUTF8String("'%s'%s is experimental, and its use will prevent you from publishing your project.", QualifiedName.AsCString(), PropagationClause.AsCString())) && bReported;
 	}
 
-	// TODO: the use of an experimental definition in a user package is recorded for the build's telemetry
-	// (AppendUseOfExperimentalDefinition, LSA:13467-13475): with the first reader of it
 	return bReported;
+}
+
+bool IsDeprecatedIncludingEnclosing(const FDefinitionUse& Use, const TQueryHandle<FDefinition>& Definition, bool& bOutDeprecated)
+{
+	FUseMarkerSources Sources;
+	if (!GetUseMarkerSources(Use, Definition, Sources))
+	{
+		return false;
+	}
+	bOutDeprecated = !Sources.DeprecatedSource.Identity.IsZero();
+	return true;
 }
 
 bool RequireNoAttributeFunction(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Node, const TQueryHandle<FDefinition>& Function, const TQueryHandle<FType>& ReturnType)
@@ -764,7 +817,9 @@ bool RequireNoAttributeFunction(const FDefinitionUse& Use, const VerseInc::CExpr
 		// TODO: a return type whose super classes are not handled
 		return false;
 	}
-	return Report(Use, Node, VerseLegacy::EDiagnostic::ErrSemantic_IncorrectUseOfAttributeType, uLang::CUTF8String("The identifier '%s' is an attribute, not a function", Function.Get()->Name.AsCString()));
+	const FDefinition& Named = *Function.Get();
+	return Report(Use, Node, VerseLegacy::EDiagnostic::ErrSemantic_IncorrectUseOfAttributeType,
+		uLang::CUTF8String("The identifier '%s' is an attribute, not a function", (IsBuiltIn(Named) ? Named.BuiltIn.Get()->Name : Named.Name).AsCString()));
 }
 
 bool RequireNoAttributeClass(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Node, const TQueryHandle<FDefinition>& Class)
@@ -808,7 +863,7 @@ bool RequireUsableNames(const FDefinitionUse& Use, const VerseInc::CExpressionBa
 	bool bHandled = true;
 	if (Identifier.Qualifier())
 	{
-		bHandled = RequireUsableNames(Use, *Identifier.Qualifier()) && bHandled;
+		bHandled = RequireUsableQualifier(Use, *Identifier.Qualifier()) && bHandled;
 	}
 	if (Identifier.Context())
 	{
@@ -822,4 +877,36 @@ bool RequireUsableNames(const FDefinitionUse& Use, const VerseInc::CExpressionBa
 		return false;
 	}
 	return RequireUsable(Use, Identifier, Lookup.Resolved.Definition) && bHandled;
+}
+
+bool RequireUsableScopedModules(const FDefinitionUse& Use, FLookupNameFunction LookupNameFunction, const VerseInc::CExprMacroCall& MacroCall)
+{
+	TArray<FScopedModuleName> Names;
+	GetScopedModuleNames(Use.Context, Use.Scope, LookupNameFunction, MacroCall, Names);
+
+	bool bHandled = true;
+	for (const FScopedModuleName& Name : Names)
+	{
+		if (Name.Identifier->Qualifier())
+		{
+			bHandled = RequireUsableQualifier(Use, *Name.Identifier->Qualifier()) && bHandled;
+		}
+		if (Name.Identifier->Context())
+		{
+			bHandled = RequireUsableNames(Use, *Name.Identifier->Context()) && bHandled;
+		}
+		bHandled = RequireUsable(Use, *Name.Identifier, Name.Definition) && bHandled;
+	}
+	return bHandled;
+}
+
+bool RequireUsableQualifier(const FDefinitionUse& Use, const VerseInc::CExpressionBase& Qualifier)
+{
+	const int32 NumUses = Use.Glitches != nullptr ? Use.Glitches->Uses.Num() : 0;
+	const bool bHandled = RequireUsableNames(Use, Qualifier);
+	if (Use.Glitches != nullptr)
+	{
+		RemoveDeprecatedUses(*Use.Glitches, NumUses);
+	}
+	return bHandled;
 }

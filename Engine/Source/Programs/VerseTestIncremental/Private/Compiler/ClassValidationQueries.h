@@ -38,8 +38,8 @@
 // Each of these is a part. A part that reads something that is not handled reports nothing and the output says not handled;
 // the glitches are those of the other parts. Not handled: a member TypeMembersQuery does not handle; a data member whose
 // default value holds a definition, in a package uploaded before such a definition is the value's own
-// (ScopeDefinitionsToDefaultInitializers); for what a part reads of an inherited class, a ring of classes and a class
-// inherited as an instance of a parametric class; a super type list, an attribute, an override link or a member's type
+// (ScopeDefinitionsToDefaultInitializers); for what a part reads of an inherited class, a ring of classes and a
+// parametric class that is inherited more than once; a super type list, an attribute, an override link or a member's type
 // that is not handled; an abstract function with a qualifier on its name; the final data members of a class that is the
 // body of a function marked `constructor`; for the functions with no body under `@available`, a specifier, an accessibility
 // scope or a constructor level of the class or of one it inherits from that is not handled, and a version read by the name
@@ -52,6 +52,17 @@ void ClassMembersValidationQuery(IQueryContext& Context, TOutputHandle<FDefiniti
 bool GetConstructorInaccessibleMessage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const FDefinitionAccessLevel& Level,
 	const char* Kind, const char* ScopeKind, const uLang::CUTF8String& ScopePath, uLang::CUTF8String& OutMessage);
 
+// As CClass::IsParametric of Class, the definition of a class, struct or interface or the function's of a parametric type:
+// the class of a function with a type variable. False if not handled: a function whose signature is not.
+bool IsParametricClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, bool& bOutParametric);
+
+// As IsDirectMemberOfParametricClass of the legacy analyzer, of the scope Member is written in. False if not handled.
+bool IsDirectMemberOfParametricClass(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Member, bool& bOutParametric);
+
+// As AsNameCString of SuperClass, a class another inherits from: a built-in class has the name the built-in table says.
+// False of a parametric type whose signature is not handled.
+bool GetSuperClassName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& SuperClass, uLang::CUTF8String& OutName);
+
 // As CDataDefinition::HasInitializer of Definition, a data definition of the source: it has a value
 bool HasValue(const FDefinition& Definition);
 
@@ -60,12 +71,16 @@ bool HasImplementation(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 
 // The checks of Class against its super types, Class the definition of a class, struct or interface of Project, or the
 // function's of a parametric type. Its glitches are the metadata of its output, and nothing a class is reads it:
-// SnippetGlitchesQuery alone asks. A struct has none.
+// SnippetGlitchesQuery alone asks.
 // As the parts of AnalyzeClass of the legacy compiler that read a fact of a super type, and no member:
+// - a class, struct or interface: that of a parametric type has `dictates` among its constructor effects, or its package
+//   can access `epic_internal` (3502). A struct has no other part.
 // - a class or interface: the constructor of each super interface can be used from it (3593), and its effects are allowed
 //   by the effects of the class (3512)
 // - a class: the constructor of its super class can be used from it (3593); the super class is not `final` (3569); the
-//   super class of a `native` class is `native` (3562); the effects of the super class are allowed by its own (3512)
+//   super class of a `native` class is `native` (3562); the effects of the super class are allowed by its own (3512);
+//   a `final_super` class has a super type (3679), and a class over a `final_super_base` type is `final_super` (3680);
+//   a class below a persistable class is persistable (3709)
 // - a class or interface that is `unique`, its own or inherited: its effects have `allocates` (3512, for a class of a package
 //   below the Verse version of that rule the warning 2018)
 // It reads the super types, whether the class inherits from itself (InheritanceClosureQuery), and the specifiers and

@@ -7,10 +7,14 @@
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/AvailableQueries.h"
 #include "Compiler/DeclarationQueries.h"
+#include "Compiler/DefinitionTypeQueries.h"
+#include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
+#include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypeQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -29,11 +33,23 @@
 // 1 - initial version: the reserved names
 // 2 - the names of operators are those the analysis of an identifier has; the upload version tests are the legacy compiler's
 // 3 - reports a `generator(..)` call that is a type and whose left side cannot be defined
-static constexpr uint32 GDefinitionNameQueryVersion = 3;
+// 4 - the name of a variant of a union
+// 5 - a `castable_subtype` family call in a module or snippet whose name is not reserved is checked
+// 6 - a variant of a parametric union is named with the union's name, the function's with its parameters
+// 7 - a definition as the value of a type alias is reported
+// 8 - the name of a type or module macro with clauses it does not take is checked
+static constexpr uint32 GDefinitionNameQueryVersion = 8;
 
 // 1 - initial version
 // 2 - a qualifier of a function that is the function's own name is not handled
-static constexpr uint32 GDefinitionQualifierQueryVersion = 2;
+// 3 - the qualifier of a union is reported and verified; that of a variant is not analyzed
+// 4 - a class of a parametric type is named with its parameters where a member's qualifier is no class it inherits from
+// 5 - the qualifier of a `castable_subtype` family or `generator` call that is a type alias
+// 6 - the qualifier of a parameter is analyzed and verified
+// 7 - a qualifier that names a type alias of the source is the nominal type the alias is, and an error if it is none
+// 8 - reports such an alias whose type names a function the definition is in the class of; not handled where its type
+//     leads to that function through another definition
+static constexpr uint32 GDefinitionQualifierQueryVersion = 8;
 
 // As SReservedSymbol of the legacy compiler (LegacyReservedSymbols.cpp)
 struct FReservedSymbol
@@ -126,6 +142,11 @@ static EIsReservedSymbolResult IsReservedSymbol(const FReservedSymbols& Reserved
 	return Symbol->bFuture ? EIsReservedSymbolResult::ReservedFuture : EIsReservedSymbolResult::NotReserved;
 }
 
+bool IsNonReservedSymbol(IQueryContext& Context, const uLang::CUTF8StringView& Name, uint32 EffectiveVerseVersion, uint32 UploadedAtFNVersion)
+{
+	return IsReservedSymbol(*Context.GetQueryData<FReservedSymbols>(), Name, EffectiveVerseVersion, UploadedAtFNVersion) == EIsReservedSymbolResult::NotReserved;
+}
+
 void RequireNonReservedSymbol(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier, uint32 EffectiveVerseVersion, uint32 UploadedAtFNVersion, FGlitchList& Glitches)
 {
 	// As RequireNonReservedSymbol (LSA:23692-23709)
@@ -194,6 +215,31 @@ struct FDefinitionNameCheck
 		}
 	}
 
+	// As the check of a variant's name in AnalyzeMacroCall_Union (LSA:7177-7204), UnionName the name of its union
+	void RequireNonReservedVariant(const VerseInc::CExprIdentifierUnresolved& Identifier, const uLang::CUTF8String& UnionName)
+	{
+		// One with a qualifier is not checked
+		if (Identifier.Qualifier())
+		{
+			return;
+		}
+
+		const uLang::CUTF8String Symbol(Identifier._Symbol.GetText());
+		const EIsReservedSymbolResult ReservedResult = IsReservedSymbol(Reserved, Symbol.ToStringView(), EffectiveVerseVersion, UploadedAtFNVersion);
+		if (ReservedResult == EIsReservedSymbolResult::Reserved)
+		{
+			ReportGlitch(Glitches, Identifier, EDiagnostic::ErrSemantic_RedefinitionOfReservedIdentifier,
+				uLang::CUTF8String("Union `%s` aliases a reserved identifier. You must change the name or qualify it with the union type: (%s:)%s",
+					Symbol.AsCString(), UnionName.AsCString(), Symbol.AsCString()));
+		}
+		else if (ReservedResult == EIsReservedSymbolResult::ReservedFuture)
+		{
+			ReportGlitch(Glitches, Identifier, EDiagnostic::WarnSemantic_ReservedFutureIdentifier,
+				uLang::CUTF8String("Union `%s` aliases a future reserved identifier. You should change the name or qualify it with the union type: (%s:)%s",
+					Symbol.AsCString(), UnionName.AsCString(), Symbol.AsCString()));
+		}
+	}
+
 	// As AnalyzeDataDefinition (LSA:21641-21655). An extension field is an error, and its name is not checked.
 	void CheckDataDefinition(const VerseInc::CExprIdentifierUnresolved& Name)
 	{
@@ -252,6 +298,17 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 		check(Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && Scope.Kind == EScopeKind::Enumeration);
 		Check.RequireNonReservedEnumerator(static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node), Scope.Type.Get()->Name);
 	}
+	else if (Declaration.Kind == EDeclarationKind::UnionVariant)
+	{
+		// The union's name: of a parametric union the function's with its parameters (LSA:7177-7190)
+		check(Scope.Kind == EScopeKind::Union);
+		uLang::CUTF8String UnionName;
+		if (GetClassName(Context, Project, Scope.Type, UnionName))
+		{
+			Check.RequireNonReservedVariant(*GetDefinedName(static_cast<const VerseInc::CExprDefinition&>(Node)), UnionName);
+		}
+		// TODO: a variant of a parametric union whose signature is not handled (FunctionSignatureQuery)
+	}
 	else if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition)
 	{
 		// The choice AnalyzeDefinition makes (LSA:21278-21390), which is the declaration's kind, and the check of each choice
@@ -309,9 +366,21 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 			break;
 
 		case EDeclarationKind::TypeUnlessDefined:
-			// TODO: a `castable_subtype` family call is a type definition unless a definition of that name is in scope, and
-			// otherwise a type alias or data (the IsBuiltIn test of AnalyzeDefinition, LSA:21318-21327)
-			Result.bNotHandled = true;
+			// A `castable_subtype` family call is a type definition unless a definition of that name is in scope (the
+			// IsBuiltIn test of AnalyzeDefinition, LSA:21318-21327). In a module or snippet it is a type alias otherwise,
+			// whose name AnalyzeTypeAlias does not check.
+			if (Name != nullptr && IsModuleOrSnippet(Scope) && IsTypeDefinitionLhsDefineable(Declaration, DefinitionNode))
+			{
+				// TODO: which of the two it is, where the name is reserved
+				const int32 NumGlitches = Check.Glitches.Glitches.Num();
+				Check.RequireNonReservedSymbol(*Name);
+				Result.bNotHandled = Check.Glitches.Glitches.Num() != NumGlitches;
+			}
+			else
+			{
+				// TODO: data, or a type whose left side cannot be defined
+				Result.bNotHandled = true;
+			}
 			break;
 
 		case EDeclarationKind::Import:
@@ -325,15 +394,31 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 
 		case EDeclarationKind::TypeAlias:
 			// AnalyzeTypeAlias, which a definition with no value domain in a module or snippet goes to, checks no name
-			// (LSA:21383-21387)
+			// (LSA:21383-21387). A definition as its value is an error before anything else, and no alias is made
+			// (LSA:22690-22700).
+			if (IsModuleOrSnippet(Scope) && IsDefinitionAsTypeAliasValue(Declaration, Check.UploadedAtFNVersion))
+			{
+				ReportGlitch(Check.Glitches, *DefinitionNode.Value(), VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+					"The value of a type alias can't be a definition. Define the type separately, and then alias it by name.");
+			}
+			break;
+
+		case EDeclarationKind::NotDefinable:
+			// A type or module macro with clauses it does not take: AnalyzeTypeDefinition checks the name before it comes
+			// to the macro (LSA:22616-22634)
+			if (Name != nullptr && IsModuleOrSnippet(Scope) && IsTypeDefinitionLhsDefineable(Declaration, DefinitionNode)
+				&& DefinitionNode.Value() && DefinitionNode.Value()->GetNodeType() == VerseInc::EAstNodeType::MacroCall)
+			{
+				Check.CheckTypeDefinition(Declaration, DefinitionNode, *Name);
+			}
 			break;
 
 		case EDeclarationKind::NotADefinition:
-		case EDeclarationKind::NotDefinable:
 		case EDeclarationKind::Using:
 		case EDeclarationKind::Block:
 		case EDeclarationKind::AssertKeep:
 		case EDeclarationKind::Enumerator:
+		case EDeclarationKind::UnionVariant:
 			break;
 		}
 	}
@@ -437,7 +522,7 @@ struct FQualificationCheck
 		if (IsModuleOrSnippet(ParentScope))
 		{
 			const FModuleParts& Module = *GetModule(Declaration).Get();
-			if (Qualified == Context.Execute(ModuleDefinitionQuery, Module.Project, Module.Path))
+			if (Qualified == Context.Execute(ModuleDefinitionQuery, Module.Project, Module.Root, Module.Path))
 			{
 				return true;
 			}
@@ -452,7 +537,20 @@ struct FQualificationCheck
 			return true;
 		}
 
-		// As ParentScope->ScopeAsType(): a class or an enumeration. A function is none, and a parameter is not checked here.
+		if (ParentScope.Kind == EScopeKind::Function)
+		{
+			// A parameter. A function is no type (ScopeAsType): a qualifier that is a class, a struct or an interface is to
+			// have a definition of the parameter's name, and nothing is reported of a module or an enumeration.
+			EDefinitionKind QualifiedKind = EDefinitionKind::Class;
+			uLang::CUTF8String ParamName;
+			if ((!bQualifiedIsParametric && !GetDefinitionKind(Context, *Qualified.Get(), QualifiedKind)) || !GetParamName(ParamName))
+			{
+				return false;
+			}
+			return QualifiedKind != EDefinitionKind::Class || VerifyClassDefines(ParamName);
+		}
+
+		// As ParentScope->ScopeAsType(): a class or an enumeration
 		check(ParentScope.Kind == EScopeKind::Class || ParentScope.Kind == EScopeKind::Enumeration);
 		const TQueryHandle<FDefinition>& EnclosingType = ParentScope.Type;
 		bool bOkQualifier = false;
@@ -476,45 +574,96 @@ struct FQualificationCheck
 
 		if (!bOkQualifier)
 		{
-			// TODO: AsCode of the class of a parametric type, `c(t)`
+			// As AsCode of each: the class of a parametric type is named with its parameters, `c(t)`
+			uLang::CUTF8String EnclosingName;
 			uLang::CUTF8String QualifiedName;
-			if (EnclosingType.Get()->Kind == EDeclarationKind::Function || !GetQualifiedName(QualifiedName))
+			if (!GetClassName(Context, Project, EnclosingType, EnclosingName)
+				|| !(bQualifiedIsParametric ? GetClassName(Context, Project, Qualified, QualifiedName) : GetQualifiedName(QualifiedName)))
 			{
 				return false;
 			}
-			Report(uLang::CUTF8String("Qualifier on definition is invalid, `%s` doesn't inherit from or implement `%s`", EnclosingType.Get()->Name.AsCString(), QualifiedName.AsCString()));
+			Report(uLang::CUTF8String("Qualifier on definition is invalid, `%s` doesn't inherit from or implement `%s`", EnclosingName.AsCString(), QualifiedName.AsCString()));
 			return true;
 		}
 
-		if (ParentScope.Kind == EScopeKind::Class)
-		{
-			// The qualifier is a class or an interface: it has a definition of the name, its own or one it inherits
-			// (CClass::FindDefinitions, for no package)
-			if (IsBuiltIn(*Qualified.Get()))
-			{
-				// TODO: the definitions of a built-in class
-				return false;
-			}
+		return ParentScope.Kind != EScopeKind::Class || VerifyClassDefines(Declaration.Name);
+	}
 
-			const FClassDefinitions& Found = *Context.Execute(ClassDefinitionsQuery, Project, Qualified, Declaration.Name, GetSuperTypeContextVersion(TQueryHandle<FDesugaredPackage>())).Get();
-			if (Found.Kind == EClassDefinitionsKind::SuperType || Found.Kind == EClassDefinitionsKind::Member)
+	// The qualifier is a class or an interface: it has a definition of Name, its own or one it inherits
+	// (CClass::FindDefinitions, for no package). False if not handled.
+	bool VerifyClassDefines(const uLang::CUTF8String& Name)
+	{
+		if (IsBuiltIn(*Qualified.Get()))
+		{
+			// TODO: the definitions of a built-in class
+			return false;
+		}
+
+		const FClassDefinitions& Found = *Context.Execute(ClassDefinitionsQuery, Project, Qualified, Name, GetSuperTypeContextVersion(TQueryHandle<FDesugaredPackage>())).Get();
+		if (Found.Kind == EClassDefinitionsKind::SuperType || Found.Kind == EClassDefinitionsKind::Member)
+		{
+			return false;
+		}
+		if (Found.Definitions.IsEmpty())
+		{
+			// As CClass::GetName: the class of a parametric type is named with its parameters, `c(t)`
+			uLang::CUTF8String QualifiedName;
+			if (!(bQualifiedIsParametric ? GetClassName(Context, Project, Qualified, QualifiedName) : GetQualifiedName(QualifiedName)))
 			{
 				return false;
 			}
-			if (Found.Definitions.IsEmpty())
-			{
-				uLang::CUTF8String QualifiedName;
-				if (!GetQualifiedName(QualifiedName))
-				{
-					return false;
-				}
-				Report(uLang::CUTF8String("Qualifier on definition is invalid; the class `%s` doesn't define `%s`.", QualifiedName.AsCString(), Declaration.Name.AsCString()));
-			}
+			Report(uLang::CUTF8String("Qualifier on definition is invalid; the class `%s` doesn't define `%s`.", QualifiedName.AsCString(), Name.AsCString()));
 		}
+		return true;
+	}
+
+	// The name of the definition CreateExplicitParamDataDefinition makes of the parameter: of an explicit type parameter a
+	// generated one. False if not handled.
+	bool GetParamName(uLang::CUTF8String& OutName) const
+	{
+		const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Declaration.Scope.Get()->Function).Get();
+		const FFunctionParam* Param = !Signature.HasParams() ? nullptr : Signature.Params.FindByPredicate([this](const FFunctionParam& Candidate)
+		{
+			return Candidate.Node.Get() == Declaration.Node.Get();
+		});
+		if (Param == nullptr)
+		{
+			// TODO: a signature that is not handled, and a parameter of a parameter that is a function
+			return false;
+		}
+		OutName = Param->Name;
 		return true;
 	}
 };
 } // namespace
+
+// The type alias of the source that Qualifier names, the qualifier of a name defined in Scope: one name with no qualifier
+// and no context. Null if it names none.
+static TQueryHandle<FDefinition> GetQualifierAlias(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Qualifier)
+{
+	if (Qualifier.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return {};
+	}
+	const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier);
+	if (Name.Qualifier() || Name.Context())
+	{
+		// TODO: an alias written with a qualifier or a context
+		return {};
+	}
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope, Name);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+	{
+		return {};
+	}
+	const FDefinition& Found = *Lookup.Resolved.Definition.Get();
+	EDefinitionKind Kind = EDefinitionKind::Data;
+	if (!IsSourceMember(Found) || !GetDefinitionKind(Context, Found, Kind) || Kind != EDefinitionKind::TypeAlias)
+	{
+		return {};
+	}
+	return Lookup.Resolved.Definition;
+}
 
 FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDefinition>& Definition, FGlitchList* Glitches)
 {
@@ -575,9 +724,18 @@ FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQ
 	case EDeclarationKind::TypeAlias:
 		if (!GetDefinitionKind(Context, Declaration, DefinitionKind))
 		{
-			// TODO: a `union`, ErrSemantic_Unsupported of its qualifier too (RequireUnqualifiedIdentifier, LSA:22659), and a
-			// definition whose kind is not stated
+			// TODO: a definition whose kind is not stated
 			Result.Kind = EIdentifierLookupKind::Qualifier;
+		}
+		else if (DefinitionKind == EDefinitionKind::Union)
+		{
+			// As RequireUnqualifiedIdentifier of AnalyzeTypeDefinition (LSA:22652-22661), where the type is defined in a
+			// module or snippet, and then AnalyzeMacroCall_Union (LSA:7345), of a macro it makes a union of
+			if (Glitches != nullptr && IsModuleOrSnippet(ScopeData))
+			{
+				ReportGlitch(*Glitches, *Name, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, "Qualified identifiers are not yet supported");
+			}
+			bAnalyzed = GetUnionMacroCall(Context, Declaration) != nullptr;
 		}
 		else if (DefinitionKind == EDefinitionKind::TypeAlias)
 		{
@@ -596,18 +754,37 @@ FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQ
 		}
 		break;
 
-	case EDeclarationKind::Parameter:
-		// TODO: as CreateExplicitParamDataDefinition (LSA:9204-9209), of a parameter it makes a definition of: a class as
-		// the qualifier is to have a definition of the name, and one that names the function is a ring of its signature
 	case EDeclarationKind::TypeUnlessDefined:
 	case EDeclarationKind::TypeIfGenerators:
-		// TODO: a type alias or data, by what is in scope and by the package's upload version (AnalyzeDefinition)
-		Result.Kind = EIdentifierLookupKind::Qualifier;
+		if (GetAliasedExpression(Context, Declaration) != nullptr)
+		{
+			// As AnalyzeTypeAlias (LSA:22706), which AnalyzeDefinition comes to either way
+			bAnalyzed = true;
+		}
+		else
+		{
+			// TODO: data or an error, by what is in scope and by the package's upload version (AnalyzeDefinition)
+			Result.Kind = EIdentifierLookupKind::Qualifier;
+		}
+		break;
+
+	case EDeclarationKind::Parameter:
+		// As the type task of CreateExplicitParamDataDefinition (LSA:9203-9209), from the function's scope
+		if (Name->Context() || VerseInc::IsPlainIdentifier(Qualifier, ScopeData.Function.Get()->Name))
+		{
+			// TODO: a parameter with a context, and a qualifier that names the function, a ring of its signature
+			Result.Kind = EIdentifierLookupKind::Qualifier;
+		}
+		else
+		{
+			bAnalyzed = Result.bVerified = true;
+		}
 		break;
 
 	case EDeclarationKind::Import:
 	case EDeclarationKind::TypeVariable:
-		// AnalyzeImport and CreateImplicitParamTypeVariable analyze no qualifier
+	case EDeclarationKind::UnionVariant:
+		// AnalyzeImport, CreateImplicitParamTypeVariable and AnalyzeMacroCall_Union of a variant analyze no qualifier
 	case EDeclarationKind::NotADefinition:
 	case EDeclarationKind::NotDefinable:
 	case EDeclarationKind::Using:
@@ -645,11 +822,152 @@ FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQ
 		// TODO: what the lookup of the qualifier's name reports (AnalyzeIdentifier: 3506, 3588), and
 		// ErrSemantic_InvalidQualifier, "Qualifier does not refer to a scope.", of a type that is no nominal type. The
 		// checks of a use of each of its names are DefinitionUseValidationQuery's.
+		// `(local:)` names no definition
 		Analyzed = AnalyzeQualifier(Context, Scope, Qualifier, &LookupName, Glitches);
-		Result.bNamesLookedUp = true;
+		Result.bNamesLookedUp = !IsLocalQualifier(Context, Scope, Qualifier);
+		if (Analyzed.Kind == EIdentifierLookupKind::Qualifier)
+		{
+			Result.Alias = GetQualifierAlias(Context, Scope, Qualifier);
+		}
 	}
 	Result.Kind = Analyzed.Kind;
 	Result.Qualifier = Analyzed.Qualifier;
+	return Result;
+}
+
+enum class EQualifierAliasRing : uint8
+{
+	None,
+
+	// The type of the alias names a function the definition is in the class of
+	Closes,
+
+	// It leads to such a function through another definition
+	NotHandled,
+};
+
+// The functions whose class Scope is in
+static TArray<TQueryHandle<FDefinition>> GetEnclosingClassFunctions(const TQueryHandle<FScope>& Scope)
+{
+	TArray<TQueryHandle<FDefinition>> Functions;
+	for (TQueryHandle<FScope> Step = Scope; !Step.Identity.IsZero(); Step = Step.Get()->Parent)
+	{
+		const TQueryHandle<FDefinition>& Type = Step.Get()->Type;
+		if (Step.Get()->Kind == EScopeKind::Class && !Type.Identity.IsZero() && Type.Get()->Kind == EDeclarationKind::Function)
+		{
+			Functions.Add(Type);
+		}
+	}
+	return Functions;
+}
+
+// Whether the type of Alias, the alias the qualifier of a name defined in the class of each of Functions names, takes the
+// signature of one of them: the legacy compiler makes that class for the signature, and finds the type of the alias in
+// progress at the qualifier (the TypeAlias case of AnalyzeIdentifier). By the names alone, with no type asked for.
+static EQualifierAliasRing GetQualifierAliasRing(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, TConstArrayView<TQueryHandle<FDefinition>> Functions, const TQueryHandle<FDefinition>& Alias)
+{
+	TArray<TQueryHandle<FDefinition>> Reached;
+	Reached.Add(Alias);
+	for (int32 Index = 0; Index < Reached.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition> From = Reached[Index];
+		for (const TQueryHandle<FDefinition>& Reference : Context.Execute(TypeDependenciesQuery, Project, From).Get()->References)
+		{
+			if (Functions.Contains(Reference))
+			{
+				// TODO: through another definition, where which use the legacy compiler finds a type in progress at is by
+				// its order of work
+				return Index == 0 ? EQualifierAliasRing::Closes : EQualifierAliasRing::NotHandled;
+			}
+			Reached.AddUnique(Reference);
+		}
+	}
+	return EQualifierAliasRing::None;
+}
+
+FDefinitionQualifier AnalyzeDefinitionQualifierOfTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList* Glitches)
+{
+	FDefinitionQualifier Result = AnalyzeDefinitionQualifier(Context, Definition, Glitches);
+	if (Result.Alias.IsNullOrEmpty())
+	{
+		return Result;
+	}
+
+	const TArray<TQueryHandle<FDefinition>> Functions = GetEnclosingClassFunctions(Result.Scope);
+	switch (GetQualifierAliasRing(Context, Project, Functions, Result.Alias))
+	{
+	case EQualifierAliasRing::None:
+		break;
+	case EQualifierAliasRing::Closes:
+		// The qualifier is an error
+		Result.Kind = EIdentifierLookupKind::Scope;
+		if (Glitches != nullptr)
+		{
+			ReportGlitch(*Glitches, *Result.Node, EDiagnostic::ErrSemantic_Unimplemented,
+				uLang::CUTF8String("The type of type alias `%s` depends on itself.", Result.Alias.Get()->Name.AsCString()));
+		}
+		return Result;
+	case EQualifierAliasRing::NotHandled:
+		return Result;
+	}
+
+	const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Project, Result.Alias).Get();
+	if (Declared.Kind != ETypeExpressionKind::IsType)
+	{
+		// TODO: an alias whose type is not handled (DeclaredTypeQuery)
+		return Result;
+	}
+
+	// As GetNormalType().AsNominalType() of the type the identifier is (LSA:20961-20971)
+	const TQueryHandle<FType> NormalType = GetNormalType(Declared.PositiveType);
+	const ETypeKind Kind = NormalType.Get()->Kind;
+	TQueryHandle<FDefinition> Nominal;
+	if (Kind == ETypeKind::Module || Kind == ETypeKind::Variable)
+	{
+		// TODO: an alias of a module or of a type variable, which no alias of the source names
+		return Result;
+	}
+	if (Kind == ETypeKind::Class || Kind == ETypeKind::Union)
+	{
+		const FClassType* Class = NormalType.Get()->As<FClassType>();
+		const FUnionType* Union = NormalType.Get()->As<FUnionType>();
+		Nominal = Class != nullptr ? Class->Definition.Declaration : Union->Definition.Declaration;
+		if (Nominal.IsNullOrEmpty() || Nominal.Get()->Kind == EDeclarationKind::Function
+			|| !(Class != nullptr ? Class->TypeVariableSubstitutions : Union->TypeVariableSubstitutions).IsEmpty())
+		{
+			// TODO: a built-in class, and the class of a function, with type variables or none, which is a nominal type no
+			// definition names
+			return Result;
+		}
+		for (const TQueryHandle<FDefinition>& Function : Functions)
+		{
+			if (Class != nullptr && InheritsFrom(Context, Project, Nominal, Function) != ESubtype::No)
+			{
+				// TODO: a class that inherits from the class the definition is in: whether the legacy compiler finds the
+				// type of the alias in progress at the qualifier is by its order of work
+				return Result;
+			}
+		}
+	}
+	else if (Kind == ETypeKind::Enumeration)
+	{
+		Nominal = static_cast<const FDefinitionType&>(*NormalType.Get()).Definition.Declaration;
+		if (Nominal.IsNullOrEmpty())
+		{
+			return Result;
+		}
+	}
+
+	Result.Kind = EIdentifierLookupKind::Scope;
+	if (!Nominal.IsNullOrEmpty())
+	{
+		Result.Qualifier = FQualifier::NominalType(Nominal);
+	}
+	else if (Glitches != nullptr)
+	{
+		// A type that is no nominal type, the unknown type of an alias that is an error among them
+		ReportGlitch(*Glitches, *Result.Node, EDiagnostic::ErrSemantic_InvalidQualifier, "Qualifier does not refer to a scope.");
+	}
 	return Result;
 }
 
@@ -660,7 +978,7 @@ void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionV
 	FDefinitionValidation Result;
 	FGlitchList Glitches;
 
-	const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifier(Context, Definition, &Glitches);
+	const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifierOfTypes(Context, Project, Definition, &Glitches);
 	if (Analyzed.Kind != EIdentifierLookupKind::Scope)
 	{
 		Result.bNotHandled = true;

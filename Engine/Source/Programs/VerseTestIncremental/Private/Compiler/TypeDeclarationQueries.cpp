@@ -5,11 +5,18 @@
 
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuildQueries.h"
+#include "Compiler/BuiltInQueries.h"
+#include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
+#include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
+#include "Compiler/SeveralDefinitionsAnalysis.h"
+#include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypeQueries.h"
+#include "Compiler/TypeScopeQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/BinarySearch.h"
@@ -32,7 +39,20 @@
 // 7 - a type alias whose value is a definition is not handled from the upload version that makes it an error
 // 8 - a type alias has the handle of the type expression of its value, and reports a value that is no type
 // 9 - a type alias of a value that is no type is an alias of the unknown type
-static constexpr uint32 GDeclaredTypeQueryVersion = 9;
+// 10 - a union
+// 11 - a `castable_subtype` family or `generator` call in a module or snippet is a type alias
+// 12 - a union is of UnionTypeQuery
+// 13 - a type alias of a function in type position is reported, and is of the function's parameters and of what it returns
+// 14 - the definition of a scoped access level is a class
+static constexpr uint32 GDeclaredTypeQueryVersion = 14;
+
+// Of GetDefinitionKind and the functions that say which macro makes a definition
+// 1 - initial version
+// 2 - a union and a variant of one have their kind
+// 3 - the union macro that is the body of a function with no return type
+// 4 - `var F()` with a return type is a function
+// 5 - the names of the operators
+static constexpr uint32 GTypeDeclarationWordsVersion = 5;
 
 // 1 - initial version
 // 2 - names are looked up from the scope each definition is written in
@@ -44,7 +64,30 @@ static constexpr uint32 GDeclaredTypeQueryVersion = 9;
 // 8 - a data definition of a module is one of the definitions: the names of its value domain
 // 9 - the class of a parametric type is followed, the value domains and signatures of its members; outputs the uses that
 //     close a ring, by the order of the source, and the rings through such a class
-static constexpr uint32 GTypeDependenciesQueryVersion = 9;
+// 10 - a `castable_subtype` family or `generator` call that is a type alias has the references of one
+// 11 - the union of a parametric type is followed, the value domains of its variants
+// 12 - the body of a function with no return type that is no class is followed: the function's signature reads it
+// 13 - a constructor function names what the name of the archetype its body is names
+// 14 - a name that means several definitions names those whose type is read to know what it means, and the one it means
+// 15 - a definition written in a type of a module's definition is named by that definition
+// 16 - the functions whose class or union is in the ring of the class or union of a parametric type, the super types of
+//      the classes followed too
+// 17 - a name that means a variant of a union names what the value domains of the union's variants name
+// 18 - of the functions whose class or union is in the ring of that of a parametric type, those in it with no signature
+//      of a method followed
+// 19 - the functions whose class or union is in the ring of that of a parametric type are those of a ring with no data
+// 20 - the order the legacy compiler comes to the two functions of a ring of bodies, where it is known
+// 21 - the functions whose classes are super types of each other, and no order of the functions of a ring
+// 22 - a name that means several functions names each of them
+// 23 - the signature of `var F()` is followed as any function's
+// 24 - a super type that is a call of a name that means several functions is of those the count of its arguments leaves
+// 25 - arithmetic names the functions with the operator's name
+// 26 - a constructor function whose body is the archetype of a call, `c(int){..}`, names what the call does
+// 27 - the functions whose class or super types a definition leads to and that lead back to it
+static constexpr uint32 GTypeDependenciesQueryVersion = 27;
+
+// 1 - initial version
+static constexpr uint32 GMemberTypeReadsQueryVersion = 1;
 
 // What ProjectTypeDependenciesQuery makes a handle for
 struct FTypeDependenciesKey
@@ -74,13 +117,12 @@ struct FTypeDeclarationWords
 	// `union`
 	uLang::CUTF8String UnionMacro;
 
-	// The upload version from which a definition as the value of a type alias is an error
-	uint32 NoDefinitionAsAliasValueVersion = 0;
+	FOperatorNames Operators;
 
 	// The Verse version from which the fields of a struct must be public
 	uint32 StructFieldsMustBePublicVersion = 0;
 };
-NESS_REFLECT_STRUCT(, FTypeDeclarationWords, void, ClassMacros, EnumMacro, TypeMacro, ScopedMacro, ModuleMacro, UnionMacro, NoDefinitionAsAliasValueVersion, StructFieldsMustBePublicVersion);
+NESS_REFLECT_STRUCT(, FTypeDeclarationWords, void, ClassMacros, EnumMacro, TypeMacro, ScopedMacro, ModuleMacro, UnionMacro, Operators, StructFieldsMustBePublicVersion);
 
 // From the reserved symbols, the upload version tests (UploadedAtFNVersion.h) and the Verse versions (VerseVersion.h) of the
 // legacy compiler
@@ -98,9 +140,9 @@ static FTypeDeclarationWords MakeTypeDeclarationWords()
 	Words.ScopedMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Scoped));
 	Words.ModuleMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Module));
 	Words.UnionMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Union));
+	Words.Operators = MakeOperatorNames();
 
 	// DisallowDefinitionAsTypeAliasValue
-	Words.NoDefinitionAsAliasValueVersion = 4500;
 
 	Words.StructFieldsMustBePublicVersion = VerseLegacy::Verse::Version::StructFieldsMustBePublic;
 
@@ -109,26 +151,32 @@ static FTypeDeclarationWords MakeTypeDeclarationWords()
 
 void AddTypeDeclarationWords(FQueryRegistration& Registration)
 {
-	Registration.AddData(MakeTypeDeclarationWords());
+	Registration.AddVersion(GTypeDeclarationWordsVersion)
+		.AddData(MakeTypeDeclarationWords());
 }
 
 static void RegisterTypeDeclarationQueries(IQuerySession& Session)
 {
-	Session.RegisterQuery(&DeclaredTypeQuery, "DeclaredTypeQuery")
-		.AddVersion(GDeclaredTypeQueryVersion)
-		.AddData(MakeTypeDeclarationWords());
-	AddIdentifierLookup(Session.RegisterQuery(&ProjectTypeDependenciesQuery, "ProjectTypeDependenciesQuery")
-			.AddVersion(GTypeDependenciesQueryVersion));
+	AddTypeDeclarationWords(Session.RegisterQuery(&DeclaredTypeQuery, "DeclaredTypeQuery")
+		.AddVersion(GDeclaredTypeQueryVersion));
+	FQueryRegistration& ProjectTypeDependencies = Session.RegisterQuery(&ProjectTypeDependenciesQuery, "ProjectTypeDependenciesQuery")
+		.AddVersion(GTypeDependenciesQueryVersion);
+	AddIdentifierLookup(ProjectTypeDependencies);
+	AddFunctionSignatureAnalysis(ProjectTypeDependencies);
 	Session.RegisterQuery(&TypeDependenciesQuery, "TypeDependenciesQuery")
 		.AddVersion(GTypeDependenciesQueryVersion);
+	AddIdentifierLookup(Session.RegisterQuery(&MemberTypeReadsQuery, "MemberTypeReadsQuery")
+		.AddVersion(GMemberTypeReadsQueryVersion));
 }
 static const FQueryRegistrar GTypeDeclarationQueriesRegistrar(&RegisterTypeDeclarationQueries);
 
 bool DefinesNoType(EDeclarationKind Kind)
 {
 	// TODO: a parametric type `c(t:type) := class{}` is a function (AnalyzeFunctionDefinition)
-	// An enumerator is a value: ErrSemantic_ExpectedType (GetTypeTypes of a CExprEnumLiteral)
-	return Kind == EDeclarationKind::Data || Kind == EDeclarationKind::Function || Kind == EDeclarationKind::Import || Kind == EDeclarationKind::Enumerator;
+	// An enumerator and a variant of a union are values: ErrSemantic_ExpectedType (GetTypeTypes of a CExprEnumLiteral and of a
+	// CExprUnionLiteral)
+	return Kind == EDeclarationKind::Data || Kind == EDeclarationKind::Function || Kind == EDeclarationKind::Import || Kind == EDeclarationKind::Enumerator
+		|| Kind == EDeclarationKind::UnionVariant;
 }
 
 // The value of a declaration that defines a type, null if it defines none or is not handled
@@ -138,10 +186,19 @@ static const VerseInc::CExpressionBase* GetTypeDefinitionValue(const FDefinition
 	{
 		return nullptr;
 	}
-	if (Declaration.Kind != EDeclarationKind::TypeDefinition && Declaration.Kind != EDeclarationKind::TypeAlias)
+	if (Declaration.Kind == EDeclarationKind::TypeUnlessDefined || Declaration.Kind == EDeclarationKind::TypeIfGenerators)
 	{
-		// TODO: a `castable_subtype` family or `generator` call with no value domain is a type alias too
-		// (TypeUnlessDefined, TypeIfGenerators: the IsBuiltIn and EnableGenerators tests of AnalyzeDefinition).
+		// A `castable_subtype` family or `generator` call. In a module or snippet it is a type alias whichever way
+		// AnalyzeDefinition takes it, by its IsBuiltIn and EnableGenerators tests: AnalyzeTypeDefinition, which goes on to
+		// AnalyzeTypeAlias, or AnalyzeTypeAlias as a definition with no value domain (LSA:21314-21381, 22612-22682).
+		if (!IsModuleOrSnippet(*Declaration.Scope.Get()))
+		{
+			// TODO: in a class it is an error or data, by those tests
+			return nullptr;
+		}
+	}
+	else if (Declaration.Kind != EDeclarationKind::TypeDefinition && Declaration.Kind != EDeclarationKind::TypeAlias)
+	{
 		// A `module{..}` definition is found by a lookup as its module, and not as a declaration.
 		return nullptr;
 	}
@@ -196,8 +253,27 @@ static bool GetDefinitionKind(const FDefinition& Declaration, const FTypeDeclara
 		OutKind = EDefinitionKind::Enumerator;
 		return true;
 	}
+	if (Declaration.Kind == EDeclarationKind::UnionVariant)
+	{
+		// As CreateVariant (LSA:7176)
+		OutKind = EDefinitionKind::UnionVariant;
+		return true;
+	}
+
+	if (IsGeneratedLocal(Declaration))
+	{
+		// As CreateDataDefinition of a generated symbol (AnalyzeDataDefinition, LSA:21659; AnalyzeFilterExpressionAst, LSA:18876)
+		OutKind = EDefinitionKind::Data;
+		return true;
+	}
 
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
+	if (Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::MacroCall && Declaration.Kind == EDeclarationKind::Data)
+	{
+		// As CreateDataDefinition of the value of a `case` (AnalyzeMacroCall_Case, LSA:18043)
+		OutKind = EDefinitionKind::Data;
+		return true;
+	}
 	if (Node == nullptr || Node->GetNodeType() != VerseInc::EAstNodeType::Definition)
 	{
 		return false;
@@ -207,9 +283,10 @@ static bool GetDefinitionKind(const FDefinition& Declaration, const FTypeDeclara
 
 	if (Declaration.Kind == EDeclarationKind::Function)
 	{
-		// TODO: `var F()` and a live function are errors (AnalyzeFunctionDefinition)
+		// `var F()` is an error, and a function all the same (AnalyzeFunctionDefinition)
+		// TODO: `var F()` with no return type, and a live function
 		OutKind = EDefinitionKind::Function;
-		return !Declaration.bVar && !Declaration.bLive;
+		return !Declaration.bLive && (!Declaration.bVar || Definition.ValueDomain());
 	}
 	if (Declaration.Kind == EDeclarationKind::Data)
 	{
@@ -245,11 +322,10 @@ static bool GetDefinitionKind(const FDefinition& Declaration, const FTypeDeclara
 	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
 	if (MacroCall == nullptr || VerseInc::IsPlainIdentifier(*MacroCall->Name(), Words.TypeMacro))
 	{
-		if (Definition.Value() && Definition.Value()->GetNodeType() == VerseInc::EAstNodeType::Definition
-			&& GetUploadedAtFNVersion(*Declaration.Scope.Get()) >= Words.NoDefinitionAsAliasValueVersion)
+		if (IsDefinitionAsTypeAliasValue(Declaration, GetUploadedAtFNVersion(*Declaration.Scope.Get())))
 		{
-			// TODO: ErrSemantic_Unsupported, "The value of a type alias can't be a definition.", as `s := r := struct{}`
-			// (AnalyzeTypeAlias), which makes no definition: a lookup finds the member, the legacy compiler nothing
+			// ErrSemantic_Unsupported, "The value of a type alias can't be a definition.", as `s := r := struct{}`
+			// (AnalyzeTypeAlias), which makes no definition: DefinitionNameQuery reports it, and a module has no member of it
 			return false;
 		}
 
@@ -286,13 +362,26 @@ static bool GetDefinitionKind(const FDefinition& Declaration, const FTypeDeclara
 		return true;
 	}
 
-	// TODO: `union`, which is a definition only with verse.EnableUnions (AnalyzeMacroCall_Union)
+	if (VerseInc::IsPlainIdentifier(*MacroCall->Name(), Words.UnionMacro))
+	{
+		// Only where the build has unions, which the caller says
+		// TODO: an error and no union where the macro is not of one clause (AnalyzeMacroCall_Union, LSA:7084-7087): a lookup
+		// finds the member, the legacy compiler nothing
+		OutKind = EDefinitionKind::Union;
+		return true;
+	}
 	return false;
 }
 
 bool GetDefinitionKind(IQueryContext& Context, const FDefinition& Definition, EDefinitionKind& OutKind)
 {
-	return GetDefinitionKind(Definition, *Context.GetQueryData<FTypeDeclarationWords>(), OutKind);
+	if (!GetDefinitionKind(Definition, *Context.GetQueryData<FTypeDeclarationWords>(), OutKind))
+	{
+		return false;
+	}
+
+	// `union` is the word of a macro only where the build has unions (AnalyzeIdentifier, LSA:14726)
+	return OutKind != EDefinitionKind::Union || Context.Execute(BuildSettingsQuery).Get()->bEnableUnions;
 }
 
 // The `class`, `struct` or `interface` macro that is the value of Declaration, a definition of a module or snippet, or the body
@@ -405,6 +494,67 @@ const VerseInc::CExprMacroCall* GetEnumMacroCall(IQueryContext& Context, const F
 	return GetEnumMacroCall(Definition, *Context.GetQueryData<FTypeDeclarationWords>());
 }
 
+// The `scoped` macro that is the value of Declaration, null if AnalyzeMacroCall_Scoped makes no class of it
+static const VerseInc::CExprMacroCall* GetScopedMacroCall(const FDefinition& Declaration, const FTypeDeclarationWords& Words)
+{
+	EDefinitionKind Kind = EDefinitionKind::Data;
+	if (GetTypeDefinitionValue(Declaration) == nullptr || !GetDefinitionKind(Declaration, Words, Kind) || Kind != EDefinitionKind::Class)
+	{
+		return nullptr;
+	}
+	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
+	return VerseInc::IsPlainIdentifier(*MacroCall->Name(), Words.ScopedMacro) && VerseInc::ValidateMacroForm(*MacroCall, VerseInc::ESimpleMacroForm::m1)
+		&& MacroCall->Clauses()[0].Exprs().Num() > 0 ? MacroCall : nullptr;
+}
+
+const VerseInc::CExprMacroCall* GetScopedMacroCall(IQueryContext& Context, const FDefinition& Definition)
+{
+	// As AnalyzeTypeDefinition, which refuses a type outside a module or snippet (LSA:22394-22400)
+	if (!IsSourceMember(Definition) || Definition.Kind != EDeclarationKind::TypeDefinition || !IsModuleOrSnippet(*Definition.Scope.Get()))
+	{
+		return nullptr;
+	}
+	return GetScopedMacroCall(Definition, *Context.GetQueryData<FTypeDeclarationWords>());
+}
+
+const VerseInc::CExprMacroCall* GetUnionMacroCall(IQueryContext& Context, const FDefinition& Definition)
+{
+	// As AnalyzeTypeDefinition and AnalyzeMacroCall_Union, which refuse one outside a module or snippet (LSA:22394-22400,
+	// 7106-7110), but the body of a function of a module or snippet that has no return type: a parametric type (LSA:7096-7105)
+	if (!IsSourceMember(Definition) || !IsModuleOrSnippet(*Definition.Scope.Get()))
+	{
+		return nullptr;
+	}
+
+	const VerseInc::CExprMacroCall* MacroCall = nullptr;
+	if (Definition.Kind == EDeclarationKind::Function)
+	{
+		// The body of a function with no return type is analyzed as the value of a definition (LSA:10193-10196)
+		const VerseInc::CExpressionBase* Node = Definition.Node.Get();
+		check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
+		const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Node);
+		if (Definition.bVar || Definition.bLive || DefinitionNode.ValueDomain() || !DefinitionNode.Value() || DefinitionNode.Value()->GetNodeType() != VerseInc::EAstNodeType::MacroCall)
+		{
+			return nullptr;
+		}
+		MacroCall = static_cast<const VerseInc::CExprMacroCall*>(DefinitionNode.Value().Get());
+		if (GetDefinitionMacro(Context, *MacroCall) != EDefinitionMacro::Union)
+		{
+			return nullptr;
+		}
+	}
+	else
+	{
+		EDefinitionKind Kind = EDefinitionKind::Data;
+		if (Definition.Kind != EDeclarationKind::TypeDefinition || GetTypeDefinitionValue(Definition) == nullptr || !GetDefinitionKind(Context, Definition, Kind) || Kind != EDefinitionKind::Union)
+		{
+			return nullptr;
+		}
+		MacroCall = GetTypeMacroCall(Definition);
+	}
+	return VerseInc::ValidateMacroForm(*MacroCall, VerseInc::ESimpleMacroForm::m1) ? MacroCall : nullptr;
+}
+
 // The expression a type alias names, null if Declaration is not a type alias DeclaredTypeQuery handles
 static const VerseInc::CExpressionBase* GetAliasedExpression(const FDefinition& Declaration, const FTypeDeclarationWords& Words)
 {
@@ -430,7 +580,6 @@ void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutH
 	EDefinitionKind Kind = EDefinitionKind::Data;
 	if (Value == nullptr || !GetDefinitionKind(Declaration, Words, Kind))
 	{
-		// TODO: `union`, only with verse.EnableUnions (AnalyzeMacroCall_Union)
 		OutHandle.Finalize(MoveTemp(Result));
 		return;
 	}
@@ -441,14 +590,14 @@ void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutH
 	if (Kind == EDefinitionKind::Class)
 	{
 		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
-		if (GetClassMacroCall(Declaration, Words, ClassKind) == nullptr)
+		if (GetClassMacroCall(Declaration, Words, ClassKind) == nullptr && GetScopedMacroCall(Declaration, Words) == nullptr)
 		{
-			// TODO: `scoped`, a class (CreateNewScopedAttributeClass). Of a macro of the wrong form AnalyzeMacroCall_Class makes
-			// no class.
+			// Of a macro of the wrong form AnalyzeMacroCall_Class and AnalyzeMacroCall_Scoped make no class
 			OutHandle.Finalize(MoveTemp(Result));
 			return;
 		}
-		// As CScope::CreateClass in AnalyzeMacroCall_Class, which makes the class and its negative class, and CClass::GetTypeType
+		// As CScope::CreateClass in AnalyzeMacroCall_Class, which makes the class and its negative class, and CClass::GetTypeType.
+		// A scoped access level is a class too (CreateNewScopedAttributeClass, LSA:8238-8244).
 		Result.Kind = ETypeExpressionKind::IsType;
 		Result.NegativeType = Context.Execute(ClassTypeQuery, TypeDefinition, true, FTypeVariableSubstitutionList());
 		Result.PositiveType = Context.Execute(ClassTypeQuery, TypeDefinition, false, FTypeVariableSubstitutionList());
@@ -466,6 +615,20 @@ void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutH
 		Result.PositiveType = Context.Execute(DefinitionTypeQuery, ETypeKind::Enumeration, TypeDefinition);
 		Result.NegativeType = Result.PositiveType;
 	}
+	else if (Kind == EDefinitionKind::Union)
+	{
+		if (GetUnionMacroCall(Context, Declaration) == nullptr)
+		{
+			// AnalyzeMacroCall_Union makes no union
+			OutHandle.Finalize(MoveTemp(Result));
+			return;
+		}
+		// As CScope::CreateUnion in AnalyzeMacroCall_Union, and the Union case of AnalyzeIdentifier (LSA:13810-13818): the
+		// union, twice
+		Result.Kind = ETypeExpressionKind::IsType;
+		Result.PositiveType = Context.Execute(UnionTypeQuery, TypeDefinition, false, FTypeVariableSubstitutionList());
+		Result.NegativeType = Result.PositiveType;
+	}
 	else if (Kind == EDefinitionKind::TypeAlias)
 	{
 		// As the Deferred_Type task of AnalyzeTypeAlias
@@ -479,7 +642,12 @@ void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutH
 			Result.NegativeType = Context.Execute(AliasTypeQuery, TypeDefinition, Context.Execute(GlobalTypeQuery, ETypeKind::Unknown));
 			Result.PositiveType = Result.NegativeType;
 		}
-		if (AliasedType.Kind == ETypeExpressionKind::IsType)
+		if (AliasedType.Kind == ETypeExpressionKind::IsFunction)
+		{
+			// As GetTypeTypes of a function: reported, and the alias is of the type of its parameters and of what it returns
+			ReportExpectedType(Glitches, *Value, AliasedType);
+		}
+		if (AliasedType.Kind == ETypeExpressionKind::IsType || AliasedType.Kind == ETypeExpressionKind::IsFunction)
 		{
 			// As CTypeAlias::InitType: one alias type if the two types are one, as the same arguments give the same handle
 			Result.Kind = ETypeExpressionKind::IsType;
@@ -493,7 +661,8 @@ void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutH
 
 bool HasTypeDependencies(EDeclarationKind Kind)
 {
-	return Kind == EDeclarationKind::Function || Kind == EDeclarationKind::TypeDefinition || Kind == EDeclarationKind::TypeAlias || Kind == EDeclarationKind::Data;
+	return Kind == EDeclarationKind::Function || Kind == EDeclarationKind::TypeDefinition || Kind == EDeclarationKind::TypeAlias || Kind == EDeclarationKind::Data
+		|| Kind == EDeclarationKind::TypeUnlessDefined || Kind == EDeclarationKind::TypeIfGenerators;
 }
 
 namespace
@@ -519,6 +688,9 @@ struct FTypeNameWalk
 	const SAstNodeRef& Root;
 
 	TArray<FTypeName> Names;
+
+	// The definitions written in the types walked that are declarations of a module, each a use of what it defines
+	TArray<TQueryHandle<FDefinition>> Declarations;
 
 	// The names the expression being walked defines itself, which a lookup from the scope of the walk does not find: left out
 	TArray<uLang::CUTF8String> DefinedNames;
@@ -559,6 +731,10 @@ struct FTypeNameWalk
 	void AddDefinitionTypeNames(const VerseInc::CExprDefinition& Definition, const TQueryHandle<FScope>& Scope)
 	{
 		const VerseInc::CExpressionBase* Defined = Definition.Element().Get();
+		if (const VerseInc::CExprInvocation* FunctionInvocation = GetFunctionInvocation(Definition))
+		{
+			Defined = FunctionInvocation;
+		}
 		if (Defined != nullptr && Defined->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
 		{
 			const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(*Defined);
@@ -597,7 +773,8 @@ struct FTypeNameWalk
 			return;
 		}
 		const int32 NumDefinedNames = DefinedNames.Num();
-		if (const VerseInc::CExpressionBase* Arguments = static_cast<const VerseInc::CExprInvocation&>(*Definition.Element()).GetArgument().Get())
+		const VerseInc::CExprInvocation* Invocation = GetFunctionInvocation(Definition);
+		if (const VerseInc::CExpressionBase* Arguments = Invocation != nullptr ? Invocation->GetArgument().Get() : nullptr)
 		{
 			AddDefinedNames(*Arguments);
 		}
@@ -608,10 +785,12 @@ struct FTypeNameWalk
 	// Of ClassMacro, the class that is the body of a function with no return type: the names of the value domains and
 	// signatures of its members, which the legacy compiler analyzes where the function is first used (AnalyzeClass,
 	// StrongConnectFunctionVertex). From the function's scope, and not the class's: what a class has of a name is by its super
-	// types, which are types. A name that means a definition of a module means it from either.
+	// types, which are types. A name that means a definition of a module means it from either. Without bSignatures the
+	// signatures of the methods are left out: the legacy compiler analyzes one with the method as the function of its context,
+	// and a call there does not put the class's function in the ring of the callee (Instantiate).
 	// TODO: the super types of the class, whose task the legacy compiler runs where the function is used after that (Instantiate)
 	// TODO: one finder with MayBeUsedInBody of FunctionSignatureQueries.cpp, which follows the names of the same body
-	void AddClassTypeNames(const VerseInc::CExprMacroCall& ClassMacro, const TQueryHandle<FScope>& FunctionScope)
+	void AddClassTypeNames(const VerseInc::CExprMacroCall& ClassMacro, const TQueryHandle<FScope>& FunctionScope, bool bSignatures)
 	{
 		TGuardValue<bool> InClassGuard(bInClassOfFunction, true);
 		for (const uLang::TSRef<VerseInc::CExpressionBase>& Member : ClassMacro.Clauses()[ClassMacro.Clauses().Num() - 1].Exprs())
@@ -621,13 +800,29 @@ struct FTypeNameWalk
 				continue;
 			}
 			const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*Member);
-			if (Definition.Element() && Definition.Element()->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation)
+			if (GetFunctionInvocation(Definition) != nullptr)
 			{
-				AddFunctionTypeNames(Definition, FunctionScope);
+				if (bSignatures)
+				{
+					AddFunctionTypeNames(Definition, FunctionScope);
+				}
 			}
 			else
 			{
 				AddDefinitionTypeNames(Definition, FunctionScope);
+			}
+		}
+	}
+
+	// The names of the value domains of the variants of the union that is the body of a function with no return type, which
+	// its body's task analyzes in the union's scope (the Deferred_Type task of AnalyzeMacroCall_Union, run where it is made)
+	void AddUnionTypeNames(const VerseInc::CExprMacroCall& UnionMacro, const TQueryHandle<FScope>& UnionScope)
+	{
+		for (const uLang::TSRef<VerseInc::CExpressionBase>& Member : UnionMacro.Clauses()[0].Exprs())
+		{
+			if (Member->GetNodeType() == VerseInc::EAstNodeType::Definition && static_cast<const VerseInc::CExprDefinition&>(*Member).ValueDomain())
+			{
+				AddTypeNames(*static_cast<const VerseInc::CExprDefinition&>(*Member).ValueDomain(), UnionScope);
 			}
 		}
 	}
@@ -639,7 +834,15 @@ struct FTypeNameWalk
 	{
 		if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition)
 		{
-			AddDefinitionTypeNames(static_cast<const VerseInc::CExprDefinition&>(Node), Scope);
+			const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(Node);
+			AddDefinitionTypeNames(Definition, Scope);
+
+			// A definition written in a type of a module or snippet is a member of it, and the type may be the one it defines
+			const SAstNodeRef DefinitionNode = MakeAstNodeRef(Root, Definition);
+			if (!bInClassOfFunction && IsModuleOrSnippet(*Scope.Get()) && IsDeclarationInType(Context, Scope, DefinitionNode))
+			{
+				Declarations.AddUnique(Context.Execute(DefinitionQuery, DefinitionNode, TLazyQueryHandle<FScope>(Scope), EDefinitionSite::Member));
+			}
 			return;
 		}
 		if (Node.GetNodeType() == VerseInc::EAstNodeType::MacroCall && VerseInc::IsPlainIdentifier(*static_cast<const VerseInc::CExprMacroCall&>(Node).Name(), Words.TypeMacro))
@@ -675,17 +878,186 @@ struct FTypeNameWalk
 			{
 				Names.Add(FTypeName{Scope, Name, &Identifier});
 			}
-			else if (!DefinedNames.Contains(Name) && !Names.ContainsByPredicate([&Scope, &Name](const FTypeName& TypeName) { return TypeName.Identifier == nullptr && TypeName.Scope == Scope && TypeName.Name == Name; }))
+			else if (!DefinedNames.Contains(Name))
 			{
-				Names.Add(FTypeName{Scope, Name});
+				AddPlainName(Name, Scope);
 			}
+		}
+		// Arithmetic is a call of the functions with the operator's name: the analysis of a type reads their signatures to
+		// know whether it is a value (IsValueInTypePosition)
+		if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_BinaryArithmetic)
+		{
+			AddPlainName(Words.Operators.Arithmetic[static_cast<int32>(static_cast<const VerseInc::CExprBinaryArithmetic&>(Node).Op())], Scope);
+		}
+		else if (Node.GetNodeType() == VerseInc::EAstNodeType::Invoke_UnaryArithmetic)
+		{
+			AddPlainName(Words.Operators.Negate, Scope);
 		}
 		Node.VisitChildrenLambda([this, &Scope](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
 		{
 			AddTypeNames(Child, Scope);
 		});
 	}
+
+	void AddPlainName(const uLang::CUTF8String& Name, const TQueryHandle<FScope>& Scope)
+	{
+		if (!Names.ContainsByPredicate([&Scope, &Name](const FTypeName& TypeName) { return TypeName.Identifier == nullptr && TypeName.Scope == Scope && TypeName.Name == Name; }))
+		{
+			Names.Add(FTypeName{Scope, Name});
+		}
+	}
 };
+
+// What the names of Walk mean, resolved as AnalyzeTypeExpression resolves a name
+static TArray<TQueryHandle<FDefinition>> GetNamedDefinitions(IQueryContext& Context, const FTypeNameWalk& Walk)
+{
+	TArray<TQueryHandle<FDefinition>> Named;
+	for (const FTypeName& TypeName : Walk.Names)
+	{
+		const FIdentifierLookup Lookup = TypeName.Identifier != nullptr ? LookupIdentifier(Context, TypeName.Scope, *TypeName.Identifier, &LookupName) : LookupName(Context, TypeName.Scope, TypeName.Name);
+		if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Definition)
+		{
+			Named.AddUnique(Lookup.Resolved.Definition);
+		}
+		else if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::MoreThanOne)
+		{
+			// Of several definitions: those whose type is read to know what the name means, and the one it then means
+			TArray<EDefinitionKind> Kinds;
+			if (GetSeveralDefinitionKinds(Context, Lookup.Resolved.Definitions, Kinds))
+			{
+				for (const int32 Candidate : GetTypeNameCandidates(Kinds))
+				{
+					Named.AddUnique(Lookup.Resolved.Definitions[Candidate]);
+				}
+
+				// Of functions alone each: a call of the name reads the parameters of each to choose one (ResolveOverloads)
+				if (!Kinds.ContainsByPredicate([](EDefinitionKind Kind) { return Kind != EDefinitionKind::Function; }))
+				{
+					for (const TQueryHandle<FDefinition>& Function : Lookup.Resolved.Definitions)
+					{
+						Named.AddUnique(Function);
+					}
+				}
+			}
+		}
+	}
+	for (const TQueryHandle<FDefinition>& Declaration : Walk.Declarations)
+	{
+		Named.AddUnique(Declaration);
+	}
+	return Named;
+}
+
+// Whether Parameter, a parameter of a function as it is written, is a type parameter `t:type`: a name with no default
+// whose value domain is the name of a built-in alias of a type of types
+static bool IsPlainTypeParameter(IQueryContext& Context, const TQueryHandle<FScope>& FunctionScope, const VerseInc::CExpressionBase& Parameter)
+{
+	if (Parameter.GetNodeType() != VerseInc::EAstNodeType::Definition)
+	{
+		return false;
+	}
+	const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(Parameter);
+	if (!Definition.Element() || Definition.Element()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved || Definition.Value()
+		|| !Definition.ValueDomain() || Definition.ValueDomain()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& TypeName = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Definition.ValueDomain());
+	if (TypeName.Context() || TypeName.Qualifier())
+	{
+		return false;
+	}
+	const FIdentifierLookup Lookup = LookupName(Context, FunctionScope, uLang::CUTF8String(TypeName._Symbol.GetText()));
+	if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition || !IsBuiltIn(*Lookup.Resolved.Definition.Get()))
+	{
+		return false;
+	}
+	const FBuiltInDefinition& BuiltIn = *Lookup.Resolved.Definition.Get()->BuiltIn.Get();
+	return BuiltIn.Kind == EDefinitionKind::TypeAlias && !BuiltIn.AliasType.IsNullOrEmpty() && GetNormalType(BuiltIn.AliasType).Get()->Kind == ETypeKind::TypeType;
+}
+
+// Whether Call, a call where a type is written whose callee means several functions, may be of Function, one of them, by
+// the count of its arguments, as ResolveOverloads matches the type of the arguments with that of the parameters
+// (LSA:16165-16226): a tuple of as many elements as the function has parameters, but for those with a default; of one
+// parameter any argument, but for a type parameter, which no tuple is a value of; of none no argument.
+static bool MayBeCalleeByCount(IQueryContext& Context, const TQueryHandle<FDefinition>& Function, const VerseInc::CExprInvocation& Call)
+{
+	const FDefinition& Declaration = *Function.Get();
+	const VerseInc::CExpressionBase* Node = IsSourceMember(Declaration) ? Declaration.Node.Get() : nullptr;
+	const VerseInc::CExpressionBase* Definee = Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition
+		? static_cast<const VerseInc::CExprDefinition&>(*Node).Element().Get() : nullptr;
+	if (Definee == nullptr || Definee->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation || !Call.GetArgument()
+		|| !static_cast<const VerseInc::CExprInvocation&>(*Definee).GetArgument())
+	{
+		return true;
+	}
+	const TArray<const VerseInc::CExpressionBase*> Parameters = GetTupleTypeElements(static_cast<const VerseInc::CExprInvocation&>(*Definee));
+	const int32 NumArguments = GetTupleTypeElements(Call).Num();
+	const int32 NumParameters = Parameters.Num();
+	int32 NumRequired = 0;
+	for (const VerseInc::CExpressionBase* Parameter : Parameters)
+	{
+		NumRequired += Parameter->GetNodeType() == VerseInc::EAstNodeType::Definition && static_cast<const VerseInc::CExprDefinition&>(*Parameter).Value() ? 0 : 1;
+	}
+	if (NumParameters == 0)
+	{
+		return NumArguments == 0;
+	}
+	if (NumParameters == 1)
+	{
+		// One argument, or the tuple of them: no value of a type parameter is a tuple, of no element either
+		return NumArguments == 1 || (NumArguments == 0 && NumRequired == 0)
+			|| !IsPlainTypeParameter(Context, GetFunctionScope(Context, Declaration.Node, Declaration.Scope), *Parameters[0]);
+	}
+	if (NumArguments == 1)
+	{
+		// An argument where a type is written is a type, which is no tuple
+		return NumRequired <= 1;
+	}
+	return NumArguments >= NumRequired && NumArguments <= NumParameters;
+}
+
+// What Call, a super type of the class of a parametric type that is a call, is a call of: what its callee means, and of a
+// name that means several functions those the count of the arguments leaves. False where it leaves more than one.
+static bool GetBasesOfCall(IQueryContext& Context, const FTypeDeclarationWords& Words, const SAstNodeRef& Root, const TQueryHandle<FScope>& FunctionScope,
+	const VerseInc::CExprInvocation& Call, TArray<TQueryHandle<FDefinition>>& OutBases)
+{
+	// The function a super type is a call of, and not what its arguments name
+	FTypeNameWalk BaseWalk{Context, Words, Root};
+	BaseWalk.AddTypeNames(*Call.GetCallee(), FunctionScope);
+	TArray<TQueryHandle<FDefinition>> Named = GetNamedDefinitions(Context, BaseWalk);
+
+	// The name that is called: the first of the walk, before those of its qualifier and context
+	int32 NumLeft = 0;
+	if (Call.GetCallee()->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && BaseWalk.Names.Num() > 0
+		&& BaseWalk.Names[0].Name == uLang::CUTF8String(static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Call.GetCallee())._Symbol.GetText())
+		&& (BaseWalk.Names[0].Identifier == nullptr || BaseWalk.Names[0].Identifier == &static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Call.GetCallee())))
+	{
+		const FTypeName& TypeName = BaseWalk.Names[0];
+		const FIdentifierLookup Lookup = TypeName.Identifier != nullptr ? LookupIdentifier(Context, TypeName.Scope, *TypeName.Identifier, &LookupName) : LookupName(Context, TypeName.Scope, TypeName.Name);
+		TArray<EDefinitionKind> Kinds;
+		if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::MoreThanOne && GetSeveralDefinitionKinds(Context, Lookup.Resolved.Definitions, Kinds)
+			&& !Kinds.ContainsByPredicate([](EDefinitionKind Kind) { return Kind != EDefinitionKind::Function; }))
+		{
+			for (const TQueryHandle<FDefinition>& Function : Lookup.Resolved.Definitions)
+			{
+				if (MayBeCalleeByCount(Context, Function, Call))
+				{
+					++NumLeft;
+				}
+				else
+				{
+					Named.Remove(Function);
+				}
+			}
+		}
+	}
+	for (const TQueryHandle<FDefinition>& Base : Named)
+	{
+		OutBases.AddUnique(Base);
+	}
+	return NumLeft <= 1;
+}
 
 // The strongly connected components of what definitions name, by Tarjan's algorithm
 struct FRingSearch
@@ -822,6 +1194,171 @@ void AddSnippetsAsWritten(const FDesugaredModule& Module, TArray<TQueryHandle<FD
 }
 } // namespace
 
+// What a super type as it is written names, with no type made
+enum class ESuperTypeName : uint8
+{
+	NotHandled,
+	NoClass,
+	BuiltInClass,
+	Class,
+};
+
+// The class a super type written in Scope names, where it is a name or a call of a name: a class of a module, the function a
+// class is the body of, or what an alias of one names
+static ESuperTypeName GetSuperTypeName(IQueryContext& Context, const FTypeDeclarationWords& Words, const VerseInc::CExpressionBase& SuperType, TQueryHandle<FScope> Scope, TQueryHandle<FDefinition>& OutClass)
+{
+	const VerseInc::CExpressionBase* Expression = &SuperType;
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> Aliases;
+	for (;;)
+	{
+		const bool bCall = Expression->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation;
+		const VerseInc::CExpressionBase* Head = bCall ? static_cast<const VerseInc::CExprInvocation&>(*Expression).GetCallee().Get() : Expression;
+		if (Head == nullptr || Head->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			return ESuperTypeName::NotHandled;
+		}
+		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Head);
+		if (Identifier.Context() || Identifier.Qualifier())
+		{
+			return ESuperTypeName::NotHandled;
+		}
+		const FIdentifierLookup Lookup = LookupName(Context, Scope, uLang::CUTF8String(Identifier._Symbol.GetText()));
+		if (FoundNothing(Lookup))
+		{
+			return ESuperTypeName::NoClass;
+		}
+		if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+		{
+			return ESuperTypeName::NotHandled;
+		}
+		const TQueryHandle<FDefinition>& Named = Lookup.Resolved.Definition;
+		EDefinitionKind Kind = EDefinitionKind::Data;
+		if (!GetDefinitionKind(*Named.Get(), Words, Kind))
+		{
+			return ESuperTypeName::NotHandled;
+		}
+		if (IsBuiltIn(*Named.Get()))
+		{
+			return Kind == EDefinitionKind::Class ? ESuperTypeName::BuiltInClass : ESuperTypeName::NoClass;
+		}
+		switch (Kind)
+		{
+		case EDefinitionKind::Class:
+		case EDefinitionKind::Function:
+		{
+			EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+			if ((Kind == EDefinitionKind::Function) != bCall || GetClassMacroCall(Context, *Named.Get(), ClassKind) == nullptr)
+			{
+				return ESuperTypeName::NotHandled;
+			}
+			OutClass = Named;
+			return ClassKind == EClassDefinitionKind::Class ? ESuperTypeName::Class : ESuperTypeName::NoClass;
+		}
+		case EDefinitionKind::TypeAlias:
+		{
+			const VerseInc::CExpressionBase* Aliased = bCall || Aliases.Contains(Named) ? nullptr : GetAliasedExpression(*Named.Get(), Words);
+			if (Aliased == nullptr)
+			{
+				return ESuperTypeName::NotHandled;
+			}
+			Aliases.Add(Named);
+			Expression = Aliased;
+			Scope = Named.Get()->Scope;
+			break;
+		}
+		case EDefinitionKind::Enumeration:
+		case EDefinitionKind::Union:
+			return ESuperTypeName::NoClass;
+		case EDefinitionKind::Data:
+		case EDefinitionKind::Enumerator:
+		case EDefinitionKind::Module:
+		case EDefinitionKind::ModuleAlias:
+		case EDefinitionKind::TypeVariable:
+		case EDefinitionKind::UnionVariant:
+		default:
+			return ESuperTypeName::NotHandled;
+		}
+	}
+}
+
+bool HasBuiltInSuperClassByName(IQueryContext& Context, const TQueryHandle<FDefinition>& Class, bool& bOutBuiltInSuperClass)
+{
+	const FTypeDeclarationWords& Words = *Context.GetQueryData<FTypeDeclarationWords>();
+	bOutBuiltInSuperClass = false;
+
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<16>> Visited;
+	for (TQueryHandle<FDefinition> Current = Class; !Visited.Contains(Current);)
+	{
+		Visited.Add(Current);
+		const FDefinition& Declaration = *Current.Get();
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		const VerseInc::CExprMacroCall* ClassMacro = GetClassMacroCall(Context, Declaration, ClassKind);
+		if (ClassMacro == nullptr)
+		{
+			return false;
+		}
+		if (ClassKind != EClassDefinitionKind::Class || ClassMacro->Clauses().Num() < 2)
+		{
+			return true;
+		}
+
+		// The one super type that is a class. One that is no class is reported where the super types are made.
+		const TQueryHandle<FScope> Scope = Declaration.Kind == EDeclarationKind::Function ? GetFunctionScope(Context, Declaration.Node, Declaration.Scope) : Declaration.Scope;
+		TQueryHandle<FDefinition> SuperClass;
+		for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperType : ClassMacro->Clauses()[0].Exprs())
+		{
+			TQueryHandle<FDefinition> Named;
+			switch (GetSuperTypeName(Context, Words, *SuperType, Scope, Named))
+			{
+			case ESuperTypeName::NotHandled:
+				return false;
+			case ESuperTypeName::NoClass:
+				break;
+			case ESuperTypeName::BuiltInClass:
+				// Every built-in class is `attribute` or has it as its super class
+				bOutBuiltInSuperClass = true;
+				return true;
+			case ESuperTypeName::Class:
+				if (!SuperClass.Identity.IsZero())
+				{
+					return false;
+				}
+				SuperClass = Named;
+				break;
+			default:
+				return false;
+			}
+		}
+		if (SuperClass.Identity.IsZero())
+		{
+			return true;
+		}
+		Current = SuperClass;
+	}
+
+	// A class that inherits from itself, which is reported where the inheritance is made
+	return true;
+}
+
+bool IsVariantOfPlainUnion(const FDefinition& Definition)
+{
+	if (Definition.Kind != EDeclarationKind::UnionVariant || !IsSourceMember(Definition))
+	{
+		return false;
+	}
+	const FScope& UnionScope = *Definition.Scope.Get();
+	return UnionScope.Kind == EScopeKind::Union && UnionScope.Parent.Get()->Kind != EScopeKind::Function;
+}
+
+TArray<TQueryHandle<FDefinition>> GetUnionVariantReferences(IQueryContext& Context, const TQueryHandle<FDefinition>& Union)
+{
+	const VerseInc::CExprMacroCall* UnionMacro = GetUnionMacroCall(Context, *Union.Get());
+	check(UnionMacro != nullptr);
+	FTypeNameWalk Walk{Context, *Context.GetQueryData<FTypeDeclarationWords>(), Union.Get()->Node};
+	Walk.AddUnionTypeNames(*UnionMacro, Context.Execute(ScopeQuery, MakeUnionScopeKey(Union)));
+	return GetNamedDefinitions(Context, Walk);
+}
+
 void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProjectTypeDependencies> OutHandle, TQueryHandle<FDesugaredProject> Project)
 {
 	const FTypeDeclarationWords& Words = *Context.GetQueryData<FTypeDeclarationWords>();
@@ -842,34 +1379,57 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 	}
 	Algo::Sort(Definitions);
 
-	// What the names of a walk mean, resolved as AnalyzeTypeExpression resolves a name
-	const auto GetReferences = [&Context, &Definitions](const FTypeNameWalk& Walk)
+	// What the names of a walk mean
+	const auto GetReferencesOf = [&Context, &Definitions](const TArray<TQueryHandle<FDefinition>>& NamedDefinitions)
 	{
 		TArray<int32> References;
-		for (const FTypeName& TypeName : Walk.Names)
+		const auto AddReference = [&Definitions, &References](const TQueryHandle<FDefinition>& Named)
 		{
-			const FIdentifierLookup Lookup = TypeName.Identifier != nullptr ? LookupIdentifier(Context, TypeName.Scope, *TypeName.Identifier, &LookupName) : LookupName(Context, TypeName.Scope, TypeName.Name);
-			if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::Definition)
+			// A built-in definition or a module is none of Definitions
+			const int32 ReferenceIndex = Algo::BinarySearch(Definitions, Named);
+			if (ReferenceIndex != INDEX_NONE)
 			{
-				// A built-in definition or a module is none of Definitions
-				const int32 ReferenceIndex = Algo::BinarySearch(Definitions, Lookup.Resolved.Definition);
-				if (ReferenceIndex != INDEX_NONE)
+				References.AddUnique(ReferenceIndex);
+			}
+		};
+		for (const TQueryHandle<FDefinition>& Named : NamedDefinitions)
+		{
+			AddReference(Named);
+			if (IsVariantOfPlainUnion(*Named.Get()))
+			{
+				// A variant that is not called is the function that makes its union of a payload: what reads its type reads
+				// the value domain of the variant
+				for (const TQueryHandle<FDefinition>& Payload : GetUnionVariantReferences(Context, Named.Get()->Scope.Get()->Type))
 				{
-					References.AddUnique(ReferenceIndex);
+					AddReference(Payload);
 				}
 			}
 		}
 		References.Sort();
 		return References;
 	};
+	const auto GetReferences = [&Context, &GetReferencesOf](const FTypeNameWalk& Walk)
+	{
+		return GetReferencesOf(GetNamedDefinitions(Context, Walk));
+	};
 
 	// What the type expressions of each name, and the members of the class of each parametric type
 	TArray<TArray<int32>> References;
 	TArray<TArray<int32>> BodyReferences;
+	TArray<TArray<int32>> ValueBodyReferences;
+	TArray<TArray<int32>> SuperTypeReferences;
+	TArray<TArray<int32>> BaseReferences;
 	TArray<bool> bHasBody;
+	TArray<bool> bSignatureReadsBody;
+	TArray<bool> bBasesOpen;
+	bBasesOpen.Init(false, Definitions.Num());
 	References.SetNum(Definitions.Num());
 	BodyReferences.SetNum(Definitions.Num());
+	ValueBodyReferences.SetNum(Definitions.Num());
+	SuperTypeReferences.SetNum(Definitions.Num());
+	BaseReferences.SetNum(Definitions.Num());
 	bHasBody.Init(false, Definitions.Num());
+	bSignatureReadsBody.Init(false, Definitions.Num());
 	for (int32 DefinitionIndex = 0; DefinitionIndex < Definitions.Num(); ++DefinitionIndex)
 	{
 		const FDefinition& Declaration = *Definitions[DefinitionIndex].Get();
@@ -889,9 +1449,63 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 			if (const VerseInc::CExprMacroCall* ClassMacro = !Function.ValueDomain() && Function.Value() ? GetClassMacroCall(Declaration, Words, ClassKind) : nullptr)
 			{
 				FTypeNameWalk BodyWalk{Context, Words, Declaration.Node};
-				BodyWalk.AddClassTypeNames(*ClassMacro, GetFunctionScope(Context, Declaration.Node, Declaration.Scope));
+				BodyWalk.AddClassTypeNames(*ClassMacro, GetFunctionScope(Context, Declaration.Node, Declaration.Scope), true);
+				BodyReferences[DefinitionIndex] = GetReferences(BodyWalk);
+				FTypeNameWalk ValueBodyWalk{Context, Words, Declaration.Node};
+				ValueBodyWalk.AddClassTypeNames(*ClassMacro, GetFunctionScope(Context, Declaration.Node, Declaration.Scope), false);
+				ValueBodyReferences[DefinitionIndex] = GetReferences(ValueBodyWalk);
+				bHasBody[DefinitionIndex] = true;
+				if (ClassKind != EClassDefinitionKind::Struct && ClassMacro->Clauses().Num() > 1)
+				{
+					// The super types, which are analyzed with the body too
+					FTypeNameWalk SuperTypeWalk{Context, Words, Declaration.Node};
+					TArray<TQueryHandle<FDefinition>> Bases;
+					for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperType : ClassMacro->Clauses()[0].Exprs())
+					{
+						SuperTypeWalk.AddTypeNames(*SuperType, GetFunctionScope(Context, Declaration.Node, Declaration.Scope));
+						if (SuperType->GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation
+							&& !GetBasesOfCall(Context, Words, Declaration.Node, GetFunctionScope(Context, Declaration.Node, Declaration.Scope), static_cast<const VerseInc::CExprInvocation&>(*SuperType), Bases))
+						{
+							bBasesOpen[DefinitionIndex] = true;
+						}
+					}
+					SuperTypeReferences[DefinitionIndex] = GetReferences(SuperTypeWalk);
+					BaseReferences[DefinitionIndex] = GetReferencesOf(Bases);
+				}
+			}
+			else if (const VerseInc::CExprMacroCall* UnionMacro = GetUnionMacroCall(Context, Declaration))
+			{
+				FTypeNameWalk BodyWalk{Context, Words, Declaration.Node};
+				BodyWalk.AddUnionTypeNames(*UnionMacro, Context.Execute(ScopeQuery, MakeUnionScopeKey(Definitions[DefinitionIndex])));
+				BodyReferences[DefinitionIndex] = GetReferences(BodyWalk);
+				ValueBodyReferences[DefinitionIndex] = BodyReferences[DefinitionIndex];
+				bHasBody[DefinitionIndex] = true;
+			}
+			else if (const VerseInc::CExpressionBase* Body = GetReturnTypeBody(Context, Declaration))
+			{
+				// Of a body that is no class: FunctionSignatureQuery reads the function's return type of it, a type expression
+				// in the function's scope
+				FTypeNameWalk BodyWalk{Context, Words, Declaration.Node};
+				BodyWalk.AddTypeNames(*Body, GetFunctionScope(Context, Declaration.Node, Declaration.Scope));
 				BodyReferences[DefinitionIndex] = GetReferences(BodyWalk);
 				bHasBody[DefinitionIndex] = true;
+				bSignatureReadsBody[DefinitionIndex] = true;
+			}
+			else if (const VerseInc::CExpressionBase* ClassName = GetConstructedClassName(Context, Declaration))
+			{
+				// Of a constructor function: FunctionSignatureQuery reads its return types of the name of the archetype
+				// its body is, a type expression in the function's scope
+				Walk.AddTypeNames(*ClassName, GetFunctionScope(Context, Declaration.Node, Declaration.Scope));
+			}
+			else if (const VerseInc::CExprMacroCall* Archetype = GetConstructedInstanceArchetype(Context, Declaration))
+			{
+				// Of a constructor function whose body is the archetype of a call: the name and the first clause
+				const TQueryHandle<FScope> FunctionScope = GetFunctionScope(Context, Declaration.Node, Declaration.Scope);
+				Walk.AddTypeNames(*Archetype->Name(), FunctionScope);
+				for (const uLang::TSRef<VerseInc::CExpressionBase>& Argument : Archetype->Clauses()[0].Exprs())
+				{
+					Walk.AddTypeNames(*Argument, FunctionScope);
+				}
 			}
 		}
 		else if (Declaration.Kind == EDeclarationKind::Data)
@@ -910,6 +1524,7 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 	}
 
 	const FRingSearch Rings(References);
+	const FRingSearch BaseRings(BaseReferences);
 
 	// The same with the classes of the parametric types, each a place after the definitions: a use of a function runs its
 	// body's task (Instantiate), its own type task does not
@@ -918,6 +1533,10 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 	PlaceReferences.SetNum(2 * NumDefinitions);
 	for (int32 PlaceIndex = 0; PlaceIndex < 2 * NumDefinitions; ++PlaceIndex)
 	{
+		if (PlaceIndex < NumDefinitions && bSignatureReadsBody[PlaceIndex])
+		{
+			PlaceReferences[PlaceIndex].Add(NumDefinitions + PlaceIndex);
+		}
 		for (const int32 Reference : PlaceIndex < NumDefinitions ? References[PlaceIndex] : BodyReferences[PlaceIndex - NumDefinitions])
 		{
 			PlaceReferences[PlaceIndex].Add(Reference);
@@ -928,6 +1547,62 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 		}
 	}
 	const FRingSearch BodyRings(PlaceReferences);
+
+	// The same with the super types of the classes, and with nothing followed from data: the legacy compiler analyzes the
+	// type of data by no use of it, and what its type leads to is analyzed with no body that names the data running
+	TArray<TArray<int32>> SuperTypePlaceReferences = PlaceReferences;
+	for (int32 DefinitionIndex = 0; DefinitionIndex < NumDefinitions; ++DefinitionIndex)
+	{
+		if (Definitions[DefinitionIndex].Get()->Kind == EDeclarationKind::Data)
+		{
+			SuperTypePlaceReferences[DefinitionIndex].Reset();
+		}
+		for (const int32 Reference : SuperTypeReferences[DefinitionIndex])
+		{
+			SuperTypePlaceReferences[NumDefinitions + DefinitionIndex].Add(Reference);
+			if (bHasBody[Reference])
+			{
+				SuperTypePlaceReferences[NumDefinitions + DefinitionIndex].Add(NumDefinitions + Reference);
+			}
+		}
+	}
+	const FRingSearch SuperTypeBodyRings(SuperTypePlaceReferences);
+
+	// The same with no signature of a method of a class: what puts the function of a class in a ring of the legacy compiler
+	TArray<TArray<int32>> ValuePlaceReferences;
+	ValuePlaceReferences.SetNum(2 * NumDefinitions);
+	for (int32 PlaceIndex = 0; PlaceIndex < 2 * NumDefinitions; ++PlaceIndex)
+	{
+		const auto AddReferences = [&ValuePlaceReferences, &bHasBody, PlaceIndex, NumDefinitions](const TArray<int32>& PlaceReferenceList)
+		{
+			for (const int32 Reference : PlaceReferenceList)
+			{
+				ValuePlaceReferences[PlaceIndex].Add(Reference);
+				if (bHasBody[Reference])
+				{
+					ValuePlaceReferences[PlaceIndex].Add(NumDefinitions + Reference);
+				}
+			}
+		};
+		if (PlaceIndex < NumDefinitions)
+		{
+			if (bSignatureReadsBody[PlaceIndex])
+			{
+				ValuePlaceReferences[PlaceIndex].Add(NumDefinitions + PlaceIndex);
+			}
+			if (Definitions[PlaceIndex].Get()->Kind != EDeclarationKind::Data)
+			{
+				AddReferences(References[PlaceIndex]);
+			}
+		}
+		else
+		{
+			const int32 BodyIndex = PlaceIndex - NumDefinitions;
+			AddReferences(bSignatureReadsBody[BodyIndex] ? BodyReferences[BodyIndex] : ValueBodyReferences[BodyIndex]);
+			AddReferences(SuperTypeReferences[BodyIndex]);
+		}
+	}
+	const FRingSearch ValueBodyRings(ValuePlaceReferences);
 
 	// The order of the source: the packages in the order of the project, the snippets of each as written, and of one snippet
 	// the order of its definitions
@@ -984,7 +1659,7 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 	FProjectTypeDependencies Result;
 	for (int32 DefinitionIndex = 0; DefinitionIndex < NumDefinitions; ++DefinitionIndex)
 	{
-		if (References[DefinitionIndex].IsEmpty() && BodyReferences[DefinitionIndex].IsEmpty())
+		if (References[DefinitionIndex].IsEmpty() && BodyReferences[DefinitionIndex].IsEmpty() && SuperTypeReferences[DefinitionIndex].IsEmpty())
 		{
 			continue;
 		}
@@ -1012,10 +1687,12 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 			Dependencies.Closing.Add(Definitions[ReferenceIndex]);
 		}
 
-		// The definitions in the component of a place: a body is none
+		// The definitions in the component of a place: a body is none. The definition itself where its signature reads a
+		// body that names it.
 		for (const int32 PlaceIndex : BodyRings.Components[BodyRings.ComponentIndices[DefinitionIndex]])
 		{
-			if (PlaceIndex < NumDefinitions && PlaceIndex != DefinitionIndex && !Ring.Contains(PlaceIndex))
+			const bool bNamesItself = PlaceIndex == DefinitionIndex && bSignatureReadsBody[DefinitionIndex] && BodyReferences[DefinitionIndex].Contains(DefinitionIndex);
+			if (PlaceIndex < NumDefinitions && (PlaceIndex != DefinitionIndex || bNamesItself) && !Ring.Contains(PlaceIndex))
 			{
 				Dependencies.BodyRing.Add(Definitions[PlaceIndex]);
 			}
@@ -1026,6 +1703,48 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 			{
 				Dependencies.RingOfBody.Add(Definitions[PlaceIndex]);
 			}
+		}
+		TArray<int32> BodiesOfRing;
+		for (const int32 PlaceIndex : SuperTypeBodyRings.Components[SuperTypeBodyRings.ComponentIndices[NumDefinitions + DefinitionIndex]])
+		{
+			const int32 BodyIndex = PlaceIndex - NumDefinitions;
+			if (BodyIndex >= 0 && (BodyIndex != DefinitionIndex || BodyReferences[DefinitionIndex].Contains(DefinitionIndex) || SuperTypeReferences[DefinitionIndex].Contains(DefinitionIndex)))
+			{
+				BodiesOfRing.Add(BodyIndex);
+			}
+		}
+		BodiesOfRing.Sort();
+		for (const int32 BodyIndex : BodiesOfRing)
+		{
+			Dependencies.BodiesOfRing.Add(Definitions[BodyIndex]);
+			if (ValueBodyRings.ComponentIndices[NumDefinitions + BodyIndex] == ValueBodyRings.ComponentIndices[NumDefinitions + DefinitionIndex])
+			{
+				Dependencies.BodiesOfValueRing.Add(Definitions[BodyIndex]);
+			}
+		}
+
+		TArray<int32> RingBodies;
+		for (const int32 PlaceIndex : SuperTypeBodyRings.Components[SuperTypeBodyRings.ComponentIndices[DefinitionIndex]])
+		{
+			if (PlaceIndex >= NumDefinitions)
+			{
+				RingBodies.Add(PlaceIndex - NumDefinitions);
+			}
+		}
+		RingBodies.Sort();
+		for (const int32 BodyIndex : RingBodies)
+		{
+			Dependencies.RingBodies.Add(Definitions[BodyIndex]);
+		}
+
+		TArray<int32> BasesOfRing = BaseRings.Components[BaseRings.ComponentIndices[DefinitionIndex]];
+		BasesOfRing.Remove(DefinitionIndex);
+		BasesOfRing.Sort();
+		Dependencies.bBasesOfRingOpen = bBasesOpen[DefinitionIndex];
+		for (const int32 BaseIndex : BasesOfRing)
+		{
+			Dependencies.BasesOfRing.Add(Definitions[BaseIndex]);
+			Dependencies.bBasesOfRingOpen = Dependencies.bBasesOfRingOpen || bBasesOpen[BaseIndex];
 		}
 
 		const TOutputHandle<FTypeDependencies> Handle = Context.CreateHandle<FTypeDependencies>(FTypeDependenciesKey{Definitions[DefinitionIndex]});
@@ -1048,4 +1767,127 @@ void TypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FTypeDependenci
 	{
 		OutHandle.FinalizeForward(All.Definitions[Index].Dependencies);
 	}
+}
+
+// Whether Node is a name with no qualifier, context or attributes, or an array, map or option former of such
+static bool IsNameOrTypeFormer(const VerseInc::CAstNode& Node)
+{
+	const VerseInc::EAstNodeType NodeType = Node.GetNodeType();
+	if (NodeType == VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node);
+		return !Identifier.Context() && !Identifier.Qualifier() && !Identifier.HasAttributes();
+	}
+	if (NodeType != VerseInc::EAstNodeType::Invoke_ArrayFormer && NodeType != VerseInc::EAstNodeType::Invoke_MapFormer && NodeType != VerseInc::EAstNodeType::Invoke_OptionFormer)
+	{
+		return false;
+	}
+	bool bAll = true;
+	Node.VisitChildrenLambda([&bAll](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bAll = bAll && IsNameOrTypeFormer(Child);
+	});
+	return bAll;
+}
+
+void MemberTypeReadsQuery(IQueryContext& Context, TOutputHandle<FMemberTypeReads> OutHandle, TQueryHandle<FDefinition> Member)
+{
+	FMemberTypeReads Result;
+
+	const FDefinition& Declaration = *Member.Get();
+	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
+	const VerseInc::CExpressionBase* ValueDomain = Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition
+		? static_cast<const VerseInc::CExprDefinition&>(*Node).ValueDomain().Get() : nullptr;
+	if (ValueDomain != nullptr && IsSourceMember(Declaration) && Declaration.Scope.Get()->Kind == EScopeKind::Class && IsNameOrTypeFormer(*ValueDomain))
+	{
+		FTypeNameWalk Walk{Context, *Context.GetQueryData<FTypeDeclarationWords>(), Declaration.Node};
+		Walk.AddTypeNames(*ValueDomain, Declaration.Scope);
+
+		// What each name means, resolved as AnalyzeTypeExpression resolves a name
+		Result.bTypesAndMembersOnly = true;
+		for (const FTypeName& TypeName : Walk.Names)
+		{
+			const FIdentifierLookup Lookup = LookupName(Context, TypeName.Scope, TypeName.Name);
+			if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+			{
+				Result.bTypesAndMembersOnly = false;
+				break;
+			}
+			const FDefinition& Found = *Lookup.Resolved.Definition.Get();
+			const bool bClassMember = IsSourceMember(Found) && !IsLocal(Found) && Found.Scope.Get()->Kind == EScopeKind::Class;
+			const bool bType = IsSourceMember(Found) && Found.Kind == EDeclarationKind::TypeDefinition;
+			if (!IsBuiltIn(Found) && !bClassMember && !bType)
+			{
+				// A function, a type alias, data of a module or a module: what its type reads is not followed
+				Result.bTypesAndMembersOnly = false;
+				break;
+			}
+		}
+	}
+	OutHandle.Finalize(MoveTemp(Result));
+}
+
+bool AreUnionPayloadsApart(IQueryContext& Context, const TQueryHandle<FDefinition>& Union, const TQueryHandle<FDefinition>& Running)
+{
+	const FTypeDeclarationWords& Words = *Context.GetQueryData<FTypeDeclarationWords>();
+
+	// The unions the value domains lead to, each followed once
+	TArray<TQueryHandle<FDefinition>> Unions;
+	Unions.Add(Union);
+	for (int32 UnionIndex = 0; UnionIndex < Unions.Num(); ++UnionIndex)
+	{
+		const TQueryHandle<FDefinition> Followed = Unions[UnionIndex];
+		if (Followed == Running)
+		{
+			return false;
+		}
+
+		FTypeNameWalk Walk{Context, Words, Followed.Get()->Node};
+		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Followed).Get()->Members)
+		{
+			const FDefinition& Variant = *Member.Definition.Get();
+			Walk.AddTypeNames(*static_cast<const VerseInc::CExprDefinition&>(*Variant.Node.Get()).ValueDomain(), Variant.Scope);
+		}
+		for (const FTypeName& TypeName : Walk.Names)
+		{
+			const FIdentifierLookup Lookup = TypeName.Identifier != nullptr ? LookupIdentifier(Context, TypeName.Scope, *TypeName.Identifier, &LookupName) : LookupName(Context, TypeName.Scope, TypeName.Name);
+			if (Lookup.Kind != EIdentifierLookupKind::Scope)
+			{
+				return false;
+			}
+			if (Lookup.Resolved.Kind == EResolvedKind::Nothing)
+			{
+				// An error
+				continue;
+			}
+			if (Lookup.Resolved.Kind != EResolvedKind::Definition)
+			{
+				return false;
+			}
+
+			const TQueryHandle<FDefinition>& Named = Lookup.Resolved.Definition;
+			if (!IsSourceMember(*Named.Get()))
+			{
+				continue;
+			}
+			EDefinitionKind Kind = EDefinitionKind::Data;
+			if (Named.Get()->Kind != EDeclarationKind::TypeDefinition || !GetDefinitionKind(Context, *Named.Get(), Kind))
+			{
+				return false;
+			}
+			if (Kind == EDefinitionKind::Union)
+			{
+				if (GetUnionMacroCall(Context, *Named.Get()) != nullptr)
+				{
+					Unions.AddUnique(Named);
+				}
+			}
+			else if (Kind != EDefinitionKind::Class && Kind != EDefinitionKind::Enumeration)
+			{
+				// A type alias, whose type is that of another expression
+				return false;
+			}
+		}
+	}
+	return true;
 }

@@ -50,5 +50,6 @@ void ArchetypeInstantiationMemberIndexQuery(IQueryContext& Context, TOutputHandl
 
 // As AnalyzeTypeMacroCall (LSA:20509-20592): MacroCall, whose name is analyzed to NameNode, a node of the tree whose type is
 // a type of types. Of the SExprArgs it reads whether the archetype is the value of a leaderboard, which none analyzed here
-// is. False if not handled.
-[[nodiscard]] bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, const FExprCtx& ExprCtx, int32& OutNode);
+// is. ClauseIndex: the clause the archetype is, the second of `p(int){..}`, whose name is the call of `p` the first
+// clause is the argument of. False if not handled.
+[[nodiscard]] bool AnalyzeTypeMacroCall(FExpressionAnalysis& Analysis, const VerseInc::CExprMacroCall& MacroCall, int32 NameNode, const FExprCtx& ExprCtx, int32& OutNode, int32 ClauseIndex = 0);

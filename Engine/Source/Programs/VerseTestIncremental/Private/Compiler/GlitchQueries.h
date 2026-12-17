@@ -23,6 +23,8 @@ namespace VerseInc
 class CExpressionBase;
 }
 
+struct FDefinition;
+
 // A glitch as the query that found it reports it. It says which node, not where the node is in the text.
 struct FGlitch
 {
@@ -37,12 +39,35 @@ struct FGlitch
 };
 NESS_REFLECT_STRUCT(, FGlitch, void, Id, Message, Node);
 
+// Which of the build's lists of uses a use is in, as UsesOfExperimentalDefinitions, UsesOfDeprecatedDefinitions and
+// UsesOfDiscontinuedDefinitions of the legacy compiler's diagnostics
+enum class ETrackedUse : uint8
+{
+	Experimental,
+	Deprecated,
+	Discontinued,
+};
+NESS_REFLECT_ENUM(, ETrackedUse, Experimental, Deprecated, Discontinued);
+
+// A use, in a user package, of a definition that is experimental or that an API package deprecates
+struct FTrackedUse
+{
+	ETrackedUse Kind = ETrackedUse::Experimental;
+
+	// The accessibility root of the definition that is used
+	TQueryHandle<FDefinition> Definition;
+};
+NESS_REFLECT_STRUCT(, FTrackedUse, void, Kind, Definition);
+
 // What one query reported. It is the metadata of the query's output, which has none if the query reported nothing.
 struct FGlitchList
 {
 	TArray<FGlitch> Glitches;
+	TArray<FTrackedUse> Uses;
+
+	bool IsEmpty() const { return Glitches.IsEmpty() && Uses.IsEmpty(); }
 };
-NESS_REFLECT_STRUCT(, FGlitchList, void, Glitches);
+NESS_REFLECT_STRUCT(, FGlitchList, void, Glitches, Uses);
 
 // Adds a glitch on Node, as AppendGlitch of the legacy analyzer. Node's Vst node is not opened.
 // An empty Message is the diagnostic's own text.
@@ -51,11 +76,18 @@ void ReportGlitch(FGlitchList& List, const VerseInc::CExpressionBase& Node, Vers
 // Whether List has a glitch that is an error: a warning is none
 bool HasError(const FGlitchList& List);
 
+// Adds what Other has to List
+void Append(FGlitchList& List, const FGlitchList& Other);
+
+// Removes the deprecated and discontinued uses of List from First on: those of names the legacy compiler's walk of the
+// references of a program does not reach, an attribute and a qualifier
+void RemoveDeprecatedUses(FGlitchList& List, int32 First = 0);
+
 // Finalizes Handle with Value, and with List as its metadata unless List has nothing.
 template <typename T>
 void FinalizeWithGlitches(const TOutputHandle<T>& Handle, T&& Value, FGlitchList&& List)
 {
-	if (List.Glitches.IsEmpty())
+	if (List.IsEmpty())
 	{
 		Handle.Finalize(MoveTemp(Value));
 	}
@@ -73,16 +105,37 @@ struct FDefinitionValidation
 };
 NESS_REFLECT_STRUCT(, FDefinitionValidation, void, bNotHandled);
 
+// A check of a declaration that is not made, or not all of it: the declaration is not known to pass it
+struct FNotHandledCheck
+{
+	// What is not checked
+	uLang::CUTF8String What;
+
+	// Where the declaration starts, as a uLang::STextRange has it
+	uint32 Row = 0;
+	uint32 Column = 0;
+};
+NESS_REFLECT_STRUCT(, FNotHandledCheck, void, What, Row, Column);
+
 struct FSnippetGlitches
 {
 	// What parsing and desugaring reported, then what the analysis of each member did, in source order
 	TArray<FGlitchRecord> Glitches;
-};
-NESS_REFLECT_STRUCT(, FSnippetGlitches, void, Glitches);
 
-// Every glitch of Snippet, a snippet of Project whose scope is Scope, which is not read. Each has its place in the text.
+	// The uses the analysis of each member tracked
+	TArray<FTrackedUse> Uses;
+
+	// The checks that say they are not made: of the values in type positions, the parameter defaults, the block clauses,
+	// the function bodies and the compat constraints
+	TArray<FNotHandledCheck> NotHandled;
+};
+NESS_REFLECT_STRUCT(, FSnippetGlitches, void, Glitches, Uses, NotHandled);
+
+// Every glitch and tracked use of Snippet, a snippet of Project whose scope is Scope, which is not read. Each glitch has its
+// place in the text.
 // It asks for the analysis of each member and reads only its glitch list, not its result, but for the type of a data
-// definition and of a type alias, which has the handle of the analysis of the value domain or of the alias's value.
+// definition and of a type alias, which has the handle of the analysis of the value domain or of the alias's value, and
+// for whether TypePositionValuesQuery, ParameterDefaultsQuery, TypeMacroDefaultsQuery and BlockClausesQuery say not handled.
 // It opens the Vst only if a list has something.
 // So far of the members the value domain, the type and the value of a data definition and the checks of it that neither
 // makes (DataDefinitionValidationQuery), the signature and the body of a

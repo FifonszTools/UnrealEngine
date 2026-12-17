@@ -5,6 +5,7 @@
 
 #include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/AttributeValidationQueries.h"
 #include "Compiler/DefinitionNameQueries.h"
 #include "Compiler/DefinitionUseChecks.h"
 #include "Compiler/FunctionSignatureQueries.h"
@@ -13,6 +14,7 @@
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeScopeQueries.h"
+#include "Compiler/UnknownIdentifierAnalysis.h"
 #include "Compiler/UsingQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -25,10 +27,22 @@
 // 1 - initial version
 // 2 - a super type that is a built-in class is handled, as SuperTypesQuery has it, and `(local:)` on a name in a type is
 //     no name that is checked; not handled where a parameter has a default and where ModuleAliasQuery is not handled
-static constexpr uint32 GDefinitionUseValidationQueryVersion = 2;
+// 3 - the names of the value domain of a variant of a union
+// 4 - a function with a parameter that has a default is handled: the analysis of the default checks its uses
+// 5 - reports a qualifier of a definition, and an entry of the `scoped{..}` of a scoped level, that is a name nothing is
+//     found of
+// 6 - the names of the entries of the `scoped{..}` of a scoped level
+// 7 - `(local:)` on a parameter names no definition, as on a function
+static constexpr uint32 GDefinitionUseValidationQueryVersion = 7;
 
 // 1 - initial version
-static constexpr uint32 GUsingUseValidationQueryVersion = 1;
+// 2 - reports a name of the operand that nothing is found of
+// 3 - a `using` with attributes is checked: one whose `@deprecated` acknowledges its module warns of no deprecated
+//     definition. Its arguments are the project and the definition of the `using`.
+// 4 - a `using` in a package with a compat constraint root is checked
+// 5 - reports `(local:)` on a name of the operand, of which nothing else is checked
+// 6 - an operand made of literals and of operators that mean built-in functions alone has no name to check
+static constexpr uint32 GUsingUseValidationQueryVersion = 6;
 
 static void RegisterUseValidationQueries(IQuerySession& Session)
 {
@@ -41,26 +55,12 @@ static void RegisterUseValidationQueries(IQuerySession& Session)
 	AddIdentifierLookup(Using);
 	AddAccessLevelAnalysis(Using);
 	AddDefinitionUseChecks(Using);
+	AddUnknownIdentifierAnalysis(Using);
 }
 static const FQueryRegistrar GUseValidationQueriesRegistrar(&RegisterUseValidationQueries);
 
 namespace
 {
-// Node has a definition with a value: among the parameters of a function, a default
-bool HasDefault(const VerseInc::CAstNode& Node)
-{
-	if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition && static_cast<const VerseInc::CExprDefinition&>(Node).Value())
-	{
-		return true;
-	}
-	bool bDefault = false;
-	Node.VisitChildrenLambda([&bDefault](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
-	{
-		bDefault = bDefault || HasDefault(Child);
-	});
-	return bDefault;
-}
-
 struct FDefinitionUseValidation
 {
 	IQueryContext& Context;
@@ -112,6 +112,23 @@ struct FDefinitionUseValidation
 		ValidateTypeExpression(Scope, Expression);
 	}
 
+	// As UnionVariantTypeQuery: the value domain, which the union is around (_Context._EnclosingDefinitions, LSA:7125-7126),
+	// as the scope of the use says
+	void ValidateVariant()
+	{
+		const FDefinitionUse Use{Context, Project, Declaration.Scope, &Glitches};
+		const VerseInc::CExpressionBase& ValueDomain = *static_cast<const VerseInc::CExprDefinition&>(*Declaration.Node.Get()).ValueDomain();
+		FFunctionState ClassFunction;
+		FTypeExpressionScope Scope;
+		if (!GetMemberScope(Context, Project, Declaration.Scope, MakeAstNodeRef(Declaration.Node, ValueDomain), ClassFunction, Scope))
+		{
+			bNotHandled = true;
+			return;
+		}
+		CheckNames(Scope, Use);
+		ValidateTypeExpression(Scope, ValueDomain);
+	}
+
 	// As FunctionSignatureQuery
 	void ValidateSignature()
 	{
@@ -127,11 +144,6 @@ struct FDefinitionUseValidation
 		}
 		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
 		{
-			bNotHandled = true;
-		}
-		else if (Function.Element() && HasDefault(*Function.Element()))
-		{
-			// TODO: the uses in the default of a parameter, which no query analyzes yet (the TODO of AnalyzeParam, FunctionSignatureQueries.cpp)
 			bNotHandled = true;
 		}
 	}
@@ -170,7 +182,7 @@ struct FDefinitionUseValidation
 			return;
 		}
 		const TQueryHandle<FModuleParts>& Module = Alias.Module;
-		const TQueryHandle<FDefinition> ModuleDefinition = Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Path);
+		const TQueryHandle<FDefinition> ModuleDefinition = Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Root, Module.Get()->Path);
 		const VerseInc::CExpressionBase& Value = *static_cast<const VerseInc::CExprDefinition&>(*Declaration.Node.Get()).Value();
 		const VerseInc::CExpressionBase& Path = *static_cast<const VerseInc::CExprInvocation&>(Value).GetArgument();
 		if (!ValidateDefinitionUseOrOverride(MakeUse(), Path, ModuleDefinition))
@@ -192,6 +204,20 @@ struct FDefinitionUseValidation
 			return;
 		}
 
+		if (Qualifier.Node->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			const VerseInc::CExprIdentifierUnresolved& Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Qualifier.Node);
+			if (!Name.Qualifier() && !Name.Context() && !IsNameTakenBeforeLookup(Context, Name) && FoundNothing(LookupIdentifier(Context, Qualifier.Scope, Name)))
+			{
+				// As AnalyzeIdentifier of a name nothing is found of (LSA:14959-15019): the qualifier is an error
+				if (!ReportUnknownName(Context, Project, Qualifier.Scope, Name, &LookupName, Glitches))
+				{
+					bNotHandled = true;
+				}
+				return;
+			}
+		}
+
 		// Each name is a use whatever the qualifier is found to be: one that is no scope is DefinitionQualifierQuery's error.
 		// As _Context._EnclosingDefinitions there: an enumerator's enumeration, no type alias (LSA:22706-22708), no module (LSA:5320)
 		FDefinitionUse Use{Context, Project, Qualifier.Scope, &Glitches};
@@ -206,7 +232,23 @@ struct FDefinitionUseValidation
 		{
 			Use.EnclosingDefinitions.Add(Definition);
 		}
-		if (!RequireUsableNames(Use, *Qualifier.Node))
+		if (!RequireUsableQualifier(Use, *Qualifier.Node))
+		{
+			bNotHandled = true;
+		}
+	}
+
+	// What the analysis of the entries of the `scoped{..}` of a scoped level reports, which the level is not around
+	void ValidateScopedLevelModules()
+	{
+		if (!ReportUnknownScopedLevelModules(Context, Project, Declaration, Glitches))
+		{
+			bNotHandled = true;
+		}
+
+		FDefinitionUse Use{Context, Project, TQueryHandle<FScope>(), &Glitches};
+		const VerseInc::CExprMacroCall* MacroCall = GetScopedLevelMacroCall(Context, Declaration, Use.Scope);
+		if (MacroCall != nullptr && !RequireUsableScopedModules(Use, &LookupNameWithNoAccessFilter, *MacroCall))
 		{
 			bNotHandled = true;
 		}
@@ -215,6 +257,10 @@ struct FDefinitionUseValidation
 	void Validate()
 	{
 		ValidateQualifier();
+		if (IsScopedLevelDefinition(Context, Declaration))
+		{
+			ValidateScopedLevelModules();
+		}
 
 		const FScope& Scope = *Declaration.Scope.Get();
 		if (Scope.Kind == EScopeKind::Class)
@@ -229,6 +275,11 @@ struct FDefinitionUseValidation
 		}
 
 		const VerseInc::CExpressionBase& Node = *Declaration.Node.Get();
+		if (Declaration.Kind == EDeclarationKind::UnionVariant)
+		{
+			ValidateVariant();
+			return;
+		}
 		if (Declaration.Kind == EDeclarationKind::Data)
 		{
 			// As DataDefinitionTypeQuery, which makes no definition of an extension field
@@ -269,48 +320,88 @@ struct FDefinitionUseValidation
 struct FUsingUseValidation
 {
 	IQueryContext& Context;
+	const TQueryHandle<FDesugaredProject>& Project;
+
+	// As of UsingQuery
 	const TQueryHandle<FScope>& Scope;
-	TQueryHandle<FDesugaredProject> Project;
 
 	FGlitchList Glitches;
 	bool bNotHandled = false;
 
-	// No definition is around a `using` of a module or a snippet
+	// As _AcknowledgedDeprecatedUsingNodes has the `using`
+	bool bAcknowledgesDeprecated = false;
+
+	// No definition is around a `using` of a module or a snippet. Each use that is checked is in the operand.
 	FDefinitionUse MakeUse()
 	{
-		return FDefinitionUse{Context, Project, Scope, &Glitches};
+		FDefinitionUse Use{Context, Project, Scope, &Glitches};
+		Use.bAcknowledgedDeprecatedUsing = bAcknowledgesDeprecated;
+		return Use;
+	}
+
+	// Qualifier is a name that means a module
+	bool IsModuleName(const VerseInc::CExpressionBase& Qualifier)
+	{
+		if (Qualifier.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			return false;
+		}
+		const FUsingOperandName Name = AnalyzeUsingOperandName(Context, Scope, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier));
+		EDefinitionKind Kind = EDefinitionKind::Data;
+		return !Name.bReserved && Name.Lookup == EIdentifierLookupKind::Scope && Name.Resolved == EResolvedKind::Definition
+			&& GetDefinitionKind(Context, *Name.Definition.Get(), Kind) && Kind == EDefinitionKind::Module;
 	}
 
 	// Expression: the operand or a name of it, which the legacy analyzer analyzes as any expression (LSA:7928), each
 	// identifier a use. The names are looked up as UsingQuery looks them up.
-	void ValidateOperandNames(const VerseInc::CExpressionBase& Expression)
+	// False if Expression is an error of which nothing else is analyzed.
+	bool ValidateOperandNames(const VerseInc::CExpressionBase& Expression)
 	{
 		if (Expression.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
 		{
-			// TODO: any other expression, which UsingQuery does not handle. A path is no use of a definition.
-			bNotHandled = bNotHandled || Expression.GetNodeType() != VerseInc::EAstNodeType::Literal_Path;
-			return;
+			// TODO: any other expression, which UsingQuery does not handle. A path is no use of a definition, and an
+			// expression of literals and built-in operators has no name.
+			bNotHandled = bNotHandled || (Expression.GetNodeType() != VerseInc::EAstNodeType::Literal_Path && !IsUsingOperandMadeOfLiterals(Context, Scope, Expression));
+			return true;
 		}
 		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Expression);
 		if (Identifier.Qualifier())
 		{
-			ValidateOperandNames(*Identifier.Qualifier());
+			if (IsLocalQualifier(Context, Scope, *Identifier.Qualifier()))
+			{
+				// No function is around a `using` of a module or a snippet: the qualifier is an error, and so is the name,
+				// before what is on the left of its dot is analyzed (LSA:14347-14350)
+				AnalyzeQualifier(Context, Scope, *Identifier.Qualifier(), &LookupUsingOperandName, &Glitches);
+				return false;
+			}
+			if (!ValidateOperandNames(*Identifier.Qualifier()))
+			{
+				return false;
+			}
 		}
-		if (Identifier.Context())
+		if (Identifier.Context() && !ValidateOperandNames(*Identifier.Context()))
 		{
-			ValidateOperandNames(*Identifier.Context());
+			return false;
 		}
 
 		const FUsingOperandName Name = AnalyzeUsingOperandName(Context, Scope, Identifier);
 		if (Name.bReserved)
 		{
-			return;
+			return true;
+		}
+		if (Name.Lookup == EIdentifierLookupKind::Scope && Name.Resolved == EResolvedKind::Nothing && !Identifier.Context()
+			&& (!Identifier.Qualifier() || IsModuleName(*Identifier.Qualifier())))
+		{
+			// As AnalyzeIdentifier of a name nothing is found of, in the module of its qualifier if it has one (LSA:14959-15019)
+			bNotHandled = bNotHandled || !ReportUnknownName(Context, Project, Scope, Identifier, &LookupUsingOperandName, Glitches);
+			return true;
 		}
 		if (Name.Lookup != EIdentifierLookupKind::Scope || Name.Resolved != EResolvedKind::Definition || !RequireUsable(MakeUse(), Identifier, Name.Definition))
 		{
 			// TODO: a name that is not one definition: what the legacy analyzer reports of it
 			bNotHandled = true;
 		}
+		return true;
 	}
 
 	// As the task of AnalyzeMacroCall_Using once it knows the module (LSA:7959-7984): each module from the outermost one
@@ -318,7 +409,7 @@ struct FUsingUseValidation
 	void RequireUsedModuleAccessible(const VerseInc::CExprMacroCall& MacroCall, const TQueryHandle<FModuleParts>& Module)
 	{
 		TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> PathToModule;
-		for (TQueryHandle<FDefinition> Definition = Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Path); !Definition.Identity.IsZero();
+		for (TQueryHandle<FDefinition> Definition = Context.Execute(ModuleDefinitionQuery, Module.Get()->Project, Module.Get()->Root, Module.Get()->Path); !Definition.Identity.IsZero();
 			Definition = GetEnclosingDefinition(Context, Project, *Definition.Get()))
 		{
 			PathToModule.Add(Definition);
@@ -338,17 +429,20 @@ struct FUsingUseValidation
 		}
 	}
 
-	void Validate(const VerseInc::CExprMacroCall& MacroCall, const FModuleReference& Used)
+	void Validate(const TQueryHandle<FDefinition>& Using, const VerseInc::CExprMacroCall& MacroCall, const FModuleReference& Used)
 	{
-		if (MacroCall.HasAttributes() || HasCompatConstraintRoot(*Scope.Get()))
+		if (MacroCall.HasAttributes())
 		{
-			// TODO: a `using` with attributes, whose `@deprecated` acknowledges the use of a deprecated module
-			// (AnalyzeUsingAttributes, LSA:13273-13318; _AcknowledgedDeprecatedUsingNodes, LSA:13357-13372), and one in a
-			// package whose role gives a compat constraint root, which is in no program
-			bNotHandled = true;
-			return;
+			// As AnalyzeUsingAttributes, whose `@deprecated` acknowledges the use of a deprecated module (LSA:13273-13318)
+			const FUsingAttributeValidation& Attributes = *Context.Execute(UsingAttributeGlitchesQuery, Project, Using).Get();
+			if (Attributes.bNotHandled)
+			{
+				// TODO: attributes that are not handled: whether they acknowledge the module is not known
+				bNotHandled = true;
+				return;
+			}
+			bAcknowledgesDeprecated = Attributes.bAcknowledgesDeprecated;
 		}
-		Project = GetProject(Scope);
 
 		EModuleReferenceKind OperandKind = EModuleReferenceKind::NotHandled;
 		const VerseInc::CExpressionBase* Operand = GetUsingOperand(MacroCall, OperandKind);
@@ -361,14 +455,14 @@ struct FUsingUseValidation
 		{
 			// As ResolvePathToModule (LSA:7569), of the module UsingQuery found there
 			if (Used.Kind == EModuleReferenceKind::Module
-				&& !ValidateDefinitionUseOrOverride(MakeUse(), *Operand, Context.Execute(ModuleDefinitionQuery, Used.Module.Get()->Project, Used.Module.Get()->Path)))
+				&& !ValidateDefinitionUseOrOverride(MakeUse(), *Operand, Context.Execute(ModuleDefinitionQuery, Used.Module.Get()->Project, Used.Module.Get()->Root, Used.Module.Get()->Path)))
 			{
 				bNotHandled = true;
 			}
 		}
 		else
 		{
-			ValidateOperandNames(*Operand);
+			(void)ValidateOperandNames(*Operand);
 		}
 
 		if (Used.Kind == EModuleReferenceKind::Module)
@@ -396,13 +490,17 @@ void DefinitionUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinit
 	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
 }
 
-void UsingUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FScope> Scope, SAstNodeRef Using)
+void UsingUseValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Using)
 {
-	const VerseInc::CExpressionBase* Node = Using.Get();
+	const FDefinition& Declaration = *Using.Get();
+	check(Declaration.Kind == EDeclarationKind::Using && IsModuleOrSnippet(*Declaration.Scope.Get()));
+	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::MacroCall);
 
-	FUsingUseValidation Validation{Context, Scope};
-	Validation.Validate(static_cast<const VerseInc::CExprMacroCall&>(*Node), *Context.Execute(UsingQuery, Scope, Using).Get());
+	// As UsingScopesQuery asks UsingQuery
+	const TQueryHandle<FScope> Scope = Context.Execute(ScopeQuery, MakeScopeSeenFromKey(Declaration.Scope, Declaration.Node));
+	FUsingUseValidation Validation{Context, Project, Scope};
+	Validation.Validate(Using, static_cast<const VerseInc::CExprMacroCall&>(*Node), *Context.Execute(UsingQuery, Scope, Declaration.Node).Get());
 
 	FDefinitionValidation Result;
 	Result.bNotHandled = Validation.bNotHandled;

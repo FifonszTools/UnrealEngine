@@ -41,7 +41,13 @@
 // 25 - the table names the handle of `predicts_extern`
 // 26 - the table names the handle of `intrinsic`
 // 27 - the table names the handle of `attribute`
-static constexpr uint32 GBuiltInTableQueryVersion = 27;
+// 28 - the table has the table of the effect classes of a package uploaded before 31.00
+// 29 - the table names the classes of `final_super` and `final_super_base`
+// 30 - the table names the class of `castable`
+// 31 - a class has the definition a use of each of its data members means
+// 32 - the table names the classes of `persistent` and `module_scoped_var_weak_map_key`
+// 33 - has `remover_attribute`, which the table names, `remover` and `RemoveWeakMapKey`; `RemoveKey` may be called where `predicts` is
+static constexpr uint32 GBuiltInTableQueryVersion = 33;
 
 // What BuiltInTableQuery makes a handle for
 struct FBuiltInDefinitionKey
@@ -262,9 +268,16 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Member.NegativeType = Type;
 		Member.bHasDefault = true;
 
+		const FBuiltInLookupDefinitionKey UseKey{Member.ModulePath, Member.Name, false, 0};
 		const TOutputHandle<FBuiltInDefinition> Handle = Context.CreateHandle<FBuiltInDefinition>(FBuiltInDefinitionKey{Member.ModulePath, Member.Name});
 		Handle.Finalize(MoveTemp(Member));
 		Class.Members.Add(Handle);
+
+		const TOutputHandle<FDefinition> UseHandle = Context.CreateHandle<FDefinition>(UseKey);
+		FDefinition Use;
+		Use.BuiltIn = Handle;
+		UseHandle.Finalize(MoveTemp(Use));
+		Class.MemberDefinitions.Add(UseHandle);
 	};
 
 	// As MakeAccessLevelAttributeClass, with the scopes of AddStandardAccessLevelAttributes
@@ -338,6 +351,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	AddClass(VersePath, "predicts_compatible", EAccessLevel::EpicInternal, {ScopeClass});
 	AddClass(VersePath, "predicts_extern", EAccessLevel::EpicInternal, {ScopeData});
 	AddClass(VersePath, "reads", EAccessLevel::Public, {ScopeFunction, ScopeClass, ScopeInterface, ScopeStruct, ScopeAttributeClass, ScopeEffect, ScopeSpecifier});
+	AddClass(VersePath, "remover_attribute", EAccessLevel::EpicInternal, {ScopeData, ScopeName, ScopeSpecifier});
 	AddClass(VersePath, "rtfm_always_open", EAccessLevel::EpicInternal, {ScopeFunction});
 	AddClass(VersePath, "setter_attribute", EAccessLevel::EpicInternal, {ScopeData, ScopeName, ScopeSpecifier});
 	AddClass(VersePath, "suspends", EAccessLevel::Public, {ScopeFunction, ScopeClass, ScopeInterface, ScopeStruct, ScopeAttributeClass, ScopeEffect, ScopeSpecifier});
@@ -370,7 +384,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		const auto AddEffectDescriptor = [&Table](const TQueryHandle<FBuiltInDefinition>& Class, const FEffectSet& EffectSet, const FEffectSet& RescindFromDefault,
 			std::initializer_list<TQueryHandle<FBuiltInDefinition>> MutualExclusions, bool bAllowInDecomposition = true)
 		{
-			FEffectDescriptor& Descriptor = Table.EffectDescriptorTable.AddDefaulted_GetRef();
+			FEffectDescriptor& Descriptor = Table.EffectDescriptorTables.Latest.AddDefaulted_GetRef();
 			Descriptor.Class = Class;
 			Descriptor.EffectSet = EffectSet;
 			Descriptor.RescindFromDefault = RescindFromDefault;
@@ -393,9 +407,17 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		AddEffectDescriptor(PredictsClass, FEffectSet(), FEffectSet(EVerseEffect::Dictates), {});
 		AddEffectDescriptor(VariesClassDeprecated, EffectSets.VariesDeprecated, Heap, {TransactsClass, AllocatesClass, ComputesClass, ConvergesClass}, false);
 
-		// TODO: the table of a package uploaded before `decides` stopped implying `computes` (_EffectDescriptorTable_Pre3100)
+		// The table of a package uploaded before `decides` stopped implying `computes`
+		Table.EffectDescriptorTables.Pre3100 = Table.EffectDescriptorTables.Latest;
+		for (FEffectDescriptor& Descriptor : Table.EffectDescriptorTables.Pre3100)
+		{
+			if (Descriptor.Class == DecidesClass)
+			{
+				Descriptor.EffectSet |= EffectSets.Computes;
+			}
+		}
 
-		for (const FEffectDescriptor& Descriptor : Table.EffectDescriptorTable)
+		for (const FEffectDescriptor& Descriptor : Table.EffectDescriptorTables.Latest)
 		{
 			if (Descriptor.bAllowInDecomposition)
 			{
@@ -418,11 +440,11 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		});
 
 		// As ValidateEffectDescriptorTable
-		for (const FEffectDescriptor& Descriptor : Table.EffectDescriptorTable)
+		for (const FEffectDescriptor& Descriptor : Table.EffectDescriptorTables.Latest)
 		{
 			for (const TQueryHandle<FBuiltInDefinition>& Excluded : Descriptor.MutualExclusions)
 			{
-				const FEffectDescriptor* ExcludedDescriptor = Table.EffectDescriptorTable.FindByPredicate([&Excluded](const FEffectDescriptor& Listed) { return Listed.Class == Excluded; });
+				const FEffectDescriptor* ExcludedDescriptor = Table.EffectDescriptorTables.Latest.FindByPredicate([&Excluded](const FEffectDescriptor& Listed) { return Listed.Class == Excluded; });
 				checkf(ExcludedDescriptor != nullptr && ExcludedDescriptor->MutualExclusions.Contains(Descriptor.Class), TEXT("%hs and %hs do not exclude each other"), GetName(Descriptor.Class).AsCString(), GetName(Excluded).AsCString());
 			}
 		}
@@ -451,7 +473,6 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	const FEffectSet ConvergesReadsDecidesPredictsEffectSet = ToEffectSet({ConvergesClass, ReadsClass, DecidesClass, PredictsClass});
 	const FEffectSet ConvergesReadsDecidesEffectSet = ToEffectSet({ConvergesClass, ReadsClass, DecidesClass});
 	const FEffectSet ComputesEffectSet = ToEffectSet({ComputesClass});
-	const FEffectSet TransactsEffectSet = ToEffectSet({TransactsClass});
 	const FEffectSet TransactsPredictsEffectSet = ToEffectSet({TransactsClass, PredictsClass});
 	const FEffectSet TransactsDecidesPredictsEffectSet = ToEffectSet({TransactsClass, DecidesClass, PredictsClass});
 
@@ -717,6 +738,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		return CreateIntrinsicFunction(FunctionName, {{"Value", RationalType}}, IntType, ConvergesEffectSet);
 	};
 
+	// Each the first function of its name: FindComparableEqualOp and FindComparableNotEqualOp find it by that
 	ComparableOp("operator'='");
 	ComparableOp("operator'<>'");
 
@@ -935,7 +957,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		const TQueryHandle<FFunctionType> FunctionType = GetOrCreateFunctionType(
 			GetOrCreateTupleType({MapReferenceType, KeyType}),
 			VoidType,
-			TransactsEffectSet,
+			TransactsPredictsEffectSet,
 			/*bClosed*/ false,
 			{KeyType, ValueNegativeType, ValuePositiveType},
 			true);
@@ -1013,6 +1035,29 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 			CreateDataDefinition(WeakMapRefCallOp0, "Key", KeyType)});
 		SetAccessLevel(WeakMapRefCallOp0, EAccessLevel::Public);
 		AddAttributeClass(WeakMapRefCallOp0, IntrinsicClass);
+	}
+
+	{
+		// tuple(ref(weak_map(t, u), weak_map(t, v)), t) -> void
+		const int32 WeakMapRemoveKey = AddFunction("RemoveWeakMapKey");
+		const TQueryHandle<FTypeVariableType> KeyType = CreateTypeVariable(WeakMapRemoveKey, "t", ComparableSubtypeType, ComparableSubtypeType);
+		const TQueryHandle<FTypeVariableType> ValueNegativeType = CreateTypeVariable(WeakMapRemoveKey, "u", TypeType, TypeType);
+		const TQueryHandle<FTypeVariableType> ValuePositiveType = CreateTypeVariable(WeakMapRemoveKey, "v", TypeType, TypeType);
+		const TQueryHandle<FType> WeakMapNegativeType = GetOrCreateWeakMapType(KeyType, ValueNegativeType);
+		const TQueryHandle<FType> WeakMapPositiveType = GetOrCreateWeakMapType(KeyType, ValuePositiveType);
+		const TQueryHandle<FType> WeakMapReferenceType = GetOrCreateReferenceType(WeakMapNegativeType, WeakMapPositiveType);
+		const TQueryHandle<FFunctionType> FunctionType = GetOrCreateFunctionType(
+			GetOrCreateTupleType({WeakMapReferenceType, KeyType}),
+			VoidType,
+			TransactsPredictsEffectSet,
+			/*bClosed*/ false,
+			{KeyType, ValueNegativeType, ValuePositiveType},
+			true);
+		SetSignature(WeakMapRemoveKey, FunctionType, {
+			CreateDataDefinition(WeakMapRemoveKey, "Map", WeakMapReferenceType),
+			CreateDataDefinition(WeakMapRemoveKey, "Key", KeyType)});
+		SetAccessLevel(WeakMapRemoveKey, EAccessLevel::EpicInternal);
+		AddAttributeClass(WeakMapRemoveKey, IntrinsicClass);
 	}
 
 	// Only with the Verse VM there (WITH_VERSE_VM)
@@ -1108,7 +1153,7 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		}
 	}
 
-	// getter/setter (for use in attributes)
+	// getter/setter and remover (for use in attributes)
 	{
 		const auto GetClassType = [&Context, &GetHandle, &VersePath](const char* Name) -> TQueryHandle<FType>
 		{
@@ -1122,6 +1167,9 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 
 		const int32 Setter = CreateFunction("setter", {{"_", AnyType}}, GetClassType("setter_attribute"), ComputesEffectSet);
 		SetAccessLevel(Setter, EAccessLevel::EpicInternal);
+
+		const int32 Remover = CreateFunction("remover", {{"_", AnyType}}, GetClassType("remover_attribute"), ComputesEffectSet);
+		SetAccessLevel(Remover, EAccessLevel::EpicInternal);
 	}
 
 	{
@@ -1251,10 +1299,16 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	Table.AttributeClasses.AttributeClass = FindDefinition(VersePath, "attribute");
 	Table.AttributeClasses.GetterClass = FindDefinition(VersePath, "getter_attribute");
 	Table.AttributeClasses.SetterClass = FindDefinition(VersePath, "setter_attribute");
+	Table.AttributeClasses.RemoverClass = FindDefinition(VersePath, "remover_attribute");
 	Table.AttributeClasses.PredictsExternClass = FindDefinition(VersePath, "predicts_extern");
 	Table.AttributeClasses.IntrinsicClass = FindDefinition(VersePath, "intrinsic");
 	Table.AttributeClasses.NativeCallClass = FindDefinition(VersePath, "native_callable");
 	Table.AttributeClasses.VariesClassDeprecated = FindDefinition(VersePath, "varies");
+	Table.AttributeClasses.FinalSuperClass = FindDefinition(VersePath, "final_super");
+	Table.AttributeClasses.FinalSuperBaseClass = FindDefinition(VersePath, "final_super_base");
+	Table.AttributeClasses.CastableClass = FindDefinition(VersePath, "castable");
+	Table.AttributeClasses.PersistentClass = FindDefinition(VersePath, "persistent");
+	Table.AttributeClasses.ModuleScopedVarWeakMapKeyClass = FindDefinition(VersePath, "module_scoped_var_weak_map_key");
 	FBuiltInAttributeScopes& Scopes = Table.AttributeClasses.Scopes;
 	Scopes.Name = FindDefinition(VersePath, "attribscope_name");
 	Scopes.Attribute = FindDefinition(VersePath, "attribscope_attribute");
@@ -1295,6 +1349,48 @@ TQueryHandle<FDefinition> FindLookupDefinition(const FBuiltInTable& Table, const
 	return Entry->LookupDefinitions[0];
 }
 
+TQueryHandle<FDefinition> FindMemberClass(const FBuiltInTable& Table, const FBuiltInDefinition& Member)
+{
+	if (Member.Kind != EDefinitionKind::Data)
+	{
+		return TQueryHandle<FDefinition>();
+	}
+	for (const FBuiltInEntry& Entry : Table.Entries)
+	{
+		const FBuiltInDefinition& Class = *Entry.Definition.Get();
+		if (Class.Kind == EDefinitionKind::Class && Class.Members.ContainsByPredicate([&Member](const TQueryHandle<FBuiltInDefinition>& Listed) { return Listed.Get() == &Member; }))
+		{
+			return Entry.LookupDefinitions[0];
+		}
+	}
+	return TQueryHandle<FDefinition>();
+}
+
+// What a lookup gives of the first function the table has of Name
+static TQueryHandle<FDefinition> FindFirstFunction(const FBuiltInTable& Table, const char* Name)
+{
+	const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([Name](const FBuiltInEntry& Listed) { return Listed.Name == Name; });
+	checkf(Entry != nullptr && !Entry->LookupDefinitions.IsEmpty(), TEXT("The built-in table has no %hs"), Name);
+	return Entry->LookupDefinitions[0];
+}
+
+TQueryHandle<FDefinition> FindComparableEqualOp(const FBuiltInTable& Table)
+{
+	return FindFirstFunction(Table, "operator'='");
+}
+
+TQueryHandle<FDefinition> FindComparableNotEqualOp(const FBuiltInTable& Table)
+{
+	return FindFirstFunction(Table, "operator'<>'");
+}
+
+TQueryHandle<FDefinition> FindIgnoreUnreachableClass(const FBuiltInTable& Table)
+{
+	const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([](const FBuiltInEntry& Listed) { return Listed.Name == "ignore_unreachable"; });
+	checkf(Entry != nullptr && Entry->LookupDefinitions.Num() == 1, TEXT("The built-in table has no ignore_unreachable"));
+	return Entry->LookupDefinitions[0];
+}
+
 bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Definition, EAccessLevel& OutLevel)
 {
 	const TPair<const TQueryHandle<FBuiltInDefinition>&, EAccessLevel> Classes[] = {
@@ -1316,24 +1412,34 @@ bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefi
 	return false;
 }
 
-// As CSemanticProgram::FindEffectDescriptorChecked
-static const FEffectDescriptor& FindEffectDescriptorChecked(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& EffectClass)
+// As CSemanticProgram::GetEffectDescriptorTableForVersion
+static const TArray<FEffectDescriptor>& GetEffectDescriptorTableForVersion(const FBuiltInTable& Table, uint32 UploadedAtFNVersion)
 {
-	const FEffectDescriptor* Descriptor = Table.EffectDescriptorTable.FindByPredicate([&EffectClass](const FEffectDescriptor& Listed) { return Listed.Class == EffectClass; });
+	if (!VerseLegacy::VerseFN::UploadedAtFNVersion::DecidesEffectNoLongerImpliesComputes(UploadedAtFNVersion))
+	{
+		return Table.EffectDescriptorTables.Pre3100;
+	}
+	return Table.EffectDescriptorTables.Latest;
+}
+
+// As CSemanticProgram::FindEffectDescriptorChecked
+static const FEffectDescriptor& FindEffectDescriptorChecked(const TArray<FEffectDescriptor>& EffectDescriptorTable, const TQueryHandle<FBuiltInDefinition>& EffectClass)
+{
+	const FEffectDescriptor* Descriptor = EffectDescriptorTable.FindByPredicate([&EffectClass](const FEffectDescriptor& Listed) { return Listed.Class == EffectClass; });
 	checkf(Descriptor != nullptr, TEXT("A definition that is no effect class is used as one"));
 	return *Descriptor;
 }
 
 TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet,
-	FConvertEffectClassesError* OutError)
+	FConvertEffectClassesError* OutError, uint32 UploadedAtFNVersion)
 {
-	// TODO: the table of the version the package was uploaded at (GetEffectDescriptorTableForVersion)
+	const TArray<FEffectDescriptor>& EffectDescriptorTable = GetEffectDescriptorTableForVersion(Table, UploadedAtFNVersion);
 
 	// Check that all these effect classes can coexist
 	bool bFoundError = false;
 	for (int32 I = 0; I < EffectClasses.Num(); ++I)
 	{
-		const FEffectDescriptor& OuterDescriptor = FindEffectDescriptorChecked(Table, EffectClasses[I]);
+		const FEffectDescriptor& OuterDescriptor = FindEffectDescriptorChecked(EffectDescriptorTable, EffectClasses[I]);
 		for (int32 J = I + 1; J < EffectClasses.Num(); ++J)
 		{
 			if (OuterDescriptor.MutualExclusions.Contains(EffectClasses[J]))
@@ -1352,7 +1458,7 @@ TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table
 	FEffectSet AddedEffects;
 	for (const TQueryHandle<FBuiltInDefinition>& EffectClass : EffectClasses)
 	{
-		const FEffectDescriptor& Descriptor = FindEffectDescriptorChecked(Table, EffectClass);
+		const FEffectDescriptor& Descriptor = FindEffectDescriptorChecked(EffectDescriptorTable, EffectClass);
 		Result &= ~Descriptor.RescindFromDefault;
 		AddedEffects |= Descriptor.EffectSet;
 	}

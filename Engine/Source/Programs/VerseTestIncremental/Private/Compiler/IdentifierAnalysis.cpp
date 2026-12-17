@@ -5,25 +5,37 @@
 
 #include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/BuildQueries.h"
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/ClassValidationQueries.h"
+#include "Compiler/CompatConstraintQueries.h"
 #include "Compiler/ConcreteQueries.h"
+#include "Compiler/DataAccessorQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/DefinitionUseChecks.h"
+#include "Compiler/ExpressionAttributeAnalysis.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/IdentifierQueries.h"
+#include "Compiler/InitializerSelfAnalysis.h"
+#include "Compiler/LocalFunctionAnalysis.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/OverrideLinkQueries.h"
+#include "Compiler/PropertyHookAnalysis.h"
 #include "Compiler/ScopeQueries.h"
+#include "Compiler/SeveralDefinitionsAnalysis.h"
+#include "Compiler/SignatureRingAnalysis.h"
 #include "Compiler/SpecifierQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
 #include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
+#include "Compiler/UnionQueries.h"
+#include "Compiler/UnknownIdentifierAnalysis.h"
+#include "Compiler/UsingAnalysis.h"
 #include "Compiler/UsingQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryRegistry.h"
@@ -38,6 +50,7 @@
 
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+#include "Compiler/Legacy/SourceProject/VerseVersion.h"
 #include "Compiler/Legacy/Syntax/VstNode.h"
 
 // An identifier in value position, as AnalyzeIdentifier, ResolveIdentifierToDefinitions and ResolveIdentifierToDefinition
@@ -70,8 +83,31 @@ struct FIdentifierWords
 
 	// `InitializerSelf`, the built-in function (_InitializerSelf)
 	uLang::CUTF8String InitializerSelf;
+
+	// The innate macros, by the upload version that has each
+	FMacroWords MacroWords;
+
+	// The module of the built-in functions, and the functions `.Length` of an array and of a map call
+	uLang::CUTF8String VersePath;
+	uLang::CUTF8String ArrayLengthOp;
+	uLang::CUTF8String MapLengthOp;
+
+	// `type`, an innate macro only where it is called as one
+	uLang::CUTF8String Type;
+
+	// The Verse version from which `local` is a qualifier
+	uint32 LocalVersion = 0;
+
+	// What the name of such a function ends with
+	uLang::CUTF8String PropertyHookSuffix;
+
+	// The module and the names of the classes of an editable field (CSemanticProgram::_editable, _editable_non_concrete)
+	uLang::CUTF8String EditableModulePath;
+	uLang::CUTF8String EditableClassName;
+	uLang::CUTF8String EditableNonConcreteClassName;
 };
-NESS_REFLECT_STRUCT(, FIdentifierWords, void, True, False, Self, NotHandled, Local, Super, Length, PropertyHookPrefix, InitializerSelf);
+NESS_REFLECT_STRUCT(, FIdentifierWords, void, True, False, Self, NotHandled, Local, Super, Length, PropertyHookPrefix, InitializerSelf, MacroWords, VersePath, ArrayLengthOp, MapLengthOp, Type, LocalVersion, PropertyHookSuffix,
+	EditableModulePath, EditableClassName, EditableNonConcreteClassName);
 
 // From the reserved symbols of the legacy compiler and the names of CIntrinsicSymbols::Initialize
 static FIdentifierWords MakeIdentifierWords()
@@ -104,7 +140,17 @@ static FIdentifierWords MakeIdentifierWords()
 	Words.Super = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Super));
 	Words.Length = "Length";
 	Words.PropertyHookPrefix = "___PropertyInterface_On_";
+	Words.PropertyHookSuffix = "_Changed";
 	Words.InitializerSelf = "InitializerSelf";
+	Words.MacroWords = MacroWords;
+	Words.VersePath = MakeBuiltInModule().Path;
+	Words.ArrayLengthOp = "operator'array.Length'";
+	Words.MapLengthOp = "operator'map.Length'";
+	Words.Type = Type;
+	Words.LocalVersion = VerseLegacy::Verse::Version::LocalQualifiers;
+	Words.EditableModulePath = "/Verse.org/Simulation";
+	Words.EditableClassName = "editable";
+	Words.EditableNonConcreteClassName = "editable_non_concrete";
 
 	return Words;
 }
@@ -118,8 +164,15 @@ void AddIdentifierAnalysis(FQueryRegistration& Registration)
 FDefinitionUse MakeDefinitionUse(FExpressionAnalysis& Analysis)
 {
 	FDefinitionUse Use{Analysis.Context, Analysis.Project, Analysis.Scope, &Analysis.Glitches};
-	Use.bControlScope = Analysis.CurrentScope != -1;
-	Use.EnclosingDefinitions.Append(Analysis.DataMembers);
+	Use.bControlScope = IsInControlScopeKind(Analysis);
+	for (const TQueryHandle<FDefinition>& DataMember : Analysis.DataMembers)
+	{
+		// A parameter whose default the root is, is among _Context._DataMembers alone (LSA:9570)
+		if (!IsFunctionMember(*DataMember.Get()))
+		{
+			Use.EnclosingDefinitions.Add(DataMember);
+		}
+	}
 	if (!Analysis.EnclosingDefinition.Identity.IsZero())
 	{
 		Use.EnclosingDefinitions.Add(Analysis.EnclosingDefinition);
@@ -139,19 +192,33 @@ static TQueryHandle<FScope> GetSnippetScope(const TQueryHandle<FScope>& Scope)
 }
 
 // As the test of the Data case that an initializer does not name a variable that is initialized after it (LSA:13993-14005):
-// whether Data, which is no instance member, is of the module of a definition the root is the value of, and in another
-// snippet, or not written before it (DefinitionOrdinalQuery).
+// whether Data, which is no instance member, is of the logical scope of a definition the root is the value of, a module
+// or the function of a parameter, and in another snippet, or not written before it (DefinitionOrdinalQuery).
 static bool IsInitializedAfterRoot(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& DataHandle)
 {
 	const FDefinition& Data = *DataHandle.Get();
 	const TQueryHandle<FModuleParts> Module = GetModule(Data);
 	const TQueryHandle<FScope> Snippet = GetSnippetScope(Data.Scope);
-	for (const TQueryHandle<FDefinition>& DataMemberHandle : Analysis.DataMembers)
+
+	// And the data of a module whose value domain the class of the root is written in: the legacy analyzer is in it where it
+	// comes to the class
+	TArray<TQueryHandle<FDefinition>> DataMembers = Analysis.DataMembers;
+	const TQueryHandle<FDefinition> Around = GetDataAroundScope(Analysis.Context, Analysis.Scope);
+	if (!Around.Identity.IsZero())
+	{
+		DataMembers.Add(Around);
+	}
+	for (const TQueryHandle<FDefinition>& DataMemberHandle : DataMembers)
 	{
 		const FDefinition& DataMember = *DataMemberHandle.Get();
 		if (IsLocal(DataMember) || DataMember.Scope.Get()->Kind == EScopeKind::Class || GetModule(DataMember) != Module)
 		{
 			// A local, which is of a control scope, an instance member, or of another logical scope
+			continue;
+		}
+		if (Module.Identity.IsZero() && GetLogicalScope(DataMember.Scope) != GetLogicalScope(Data.Scope))
+		{
+			// Of no module: parameters of two functions
 			continue;
 		}
 
@@ -176,6 +243,12 @@ static bool IsInstanceMember(const FDefinition& Definition)
 	return !IsLocal(Definition) && !Definition.Scope.Identity.IsZero() && Definition.Scope.Get()->Kind == EScopeKind::Class;
 }
 
+bool IsInitializerSelf(FExpressionAnalysis& Analysis, const FDefinition& Function)
+{
+	return IsBuiltIn(Function) && Function.BuiltIn.Get()->Kind == EDefinitionKind::Function
+		&& Function.BuiltIn.Get()->Name == Analysis.Context.GetQueryData<FIdentifierWords>()->InitializerSelf;
+}
+
 // As AnyOf(_Context._DataMembers, &CDefinition::IsInstanceMember): the root is in the default of an instance member
 static bool IsInInstanceMemberInitializer(const FExpressionAnalysis& Analysis)
 {
@@ -194,10 +267,80 @@ static FIdentifierUse MakeIdentifierUse(const VerseInc::CExprIdentifierUnresolve
 	return Use;
 }
 
+// Where Identifier is written, as GetPosition
+static int32 GetUsePosition(const FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier)
+{
+	return Identifier.Position != -1 ? Identifier.Position : GetPosition(Analysis, *Identifier.MappedNode);
+}
+
 // As ReplaceMapping(Identifier, TSRef<CExprError>::New()): the error that takes the place of Identifier, with the mapping it has
 static int32 AddIdentifierError(FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier)
 {
 	return Analysis.Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Error_, GetSourceId(Analysis, *Identifier.MappedNode), Identifier.bMapped, TQueryHandle<FType>());
+}
+
+// As TCachedIntrinsicDefinition<CClass>::Get of a class of the module of `editable`: the class or struct at that Verse path,
+// null if the program has no definition there or one that is none (FindDefinitionByVersePath, LegacySemanticProgram.cpp:2387-2433).
+// False if not handled.
+static bool FindEditableClass(FExpressionAnalysis& Analysis, const uLang::CUTF8String& ClassName, TQueryHandle<FDefinition>& OutClass)
+{
+	IQueryContext& Context = Analysis.Context;
+	OutClass = TQueryHandle<FDefinition>();
+	const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Analysis.Project, VerseLegacy::EPackageRole::Source, Context.GetQueryData<FIdentifierWords>()->EditableModulePath);
+	const TArray<TQueryHandle<FDefinition>> Definitions = FindModuleDefinitions(Context, Module, ClassName);
+	if (Definitions.Num() > 1)
+	{
+		// TODO: the first definition of the name in the order the module has them: overloads
+		return false;
+	}
+	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+	if (Definitions.Num() == 1 && Definitions[0].Get()->Kind != EDeclarationKind::Function && GetClassMacroCall(Context, *Definitions[0].Get(), ClassKind) != nullptr
+		&& ClassKind != EClassDefinitionKind::Interface)
+	{
+		OutClass = Definitions[0];
+	}
+	return true;
+}
+
+// As CAttributable::HasAttributeSubclass (LegacyAttributable.cpp:95-98, 134-172): one of Attributes is of AttributeClass, a
+// class of the source, or of a class below it
+static ESpecifier HasAttributeSubclass(FExpressionAnalysis& Analysis, TConstArrayView<FDefinitionAttribute> Attributes, const TQueryHandle<FDefinition>& AttributeClass)
+{
+	ESpecifier Result = ESpecifier::No;
+	for (const FDefinitionAttribute& Attribute : Attributes)
+	{
+		// A call of a function that returns a class is that class, or none where the call is an error
+		const TQueryHandle<FDefinition>& Class = Attribute.bNotHandled ? Attribute.CalleeReturnClass : Attribute.Class;
+		if (Class.Identity.IsZero())
+		{
+			if (Attribute.bNotHandled)
+			{
+				Result = ESpecifier::NotHandled;
+			}
+			continue;
+		}
+		if (IsBuiltIn(*Class.Get()))
+		{
+			continue;
+		}
+		switch (IsSubtypeOf(Analysis.Context, Analysis.Project, Class, AttributeClass))
+		{
+		case ESubtype::No:
+			break;
+		case ESubtype::Yes:
+			if (!Attribute.bNotHandled)
+			{
+				return ESpecifier::Yes;
+			}
+			Result = ESpecifier::NotHandled;
+			break;
+		case ESubtype::NotHandled:
+		default:
+			Result = ESpecifier::NotHandled;
+			break;
+		}
+	}
+	return Result;
 }
 
 // As AnalyzeMemberInitializer (LSA:13549-13712): what is reported of Identifier, which names the instance member
@@ -232,21 +375,23 @@ static bool AnalyzeMemberInitializer(FExpressionAnalysis& Analysis, const FIdent
 		return false;
 	}
 
+	// Reading a member with custom accessors is a function call, not a field load.
+	switch (GetDataAccessorsKind(Context, Project, ReferencedHandle))
+	{
+	case EDataAccessorsKind::NotHandled:
+		return false;
+	case EDataAccessorsKind::Valid:
+		return Report(uLang::CUTF8String("Accessing instance member `%s` from the default value of a data member is not yet implemented because it has custom accessors.", ReferencedName));
+	case EDataAccessorsKind::None:
+	case EDataAccessorsKind::Invalid:
+	default:
+		break;
+	}
+
 	const FDefinitionAttributes& Attributes = *Context.Execute(DefinitionAttributesQuery, Project, ReferencedHandle).Get();
 	if (Attributes.bNotHandled)
 	{
 		return false;
-	}
-	for (const FDefinitionAttribute& Attribute : Attributes.Attributes)
-	{
-		if (Attribute.bNotHandled || (!Attribute.Class.Identity.IsZero() && !IsBuiltIn(*Attribute.Class.Get())))
-		{
-			// TODO: a call as a specifier, which may give the member accessors, whose read is ErrSemantic_Unimplemented
-			// (_OptionalAccessors, LSA:13565-13576): with calls. An attribute whose class is of the source, which may be a
-			// subclass of `editable` or `editable_non_concrete`, ErrSemantic_Unimplemented too (LSA:13621-13641): with
-			// HasAttributeSubclass.
-			return false;
-		}
 	}
 
 	// We can only reference other data members for field initializers from within classes and interfaces
@@ -276,6 +421,29 @@ static bool AnalyzeMemberInitializer(FExpressionAnalysis& Analysis, const FIdent
 	if (!static_cast<const VerseInc::CExprDefinition&>(*Referenced.Node.Get()).Value())
 	{
 		return Report(uLang::CUTF8String("The field `%s` must have a default value to be referenced from the default value of another data member.", ReferencedName));
+	}
+
+	// The editor writes @editable fields through serialization after default values are computed, so even a <final>
+	// @editable field's value is not stable per instance. The classes may not be in the compile.
+	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
+	for (const uLang::CUTF8String* ClassName : {&Words.EditableClassName, &Words.EditableNonConcreteClassName})
+	{
+		TQueryHandle<FDefinition> EditableClass;
+		if (!FindEditableClass(Analysis, *ClassName, EditableClass))
+		{
+			return false;
+		}
+		switch (EditableClass.Identity.IsZero() ? ESpecifier::No : HasAttributeSubclass(Analysis, Attributes.Attributes, EditableClass))
+		{
+		case ESpecifier::No:
+			break;
+		case ESpecifier::Yes:
+			return Report(uLang::CUTF8String("Referencing editable field `%s` from the default value of a data member is not supported, because editable fields may be changed by the editor after default values are computed.",
+				ReferencedName));
+		case ESpecifier::NotHandled:
+		default:
+			return false;
+		}
 	}
 
 	for (const TQueryHandle<FDefinition>& InitializeeHandle : Analysis.DataMembers)
@@ -353,6 +521,7 @@ static TQueryHandle<FScope> GetRootLogicalScope(const FExpressionAnalysis& Analy
 		case EScopeKind::Function: OutKind = "function"; break;
 		case EScopeKind::Enumeration: OutKind = "enumeration"; break;
 		case EScopeKind::Program:
+		case EScopeKind::CompatConstraintRoot:
 		case EScopeKind::Snippet:
 			break;
 		}
@@ -365,8 +534,7 @@ static TQueryHandle<FScope> GetRootLogicalScope(const FExpressionAnalysis& Analy
 	return TQueryHandle<FScope>();
 }
 
-// As CreateContextString (LSA:14338-14352): the scope of the root is in what the message names, and a control scope is not
-static uLang::CUTF8String CreateContextString(const FExpressionAnalysis& Analysis)
+uLang::CUTF8String CreateContextString(const FExpressionAnalysis& Analysis)
 {
 	const char* Kind = nullptr;
 	const TQueryHandle<FScope> Scope = GetRootLogicalScope(Analysis, Kind);
@@ -375,11 +543,11 @@ static uLang::CUTF8String CreateContextString(const FExpressionAnalysis& Analysi
 
 bool GetScopeDescription(const FExpressionAnalysis& Analysis, const char*& OutKind, uLang::CUTF8String& OutPath)
 {
-	if (GetLogicalScope(Analysis.Scope).Get()->Kind == EScopeKind::Program)
+	if (IsRootScope(*GetLogicalScope(Analysis.Scope).Get()))
 	{
 		return false;
 	}
-	GetLogicalScopeDescription(Analysis.Scope, Analysis.CurrentScope != -1, OutKind, OutPath);
+	GetLogicalScopeDescription(Analysis.Scope, IsInControlScopeKind(Analysis), OutKind, OutPath);
 	if (Analysis.CurrentScope == -1)
 	{
 		// A snippet and the part of a module are no logical scope: each has the path of its module
@@ -389,8 +557,7 @@ bool GetScopeDescription(const FExpressionAnalysis& Analysis, const char*& OutKi
 	return true;
 }
 
-// As SemanticTypeUtils::StripTypeVariables (LST:5854-5875) of NormalType: what a type variable is bounded by
-static TQueryHandle<FType> StripTypeVariables(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& NormalType)
+TQueryHandle<FType> StripTypeVariables(FExpressionAnalysis& Analysis, const TQueryHandle<FType>& NormalType)
 {
 	TQueryHandle<FType> I = NormalType;
 	TArray<TQueryHandle<FType>, TInlineAllocator<4>> VisitedTypeVariables;
@@ -439,6 +606,34 @@ static bool IsParametricClassMember(const FDefinition& Definition)
 		&& Definition.Scope.Get()->Type.Get()->Kind == EDeclarationKind::Function;
 }
 
+// The type of `Self` (CExprSelf::CExprSelf): the class the analysis is in, of a parametric type the class itself with its
+// type variables. Null if not handled.
+static TQueryHandle<FType> GetSelfClassType(FExpressionAnalysis& Analysis)
+{
+	if (Analysis.Self.Get()->Kind == EDeclarationKind::Function)
+	{
+		return GetParametricType(Analysis.Context, Analysis.Project, Analysis.Self);
+	}
+	const FDeclaredType& Declared = *Analysis.Context.Execute(DeclaredTypeQuery, Analysis.Project, Analysis.Self).Get();
+	return Declared.Kind == ETypeExpressionKind::IsType && GetNormalType(Declared.PositiveType).Get()->Kind == ETypeKind::Class ? Declared.PositiveType : TQueryHandle<FType>();
+}
+
+// The class Member, a member of the class of a parametric type, is named of: that of the context, and with no context the
+// class the analysis is in where the member is not its own, which has it through a super type that is an instance
+// (CClass::FindInstanceMember of the class of the scope). Null of a member named in its own class, and if not handled.
+static TQueryHandle<FType> GetMemberClassType(FExpressionAnalysis& Analysis, int32 ContextNode, const FDefinition& Member)
+{
+	if (ContextNode != -1)
+	{
+		return GetContextClassType(Analysis, ContextNode);
+	}
+	if (Analysis.Self.IsNullOrEmpty() || Member.Scope.Get()->Type == Analysis.Self)
+	{
+		return {};
+	}
+	return GetSelfClassType(Analysis);
+}
+
 // As the Data case of ResolveIdentifierToDefinition (LSA:13983-14087) of a local: OutNode is the node of Identifier, which
 // means LocalHandle alone. A use that is written before the local is an unknown identifier. False if not handled.
 static bool ResolveIdentifierToLocal(FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier, const TQueryHandle<FDefinition>& LocalHandle, const FExprCtx& ExprCtx, int32& OutNode)
@@ -450,15 +645,10 @@ static bool ResolveIdentifierToLocal(FExpressionAnalysis& Analysis, const FIdent
 
 	// A use that is written before the local. The legacy analyzer has not made the definition where it analyzes the use: it
 	// finds nothing of the name, and the identifier is an error of the unknown type (LSA:14960-15019).
-	// TODO: the hint of a definition of the name in a module the scope does not use (CreateGlitchForMissingUsing), and of
-	// one a later version has (LSA:14963-15013): with ErrSemantic_UnknownIdentifier of a name nothing has
 	// The variable of an iteration is written where the last node under its definition is: a use in what it goes over is before it.
-	if (GetPosition(Analysis, *Identifier.MappedNode) <= Local.Position)
+	if (GetUsePosition(Analysis, Identifier) <= Local.Position)
 	{
-		ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier,
-			uLang::CUTF8String("Unknown identifier `%s`.%s", Identifier.Name.AsCString(), CreateContextString(Analysis).AsCString()));
-		OutNode = AddIdentifierError(Analysis, Identifier);
-		return true;
+		return AnalyzeUnknownIdentifier(Analysis, Identifier, OutNode);
 	}
 
 	// Don't allow a variable initializer to reference other variables that precede them (LSA:13993-14013): a definition
@@ -480,13 +670,34 @@ static bool ResolveIdentifierToLocal(FExpressionAnalysis& Analysis, const FIdent
 
 	// TODO: MaybeAddCapture (LSA:14015): with the captures of a nested function or class
 
+	if (IsLocalWithNoTypeYet(Analysis, *LocalHandle.Get()))
+	{
+		// The local has its type of its value, which is analyzed after this use: the use is of the unknown type
+		// (LSA:14072-14081)
+		ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Can't access a data definition's value from a preceding expression.");
+		FAnalyzedIdentifier Node;
+		Node.Definition = LocalHandle;
+		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, GetSourceId(Analysis, *Identifier.MappedNode), Identifier.bMapped, TQueryHandle<FType>(), Node);
+		return true;
+	}
+
 	// The type the analysis wrote where it came to the definition, which is before this use
 	const TQueryHandle<FType> Type = Tree.AnalyzedLocals[Row].Type;
 	if (Type.IsNullOrEmpty())
 	{
-		// TODO: a local whose type is the unknown type or has it in it, that of a value that is an error: what the legacy
-		// analyzer makes of a use of one (LSA:24036-24045). And a local the analysis did not come to (CheckLocals).
-		return false;
+		// A local with no type stated whose value is an error has the unknown type of its value (LSA:21979-21989), and so
+		// has a use of it
+		// A key or a value of an iteration over what gives none has the unknown type too (LSA:18909, 18782)
+		const int32 DefinitionNode = Tree.AnalyzedLocals[Row].Node;
+		const VerseInc::EAstNodeType DefinitionNodeType = DefinitionNode == -1 ? VerseInc::EAstNodeType::Error_ : Tree.Nodes[DefinitionNode].GetNodeType();
+		const bool bUnknownVariable = (DefinitionNodeType == VerseInc::EAstNodeType::Definition_Data && Tree.Nodes[DefinitionNode].ResultType.IsNullOrEmpty())
+			|| DefinitionNodeType == VerseInc::EAstNodeType::Definition_IterationPair || DefinitionNodeType == VerseInc::EAstNodeType::Definition;
+		if (!bUnknownVariable || LocalHandle.Get()->bVar)
+		{
+			// TODO: a local whose type has the unknown type in it, as a flow type of a call with an argument that is an
+			// error, and a local the analysis did not come to (CheckLocals)
+			return false;
+		}
 	}
 
 	FAnalyzedIdentifier Node;
@@ -505,6 +716,20 @@ static bool ResolveIdentifierToLocal(FExpressionAnalysis& Analysis, const FIdent
 
 		const FEffectSets& EffectSets = Analysis.Context.Execute(BuiltInTableQuery).Get()->EffectSets;
 		if (!ExprCtx.bInSetContext && !RequireEffects(Analysis, OutNode, EffectSets.Reads, ExprCtx.AllowedEffects, "mutable data read"))
+		{
+			return false;
+		}
+	}
+	else if (LocalHandle.Get()->bLive || Tree.AnalyzedLocals[Row].ValueDomainEffects[EVerseEffect::Reads])
+	{
+		// As IsLive (LSA:14064-14069): a reference that is not writable, what can be written is `false`
+		const FPointerType* PointerType = GetNormalType(Type).Get()->As<FPointerType>();
+		check(PointerType != nullptr);
+		OutNode = Tree.AddReplacingNode(VerseInc::EAstNodeType::Invoke_PointerToReference,
+			Analysis.Context.Execute(ReferenceTypeQuery, TQueryHandle<FType>(Analysis.Context.Execute(GlobalTypeQuery, ETypeKind::False)), PointerType->PositiveValueType), OutNode);
+
+		const FEffectSets& EffectSets = Analysis.Context.Execute(BuiltInTableQuery).Get()->EffectSets;
+		if (!RequireEffects(Analysis, OutNode, EffectSets.Reads, ExprCtx.AllowedEffects, "live data read"))
 		{
 			return false;
 		}
@@ -528,10 +753,9 @@ static bool ResolveIdentifierToParameter(FExpressionAnalysis& Analysis, const FI
 
 	// What the parameter is when the function's signature is analyzed, which it is before any body
 	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Analysis.Project, Function).Get();
-	if (Signature.Kind != EFunctionSignatureKind::HasSignature || Signature.bParametricTypeScope)
+	if (!Signature.HasParams())
 	{
-		// TODO: a parameter of a function whose signature is not handled, and one of a parametric type used in its class,
-		// which the class captures (MaybeAddCapture, LSA:14015): with parametric classes
+		// TODO: a parameter of a function whose signature is not handled
 		return false;
 	}
 
@@ -540,10 +764,12 @@ static bool ResolveIdentifierToParameter(FExpressionAnalysis& Analysis, const FI
 	const FFunctionParam* Param = nullptr;
 	if (Definition.Kind == EDeclarationKind::TypeVariable)
 	{
-		const FFunctionMemberState Member = Function == Analysis.Function ? GetFunctionMemberState(Analysis.FunctionState, DefinitionHandle) : FFunctionMemberState();
+		// The function whose body the root is, or one around a function written in it
+		// TODO: MaybeAddCapture of a type variable of a function around (LSA:14113-14132)
+		const FFunctionMemberState Member = GetFunctionMemberState(Analysis.FunctionState, DefinitionHandle);
 		if (Member.TypeVariable == nullptr || Member.TypeVariable->Variable.IsNullOrEmpty())
 		{
-			// TODO: a type variable of a function that is not the one whose body the root is (the TypeVariable case, LSA:14113-14132, with MaybeAddCapture): nested functions
+			// TODO: a type variable of a function the root is not in
 			return false;
 		}
 		TypeVariable = Member.TypeVariable->Variable;
@@ -574,13 +800,16 @@ static bool ResolveIdentifierToParameter(FExpressionAnalysis& Analysis, const FI
 		return true;
 	}
 
-	// No data definition a root is the value of is in a function's scope (LSA:13993-14005), and the scope of the root is in
-	// the parameter's function, so nothing is captured (MaybeAddCapture). A parameter is no member of a class and no `var`:
+	// The root is the default of the parameter or of one before it (LSA:13993-14013). The scope of the root is in the
+	// parameter's function, so nothing is captured (MaybeAddCapture). A parameter is no member of a class and no `var`:
 	// no effect is required (LSA:14038-14073). Its type is the signature's (LSA:14075-14083).
 	if (IsInitializedAfterRoot(Analysis, DefinitionHandle))
 	{
-		// TODO: with the locals of a body
-		return false;
+		ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented,
+			"Accessing a variable from the initializer of a variable that precedes it in the same snippet, or is located in a different snippet, isn't implemented yet. "
+			"You can fix this by either (1) changing the order of definitions in the same snippet, or (2) moving definitions from another snippet to this one, or (3) place the definitions in the other snippet into a submodule.");
+		OutNode = AddIdentifierError(Analysis, Identifier);
+		return true;
 	}
 
 	// A type variable has returned
@@ -606,6 +835,11 @@ static ESpecifier IsAttributeType(FExpressionAnalysis& Analysis, const TQueryHan
 		return ESpecifier::Yes;
 	}
 	return IsAttributeType(Analysis.Context, Analysis.Project, Class->Definition.Declaration);
+}
+
+bool GetTypeLiteralConstraints(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Class, Verse::ETypeConstraintFlags& OutConstraints)
+{
+	return GetTypeLiteralConstraints(Analysis.Context, Analysis.Project, Analysis.Scope, Analysis.UploadedAtFNVersion, Class, OutConstraints);
 }
 
 // As SemanticTypeUtils::Instantiate of the type variables of FunctionType and the type made of them (LSA:23877-23896):
@@ -639,16 +873,8 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 	{
 		// A built-in function has its type from the start (PopulateCoreAPI), and calls no function of the source
 		const FBuiltInDefinition& BuiltIn = *Definition.BuiltIn.Get();
-		if (BuiltIn.Kind != EDefinitionKind::Function || BuiltIn.Signature.FunctionType.IsNullOrEmpty() || BuiltIn.Name == Context.GetQueryData<FIdentifierWords>()->InitializerSelf)
+		if (BuiltIn.Kind != EDefinitionKind::Function || BuiltIn.Signature.FunctionType.IsNullOrEmpty())
 		{
-			// TODO: `InitializerSelf`, with what is reported of a use and of the type argument of a call of it
-			// (ValidateInitializerSelfUse, ValidateInitializerSelfType, LSA:16099-16162): with the rest of the calls of a
-			// function with type variables
-			return false;
-		}
-		if (BuiltIn.ExtensionFieldAccessorKind != EExtensionFieldAccessorKind::Function)
-		{
-			// TODO: a built-in extension method, as one of the source
 			return false;
 		}
 		return InstantiateFunctionType(Analysis, BuiltIn.Signature.FunctionType, OutFunctionType, OutInstantiatedTypeVariables);
@@ -659,12 +885,11 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 		return false;
 	}
 	const bool bParametricClassMember = IsParametricClassMember(Definition);
-	const TQueryHandle<FType> ContextClassType = GetContextClassType(Analysis, ContextNode);
-	if (bParametricClassMember && ContextClassType.IsNullOrEmpty())
+	const TQueryHandle<FType> ContextClassType = bParametricClassMember ? GetMemberClassType(Analysis, ContextNode, Definition) : TQueryHandle<FType>();
+	if (bParametricClassMember && ContextClassType.IsNullOrEmpty() && (ContextNode != -1 || Definition.Scope.Get()->Type != Analysis.Self))
 	{
-		// TODO: a method of the class of a parametric type that is named with no context, in that class or in a class that
-		// inherits from an instance of it: the definition is the instance's (CClass::FindInstanceMember of Self). With
-		// `Self` in the class of a parametric type.
+		// TODO: a method of the class of a parametric type under a context that is no class, and one named with no context
+		// outside a class, or in a class that is not handled
 		return false;
 	}
 
@@ -672,6 +897,14 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 	// signature. A function with no type variable and a declared return type is called through its signature's type as it
 	// stands.
 	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, DefinitionHandle).Get();
+	if (Signature.Kind == EFunctionSignatureKind::NoReturnType && DefinitionHandle == Analysis.Function && Analysis.FunctionState != nullptr
+		&& !Analysis.FunctionState->PositiveType.Identity.IsZero())
+	{
+		// A function with no return type in its own body is not generalized: its type as it stands, whose return type
+		// the body flows into (LSA:23853-23856)
+		OutFunctionType = Analysis.FunctionState->PositiveType;
+		return true;
+	}
 	if (Signature.Kind != EFunctionSignatureKind::HasSignature)
 	{
 		// TODO: a function whose signature is not handled; one whose signature is an error, an error with the context
@@ -681,20 +914,6 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 		return false;
 	}
 	const FFunctionType& FunctionType = *Signature.PositiveType.Get();
-	if (Signature.bParametricTypeScope)
-	{
-		// TODO: a parametric type, a call of which is a type: the classes of the function are instantiated with it, and the
-		// result of the call is the type the class's identifier has in the scope (LSA:23810-23815, 16835-16850): with the
-		// rest of the calls of a function with type variables
-		return false;
-	}
-	if (Signature.ExtensionFieldAccessorKind != EExtensionFieldAccessorKind::Function)
-	{
-		// TODO: an extension method, whose first argument is the context of the name or Self (LSA:16065-16072,
-		// 16783-16788, 16964-16978), and an extension data member, a use of which is a call of it (LSA:13848,
-		// 13958-13976): extension methods
-		return false;
-	}
 
 	if (FunctionType.Effects[EVerseEffect::Suspends] && Definition.Scope.Get()->Package.Get()->Dialect.Get()->Dialect == VerseLegacy::EVerseDialect::BPVerse)
 	{
@@ -702,17 +921,11 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 		// (CSemanticProgram::IsRpcCoroutine; LSA:13929-13939, 16823-16832): with the BPVerse dialect
 		return false;
 	}
-	if (bParametricClassMember)
+	if (bParametricClassMember && !ContextClassType.IsNullOrEmpty())
 	{
-		if (!FunctionType.TypeVariables.IsEmpty())
-		{
-			// TODO: a method with type variables of the class of a parametric type, the bounds of whose variables have the
-			// instance's arguments (InstantiateDefinition): with the rest of the calls of a function with type variables
-			return false;
-		}
-
 		// The definition is the instance's: its type has the instance's arguments for the type variables of the class
-		// (InstantiateDefinition)
+		// (CFunction::InstantiateDefinition). The function's own type variables stay as they are, bounds and all
+		// (SemanticTypeUtils::Substitute), and are instantiated as those of any function.
 		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
 		TQueryHandle<FType> MemberType;
 		if (!GetInstanceMemberType(Relation, ContextClassType, DefinitionHandle, MemberType))
@@ -722,28 +935,23 @@ bool InstantiateFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefi
 		const FFunctionType& Instance = *GetNormalType(Analysis, MemberType).Get()->As<FFunctionType>();
 		OutFunctionType = Context.Execute(FunctionTypeQuery, Instance.ParamsType, Instance.ReturnType, Instance.Effects, FTypeVariableList{Instance.TypeVariables}, Instance.bImplicitlySpecialized,
 			Instance.bClosed);
-		return true;
+		return Instance.TypeVariables.IsEmpty() || InstantiateFunctionType(Analysis, TQueryHandle<FFunctionType>(OutFunctionType), OutFunctionType, OutInstantiatedTypeVariables);
 	}
 	return InstantiateFunctionType(Analysis, Signature.PositiveType, OutFunctionType, OutInstantiatedTypeVariables);
 }
 
-// Whether Function, which an identifier means, is no constructor function. A function of a set that is not chosen is not
-// asked. False if not handled.
-static bool IsNoConstructorFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Function)
+bool IsConstructorFunction(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Function, bool& bOutConstructor)
 {
 	IQueryContext& Context = Analysis.Context;
+	bOutConstructor = false;
 	if (IsBuiltIn(*Function.Get()))
 	{
 		return true;
 	}
 	const FDefinitionAttributes& Attributes = *Context.Execute(DefinitionAttributesQuery, Analysis.Project, Function).Get();
-	if (Attributes.bNotHandled || IsConstructor(*Context.Execute(BuiltInTableQuery).Get(), Attributes) != ESpecifier::No)
-	{
-		// TODO: a constructor function, a call of which is ErrSemantic_EffectNotAllowed where `dictates` is not allowed
-		// outside what can access `epic_internal` (LSA:16948-16957): with archetypes
-		return false;
-	}
-	return true;
+	const ESpecifier Constructor = Attributes.bNotHandled ? ESpecifier::NotHandled : IsConstructor(*Context.Execute(BuiltInTableQuery).Get(), Attributes);
+	bOutConstructor = Constructor == ESpecifier::Yes;
+	return Constructor == ESpecifier::Yes || Constructor == ESpecifier::No;
 }
 
 bool ValidateInstantiatedFunctionTypes(FExpressionAnalysis& Analysis)
@@ -784,18 +992,50 @@ static bool IsIntrinsicFunction(FExpressionAnalysis& Analysis, const TQueryHandl
 	return Intrinsic != ESpecifier::NotHandled;
 }
 
-// Whether IsDeeplyMutable says no of Type by its class alone (LSA:13719-13729): its positive value type is no struct.
-// False also where the class is not known.
-static bool IsNoStructReference(FExpressionAnalysis& Analysis, const FReferenceType& Type)
+// As IsDeeplyMutable (LSA:13719-13739): whether what Type refers to is a struct that is written in place, one whose
+// constructor has no effect and whose two value types match. False if not handled.
+static bool IsDeeplyMutable(FExpressionAnalysis& Analysis, const FReferenceType& Type, bool& bOutDeeplyMutable)
 {
+	IQueryContext& Context = Analysis.Context;
+	bOutDeeplyMutable = false;
 	const FClassType* PositiveClass = GetNormalType(Analysis, Type.PositiveValueType).Get()->As<FClassType>();
 	if (PositiveClass == nullptr)
 	{
 		return true;
 	}
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
-	return !PositiveClass->Definition.Declaration.IsNullOrEmpty() && GetClassMacroCall(Analysis.Context, *PositiveClass->Definition.Declaration.Get(), ClassKind) != nullptr
-		&& ClassKind != EClassDefinitionKind::Struct;
+	if (PositiveClass->Definition.Declaration.IsNullOrEmpty() || GetClassMacroCall(Context, *PositiveClass->Definition.Declaration.Get(), ClassKind) == nullptr)
+	{
+		// TODO: a class that is not known to be a struct or none: a built-in class, and a definition with no class macro
+		return false;
+	}
+	if (ClassKind != EClassDefinitionKind::Struct)
+	{
+		return true;
+	}
+	const FClassSpecifiers& Specifiers = *Context.Execute(ClassSpecifiersQuery, Analysis.Project, PositiveClass->Definition.Declaration).Get();
+	if (!Specifiers.bClass)
+	{
+		// TODO: a struct whose specifiers are not handled (ClassSpecifiersQuery)
+		return false;
+	}
+	const FEffectSets& EffectSets = Context.Execute(BuiltInTableQuery).Get()->EffectSets;
+	if ((Specifiers.ConstructorEffects & ~EffectSets.Dictates) != EffectSets.Computes)
+	{
+		return true;
+	}
+	FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+	switch (Matches(Relation, Type.PositiveValueType, Type.NegativeValueType))
+	{
+	case ESubtype::Yes:
+		bOutDeeplyMutable = true;
+		return true;
+	case ESubtype::No:
+		return true;
+	case ESubtype::NotHandled:
+	default:
+		return false;
+	}
 }
 
 // As ResolveIdentifierToDefinition (LSA:13747-14191): the node of Identifier, which means Definition alone.
@@ -808,24 +1048,30 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 	FAnalyzedExpression& Tree = Analysis.Tree;
 	const FDefinition& Definition = *DefinitionHandle.Get();
 
-	if (Identifier.bAllowUnrestrictedAccess)
-	{
-		// TODO: an identifier the desugarer made, which is not required to be accessible (LSA:13763-13767): with the node it
-		// is made for
-		return false;
-	}
-
-	// As DeferredRequireAccessible and ValidateDefinitionUseOrOverride (LSA:13766-13769): after the attributes are analyzed,
-	// which a query has from the start
+	// As DeferredRequireAccessible and ValidateDefinitionUseOrOverride (LSA:13763-13769): after the attributes are analyzed,
+	// which a query has from the start. An identifier the desugarer made with unrestricted access is not required to be
+	// accessible.
 	const FDefinitionUse Use = MakeDefinitionUse(Analysis);
-	if (!RequireUsable(Use, *Identifier.MappedNode, DefinitionHandle))
+	if (Identifier.bAllowUnrestrictedAccess ? !ValidateDefinitionUseOrOverride(Use, *Identifier.MappedNode, DefinitionHandle) : !RequireUsable(Use, *Identifier.MappedNode, DefinitionHandle))
 	{
 		return false;
 	}
 
-	if (IsLocal(Definition))
+	if (IsLocal(Definition) && Definition.Kind != EDeclarationKind::Function)
 	{
 		return ResolveIdentifierToLocal(Analysis, Identifier, DefinitionHandle, ExprCtx, OutNode);
+	}
+	if (IsLocal(Definition) && GetUsePosition(Analysis, Identifier) <= Tree.Locals[Tree.FindLocal(DefinitionHandle)].Position)
+	{
+		// A use that is written before a function of the root: the legacy analyzer has not made the function where it
+		// analyzes the use, as of any local (ResolveIdentifierToLocal)
+		return AnalyzeUnknownIdentifier(Analysis, Identifier, OutNode);
+	}
+	if (IsLocalFunctionWithNoReturnType(Analysis.Context, DefinitionHandle))
+	{
+		// TODO: a use of a function of the root with no return type whose body is no type expression: its return types
+		// are flow types the use flows into
+		return false;
 	}
 
 	if (IsFunctionMember(Definition))
@@ -837,7 +1083,7 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 	EDefinitionKind Kind = EDefinitionKind::Data;
 	if (!GetDefinitionKind(Context, Definition, Kind))
 	{
-		// TODO: a definition whose kind is not stated, as a `union`
+		// TODO: a definition whose kind is not stated
 		return false;
 	}
 
@@ -856,9 +1102,41 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 		// As the Class case (LSA:13774-13799)
 		if (!IsSourceMember(Definition))
 		{
-			// TODO: a built-in class, each an attribute class: ErrSemantic_IncorrectUseOfAttributeType where the result is
-			// used as no type, attribute or macro (LSA:13779-13792)
-			return false;
+			if (ExprCtx.ResultContext == EResultContext::ResultIsUsedAsType)
+			{
+				// TODO: a built-in class, each an attribute class, where a type is written: what is reported of the type by
+				// what reads it (ValidateNonAttributeType)
+				return false;
+			}
+			if (ExprCtx.ResultContext != EResultContext::ResultIsUsedAsAttribute && ExprCtx.ResultContext != EResultContext::ResultIsCalledAsMacro)
+			{
+				// Each built-in class is `attribute` or below it (SemanticTypeUtils::IsAttributeType)
+				ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_IncorrectUseOfAttributeType,
+					uLang::CUTF8String("The identifier '%s' is an attribute, not a class", Definition.BuiltIn.Get()->Name.AsCString()));
+			}
+
+			// A built-in class is not castable, and concrete: each of its data members has a default (PopulateCoreAPI)
+			Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
+			EAccessible ConstructorAccessible = EAccessible::Yes;
+			if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceCastableAndConcreteSubtype(Analysis.UploadedAtFNVersion))
+			{
+				ConstructorAccessible = IsConstructorAccessibleFrom(Context, Project, DefinitionHandle, TQueryHandle<FType>(), Analysis.Scope);
+			}
+			if (ConstructorAccessible == EAccessible::NotHandled)
+			{
+				return false;
+			}
+			if (ConstructorAccessible == EAccessible::Yes)
+			{
+				Constraints |= Verse::ETypeConstraintFlags::Concrete;
+			}
+			FTypeDefinition BuiltInClass;
+			BuiltInClass.BuiltIn = Definition.BuiltIn;
+			OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Class, Source, Identifier.bMapped,
+				Context.Execute(TypeTypeQuery, Context.Execute(ClassTypeQuery, BuiltInClass, true, FTypeVariableSubstitutionList()),
+					Context.Execute(ClassTypeQuery, BuiltInClass, false, FTypeVariableSubstitutionList()), Constraints),
+				Node);
+			return true;
 		}
 		const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Project, DefinitionHandle).Get();
 		const FClassSpecifiers& Specifiers = *Context.Execute(ClassSpecifiersQuery, Project, DefinitionHandle).Get();
@@ -872,40 +1150,10 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 		{
 			return false;
 		}
-		const ESpecifier Concrete = Context.Execute(ClassConcreteQuery, Project, DefinitionHandle).Get()->Concrete;
-		if (Specifiers.Castable == ESpecifier::NotHandled || Concrete == ESpecifier::NotHandled)
-		{
-			// TODO: a class with a super class list that is not handled, and a class whose members' override links are not
-			// handled (ClassConcreteQuery)
-			return false;
-		}
-
-		// As CClass::GetTypeType with the scope of the use (LegacySemanticClass.cpp:287-295; TypeLiteralConstraints,
-		// LST:5930-5970): what the class is at the end of the analysis. The legacy analyzer sets it where it makes the node.
 		Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
-		if (Specifiers.Castable == ESpecifier::Yes)
+		if (!GetTypeLiteralConstraints(Analysis, DefinitionHandle, Constraints))
 		{
-			Constraints |= Verse::ETypeConstraintFlags::Castable;
-		}
-		if (Concrete == ESpecifier::Yes)
-		{
-			// Not concrete where the constructor is not accessible from the scope of the use (LST:5961-5968)
-			EAccessible ConstructorAccessible = EAccessible::Yes;
-			if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceCastableAndConcreteSubtype(Analysis.UploadedAtFNVersion))
-			{
-				ConstructorAccessible = Specifiers.ConstructorAccess.Kind == EDefinitionAccessLevelKind::NotHandled
-					? EAccessible::NotHandled
-					: IsConstructorAccessibleFrom(Context, Project, DefinitionHandle, TQueryHandle<FType>(), Analysis.Scope);
-			}
-			if (ConstructorAccessible == EAccessible::NotHandled)
-			{
-				// TODO: a constructor level that is not handled (ClassSpecifiersQuery, IsConstructorAccessibleFrom)
-				return false;
-			}
-			if (ConstructorAccessible == EAccessible::Yes)
-			{
-				Constraints |= Verse::ETypeConstraintFlags::Concrete;
-			}
+			return false;
 		}
 		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Class, Source, Identifier.bMapped,
 			Context.Execute(TypeTypeQuery, Declared.NegativeType, Declared.PositiveType, Constraints), Node);
@@ -937,30 +1185,85 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Literal_Enum, Source, Identifier.bMapped, Declared.PositiveType, Node);
 		return true;
 	}
+	case EDefinitionKind::Union:
+	{
+		// As the Union case (LSA:13810-13818)
+		const FDeclaredType Declared = IsSourceMember(Definition) ? *Context.Execute(DeclaredTypeQuery, Project, DefinitionHandle).Get() : FDeclaredType();
+		if (Declared.Kind != ETypeExpressionKind::IsType)
+		{
+			// TODO: a union that is not handled (DeclaredTypeQuery)
+			return false;
+		}
+		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Union, Source, Identifier.bMapped,
+			Context.Execute(TypeTypeQuery, Declared.PositiveType, Declared.PositiveType, Verse::ETypeConstraintFlags::None), Node);
+		return true;
+	}
+	case EDefinitionKind::UnionVariant:
+	{
+		// As the UnionVariant case (LSA:14174-14186). The type is the function from the payload to the union: of a variant
+		// found in an instance of a parametric union, the instance's variant (CUnionVariant::InstantiateDefinition).
+		const FUnionVariantType& VariantType = *Context.Execute(UnionVariantTypeQuery, Project, DefinitionHandle).Get();
+		if (VariantType.Kind != EUnionVariantTypeKind::HasType)
+		{
+			// TODO: a variant whose payload type is not handled (UnionVariantTypeQuery)
+			return false;
+		}
+		TQueryHandle<FType> ConstructorType = VariantType.ConstructorType;
+		const TQueryHandle<FType> ContextValueType = GetContextValueType(Analysis, ContextNode);
+		if (const FTypeType* ContextTypeType = ContextValueType.IsNullOrEmpty() ? nullptr : ContextValueType.Get()->As<FTypeType>())
+		{
+			const FUnionType* ContextUnion = ContextTypeType->PositiveType.IsNullOrEmpty() ? nullptr : GetNormalType(Analysis, ContextTypeType->PositiveType).Get()->As<FUnionType>();
+			if (ContextUnion != nullptr && !ContextUnion->bNegative && IsInstance(*ContextUnion))
+			{
+				FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+				if (!GetVariantConstructorType(Relation, *ContextUnion, DefinitionHandle, ConstructorType))
+				{
+					return false;
+				}
+			}
+		}
+		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Literal_UnionVariant, Source, Identifier.bMapped, ConstructorType, Node);
+		return true;
+	}
 	case EDefinitionKind::Data:
 	{
 		// As the Data case (LSA:13983-14087)
+		if (IsBuiltIn(Definition))
+		{
+			// `Inf` and `NaN`: data of a module that is no `var` and is not live, whose type is the float type of its one value
+			const FBuiltInDefinition& BuiltIn = *Definition.BuiltIn.Get();
+			if (ContextNode != -1 || BuiltIn.Type.IsNullOrEmpty())
+			{
+				// TODO: a data member of a built-in class, as `deprecated.Message`
+				return false;
+			}
+			const auto IsOfBuiltInModule = [&BuiltIn](const TQueryHandle<FDefinition>& DataMember)
+			{
+				// A parameter is of its function, which is of no module
+				const TQueryHandle<FModuleParts> Module = IsLocal(*DataMember.Get()) || IsInstanceMember(*DataMember.Get()) ? TQueryHandle<FModuleParts>() : GetModule(*DataMember.Get());
+				return !Module.Identity.IsZero() && Module.Get()->Path == BuiltIn.ModulePath;
+			};
+			if (Analysis.DataMembers.ContainsByPredicate(IsOfBuiltInModule))
+			{
+				// TODO: a root that is the value of data of the module the built-in data is in, which is in no snippet
+				// (LSA:13994-14013): with a package of the module `Verse`
+				return false;
+			}
+			OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, Source, Identifier.bMapped, BuiltIn.Type, Node);
+			return true;
+		}
 		if (!IsSourceMember(Definition) || Definition.Kind != EDeclarationKind::Data)
 		{
-			// TODO: built-in data, as `Inf` and `NaN`, and data that is written as no data definition: with calls
+			// TODO: data that is written as no data definition: with calls
 			return false;
 		}
-		if (Definition.bLive)
-		{
-			// TODO: CExprPointerToReference that is not writable around the identifier, with the effect `reads`, "live data
-			// read" (LSA:14064-14069), and whether a value domain with `reads` makes data live (IsLive). A `live` definition
-			// that is valid is a local: with scopes of locals, and the type of one (DataDefinitionTypeQuery).
-			return false;
-		}
-
 		const bool bInstanceMember = IsInstanceMember(Definition);
 		const bool bParametricClassMember = IsParametricClassMember(Definition);
-		const TQueryHandle<FType> ContextClassType = GetContextClassType(Analysis, ContextNode);
+		const TQueryHandle<FType> ContextClassType = bParametricClassMember ? GetMemberClassType(Analysis, ContextNode, Definition) : TQueryHandle<FType>();
 		if (bParametricClassMember && ContextClassType.IsNullOrEmpty() && Definition.Scope.Get()->Type != Analysis.Self)
 		{
-			// TODO: a member a class has through a super type that is an instance of a parametric class, named with no
-			// context. The definition is the instance's, its type with the arguments in it (CClass::FindInstanceMember of
-			// Self): with `Self` in the class of a parametric type
+			// TODO: data of the class of a parametric type under a context that is no class, and named with no context
+			// outside a class, or in a class that is not handled
 			return false;
 		}
 		if (!bInstanceMember && IsInitializedAfterRoot(Analysis, DefinitionHandle))
@@ -974,19 +1277,48 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 
 		// TODO: MaybeAddCapture (LSA:14015): scopes of locals
 
-		// A context whose type is a reference is read, unless it is deeply mutable (LSA:14017-14030)
+		// A context whose type is a reference is read, unless it is deeply mutable (LSA:14017-14030): a member of a struct
+		// in a `var` is written in place, the context stays a reference
 		const TQueryHandle<FType> ContextType = ContextNode == -1 ? TQueryHandle<FType>() : Tree.Nodes[ContextNode].ResultType;
+		bool bReferenceContext = false;
 		if (!ContextType.IsNullOrEmpty() && GetNormalType(Analysis, ContextType).Get()->Kind == ETypeKind::Reference)
 		{
-			if (IsUnknownType(Analysis, ContextType) || !IsNoStructReference(Analysis, *GetNormalType(Analysis, ContextType).Get()->As<FReferenceType>()))
+			if (IsUnknownType(Analysis, ContextType))
 			{
-				// TODO: a member of a struct in a `var`, which is written in place: where the struct is deeply mutable the
-				// context stays a reference and the identifier is a reference of the member's types (IsDeeplyMutable,
-				// AssertDeeplyMutable, LSA:13719-13744; CExprIdentifierData::GetResultType, LegacyExpression.cpp:318-338): with
-				// partial writes. And a reference of a type with the unknown type in it, which is not read (DecayReference).
+				// TODO: a reference of a type with the unknown type in it, which is not read (DecayReference)
 				return false;
 			}
-			Node.Context = DecayReference(Analysis, ContextNode);
+			const FReferenceType& ContextReferenceType = *GetNormalType(Analysis, ContextType).Get()->As<FReferenceType>();
+			if (!IsDeeplyMutable(Analysis, ContextReferenceType, bReferenceContext))
+			{
+				return false;
+			}
+			if (bReferenceContext)
+			{
+				if (Definition.bVar || Definition.bLive || bParametricClassMember)
+				{
+					// TODO: a `var` member of such a struct, whose pointer is under a reference and has the unknown type
+					// (CExprPointerToReference::GetResultType, LegacyExpression.cpp:679-710), and a member of an instance of a
+					// parametric struct, with the negative type of the instance's member
+					return false;
+				}
+
+				// As AssertDeeplyMutable (LSA:13741-13744)
+				FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+				switch (Constrain(Relation, ContextReferenceType.PositiveValueType, ContextReferenceType.NegativeValueType))
+				{
+				case ESubtype::Yes:
+					break;
+				case ESubtype::No:
+				case ESubtype::NotHandled:
+				default:
+					return false;
+				}
+			}
+			else
+			{
+				Node.Context = DecayReference(Analysis, ContextNode);
+			}
 		}
 
 		// The type of the definition, and never its value: a value reads no other value.
@@ -996,6 +1328,11 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 		if (Type.Kind != EDataDefinitionTypeKind::HasType)
 		{
 			// TODO: data with no value domain, whose type is that of its value, and data whose type is not handled
+			return false;
+		}
+		if (bReferenceContext && Type.ValueDomainEffects[EVerseEffect::Reads])
+		{
+			// TODO: a member that is live by its value domain, of a struct in a `var`: as the `var` member above
 			return false;
 		}
 		TQueryHandle<FType> PositiveType = Type.PositiveType;
@@ -1009,7 +1346,10 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 				return false;
 			}
 		}
-		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, Source, Identifier.bMapped, PositiveType, Node);
+		// As CExprIdentifierData::GetResultType (LegacyExpression.cpp:318-338): under a context that is a reference, a
+		// reference of the definition's types
+		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Data, Source, Identifier.bMapped,
+			bReferenceContext ? TQueryHandle<FType>(Context.Execute(ReferenceTypeQuery, Type.NegativeType, PositiveType)) : PositiveType, Node);
 
 		// Clients only receive <predicts> fields; module-scoped vars are per-process and never replicated
 		const FEffectSets& EffectSets = Context.Execute(BuiltInTableQuery).Get()->EffectSets;
@@ -1054,6 +1394,19 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 					"Module-scoped `var` may only be partially read or written, e.g. `ModuleVar[Player]` or `set ModuleVar[Player] = ...`.");
 			}
 		}
+		else if (IsLive(Definition, Type))
+		{
+			// As IsLive (LSA:14064-14069): a reference that is not writable, what can be written is `false`
+			const FPointerType* PointerType = GetNormalType(PositiveType).Get()->As<FPointerType>();
+			check(PointerType != nullptr);
+			OutNode = Tree.AddReplacingNode(VerseInc::EAstNodeType::Invoke_PointerToReference,
+				Context.Execute(ReferenceTypeQuery, TQueryHandle<FType>(Context.Execute(GlobalTypeQuery, ETypeKind::False)), PointerType->PositiveValueType), OutNode);
+
+			if (!RequireEffects(Analysis, OutNode, EffectSets.Reads, ExprCtx.AllowedEffects, "live data read"))
+			{
+				return false;
+			}
+		}
 		return true;
 	}
 	case EDefinitionKind::TypeAlias:
@@ -1083,21 +1436,14 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 			return false;
 		}
 
-		// As CTypeAlias::GetTypeType (TypeAlias.h:82-93): the constraints are those of the type type of the aliased
-		// expression, and those the one type it names satisfies. Both are none of a type that is no class, type variable or
-		// unknown type and has no type in it.
-		const ETypeKind AliasedKind = GetNormalType(PositiveType).Get()->Kind;
-		const bool bNoConstraints = AliasedKind == ETypeKind::False || AliasedKind == ETypeKind::True || AliasedKind == ETypeKind::Void || AliasedKind == ETypeKind::Any
-			|| AliasedKind == ETypeKind::Comparable || AliasedKind == ETypeKind::Logic || AliasedKind == ETypeKind::Int || AliasedKind == ETypeKind::Rational
-			|| AliasedKind == ETypeKind::Float || AliasedKind == ETypeKind::Char8 || AliasedKind == ETypeKind::Char32 || AliasedKind == ETypeKind::Enumeration;
-		if (!bNoConstraints)
+		// As CTypeAlias::GetTypeType (TypeAlias.h:82-93)
+		Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
+		if (!GetTypeAliasConstraints(Context, Project, DefinitionHandle, NegativeType, PositiveType, Constraints))
 		{
-			// TODO: the constraints of an alias of a class, as `castable` and `concrete`, of a type variable, and of a type
-			// with a type in it (CTypeAlias::_Constraints, which no query has; TypeLiteralConstraints of the scope of the alias)
 			return false;
 		}
 		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_TypeAlias, Source, Identifier.bMapped,
-			Context.Execute(TypeTypeQuery, NegativeType, PositiveType, Verse::ETypeConstraintFlags::None), Node);
+			Context.Execute(TypeTypeQuery, NegativeType, PositiveType, Constraints), Node);
 		return true;
 	}
 	case EDefinitionKind::Module:
@@ -1126,7 +1472,7 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 		}
 		const FModuleParts& Module = *Named.Module.Get();
 		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_ModuleAlias, Source, Identifier.bMapped,
-			GetModuleType(Context, Context.Execute(ModuleDefinitionQuery, Module.Project, Module.Path)), Node);
+			GetModuleType(Context, Context.Execute(ModuleDefinitionQuery, Module.Project, Module.Root, Module.Path)), Node);
 		return true;
 	}
 	case EDefinitionKind::Function:
@@ -1153,17 +1499,32 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 			FunctionHandle = SuperFunction;
 		}
 
-		// A `<suspends>` RPC, which is an error where it is not called (LSA:13924-13935), is not instantiated
-		const bool bResultIsCalled = ExprCtx.ResultContext == EResultContext::ResultIsCalled;
+		// A `<suspends>` RPC, which is an error where it is not called (LSA:13924-13935), is not instantiated.
+		// An extension data member is called by its use: of the source it is not instantiated either.
+		const bool bExtensionDataMember = IsBuiltIn(*FunctionHandle.Get()) && FunctionHandle.Get()->BuiltIn.Get()->ExtensionFieldAccessorKind == EExtensionFieldAccessorKind::ExtensionDataMember;
+		const bool bResultIsCalled = bExtensionDataMember || ExprCtx.ResultContext == EResultContext::ResultIsCalled;
 		bool bIsIntrinsic = false;
 		if (!bResultIsCalled && !IsIntrinsicFunction(Analysis, FunctionHandle, bIsIntrinsic))
 		{
 			return false;
 		}
 
+		// A function whose signature needs this use has none yet: an error (LSA:13852-13860)
+		bool bClosesRing = false;
+		if (!ReportFunctionUseThatClosesRing(Analysis, FunctionHandle, bClosesRing))
+		{
+			return false;
+		}
+		if (bClosesRing)
+		{
+			OutNode = AddIdentifierError(Analysis, Identifier);
+			return true;
+		}
+
 		TQueryHandle<FFunctionType> FunctionType;
 		TArray<FInstantiatedTypeVariable> InstantiatedTypeVariables;
-		if (!IsNoConstructorFunction(Analysis, FunctionHandle) || !InstantiateFunction(Analysis, FunctionHandle, ContextNode, FunctionType, InstantiatedTypeVariables))
+		bool bConstructor = false;
+		if (!IsConstructorFunction(Analysis, FunctionHandle, bConstructor) || !InstantiateFunction(Analysis, FunctionHandle, ContextNode, FunctionType, InstantiatedTypeVariables))
 		{
 			return false;
 		}
@@ -1188,6 +1549,11 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 
 		// A function of a module or of a class is in no capture scope: nothing is captured (MaybeAddCapture and
 		// MaybeAddSuperCapture, LSA:13878-13883). A context that is a reference is read (LSA:13885-13888).
+		if (!ValidateInitializerSelfUse(Analysis, FunctionHandle, *Identifier.MappedNode))
+		{
+			return false;
+		}
+		// TODO: what a function written in a body captures: with the first reader of the captures
 		Node.Definition = FunctionHandle;
 		Node.Context = ContextNode == -1 ? -1 : DecayReference(Analysis, ContextNode);
 		Node.bSuperQualified = Identifier.bSuperQualified;
@@ -1211,13 +1577,24 @@ static bool ResolveIdentifierToDefinition(FExpressionAnalysis& Analysis, const F
 			return true;
 		}
 
+		if (bExtensionDataMember)
+		{
+			// In this case 'using' the identifier actually needs to be replaced with an actual invocation (LSA:13958-13976):
+			// of the function identifier and an empty tuple, neither with a mapping; the invocation has the identifier's
+			const int32 FunctionNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Function, Source, false, FunctionType, Node, InstantiatedTypeVariables);
+			FAnalyzedInvocation Invocation;
+			Invocation.CallsiteBracketStyle = static_cast<uint8>(VerseInc::CExprInvocation::EBracketingStyle::Undefined);
+			Invocation.Callee = FunctionNode;
+			Invocation.Argument = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Invoke_MakeTuple, Source, false, TQueryHandle<FType>(Context.Execute(TupleTypeQuery, FTypeList(), 0)));
+			return AnalyzeFunctionCall(Analysis, *Identifier.MappedNode, VerseInc::EAstNodeType::Invoke_Invocation, Invocation, -1, FunctionType, ExprCtx.WithResultIsCalled(), OutNode);
+		}
+
 		// A function that is not called is a value of its type: a method is bound to the instance its context is
 		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Function, Source, Identifier.bMapped, FunctionType, Node, InstantiatedTypeVariables);
 		return true;
 	}
 	default:
-		// TODO: a type variable (LSA:14113-14132): with parametric functions. A union and a union variant: no query states
-		// the kind.
+		// TODO: a type variable (LSA:14113-14132): with parametric functions
 		return false;
 	}
 	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
@@ -1243,18 +1620,34 @@ static TArray<TQueryHandle<FDefinition>> GetFoundDefinitions(const FIdentifierLo
 	return Definitions;
 }
 
-// The list AnalyzeIdentifier has of Identifier, a name with no context that a visible local has, before it resolves the
-// identifier (LSA:14947-15079): what ResolveDefinition finds with Qualifier, the locals from the scope the analysis is in
-// outwards and then what the scope of the root finds, with the filters of every such list (FilterFoundDefinitions). The
+// The list AnalyzeIdentifier has of Identifier, a name with no context that a visible local or an instance of a visible
+// `using` has, before it resolves the identifier (LSA:14947-15079): what ResolveDefinition finds with Qualifier, the locals
+// from the scope the analysis is in outwards, what the scope of the root finds and what the instances have, with the
+// filters of every such list (FilterFoundDefinitions). The
 // lists have every local of a scope, whatever the analysis has reached. False if not handled.
 static bool GetDefinitionsWithLocals(FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier, const FQualifier& Qualifier, TArray<TQueryHandle<FDefinition>>& OutDefinitions)
 {
-	OutDefinitions = ResolveDefinitionWithLocals(Analysis, Analysis.CurrentScope, Identifier.Name, Qualifier);
+	IQueryContext& Context = Analysis.Context;
+	if (!ResolveDefinitionWithLocals(Analysis, Analysis.CurrentScope, Identifier.Name, Qualifier, OutDefinitions))
+	{
+		return false;
+	}
+	if (!Analysis.Self.Identity.IsZero())
+	{
+		// Check if there are any extension methods (LSA:14949-14954): what the scope of the root finds of their name
+		const uLang::CUTF8String ExtensionName = MakeExtensionFieldOpName(Identifier.Name.ToStringView());
+		if (GetResolveDefinitionKind(Context, Analysis.Scope, ExtensionName, Qualifier) != EIdentifierLookupKind::Scope)
+		{
+			// TODO: a lookup from the scope that is not handled (GetResolveDefinitionKind)
+			return false;
+		}
+		OutDefinitions.Append(Context.Execute(ResolveDefinitionQuery, Analysis.Scope, ExtensionName, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions);
+	}
 	if (OutDefinitions.Num() > 1)
 	{
 		// The legacy analyzer finds no local that is written after the use: CheckLocals answers for the code it means another
 		// definition in
-		const int32 Position = GetPosition(Analysis, *Identifier.MappedNode);
+		const int32 Position = GetUsePosition(Analysis, Identifier);
 		for (const TQueryHandle<FDefinition>& Definition : OutDefinitions)
 		{
 			const int32 Local = IsLocal(*Definition.Get()) ? Analysis.Tree.FindLocal(Definition) : -1;
@@ -1265,7 +1658,8 @@ static bool GetDefinitionsWithLocals(FExpressionAnalysis& Analysis, const FIdent
 		}
 	}
 
-	// A local is accessible from every scope of its root, so one definition at least is left
+	// A local is accessible from every scope of its root, so one definition at least is left of a list with a local. Of what
+	// the instances of `using`s have, none may be left.
 	EAccessNotHandled NotHandled = EAccessNotHandled::None;
 	return FilterFoundDefinitions(Analysis.Context, Analysis.Scope, OutDefinitions, NotHandled);
 }
@@ -1277,7 +1671,7 @@ static bool GetUseDefinitionKind(FExpressionAnalysis& Analysis, const TQueryHand
 	const FDefinition& Definition = *DefinitionHandle.Get();
 	if (IsLocal(Definition))
 	{
-		OutKind = EDefinitionKind::Data;
+		OutKind = Definition.Kind == EDeclarationKind::Function ? EDefinitionKind::Function : EDefinitionKind::Data;
 		return true;
 	}
 	if (Definition.Kind == EDeclarationKind::Parameter)
@@ -1288,17 +1682,17 @@ static bool GetUseDefinitionKind(FExpressionAnalysis& Analysis, const TQueryHand
 			return false;
 		}
 		const FFunctionSignature& Signature = *Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, Function).Get();
-		const FFunctionParam* Param = Signature.Kind != EFunctionSignatureKind::HasSignature ? nullptr : Signature.Params.FindByPredicate([&Definition](const FFunctionParam& Candidate)
+		const FFunctionParam* Param = !Signature.HasParams() ? nullptr : Signature.Params.FindByPredicate([&Definition](const FFunctionParam& Candidate)
 		{
 			return Candidate.Node.Member == Definition.Node.Member && Candidate.Node.Id.Hash == Definition.Node.Id.Hash;
 		});
-		if (Param == nullptr || !Param->ImplicitParam.IsNullOrEmpty())
+		if (Param == nullptr)
 		{
-			// TODO: an explicit type parameter among several definitions, whose type variable is a type (DefinitionAsType):
-			// with parametric functions. And a parameter of a function whose signature is not handled.
+			// TODO: a parameter of a function whose signature is not handled
 			return false;
 		}
-		OutKind = EDefinitionKind::Data;
+		// An explicit type parameter is its type variable, which is a type (DefinitionAsType)
+		OutKind = Param->ImplicitParam.IsNullOrEmpty() ? EDefinitionKind::Data : EDefinitionKind::TypeVariable;
 		return true;
 	}
 	if (Definition.Kind == EDeclarationKind::TypeVariable)
@@ -1307,13 +1701,6 @@ static bool GetUseDefinitionKind(FExpressionAnalysis& Analysis, const TQueryHand
 		return false;
 	}
 	return GetDefinitionKind(Analysis.Context, Definition, OutKind);
-}
-
-// As DefinitionAsType (LSA:4809-4828): whether a definition of the kind is a type
-static bool IsTypeKind(EDefinitionKind Kind)
-{
-	return Kind == EDefinitionKind::Class || Kind == EDefinitionKind::Enumeration || Kind == EDefinitionKind::TypeAlias || Kind == EDefinitionKind::TypeVariable
-		|| Kind == EDefinitionKind::Union;
 }
 
 // The normal type of the type Definition is, as DefinitionAsType gives it. Null if not handled.
@@ -1340,7 +1727,7 @@ static TQueryHandle<FType> GetDefinitionNormalType(FExpressionAnalysis& Analysis
 // the definition of the type itself stays, otherwise the first alias. Kinds: the kind of each. False if not handled.
 static bool RemoveAliasesOfSameType(FExpressionAnalysis& Analysis, TArray<TQueryHandle<FDefinition>>& Definitions, TArray<EDefinitionKind>& Kinds)
 {
-	if (Algo::CountIf(Kinds, &IsTypeKind) < 2)
+	if (Algo::CountIf(Kinds, &IsTypeDefinitionKind) < 2)
 	{
 		// No two of them are types
 		return true;
@@ -1349,66 +1736,13 @@ static bool RemoveAliasesOfSameType(FExpressionAnalysis& Analysis, TArray<TQuery
 	TArray<TQueryHandle<FType>> NormalTypes;
 	for (int32 Index = 0; Index < Definitions.Num(); ++Index)
 	{
-		NormalTypes.Add(IsTypeKind(Kinds[Index]) ? GetDefinitionNormalType(Analysis, Definitions[Index]) : TQueryHandle<FType>());
-		if (IsTypeKind(Kinds[Index]) && NormalTypes.Last().IsNullOrEmpty())
+		NormalTypes.Add(IsTypeDefinitionKind(Kinds[Index]) ? GetDefinitionNormalType(Analysis, Definitions[Index]) : TQueryHandle<FType>());
+		if (IsTypeDefinitionKind(Kinds[Index]) && NormalTypes.Last().IsNullOrEmpty())
 		{
 			return false;
 		}
 	}
-
-	const auto DefinitionToResolveForSameType = [&](const TQueryHandle<FType>& NormalType)
-	{
-		int32 FirstAlias = INDEX_NONE;
-		for (int32 Candidate = 0; Candidate < Definitions.Num(); ++Candidate)
-		{
-			if (!IsTypeKind(Kinds[Candidate]) || NormalTypes[Candidate] != NormalType)
-			{
-				continue;
-			}
-			if (Kinds[Candidate] != EDefinitionKind::TypeAlias)
-			{
-				return Candidate;
-			}
-			if (FirstAlias == INDEX_NONE)
-			{
-				FirstAlias = Candidate;
-			}
-		}
-		return FirstAlias;
-	};
-
-	TArray<TQueryHandle<FDefinition>> ResultDefinitions;
-	TArray<EDefinitionKind> ResultKinds;
-	for (int32 Candidate = 0; Candidate < Definitions.Num(); ++Candidate)
-	{
-		if (!IsTypeKind(Kinds[Candidate]) || DefinitionToResolveForSameType(NormalTypes[Candidate]) == Candidate)
-		{
-			ResultDefinitions.Add(Definitions[Candidate]);
-			ResultKinds.Add(Kinds[Candidate]);
-		}
-	}
-	Definitions = MoveTemp(ResultDefinitions);
-	Kinds = MoveTemp(ResultKinds);
-	return true;
-}
-
-// As FormatDefinitionPairs (LSA:12731-12748)
-static uLang::CUTF8String FormatDefinitionPairs(const TArray<TQueryHandle<FDefinition>>& Definitions, const char* Conjunction)
-{
-	uLang::CUTF8StringBuilder StringBuilder;
-	for (int32 DefinitionIndex = 0; DefinitionIndex < Definitions.Num(); ++DefinitionIndex)
-	{
-		if (DefinitionIndex != 0)
-		{
-			StringBuilder.Append(Definitions.Num() > 2 ? ", " : " ");
-			if (DefinitionIndex + 1 == Definitions.Num())
-			{
-				StringBuilder.Append(Conjunction);
-			}
-		}
-		StringBuilder.Append(GetQualifiedName(*Definitions[DefinitionIndex].Get()));
-	}
-	return StringBuilder.MoveToString();
+	return RemoveAliasesOfSameType(Analysis.Context, Definitions, Kinds, NormalTypes);
 }
 
 // As ResolveIdentifierToDefinitions (LSA:12951-13187): the node of Identifier, which means FoundDefinitions, one or more.
@@ -1422,13 +1756,25 @@ static bool ResolveIdentifierToDefinitions(FExpressionAnalysis& Analysis, const 
 	check(FoundDefinitions.Num() > 0);
 	if (FoundDefinitions.Num() == 1)
 	{
-		// TODO: the context a `using` of an instance gives the definition (SResolvedDefinition::_Context, LSA:13172-13184):
-		// scopes of locals
+		// The context a `using` of an instance gives the definition is ContextNode (LSA:13172-13184)
 		return ResolveIdentifierToDefinition(Analysis, Identifier, FoundDefinitions[0], ContextNode, ExprCtx, OutNode);
 	}
-	if (Identifier.bAllowUnrestrictedAccess)
+	if (ContextNode == -1 && IsUseBeforeLocalFunctions(Analysis, Identifier, FoundDefinitions))
 	{
-		// TODO: an identifier the desugarer made, as of one definition
+		// A use that is written before every function of the root it means, as before the one (ResolveIdentifierToDefinition)
+		return AnalyzeUnknownIdentifier(Analysis, Identifier, OutNode);
+	}
+	TArray<TQueryHandle<FDefinition>> EarlierDefinitions;
+	if (ContextNode == -1 && (OutOverloaded == nullptr || ExprCtx.ResultContext != EResultContext::ResultIsCalled)
+		&& GetDefinitionsBeforeUse(Analysis, Identifier, FoundDefinitions, EarlierDefinitions))
+	{
+		// A use that no call chooses a function of means what the legacy analyzer has made of the name where it is written.
+		// Of a call, the call says which function it chooses (ResolveOverloadedCallee).
+		return ResolveIdentifierToDefinitions(Analysis, Identifier, EarlierDefinitions, ContextNode, ExprCtx, OutNode, OutOverloaded);
+	}
+	if (FoundDefinitions.ContainsByPredicate([&Analysis](const TQueryHandle<FDefinition>& Found) { return IsLocalFunctionWithNoReturnType(Analysis.Context, Found); }))
+	{
+		// TODO: a use of a function of the root with no return type, as of the one (ResolveIdentifierToDefinition)
 		return false;
 	}
 
@@ -1439,7 +1785,7 @@ static bool ResolveIdentifierToDefinitions(FExpressionAnalysis& Analysis, const 
 		EDefinitionKind Kind = EDefinitionKind::Data;
 		if (!GetUseDefinitionKind(Analysis, Definition, Kind))
 		{
-			// TODO: a definition whose kind is not stated, as a `union`, and a type variable of a function (GetUseDefinitionKind)
+			// TODO: a definition whose kind is not stated, and a type variable of a function (GetUseDefinitionKind)
 			return false;
 		}
 		Kinds.Add(Kind);
@@ -1459,7 +1805,7 @@ static bool ResolveIdentifierToDefinitions(FExpressionAnalysis& Analysis, const 
 	bool bAreAllDefinitionsFunctions = true; // Small lie, one type is ok
 	for (int32 Index = 0; Index < Definitions.Num(); ++Index)
 	{
-		if (IsTypeKind(Kinds[Index]))
+		if (IsTypeDefinitionKind(Kinds[Index]))
 		{
 			// If multiple types with the same name is defined, then we keep the first
 			if (TypeDefinition.Identity.IsZero())
@@ -1513,10 +1859,23 @@ static bool ResolveIdentifierToDefinitions(FExpressionAnalysis& Analysis, const 
 		&& (ExprCtx.ResultContext == EResultContext::ResultIsUsedAsType || ExprCtx.ResultContext == EResultContext::ResultIsCalledAsMacro
 			|| ExprCtx.ResultContext == EResultContext::ResultIsUsedAsQualifier))
 	{
-		// TODO: a type among functions that is used as a type, which means the type, and ErrSemantic_AmbiguousIdentifier,
-		// "The type .. is ambiguous with the following functions", where a function is accessible (LSA:13007-13045):
-		// with the first root whose context is one of the three
-		return false;
+		// A type among functions that is used as a type means the type (LSA:13007-13045)
+		if (Identifier.bAllowUnrestrictedAccess)
+		{
+			// TODO: of an identifier the desugarer made with unrestricted access, every other definition counts as accessible
+			// (LSA:13019-13030)
+			return false;
+		}
+		uLang::CUTF8String Message;
+		if (!GetTypeAmongFunctionsMessage(Context, Analysis.Project, Analysis.Scope, Definitions, TypeDefinition, Kinds[Definitions.IndexOfByKey(TypeDefinition)], Message))
+		{
+			return false;
+		}
+		if (!Message.IsEmpty())
+		{
+			ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousIdentifier, MoveTemp(Message));
+		}
+		return ResolveIdentifierToDefinition(Analysis, Identifier, TypeDefinition, ContextNode, ExprCtx, OutNode);
 	}
 
 	// Even if the result is unused, we should still raise a semantic analysis error
@@ -1536,9 +1895,27 @@ static bool ResolveIdentifierToDefinitions(FExpressionAnalysis& Analysis, const 
 
 	if (OutOverloaded == nullptr)
 	{
-		// TODO: the overloaded function identifier that is the callee of no call: the name of a macro, and a function an
-		// attribute takes that is not called (bAllowNonInvokedReferenceToOverloadedFunction): with macro calls and attributes
-		return false;
+		if (!ExprCtx.bAllowNonInvokedReferenceToOverloadedFunction || !TypeDefinition.Identity.IsZero())
+		{
+			// TODO: the overloaded function identifier that is the name of a macro, and one that an accessor attribute takes
+			// which means a type too (_TypeOverload)
+			return false;
+		}
+
+		// As the CExprIdentifierOverloadedFunction of an identifier that is not called (LSA:13071-13100): of the type `any`.
+		// A context that is a reference is read (LSA:13088-13091). The identifier has no attribute (LSA:13102-13132):
+		// AnalyzeIdentifier is not handled of one that has.
+		TArray<TQueryHandle<FDefinition>> FunctionOverloads;
+		for (int32 Index = 0; Index < Definitions.Num(); ++Index)
+		{
+			if (Kinds[Index] == EDefinitionKind::Function)
+			{
+				FunctionOverloads.Add(Definitions[Index]);
+			}
+		}
+		OutNode = Analysis.Tree.AddOverloadedFunction(GetSourceId(Analysis, *Identifier.MappedNode), Identifier.bMapped, Context.Execute(GlobalTypeQuery, ETypeKind::Any),
+			ContextNode == -1 ? -1 : DecayReference(Analysis, ContextNode), FunctionOverloads);
+		return true;
 	}
 
 	// A context that is a reference is read (LSA:13088-13091).
@@ -1579,9 +1956,19 @@ static bool ResolveLookup(FExpressionAnalysis& Analysis, const FIdentifierUse& I
 	switch (Lookup.Resolved.Kind)
 	{
 	case EResolvedKind::Nothing:
-		// TODO: ErrSemantic_UnknownIdentifier with its hints, "Unknown identifier" and "Unknown member", and the error of a
-		// qualifier that is one (CreateGlitchForMissingUsing, LSA:14690-14696, 14960-15020): with the hint of a missing `using`
-		return false;
+	{
+		const FIdentifierWords& HookWords = *Analysis.Context.GetQueryData<FIdentifierWords>();
+		if (ContextNode == -1 && !Analysis.Self.IsNullOrEmpty() && Identifier.Name.ToStringView().StartsWith(HookWords.PropertyHookPrefix.ToStringView())
+			&& !HasNoPropertyChangedHook(Analysis, Analysis.Self, Identifier.Name, HookWords.PropertyHookPrefix, HookWords.PropertyHookSuffix))
+		{
+			// TODO: the function the legacy analyzer makes in a class that implements `property_changed_interface` for a
+			// `var` an attribute names the hook of, which a name with no context in the class means too
+			return false;
+		}
+
+		// A name on the right of a dot that nothing has is the caller's
+		return ContextNode == -1 && AnalyzeUnknownIdentifier(Analysis, Identifier, OutNode);
+	}
 	case EResolvedKind::NotAccessible:
 		// TODO: ErrSemantic_Inaccessible, "All references to .. are inaccessible", which prints the scope (LSA:15059-15071)
 		return false;
@@ -1595,9 +1982,9 @@ static bool ResolveLookup(FExpressionAnalysis& Analysis, const FIdentifierUse& I
 
 // As the lookup of AnalyzeIdentifier and what it makes of what is found (LSA:14918-15116), of Identifier, a name with no
 // context. Lookup: of the name from the scope of the root. LocalQualifier: the qualifier a local of the name is found with,
-// none or `(local:)`; null of a name with any other qualifier, which no local has. QualifierNode: the qualifier as it is
-// written, null of none. OutOverloaded: as ResolveIdentifierToDefinitions takes it. False if not handled.
-static bool ResolveName(FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier, const VerseInc::CExpressionBase* QualifierNode, const FQualifier* LocalQualifier,
+// none or `(local:)`; null of a name with any other qualifier, which no local has. NameQualifier: what the qualifier of
+// the name is, null of none. OutOverloaded: as ResolveIdentifierToDefinitions takes it. False if not handled.
+static bool ResolveName(FExpressionAnalysis& Analysis, const FIdentifierUse& Identifier, const FQualifier* NameQualifier, const FQualifier* LocalQualifier,
 	const FIdentifierLookup& Lookup, const FExprCtx& ExprCtx, int32& OutNode, FOverloadedCallee* OutOverloaded)
 {
 	IQueryContext& Context = Analysis.Context;
@@ -1606,14 +1993,41 @@ static bool ResolveName(FExpressionAnalysis& Analysis, const FIdentifierUse& Ide
 		// Not handled: ResolveLookup has the TODO
 		return false;
 	}
+	if (!Analysis.Self.Identity.IsZero() && IsTooLongSymbol(MakeExtensionFieldOpName(Identifier.Name.ToStringView())))
+	{
+		// As VerifyAddSymbol of the extension field name, which is looked up where there is a `Self` (LSA:14950-14953)
+		ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
+	}
 
 	// As ResolveDefinition with the qualifier, the extension methods found from inside a class, and
-	// FilterByPackageVisibility (LSA:14918-14958): the locals of the root, which no scope of a lookup has, are found first
-	TArray<TQueryHandle<FDefinition>> Definitions;
-	if (LocalQualifier != nullptr && !Analysis.Tree.FindVisibleLocals(Analysis.CurrentScope, Identifier.Name.ToStringView()).IsEmpty())
+	// FilterByPackageVisibility (LSA:14918-14958): the locals of the root and what the `using` instances have, which no
+	// scope of a lookup has, are found with it
+	TArray<TQueryHandle<FDefinition>> InstanceMembers;
+	if (!FindUsingInstanceMembers(Analysis, Analysis.CurrentScope, Identifier.Name, LocalQualifier != nullptr ? *LocalQualifier : FQualifier(), InstanceMembers, nullptr)
+		|| (LocalQualifier == nullptr && !InstanceMembers.IsEmpty()))
 	{
-		if (!GetDefinitionsWithLocals(Analysis, Identifier, *LocalQualifier, Definitions))
+		// TODO: a name with a qualifier that an instance of a `using` has a member of (CScope::ResolveDefinition)
+		return false;
+	}
+
+	TArray<TQueryHandle<FDefinition>> Definitions;
+	int32 ContextNode = -1;
+	if (LocalQualifier != nullptr && (!InstanceMembers.IsEmpty() || !Analysis.Tree.FindVisibleLocals(Analysis.CurrentScope, Identifier.Name.ToStringView()).IsEmpty()))
+	{
+		if (Identifier.bAllowUnrestrictedAccess)
 		{
+			// TODO: a name the desugarer made with unrestricted access that a local or an instance of a `using` has: the
+			// list is not filtered by access (LSA:15052)
+			return false;
+		}
+		if (!GetDefinitionsWithLocals(Analysis, Identifier, *LocalQualifier, Definitions) || !MakeUsingInstanceContext(Analysis, Identifier, *LocalQualifier, Definitions, ContextNode))
+		{
+			return false;
+		}
+		if (Definitions.IsEmpty())
+		{
+			// TODO: ErrSemantic_Inaccessible, "All references to .. are inaccessible", of what the instances have where none
+			// of it is accessible (LSA:15059-15071): as the NotAccessible case of ResolveLookup
 			return false;
 		}
 	}
@@ -1629,44 +2043,74 @@ static bool ResolveName(FExpressionAnalysis& Analysis, const FIdentifierUse& Ide
 			return false;
 		}
 	}
-	if (QualifierNode != nullptr && Definitions.Num() == 1 && Definitions[0] == Analysis.Function)
+	if (NameQualifier != nullptr && Definitions.Num() == 1 && Definitions[0] == Analysis.Function)
 	{
 		// As DetectFunctionOverrideQualifierWarnings (LSA:14193-14238, 15106-15113), of a function that names itself with a
 		// qualifier: nothing unless the qualifier is a class, a struct or an interface (each a CClass) that is not Self
-		const FAnalyzedQualifier Qualifier = AnalyzeQualifier(Context, Analysis.Scope, *QualifierNode);
-		if (Qualifier.Kind != EIdentifierLookupKind::Scope || Qualifier.Qualifier.Type == FQualifier::EType::LogicalScope)
+		const FQualifier& Qualifier = *NameQualifier;
+		if (Qualifier.Type == FQualifier::EType::LogicalScope)
 		{
 			// TODO: the function of a parametric type as the qualifier, which stands for its class (LogicalScopeToNominalType,
 			// LSA:21063-21083): with the instances of parametric classes
 			return false;
 		}
-		if (Qualifier.Qualifier.Type == FQualifier::EType::NominalType && !(Qualifier.Qualifier.Definition == Analysis.Self))
+		if (Qualifier.Type == FQualifier::EType::NominalType && !(Qualifier.Definition == Analysis.Self))
 		{
-			const FDefinition& QualifierDefinition = *Qualifier.Qualifier.Definition.Get();
+			const FDefinition& QualifierDefinition = *Qualifier.Definition.Get();
 			EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+			EDefinitionKind QualifierKind = EDefinitionKind::Data;
+			if (!IsSourceMember(QualifierDefinition) && (!GetDefinitionKind(Context, QualifierDefinition, QualifierKind) || QualifierKind == EDefinitionKind::Class))
+			{
+				// TODO: a built-in class as the qualifier of a function that names itself
+				return false;
+			}
 			if (IsSourceMember(QualifierDefinition) && GetClassMacroCall(Context, QualifierDefinition, ClassKind) != nullptr)
 			{
-				// TODO: WarnSemantic_ScopeQualifierShouldBeSuper where the qualifier is the class of the definition the
-				// function overrides, WarnSemantic_ScopeQualifierBeyondSuper of any other class: with the warnings of a use
-				return false;
+				// Find the class of the function implied when this function calls (super:)function. It's not always the
+				// super class of this function's class.
+				TQueryHandle<FDefinition> Overridden;
+				TQueryHandle<FDefinition> NextOverrideClass;
+				switch (GetOverriddenDefinition(Context, Analysis.Project, Analysis.Function, Overridden))
+				{
+				case EOverrideLinkKind::Overrides:
+					if (!IsSourceMember(*Overridden.Get()) || Overridden.Get()->Scope.Get()->Kind != EScopeKind::Class)
+					{
+						// TODO: a function of a built-in class that is overridden
+						return false;
+					}
+					NextOverrideClass = Overridden.Get()->Scope.Get()->Type;
+					break;
+				case EOverrideLinkKind::None:
+					break;
+				case EOverrideLinkKind::NotHandled:
+				default:
+					// TODO: a link that is not handled (OverrideLinksQuery)
+					return false;
+				}
+
+				if (Qualifier.Definition == NextOverrideClass)
+				{
+					// The base of the immediate override this function sits on: `(super:)` was probably meant
+					ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::WarnSemantic_ScopeQualifierShouldBeSuper,
+						uLang::CUTF8String("Class-scope qualifier (%s:) won't invoke the base-method. Perhaps (super:) was intended.", QualifierDefinition.Name.AsCString()));
+				}
+				else
+				{
+					// A base that is not the immediate one, which `(super:)` cannot name
+					ReportGlitch(Analysis.Glitches, *Identifier.MappedNode, VerseLegacy::EDiagnostic::WarnSemantic_ScopeQualifierBeyondSuper,
+						uLang::CUTF8String("Class-scope qualifier (%s:) won't invoke the base-method. Explicitly calling ancestor-versions of overridden functions beyond the immediate base is not allowed.",
+							QualifierDefinition.Name.AsCString()));
+				}
 			}
 		}
 	}
-	return ResolveLookup(Analysis, Identifier, Lookup, Definitions, -1, ExprCtx, OutNode, OutOverloaded);
+	return ResolveLookup(Analysis, Identifier, Lookup, Definitions, ContextNode, ExprCtx, OutNode, OutOverloaded);
 }
 
 // Whether Node is the identifier Word, with whatever is on it
 static bool IsIdentifierNamed(const uLang::CUTF8String& Word, const VerseInc::CExpressionBase& Node)
 {
 	return Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && Word.ToStringView() == static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node)._Symbol.GetText();
-}
-
-// Whether ValidateBuiltInQualifier reports nothing of Qualifier, a `(super:)` (LSA:14244-14274): it has no qualifier and
-// no context of its own
-static bool IsBuiltInQualifierPlain(const VerseInc::CExpressionBase& Qualifier)
-{
-	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier);
-	return !Identifier.Qualifier() && !Identifier.Context();
 }
 
 // As GetQualifierNominalType and IsOkQualifier of Qualifier, the qualifier of a name whose context is of the class
@@ -1676,10 +2120,26 @@ static bool IsOkContextQualifier(FExpressionAnalysis& Analysis, const FQualifier
 {
 	IQueryContext& Context = Analysis.Context;
 	bOutOk = true;
+	if (Qualifier.Type == FQualifier::EType::LogicalScope)
+	{
+		// As LogicalScopeToNominalType (LSA:21063-21083): the class a function with no return type has as its body, which
+		// the class of the context is to be an instance of, or to inherit from one (IsQualifierValidForClass, of the
+		// generalized class of each). Any other function stands for no type, and is not tested.
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		if (GetClassMacroCall(Context, *Qualifier.Definition.Get(), ClassKind) == nullptr)
+		{
+			return true;
+		}
+		if (ContextClass.Definition.Declaration.IsNullOrEmpty() || InheritsFrom(Context, Analysis.Project, ContextClass.Definition.Declaration, Qualifier.Definition) != ESubtype::Yes)
+		{
+			// TODO: a built-in class as the context, and a context that is no instance of the parametric type and inherits
+			// from none: ErrSemantic_UnknownIdentifier with the class of the parametric type in its message
+			return false;
+		}
+		return true;
+	}
 	if (Qualifier.Type != FQualifier::EType::NominalType)
 	{
-		// TODO: the function of a parametric type as the qualifier, which stands for its class (LogicalScopeToNominalType,
-		// LSA:21063-21083): with the first form that has one
 		return false;
 	}
 	const FDefinition& QualifierDefinition = *Qualifier.Definition.Get();
@@ -1728,20 +2188,430 @@ static bool ConstrainContextToMemberScopes(FExpressionAnalysis& Analysis, const 
 	{
 		return true;
 	}
-	if (ReplacedType.IsNullOrEmpty() || GetNormalType(Analysis, ContextResultType).Get()->Kind == ETypeKind::Reference)
+	if (ReplacedType.IsNullOrEmpty())
 	{
-		// TODO: a `var` whose type has a flow type: the scope of the member of its negative value type (LSA:14626-14645)
 		return false;
 	}
+	// A `var`: the reference of the member's scope and of that of the member of its negative value type (LSA:14626-14645)
+	const FReferenceType* ContextReferenceType = GetNormalType(Analysis, ContextResultType).Get()->As<FReferenceType>();
 	for (const TQueryHandle<FDefinition>& Definition : Definitions)
 	{
 		TQueryHandle<FType> NegativeScopeType;
-		if (!GetNegativeMemberScopeType(Relation, ContextClassType, Definition, NegativeScopeType)
+		if (!(ContextReferenceType != nullptr ? GetReferenceMemberScopeType(Relation, ContextClassType, ContextReferenceType->NegativeValueType, Definition, NegativeScopeType)
+					: GetNegativeMemberScopeType(Relation, ContextClassType, Definition, NegativeScopeType))
 			|| Constrain(Relation, ContextResultType, NegativeScopeType) == ESubtype::NotHandled)
 		{
 			return false;
 		}
 	}
+	return true;
+}
+
+// What AnalyzeIdentifier makes of the qualifier of an identifier before it looks at its name (LSA:14452-14487)
+struct FIdentifierQualifier
+{
+	// `(super:)`, which no lookup takes
+	bool bSuper = false;
+
+	// What any other qualifier names, `(local:)` too. Unknown of `(super:)` and of no qualifier.
+	FQualifier Qualifier;
+};
+
+enum class EIdentifierQualifier : uint8
+{
+	NotHandled,
+
+	// The qualifier is an error, and so is the identifier, of which nothing else is analyzed
+	Error,
+
+	Ok,
+};
+
+// As QualifierAsCode (LSA:21087-21101): a nominal type prints as its name
+static uLang::CUTF8String QualifierAsCode(const FIdentifierWords& Words, const FQualifier& Qualifier)
+{
+	switch (Qualifier.Type)
+	{
+	case FQualifier::EType::NominalType:
+	case FQualifier::EType::LogicalScope:
+	{
+		const FDefinition& Definition = *Qualifier.Definition.Get();
+		if (IsModule(Definition))
+		{
+			// A module is named by its path alone
+			const uLang::CUTF8String& Path = Definition.Module.Get()->Path;
+			const char* LastSlash = std::strrchr(Path.AsCString(), '/');
+			return LastSlash != nullptr ? uLang::CUTF8String(LastSlash + 1) : Path;
+		}
+		return IsBuiltIn(Definition) ? Definition.BuiltIn.Get()->Name : Definition.Name;
+	}
+	case FQualifier::EType::Local:
+		return Words.Local;
+	case FQualifier::EType::Unknown:
+	default:
+		return "?";
+	}
+}
+
+// As ValidateBuiltInQualifier (LSA:14244-14274) of Qualifier, a `(super:)` or a `(local:)`. False if not handled.
+static bool ValidateBuiltInQualifier(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Qualifier)
+{
+	const VerseInc::CExpressionBase* Reported = Qualifier.Qualifier() ? Qualifier.Qualifier().Get() : Qualifier.Context().Get();
+	if (Reported == nullptr)
+	{
+		return true;
+	}
+	if (Reported->GetMappedVstNode().Get() == nullptr)
+	{
+		// TODO: a node the desugarer made, whose glitch is on the nearest node around it that has a mapping
+		return false;
+	}
+	if (Qualifier.Qualifier())
+	{
+		ReportGlitch(Analysis.Glitches, *Reported, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifierCombination,
+			uLang::CUTF8String("Cannot qualify  a `(%s:)` qualifier.", uLang::CUTF8String(Qualifier._Symbol.GetText()).AsCString()));
+	}
+	else
+	{
+		// The one place of the text has what the context is
+		ReportGlitch(Analysis.Glitches, *Reported, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifierCombination,
+			uLang::CUTF8String("A `(%s:) qualifier cannot have a context.`", Reported->GetErrorDesc().AsCString()));
+	}
+	return true;
+}
+
+// As AnalyzeQualifier of a qualifier that is a type alias of the source (LSA:20957-20971): the nominal type the alias
+// names, and an error of an alias that names none. False if QualifierIdentifier is no such alias.
+static bool AnalyzeTypeAliasQualifier(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& QualifierIdentifier, EIdentifierQualifier& OutResult, FQualifier& OutQualifier)
+{
+	IQueryContext& Context = Analysis.Context;
+	if (QualifierIdentifier.Qualifier() || QualifierIdentifier.HasAttributes())
+	{
+		return false;
+	}
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Analysis.Scope, QualifierIdentifier);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+	{
+		return false;
+	}
+	const TQueryHandle<FDefinition>& Alias = Lookup.Resolved.Definition;
+	EDefinitionKind DefinitionKind = EDefinitionKind::Data;
+	if (!IsSourceMember(*Alias.Get()) || !GetDefinitionKind(Context, *Alias.Get(), DefinitionKind) || DefinitionKind != EDefinitionKind::TypeAlias)
+	{
+		return false;
+	}
+
+	OutResult = EIdentifierQualifier::NotHandled;
+	const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Analysis.Project, Alias).Get();
+	if (Declared.Kind != ETypeExpressionKind::IsType || IsCodeNotHandled(Context, Declared.PositiveType))
+	{
+		// TODO: an alias whose type is not handled (DeclaredTypeQuery)
+		return true;
+	}
+	const TQueryHandle<FType> NormalType = GetNormalType(Declared.PositiveType);
+	const ETypeKind Kind = NormalType.Get()->Kind;
+	if (Kind == ETypeKind::Module || Kind == ETypeKind::Variable)
+	{
+		// TODO: an alias of a module or of a type variable, which no alias of the source names
+		return true;
+	}
+	if (Kind == ETypeKind::Class || Kind == ETypeKind::Union)
+	{
+		const FClassType* Class = NormalType.Get()->As<FClassType>();
+		const FUnionType* Union = NormalType.Get()->As<FUnionType>();
+		const TQueryHandle<FDefinition>& Definition = Class != nullptr ? Class->Definition.Declaration : Union->Definition.Declaration;
+		if (Definition.IsNullOrEmpty() || Definition.Get()->Kind == EDeclarationKind::Function
+			|| !(Class != nullptr ? Class->TypeVariableSubstitutions : Union->TypeVariableSubstitutions).IsEmpty())
+		{
+			// TODO: a built-in class, and the class of a function, with type variables or none, which is a nominal type no
+			// definition names
+			return true;
+		}
+		OutQualifier = FQualifier::NominalType(Definition);
+		OutResult = EIdentifierQualifier::Ok;
+		return true;
+	}
+	if (Kind == ETypeKind::Enumeration)
+	{
+		const TQueryHandle<FDefinition>& Definition = static_cast<const FDefinitionType&>(*NormalType.Get()).Definition.Declaration;
+		if (Definition.IsNullOrEmpty())
+		{
+			return true;
+		}
+		OutQualifier = FQualifier::NominalType(Definition);
+		OutResult = EIdentifierQualifier::Ok;
+		return true;
+	}
+
+	// A type that is no nominal type, the unknown type of an alias that is an error among them
+	ReportGlitch(Analysis.Glitches, QualifierIdentifier, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier, "Qualifier does not refer to a scope.");
+	OutResult = EIdentifierQualifier::Error;
+	return true;
+}
+
+// As AnalyzeQualifier (LSA:20942-21028) of QualifierNode, a qualifier in a root that is an identifier or a path and no
+// built-in qualifier: what is reported of it, and what it names
+static EIdentifierQualifier AnalyzeQualifierExpression(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& QualifierNode, FQualifier& OutQualifier)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
+	const VerseInc::CExprIdentifierUnresolved* QualifierIdentifier =
+		QualifierNode.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved ? &static_cast<const VerseInc::CExprIdentifierUnresolved&>(QualifierNode) : nullptr;
+	OutQualifier = FQualifier();
+
+	if (QualifierIdentifier != nullptr && Words.NotHandled.ContainsByPredicate([QualifierIdentifier](const uLang::CUTF8String& Word) { return Word.ToStringView() == QualifierIdentifier->_Symbol.GetText(); }))
+	{
+		// TODO: an innate macro as a qualifier, ErrSemantic_Unimplemented (LSA:14698-14735): with macro calls
+		return EIdentifierQualifier::NotHandled;
+	}
+	if (NamesVisibleLocal(Analysis, QualifierNode))
+	{
+		// TODO: a qualifier that names a local, which the legacy analyzer analyzes as an expression (LSA:14470-14476): with
+		// the qualifier as a node of the tree
+		return EIdentifierQualifier::NotHandled;
+	}
+	if (QualifierIdentifier != nullptr && !QualifierIdentifier->Qualifier() && !QualifierIdentifier->Context()
+		&& FoundNothing(LookupIdentifier(Context, Analysis.Scope, *QualifierIdentifier)))
+	{
+		// The qualifier is an error: what its own analysis as an identifier reports of a name nothing is found of
+		const uLang::CUTF8StringView QualifierName = QualifierIdentifier->_Symbol.GetText();
+		const auto IsQualifierName = [&QualifierName](const uLang::CUTF8String& Word) { return Word.ToStringView() == QualifierName; };
+		if (QualifierIdentifier->HasAttributes() || QualifierIdentifier->GetMappedVstNode().Get() == nullptr
+			|| IsQualifierName(Words.True) || IsQualifierName(Words.False) || IsQualifierName(Words.Self) || IsQualifierName(Words.Local)
+			|| IsReservedOperatorSymbol(*Context.GetQueryData<FOperatorNames>(), QualifierName))
+		{
+			// TODO: a name AnalyzeIdentifier takes before any lookup, and one that has attributes: with the qualifier as a
+			// node of the tree
+			return EIdentifierQualifier::NotHandled;
+		}
+		uLang::CUTF8String Message;
+		if (!GetUnknownIdentifierMessage(Context, Analysis.Project, Analysis.Scope, Analysis.UploadedAtFNVersion, uLang::CUTF8String(QualifierName), CreateContextString(Analysis), Message))
+		{
+			return EIdentifierQualifier::NotHandled;
+		}
+		ReportGlitch(Analysis.Glitches, QualifierNode, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier, Message);
+		return EIdentifierQualifier::Error;
+	}
+	if (QualifierIdentifier != nullptr && QualifierIdentifier->Context() && !QualifierIdentifier->Qualifier())
+	{
+		const FIdentifierLookup Lookup = LookupIdentifier(Context, Analysis.Scope, *QualifierIdentifier);
+		if (Lookup.Kind != EIdentifierLookupKind::Scope || Lookup.Resolved.Kind != EResolvedKind::Definition)
+		{
+			// The qualifier is analyzed as the expression it is (AnalyzeQualifier, LSA:20952), here with the default
+			// context: an error is no qualifier, and what its analysis reports is all that is
+			const FExprCtx QualifierExprCtx = MakeDefaultExprCtx(Context).WithResultIsUsedAsQualifier(Context.Execute(BuiltInTableQuery).Get()->EffectSets);
+			int32 QualifierValue = -1;
+			if (!AnalyzeExpression(Analysis, QualifierNode, QualifierExprCtx, QualifierValue) || Analysis.Tree.Nodes[QualifierValue].GetNodeType() != VerseInc::EAstNodeType::Error_)
+			{
+				// TODO: a name with a context that is no error and that the lookup finds no one definition of: with the
+				// qualifier as a node of the tree
+				return EIdentifierQualifier::NotHandled;
+			}
+			return EIdentifierQualifier::Error;
+		}
+	}
+	if (QualifierIdentifier != nullptr && !QualifierIdentifier->Qualifier() && !QualifierIdentifier->Context() && !QualifierIdentifier->HasAttributes()
+		&& QualifierIdentifier->_Symbol.GetText() != Words.True.ToStringView() && QualifierIdentifier->_Symbol.GetText() != Words.False.ToStringView())
+	{
+		const FIdentifierLookup Lookup = LookupIdentifier(Context, Analysis.Scope, *QualifierIdentifier);
+		if (Lookup.Kind == EIdentifierLookupKind::Scope && Lookup.Resolved.Kind == EResolvedKind::MoreThanOne)
+		{
+			// A name of more than one definition that means none of them is an error before any check of a definition
+			// (ResolveIdentifierToDefinitions, LSA:12990-13002, 13141-13166)
+			TQueryHandle<FDefinition> Meant;
+			if (!ResolveQualifierDefinitions(Context, Analysis.Scope, *QualifierIdentifier, Lookup.Resolved.Definitions, Meant, nullptr) || !Meant.Identity.IsZero())
+			{
+				// TODO: the one of them the qualifier means, the use of which is checked
+				return EIdentifierQualifier::NotHandled;
+			}
+			ResolveQualifierDefinitions(Context, Analysis.Scope, *QualifierIdentifier, Lookup.Resolved.Definitions, Meant, &Analysis.Glitches);
+			return EIdentifierQualifier::Error;
+		}
+	}
+	if (!RequireUsableQualifier(MakeDefinitionUse(Analysis), QualifierNode))
+	{
+		return EIdentifierQualifier::NotHandled;
+	}
+
+	// The type of an alias, which the lookup of a qualifier cannot ask for, is known to the analysis of a body
+	EIdentifierQualifier AliasResult = EIdentifierQualifier::NotHandled;
+	if (QualifierIdentifier != nullptr && AnalyzeTypeAliasQualifier(Analysis, *QualifierIdentifier, AliasResult, OutQualifier))
+	{
+		return AliasResult;
+	}
+
+	FGlitchList QualifierGlitches;
+	const FAnalyzedQualifier Analyzed = AnalyzeQualifier(Context, Analysis.Scope, QualifierNode, &LookupName, &QualifierGlitches);
+	if (Analyzed.Kind != EIdentifierLookupKind::Scope)
+	{
+		// TODO: a qualifier that is not handled (AnalyzeQualifier)
+		return EIdentifierQualifier::NotHandled;
+	}
+	if (!Analyzed.Qualifier.IsUnspecified())
+	{
+		Analysis.Glitches.Glitches.Append(QualifierGlitches.Glitches);
+		OutQualifier = Analyzed.Qualifier;
+		return EIdentifierQualifier::Ok;
+	}
+
+	// The qualifier is an error, and what AnalyzeQualifier reports of it is all that is
+	if (QualifierGlitches.Glitches.IsEmpty())
+	{
+		// TODO: a qualifier that is an error of which AnalyzeQualifier reports nothing: a definition that is not accessible
+		// (3593), an alias of no module, and a name with a qualifier or a context of its own that finds nothing
+		return EIdentifierQualifier::NotHandled;
+	}
+	Analysis.Glitches.Glitches.Append(QualifierGlitches.Glitches);
+	return EIdentifierQualifier::Error;
+}
+
+// As the validation and the analysis of the qualifier of Identifier (LSA:14452-14487), which is no name AnalyzeIdentifier
+// takes before any lookup but `super` and `local`: what is reported of it, and what it names
+static EIdentifierQualifier AnalyzeIdentifierQualifier(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier, FIdentifierQualifier& OutQualifier)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
+	OutQualifier = FIdentifierQualifier();
+	if (!Identifier.Qualifier())
+	{
+		return EIdentifierQualifier::Ok;
+	}
+
+	const VerseInc::CExpressionBase& QualifierNode = *Identifier.Qualifier();
+	const VerseInc::CExprIdentifierUnresolved* QualifierIdentifier =
+		QualifierNode.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved ? &static_cast<const VerseInc::CExprIdentifierUnresolved&>(QualifierNode) : nullptr;
+	if (QualifierIdentifier == nullptr && QualifierNode.GetNodeType() != VerseInc::EAstNodeType::Literal_Path)
+	{
+		// TODO: ErrSemantic_Unsupported, "Unsupported qualifier: ..", of a qualifier that is no identifier and no path, once
+		// per built-in qualifier it is compared with (IsQualifierNamed, LSA:12894-12908), and what the expression then is
+		return EIdentifierQualifier::NotHandled;
+	}
+
+	const bool bSuper = QualifierIdentifier != nullptr && QualifierIdentifier->_Symbol.GetText() == Words.Super.ToStringView();
+	const bool bLocal = QualifierIdentifier != nullptr && !bSuper && QualifierIdentifier->_Symbol.GetText() == Words.Local.ToStringView()
+		&& Analysis.Scope.Get()->Package.Get()->EffectiveVerseVersion >= Words.LocalVersion;
+	if ((bSuper || bLocal) && !ValidateBuiltInQualifier(Analysis, *QualifierIdentifier))
+	{
+		return EIdentifierQualifier::NotHandled;
+	}
+	if (bSuper)
+	{
+		// The qualifier is consumed: nothing else is analyzed of it
+		OutQualifier.bSuper = true;
+		return EIdentifierQualifier::Ok;
+	}
+
+	if (bLocal)
+	{
+		// As the `local` case of AnalyzeIdentifier (LSA:14895-14916) of the qualifier, whose result is used as a qualifier
+		if (QualifierIdentifier->Context() || QualifierIdentifier->HasAttributes())
+		{
+			// TODO: `local` with a context, a member of what the context is, and with attributes
+			// (MaybeAppendAttributesNotAllowedError)
+			return EIdentifierQualifier::NotHandled;
+		}
+		FIdentifierQualifier Inner;
+		const EIdentifierQualifier InnerResult = AnalyzeIdentifierQualifier(Analysis, *QualifierIdentifier, Inner);
+		if (InnerResult != EIdentifierQualifier::Ok)
+		{
+			return InnerResult;
+		}
+		if (!IsControlScope(Analysis) && !HasFunction(Analysis.Scope))
+		{
+			// TODO: in a block of a class too (_ClassBlockClause): no query analyzes one
+			ReportGlitch(Analysis.Glitches, QualifierNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier,
+				uLang::CUTF8String("You can only use (%s:) in a function.", Words.Local.AsCString()));
+			return EIdentifierQualifier::Error;
+		}
+		if (!Inner.Qualifier.IsUnspecified())
+		{
+			ReportGlitch(Analysis.Glitches, QualifierNode, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier,
+				uLang::CUTF8String("You cannot use: (%s:) to qualify a built-in qualifier.", QualifierAsCode(Words, Inner.Qualifier).AsCString()));
+			return EIdentifierQualifier::Error;
+		}
+
+		// A CExprLocal. A function or a control scope is around (LSA:14477-14485).
+		OutQualifier.Qualifier = FQualifier::Local();
+		return EIdentifierQualifier::Ok;
+	}
+
+	// Any other qualifier is analyzed as an expression whose result is used as a qualifier (AnalyzeQualifier, LSA:20942-21028)
+	return AnalyzeQualifierExpression(Analysis, QualifierNode, OutQualifier.Qualifier);
+}
+
+bool ClassHasNoPropertyChangedHook(FExpressionAnalysis& Analysis, const TQueryHandle<FDefinition>& Class, const uLang::CUTF8String& Name)
+{
+	const FIdentifierWords& Words = *Analysis.Context.GetQueryData<FIdentifierWords>();
+	return HasNoPropertyChangedHook(Analysis, Class, Name, Words.PropertyHookPrefix, Words.PropertyHookSuffix);
+}
+
+bool AnalyzeDefinitionQualifierExpression(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& QualifierNode, FQualifier& OutQualifier)
+{
+	const FIdentifierWords& Words = *Analysis.Context.GetQueryData<FIdentifierWords>();
+	OutQualifier = FQualifier();
+	if (QualifierNode.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		// TODO: a qualifier that is no identifier: a path, and any other expression
+		return false;
+	}
+	const uLang::CUTF8StringView Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(QualifierNode)._Symbol.GetText();
+	if (Name == Words.Super.ToStringView() || Name == Words.Local.ToStringView())
+	{
+		// TODO: `super`, which is analyzed as a value, and `local` with a qualifier or a context of its own
+		return false;
+	}
+
+	switch (AnalyzeQualifierExpression(Analysis, QualifierNode, OutQualifier))
+	{
+	case EIdentifierQualifier::Ok:
+		return true;
+	case EIdentifierQualifier::Error:
+		OutQualifier = FQualifier();
+		return true;
+	case EIdentifierQualifier::NotHandled:
+	default:
+		return false;
+	}
+}
+
+// As the end of the context branch of AnalyzeIdentifier (LSA:14665-14696): no member of the context has the name, and
+// the scope finds no extension method of it with Qualifier
+static bool AnalyzeUnknownMember(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier, const FQualifier& Qualifier, int32 ContextNode, const FExprCtx& ExprCtx,
+	int32& OutNode)
+{
+	IQueryContext& Context = Analysis.Context;
+	FAnalyzedExpression& Tree = Analysis.Tree;
+	const TQueryHandle<FType> ContextResultType = Tree.Nodes[ContextNode].ResultType;
+	const TQueryHandle<FType> ContextNormalType = ContextResultType.IsNullOrEmpty() ? TQueryHandle<FType>() : GetNormalType(Analysis, ContextResultType);
+	const TQueryHandle<FType> ContextNormalValueType = GetContextValueType(Analysis, ContextNode);
+	if (!ContextNormalValueType.IsNullOrEmpty() && !IsUnknownType(Analysis, ContextNormalValueType))
+	{
+		if (MayBeDefinedInDefaultInitializer(Context, Analysis.Project, uLang::CUTF8String(Identifier._Symbol.GetText())))
+		{
+			// TODO: a definition in the default of a data member that is a member of the data member's scope: with the
+			// lookup of such a member
+			return false;
+		}
+		// An extension method of the name in a module the scope does not use (LSA:14667-14680)
+		uLang::CUTF8String Hint;
+		if (ExprCtx.ResultContext == EResultContext::ResultIsCalled
+			&& !GetMissingExtensionMethodHint(Context, Analysis.Project, Analysis.Scope, uLang::CUTF8String(Identifier._Symbol.GetText()), Qualifier, Hint))
+		{
+			return false;
+		}
+		const TQueryHandle<FType> PrintedContextType = GetPrintedType(Analysis, ContextNormalType);
+		if (PrintedContextType.IsNullOrEmpty())
+		{
+			// TODO: the code of a type that is not handled (IsCodeNotHandled), as of a class that is the context
+			return false;
+		}
+		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier,
+			uLang::CUTF8String("Unknown member `%s` in `%s`.%s%s", uLang::CUTF8String(Identifier._Symbol.GetText()).AsCString(), AsCode(Context, *PrintedContextType.Get()).AsCString(),
+				CreateContextString(Analysis).AsCString(), Hint.AsCString()));
+	}
+
+	// As the CExprError of the unknown type that has the context (LSA:14694-14696)
+	OutNode = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Error_, GetSourceId(Analysis, Identifier), true, TQueryHandle<FType>(), MakeArrayView(&ContextNode, 1));
 	return true;
 }
 
@@ -1754,35 +2624,26 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 	FAnalyzedExpression& Tree = Analysis.Tree;
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
 
-	// The qualifier is analyzed before the context (LSA:14452-14487)
-	const bool bSuperQualified = Identifier.Qualifier() && IsIdentifierNamed(Words.Super, *Identifier.Qualifier());
-	FQualifier Qualifier;
-	if (bSuperQualified)
+	// The qualifier is analyzed before the context (LSA:14452-14487). One that is an error makes the identifier one with no
+	// context analyzed.
+	FIdentifierQualifier IdentifierQualifier;
+	switch (AnalyzeIdentifierQualifier(Analysis, Identifier, IdentifierQualifier))
 	{
-		if (!IsBuiltInQualifierPlain(*Identifier.Qualifier()))
-		{
-			// TODO: ErrSemantic_InvalidQualifierCombination of a `(super:)` with a qualifier or a context
-			// (ValidateBuiltInQualifier, LSA:14244-14274): with the glitches of a qualifier
-			return false;
-		}
+	case EIdentifierQualifier::Ok:
+		break;
+	case EIdentifierQualifier::Error:
+		OutNode = AddError(Analysis, Identifier);
+		return true;
+	case EIdentifierQualifier::NotHandled:
+	default:
+		return false;
 	}
-	else if (Identifier.Qualifier())
+	const bool bSuperQualified = IdentifierQualifier.bSuper;
+	const FQualifier& Qualifier = IdentifierQualifier.Qualifier;
+	if (Qualifier.IsLocal())
 	{
-		if (IsLocalQualifier(Context, Analysis.Scope, *Identifier.Qualifier()) || NamesVisibleLocal(Analysis, *Identifier.Qualifier())
-			|| !RequireUsableNames(MakeDefinitionUse(Analysis), *Identifier.Qualifier()))
-		{
-			// TODO: `(local:)` on a name with a context, which no member has, and a qualifier that names a local, which the
-			// legacy analyzer analyzes as an expression (LSA:14470-14486): with the qualifier as a node of the tree
-			return false;
-		}
-		const FAnalyzedQualifier Analyzed = AnalyzeQualifier(Context, Analysis.Scope, *Identifier.Qualifier());
-		if (Analyzed.Kind != EIdentifierLookupKind::Scope || Analyzed.Qualifier.IsUnspecified() || Analyzed.Qualifier.IsLocal())
-		{
-			// TODO: a qualifier that is not handled, and one that is an error, which makes the identifier one with no
-			// context analyzed (LSA:14473-14476): with the glitches of a qualifier
-			return false;
-		}
-		Qualifier = Analyzed.Qualifier;
+		// TODO: `(local:)` on a name with a context, which no member has: with the first form that has one
+		return false;
 	}
 
 	// Analyze the context subexpression: a use as any other, whose result is dotted
@@ -1793,27 +2654,30 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 	}
 
 	const VerseInc::EAstNodeType ContextNodeType = Tree.Nodes[ContextNode].GetNodeType();
-	if (ContextNodeType == VerseInc::EAstNodeType::Identifier_Module || ContextNodeType == VerseInc::EAstNodeType::Identifier_ModuleAlias
-		|| ContextNodeType == VerseInc::EAstNodeType::Identifier_Enum)
-	{
-		if (Identifier.Qualifier())
-		{
-			// TODO: a qualifier on a member of a module or of an enumeration, which a module is, or which the type of the
-			// context has to be below (LSA:14543-14559): with the first form that has one
-			return false;
-		}
-		if (ExprCtx.ResultContext == EResultContext::ResultIsCalled && !FoundNothing(LookupName(Context, Analysis.Scope, MakeExtensionFieldOpName(Identifier._Symbol.GetText()))))
-		{
-			// TODO: a name with a context that is called also means the extension methods of the name that the scope finds
-			// (LSA:14660-14664): extension methods
-			return false;
-		}
+	const bool bModuleIdentifier = ContextNodeType == VerseInc::EAstNodeType::Identifier_Module || ContextNodeType == VerseInc::EAstNodeType::Identifier_ModuleAlias;
+	// As VerifyAddSymbol of the extension field name of a called name, where the extension methods are looked up
+	// (LSA:14660-14664)
+	const bool bTooLongExtensionName = ExprCtx.ResultContext == EResultContext::ResultIsCalled && IsTooLongSymbol(MakeExtensionFieldOpName(Identifier._Symbol.GetText()));
 
+	// A member with a qualifier, and one that is called of a name the scope finds extension methods of, is found below
+	// by the type of the context, with the qualifier and the extension methods (LSA:14543-14559, 14660-14664)
+	const bool bByContextType = Identifier.Qualifier()
+		|| (ExprCtx.ResultContext == EResultContext::ResultIsCalled && !FoundNothing(LookupName(Context, Analysis.Scope, MakeExtensionFieldOpName(Identifier._Symbol.GetText()))));
+	if (!bByContextType && (bModuleIdentifier || ContextNodeType == VerseInc::EAstNodeType::Identifier_Enum))
+	{
 		// The members of the module, the enumerators of the enumeration: what the context is alone has the name, with the
 		// filter of those that are not accessible (LSA:14600-14640). Constrain of the context's type to the scope of the
 		// member (LSA:14652) changes neither type: both are types of definitions.
-		const FIdentifierLookup Lookup = LookupIdentifier(Context, Analysis.Scope, Identifier);
-		return ResolveLookup(Analysis, MakeIdentifierUse(Identifier, ExprArgs), Lookup, GetFoundDefinitions(Lookup), ContextNode, ExprCtx, OutNode, OutOverloaded);
+		if (bTooLongExtensionName)
+		{
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
+		}
+		const FIdentifierLookup Lookup = LookupIdentifier(Context, Analysis.Scope, Identifier, Analysis.bReadByNoLink ? &LookupNameReadByNoLink : &LookupName);
+		if (!FoundNothing(Lookup))
+		{
+			return ResolveLookup(Analysis, MakeIdentifierUse(Identifier, ExprArgs), Lookup, GetFoundDefinitions(Lookup), ContextNode, ExprCtx, OutNode, OutOverloaded);
+		}
+		return AnalyzeUnknownMember(Analysis, Identifier, Qualifier, ContextNode, ExprCtx, OutNode);
 	}
 
 	// Punch through reference for this analysis. An error has the unknown type, which has no member.
@@ -1829,22 +2693,48 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		return true;
 	};
 
+	TQueryHandle<FModuleParts> ContextModule;
 	if (ContextKind == ETypeKind::Module)
 	{
-		// TODO: a module that is no identifier of one (CModule::FindInstanceMember): with the first form that has one
-		return false;
+		// A module that is no identifier of one, as an element of a tuple of modules
+		const TQueryHandle<FDefinition>& Module = static_cast<const FDefinitionType&>(*ContextNormalValueType.Get()).Definition.Declaration;
+		if (!Module.IsNullOrEmpty())
+		{
+			ContextModule = IsModule(*Module.Get()) ? Module.Get()->Module : IsBuiltIn(*Module.Get()) ? TQueryHandle<FModuleParts>() : GetDefinedModule(Context, Module);
+		}
+		if (ContextModule.IsNullOrEmpty())
+		{
+			// TODO: a built-in module, and a module that no definition of the source gives a part
+			return false;
+		}
 	}
+	TQueryHandle<FDefinition> ContextEnumeration;
+	TQueryHandle<FDefinition> ContextUnion;
 	if (ContextKind == ETypeKind::TypeType)
 	{
 		// As CTypeType::FindInstanceMember (SemanticTypes.h:404-412): a type has the type members of its positive type,
-		// which an enumeration and a union have alone (CNormalType::FindTypeMember)
+		// which an enumeration and a union have alone (CNormalType::FindTypeMember). A type variable has none.
 		const TQueryHandle<FType>& PositiveType = ContextNormalValueType.Get()->As<FTypeType>()->PositiveType;
-		const ETypeKind PositiveKind = PositiveType.IsNullOrEmpty() ? ETypeKind::Unknown : GetNormalType(Analysis, PositiveType).Get()->Kind;
-		if (PositiveKind == ETypeKind::Unknown || PositiveKind == ETypeKind::Enumeration || PositiveKind == ETypeKind::Union || PositiveKind == ETypeKind::Variable)
+		const TQueryHandle<FType> PositiveNormalType = PositiveType.IsNullOrEmpty() ? TQueryHandle<FType>() : GetNormalType(Analysis, PositiveType);
+		const ETypeKind PositiveKind = PositiveNormalType.IsNullOrEmpty() ? ETypeKind::Unknown : PositiveNormalType.Get()->Kind;
+		if (PositiveKind == ETypeKind::Unknown)
 		{
-			// TODO: the enumerators of an enumeration that is no identifier of one, as a type alias of it, and the variants of
-			// a union (CEnumeration::FindTypeMember, CUnion::FindTypeMember): with the first form that has one
+			// TODO: a type whose positive type is unknown: with the first form that has one
 			return false;
+		}
+		if (PositiveKind == ETypeKind::Enumeration)
+		{
+			// An enumeration that is no identifier of one, as a type alias of it
+			ContextEnumeration = static_cast<const FDefinitionType&>(*PositiveNormalType.Get()).Definition.Declaration;
+			if (ContextEnumeration.IsNullOrEmpty())
+			{
+				// TODO: an enumeration that no definition of the source makes
+				return false;
+			}
+		}
+		if (PositiveKind == ETypeKind::Union)
+		{
+			ContextUnion = static_cast<const FDefinitionType&>(*PositiveNormalType.Get()).Definition.Declaration;
 		}
 	}
 	if (ContextKind == ETypeKind::Pointer || ContextKind == ETypeKind::Reference)
@@ -1852,13 +2742,6 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		// No context has one: a `var` is in its reference, and the reference of a reference is none
 		return false;
 	}
-	if ((ContextKind == ETypeKind::Array || ContextKind == ETypeKind::Map) && Name == Words.Length)
-	{
-		// TODO: `.Length` of an array and of a map that is not weak, a call of `operator'array.Length'` or
-		// `operator'map.Length'` of the Verse module (LSA:14565-14594): extension methods
-		return false;
-	}
-
 	if (bSuperQualified)
 	{
 		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier,
@@ -1867,24 +2750,69 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 	}
 
 	const FClassType* ContextClass = ContextKind == ETypeKind::Class ? ContextNormalValueType.Get()->As<FClassType>() : nullptr;
-	if (!Qualifier.IsUnspecified())
+	const bool bModuleQualifier = Qualifier.Type == FQualifier::EType::NominalType && IsModule(*Qualifier.Definition.Get());
+	if (!Qualifier.IsUnspecified() && !(bModuleQualifier && !ContextModule.IsNullOrEmpty()))
 	{
-		if (ContextClass == nullptr)
-		{
-			// TODO: a qualifier on a member of a value that is no class: a module, or else a type the context's is to be a
-			// subtype of (IsOkQualifier, LSA:21128-21131): with the first form that has one
-			return false;
-		}
+		// A qualifier that is a module is no type the context's is to be below (LSA:14549-14552): the members of the
+		// context are found with it
 		bool bOk = true;
 		TQueryHandle<FType> QualifierType;
-		if (!IsOkContextQualifier(Analysis, Qualifier, *ContextClass, bOk, QualifierType))
+		if (ContextClass != nullptr)
 		{
+			if (!IsOkContextQualifier(Analysis, Qualifier, *ContextClass, bOk, QualifierType))
+			{
+				return false;
+			}
+		}
+		else if (!ContextModule.IsNullOrEmpty() && Qualifier.Type == FQualifier::EType::NominalType)
+		{
+			// A module is a subtype of no class, interface, struct, enumeration or union (IsOkQualifier, LSA:21128-21131)
+			const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Analysis.Project, Qualifier.Definition).Get();
+			if (Declared.Kind != ETypeExpressionKind::IsType)
+			{
+				// TODO: a qualifier whose type is not handled (DeclaredTypeQuery)
+				return false;
+			}
+			bOk = false;
+			QualifierType = Declared.PositiveType;
+		}
+		else if (Qualifier.Type == FQualifier::EType::NominalType)
+		{
+			// As IsOkQualifier of a context that is no class (LSA:21128-21131): the type of the context is to be a subtype
+			// of the qualifier's, which a module is not asked
+			if (!bModuleQualifier)
+			{
+				const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Analysis.Project, Qualifier.Definition).Get();
+				if (ContextNormalValueType.IsNullOrEmpty() || Declared.Kind != ETypeExpressionKind::IsType)
+				{
+					// TODO: a context that is an error, and a qualifier whose type is not handled (DeclaredTypeQuery)
+					return false;
+				}
+				QualifierType = Declared.PositiveType;
+				FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+				switch (IsSubtype(Relation, ContextNormalValueType, QualifierType))
+				{
+				case ESubtype::Yes:
+					break;
+				case ESubtype::No:
+					bOk = false;
+					break;
+				case ESubtype::NotHandled:
+				default:
+					return false;
+				}
+			}
+		}
+		else
+		{
+			// TODO: the function of a parametric type as the qualifier of a member of a module or of a value that is no
+			// class (LogicalScopeToNominalType, LSA:21063-21083)
 			return false;
 		}
 		if (!bOk)
 		{
 			const TQueryHandle<FType> PrintedContextType = GetPrintedType(Analysis, ContextResultType);
-			if (PrintedContextType.IsNullOrEmpty() || IsCodeNotHandled(QualifierType))
+			if (PrintedContextType.IsNullOrEmpty() || IsCodeNotHandled(Analysis.Context, QualifierType))
 			{
 				return false;
 			}
@@ -1894,6 +2822,33 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		}
 	}
 
+	const bool bArrayLength = ContextKind == ETypeKind::Array && Name == Words.Length;
+	if (bArrayLength || (ContextKind == ETypeKind::Map && !ContextNormalValueType.Get()->As<FMapType>()->bWeak && Name == Words.Length))
+	{
+		// HACK: make the postfix dot operators work for arrays and maps without exposing too much postfix dot operator power
+		// to abuse (LSA:14565-14594): the function of the Verse module, which the use calls
+		const TQueryHandle<FType> AnyType = Context.Execute(GlobalTypeQuery, ETypeKind::Any);
+		TQueryHandle<FType> NegativeType = bArrayLength ? TQueryHandle<FType>(Context.Execute(ArrayTypeQuery, AnyType)) : TQueryHandle<FType>(Context.Execute(MapTypeQuery, AnyType, AnyType, false));
+		if (ContextNormalType.Get()->Kind == ETypeKind::Reference)
+		{
+			NegativeType = Context.Execute(ReferenceTypeQuery, Context.Execute(GlobalTypeQuery, ETypeKind::False), NegativeType);
+		}
+		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+		if (Constrain(Relation, ContextResultType, NegativeType) != ESubtype::Yes)
+		{
+			// TODO: a relation that is not handled (TypeRelations.h)
+			return false;
+		}
+		const TArray<TQueryHandle<FDefinition>> LengthDefinitions =
+			FindModuleDefinitions(Context, Context.Execute(ModulePartsQuery, Analysis.Project, VerseLegacy::EPackageRole::Source, Words.VersePath), bArrayLength ? Words.ArrayLengthOp : Words.MapLengthOp);
+		if (LengthDefinitions.Num() != 1)
+		{
+			// TODO: a program whose Verse module has another definition of the name
+			return false;
+		}
+		return ResolveIdentifierToDefinitions(Analysis, MakeIdentifierUse(Identifier, ExprArgs), LengthDefinitions, ContextNode, ExprCtx, OutNode, OutOverloaded);
+	}
+
 	// As FindInstanceMember of the type (LSA:14597-14601): a class, an interface or a struct has what its scope has of
 	// the name, its own and what it inherits, by the override links (CClass::FindInstanceMember,
 	// LegacySemanticClass.cpp:667-720). Of an instance of a parametric class the definitions are the class's, and the
@@ -1901,6 +2856,10 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 	const bool bResultIsCalled = ExprCtx.ResultContext == EResultContext::ResultIsCalled;
 	const uLang::CUTF8String ExtensionName = MakeExtensionFieldOpName(Identifier._Symbol.GetText());
 	TArray<TQueryHandle<FDefinition>> Definitions;
+	if (bTooLongExtensionName)
+	{
+		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
+	}
 	if (ContextClass != nullptr)
 	{
 		const TQueryHandle<FDefinition>& Class = ContextClass->Definition.Declaration;
@@ -1912,7 +2871,8 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		}
 		const TQueryHandle<FScope> ClassScope = Context.Execute(ScopeQuery, MakeClassScopeKey(Class));
 		Definitions = Context.Execute(ScopeDefinitionsQuery, ClassScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions;
-		if (Definitions.IsEmpty() && Name.ToStringView().StartsWith(Words.PropertyHookPrefix.ToStringView()))
+		if (Definitions.IsEmpty() && Name.ToStringView().StartsWith(Words.PropertyHookPrefix.ToStringView())
+			&& !HasNoPropertyChangedHook(Analysis, Class, Name, Words.PropertyHookPrefix, Words.PropertyHookSuffix))
 		{
 			// TODO: the function the legacy analyzer makes in a class that implements `property_changed_interface` for a
 			// `var` an attribute names the hook of (TrySynthesizePropertyChangedInterfaceVarOnChangeHooks, LSA:6031-6115),
@@ -1933,15 +2893,51 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 			return false;
 		}
 	}
+	else if (!ContextModule.IsNullOrEmpty())
+	{
+		// As CModule::FindInstanceMember: what the module has of the name. Constrain of the context's type to the module
+		// (LSA:14652) changes neither type.
+		const bool bReadByNoLink = Analysis.bReadByNoLink;
+		if (GetModuleNameLookupKind(Context, ContextModule, Name, bReadByNoLink) != EIdentifierLookupKind::Scope)
+		{
+			// TODO: a declaration of the name in the module that may be no definition, and what a definition of the name in
+			// a module under a compat constraint root constrains, which is not found after it (GetModuleNameLookupKind)
+			return false;
+		}
+		Definitions = FindModuleDefinitions(Context, ContextModule, Name, Qualifier, Analysis.Scope.Get()->Package);
+		if (bReadByNoLink && !RemoveConstrainedByLinkedFunctions(Context, GetProject(Analysis.Scope), Definitions))
+		{
+			return false;
+		}
+		EAccessNotHandled AccessNotHandled = EAccessNotHandled::None;
+		if (!Identifier._bAllowUnrestrictedAccess && !FilterMemberDefinitions(Context, Analysis.Scope, Definitions, AccessNotHandled))
+		{
+			return false;
+		}
+	}
+	else if (!ContextEnumeration.IsNullOrEmpty() || !ContextUnion.IsNullOrEmpty())
+	{
+		// As CEnumeration::FindTypeMember and CUnion::FindTypeMember: what the scope of the type has of the name. Constrain
+		// of the context's type to the type (LSA:14652) changes neither type.
+		const TQueryHandle<FScope> TypeScope = Context.Execute(ScopeQuery, !ContextEnumeration.IsNullOrEmpty() ? MakeEnumerationScopeKey(ContextEnumeration) : MakeUnionScopeKey(ContextUnion));
+		Definitions = Context.Execute(ScopeDefinitionsQuery, TypeScope, Name, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions;
+		EAccessNotHandled AccessNotHandled = EAccessNotHandled::None;
+		if (!Identifier._bAllowUnrestrictedAccess && !FilterMemberDefinitions(Context, Analysis.Scope, Definitions, AccessNotHandled))
+		{
+			return false;
+		}
+	}
 
 	if (bResultIsCalled)
 	{
-		if (!FoundNothing(LookupName(Context, Analysis.Scope, ExtensionName)))
+		// A name with a context that is called also means the extension methods of the name that the scope finds, with
+		// no filter but that of the package (LSA:14660-14664)
+		if (GetResolveDefinitionKind(Context, Analysis.Scope, ExtensionName, Qualifier) != EIdentifierLookupKind::Scope)
 		{
-			// TODO: a name with a context that is called also means the extension methods of the name that the scope finds
-			// (LSA:14660-14664): extension methods
+			// TODO: a lookup from the scope that is not handled (GetResolveDefinitionKind)
 			return false;
 		}
+		Definitions.Append(Context.Execute(ResolveDefinitionQuery, Analysis.Scope, ExtensionName, Qualifier, Analysis.Scope.Get()->Package).Get()->Definitions);
 		FilterByPackageVisibility(Context, Analysis.Scope, Definitions);
 	}
 
@@ -1950,30 +2946,7 @@ static bool AnalyzeDottedIdentifier(FExpressionAnalysis& Analysis, const VerseIn
 		return ResolveIdentifierToDefinitions(Analysis, MakeIdentifierUse(Identifier, ExprArgs), Definitions, ContextNode, ExprCtx, OutNode, OutOverloaded);
 	}
 
-	if (!ContextNormalValueType.IsNullOrEmpty() && !IsUnknownType(Analysis, ContextNormalValueType))
-	{
-		if (bResultIsCalled)
-		{
-			for (const TQueryHandle<FModuleMembers>& ModuleMembers : GetProjectModuleMembers(Context, Analysis.Project))
-			{
-				if (FindMember(*ModuleMembers.Get(), ExtensionName) != nullptr)
-				{
-					// TODO: the hint of an extension method of the name in a module the scope does not use
-					// (CreateGlitchForMissingUsing, LSA:14667-14691): with the hint of a missing `using`
-					return false;
-				}
-			}
-		}
-		const TQueryHandle<FType> PrintedContextType = GetPrintedType(Analysis, ContextNormalType);
-		if (PrintedContextType.IsNullOrEmpty())
-		{
-			// TODO: the code of a type that is not handled (IsCodeNotHandled), as of a class that is the context
-			return false;
-		}
-		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_UnknownIdentifier,
-			uLang::CUTF8String("Unknown member `%s` in `%s`.%s", Name.AsCString(), AsCode(Context, *PrintedContextType.Get()).AsCString(), CreateContextString(Analysis).AsCString()));
-	}
-	return MakeError();
+	return AnalyzeUnknownMember(Analysis, Identifier, Qualifier, ContextNode, ExprCtx, OutNode);
 }
 
 // As the lookup of AnalyzeIdentifier of `(super:)Name`, a name with no context (LSA:14452-14460, 14923-14944, 15081-15116):
@@ -1982,13 +2955,6 @@ static bool AnalyzeSuperQualifiedIdentifier(FExpressionAnalysis& Analysis, const
 	int32& OutNode, FOverloadedCallee* OutOverloaded)
 {
 	IQueryContext& Context = Analysis.Context;
-	if (!IsBuiltInQualifierPlain(*Identifier.Qualifier()))
-	{
-		// TODO: ErrSemantic_InvalidQualifierCombination of a `(super:)` with a qualifier or a context
-		// (ValidateBuiltInQualifier, LSA:14244-14274): with the glitches of a qualifier
-		return false;
-	}
-
 	const auto MakeError = [&](const char* Message)
 	{
 		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier, Message);
@@ -2044,12 +3010,50 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
 	FAnalyzedExpression& Tree = Analysis.Tree;
 
-	const VerseLegacy::Verse::Vst::Node* VstNode = Identifier.GetMappedVstNode().Get();
-	if (VstNode == nullptr || !VstNode->IsA<VerseLegacy::Verse::Vst::Identifier>())
+	if (!IsMapped(Identifier))
 	{
-		// TODO: an identifier the desugarer made, whose glitches are on the nearest node around it that has a mapping
-		// (FindMappedVstNode, LSA:14438-14440): with calls
-		return false;
+		// An identifier the desugarer made with no mapping, the `ToString` of a string interpolation: its glitches are on
+		// the nearest node around it that has a mapping (FindMappedVstNode, LSA:14438-14440)
+		const uLang::CUTF8String MadeName(Identifier._Symbol.GetText());
+		if (Analysis.VstNode == nullptr || Identifier.Context() || Identifier.Qualifier() || Identifier.HasAttributes() || Identifier._bAllowUnrestrictedAccess
+			|| IsReservedOperatorSymbol(*Context.GetQueryData<FOperatorNames>(), Identifier._Symbol.GetText())
+			|| IsMacroWord(Words.MacroWords, Identifier._Symbol.GetText(), Analysis.UploadedAtFNVersion, Context.Execute(BuildSettingsQuery).Get()->bEnableUnions)
+			|| Words.NotHandled.Contains(MadeName) || MadeName == Words.Type || MadeName == Words.Super || MadeName == Words.Local || MadeName == Words.True
+			|| MadeName == Words.False || MadeName == Words.Self)
+		{
+			// TODO: one with more than a name, and a name AnalyzeIdentifier has a case for before any lookup (LSA:14442-14916)
+			return false;
+		}
+		FIdentifierUse Use;
+		Use.Name = MadeName;
+		Use.MappedNode = Analysis.VstNode;
+		Use.ReadWriteContext = ExprArgs.ReadWriteContext;
+		const FQualifier NoQualifier;
+		return ResolveName(Analysis, Use, nullptr, &NoQualifier, LookupName(Context, Analysis.Scope, MadeName), ExprCtx, OutNode, OutOverloaded);
+	}
+	if (!Identifier.GetMappedVstNode().Get()->IsA<VerseLegacy::Verse::Vst::Identifier>())
+	{
+		// An identifier the desugarer made of a localized message, mapped to the definition (SetNonReciprocalMappedVstNode),
+		// with unrestricted access: no definition found is dropped for its access level (LSA:15052)
+		const uLang::CUTF8String MadeName(Identifier._Symbol.GetText());
+		if (!Identifier._bAllowUnrestrictedAccess || Identifier.Context() || Identifier.Qualifier() || Identifier.HasAttributes()
+			|| IsReservedOperatorSymbol(*Context.GetQueryData<FOperatorNames>(), Identifier._Symbol.GetText())
+			|| IsMacroWord(Words.MacroWords, Identifier._Symbol.GetText(), Analysis.UploadedAtFNVersion, Context.Execute(BuildSettingsQuery).Get()->bEnableUnions)
+			|| Words.NotHandled.Contains(MadeName) || MadeName == Words.Type || MadeName == Words.Super || MadeName == Words.Local || MadeName == Words.True
+			|| MadeName == Words.False || MadeName == Words.Self)
+		{
+			// TODO: one with more than a name or with the access of what is written, and a name AnalyzeIdentifier has a case
+			// for before any lookup (LSA:14442-14916)
+			return false;
+		}
+		const FQualifier NoQualifier;
+		if (!Analysis.Self.Identity.IsZero() && !FoundNothing(LookupNameWithNoAccessFilter(Context, Analysis.Scope, MakeExtensionFieldOpName(MadeName.ToStringView()), NoQualifier)))
+		{
+			// TODO: the extension methods of the name, which are found from inside a class too (LSA:14949-14954)
+			return false;
+		}
+		return ResolveName(Analysis, MakeIdentifierUse(Identifier, ExprArgs), nullptr, &NoQualifier, LookupNameWithNoAccessFilter(Context, Analysis.Scope, MadeName, NoQualifier), ExprCtx,
+			OutNode, OutOverloaded);
 	}
 
 	// As the first branch (LSA:14442-14450), before the context, the qualifier and the attributes are looked at
@@ -2060,31 +3064,148 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		OutNode = AddError(Analysis, Identifier);
 		return true;
 	}
-	if (Identifier.HasAttributes())
-	{
-		// TODO: the glitch of an attribute on an identifier that is no macro and no function (MaybeAppendAttributesNotAllowedError)
-		return false;
-	}
-
 	if (Identifier.Context())
 	{
 		return AnalyzeDottedIdentifier(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, OutOverloaded);
 	}
 
 	const auto IsName = [](const uLang::CUTF8String& Word, const VerseInc::CExpressionBase& Node) { return IsIdentifierNamed(Word, Node); };
-	const auto IsNotHandledName = [&Words, &IsName](const VerseInc::CExpressionBase& Node)
+	// The qualifier is validated and analyzed before the name is looked at (LSA:14452-14487)
+	FIdentifierQualifier Qualifier;
+	switch (AnalyzeIdentifierQualifier(Analysis, Identifier, Qualifier))
 	{
-		return Words.NotHandled.ContainsByPredicate([&IsName, &Node](const uLang::CUTF8String& Word) { return IsName(Word, Node); });
-	};
-
-	const bool bSuperQualified = Identifier.Qualifier() && IsName(Words.Super, *Identifier.Qualifier());
-	if (IsNotHandledName(Identifier) || IsName(Words.Local, Identifier) || (Identifier.Qualifier() && !bSuperQualified && IsNotHandledName(*Identifier.Qualifier())))
-	{
-		// TODO: an innate macro that is not called as one, ErrSemantic_Unimplemented (LSA:14698-14735): with macro calls.
-		// `super` (LSA:14843-14890): the super class as a value. `local` where it is no qualifier,
-		// ErrSemantic_LocalMustBeUsedAsQualifier or ErrSemantic_InvalidQualifier (LSA:14895-14915).
+	case EIdentifierQualifier::Ok:
+		break;
+	case EIdentifierQualifier::Error:
+		OutNode = AddError(Analysis, Identifier);
+		return true;
+	case EIdentifierQualifier::NotHandled:
+	default:
 		return false;
 	}
+	const bool bSuperQualified = Qualifier.bSuper;
+
+	// As what each case of a name AnalyzeIdentifier takes before any lookup says of a qualifier: QuotedName is the name as
+	// the message of that case has it
+	const auto ReportQualifierOnName = [&](const char* SuperFormat, const char* Format, const char* QuotedName)
+	{
+		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+			bSuperQualified ? uLang::CUTF8String(SuperFormat, QuotedName) : uLang::CUTF8String(Format, QualifierAsCode(Words, Qualifier.Qualifier).AsCString(), QuotedName));
+		OutNode = AddError(Analysis, Identifier);
+		return true;
+	};
+
+	const uLang::CUTF8String IdentifierName(Identifier._Symbol.GetText());
+	const bool bTypeMacro = IsName(Words.Type, Identifier) && ExprCtx.ResultContext == EResultContext::ResultIsCalledAsMacro;
+	if (bTypeMacro || (!IsName(Words.Type, Identifier)
+		&& IsMacroWord(Words.MacroWords, Identifier._Symbol.GetText(), Analysis.UploadedAtFNVersion, Context.Execute(BuildSettingsQuery).Get()->bEnableUnions)))
+	{
+		// As the innate macros (LSA:14698-14741)
+		if (ExprCtx.ResultContext != EResultContext::ResultIsCalledAsMacro)
+		{
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Can't use built-in macros other than to invoke them.");
+			OutNode = AddError(Analysis, Identifier);
+			return true;
+		}
+		if (Identifier.Qualifier())
+		{
+			const uLang::CUTF8String MacroName("macros (in this case '%s')", IdentifierName.AsCString());
+			return ReportQualifierOnName("Qualifier (super:) cannot be used on %s", "Qualifier (%s:) cannot be used on %s", MacroName.AsCString());
+		}
+
+		// TODO: a CExprIdentifierBuiltInMacro, of a macro the analysis of macro calls has no case for (LSA:20446-20491)
+		return false;
+	}
+	if (IsName(Words.Super, Identifier))
+	{
+		// As the `super` case (LSA:14843-14890)
+		if (Identifier.Qualifier())
+		{
+			return ReportQualifierOnName("Qualifier (super:) cannot be used on %s)", "Qualifier (%s:) cannot be used on %s", bSuperQualified ? "'super'" : "super");
+		}
+
+		if (Identifier._Attributes.Num() > 0)
+		{
+			// TODO: ErrSemantic_AttributesNotAllowed of the attributes (MaybeAppendAttributesNotAllowedError)
+			return false;
+		}
+		const auto ReportUnexpected = [&](const char* Message)
+		{
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_UnexpectedIdentifier, Message);
+			OutNode = AddError(Analysis, Identifier);
+			return true;
+		};
+		if (Analysis.Function.Identity.IsZero())
+		{
+			return ReportUnexpected("`super` may only be used in a routine.");
+		}
+		if (Analysis.Self.Identity.IsZero())
+		{
+			return ReportUnexpected("`super` may only be used for classes.");
+		}
+		const FDeclaredType& SelfDeclared = *Context.Execute(DeclaredTypeQuery, Analysis.Project, Analysis.Self).Get();
+		if (SelfDeclared.Kind != ETypeExpressionKind::IsType)
+		{
+			// TODO: the class of a parametric type, which is no definition, and a class that is not handled (DeclaredTypeQuery)
+			return false;
+		}
+		if (GetNormalType(SelfDeclared.PositiveType).Get()->Kind != ETypeKind::Class)
+		{
+			return ReportUnexpected("`super` may only be used for classes.");
+		}
+		const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Analysis.Project, Analysis.Self).Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+		{
+			// TODO: a class whose super types are not handled (SuperTypesQuery)
+			return false;
+		}
+		const FSuperType& SuperClass = SuperTypes.SuperClass;
+		if (SuperClass.Definition.Identity.IsZero())
+		{
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_NoSuperclass,
+				uLang::CUTF8String("Class `%s` does not have a superclass.", Analysis.Self.Get()->Name.AsCString()));
+			OutNode = AddError(Analysis, Identifier);
+			return true;
+		}
+
+		// The identifier of the super class, as the Class case of a name makes it (CExprIdentifierClass)
+		const FDefinition& SuperDefinition = *SuperClass.Definition.Get();
+		const FDeclaredType SuperDeclared = IsSourceMember(SuperDefinition) ? *Context.Execute(DeclaredTypeQuery, Analysis.Project, SuperClass.Definition).Get() : FDeclaredType();
+		Verse::ETypeConstraintFlags Constraints = Verse::ETypeConstraintFlags::None;
+		if (SuperDeclared.Kind != ETypeExpressionKind::IsType || !(SuperDeclared.PositiveType == SuperClass.PositiveType)
+			|| !GetTypeLiteralConstraints(Analysis, SuperClass.Definition, Constraints))
+		{
+			// TODO: a built-in super class, an instance of a parametric class, and a class that is not handled
+			return false;
+		}
+		FAnalyzedIdentifier Node;
+		Node.Definition = SuperClass.Definition;
+		OutNode = Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Class, GetSourceId(Analysis, Identifier), true,
+			Context.Execute(TypeTypeQuery, SuperDeclared.NegativeType, SuperDeclared.PositiveType, Constraints), Node);
+		return true;
+	}
+	if (IsName(Words.Local, Identifier) && Analysis.Scope.Get()->Package.Get()->EffectiveVerseVersion >= Words.LocalVersion)
+	{
+		// As the `local` case (LSA:14895-14916), of one that is no qualifier of a name: AnalyzeIdentifierQualifier has that
+		// one. Below the version `local` is looked up as any name.
+		if (ExprCtx.ResultContext == EResultContext::ResultIsUsedAsQualifier)
+		{
+			// TODO: `local` as the qualifier of what is no identifier
+			return false;
+		}
+		if (!IsControlScope(Analysis) && !HasFunction(Analysis.Scope))
+		{
+			// TODO: in a block of a class too (_ClassBlockClause): no query analyzes one
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier, uLang::CUTF8String("You can only use (%s:) in a function.", Words.Local.AsCString()));
+		}
+		else
+		{
+			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_LocalMustBeUsedAsQualifier);
+		}
+		OutNode = AddError(Analysis, Identifier);
+		return true;
+	}
+	// The name of an innate macro of another upload version is looked up as any name
 
 	const bool bTrue = IsName(Words.True, Identifier);
 	if ((bTrue || IsName(Words.False, Identifier)) && ExprCtx.ResultContext != EResultContext::ResultIsUsedAsType)
@@ -2092,9 +3213,7 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		// As the `true` and `false` cases (LSA:14742-14803)
 		if (Identifier.Qualifier())
 		{
-			// TODO: ErrSemantic_Unsupported, "Qualifier (..:) cannot be used on 'true'", which prints the qualifier, or the
-			// error of a qualifier that is one (LSA:14470-14475, 14751-14760)
-			return false;
+			return ReportQualifierOnName("Qualifier (super:) cannot be used on %s)", "Qualifier (%s:) cannot be used on %s", bTrue ? "'true'" : "'false'");
 		}
 
 		const VerseInc::SAstNodeId Source = GetSourceId(Analysis, Identifier);
@@ -2131,9 +3250,7 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		// As the `Self` case (LSA:14804-14842)
 		if (Identifier.Qualifier())
 		{
-			// TODO: ErrSemantic_Unsupported, "Qualifier (..:) cannot be used on 'Self'", which prints the qualifier, or the
-			// error of a qualifier that is one (LSA:14470-14475, 14815-14819)
-			return false;
+			return ReportQualifierOnName("Qualifier (super:) cannot be used on %s)", "Qualifier (%s:) cannot be used on %s", "'Self'");
 		}
 		if (Analysis.Self.Identity.IsZero())
 		{
@@ -2146,14 +3263,14 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 			ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "`Self` in an instance variable initializer is not yet implemented.");
 		}
 
-		// The type is the class (CExprSelf::CExprSelf)
-		const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Analysis.Project, Analysis.Self).Get();
-		if (Declared.Kind != ETypeExpressionKind::IsType || GetNormalType(Declared.PositiveType).Get()->Kind != ETypeKind::Class)
+		// The type is the class (CExprSelf::CExprSelf): of a parametric type the class itself, with its type variables
+		const TQueryHandle<FType> SelfType = GetSelfClassType(Analysis);
+		if (SelfType.IsNullOrEmpty())
 		{
-			// TODO: the class of a parametric type, which is no definition, and a class that is not handled (DeclaredTypeQuery)
+			// TODO: a class that is not handled (DeclaredTypeQuery), and a parametric type whose signature is not
 			return false;
 		}
-		OutNode = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Identifier_Self, GetSourceId(Analysis, Identifier), true, Declared.PositiveType);
+		OutNode = Tree.AddAnalyzedNode(VerseInc::EAstNodeType::Identifier_Self, GetSourceId(Analysis, Identifier), true, SelfType);
 		return true;
 	}
 
@@ -2162,55 +3279,195 @@ static bool AnalyzeIdentifierImpl(FExpressionAnalysis& Analysis, const VerseInc:
 		return AnalyzeSuperQualifiedIdentifier(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, OutOverloaded);
 	}
 
-	// The qualifier is analyzed by the lookup, and is no node of the tree
-	const bool bLocalQualifier = Identifier.Qualifier() && IsLocalQualifier(Context, Analysis.Scope, *Identifier.Qualifier());
-	if (bLocalQualifier)
-	{
-		// As the `local` case of the qualifier (LSA:14895-14916), which is a CExprLocal where a function is being analyzed or
-		// the scope is a function's or a control scope
-		if (!IsControlScope(Analysis) && AnalyzeQualifier(Context, Analysis.Scope, *Identifier.Qualifier()).Qualifier.IsUnspecified())
-		{
-			// TODO: ErrSemantic_InvalidQualifier, "You can only use (local:) in a function.", on the qualifier, and the
-			// identifier an error (LSA:14899-14905, 14473-14476): with the glitches of a qualifier
-			return false;
-		}
-	}
-	else if (Identifier.Qualifier())
-	{
-		if (NamesVisibleLocal(Analysis, *Identifier.Qualifier()))
-		{
-			// TODO: a qualifier that names a local, which the legacy analyzer analyzes as an expression (LSA:14470-14476): with
-			// the qualifier as a node of the tree
-			return false;
-		}
-		if (!RequireUsableNames(MakeDefinitionUse(Analysis), *Identifier.Qualifier()))
-		{
-			return false;
-		}
-	}
-
-	// The one way a query resolves a use. `(local:)X` is looked up in the scopes of the functions around alone
-	// (CScope::ResolveDefinition), and a name with any other qualifier means no local: a local is of a control scope, whose
-	// qualifier is `(local:)` (CLogicalScope::AsQualifier).
+	// The one way a query resolves a use. The qualifier is analyzed by the lookup, and is no node of the tree. `(local:)X`
+	// is looked up in the scopes of the functions around alone (CScope::ResolveDefinition), and a name with any other
+	// qualifier means no local: a local is of a control scope, whose qualifier is `(local:)` (CLogicalScope::AsQualifier).
+	const bool bLocalQualifier = Qualifier.Qualifier.IsLocal();
 	const FQualifier LocalQualifier = bLocalQualifier ? FQualifier::Local() : FQualifier();
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
-	const FIdentifierLookup Lookup = bLocalQualifier ? LookupName(Context, Analysis.Scope, Name, LocalQualifier) : LookupIdentifier(Context, Analysis.Scope, Identifier);
-	return ResolveName(Analysis, MakeIdentifierUse(Identifier, ExprArgs), Identifier.Qualifier().Get(), bLocalQualifier || !Identifier.Qualifier() ? &LocalQualifier : nullptr, Lookup, ExprCtx,
+	const FLookupNameFunction LookupNameFunction = Analysis.bReadByNoLink ? &LookupNameReadByNoLink : &LookupName;
+	FIdentifierLookup Lookup = bLocalQualifier ? LookupName(Context, Analysis.Scope, Name, LocalQualifier) : LookupIdentifier(Context, Analysis.Scope, Identifier, LookupNameFunction);
+	if (Lookup.Kind == EIdentifierLookupKind::Qualifier && !bLocalQualifier && !Qualifier.Qualifier.IsUnspecified())
+	{
+		// A qualifier the lookup does not analyze and the analysis above does, a type alias: the name is looked up with
+		// what the alias names, as the lookup does of any other qualifier (LSA:14805-14815)
+		Lookup = LookupNameFunction(Context, Analysis.Scope, Name, Qualifier.Qualifier);
+	}
+	return ResolveName(Analysis, MakeIdentifierUse(Identifier, ExprArgs), Identifier.Qualifier() ? &Qualifier.Qualifier : nullptr, bLocalQualifier || !Identifier.Qualifier() ? &LocalQualifier : nullptr, Lookup, ExprCtx,
 		OutNode, OutOverloaded);
+}
+
+bool IsQualifiedMacroName(const FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Name)
+{
+	if (Name.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Name);
+	IQueryContext& Context = Analysis.Context;
+	return Identifier.Qualifier() && !Identifier.Context()
+		&& IsMacroWord(Context.GetQueryData<FIdentifierWords>()->MacroWords, Identifier._Symbol.GetText(), Analysis.UploadedAtFNVersion, Context.Execute(BuildSettingsQuery).Get()->bEnableUnions);
+}
+
+// Whether the attributes of Identifier are `<constructor>` and nothing else, as AnalyzeAttributes analyzes them
+static bool HasConstructorAttributeAlone(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier)
+{
+	if (Identifier._Attributes.Num() != 1 || Identifier._Attributes[0]._Type != VerseInc::SAttribute::EType::Specifier)
+	{
+		return false;
+	}
+	FGlitchList Glitches;
+	const FDefinitionAttribute Attribute = AnalyzeUseAttribute(Analysis.Context, Analysis.Project, Analysis.Owner, Analysis.Scope, Identifier._Attributes[0], Glitches);
+	return Glitches.IsEmpty() && IsAttributeClass(Attribute, Analysis.Context.Execute(BuiltInTableQuery).Get()->ConstructorClass);
+}
+
+// As _ConstructorNegativeReturnType and _ConstructorCaptureScope of Node, the identifier of a function that has
+// `<constructor>` (LSA:13906-13912, 16206-16207): the negative return type of the function and the scope the identifier
+// is in. False if not handled.
+static bool SetConstructorInvocation(FExpressionAnalysis& Analysis, int32 Node)
+{
+	FAnalyzedExpression& Tree = Analysis.Tree;
+	const TQueryHandle<FDefinition> Function = Tree.GetIdentifier(Node).Definition;
+	if (IsBuiltIn(*Function.Get()) || IsParametricClassMember(*Function.Get()))
+	{
+		// TODO: a built-in function, and a function of an instance of a parametric class, whose negative return type has
+		// the instance's arguments (SInstantiatedFunction::_NegativeReturnType)
+		return false;
+	}
+	const FFunctionSignature& Signature = *Analysis.Context.Execute(FunctionSignatureQuery, Analysis.Project, Function).Get();
+	if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+	{
+		return false;
+	}
+	TQueryHandle<FType> NegativeReturnType = Signature.NegativeType.Get()->ReturnType;
+	const TConstArrayView<FInstantiatedTypeVariable> Instantiated = Tree.GetInstantiatedTypeVariables(Node);
+	if (!Instantiated.IsEmpty())
+	{
+		// As Instantiate (LSA:23877-23893): of a function with type variables, with the flow types of the use for them
+		const TArray<TQueryHandle<FTypeVariableType>>& TypeVariables = Signature.PositiveType.Get()->TypeVariables;
+		if (TypeVariables.Num() != Instantiated.Num())
+		{
+			return false;
+		}
+		TArray<FTypeVariableSubstitution> Substitutions;
+		Substitutions.Reserve(TypeVariables.Num());
+		for (int32 Index = 0; Index < TypeVariables.Num(); ++Index)
+		{
+			Substitutions.Add(FTypeVariableSubstitution{TypeVariables[Index], Instantiated[Index].NegativeType, Instantiated[Index].PositiveType});
+		}
+		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+		NegativeReturnType = Substitute(Relation, NegativeReturnType, ETypePolarity::Negative, Substitutions);
+		if (NegativeReturnType.Identity.IsZero())
+		{
+			// TODO: as Substitute
+			return false;
+		}
+	}
+	FAnalyzedIdentifier& Identifier = Tree.GetIdentifier(Node);
+	Identifier.ConstructorNegativeReturnType = NegativeReturnType;
+	Identifier.ConstructorCaptureScope = Analysis.CurrentScope;
+	return true;
+}
+
+// Whether NodeType is of an identifier of a definition that is no function, or of a word that is none, on which an
+// attribute is an error (MaybeAppendAttributesNotAllowedError, LSA:13778-14179, 14748-14898)
+static bool IsIdentifierOfNoFunction(VerseInc::EAstNodeType NodeType)
+{
+	return NodeType == VerseInc::EAstNodeType::Identifier_Class || NodeType == VerseInc::EAstNodeType::Identifier_Enum || NodeType == VerseInc::EAstNodeType::Identifier_Union
+		|| NodeType == VerseInc::EAstNodeType::Literal_Enum || NodeType == VerseInc::EAstNodeType::Identifier_Data || NodeType == VerseInc::EAstNodeType::Identifier_TypeAlias
+		|| NodeType == VerseInc::EAstNodeType::Identifier_TypeVariable || NodeType == VerseInc::EAstNodeType::Identifier_Module || NodeType == VerseInc::EAstNodeType::Identifier_ModuleAlias
+		|| NodeType == VerseInc::EAstNodeType::Literal_Logic || NodeType == VerseInc::EAstNodeType::Identifier_Self;
+}
+
+static bool IsQualifiedIdentifier(const VerseInc::CExpressionBase& Node)
+{
+	return Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node).Qualifier();
+}
+
+// As AnalyzeIdentifier of an identifier that may have attributes (LSA:13104-13131, 13900-13921). OutOverloaded: as
+// ResolveIdentifierToDefinitions takes it.
+static bool AnalyzeIdentifierWithAttributes(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs,
+	int32& OutNode, FOverloadedCallee* OutOverloaded)
+{
+	if (!Identifier.HasAttributes())
+	{
+		return AnalyzeIdentifierImpl(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, OutOverloaded);
+	}
+	const bool bConstructorAlone = HasConstructorAttributeAlone(Analysis, Identifier);
+	const int32 NumGlitches = Analysis.Glitches.Glitches.Num();
+	if (!AnalyzeIdentifierImpl(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, OutOverloaded))
+	{
+		return false;
+	}
+	const bool bOverloaded = OutNode == -1 && OutOverloaded != nullptr && OutOverloaded->FunctionOverloads.Num() > 0;
+	const bool bFunction = OutNode != -1 && Analysis.Tree.Nodes[OutNode].GetNodeType() == VerseInc::EAstNodeType::Identifier_Function;
+	bool bConstructor = bConstructorAlone;
+	if (!bConstructorAlone)
+	{
+		if (Analysis.Glitches.Glitches.Num() != NumGlitches)
+		{
+			// TODO: what the attributes report of an identifier that is an error, or after another one of it
+			return false;
+		}
+		if (!bOverloaded && !bFunction)
+		{
+			// The identifier of a `var` is under the node that reads the pointer (LSA:14046-14052)
+			const int32 IdentifierNode = OutNode != -1 && Analysis.Tree.Nodes[OutNode].GetNodeType() == VerseInc::EAstNodeType::Invoke_PointerToReference
+				? Analysis.Tree.GetChildren(OutNode)[0]
+				: OutNode;
+			if (IdentifierNode == -1 || !IsIdentifierOfNoFunction(Analysis.Tree.Nodes[IdentifierNode].GetNodeType()) || !IsMapped(Identifier))
+			{
+				// TODO: an identifier that is analyzed to another node, as a call of an accessor, and one with no mapping,
+				// which the legacy analyzer reports at no location
+				return false;
+			}
+			// The attributes are not analyzed (MaybeAppendAttributesNotAllowedError)
+			AppendAttributesNotAllowedError(Analysis, Identifier, static_cast<const VerseInc::CExpressionBase&>(Identifier).GetErrorDesc());
+			return true;
+		}
+		if (bOverloaded && (Identifier._Attributes.Num() != 1 || IsQualifiedIdentifier(*Identifier._Attributes[0]._Expression)))
+		{
+			// TODO: the attributes of functions with one name, of which those of access are analyzed first, and an
+			// attribute with a qualifier, which is analyzed to tell (SeparateAccessAttributes)
+			return false;
+		}
+		if (!AnalyzeFunctionIdentifierAttributes(Analysis, Identifier, bConstructor))
+		{
+			return false;
+		}
+		if (!bConstructor)
+		{
+			return true;
+		}
+	}
+	if (bOverloaded)
+	{
+		OutOverloaded->bConstructor = true;
+	}
+	else if (!bFunction || !SetConstructorInvocation(Analysis, OutNode))
+	{
+		// TODO: `<constructor>` alone on what is no function (MaybeAppendAttributesNotAllowedError)
+		return false;
+	}
+	if (ExprArgs.ArchetypeInstantiationContext != EArchetypeInstantiationContext::ConstructorInvocationCallee)
+	{
+		ReportGlitch(Analysis.Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_IdentifierConstructorAttribute);
+	}
+	return true;
 }
 
 bool AnalyzeIdentifier(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs, int32& OutNode)
 {
-	return AnalyzeIdentifierImpl(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, nullptr);
+	return AnalyzeIdentifierWithAttributes(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, nullptr);
 }
 
 bool AnalyzeCalleeIdentifier(FExpressionAnalysis& Analysis, const VerseInc::CExprIdentifierUnresolved& Identifier, const FExprCtx& ExprCtx, const FExprArgs& ExprArgs, int32& OutNode,
 	FOverloadedCallee& OutOverloaded)
 {
-	return AnalyzeIdentifierImpl(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, &OutOverloaded);
+	return AnalyzeIdentifierWithAttributes(Analysis, Identifier, ExprCtx, ExprArgs, OutNode, &OutOverloaded);
 }
 
-bool AnalyzeOperatorCallee(FExpressionAnalysis& Analysis, const VerseInc::CExprInvocation& Operator, const uLang::CUTF8String& Name, const FExprCtx& ExprCtx, int32& OutNode,
+bool AnalyzeOperatorCallee(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& Operator, const uLang::CUTF8String& Name, const FExprCtx& ExprCtx, int32& OutNode,
 	FOverloadedCallee& OutOverloaded)
 {
 	// As AnalyzeIdentifier of the identifier the legacy analyzer makes of Name (LSA:17128, 17172, 17218): it has no mapping,
@@ -2223,27 +3480,73 @@ bool AnalyzeOperatorCallee(FExpressionAnalysis& Analysis, const VerseInc::CExprI
 	return ResolveName(Analysis, Use, nullptr, &NoQualifier, LookupName(Analysis.Context, Analysis.Scope, Name), ExprCtx, OutNode, &OutOverloaded);
 }
 
+bool AnalyzeMadeIdentifier(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& MappedNode, bool bMapped, const uLang::CUTF8String& Name, int32 Position, const FExprCtx& ExprCtx,
+	int32& OutNode)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FIdentifierWords& Words = *Context.GetQueryData<FIdentifierWords>();
+	const uLang::CUTF8StringView NameView = Name.ToStringView();
+	if (IsReservedOperatorSymbol(*Context.GetQueryData<FOperatorNames>(), NameView)
+		|| IsMacroWord(Words.MacroWords, NameView, Analysis.UploadedAtFNVersion, Context.Execute(BuildSettingsQuery).Get()->bEnableUnions) || Words.NotHandled.Contains(Name)
+		|| Name == Words.Type || Name == Words.Super || Name == Words.Local || Name == Words.True || Name == Words.False || Name == Words.Self)
+	{
+		// TODO: a name AnalyzeIdentifier has a case for before any lookup (LSA:14442-14916), of an identifier the legacy
+		// analyzer makes
+		return false;
+	}
+
+	FIdentifierUse Use;
+	Use.Name = Name;
+	Use.MappedNode = &MappedNode;
+	Use.bMapped = bMapped;
+	Use.Position = Position;
+
+	const FQualifier NoQualifier;
+	return ResolveName(Analysis, Use, nullptr, &NoQualifier, LookupName(Context, Analysis.Scope, Name), ExprCtx, OutNode, nullptr);
+}
+
+bool AnalyzeGeneratedLocalUse(FExpressionAnalysis& Analysis, const VerseInc::CExpressionBase& MappedNode, bool bMapped, const TQueryHandle<FDefinition>& Local, int32 Position,
+	const FExprCtx& ExprCtx, int32& OutNode)
+{
+	FIdentifierUse Use;
+	Use.Name = Local.Get()->Name;
+	Use.MappedNode = &MappedNode;
+	Use.bMapped = bMapped;
+	Use.Position = Position;
+
+	// What ResolveDefinition finds of a generated symbol: the local alone
+	TArray<TQueryHandle<FDefinition>> Definitions;
+	Definitions.Add(Local);
+	return ResolveIdentifierToDefinitions(Analysis, Use, Definitions, -1, ExprCtx, OutNode, nullptr);
+}
+
 bool ResolveOverloadedIdentifier(FExpressionAnalysis& Analysis, const FOverloadedCallee& Overloaded, const VerseInc::CExpressionBase& Invocation, const TQueryHandle<FDefinition>& Function,
 	const TQueryHandle<FFunctionType>& FunctionType, TConstArrayView<FInstantiatedTypeVariable> InstantiatedTypeVariables, int32& OutNode)
 {
 	// As DeferredRequireAccessible and ValidateDefinitionUseOrOverride of the function that is chosen (LSA:16187-16193),
 	// which are reported on the call. Several definitions none of which is accessible are left to the choice only on the
-	// right of a dot.
-	if (!RequireUsable(MakeDefinitionUse(Analysis), Invocation, Function))
+	// right of a dot, and of an identifier the desugarer made with unrestricted access, which requires no access.
+	const FDefinitionUse Use = MakeDefinitionUse(Analysis);
+	if (Overloaded.Identifier.bAllowUnrestrictedAccess ? !ValidateDefinitionUseOrOverride(Use, Invocation, Function) : !RequireUsable(Use, Invocation, Function))
 	{
 		return false;
 	}
-	if (!IsNoConstructorFunction(Analysis, Function))
+	bool bConstructor = false;
+	if (!IsConstructorFunction(Analysis, Function, bConstructor))
 	{
 		return false;
 	}
 
-	// ValidateInitializerSelfUse reports nothing: `InitializerSelf` is not instantiated (InstantiateFunction). A function
-	// of a module or of a class is in no capture scope (MaybeAddCapture). The context is read already.
+	if (!ValidateInitializerSelfUse(Analysis, Function, Invocation))
+	{
+		return false;
+	}
+
+	// A function of a module or of a class is in no capture scope (MaybeAddCapture). The context is read already.
 	FAnalyzedIdentifier Node;
 	Node.Definition = Function;
 	Node.Context = Overloaded.Context;
 	OutNode = Analysis.Tree.AddIdentifier(VerseInc::EAstNodeType::Identifier_Function, GetSourceId(Analysis, *Overloaded.Identifier.MappedNode), Overloaded.Identifier.bMapped, FunctionType, Node,
 		InstantiatedTypeVariables);
-	return true;
+	return !Overloaded.bConstructor || SetConstructorInvocation(Analysis, OutNode);
 }

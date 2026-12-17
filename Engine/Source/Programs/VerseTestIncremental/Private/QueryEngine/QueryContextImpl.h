@@ -20,7 +20,8 @@ public:
 
 	virtual IQuerySession& GetSession() override;
 
-	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash) override;
+	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash, void* Object) override;
+	virtual bool FindOpenedHandle(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) override;
 
 	virtual void FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
 	virtual void FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) override;
@@ -34,6 +35,19 @@ public:
 
 	// Where each handle is in OpenedHandles, while the query runs
 	TMap<FIoHash, int32> OpenedHandleIndices;
+
+	// The value of a handle the query read
+	struct FOpenedValue
+	{
+		// Type the query last read the value as, null if it has not read it as one
+		const FDataItemType* Type = nullptr;
+
+		// The value as Type, null if the handle is empty
+		void* Object = nullptr;
+	};
+
+	// The value of each handle of OpenedHandles, at the same index, while the query runs
+	TArray<FOpenedValue> OpenedValues;
 
 	// Types the query read handles as, each once
 	TArray<const FDataItemType*> OpenedTypes;

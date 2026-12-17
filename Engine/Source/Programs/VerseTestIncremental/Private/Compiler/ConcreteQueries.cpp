@@ -3,8 +3,10 @@
 
 #include "Compiler/ConcreteQueries.h"
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
@@ -16,12 +18,16 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+#include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // 1 - initial version: what ClassSpecifiersQuery had of concrete and marked concrete
 // 2 - what a data member with a value overrides is its override candidate, which reads no type, not its link
 // 3 - whether a class on the walk inherits from itself is read from InheritanceClosureQuery
-static constexpr uint32 GClassConcreteQueryVersion = 3;
+// 4 - the definition of a scoped access level is a class that is concrete
+// 5 - a class that gives a value to data of a parametric class it inherits more than once is not handled
+static constexpr uint32 GClassConcreteQueryVersion = 5;
 
 struct FConcreteWords
 {
@@ -76,7 +82,11 @@ static ESpecifier IsConcrete(IQueryContext& Context, const TQueryHandle<FDesugar
 	TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Pending;
 	Pending.Add(Class);
 	TArray<TQueryHandle<FDefinition>> Uninitialized;
+	TArray<TQueryHandle<FDefinition>> UninitializedOwners;
 	TArray<TQueryHandle<FDefinition>> Overridden;
+
+	// The parametric classes the walk meets again
+	TArray<TQueryHandle<FDefinition>, TInlineAllocator<4>> InstancesMetAgain;
 
 	// Of the members with a value whose chain has a candidate that is not handled
 	TArray<uLang::CUTF8String> NotHandledNames;
@@ -85,6 +95,10 @@ static ESpecifier IsConcrete(IQueryContext& Context, const TQueryHandle<FDesugar
 		const TQueryHandle<FDefinition> Current = Pending.Pop(EAllowShrinking::No);
 		if (Visited.Contains(Current))
 		{
+			if (Current.Get()->Kind == EDeclarationKind::Function)
+			{
+				InstancesMetAgain.AddUnique(Current);
+			}
 			continue;
 		}
 		Visited.Add(Current);
@@ -131,6 +145,7 @@ static ESpecifier IsConcrete(IQueryContext& Context, const TQueryHandle<FDesugar
 			if (!static_cast<const VerseInc::CExprDefinition&>(*Definition.Node.Get()).Value())
 			{
 				Uninitialized.Add(Member.Definition);
+				UninitializedOwners.Add(Current);
 				continue;
 			}
 
@@ -157,11 +172,35 @@ static ESpecifier IsConcrete(IQueryContext& Context, const TQueryHandle<FDesugar
 		}
 	}
 
-	bool bNotHandled = false;
-	for (const TQueryHandle<FDefinition>& DataMember : Uninitialized)
+	// The classes a parametric class that is met again inherits from, and itself
+	TArray<TQueryHandle<FDefinition>> InheritedAgain;
+	for (const TQueryHandle<FDefinition>& Instance : InstancesMetAgain)
 	{
+		const FInheritanceClosure& Closure = *Context.Execute(InheritanceClosureQuery, Project, Instance).Get();
+		if (Closure.bNotHandled)
+		{
+			// TODO: what a class inherits that InheritanceClosureQuery does not handle
+			return ESpecifier::NotHandled;
+		}
+		InheritedAgain.AddUnique(Instance);
+		for (const FClassAtVersion& Entry : Closure.OriginalAndInherited)
+		{
+			InheritedAgain.AddUnique(Entry.Class);
+		}
+	}
+
+	bool bNotHandled = false;
+	for (int32 Index = 0; Index < Uninitialized.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& DataMember = Uninitialized[Index];
 		if (Overridden.Contains(DataMember))
 		{
+			if (InheritedAgain.Contains(UninitializedOwners[Index]))
+			{
+				// TODO: data with no value of a parametric class the class inherits more than once. The legacy compiler has a
+				// class for each instance and a member for each, and a member with a value overrides that of one.
+				bNotHandled = true;
+			}
 			continue;
 		}
 		if (!NotHandledNames.Contains(DataMember.Get()->Name))
@@ -213,6 +252,15 @@ void ClassConcreteQuery(IQueryContext& Context, TOutputHandle<FClassConcrete> Ou
 	FClassConcrete Result;
 
 	const FDefinition& Declaration = *Class.Get();
+	if (GetScopedMacroCall(Context, Declaration) != nullptr)
+	{
+		// As CClass::IsConcrete of a CScopedAccessLevelDefinition: a class that is not abstract and has no member, as the
+		// built-in `scoped` and `attribute` it inherits from have none. No class it inherits from has `concrete`.
+		Result.Concrete = ESpecifier::Yes;
+		OutHandle.Finalize(MoveTemp(Result));
+		return;
+	}
+
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	if (!IsSourceMember(Declaration) || GetClassMacroCall(Context, Declaration, ClassKind) == nullptr)
 	{
@@ -227,4 +275,75 @@ void ClassConcreteQuery(IQueryContext& Context, TOutputHandle<FClassConcrete> Ou
 	Result.Concrete = IsConcrete(Context, Project, Table, Class, ClassKind, Abstract);
 	Result.MarkedConcrete = IsMarkedConcrete(Context, Project, Table, Class, Result.Concrete);
 	OutHandle.Finalize(MoveTemp(Result));
+}
+
+// As the class case of SemanticTypeUtils::PositiveTypeConstraints (LegacySemanticTypes.cpp:5911-5927)
+bool GetClassTypeConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FClassType& Class, Verse::ETypeConstraintFlags& OutConstraints)
+{
+	const TQueryHandle<FDefinition>& Definition = Class.Definition.Declaration;
+	if (Definition.IsNullOrEmpty())
+	{
+		// TODO: a built-in class, which ClassConcreteQuery makes no class of
+		return false;
+	}
+	const ESpecifier Castable = Context.Execute(ClassSpecifiersQuery, Project, Definition).Get()->Castable;
+	const ESpecifier Concrete = Context.Execute(ClassConcreteQuery, Project, Definition).Get()->Concrete;
+	if (Castable == ESpecifier::NotHandled || Concrete == ESpecifier::NotHandled)
+	{
+		// TODO: a class with a super class list that is not handled, and a class whose members' override candidates are not
+		// handled (ClassSpecifiersQuery, ClassConcreteQuery)
+		return false;
+	}
+	OutConstraints = Verse::ETypeConstraintFlags::None;
+	if (Castable == ESpecifier::Yes)
+	{
+		OutConstraints |= Verse::ETypeConstraintFlags::Castable;
+	}
+	if (Concrete == ESpecifier::Yes)
+	{
+		OutConstraints |= Verse::ETypeConstraintFlags::Concrete;
+	}
+	return true;
+}
+
+// As SemanticTypeUtils::TypeLiteralConstraints with a scope (LegacySemanticTypes.cpp:5957-5969)
+bool GetTypeLiteralConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FScope>& ReferencingScope, uint32 UploadedAtFNVersion,
+	const TQueryHandle<FDefinition>& Class, Verse::ETypeConstraintFlags& OutConstraints)
+{
+	const FClassSpecifiers& Specifiers = *Context.Execute(ClassSpecifiersQuery, Project, Class).Get();
+	const ESpecifier Concrete = Context.Execute(ClassConcreteQuery, Project, Class).Get()->Concrete;
+	if (Specifiers.Castable == ESpecifier::NotHandled || Concrete == ESpecifier::NotHandled)
+	{
+		// TODO: a class with a super class list that is not handled, and a class whose members' override links are not
+		// handled (ClassConcreteQuery)
+		return false;
+	}
+
+	// What the class is at the end of the analysis. The legacy analyzer sets it where it makes the node.
+	OutConstraints = Verse::ETypeConstraintFlags::None;
+	if (Specifiers.Castable == ESpecifier::Yes)
+	{
+		OutConstraints |= Verse::ETypeConstraintFlags::Castable;
+	}
+	if (Concrete == ESpecifier::Yes)
+	{
+		// Not concrete where the constructor is not accessible from the scope of the use (LST:5961-5968)
+		EAccessible ConstructorAccessible = EAccessible::Yes;
+		if (VerseLegacy::VerseFN::UploadedAtFNVersion::EnforceCastableAndConcreteSubtype(UploadedAtFNVersion))
+		{
+			ConstructorAccessible = Specifiers.ConstructorAccess.Kind == EDefinitionAccessLevelKind::NotHandled
+				? EAccessible::NotHandled
+				: IsConstructorAccessibleFrom(Context, Project, Class, TQueryHandle<FType>(), ReferencingScope);
+		}
+		if (ConstructorAccessible == EAccessible::NotHandled)
+		{
+			// TODO: a constructor level that is not handled (ClassSpecifiersQuery, IsConstructorAccessibleFrom)
+			return false;
+		}
+		if (ConstructorAccessible == EAccessible::Yes)
+		{
+			OutConstraints |= Verse::ETypeConstraintFlags::Concrete;
+		}
+	}
+	return true;
 }

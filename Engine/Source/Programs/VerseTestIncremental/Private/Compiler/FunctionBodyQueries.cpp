@@ -5,14 +5,18 @@
 
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/ControlFlowAnalysis.h"
+#include "Compiler/DeclarationQueries.h"
 #include "Compiler/ExpressionAnalysis.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/ParseQueries.h"
+#include "Compiler/RecursiveTypeAnalysis.h"
 #include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
+#include "Compiler/TypeFormerAnalysis.h"
 #include "Compiler/TypeQueries.h"
+#include "Compiler/TypeRelations.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -35,7 +39,16 @@
 //     itself: the return type is not applied to it
 // 10 - the body of a function with type variables is analyzed: the analysis has what the signature made of the function's
 //      parameters and type variables
-static constexpr uint32 GFunctionBodyQueryVersion = 10;
+// 11 - the body of a function with no return type that is no class is analyzed, a method's too: one that is no type is reported
+// 12 - the body of a constructor function is analyzed and held against the function's return types
+// 13 - a body with no return type that uses a function written in it is analyzed
+// 14 - in the body of a function with no return type and no parameter a use of the function is of its type, whose return
+//      type the body flows into: a type that is made of itself is reported
+// 15 - a body with no return type that has an `if`, an `X^`, a `for`, a `first` or a `case`, or a use of a local, is
+//      analyzed
+// 16 - a function whose name with its parameters is too long for a symbol is an error
+// 17 - the body of a constructor function that is the archetype of an instance of a parametric class is analyzed
+static constexpr uint32 GFunctionBodyQueryVersion = 17;
 
 static void RegisterFunctionBodyQueries(IQuerySession& Session)
 {
@@ -45,29 +58,27 @@ static void RegisterFunctionBodyQueries(IQuerySession& Session)
 static const FQueryRegistrar GFunctionBodyQueriesRegistrar(&RegisterFunctionBodyQueries);
 
 // As BodyExprCtx of the body task (LSA:10311-10317): the context the function is a member in, with what the function
-// says of its body. OutSelf: as _Context._Self. False if not handled.
-static bool MakeBodyExprCtx(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Declaration, const FFunctionType& NegativeType, FExprCtx& OutExprCtx,
-	TQueryHandle<FDefinition>& OutSelf)
+// says of its body, its effects and its negative return type. False if not handled.
+static bool MakeBodyExprCtx(FExpressionAnalysis& Analysis, const FDefinition& Declaration, const FEffectSet& Effects, const TQueryHandle<FType>& NegativeReturnType, FExprCtx& OutExprCtx)
 {
 	FExprCtx ExprCtx;
-	if (!GetMemberContext(Context, Project, Declaration.Scope, ExprCtx, OutSelf))
+	if (!GetMemberContext(Analysis.Context, Analysis.Project, Declaration.Scope, ExprCtx, Analysis.Self))
 	{
 		return false;
 	}
 
 	// The effects of the signature
-	FAllowedEffects BodyAllowedEffects(NegativeType.Effects);
-	if (!NegativeType.Effects[EVerseEffect::Decides])
+	FAllowedEffects BodyAllowedEffects(Effects);
+	if (!Effects[EVerseEffect::Decides])
 	{
 		BodyAllowedEffects.DecidesContext = EDecidesContext::DecidesForbiddenByFunction;
 	}
 	ExprCtx.ReturnContext &= ~EReturnContext::ReturnIsDisallowedInTypePosition;
-	OutExprCtx = ExprCtx.WithResultIsReturned(NegativeType.ReturnType).With(BodyAllowedEffects);
+	OutExprCtx = ExprCtx.WithResultIsReturned(NegativeReturnType, GetNormalType(Analysis, NegativeReturnType).Get()->Kind).With(BodyAllowedEffects);
 	return true;
 }
 
-// The right side of the Vst definition that Definition is mapped to: the clause of the body. Null if it is mapped to none.
-static SVstNodeRef GetRightVstNode(const VerseInc::CExprDefinition& Definition)
+SVstNodeRef GetRightVstNode(const VerseInc::CExprDefinition& Definition)
 {
 	namespace Vst = VerseLegacy::Verse::Vst;
 
@@ -123,6 +134,69 @@ static bool AnalyzeDefinitionMacroBody(IQueryContext& Context, const TQueryHandl
 	return ReplaceFlowTypes(Analysis);
 }
 
+// As ValidateConstructorFunctionBody (LSA:9655-9702), of BodyNode, the analyzed body of a function marked `constructor`
+// whose node is DefinitionNode, with the function's two return types. False if not handled.
+static bool ValidateConstructorFunctionBody(FExpressionAnalysis& Analysis, const VerseInc::CExprDefinition& DefinitionNode, int32 BodyNode, const TQueryHandle<FType>& NegativeReturnType,
+	const TQueryHandle<FType>& PositiveReturnType)
+{
+	IQueryContext& Context = Analysis.Context;
+	const FAnalyzedExpression& Tree = Analysis.Tree;
+	const VerseInc::CExpressionBase& Value = *DefinitionNode.Value();
+	if (IsExternalPackage(*Analysis.Scope.Get()))
+	{
+		if (Tree.Nodes[BodyNode].GetNodeType() != VerseInc::EAstNodeType::External)
+		{
+			ReportGlitch(Analysis.Glitches, DefinitionNode, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedExternal);
+		}
+	}
+	else if (Tree.Nodes[BodyNode].GetNodeType() == VerseInc::EAstNodeType::Invoke_ArchetypeInstantiation)
+	{
+		// A constructor is of a class known statically, which a dynamic instantiation is not
+		if (Tree.GetArchetypeInstantiation(BodyNode).bIsDynamicConcreteType)
+		{
+			ReportGlitch(Analysis.Glitches, Value, VerseLegacy::EDiagnostic::ErrSemantic_Unsupported,
+				"A constructor function must instantiate a class known at compile time.  The class of a `concrete_subtype` is looked up at runtime.");
+		}
+		const TQueryHandle<FType> ResultType = GetNormalType(Analysis, Tree.Nodes[BodyNode].ResultType);
+		if (const FClassType* ResultClass = ResultType.Get()->As<FClassType>())
+		{
+			// Of an instance of a parametric class the return types are the instance of the arguments as written. The legacy
+			// compiler's hold the flow types of the call of the class, which a use of what the constructor returns flows into.
+			FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+			const TQueryHandle<FType> NegativeClass = Context.Execute(ClassTypeQuery, ResultClass->Definition, true, FTypeVariableSubstitutionList{ResultClass->TypeVariableSubstitutions});
+			const ESubtype Negative = Constrain(Relation, PositiveReturnType, NegativeClass);
+			const ESubtype Positive = Negative == ESubtype::Yes ? Constrain(Relation, ResultType, NegativeReturnType) : ESubtype::Yes;
+			if (Negative == ESubtype::NotHandled || Positive == ESubtype::NotHandled)
+			{
+				return false;
+			}
+			if (Negative == ESubtype::No || Positive == ESubtype::No)
+			{
+				ReportGlitch(Analysis.Glitches, Value, VerseLegacy::EDiagnostic::ErrSemantic_ConstructorFunctionBodyResultType);
+			}
+		}
+	}
+	else
+	{
+		ReportGlitch(Analysis.Glitches, Value, VerseLegacy::EDiagnostic::ErrSemantic_ConstructorFunctionBody);
+	}
+
+	if (const FClassType* ReturnClass = GetNormalType(Analysis, PositiveReturnType).Get()->As<FClassType>())
+	{
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		if (ReturnClass->Definition.Declaration.Identity.IsZero() || GetClassMacroCall(Context, *ReturnClass->Definition.Declaration.Get(), ClassKind) == nullptr)
+		{
+			// TODO: a built-in class
+			return false;
+		}
+		if (ClassKind == EClassDefinitionKind::Struct)
+		{
+			ReportGlitch(Analysis.Glitches, Value, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Struct constructor functions are not yet implemented.");
+		}
+	}
+	return true;
+}
+
 // The body of Definition, whose node is DefinitionNode and has a value, into Tree. False if not handled: Tree and Glitches
 // are then no answer.
 static bool AnalyzeBody(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, const VerseInc::CExprDefinition& DefinitionNode,
@@ -140,23 +214,15 @@ static bool AnalyzeBody(IQueryContext& Context, const TQueryHandle<FDesugaredPro
 	}
 
 	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Definition).Get();
-	if (Signature.Kind != EFunctionSignatureKind::HasSignature)
+	const bool bNoReturnType = !DefinitionNode.ValueDomain() && Signature.HasParams();
+	if (!Signature.HasParams())
 	{
 		// TODO: a function whose signature is not handled. One whose signature is an error has a body all the same,
 		// analyzed with the types the error left the function.
 		return false;
 	}
-	if (!DefinitionNode.ValueDomain())
-	{
-		// TODO: a function with no return type. Its return types are flow types the type of the body flows into, its body
-		// task is run by the first use of the function (SetDefinitionTask, LSA:10348-10367), a body that is no type is
-		// ErrSemantic_InvalidReturnType (LSA:9757-9778), and the body of a constructor is ValidateConstructorFunctionBody's:
-		// with parametric types and constructors
-		return false;
-	}
-
-	const FFunctionType& NegativeType = *Signature.NegativeType.Get();
-	const FFunctionType& PositiveType = *Signature.PositiveType.Get();
+	const VerseInc::CExprIdentifierUnresolved* FunctionName = GetDefinedName(DefinitionNode);
+	const bool bMarkedAsConstructor = FunctionName != nullptr && IsMarkedAsConstructor(Context, *FunctionName);
 
 	// The parameters and type variables the signature made are the definitions of the function's scope (LSA:8903, 9469-9546)
 	FFunctionState ClassFunction;
@@ -182,23 +248,117 @@ static bool AnalyzeBody(IQueryContext& Context, const TQueryHandle<FDesugaredPro
 	FExpressionAnalysis Analysis{Context, Project, Declaration.Node, FunctionScope, GetUploadedAtFNVersion(*FunctionScope.Get()), {}, Tree, Glitches};
 	Analysis.Function = Definition;
 	Analysis.FunctionState = &FunctionState;
+	Analysis.bReadByNoLink = !bNoReturnType;
+
+	// The return types of the signature: of a function with no return type two flow types of this analysis (LSA:10062-10070)
+	TQueryHandle<FType> NegativeReturnType;
+	TQueryHandle<FType> PositiveReturnType;
+	int32 FirstReturnSlot = INDEX_NONE;
+	if (bNoReturnType)
+	{
+		FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+		FirstReturnSlot = Relation.FlowSlots->Slots.Num();
+		NegativeReturnType = CreateFlowType(Relation, ETypePolarity::Negative);
+		PositiveReturnType = CreateFlowType(Relation, ETypePolarity::Positive);
+		AddFlowEdges(Relation, NegativeReturnType, PositiveReturnType);
+		if (!bMarkedAsConstructor && Signature.Params.IsEmpty() && FunctionState.TypeVariables.IsEmpty() && !DefinitionNode.Element()->HasAttributes())
+		{
+			// As the types of the function (LSA:10108-10120), which a use of the function in its own body has
+			// TODO: of a function with parameters, and of one with attributes where its parameters are, `closed` too
+			const TQueryHandle<FType> ParamsType = GetOrCreateParamType(Context, FTypeList());
+			FunctionState.NegativeType = Context.Execute(FunctionTypeQuery, ParamsType, NegativeReturnType, Signature.Effects, FTypeVariableList(), false, false);
+			FunctionState.PositiveType = Context.Execute(FunctionTypeQuery, ParamsType, PositiveReturnType, Signature.Effects, FTypeVariableList(), false, false);
+		}
+	}
+	else
+	{
+		NegativeReturnType = Signature.NegativeType.Get()->ReturnType;
+		PositiveReturnType = Signature.PositiveType.Get()->ReturnType;
+	}
 
 	FExprCtx BodyExprCtx;
-	if (!MakeBodyExprCtx(Context, Project, Declaration, NegativeType, BodyExprCtx, Analysis.Self))
+	if (!MakeBodyExprCtx(Analysis, Declaration, Signature.Effects, NegativeReturnType, BodyExprCtx))
 	{
 		return false;
 	}
 
 	// As BodyExprArgs (LSA:10318-10322): the body is the value of the function's definition
 	FMacroCallDefinitionContext BodyMacroCallDefinitionContext;
+	BodyMacroCallDefinitionContext.Name = GetFunctionBodyMacroName(Declaration.Name, Signature.Params);
+	if (IsTooLongSymbol(BodyMacroCallDefinitionContext.Name))
+	{
+		// As VerifyAddSymbol of GetFunctionBodyMacroName (LSA:9652). The name is not cut to what a symbol holds.
+		ReportGlitch(Analysis.Glitches, DefinitionNode, VerseLegacy::EDiagnostic::ErrSemantic_TooLongIdentifier);
+	}
 	BodyMacroCallDefinitionContext.bIsExplicitlyTypedFunctionBody = DefinitionNode.ValueDomain().IsValid();
 	FExprArgs BodyExprArgs;
 	BodyExprArgs.MacroCallDefinitionContext = &BodyMacroCallDefinitionContext;
 	CollectLocals(Analysis, DefinitionNode);
+
+	// The body of a function with no return type that is no constructor (LSA:10355)
+	Analysis.bFormsNotImplemented = bNoReturnType && !bMarkedAsConstructor;
 	int32 BodyNode = -1;
 	if (!AnalyzeExpression(Analysis, *DefinitionNode.Value(), BodyExprCtx, BodyNode, BodyExprArgs) || !CheckLocals(Analysis))
 	{
 		return false;
+	}
+
+	if (bMarkedAsConstructor)
+	{
+		if (!ValidateConstructorFunctionBody(Analysis, DefinitionNode, BodyNode, NegativeReturnType, PositiveReturnType))
+		{
+			return false;
+		}
+		Tree.Root = BodyNode;
+		return ReplaceFlowTypes(Analysis);
+	}
+
+	if (bNoReturnType)
+	{
+		// As ValidateFunctionBody of a function with no return type (LSA:9757-9778)
+		FConditionalSkipFlags SkipFlags;
+		if (!ValidateControlFlow(Analysis, BodyNode, SkipFlags)
+			|| !ConstrainExpressionToType(Analysis, BodyNode, NegativeReturnType, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleReturnValue, "This function returns", "the function body's result"))
+		{
+			return false;
+		}
+
+		// Only a function that evaluates to a type may leave out its return type: a parametric type. A body with no type
+		// ends in an error: it is of the unknown type (CExprCodeBlock::GetResultType), of which nothing is reported.
+		const bool bUnknown = IsUnknownType(Analysis, Tree.Nodes[BodyNode].ResultType);
+		FTypeTypes BodyTypes;
+		if (!bUnknown && !MaybeFunctionTypes(Analysis, BodyNode, BodyTypes))
+		{
+			return false;
+		}
+		if (!bUnknown && BodyTypes.Tag != ETypeTypesTag::Type && BodyTypes.Tag != ETypeTypesTag::Error)
+		{
+			// On the definee, as GetDefineeAst
+			ReportGlitch(Glitches, *DefinitionNode.Element(), VerseLegacy::EDiagnostic::ErrSemantic_InvalidReturnType, "Missing return type for function.");
+		}
+		if (!FunctionState.NegativeType.Identity.IsZero())
+		{
+			// As the task of the definition, once the body is analyzed (LSA:10355-10366)
+			FTypeRelationContext Relation = MakeTypeRelationContext(Analysis);
+			bool bRecursive = false;
+			if (!IsRecursiveType(Relation, TQueryHandle<FType>(FunctionState.NegativeType), bRecursive)
+				|| (!bRecursive && !IsRecursiveType(Relation, TQueryHandle<FType>(FunctionState.PositiveType), bRecursive)))
+			{
+				return false;
+			}
+			if (bRecursive)
+			{
+				ReportGlitch(Glitches, DefinitionNode, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Recursive types are not yet implemented.");
+
+				// No type of the tree is made of itself: the return types end as the unknown type, which a use of the
+				// function outside its body has of them (Instantiate, LSA:23862-23873)
+				const TQueryHandle<FType> UnknownType = Context.Execute(GlobalTypeQuery, ETypeKind::Unknown);
+				Relation.FlowSlots->Slots[FirstReturnSlot].Child = UnknownType;
+				Relation.FlowSlots->Slots[FirstReturnSlot + 1].Child = UnknownType;
+			}
+		}
+		Tree.Root = BodyNode;
+		return ReplaceFlowTypes(Analysis);
 	}
 
 	// As ValidateFunctionBody (LSA:9704-9779), of a function with a return type
@@ -224,7 +384,7 @@ static bool AnalyzeBody(IQueryContext& Context, const TQueryHandle<FDesugaredPro
 	if (SkipFlags.Unconditional != ESkipFlags::Return)
 	{
 		// Validate the body's result against the return type
-		if (!ApplyTypeToExpression(Analysis, NegativeType.ReturnType, PositiveType.ReturnType, BodyNode, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleReturnValue, "This function returns",
+		if (!ApplyTypeToExpression(Analysis, NegativeReturnType, PositiveReturnType, BodyNode, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleReturnValue, "This function returns",
 				"the function body's result", BodyNode))
 		{
 			return false;

@@ -15,6 +15,8 @@
 // - a function: `override` with no link, by nothing inherited (3523) or by one it cannot access (3593), and a link with no
 //   `override` (3523), as DetectIncorrectOverrideAttribute. Of a function of a module and of a method whose name no class
 //   its class inherits from has, no link is asked for.
+// - a function with `predicts` in a package that cannot access `epic_internal`: no definition up its chain of overrides is
+//   a member of the class of a parametric type or has a type variable (3502), which reads the signature of each
 // - a member whose link is made: no level of its own (3650, DeferredRequireOverrideDoesntChangeAccessLevel), no
 //   `deprecated` in a package that is not external (3706, DeferredRequireOverrideDoesntChangeDeprecation), no `experimental`
 //   (3553, ValidateExperimentalAttribute); and, of a member with no `@available` of its own that a digest that is not

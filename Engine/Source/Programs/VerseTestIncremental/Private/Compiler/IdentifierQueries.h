@@ -67,8 +67,9 @@ bool IsAttributeWithArguments(const VerseLegacy::Verse::Vst::Node& AttributeVst)
 // A definition as a line says it: "class (/p:)c@File.verse:3:1". Opens the Vst of the name of a member of the source.
 // MemberKind: of a parameter or type variable of a function, the kind GetFunctionMemberState says. Else null.
 // bOutHasKind: false where GetDefinitionKind does not say the kind, as of a `union`: the text then starts with `definition`.
+// bWithPlace: false of a definition the legacy analyzer makes with no node of its own, which has no place.
 // A query that calls it registers with AddAccessLevelAnalysis and AddTypeDeclarationWords.
-uLang::CUTF8String GetDefinitionText(IQueryContext& Context, const FDefinition& Definition, const EDefinitionKind* MemberKind, bool& bOutHasKind);
+uLang::CUTF8String GetDefinitionText(IQueryContext& Context, const FDefinition& Definition, const EDefinitionKind* MemberKind, bool bWithPlace, bool& bOutHasKind);
 
 // The reason of a line whose name is not looked up from its scope. None of Scope.
 EIdentifierNotHandled GetNotHandled(EIdentifierLookupKind Kind);
@@ -80,5 +81,11 @@ uLang::CUTF8String GetNotHandledReason(const FIdentifierLine& Line);
 uLang::CUTF8String GetResolutionText(const FIdentifierLine& Line);
 
 // Whether Line, of the query side, says what the Legacy compiler says of the identifier: the same
-// resolution, or "error (<d>)" where Legacy has "error", or has "<d>" in a build that reported an error
-bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution, bool bLegacyHasErrors);
+// resolution, or "error (<d>)" where Legacy has "error"
+bool IsSameResolution(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution);
+
+// Whether Line, of the query side, is "error (<d>)" where Legacy has "<d>"
+bool IsRejectedDefinition(const FIdentifierLine& Line, const uLang::CUTF8String& LegacyResolution);
+
+// "(/p:)u@File.verse:3:1" of "union (/p:)u@File.verse:3:1"
+const char* SkipDefinitionKind(const uLang::CUTF8String& Definition);

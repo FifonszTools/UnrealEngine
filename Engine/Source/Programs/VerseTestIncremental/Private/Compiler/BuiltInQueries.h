@@ -5,6 +5,7 @@
 
 #include "Compiler/Ast/Attributable.h"
 #include "Compiler/EffectSet.h"
+#include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/TypeQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryContext.h"
@@ -138,6 +139,9 @@ struct FBuiltInDefinition
 	// Of a class: its data members, in the legacy compiler's order. Each is a definition of its own, which is in no module.
 	TArray<TQueryHandle<FBuiltInDefinition>> Members;
 
+	// Of a class: the definition a use of each of Members means
+	TArray<TQueryHandle<FDefinition>> MemberDefinitions;
+
 	// Of data: its type. Of a data member of a class: that it has a default value.
 	// TODO: the value; who can access a member or a parameter, which is not set
 	TQueryHandle<FType> Type;
@@ -159,7 +163,7 @@ struct FBuiltInDefinition
 	// Of a function: as _LowerIdenticalFunctions, the functions that take its place in a set of overloads that has both
 	TArray<TQueryHandle<FBuiltInDefinition>> LowerIdenticalFunctions;
 };
-NESS_REFLECT_STRUCT(, FBuiltInDefinition, void, ModulePath, Name, Kind, NumDefinitions, Functions, AliasType, DefinitionAccess, Super, Attributes, Members, Type, bHasDefault,
+NESS_REFLECT_STRUCT(, FBuiltInDefinition, void, ModulePath, Name, Kind, NumDefinitions, Functions, AliasType, DefinitionAccess, Super, Attributes, Members, MemberDefinitions, Type, bHasDefault,
 	NegativeType, ImplicitParam, Signature, ExtensionFieldAccessorKind, LowerIdenticalFunctions);
 
 // One definition of the table
@@ -195,6 +199,17 @@ struct FEffectDescriptor
 	bool bAllowInDecomposition = true;
 };
 NESS_REFLECT_STRUCT(, FEffectDescriptor, void, Class, EffectSet, RescindFromDefault, MutualExclusions, bAllowInDecomposition);
+
+// The tables of the effect classes, in a struct of their own as NESS_REFLECT_STRUCT takes 32 members
+struct FEffectDescriptorTables
+{
+	// As _EffectDescriptorTable: one of each effect class, in the order they are added there
+	TArray<FEffectDescriptor> Latest;
+
+	// As _EffectDescriptorTable_Pre3100: that of a package uploaded before `decides` stopped implying `computes`
+	TArray<FEffectDescriptor> Pre3100;
+};
+NESS_REFLECT_STRUCT(, FEffectDescriptorTables, void, Latest, Pre3100);
 
 // As SDecompositionMapping of the legacy compiler
 struct FEffectDecompositionMapping
@@ -245,9 +260,10 @@ struct FBuiltInAttributeClasses
 	// As _attributeClass
 	TQueryHandle<FBuiltInDefinition> AttributeClass;
 
-	// As _getterClass and _setterClass
+	// As _getterClass, _setterClass and _removerClass
 	TQueryHandle<FBuiltInDefinition> GetterClass;
 	TQueryHandle<FBuiltInDefinition> SetterClass;
+	TQueryHandle<FBuiltInDefinition> RemoverClass;
 
 	// As _nativeCallClass and _variesClassDeprecated
 	TQueryHandle<FBuiltInDefinition> NativeCallClass;
@@ -259,9 +275,21 @@ struct FBuiltInAttributeClasses
 	// As _intrinsicClass
 	TQueryHandle<FBuiltInDefinition> IntrinsicClass;
 
+	// As _finalSuperClass and _finalSuperBaseClass
+	TQueryHandle<FBuiltInDefinition> FinalSuperClass;
+	TQueryHandle<FBuiltInDefinition> FinalSuperBaseClass;
+
+	// As _castableClass
+	TQueryHandle<FBuiltInDefinition> CastableClass;
+
 	FBuiltInAttributeScopes Scopes;
+
+	// As _persistentClass and _moduleScopedVarWeakMapKeyClass
+	TQueryHandle<FBuiltInDefinition> PersistentClass;
+	TQueryHandle<FBuiltInDefinition> ModuleScopedVarWeakMapKeyClass;
 };
-NESS_REFLECT_STRUCT(, FBuiltInAttributeClasses, void, AttributeClass, GetterClass, SetterClass, NativeCallClass, VariesClassDeprecated, PredictsExternClass, IntrinsicClass, Scopes);
+NESS_REFLECT_STRUCT(, FBuiltInAttributeClasses, void, AttributeClass, GetterClass, SetterClass, RemoverClass, NativeCallClass, VariesClassDeprecated, PredictsExternClass, IntrinsicClass,
+	FinalSuperClass, FinalSuperBaseClass, CastableClass, Scopes, PersistentClass, ModuleScopedVarWeakMapKeyClass);
 
 struct FBuiltInTable
 {
@@ -285,8 +313,7 @@ struct FBuiltInTable
 	// As namespace EffectSets of the legacy compiler
 	FEffectSets EffectSets;
 
-	// As _EffectDescriptorTable: one of each effect class, in the order they are added there
-	TArray<FEffectDescriptor> EffectDescriptorTable;
+	FEffectDescriptorTables EffectDescriptorTables;
 
 	// As _OrderedEffectDecompositionData: the classes a set of effects prints as, those of the most effects first, then by name
 	TArray<FEffectDecompositionMapping> OrderedEffectDecompositionData;
@@ -326,12 +353,23 @@ struct FBuiltInTable
 	TQueryHandle<FType> StringAliasType;
 };
 NESS_REFLECT_STRUCT(, FBuiltInTable, void, Entries, PublicClass, ProtectedClass, PrivateClass, InternalClass, ScopedClass, EpicInternalClass, AvailableClass,
-	ExposeToWebDataSyncServiceReadsClass, ExposeToWebDataSyncServiceWritesClass, EffectSets, EffectDescriptorTable, OrderedEffectDecompositionData, PredictsClass,
+	ExposeToWebDataSyncServiceReadsClass, ExposeToWebDataSyncServiceWritesClass, EffectSets, EffectDescriptorTables, OrderedEffectDecompositionData, PredictsClass,
 	AbstractClass, ClosedClass, ConcreteClass, ConstructorClass, FinalClass, NativeClass, OpenClass, PersistableClass, PredictsCompatibleClass,
 	UniqueClass, OverrideClass, DeprecatedClass, ExperimentalClass, AttributeClasses, LocalizesClass, TrueAlias, FalseAlias, StringAliasType);
 
 // The FDefinition handle a lookup gives of Class, a class or a type alias of the table. Opens no handle.
 TQueryHandle<FDefinition> FindLookupDefinition(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Class);
+
+// The class Member is a data member of, as a lookup gives the class: null if Member is no data member of a class
+TQueryHandle<FDefinition> FindMemberClass(const FBuiltInTable& Table, const FBuiltInDefinition& Member);
+
+// As _ComparableEqualOp and _ComparableNotEqualOp: the `operator'='` and the `operator'<>'` of two comparable values, each
+// as a lookup gives it. Opens no handle.
+TQueryHandle<FDefinition> FindComparableEqualOp(const FBuiltInTable& Table);
+TQueryHandle<FDefinition> FindComparableNotEqualOp(const FBuiltInTable& Table);
+
+// As _ignore_unreachable: the class, as a lookup gives it. Opens no handle.
+TQueryHandle<FDefinition> FindIgnoreUnreachableClass(const FBuiltInTable& Table);
 
 // The level Definition sets, if it is one of the table's access level classes. Opens no handle.
 bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Definition, EAccessLevel& OutLevel);
@@ -368,9 +406,10 @@ struct FConvertEffectClassesError
 };
 
 // As CSemanticProgram::ConvertEffectClassesToEffectSet of the legacy compiler: the effects of what has EffectClasses,
-// and DefaultEffectSet if it has none. Not set if two of the classes may not be used together: OutError then says which. Opens no handle.
+// and DefaultEffectSet if it has none, in a package uploaded at UploadedAtFNVersion. Not set if two of the classes may not
+// be used together: OutError then says which. Opens no handle.
 TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet,
-	FConvertEffectClassesError* OutError = nullptr);
+	FConvertEffectClassesError* OutError = nullptr, uint32 UploadedAtFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest);
 
 // As CSemanticProgram::ConvertEffectSetToEffectClasses of the legacy compiler: the fewest effect classes that give TargetSet,
 // in the order of the table's OrderedEffectDecompositionData. Not set if none do. Opens no handle.
