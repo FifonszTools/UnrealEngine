@@ -688,6 +688,11 @@ FEntityBuilder& FEntityBuilder::AddInternal(TInstancedStruct&& ElementInstance)
 				TargetContainer->Add(Forward<TInstancedStruct>(ElementInstance));
 			}
 		}
+		else
+		{
+			// no container stores an instance of this type, so a tag or a chunk fragment is added by type alone
+			Add(TNotNull<const UScriptStruct*>(Type));
+		}
 	}
 
 	return *this;
@@ -700,7 +705,7 @@ FEntityBuilder& FEntityBuilder::Add(const FInstancedStruct& ElementInstance)
 
 FEntityBuilder& FEntityBuilder::Add(FInstancedStruct&& ElementInstance)
 {
-	return AddInternal(ElementInstance);
+	return AddInternal(MoveTemp(ElementInstance));
 }
 
 FEntityBuilder& FEntityBuilder::Add(TNotNull<const UScriptStruct*> ElementType)

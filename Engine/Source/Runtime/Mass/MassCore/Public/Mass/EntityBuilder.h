@@ -9,6 +9,7 @@
 #include "Mass/ArchetypeCompositionTypes.h"
 #include "Mass/EntityRelations.h"
 #include "Mass/TypeManager.h"
+#include <type_traits>
 
 #define UE_API MASSCORE_API
 
@@ -158,10 +159,10 @@ struct FEntityBuilder
 
 	/**
 	 * Adds a fragment of type T to the entity and returns a reference to it, constructing it with the provided arguments.
-	 * The function will assert if an element of type T already exists.
+	 * Fails an ensure if a value of type T is already stored, and leaves that value as it is.
 	 * @param T - The type of fragment to add.
 	 * @param InArgs - Constructor arguments for initializing the fragment.
-	 * @return A reference to the added fragment.
+	 * @return A reference to the added fragment, or to the value already stored.
 	 */
 	template<typename T, typename... TArgs>
 	T& Add_GetRef(TArgs&&... InArgs) requires (CElement<T> && !(CTag<T> || CChunkFragment<T>));
@@ -234,7 +235,7 @@ struct FEntityBuilder
 	/**
 	 * Finds and retrieves a pointer to a fragment of type T if it exists.
 	 * @param T - The type of fragment to find.
-	 * @return Pointer to the fragment, or nullptr if it does not exist.
+	 * @return Pointer to the fragment, or nullptr if the builder holds no value for it, which includes a type added without a value.
 	 */
 	template<typename T>
 	T* Find() requires (CElement<T> && !(CTag<T> || CChunkFragment<T>));
@@ -383,7 +384,9 @@ struct FScopedEntityBuilder : FEntityBuilder
 {
 	UE_NONCOPYABLE(FScopedEntityBuilder);
 
+	/** Not a candidate for a single FScopedEntityBuilder argument, which a non-const lvalue would otherwise bind to and copy. */
 	template<typename... TArgs>
+		requires (!(sizeof...(TArgs) == 1 && (std::is_same_v<std::decay_t<TArgs>, FScopedEntityBuilder> && ...)))
 	FScopedEntityBuilder(TArgs&&... InArgs)
 		: FEntityBuilder(Forward<TArgs>(InArgs)...)
 	{
@@ -391,7 +394,10 @@ struct FScopedEntityBuilder : FEntityBuilder
 
 	~FScopedEntityBuilder()
 	{
-		Commit();
+		if (IsCommitted() == false)
+		{
+			Commit();
+		}
 	}
 };
 
@@ -431,16 +437,22 @@ T& FEntityBuilder::Add_GetRef(TArgs&&... InArgs) requires (CElement<T> && !(CTag
 	ForgetCommittedEntity();
 	State = EState::ReadyToCommit;
 
-	if (ensureMsgf(Composition.GetElementsBitSet().Contains<T>() == false, TEXT("Element of type %s has already been added"), *T::StaticStruct()->GetName()))
-	{
-		Composition.GetElementsBitSet().Add<T>();
-		CachedArchetypeHandle = FMassArchetypeHandle();
+	TArray<FInstancedStruct>& Container = GetInstancedStructContainerInternal<T>();
+	// a type added to the composition without a value has no instance yet
+	const bool bInComposition = Composition.GetElementsBitSet().Contains<T>();
+	FInstancedStruct* ElementFound = bInComposition ? Container.FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()}) : nullptr;
 
-		return GetInstancedStructContainerInternal<T>().Add_GetRef(FInstancedStruct::Make<T>(InArgs...)).template GetMutable<T>();
+	if (ensureMsgf(ElementFound == nullptr, TEXT("Element of type %s has already been added"), *T::StaticStruct()->GetName()))
+	{
+		if (bInComposition == false)
+		{
+			Composition.GetElementsBitSet().Add<T>();
+			CachedArchetypeHandle = FMassArchetypeHandle();
+		}
+		ElementFound = &Container.Add_GetRef(FInstancedStruct::Make<T>(InArgs...));
 	}
 
-	return GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()})
-		->template GetMutable<T>();
+	return ElementFound->template GetMutable<T>();
 }
 
 template<typename T, typename... TArgs>
@@ -452,11 +464,18 @@ T& FEntityBuilder::GetOrCreate(TArgs&&... InArgs) requires (CElement<T> && !(CTa
 	FInstancedStruct* ElementFound = nullptr;
 	if (Composition.GetElementsBitSet().Contains<T>())
 	{
-		// replace
-		ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()});
-
-		checkf(ElementFound, TEXT("We expect the element to be found since we already tested the Composition"));
-		ElementFound->GetMutable<T>() = T(InArgs...);
+		TArray<FInstancedStruct>& Container = GetInstancedStructContainerInternal<T>();
+		ElementFound = Container.FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()});
+		if (ElementFound)
+		{
+			// replace
+			ElementFound->GetMutable<T>() = T(InArgs...);
+		}
+		else
+		{
+			// the type was added to the composition without a value
+			ElementFound = &Container.Add_GetRef(FInstancedStruct::Make<T>(InArgs...));
+		}
 	}
 	else
 	{
@@ -474,10 +493,12 @@ T* FEntityBuilder::Find() requires (CElement<T> && !(CTag<T> || CChunkFragment<T
 {
 	if (Composition.GetElementsBitSet().Contains<T>())
 	{
-		FInstancedStruct* ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()});
-
-		checkf(ElementFound, TEXT("We expect the element to be found since we already tested the Composition"));
-		return ElementFound->GetMutablePtr<T>();
+		// a type added to the composition without a value has no instance to return
+		TArray<FInstancedStruct>& Container = GetInstancedStructContainerInternal<T>();
+		if (FInstancedStruct* ElementFound = Container.FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()}))
+		{
+			return ElementFound->GetMutablePtr<T>();
+		}
 	}
 
 	return nullptr;

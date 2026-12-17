@@ -655,6 +655,130 @@ namespace UE::Mass::Test::EntityBuilder
 	};
 	IMPLEMENT_AI_INSTANT_TEST(FMakeThenReset, "System.Mass.EntityBuilder.MakeThenReset");
 
+	struct FTypeAddedWithoutValue : FEntityTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			FEntityBuilder Builder(*EntityManager.Get());
+			Builder.SetForceDeferredCommit(false)
+				.Add(FTestFragment_Int::StaticStruct());
+			AITEST_NULL("Find returns no value for a type added without one", Builder.Find<FTestFragment_Int>());
+
+			Builder.GetOrCreate<FTestFragment_Int>(7);
+			const FTestFragment_Int* FoundFragment = Builder.Find<FTestFragment_Int>();
+			AITEST_NOT_NULL("GetOrCreate stores a value for a type added without one", FoundFragment);
+			AITEST_EQUAL("GetOrCreate stores the given value", FoundFragment->Value, 7);
+
+			Builder.Add(FTestFragment_Float::StaticStruct());
+			Builder.Add_GetRef<FTestFragment_Float>().Value = 3.f;
+			const FTestFragment_Float* FoundFloat = Builder.Find<FTestFragment_Float>();
+			AITEST_NOT_NULL("Add_GetRef stores a value for a type added without one", FoundFloat);
+
+			const FMassEntityHandle CreatedEntity = Builder.Commit();
+			AITEST_EQUAL("The entity has the types added", EntityManager->GetArchetypeForEntity(CreatedEntity), FloatsIntsArchetype);
+			AITEST_EQUAL("The entity has the Int value", EntityManager->GetFragmentDataChecked<FTestFragment_Int>(CreatedEntity).Value, 7);
+			AITEST_EQUAL("The entity has the Float value", EntityManager->GetFragmentDataChecked<FTestFragment_Float>(CreatedEntity).Value, 3.f);
+
+			FEntityBuilder MadeBuilder = FEntityBuilder::Make(EntityManager.ToSharedRef(), EntityManager->GetArchetypeComposition(IntsArchetype));
+			AITEST_NULL("Find returns no value for a type Make was given without one", MadeBuilder.Find<FTestFragment_Int>());
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FTypeAddedWithoutValue, "System.Mass.EntityBuilder.TypeAddedWithoutValue");
+
+	struct FAddTagAndChunkFragmentInstances : FEntityTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FInstancedStruct TagInstance = FInstancedStruct::Make<FTestTag_B>();
+			const FInstancedStruct ChunkFragmentInstance = FInstancedStruct::Make<FTestChunkFragment_Float>();
+
+			FEntityBuilder Builder(*EntityManager.Get());
+			const FMassEntityHandle CreatedEntity = Builder.SetForceDeferredCommit(false)
+				.Add<FTestFragment_Int>()
+				.Add(FInstancedStruct::Make<FTestTag_A>())
+				.Add(TagInstance)
+				.Add(FInstancedStruct::Make<FTestChunkFragment_Int>())
+				.Add(ChunkFragmentInstance)
+				.Commit();
+
+			const FMassArchetypeHandle Archetype = EntityManager->GetArchetypeForEntity(CreatedEntity);
+			const FMassArchetypeCompositionDescriptor Composition = EntityManager->GetArchetypeComposition(Archetype);
+			const FMassElementBitSet& Elements = Composition.GetElementsBitSet();
+			AITEST_TRUE("A tag added as a temporary instance is part of the entity", Elements.Contains<FTestTag_A>());
+			AITEST_TRUE("A tag added as a named instance is part of the entity", Elements.Contains<FTestTag_B>());
+			AITEST_TRUE("A chunk fragment added as a temporary instance is part of the entity", Elements.Contains<FTestChunkFragment_Int>());
+			AITEST_TRUE("A chunk fragment added as a named instance is part of the entity", Elements.Contains<FTestChunkFragment_Float>());
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FAddTagAndChunkFragmentInstances, "System.Mass.EntityBuilder.AddTagAndChunkFragmentInstances");
+
+	static_assert(std::is_constructible_v<FScopedEntityBuilder, FMassEntityManager&>, "A scoped builder is constructible from an entity manager");
+	static_assert(!std::is_constructible_v<FScopedEntityBuilder, FScopedEntityBuilder&>
+		, "A scoped builder is not copyable from a non-const lvalue");
+	static_assert(!std::is_constructible_v<FScopedEntityBuilder, const FScopedEntityBuilder&>
+		, "A scoped builder is not copyable from a const lvalue");
+	static_assert(!std::is_constructible_v<FScopedEntityBuilder, FScopedEntityBuilder&&>, "A scoped builder is not movable");
+
+	/** Counts the log lines a commit of an already committed builder emits while alive. */
+	struct FCommittedBuilderCommitCounter : public FOutputDevice
+	{
+		FCommittedBuilderCommitCounter()
+		{
+			GLog->AddOutputDevice(this);
+		}
+
+		virtual ~FCommittedBuilderCommitCounter() override
+		{
+			GLog->RemoveOutputDevice(this);
+		}
+
+		virtual void Serialize(const TCHAR* Message, ELogVerbosity::Type Verbosity, const FName& Category) override
+		{
+			if (FCString::Strstr(Message, TEXT("Trying to commit an already committed")) != nullptr)
+			{
+				++Count;
+			}
+		}
+
+		/** GLog buffers game-thread lines until a flush, so the count is only current after one. */
+		int32 GetCount()
+		{
+			GLog->FlushThreadedLogs();
+			return Count.load();
+		}
+
+	private:
+		/** The device is serialized by GLog on the thread that flushes it. */
+		std::atomic<int32> Count = 0;
+	};
+
+	struct FScopedBuilderExplicitCommit : FEntityTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			// under this scope a commit of a committed builder is logged every time it happens
+			UE::Mass::Test::FInProgressTestScope TestScope;
+			FCommittedBuilderCommitCounter CommitCounter;
+
+			FMassEntityHandle CreatedEntity;
+			{
+				FScopedEntityBuilder Builder(*EntityManager.Get());
+				Builder.SetForceDeferredCommit(false)
+					.Add<FTestFragment_Int>();
+				CreatedEntity = Builder.Commit();
+			}
+			AITEST_EQUAL("A scoped builder committed explicitly does not commit again at scope exit", CommitCounter.GetCount(), 0);
+			AITEST_TRUE("The explicitly committed entity is active", EntityManager->IsEntityActive(CreatedEntity));
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FScopedBuilderExplicitCommit, "System.Mass.EntityBuilder.ScopedBuilderExplicitCommit");
+
 	struct FBuilderReuse : FEntityTestBase
 	{
 		virtual bool InstantTest() override

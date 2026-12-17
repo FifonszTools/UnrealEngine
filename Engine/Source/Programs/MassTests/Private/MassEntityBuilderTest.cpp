@@ -1092,6 +1092,99 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MakeThenReset", "[
 	CHECK(EntityManager->GetArchetypeForEntity(ArrayEntity) == IntsArchetype);
 }
 
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::TypeAddedWithoutValue", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FReArmedEnsureScope EnsureScope;
+
+	FEntityBuilder Builder(*EntityManager.Get());
+	Builder.SetForceDeferredCommit(false)
+		.Add(FTestFragment_Int::StaticStruct());
+	INFO("Find returns no value for a type added without one");
+	CHECK(Builder.Find<FTestFragment_Int>() == nullptr);
+
+	Builder.GetOrCreate<FTestFragment_Int>(7);
+	const FTestFragment_Int* FoundFragment = Builder.Find<FTestFragment_Int>();
+	INFO("GetOrCreate stores a value for a type added without one");
+	REQUIRE(FoundFragment != nullptr);
+	INFO("GetOrCreate stores the given value");
+	CHECK(FoundFragment->Value == 7);
+
+	Builder.Add(FTestFragment_Float::StaticStruct());
+	Builder.Add_GetRef<FTestFragment_Float>().Value = 3.f;
+	const FTestFragment_Float* FoundFloat = Builder.Find<FTestFragment_Float>();
+	INFO("Add_GetRef stores a value for a type added without one");
+	REQUIRE(FoundFloat != nullptr);
+	INFO("Add_GetRef reports no ensure for a type added without a value");
+	CHECK(EnsureScope.GetCount() == 0);
+
+	const FMassEntityHandle CreatedEntity = Builder.Commit();
+	INFO("The entity has the types added");
+	REQUIRE(EntityManager->GetArchetypeForEntity(CreatedEntity) == FloatsIntsArchetype);
+	INFO("The entity has the Int value");
+	CHECK(EntityManager->GetFragmentDataChecked<FTestFragment_Int>(CreatedEntity).Value == 7);
+	INFO("The entity has the Float value");
+	CHECK(EntityManager->GetFragmentDataChecked<FTestFragment_Float>(CreatedEntity).Value == 3.f);
+
+	FEntityBuilder MadeBuilder = FEntityBuilder::Make(EntityManager.ToSharedRef(), EntityManager->GetArchetypeComposition(IntsArchetype));
+	INFO("Find returns no value for a type Make was given without one");
+	CHECK(MadeBuilder.Find<FTestFragment_Int>() == nullptr);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::AddTagAndChunkFragmentInstances", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	const FInstancedStruct TagInstance = FInstancedStruct::Make<FTestTag_B>();
+	const FInstancedStruct ChunkFragmentInstance = FInstancedStruct::Make<FTestChunkFragment_Float>();
+
+	FEntityBuilder Builder(*EntityManager.Get());
+	const FMassEntityHandle CreatedEntity = Builder.SetForceDeferredCommit(false)
+		.Add<FTestFragment_Int>()
+		.Add(FInstancedStruct::Make<FTestTag_A>())
+		.Add(TagInstance)
+		.Add(FInstancedStruct::Make<FTestChunkFragment_Int>())
+		.Add(ChunkFragmentInstance)
+		.Commit();
+
+	const FMassArchetypeHandle Archetype = EntityManager->GetArchetypeForEntity(CreatedEntity);
+	const FMassArchetypeCompositionDescriptor Composition = EntityManager->GetArchetypeComposition(Archetype);
+	const FMassElementBitSet& Elements = Composition.GetElementsBitSet();
+	INFO("A tag added as a temporary instance is part of the entity");
+	CHECK(Elements.Contains<FTestTag_A>());
+	INFO("A tag added as a named instance is part of the entity");
+	CHECK(Elements.Contains<FTestTag_B>());
+	INFO("A chunk fragment added as a temporary instance is part of the entity");
+	CHECK(Elements.Contains<FTestChunkFragment_Int>());
+	INFO("A chunk fragment added as a named instance is part of the entity");
+	CHECK(Elements.Contains<FTestChunkFragment_Float>());
+}
+
+static_assert(std::is_constructible_v<FScopedEntityBuilder, FMassEntityManager&>, "A scoped builder is constructible from an entity manager");
+static_assert(!std::is_constructible_v<FScopedEntityBuilder, FScopedEntityBuilder&>, "A scoped builder is not copyable from a non-const lvalue");
+static_assert(!std::is_constructible_v<FScopedEntityBuilder, const FScopedEntityBuilder&>, "A scoped builder is not copyable from a const lvalue");
+static_assert(!std::is_constructible_v<FScopedEntityBuilder, FScopedEntityBuilder&&>, "A scoped builder is not movable");
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::ScopedBuilderExplicitCommit", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FReArmedEnsureScope EnsureScope;
+
+	FMassEntityHandle CreatedEntity;
+	{
+		FScopedEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Int>();
+		CreatedEntity = Builder.Commit();
+	}
+	INFO("A scoped builder committed explicitly does not commit again at scope exit");
+	CHECK(EnsureScope.GetCount() == 0);
+	INFO("The explicitly committed entity is active");
+	CHECK(EntityManager->IsEntityActive(CreatedEntity));
+}
+
 } // namespace UE::Mass::LLT
 
 UE_ENABLE_OPTIMIZATION_SHIP
