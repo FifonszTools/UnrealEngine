@@ -102,12 +102,13 @@ bool FMovieSceneMediaPlayerStorePriorityTest::RunTest(const FString& Parameters)
 	FMovieSceneMediaPlayerPriority TopEarly;
 	TopEarly.Priority = 0;
 	TopEarly.SectionStartFrame = FFrameNumber(10);
+	const FMovieSceneMediaPlayerPriority TopEarlyCopy = TopEarly;
 
 	TestTrue(TEXT("A lower row is greater than the top row whatever the start"), LowEarly > TopLate);
 	TestTrue(TEXT("The top row is less than a lower row"), TopLate < LowEarly);
 	TestTrue(TEXT("On the same row the later start is greater"), TopLate > TopEarly);
-	TestFalse(TEXT("A priority is not greater than itself"), TopEarly > TopEarly);
-	TestTrue(TEXT("Equal row and start are equal"), TopEarly == TopEarly);
+	TestFalse(TEXT("A priority is not greater than itself"), TopEarly > TopEarlyCopy);
+	TestTrue(TEXT("Equal row and start are equal"), TopEarly == TopEarlyCopy);
 	TestFalse(TEXT("Different starts are not equal"), TopEarly == TopLate);
 
 	TStrongObjectPtr<UMediaPlayer> First(NewObject<UMediaPlayer>(GetTransientPackage()));

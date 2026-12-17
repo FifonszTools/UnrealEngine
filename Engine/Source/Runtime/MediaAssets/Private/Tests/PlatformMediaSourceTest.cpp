@@ -95,10 +95,11 @@ namespace UE::MediaAssets::PlatformSourceTests
 	/** Reads the raw pointer that a filtered (cooked) save writes as its last value. */
 	UObject* GetTrailingPointer(const TArray<uint8>& InBytes)
 	{
+		constexpr int32 PointerSize = static_cast<int32>(sizeof(UObject*));
 		UObject* Result = nullptr;
-		if (InBytes.Num() >= static_cast<int32>(sizeof(Result)))
+		if (InBytes.Num() >= PointerSize)
 		{
-			FMemory::Memcpy(&Result, InBytes.GetData() + InBytes.Num() - sizeof(Result), sizeof(Result));
+			FMemory::Memcpy(&Result, InBytes.GetData() + InBytes.Num() - PointerSize, PointerSize);
 		}
 		return Result;
 	}
