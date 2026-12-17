@@ -15,6 +15,7 @@
 #include "HAL/CriticalSection.h"
 #include "HAL/Platform.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/TVariant.h"
 #include "Templates/Function.h"
 #include "Templates/TypeHash.h"
@@ -221,7 +222,7 @@ private:
 	TMap<FSoftObjectPath, TArray<FSoftObjectPath, TInlineAllocator<1>>> ObjectPathRedirectionReverseMap;
 
 	/** For ObjectPathRedirectionMap map */
-	mutable FCriticalSection CriticalSection;
+	mutable FTransactionallySafeCriticalSection CriticalSection;
 
 	enum class ETrackingReferenceTypesState : uint8
 	{

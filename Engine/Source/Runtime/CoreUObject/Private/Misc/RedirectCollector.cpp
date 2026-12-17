@@ -86,7 +86,7 @@ void FRedirectCollector::OnSoftObjectPathLoaded(const FSoftObjectPath& ObjectPat
 	const bool bReferencedByEditorOnlyProperty = (CollectType == ESoftObjectPathCollectType::EditorOnlyCollect);
 	FTopLevelAssetPath AssetPath = ObjectPath.GetAssetPath();
 
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 	if (!ShouldTrackSoftObjectPaths())
 	{
 		return;
@@ -155,7 +155,7 @@ void FRedirectCollector::ResolveAllSoftObjectPaths(FName FilterPackage)
 		}
 	};
 
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 
 	FSoftObjectPathMap KeepSoftObjectPathMap;
 	KeepSoftObjectPathMap.Reserve(SoftObjectPathMap.Num());
@@ -199,7 +199,7 @@ void FRedirectCollector::ProcessSoftObjectPathPackageList(FName FilterPackage, b
 {
 	TSet<FSoftObjectPathProperty> SoftObjectPathProperties;
 	{
-		FScopeLock ScopeLock(&CriticalSection);
+		UE::TUniqueLock ScopeLock(CriticalSection);
 		// always remove all data for the processed FilterPackage, in addition to processing it to populate OutReferencedPackages
 		if (!SoftObjectPathMap.RemoveAndCopyValue(FilterPackage, SoftObjectPathProperties))
 		{
@@ -223,7 +223,7 @@ void FRedirectCollector::ProcessSoftObjectPathPackageList(FName FilterPackage, b
 bool FRedirectCollector::RemoveAndCopySoftObjectPathExclusions(FName PackageName, TSet<FName>& OutExcludedReferences)
 {
 	OutExcludedReferences.Reset();
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 	TMap<FName, ESoftObjectPathCollectType> PackageTypes;
 	if (!PackageReferenceTypes.RemoveAndCopyValue(PackageName, PackageTypes))
 	{
@@ -244,7 +244,7 @@ void FRedirectCollector::OnStartupPackageLoadComplete()
 {
 	// When startup packages are done loading, our advanced callers call this function to mark that we should
 	// no longer track softobjectpaths. May be called more than once, later calls are a noop.
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 	TrackingReferenceTypesState = ETrackingReferenceTypesState::Disabled;
 	if (IsRunningCookCommandlet())
 	{
@@ -254,7 +254,7 @@ void FRedirectCollector::OnStartupPackageLoadComplete()
 
 void FRedirectCollector::GetAllSourcePathsForTargetPath(const FSoftObjectPath& TargetPath, TArray<FSoftObjectPath>& OutSourcePaths) const
 {
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 
 	OutSourcePaths.Reset();
 	if (const ObjectPathSourcesArray* Sources = ObjectPathRedirectionReverseMap.Find(TargetPath))
@@ -406,7 +406,7 @@ bool FRedirectCollector::ShouldTrackPackageReferenceTypes()
 
 void FRedirectCollector::AddAssetPathRedirection(const FSoftObjectPath& OriginalPath, const FSoftObjectPath& RedirectedPath)
 {
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 
 	if (!ensureMsgf(!OriginalPath.IsNull(), TEXT("Cannot add redirect from Name_None!")))
 	{
@@ -467,14 +467,14 @@ bool FRedirectCollector::TryRemoveObjectPathRedirectionInternal(const FSoftObjec
 
 void FRedirectCollector::RemoveAssetPathRedirection(const FSoftObjectPath& OriginalPath)
 {
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 
 	TryRemoveObjectPathRedirectionInternal(OriginalPath);
 }
 
 FSoftObjectPath FRedirectCollector::GetAssetPathRedirection(const FSoftObjectPath& OriginalPath) const
 {
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 
 	const FSimpleOrChainedRedirect* Redirection;
 	if (Redirection = ObjectPathRedirectionMap.Find(OriginalPath); Redirection)
@@ -490,7 +490,7 @@ FSoftObjectPath FRedirectCollector::GetAssetPathRedirection(const FSoftObjectPat
 
 void FRedirectCollector::EnumerateRedirectsUnderLock(TFunctionRef<void(FRedirectionData&)> Callback) const
 {
-	FScopeLock ScopeLock(&CriticalSection);
+	UE::TUniqueLock ScopeLock(CriticalSection);
 	
 	for (const TPair<FSoftObjectPath, FSimpleOrChainedRedirect>& Pair : ObjectPathRedirectionMap)
 	{
@@ -507,7 +507,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRedirectCollectorReverseLookupTest,
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRedirectCollectorReverseLookupTest::RunTest(const FString& Parameters)
 {
-	FScopeLock ScopeLock(&GRedirectCollector.CriticalSection);
+	UE::TUniqueLock ScopeLock(GRedirectCollector.CriticalSection);
 	bool bSuccess = true;
 
 	// Validate that every forward redirect has a corresponding reverse redirect
