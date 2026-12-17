@@ -16,7 +16,7 @@ namespace GaussianSplat
 		}
 
 		// Bound CPU metadata and pass count while the topology is fixed rather than adaptive.
-		const int32 Dimension = 1 << FMath::Clamp(SubdivisionLevel, 0, 2);
+		const int32 Dimension = 1 << FMath::Clamp(SubdivisionLevel, 0, 3);
 		const uint64 NumKeys = uint64(SortKeyMask) + 1;
 		for (int32 Depth = 0; Depth < Dimension; ++Depth)
 		{
@@ -30,7 +30,7 @@ namespace GaussianSplat
 					const FIntPoint Max = ViewRect.Min + FIntPoint(ViewRect.Width() * (X + 1) / Dimension, ViewRect.Height() * (Y + 1) / Dimension);
 					if (Min.X < Max.X && Min.Y < Max.Y)
 					{
-						Tiles.Add({ FIntRect(Min, Max), MinKey, MaxKey, uint32(Depth) });
+						Tiles.Add({ FIntRect(Min, Max), MinKey, MaxKey, uint32(Depth), FIntPoint(X, Y), Dimension });
 					}
 				}
 			}

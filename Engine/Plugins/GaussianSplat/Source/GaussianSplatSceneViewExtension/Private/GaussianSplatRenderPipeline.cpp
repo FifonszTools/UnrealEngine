@@ -197,7 +197,8 @@ static TAutoConsoleVariable<int32> CVarGaussianSplatTileSubdivisionLevel(
 	TEXT("Uniformly subdivides tiling parameters\n")
 	TEXT("0: 1 global tile\n")
 	TEXT("1: 8 tiles (default)\n")
-	TEXT("2: 64 tiles"),
+	TEXT("2: 64 tiles\n")
+	TEXT("3: 512 tiles"),
 	ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<int32> CVarGaussianSplatTileSplatBudgetMB(
@@ -796,8 +797,8 @@ class FTileRasterizeGaussianSplatCS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER(FIntPoint, TileMin)
-		SHADER_PARAMETER(FIntPoint, TileMax)
+		SHADER_PARAMETER(FIntPoint, Tile)
+		SHADER_PARAMETER(int32, TileDimension)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FPackedShadedGaussianSplatData>, ShadedGaussianSplatBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, SplatCountBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, SortedIndexBuffer)
@@ -1622,8 +1623,8 @@ static void RasterizeSoftware(
 	FTileRasterizeGaussianSplatCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FTileRasterizeGaussianSplatCS::FParameters>();
 	{
 		PassParameters->View = ViewUniformBuffer;
-		PassParameters->TileMin = Context.Tile.Rect.Min;
-		PassParameters->TileMax = Context.Tile.Rect.Max;
+		PassParameters->Tile = Context.Tile.Index;
+		PassParameters->TileDimension = Context.Tile.Dimension;
 		PassParameters->ShadedGaussianSplatBuffer = GraphBuilder.CreateSRV(RenderBuffers.ShadedSplats);
 		PassParameters->SplatCountBuffer = GraphBuilder.CreateSRV(RenderBuffers.SplatCount, PF_R32_UINT);
 		PassParameters->SortedIndexBuffer = GraphBuilder.CreateSRV(SortedIndexBuffer, PF_R32_UINT);

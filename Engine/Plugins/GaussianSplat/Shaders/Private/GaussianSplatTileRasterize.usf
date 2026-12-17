@@ -4,8 +4,8 @@
 #include "/Engine/Private/Common.ush"
 #include "GaussianSplatCommon.ush"
 
-int2 TileMin;
-int2 TileMax;
+int2 Tile;
+int TileDimension;
 StructuredBuffer<FPackedShadedGaussianSplatData> ShadedGaussianSplatBuffer;
 Buffer<uint> SplatCountBuffer;
 Buffer<uint> SortedIndexBuffer;
@@ -17,98 +17,194 @@ float3 FalloffParameters;
 int SuperSampleGrid;
 RWTexture2D<float4> RWColorTexture;
 
+#if THREADGROUP_SIZE_2D != 8
+#error "The batch masks hold exactly 64 bits, one per thread."
+#endif
+#define SPLAT_BATCH_SIZE (THREADGROUP_SIZE_2D * THREADGROUP_SIZE_2D)
+
+groupshared uint SharedCoverageMask[2];
+groupshared uint SharedTransmittanceMask[2];
+
+uint GetReverseIndex(uint Index, uint Count)
+{
+	return Count - 1 - Index;
+}
+
+bool IsSplatInRect(FShadedGaussianSplatData SplatData, float2 PixelMin, float2 PixelMax)
+{
+	if (SplatData.Position.w <= 0.0f)
+	{
+		return false;
+	}
+
+	float2 NDC = SplatData.Position.xy / SplatData.Position.w;
+	float2 UV = NDC * float2(0.5, -0.5) + 0.5;
+	float2 ScreenPos = UV * PrimaryView.ViewSizeAndInvSize.xy + PrimaryView.ViewRectMin.xy;
+
+	float2 Extent = GAUSSIAN_SPLAT_RADIUS * (abs(SplatData.Axes.xy) + abs(SplatData.Axes.zw));
+	return all(ScreenPos + Extent >= PixelMin) && all(ScreenPos - Extent <= PixelMax);
+}
+
+bool ComputeSplatBatchCoverage(uint GroupThreadIndex, uint Offset, uint SplatCount, float2 PixelMin, float2 PixelMax, bool bTransmits, inout uint2 CoverageMask)
+{
+	bool bVisible = false;
+	if (Offset + GroupThreadIndex < SplatCount)
+	{
+		uint SplatIndex = SortedIndexBuffer[GetReverseIndex(Offset + GroupThreadIndex, SplatCount)];
+		bVisible = IsSplatInRect(UnpackShadedGaussianSplat(ShadedGaussianSplatBuffer[SplatIndex]), PixelMin, PixelMax);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	
+	// Cooperately build coverage mask among all threads
+	uint WordIndex = GroupThreadIndex >> 5;
+	uint Bit = 1u << (GroupThreadIndex & 31);
+	if (bVisible)
+	{
+		InterlockedOr(SharedCoverageMask[WordIndex], Bit);
+	}
+	else
+	{
+		InterlockedAnd(SharedCoverageMask[WordIndex], ~Bit);
+	}
+	
+	if (bTransmits)
+	{
+		InterlockedOr(SharedTransmittanceMask[WordIndex], Bit);
+	}
+	else
+	{
+		InterlockedAnd(SharedTransmittanceMask[WordIndex], ~Bit);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	CoverageMask = uint2(SharedCoverageMask[0], SharedCoverageMask[1]);
+	return (SharedTransmittanceMask[0] | SharedTransmittanceMask[1]) != 0;
+}
+
 [numthreads(THREADGROUP_SIZE_2D, THREADGROUP_SIZE_2D, 1)]
 void MainCS(
-	uint2 DispatchThreadId : SV_DispatchThreadID
+	uint2 GroupId : SV_GroupID,
+	uint2 DispatchThreadId : SV_DispatchThreadID,
+	uint GroupThreadIndex : SV_GroupIndex
 )
 {
+	int2 ViewMin = int2(PrimaryView.ViewRectMinAndSize.xy);
+	int2 ViewSize = int2(PrimaryView.ViewRectMinAndSize.zw);
+	int2 TileMin = ViewMin + ViewSize * Tile / TileDimension;
+	int2 TileMax = ViewMin + ViewSize * (Tile + 1) / TileDimension;
+
 	int2 Pixel = int2(DispatchThreadId) + TileMin;
-	if (any(Pixel >= TileMax))
-	{
-		return;
-	}
+	bool bPixelInTile = all(Pixel < TileMax);
 
 	float SceneDepth = 0.0f;
+	float4 OutColor = 0.0f;
+
+	BRANCH
+	if (bPixelInTile)
+	{
 #if DEPTH_TEST
-	SceneDepth = SceneDepthTexture.Load(int3(Pixel, 0));
+		SceneDepth = SceneDepthTexture.Load(int3(Pixel, 0));
 #endif
-	float4 OutColor = RWColorTexture[Pixel];
-	if (OutColor.a < GAUSSIAN_SPLAT_MIN_TRANSMITTANCE)
-	{
-		return;
+		OutColor = RWColorTexture[Pixel];
 	}
+	bool bTransmits = OutColor.a >= GAUSSIAN_SPLAT_MIN_TRANSMITTANCE;
 
-	// Since sorting is back-to-front, reverse the order for early termination
-	for (uint Remaining = SplatCountBuffer[0]; Remaining > 0; --Remaining)
+	int2 PixelMin = int2(GroupId * THREADGROUP_SIZE_2D) + TileMin;
+	int2 PixelMax = min(PixelMin + THREADGROUP_SIZE_2D, TileMax);
+
+	uint SplatCount = SplatCountBuffer[0];
+	uint2 CoverageMask = 0;
+	for (uint BatchStart = 0; BatchStart < SplatCount; BatchStart += SPLAT_BATCH_SIZE)
 	{
-		uint SplatIndex = SortedIndexBuffer[Remaining - 1];
-		FShadedGaussianSplatData SplatData = UnpackShadedGaussianSplat(ShadedGaussianSplatBuffer[SplatIndex]);
-		if (SplatData.Position.w <= 0.0f)
-		{
-			continue;
-		}
-
-		float DeviceZ = SplatData.Position.z / SplatData.Position.w;
-		if (DeviceZ < SceneDepth || DeviceZ < 0.0f || DeviceZ > 1.0f)
-		{
-			continue;
-		}
-
-		// Convert position to screen space.
-		float2 NDC = SplatData.Position.xy / SplatData.Position.w;
-		float2 UV = NDC * float2(0.5, -0.5) + 0.5;
-		float2 ScreenPos = UV * PrimaryView.ViewSizeAndInvSize.xy + PrimaryView.ViewRectMin.xy;
-		float2 Axis0 = SplatData.Axes.xy * float2(1, -1);
-		float2 Axis1 = SplatData.Axes.zw * float2(1, -1);
-
-		float Determinant = Axis0.x * Axis1.y - Axis0.y * Axis1.x;
-		if (Determinant == 0.0f)
-		{
-			continue;
-		}
-
-		float2 dUVdx = float2(Axis1.y, -Axis0.y) / Determinant;
-		float2 dUVdy = float2(-Axis1.x, Axis0.x) / Determinant;
-		float2 P = (Pixel + 0.5f) - ScreenPos;
-		float2 LocalUV = P.x * dUVdx + P.y * dUVdy;
-		if (any(abs(LocalUV) > GAUSSIAN_SPLAT_RADIUS))
-		{
-			continue;
-		}
-
-		float SplatWeight = 0.0f;
-#if GAUSSIAN_SPLAT_SUPERSAMPLE
-		float Step = 1.0f / float(SuperSampleGrid);
-		for (int y = 0; y < SuperSampleGrid; ++y)
-		{
-			for (int x = 0; x < SuperSampleGrid; ++x)
-			{
-				float2 Offset = (float2(x, y) + 0.5f) * Step - 0.5f;
-				float2 SampleUV = LocalUV + dUVdx * Offset.x + dUVdy * Offset.y;
-				float r2 = dot(SampleUV, SampleUV);
-				SplatWeight += r2 < GAUSSIAN_SPLAT_RADIUS_SQUARED ? GaussianSplatFalloff(r2, FalloffParameters) : 0.0f;
-			}
-		}
-		SplatWeight *= Step * Step;
-#else
-		float r2 = dot(LocalUV, LocalUV);
-		SplatWeight = r2 < GAUSSIAN_SPLAT_RADIUS_SQUARED ? GaussianSplatFalloff(r2, FalloffParameters) : 0.0f;
-#endif
-		float SrcAlpha = SplatData.Color.a * SplatWeight;
-		if (SplatWeight <= 0.0f || SrcAlpha < OpacityThreshold)
-		{
-			continue;
-		}
-
-		// UNDER
-		OutColor.rgb += SplatData.Color.rgb * (SrcAlpha * OutColor.a * PrimaryView.PreExposure);
-		OutColor.a *= 1.0f - SrcAlpha;
-		if (OutColor.a < GAUSSIAN_SPLAT_MIN_TRANSMITTANCE)
+		if (!ComputeSplatBatchCoverage(GroupThreadIndex, BatchStart, SplatCount, PixelMin, PixelMax, bTransmits, CoverageMask))
 		{
 			break;
 		}
+
+		while (bTransmits && any(CoverageMask != 0))
+		{
+			uint BatchBit = CoverageMask.x != 0 ? firstbitlow(CoverageMask.x) : 32 + firstbitlow(CoverageMask.y);
+			if (BatchBit < 32)
+			{
+				CoverageMask.x &= CoverageMask.x - 1;
+			}
+			else
+			{
+				CoverageMask.y &= CoverageMask.y - 1;
+			}
+
+			uint SplatIndex = SortedIndexBuffer[GetReverseIndex(BatchStart + BatchBit, SplatCount)];
+			FShadedGaussianSplatData SplatData = UnpackShadedGaussianSplat(ShadedGaussianSplatBuffer[SplatIndex]);
+			if (SplatData.Position.w <= 0.0f)
+			{
+				continue;
+			}
+
+			float DeviceZ = SplatData.Position.z / SplatData.Position.w;
+			if (DeviceZ < SceneDepth || DeviceZ < 0.0f || DeviceZ > 1.0f)
+			{
+				continue;
+			}
+
+			// Convert position to screen space.
+			float2 NDC = SplatData.Position.xy / SplatData.Position.w;
+			float2 UV = NDC * float2(0.5, -0.5) + 0.5;
+			float2 ScreenPos = UV * PrimaryView.ViewSizeAndInvSize.xy + PrimaryView.ViewRectMin.xy;
+			float2 Axis0 = SplatData.Axes.xy * float2(1, -1);
+			float2 Axis1 = SplatData.Axes.zw * float2(1, -1);
+
+			float Determinant = Axis0.x * Axis1.y - Axis0.y * Axis1.x;
+			if (Determinant == 0.0f)
+			{
+				continue;
+			}
+
+			float2 dUVdx = float2(Axis1.y, -Axis0.y) / Determinant;
+			float2 dUVdy = float2(-Axis1.x, Axis0.x) / Determinant;
+			float2 P = (Pixel + 0.5f) - ScreenPos;
+			float2 LocalUV = P.x * dUVdx + P.y * dUVdy;
+			if (any(abs(LocalUV) > GAUSSIAN_SPLAT_RADIUS))
+			{
+				continue;
+			}
+
+			float SplatWeight = 0.0f;
+#if GAUSSIAN_SPLAT_SUPERSAMPLE
+			float Step = 1.0f / float(SuperSampleGrid);
+			for (int y = 0; y < SuperSampleGrid; ++y)
+			{
+				for (int x = 0; x < SuperSampleGrid; ++x)
+				{
+					float2 Offset = (float2(x, y) + 0.5f) * Step - 0.5f;
+					float2 SampleUV = LocalUV + dUVdx * Offset.x + dUVdy * Offset.y;
+					float r2 = dot(SampleUV, SampleUV);
+					SplatWeight += r2 < GAUSSIAN_SPLAT_RADIUS_SQUARED ? GaussianSplatFalloff(r2, FalloffParameters) : 0.0f;
+				}
+			}
+			SplatWeight *= Step * Step;
+#else
+			float r2 = dot(LocalUV, LocalUV);
+			SplatWeight = r2 < GAUSSIAN_SPLAT_RADIUS_SQUARED ? GaussianSplatFalloff(r2, FalloffParameters) : 0.0f;
+#endif
+			float SrcAlpha = SplatData.Color.a * SplatWeight;
+			if (SplatWeight <= 0.0f || SrcAlpha < OpacityThreshold)
+			{
+				continue;
+			}
+
+			// UNDER
+			OutColor.rgb += SplatData.Color.rgb * (SrcAlpha * OutColor.a * PrimaryView.PreExposure);
+			OutColor.a *= 1.0f - SrcAlpha;
+			if (OutColor.a < GAUSSIAN_SPLAT_MIN_TRANSMITTANCE)
+			{
+				bTransmits = false;
+			}
+		}
 	}
 
-	RWColorTexture[Pixel] = OutColor;
+	if (bPixelInTile)
+	{
+		RWColorTexture[Pixel] = OutColor;
+	}
 
 }

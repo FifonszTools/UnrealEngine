@@ -15,6 +15,8 @@ namespace GaussianSplat
 		uint32 MinSortKey = 0;
 		uint32 MaxSortKey = MAX_uint32;
 		uint32 DepthSlice = 0;
+		FIntPoint Index = FIntPoint::ZeroValue;
+		int32 Dimension = 1;
 	};
 
 	TArray<FRenderTile> BuildRenderTiles(const FIntRect& ViewRect, int32 SubdivisionLevel, uint32 SortKeyMask);

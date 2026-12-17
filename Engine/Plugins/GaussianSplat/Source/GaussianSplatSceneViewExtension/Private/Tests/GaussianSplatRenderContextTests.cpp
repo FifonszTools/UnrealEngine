@@ -79,10 +79,10 @@ bool FGaussianSplatRenderTileTest::RunTest(const FString& Parameters)
 	{
 		for (const uint32 KeyMask : { 0xFFFFu, 0xFFFFFu, 0xFFFFFFu, MAX_uint32 })
 		{
-			for (int32 Level = 0; Level <= 2; ++Level)
+			for (int32 Level = 0; Level <= 3; ++Level)
 			{
 				const TArray<GaussianSplat::FRenderTile> Tiles = GaussianSplat::BuildRenderTiles(ViewRect, Level, KeyMask);
-				TestTrue(TEXT("Topology is bounded"), Tiles.Num() <= 64);
+				TestTrue(TEXT("Topology is bounded"), Tiles.Num() <= 512);
 				const int32 Dimension = 1 << Level;
 				for (int32 Depth = 0; Depth < Dimension; ++Depth)
 				{
@@ -113,6 +113,10 @@ bool FGaussianSplatRenderTileTest::RunTest(const FString& Parameters)
 				uint32 PreviousMinKey = 0;
 				for (const GaussianSplat::FRenderTile& Tile : Tiles)
 				{
+					// GaussianSplatTileRasterize.usf rebuilds the rect from the view rect, index, and dimension.
+					const FIntPoint Min = ViewRect.Min + ViewRect.Size() * Tile.Index / Tile.Dimension;
+					const FIntPoint Max = ViewRect.Min + ViewRect.Size() * (Tile.Index + FIntPoint(1, 1)) / Tile.Dimension;
+					TestTrue(TEXT("Tile rect follows from its index"), Tile.Rect == FIntRect(Min, Max));
 					TestTrue(TEXT("Tiles follow ascending sort-key order"), Tile.MinSortKey >= PreviousMinKey);
 					PreviousMinKey = Tile.MinSortKey;
 				}
