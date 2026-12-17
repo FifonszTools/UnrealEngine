@@ -15,6 +15,8 @@
 #include "Framework/Commands/UICommandList.h"
 #include "InputCoreTypes.h"
 #include "Rendering/DrawElements.h"
+#include "Standard/StandardOperationSystems.h"
+#include "TedsOperationColumns.h"
 #include "Interfaces/IMainFrameModule.h"
 #include "Modules/ModuleManager.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
@@ -268,6 +270,23 @@ namespace UE::UniversalSearch::Tests
 		// A state of the sandbox's VerseContent: the Verse Class Editor and its source can both open it.
 		LatentIt("Lists each way to open a Verse class with a choice", [this](const FDoneDelegate& Done)
 			{
+				// A second way to open anything, whatever class editors the project has. Last, after the Code Editor, so it never
+				// takes over a real Open while the test runs.
+				ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+				UOpenOperationSystem* Open = Storage ? Storage->FindFactory<UOpenOperationSystem>() : nullptr;
+				if (!TestNotNull("Open operation system", Open))
+				{
+					Done.Execute();
+					return;
+				}
+				const RowHandle TestEditor = Open->AddOperation(TEXT("PaletteSpecOpen"),
+					[](ICoreProvider&, RowHandle) { return TOptional<Operations::FResult>(Operations::FResult{}); },
+					[](ICoreProvider&, RowHandle) { return true; },
+					[](const ICoreProvider&, RowHandle) { return true; },
+					UOperationSystem::DefaultPriority - 3);
+				Storage->AddColumn(TestEditor, Operations::FLabelColumn{ .Value = INVTEXT("Test Editor") });
+				TestRows.Add(TestEditor);
+
 				Search(TEXT("foot_type_movement"), FDoneDelegate::CreateLambda([this, Done]()
 					{
 						if (Palette->GetResultsForTesting().IsEmpty())
@@ -290,7 +309,7 @@ namespace UE::UniversalSearch::Tests
 						}
 						TestTrue(*FString::Printf(TEXT("Open in Code Editor in [%s]"), *FString::Join(Labels, TEXT(", "))),
 							Labels.Contains(TEXT("Open in Code Editor")));
-						TestTrue("Open in Verse Class Editor", Labels.Contains(TEXT("Open in Verse Class Editor")));
+						TestTrue("Open in Test Editor", Labels.Contains(TEXT("Open in Test Editor")));
 						TestFalse("The choices replace Open", Labels.Contains(TEXT("Open")));
 						if (TestEqual(*FString::Printf(TEXT("One default in [%s]"), *FString::Join(Defaults, TEXT(", "))), Defaults.Num(), 1))
 						{
