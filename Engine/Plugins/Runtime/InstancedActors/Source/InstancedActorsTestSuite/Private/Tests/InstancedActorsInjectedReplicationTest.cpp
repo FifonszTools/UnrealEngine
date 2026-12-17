@@ -428,7 +428,7 @@ bool FInstancedActorsInjectedReplicationMaterializationTest::RunTest(const FStri
 				Subsystem->Tick(0.0f);
 				Subsystem->Tick(0.0f);
 			}
-			TestTrue(FString::Printf(TEXT("%s triggered its ensure guard"), CaseName), EnsuresCaught > 0);
+			TestGreaterThan(*FString::Printf(TEXT("%s triggered its ensure guard"), CaseName), EnsuresCaught, 0);
 			TestTrue(FString::Printf(TEXT("%s did not partially import"), CaseName), Received->GetInjectedLocalTransforms().IsEmpty() && Received->Entities.IsEmpty());
 			TestTrue(FString::Printf(TEXT("%s retained pending work for recovery"), CaseName), Client->HasPendingInjectedInstanceWork());
 		};
@@ -620,10 +620,10 @@ bool FInstancedActorsInjectedReplicationMaterializationTest::RunTest(const FStri
 	}
 	if (Parameters == TEXT("RemovalDuringInitialization"))
 	{
-		int32 InitializeCallbacks = 0;
-		Received->InitializeCallback = [&] { ++InitializeCallbacks; Destroyed(1); };
+		TSharedRef<int32> InitializeCallbacks = MakeShared<int32>(0);
+		Received->InitializeCallback = [InitializeCallbacks, Destroyed] { ++*InitializeCallbacks; Destroyed(1); };
 		Subsystem->Tick(0.0f);
-		TestEqual(TEXT("Initialization callback delivered the newer removal"), InitializeCallbacks, 1);
+		TestEqual(TEXT("Initialization callback delivered the newer removal"), *InitializeCallbacks, 1);
 		TestEqual(TEXT("No creation callbacks run against stale imported state"), ObservedCount, 0);
 		TestTrue(TEXT("The newer receive remains queued"), Client->HasPendingInjectedInstanceWork());
 		Received->InitializeCallback = nullptr;

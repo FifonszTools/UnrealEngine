@@ -324,7 +324,8 @@ namespace UE::NetworkPhysics::SnapshotTests
 
 	static void TestModuleEqual(FAutomationTestBase& Test, const FString& What, const FSnapshotTestModuleData* Actual, const uint8 Mode, const bool bFlag, const int32 Value)
 	{
-		if (!Test.TestNotNull(What + TEXT(" has the test module"), Actual))
+		Test.TestNotNull(What + TEXT(" has the test module"), Actual);
+		if (Actual == nullptr)
 		{
 			return;
 		}

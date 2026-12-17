@@ -363,7 +363,7 @@ namespace UE::PlayCheck
 		}
 		UWorld* const PlayerWorld = Player.World.Get();
 		APlayerController* const ClientController = Player.Controller.Get();
-		APawn* const ClientPawn = ClientController != nullptr ? ClientController->GetPawn() : nullptr;
+		APawn* const ClientPawn = ClientController != nullptr ? ClientController->GetPawn().Get() : nullptr;
 		if (PlayerWorld == nullptr || ClientPawn == nullptr)
 		{
 			Refuse(FString::Printf(TEXT("player %d has no local controller possessing a pawn to place"), Player.Number));

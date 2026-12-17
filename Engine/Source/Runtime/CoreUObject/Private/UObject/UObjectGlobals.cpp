@@ -4262,7 +4262,7 @@ FObjectInitializer::~FObjectInitializer()
 		{
 			// FObjectInitializer destructor runs after the UObject it initialized has had its constructors called so it's now safe to 
 			// access GetReferencerName() function
-			UE_LOGF(LogUObjectGlobals, Warning, "Class %ls contains an FGCObject (%ls) member or is derived from it", *Obj->GetClass()->GetPathName(), *CreatedObj->GetReferencerName());
+			UE_LOGF(LogUObjectGlobals, Warning, "Class %ls contains an FGCObject (%ls) member or is derived from it", *GetPathNameSafe(Obj ? Obj->GetClass() : nullptr), *CreatedObj->GetReferencerName());
 		}
 	}
 #endif // WITH_EDITORONLY_DATA

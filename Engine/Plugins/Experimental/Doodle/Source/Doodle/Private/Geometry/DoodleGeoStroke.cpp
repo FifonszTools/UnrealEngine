@@ -1074,7 +1074,7 @@ public:
 				continue;
 			}
 
-			const int32 StepCount = FMath::CeilToInt32(SegmentLength / StepLength);
+			const int32 StepCount = FMath::Max(1, FMath::CeilToInt32(SegmentLength / StepLength));
 			const FIntPoint BoxCellCount = GetCell(BoxMax) - GetCell(BoxMin) + FIntPoint(1, 1);
 			if (static_cast<int64>(BoxCellCount.X) * BoxCellCount.Y <= 9 * (static_cast<int64>(StepCount) + 1))
 			{

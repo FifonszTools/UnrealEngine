@@ -3154,12 +3154,18 @@ bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck
 	bool bLumenSupported = DoesProjectSupportLumenGI(Platform);
 
 	EShaderPlatform ParentPreviewPlatform = SP_NumPlatforms;
+	EShaderPlatform DevicePlatform = Platform;
 #if WITH_EDITOR
 	if (GIsEditor)
 	{
 		if (FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(Platform))
 		{
 			ParentPreviewPlatform = FDataDrivenShaderPlatformInfo::GetPreviewShaderPlatformParent(Platform);
+			// Preview platforms take the editor's shading language, so the device's comes from the parent.
+			if (ParentPreviewPlatform != SP_NumPlatforms)
+			{
+				DevicePlatform = ParentPreviewPlatform;
+			}
 		}
 	}
 #endif // WITH_EDITOR
@@ -3168,8 +3174,6 @@ bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck
 	if (IsMobilePlatform(Platform))
 	{
 		static FShaderPlatformCachedIniValue<bool> MobileLumenIniValue(TEXT("r.Mobile.Lumen"));
-		// Preview platforms take the editor's shading language, so the device's comes from the parent.
-		const EShaderPlatform DevicePlatform = ParentPreviewPlatform != SP_NumPlatforms ? ParentPreviewPlatform : Platform;
 		return (bSkipProjectCheck || bLumenSupported)
 			&& MobileLumenIniValue.Get(Platform)
 			&& IsMobileDeferredShadingEnabled(Platform)

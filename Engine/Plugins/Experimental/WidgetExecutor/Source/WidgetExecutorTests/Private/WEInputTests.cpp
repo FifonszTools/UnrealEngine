@@ -3313,10 +3313,10 @@ TEST_CLASS_WITH_FLAGS(WidgetExecutorInput, "Editor.WidgetExecutor.Input", Widget
 				ON_SCOPE_EXIT { SlateApp.UnregisterInputPreProcessor(Processor); };
 
 				// Read while the press is handled: Slate applies the capture the widget asks for with the value in place then.
-				bool bSettingDuringPress = false;
-				TestPanel->InputRecorder->OnButtonDown = [&bSettingDuringPress]()
+				const TSharedRef<bool> bSettingDuringPress = MakeShared<bool>(false);
+				TestPanel->InputRecorder->OnButtonDown = [bSettingDuringPress]()
 				{
-					bSettingDuringPress = FSlateApplication::Get().GetHandleDeviceInputWhenApplicationNotActive();
+					*bSettingDuringPress = FSlateApplication::Get().GetHandleDeviceInputWhenApplicationNotActive();
 				};
 				ON_SCOPE_EXIT { TestPanel->InputRecorder->OnButtonDown = nullptr; };
 
@@ -3324,7 +3324,7 @@ TEST_CLASS_WITH_FLAGS(WidgetExecutorInput, "Editor.WidgetExecutor.Input", Widget
 				Request.Target.Ref = RefOf(TestPanel->InputRecorder);
 				ASSERT_THAT(IsTrue(!ClickNow(Request).WasRefused()));
 				ASSERT_THAT(AreEqual(1, Recorded().MouseButtonDownCount));
-				ASSERT_THAT(IsTrue(bSettingDuringPress));
+				ASSERT_THAT(IsTrue(*bSettingDuringPress));
 			});
 	}
 

@@ -309,7 +309,7 @@ private:
 	EVisibility GetFocusButtonVisibility() const
 	{
 		// Collapsed so the name takes the whole column until the row is hovered
-		return IsSyncableBranch.Get() && (IsHovered() || FocusMenu.IsValid() || IsNavigatedTo()) ? EVisibility::Visible : EVisibility::Collapsed;
+		return (IsSyncableBranch.Get() && (IsHovered() || FocusMenu.IsValid() || IsNavigatedTo())) ? EVisibility::Visible : EVisibility::Collapsed;
 	}
 
 	/** Whether keyboard navigation left the focus on this row or its actions; a click also focuses them, but must not keep the actions shown */

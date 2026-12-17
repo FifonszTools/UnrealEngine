@@ -5498,13 +5498,13 @@ void FSceneRenderer::PreVisibilityFrameSetup(FRDGBuilder& GraphBuilder)
 		FHairStrandsBookmarkParameters Parameters;
         bool bHasHairStrandsBookmarks = false;
 		
-		if (Views.Num() > 0 && !ViewFamily.EngineShowFlags.As<FEditorShowFlags>().HitProxies)
+		if (Scene && Views.Num() > 0 && !ViewFamily.EngineShowFlags.As<FEditorShowFlags>().HitProxies)
 		{
 			CreateHairStrandsBookmarkParameters(Scene, Views, AllViews, Parameters, false /*bComputeVisibleInstances*/);
 			Parameters.TransientResources = Scene->GetExtension<FHairStrandsSceneExtension>().AllocateTransientResources(GraphBuilder, Views[0].ViewMatrices.GetPreViewTranslation());
 			if (Parameters.HasInstances())
 			{
-				if (Scene && IsHairStrandsEnabled(EHairStrandsShaderType::All, Scene->GetShaderPlatform()))
+				if (IsHairStrandsEnabled(EHairStrandsShaderType::All, Scene->GetShaderPlatform()))
 				{
 					// Need GPUSkinCache results to be available in order to get correct skel. mesh data
 					Scene->GetGPUSkinCacheTask().Wait();

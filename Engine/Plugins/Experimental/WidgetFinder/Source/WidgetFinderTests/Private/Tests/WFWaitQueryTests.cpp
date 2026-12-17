@@ -67,7 +67,7 @@ namespace UE::WidgetFinderTests::WaitQuery
 					// The wire form an agent reads, where each field must keep its JSON type.
 					const TSharedPtr<FJsonObject> Json = WaitJson(*Result);
 					const TArray<TSharedPtr<FJsonValue>>* Results = nullptr;
-					ASSERT_THAT(IsTrue(Json.IsValid() && Json->TryGetArrayField(TEXT("results"), Results) && Results->Num() == 1,
+					ASSERT_THAT(IsTrue(Json.IsValid() && Json->TryGetArrayField(TEXT("results"), Results) && Results != nullptr && Results->Num() == 1,
 						TEXT("One match came back")));
 					CA_ASSUME(Results != nullptr);
 

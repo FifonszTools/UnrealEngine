@@ -46,7 +46,8 @@ struct FClusterCandidate
 	int32 ExternalCount = 0;
 };
 
-inline void CaptureTemplates(const FClusterFunction& Function, const FLLVMClusterTable& Table, int32 Start, auto&& OnTemplate)
+template <typename FOnTemplate>
+inline void CaptureTemplates(const FClusterFunction& Function, const FLLVMClusterTable& Table, int32 Start, FOnTemplate&& OnTemplate)
 {
 	FClusterWindow Window;
 	Window.Reset(Function, Start);
@@ -61,7 +62,8 @@ inline void CaptureTemplates(const FClusterFunction& Function, const FLLVMCluste
 	}
 }
 
-inline void ClusterTileFunction(const FClusterFunction& Function, const FLLVMClusterTable& Table, TArray<FClusterTile>& OutTiles, auto&& OnTemplate)
+template <typename FOnTemplate>
+inline void ClusterTileFunction(const FClusterFunction& Function, const FLLVMClusterTable& Table, TArray<FClusterTile>& OutTiles, FOnTemplate&& OnTemplate)
 {
 	FClusterWindow Window;
 	FClusterCandidate Candidates[GClusterWindowMax];

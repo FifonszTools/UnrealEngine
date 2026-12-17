@@ -21,18 +21,18 @@ BEGIN_DEFINE_SPEC(
 		{
 			return;
 		}
-		FPythonCommandEx Command;
-		Command.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
-		Command.Command = FString::Printf(TEXT(
+		FPythonCommandEx PythonCommand;
+		PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
+		PythonCommand.Command = FString::Printf(TEXT(
 			"exec('''\n"
 			"import unreal\n"
 			"E = unreal.PyTestUInt16Enum\n"
 			"s = unreal.PyTestUInt16EnumContainerStruct()\n"
 			"%s\n"
 			"''', {})\n"), Body);
-		if (!Python->ExecPythonCommandEx(Command))
+		if (!Python->ExecPythonCommandEx(PythonCommand))
 		{
-			AddError(FString::Printf(TEXT("%s: %s"), What, *Command.CommandResult));
+			AddError(FString::Printf(TEXT("%s: %s"), What, *PythonCommand.CommandResult));
 		}
 	}
 

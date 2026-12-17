@@ -2751,7 +2751,7 @@ namespace
 			}
 			else
 			{
-				UObject* Object = Variant.GetMode() == ENiagaraVariantMode::Object ? Variant.GetUObject() : nullptr;
+				UObject* Object = Variant.GetMode() == ENiagaraVariantMode::Object ? Variant.GetUObject().Get() : nullptr;
 				if (Object == nullptr)
 				{
 					continue;

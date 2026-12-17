@@ -151,7 +151,7 @@ void UMediaProfile::SetMediaSource(int32 Index, UMediaSource* InMediaSource)
 		// update the label to the new source's object name
 		if (!MediaSourceLabels.IsValidIndex(Index) || GetLabelForMediaSource(Index) == CurrentMediaSourceName)
 		{
-			SetLabelForMediaSource(Index, InMediaSource->GetName());
+			SetLabelForMediaSource(Index, InMediaSource ? InMediaSource->GetName() : TEXT(""));
 		}
 #endif
 	}

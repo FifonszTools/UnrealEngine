@@ -211,7 +211,7 @@ bool FInstancedActorsInjectedOwnedSpawningTest::RunTest(const FString& Parameter
 		}
 		const int32 ChunksBefore = ObservedChunks;
 		Spawn(RecordCount - 2, DestroyedSlots.CountSetBits());
-		if (Parameters == TEXT("SparseMultiChunk")) { TestTrue(TEXT("The sparse suffix spans multiple Mass chunks"), ObservedChunks - ChunksBefore > 1); }
+		if (Parameters == TEXT("SparseMultiChunk")) { TestGreaterThan(TEXT("The sparse suffix spans multiple Mass chunks"), ObservedChunks - ChunksBefore, 1); }
 		else { TestEqual(TEXT("An entirely destroyed batch bypasses the initializer"), ObservedChunks, ChunksBefore); }
 		if (!TestEqual(TEXT("Destroyed trailing records still have slots"), Data->Entities.Num(), RecordCount)) { return false; }
 		TestEqual(TEXT("All records are consumed even when destroyed"), int32(Data->NumInstances), RecordCount);
@@ -425,15 +425,15 @@ bool FInstancedActorsInjectedRequestTest::RunTest(const FString& Parameters)
 	if (Parameters == TEXT("TemplateReadiness"))
 	{
 		const FMassEntityTemplateID MissingID = FMassEntityTemplateIDFactory::Make(FGuid::NewGuid());
-		FMassEntityTemplateID RegisteredID;
-		Data->InitializeCallback = [&]
+		TSharedRef<FMassEntityTemplateID> RegisteredID = MakeShared<FMassEntityTemplateID>();
+		Data->InitializeCallback = [Data, MissingID, RegisteredID]
 		{
-			RegisteredID = Data->EntityTemplateID;
+			*RegisteredID = Data->EntityTemplateID;
 			Data->EntityTemplateID = MissingID;
 		};
 		const bool bInitialized = Manager->TryInitializeInjectedInstanceData(*Data);
 		Data->InitializeCallback = nullptr;
-		Data->EntityTemplateID = RegisteredID;
+		Data->EntityTemplateID = *RegisteredID;
 		TestFalse(TEXT("Initialization checks template readiness after callbacks"), bInitialized);
 		for (const FMassEntityTemplateID TemplateID : { FMassEntityTemplateID(), MissingID })
 		{

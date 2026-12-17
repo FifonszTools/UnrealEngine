@@ -6574,7 +6574,7 @@ FLinkPlan FHistory::PlanLink(const FPendingOps& Pending, FLooseParameter Member,
 
 	FLinkPlan Out = { .Member = Member, .Inner = Inner, .DecompIdx = DecompIdx };
 	const bool bLayered = Out.IsLayered();
-	const FDecomposedSplit Old = bLayered ? Inner->Split : FDecomposedSplit{ .LeaveSome = 1 };
+	const FDecomposedSplit Old = bLayered && Inner ? Inner->Split : FDecomposedSplit{ .LeaveSome = 1 };
 
 	int32 NumExtracted = Old.TotalMembers;
 	int32 NumInjected = Old.TotalInjected;

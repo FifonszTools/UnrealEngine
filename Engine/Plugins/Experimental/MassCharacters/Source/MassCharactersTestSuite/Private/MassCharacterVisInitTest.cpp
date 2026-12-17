@@ -441,7 +441,8 @@ protected:
 	FSkinnedMeshInstanceVisualizationDescHandle CreateShownCharacter(const UObject* VisualizationKey, FMassEntityHandle& OutEntity)
 	{
 		OutEntity = CreateRenderedCharacter(VisualizationKey);
-		const bool bFramesRan = RunRenderFrame() && RunRenderFrame();
+		const bool bFirstFrameRan = RunRenderFrame();
+		const bool bFramesRan = bFirstFrameRan && RunRenderFrame();
 		const FSkinnedMeshInstanceVisualizationDescHandle Handle = GetBoundDesc(OutEntity);
 		if (!bFramesRan || !HasInstance(Handle, OutEntity))
 		{

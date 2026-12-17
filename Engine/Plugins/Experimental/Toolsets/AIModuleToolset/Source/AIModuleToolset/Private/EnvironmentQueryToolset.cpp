@@ -297,7 +297,7 @@ UEnvironmentQueryGraphNode* UEnvironmentQueryToolset::AddOption(UEnvQuery* Query
 
 void UEnvironmentQueryToolset::MoveOption(UEnvQuery* Query, UEnvironmentQueryGraphNode* Option, int32 NewIndex)
 {
-	if (Query && !Option)
+	if (!Option)
 	{
 		UKismetSystemLibrary::RaiseScriptError(TEXT("MoveOption: Option is null."));
 		return;

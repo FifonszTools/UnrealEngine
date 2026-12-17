@@ -354,7 +354,7 @@ void FTransformComponentBridge::OnEntityComponentTransformChanged()
 				Actor->TeleportSucceeded(false);
 
 				// Turn a teleported pawn's view to its new rotation. ClientSetRotation must only be sent from the authority.
-				AController* Controller = Pawn ? Pawn->GetController() : nullptr;
+				AController* Controller = Pawn->GetController();
 				if (Controller && Controller->GetLocalRole() == ROLE_Authority && Actor->GetRootComponent() == SceneComponent)
 				{
 					Controller->ClientSetRotation(NewTransform.Rotator());

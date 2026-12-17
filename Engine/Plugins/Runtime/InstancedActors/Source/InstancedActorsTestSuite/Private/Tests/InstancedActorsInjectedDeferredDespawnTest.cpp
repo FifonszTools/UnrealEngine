@@ -263,33 +263,36 @@ bool FInstancedActorsInjectedDeferredDespawnTest::RunTest(const FString& Scenari
 		Mass.GetObserverManager().AddObserverInstance(FInstancedActorsFragment::StaticStruct(), EMassObservedOperationFlags::Remove, Observer.Get());
 		bool bDestroyedManager = false;
 		FMassCommandBuffer* FirstBuffer = nullptr;
+		TArray<FMassEntityHandle> Removed;
+		TArray<int32> Notifications;
+		bool bLastRound = false;
+		Observer->Observe = [&](FMassExecutionContext& Context)
+		{
+			bool bObservedTarget = false;
+			for (int32 Index = 0; Index < Removed.Num(); ++Index)
+			{
+				if (Context.GetEntities().Contains(Removed[Index]))
+				{
+					++Notifications[Index];
+					bObservedTarget = true;
+				}
+			}
+			if (!bObservedTarget) { return; }
+			if (bLastRound && !bDestroyedManager)
+			{
+				bDestroyedManager = World->DestroyActor(Manager, true);
+				TestTrue(TEXT("A removal observer tears down both sources"), bDestroyedManager);
+			}
+			for (const auto Template : Templates)
+			{
+				TestNotNull(TEXT("Every source template survives the combined removal callbacks"), TemplateRegistry.FindTemplateFromTemplateID(Template));
+			}
+		};
 		for (int32 Round = 0; Round < 3; ++Round)
 		{
-			TArray<FMassEntityHandle> Removed;
-			TArray<int32> Notifications;
+			Removed.Reset();
 			Notifications.Init(0, 4);
-			Observer->Observe = [&](FMassExecutionContext& Context)
-			{
-				bool bObservedTarget = false;
-				for (int32 Index = 0; Index < Removed.Num(); ++Index)
-				{
-					if (Context.GetEntities().Contains(Removed[Index]))
-					{
-						++Notifications[Index];
-						bObservedTarget = true;
-					}
-				}
-				if (!bObservedTarget) { return; }
-				if (Round == 2 && !bDestroyedManager)
-				{
-					bDestroyedManager = World->DestroyActor(Manager, true);
-					TestTrue(TEXT("A removal observer tears down both sources"), bDestroyedManager);
-				}
-				for (const auto Template : Templates)
-				{
-					TestNotNull(TEXT("Every source template survives the combined removal callbacks"), TemplateRegistry.FindTemplateFromTemplateID(Template));
-				}
-			};
+			bLastRound = Round == 2;
 			FMassExecutionContext Context = Mass.CreateExecutionContext(0.0f);
 			if (Scenario.Contains(TEXT("Append"))) { Context.SetDeferredCommandBuffer(Buffer); }
 			if (Round == 0) { FirstBuffer = &Context.Defer(); }

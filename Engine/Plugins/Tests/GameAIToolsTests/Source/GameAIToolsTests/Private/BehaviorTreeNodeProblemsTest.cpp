@@ -386,22 +386,19 @@ void FBehaviorTreeNodeProblemsSpec::Define()
 			const FBehaviorTreeKeyRebinding* ResetEntry = FindRebinding(Preview, Resets);
 			const FBehaviorTreeKeyRebinding* MoveEntry = FindRebinding(Preview, Moves);
 			const FBehaviorTreeKeyRebinding* CooldownEntry = FindRebinding(Preview, Cooldown);
-			if (TestNotNull(TEXT("Selector without None reported"), ResetEntry))
+			if (!TestNotNull(TEXT("Selector without None reported"), ResetEntry)
+				|| !TestNotNull(TEXT("Selector with None reported"), MoveEntry)
+				|| !TestNotNull(TEXT("Value-or-key reported"), CooldownEntry))
 			{
-				TestEqual(TEXT("Property"), ResetEntry->SelectorProperty, FName(TEXT("BlackboardKey")));
-				TestEqual(TEXT("Previous key"), ResetEntry->PreviousKey, FName(TEXT("Target")));
-				TestEqual(TEXT("Reset to None"), ResetEntry->NewKey, FName(NAME_None));
+				return;
 			}
-			if (TestNotNull(TEXT("Selector with None reported"), MoveEntry))
-			{
-				TestEqual(TEXT("Moved to the Bool key"), MoveEntry->NewKey, FName(TEXT("Flag")));
-			}
-			if (TestNotNull(TEXT("Value-or-key reported"), CooldownEntry))
-			{
-				TestEqual(TEXT("Property"), CooldownEntry->SelectorProperty, FName(TEXT("CoolDownTime")));
-				TestEqual(TEXT("Reset to None"), CooldownEntry->NewKey, FName(NAME_None));
-				TestTrue(TEXT("Says the type is refused"), CooldownEntry->Reason.Contains(TEXT("does not accept")));
-			}
+			TestEqual(TEXT("Property"), ResetEntry->SelectorProperty, FName(TEXT("BlackboardKey")));
+			TestEqual(TEXT("Previous key"), ResetEntry->PreviousKey, FName(TEXT("Target")));
+			TestEqual(TEXT("Reset to None"), ResetEntry->NewKey, FName(NAME_None));
+			TestEqual(TEXT("Moved to the Bool key"), MoveEntry->NewKey, FName(TEXT("Flag")));
+			TestEqual(TEXT("Property"), CooldownEntry->SelectorProperty, FName(TEXT("CoolDownTime")));
+			TestEqual(TEXT("Reset to None"), CooldownEntry->NewKey, FName(NAME_None));
+			TestTrue(TEXT("Says the type is refused"), CooldownEntry->Reason.Contains(TEXT("does not accept")));
 			TestTrue(TEXT("Valid binding not reported"), FindRebinding(Preview, Valid) == nullptr);
 			TestEqual(TEXT("Preview wrote nothing"), SelectorOf(*Resets).SelectedKeyName, FName(TEXT("Target")));
 			TestEqual(TEXT("Preview wrote nothing to the value-or-key"), CooldownBindingOf(*Cooldown).GetKey(), FName(TEXT("Time")));
@@ -411,9 +408,9 @@ void FBehaviorTreeNodeProblemsSpec::Define()
 			{
 				return;
 			}
-			TestEqual(TEXT("Save reset the selector as previewed"), SelectorOf(*Resets).SelectedKeyName, ResetEntry ? ResetEntry->NewKey : FName());
-			TestEqual(TEXT("Save moved the selector as previewed"), SelectorOf(*Moves).SelectedKeyName, MoveEntry ? MoveEntry->NewKey : FName());
-			TestEqual(TEXT("Save reset the value-or-key as previewed"), CooldownBindingOf(*Cooldown).GetKey(), CooldownEntry ? CooldownEntry->NewKey : FName());
+			TestEqual(TEXT("Save reset the selector as previewed"), SelectorOf(*Resets).SelectedKeyName, ResetEntry->NewKey);
+			TestEqual(TEXT("Save moved the selector as previewed"), SelectorOf(*Moves).SelectedKeyName, MoveEntry->NewKey);
+			TestEqual(TEXT("Save reset the value-or-key as previewed"), CooldownBindingOf(*Cooldown).GetKey(), CooldownEntry->NewKey);
 			TestTrue(TEXT("Nothing left to rebind"), FSubsystem::PreviewBlackboardKeyRebindings(Tree).IsEmpty());
 		});
 
@@ -433,14 +430,15 @@ void FBehaviorTreeNodeProblemsSpec::Define()
 			}
 			const TArray<FBehaviorTreeKeyRebinding> Preview = FSubsystem::PreviewBlackboardKeyRebindings(Tree);
 			const FBehaviorTreeKeyRebinding* Entry = FindRebinding(Preview, Moves);
-			if (TestNotNull(TEXT("Reported"), Entry))
+			if (!TestNotNull(TEXT("Reported"), Entry))
 			{
-				TestEqual(TEXT("The parent's key wins over the tree's own blackboard's"), Entry->NewKey, FName(TEXT("BaseFlag")));
+				return;
 			}
+			TestEqual(TEXT("The parent's key wins over the tree's own blackboard's"), Entry->NewKey, FName(TEXT("BaseFlag")));
 			AddExpectedMessagePlain(TEXT("is bound to key"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
 			if (TestTrue(TEXT("Saved"), Sandbox->SaveDirtyPackages()))
 			{
-				TestEqual(TEXT("Save agrees"), SelectorOf(*Moves).SelectedKeyName, Entry ? Entry->NewKey : FName());
+				TestEqual(TEXT("Save agrees"), SelectorOf(*Moves).SelectedKeyName, Entry->NewKey);
 			}
 		});
 

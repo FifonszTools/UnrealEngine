@@ -1018,7 +1018,7 @@ void FMobileSceneRenderer::InitViews(
 		SetupMobileBasePassAfterShadowInit(BasePassDepthStencilAccess, TaskDatas.VisibilityTaskData->GetViewCommandsPerView(), InstanceCullingManager);
 
 		// if we kicked off ILC update via task, wait and finalize.
-		if (ILCTaskData)
+		if (ILCTaskData && IndirectLightingExtension)
 		{
 			IndirectLightingExtension->FinalizeCacheUpdates(RHICmdList, *this, *ILCTaskData);
 		}

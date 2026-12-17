@@ -145,7 +145,7 @@ namespace UE::MeshPaintingCore
 	FMeshPaintTextureSections FindStaticMeshSections(UStaticMeshComponent const* InComponent, const int32 InLODIndex, TConstArrayView<int32> InMaterialIndices)
 	{
 		FMeshPaintTextureSections Result;
-		UStaticMesh* ComponentStaticMesh = (InComponent != nullptr) ? InComponent->GetStaticMesh() : nullptr;
+		UStaticMesh* ComponentStaticMesh = (InComponent != nullptr) ? InComponent->GetStaticMesh().Get() : nullptr;
 		if (ComponentStaticMesh == nullptr)
 		{
 			return Result;

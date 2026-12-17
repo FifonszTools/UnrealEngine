@@ -675,7 +675,7 @@ bool UCadenceInputSubsystem::IngestOverAgeServerInput(APlayerController* PC, con
 {
 	const UInputAction* InputAction = Cast<UInputAction>(Action);
 	UWorld* World = PC ? PC->GetWorld() : nullptr;
-	const APlayerState* PS = PC ? PC->PlayerState : nullptr;
+	const APlayerState* PS = PC ? PC->PlayerState.Get() : nullptr;
 	UCadenceInputSubsystem* Buffer = World ? World->GetSubsystem<UCadenceInputSubsystem>() : nullptr;
 	if (GCadenceInputApplyLateInput == 0 || InputAction == nullptr || PS == nullptr || Buffer == nullptr)
 	{

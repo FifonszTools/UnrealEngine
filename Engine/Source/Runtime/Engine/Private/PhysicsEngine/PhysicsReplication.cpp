@@ -1949,7 +1949,7 @@ void FPhysicsReplicationAsync::UpdateAsyncTarget(const FPhysicsRepAsyncInputData
 		}
 
 		// A teleport is not continuous motion: the hard snap goes to the replicated destination, not to the state moved to the local frame
-		if (bTeleportFound && RigidsSolver != nullptr && Input.ReceivedServerFrame > Input.ServerFrame && !(Input.TargetState.Flags & ERigidBodyFlags::Sleeping))
+		if (bTeleportFound && Input.ReceivedServerFrame > Input.ServerFrame && !(Input.TargetState.Flags & ERigidBodyFlags::Sleeping))
 		{
 			const int32 FrameRatio = UE::NetworkPhysicsUtils::GetNetworkPhysicsFrameRatio();
 			MoveTargetStateAlongVelocities(Target->TargetState,

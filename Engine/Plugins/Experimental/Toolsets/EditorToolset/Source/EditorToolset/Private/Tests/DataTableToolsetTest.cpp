@@ -935,7 +935,7 @@ void FDataTableToolsetSpec::Define()
 	{
 		It(TEXT("AddRows adds one undo step, which removes the rows"), [this]()
 		{
-			UTransactor* Transactor = GEditor ? GEditor->Trans : nullptr;
+			UTransactor* Transactor = GEditor ? GEditor->Trans.Get() : nullptr;
 			if (!TestNotNull(TEXT("Transaction buffer"), Transactor))
 			{
 				return;
@@ -951,7 +951,7 @@ void FDataTableToolsetSpec::Define()
 
 		It(TEXT("RemoveRows adds one undo step, which restores the rows in their places"), [this]()
 		{
-			UTransactor* Transactor = GEditor ? GEditor->Trans : nullptr;
+			UTransactor* Transactor = GEditor ? GEditor->Trans.Get() : nullptr;
 			if (!TestNotNull(TEXT("Transaction buffer"), Transactor))
 			{
 				return;
@@ -968,7 +968,7 @@ void FDataTableToolsetSpec::Define()
 
 		It(TEXT("SetRows adds one undo step, which restores the old value"), [this]()
 		{
-			UTransactor* Transactor = GEditor ? GEditor->Trans : nullptr;
+			UTransactor* Transactor = GEditor ? GEditor->Trans.Get() : nullptr;
 			if (!TestNotNull(TEXT("Transaction buffer"), Transactor))
 			{
 				return;

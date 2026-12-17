@@ -54,7 +54,9 @@ namespace UE::Audio::Insights::QuerySubsystemPrivate
 	// Names the errors StartAnalysis reports through its async result
 	const TCHAR* GetStartAnalysisName()
 	{
-		return GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, StartAnalysis);
+		const TCHAR* const FunctionName = GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, StartAnalysis);
+
+		return FunctionName;
 	}
 
 	void RaiseUnknownDeviceError(const TCHAR* InFunctionName, const int64 InDeviceId)

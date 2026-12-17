@@ -69,7 +69,7 @@ bool FCadenceSplitScreenSpec::AddSecondLocalPlayer()
 	{
 		const UNetConnection* Parent = ServerConnectionOf(Fixture.ClientId);
 		const UNetDriver* ClientDriver = Fixture.ClientContext.World->GetNetDriver();
-		const UNetConnection* ClientServerConnection = ClientDriver ? ClientDriver->ServerConnection : nullptr;
+		const UNetConnection* ClientServerConnection = ClientDriver ? ClientDriver->ServerConnection.Get() : nullptr;
 		return Parent && Parent->Children.Num() == 1 && Parent->Children[0] && Parent->Children[0]->PlayerController
 			&& ClientServerConnection && ClientServerConnection->Children.Num() == 1;
 	}, MaxWaitTicks));
@@ -78,7 +78,7 @@ bool FCadenceSplitScreenSpec::AddSecondLocalPlayer()
 bool FCadenceSplitScreenSpec::RemoveSecondLocalPlayer()
 {
 	const UNetDriver* ClientDriver = Fixture.ClientContext.World->GetNetDriver();
-	UNetConnection* ServerConnection = ClientDriver ? ClientDriver->ServerConnection : nullptr;
+	UNetConnection* ServerConnection = ClientDriver ? ClientDriver->ServerConnection.Get() : nullptr;
 	if (ServerConnection == nullptr || ServerConnection->Children.Num() != 1)
 	{
 		AddError(TEXT("The client's connection has no splitscreen child to remove"));

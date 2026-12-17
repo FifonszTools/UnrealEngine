@@ -108,7 +108,7 @@ TArray<double> FSLoPSTrendAnalyzer::ComputeGroupMedians(TConstArrayView<double> 
 	for (int32 GroupIndex = 0; GroupIndex < Gamma; ++GroupIndex)
 	{
 		const int32 Begin = static_cast<int32>(static_cast<int64>(GroupIndex) * Num / Gamma);
-		const int32 End = static_cast<int32>(static_cast<int64>(GroupIndex + 1) * Num / Gamma);
+		const int32 End = static_cast<int32>((static_cast<int64>(GroupIndex) + 1) * Num / Gamma);
 
 		Group.Reset();
 		Group.Append(OWDs.GetData() + Begin, End - Begin);
