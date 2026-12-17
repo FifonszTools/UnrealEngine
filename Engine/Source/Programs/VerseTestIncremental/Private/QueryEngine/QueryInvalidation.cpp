@@ -4,10 +4,10 @@
 #include "QueryEngine/QueryInvalidation.h"
 
 #include "QueryEngine/QueryHandle.h"
-#include "QueryEngine/QueryHandleIdentity.h"
+#include "QueryEngine/QueryHandleTable.h"
+#include "QueryEngine/QueryRecordTable.h"
 #include "QueryEngine/QueryRegistry.h"
 #include "QueryEngine/QuerySession.h"
-#include "QueryEngine/QuerySessionImpl.h"
 
 #include "Containers/Array.h"
 #include "Containers/Set.h"
@@ -19,27 +19,36 @@ static TAutoConsoleVariable<bool> CVarPedanticInvalidation(
 	true,
 	TEXT("At the start of a build, also work out the state of each query from every query and the handles its result says it opened, and assert that the stale check leaves each in that state."));
 
-// Calls Visit with the identity of each slot the query produced: its handles, and the metadata of each.
+// Calls Visit with the index of each slot the query produced: its handles, and the metadata of each.
 template <typename TVisit>
 static void ForEachProducedSlot(const FExecutionRecord& Record, TVisit&& Visit)
 {
-	for (const FQueryHash& Identity : Record.CreatedHandles)
+	for (const FHandleIndex Index : Record.CreatedHandles)
 	{
-		Visit(Identity);
-		Visit(MakeMetadataIdentity(Identity));
+		Visit(Index);
+		Visit(FHandleTable::GetMetadataIndex(Index));
 	}
 }
 
-static void ClearHandles(const FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& Handles)
+// The same, with the entry of each slot
+template <typename THandleTable, typename TVisit>
+static void ForEachProducedEntry(const FExecutionRecord& Record, THandleTable& Handles, TVisit&& Visit)
 {
-	ForEachProducedSlot(Record, [&Handles](const FQueryHash& Identity)
+	ForEachProducedSlot(Record, [&Handles, &Visit](FHandleIndex Index)
 	{
-		FHandleEntry& Handle = Handles.FindChecked(Identity);
+		Visit(Handles[Index]);
+	});
+}
+
+static void ClearHandles(const FExecutionRecord& Record, FHandleTable& Handles)
+{
+	ForEachProducedEntry(Record, Handles, [](FHandleEntry& Handle)
+	{
 		check(Handle.Object == nullptr);
 		Handle.State = EDataItemState::Pending;
 		Handle.bDemanded = false;
 		Handle.ContentHash = FQueryHash();
-		Handle.ForwardedTo = FQueryHash();
+		Handle.ForwardedTo = FHandleIndex();
 	});
 }
 
@@ -58,12 +67,11 @@ static bool AreOpenedSchemasCurrent(const FExecutionRecord& Record, const TMap<F
 }
 
 // True if every typed value the query produced was saved with the schema hash its type has now.
-static bool AreProducedSchemasCurrent(const FExecutionRecord& Record, const TMap<FQueryHash, FHandleEntry>& Handles)
+static bool AreProducedSchemasCurrent(const FExecutionRecord& Record, const FHandleTable& Handles)
 {
 	bool bCurrent = true;
-	ForEachProducedSlot(Record, [&Handles, &bCurrent](const FQueryHash& Identity)
+	ForEachProducedEntry(Record, Handles, [&bCurrent](const FHandleEntry& Handle)
 	{
-		const FHandleEntry& Handle = Handles.FindChecked(Identity);
 		if (Handle.Type != nullptr && !Handle.ContentHash.IsZero() && Handle.SchemaHash != Handle.Type->GetSchemaHash())
 		{
 			bCurrent = false;
@@ -73,10 +81,9 @@ static bool AreProducedSchemasCurrent(const FExecutionRecord& Record, const TMap
 }
 
 // True if the query's registration has the ReuseResult the result was stamped with.
-static bool IsReuseResultCurrent(const FExecutionRecord& Record, const TMap<FQueryHash, TUniquePtr<FQueryRegistration>>& Registrations)
+static bool IsReuseResultCurrent(const FExecutionRecord& Record)
 {
-	const TUniquePtr<FQueryRegistration>* Registration = Registrations.Find(Record.Request.BaseIdentity);
-	return Registration != nullptr && (*Registration)->GetReuseResult() == Record.Result.ReuseResult;
+	return Record.Registration->GetReuseResult() == Record.Result.ReuseResult;
 }
 
 // Ness type name to its schema hash now
@@ -91,14 +98,14 @@ static TMap<FString, FQueryHash> GetSchemaHashes(const TMap<FString, const FData
 }
 
 // True if the completed query's result was made with a ReuseResult or a schema hash that is not the one now
-static bool IsResultOutOfDate(const FExecutionRecord& Record, const TMap<FQueryHash, FHandleEntry>& Handles, const TMap<FString, FQueryHash>& SchemaHashes, const TMap<FQueryHash, TUniquePtr<FQueryRegistration>>& Registrations)
+static bool IsResultOutOfDate(const FExecutionRecord& Record, const FHandleTable& Handles, const TMap<FString, FQueryHash>& SchemaHashes)
 {
-	return !IsReuseResultCurrent(Record, Registrations)
+	return !IsReuseResultCurrent(Record)
 		|| !AreOpenedSchemasCurrent(Record, SchemaHashes)
 		|| !AreProducedSchemasCurrent(Record, Handles);
 }
 
-void LinkOpenedHandles(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& Handles)
+void LinkOpenedHandles(FExecutionRecord& Record, FHandleTable& Handles)
 {
 	check(Record.OpenerLinks.IsEmpty());
 
@@ -106,7 +113,7 @@ void LinkOpenedHandles(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>&
 	Record.OpenerLinks.SetNum(OpenedHandles.Num());
 	for (int32 Index = 0; Index < OpenedHandles.Num(); ++Index)
 	{
-		FHandleEntry& Handle = Handles.FindChecked(OpenedHandles[Index].Identity);
+		FHandleEntry& Handle = Handles[OpenedHandles[Index].Handle];
 
 		FOpenerLink& Link = Record.OpenerLinks[Index];
 		Link.Opener = &Record;
@@ -119,7 +126,7 @@ void LinkOpenedHandles(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>&
 	}
 }
 
-void DropQueryResult(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& Handles)
+void DropQueryResult(FExecutionRecord& Record, FHandleTable& Handles)
 {
 	for (int32 Index = 0; Index < Record.OpenerLinks.Num(); ++Index)
 	{
@@ -130,7 +137,7 @@ void DropQueryResult(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& H
 		}
 		else
 		{
-			Handles.FindChecked(Record.Result.OpenedHandles[Index].Identity).FirstOpener = Link.Next;
+			Handles[Record.Result.OpenedHandles[Index].Handle].FirstOpener = Link.Next;
 		}
 
 		if (Link.Next != nullptr)
@@ -145,26 +152,26 @@ void DropQueryResult(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& H
 
 // The state the stale check has to leave each query in, from every query and the handles its result says it opened.
 // Changes nothing.
-static TMap<const FExecutionRecord*, EQueryExecutionState> FindStatesFromEveryQuery(const TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, const TMap<FQueryHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FQueryHash, TUniquePtr<FQueryRegistration>>& Registrations, TConstArrayView<FQueryHash> ChangedExternalQueries)
+static TMap<const FExecutionRecord*, EQueryExecutionState> FindStatesFromEveryQuery(const FQueryRecordTable& ExecutionRecords, const FHandleTable& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, TConstArrayView<FQueryHash> ChangedExternalQueries)
 {
 	const TMap<FString, FQueryHash> SchemaHashes = GetSchemaHashes(SchemaTypes);
 	const TSet<FQueryHash> ChangedExternal(ChangedExternalQueries);
 
 	TMap<const FExecutionRecord*, EQueryExecutionState> States;
 
-	// Handle identity to the completed queries that opened it
-	TMap<FQueryHash, TArray<const FExecutionRecord*>> Openers;
+	// Handle to the completed queries that opened it
+	TMap<FHandleIndex, TArray<const FExecutionRecord*>> Openers;
 
 	TArray<const FExecutionRecord*> ToSpread;
 
-	for (const TPair<FQueryHash, TUniquePtr<FExecutionRecord>>& Pair : ExecutionRecords)
+	for (uint32 Value = 1; Value < ExecutionRecords.Num(); ++Value)
 	{
-		const FExecutionRecord& Record = *Pair.Value;
+		const FExecutionRecord& Record = ExecutionRecords[FQueryIndex{Value}];
 		EQueryExecutionState& State = States.Add(&Record, Record.State);
 
 		if (Record.State != EQueryExecutionState::Completed)
 		{
-			if (Record.State == EQueryExecutionState::Suspect && !IsReuseResultCurrent(Record, Registrations))
+			if (Record.State == EQueryExecutionState::Suspect && !IsReuseResultCurrent(Record))
 			{
 				State = EQueryExecutionState::Stale;
 			}
@@ -173,10 +180,10 @@ static TMap<const FExecutionRecord*, EQueryExecutionState> FindStatesFromEveryQu
 
 		for (const FOpenedHandle& Opened : Record.Result.OpenedHandles)
 		{
-			Openers.FindOrAdd(Opened.Identity).Add(&Record);
+			Openers.FindOrAdd(Opened.Handle).Add(&Record);
 		}
 
-		if (ChangedExternal.Contains(Record.Request.Identity) || IsResultOutOfDate(Record, Handles, SchemaHashes, Registrations))
+		if (ChangedExternal.Contains(Record.Request.Identity) || IsResultOutOfDate(Record, Handles, SchemaHashes))
 		{
 			State = EQueryExecutionState::Stale;
 			ToSpread.Add(&Record);
@@ -185,9 +192,9 @@ static TMap<const FExecutionRecord*, EQueryExecutionState> FindStatesFromEveryQu
 
 	while (!ToSpread.IsEmpty())
 	{
-		ForEachProducedSlot(*ToSpread.Pop(), [&Openers, &States, &ToSpread](const FQueryHash& Identity)
+		ForEachProducedSlot(*ToSpread.Pop(), [&Openers, &States, &ToSpread](FHandleIndex Index)
 		{
-			const TArray<const FExecutionRecord*>* HandleOpeners = Openers.Find(Identity);
+			const TArray<const FExecutionRecord*>* HandleOpeners = Openers.Find(Index);
 			if (HandleOpeners == nullptr)
 			{
 				return;
@@ -207,14 +214,14 @@ static TMap<const FExecutionRecord*, EQueryExecutionState> FindStatesFromEveryQu
 	return States;
 }
 
-void InvalidateQueries(TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, TMap<FQueryHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FQueryHash, TUniquePtr<FQueryRegistration>>& Registrations, TConstArrayView<FQueryHash> ChangedExternalQueries, bool bCheckEveryQuery)
+void InvalidateQueries(FQueryRecordTable& ExecutionRecords, FHandleTable& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, TConstArrayView<FQueryHash> ChangedExternalQueries, bool bCheckEveryQuery)
 {
 	const bool bPedantic = CVarPedanticInvalidation.GetValueOnAnyThread();
 
 	TMap<const FExecutionRecord*, EQueryExecutionState> ExpectedStates;
 	if (bPedantic)
 	{
-		ExpectedStates = FindStatesFromEveryQuery(ExecutionRecords, Handles, SchemaTypes, Registrations, ChangedExternalQueries);
+		ExpectedStates = FindStatesFromEveryQuery(ExecutionRecords, Handles, SchemaTypes, ChangedExternalQueries);
 	}
 
 	// Invalidated queries whose openers are still to be marked
@@ -223,11 +230,11 @@ void InvalidateQueries(TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& Execution
 	for (const FQueryHash& Identity : ChangedExternalQueries)
 	{
 		// A query left stale or suspect by an earlier build is already cleared, and so is everything that opened it.
-		const TUniquePtr<FExecutionRecord>* Record = ExecutionRecords.Find(Identity);
-		if (Record != nullptr && (*Record)->State == EQueryExecutionState::Completed)
+		const FQueryIndex QueryIndex = ExecutionRecords.Find(Identity);
+		if (QueryIndex.IsValid() && ExecutionRecords[QueryIndex].State == EQueryExecutionState::Completed)
 		{
-			(*Record)->State = EQueryExecutionState::Stale;
-			ToSpread.Add(Record->Get());
+			ExecutionRecords[QueryIndex].State = EQueryExecutionState::Stale;
+			ToSpread.Add(&ExecutionRecords[QueryIndex]);
 		}
 	}
 
@@ -235,19 +242,19 @@ void InvalidateQueries(TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& Execution
 	{
 		const TMap<FString, FQueryHash> SchemaHashes = GetSchemaHashes(SchemaTypes);
 
-		for (const TPair<FQueryHash, TUniquePtr<FExecutionRecord>>& Pair : ExecutionRecords)
+		for (uint32 Value = 1; Value < ExecutionRecords.Num(); ++Value)
 		{
-			FExecutionRecord& Record = *Pair.Value;
+			FExecutionRecord& Record = ExecutionRecords[FQueryIndex{Value}];
 
 			if (Record.State == EQueryExecutionState::Completed)
 			{
-				if (IsResultOutOfDate(Record, Handles, SchemaHashes, Registrations))
+				if (IsResultOutOfDate(Record, Handles, SchemaHashes))
 				{
 					Record.State = EQueryExecutionState::Stale;
 					ToSpread.Add(&Record);
 				}
 			}
-			else if (Record.State == EQueryExecutionState::Suspect && !IsReuseResultCurrent(Record, Registrations))
+			else if (Record.State == EQueryExecutionState::Suspect && !IsReuseResultCurrent(Record))
 			{
 				// A suspect one kept its result, which must not be reused either.
 				Record.State = EQueryExecutionState::Stale;
@@ -260,9 +267,9 @@ void InvalidateQueries(TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& Execution
 	{
 		FExecutionRecord& Record = *ToSpread.Pop();
 
-		ForEachProducedSlot(Record, [&Handles, &ToSpread](const FQueryHash& Identity)
+		ForEachProducedEntry(Record, Handles, [&ToSpread](const FHandleEntry& Handle)
 		{
-			for (const FOpenerLink* Link = Handles.FindChecked(Identity).FirstOpener; Link != nullptr; Link = Link->Next)
+			for (const FOpenerLink* Link = Handle.FirstOpener; Link != nullptr; Link = Link->Next)
 			{
 				if (Link->Opener->State == EQueryExecutionState::Completed)
 				{

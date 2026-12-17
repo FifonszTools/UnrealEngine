@@ -37,12 +37,12 @@ IQuerySession& FQueryContext::GetSession()
 	return Session;
 }
 
-void FQueryContext::NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object)
+void FQueryContext::NotifyHandleOpened(const FQueryHash& Identity, FHandleIndex Handle, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object)
 {
 	const int32* Index = OpenedHandleIndices.Find(Identity);
 	if (Index == nullptr)
 	{
-		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{Identity, ContentHash}));
+		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{Handle, ContentHash}));
 		OpenedValues.AddDefaulted();
 	}
 	FOpenedHandle* Opened = &OpenedHandles[*Index];
@@ -81,6 +81,7 @@ bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItem
 	}
 
 	OutRead.State = EDataItemState::Finalized;
+	OutRead.Handle = Opened.Handle;
 	OutRead.ContentHash = Opened.ContentHash;
 	OutRead.Object = ReaderType != nullptr ? Value.Object : nullptr;
 	return true;
@@ -134,12 +135,12 @@ void FQueryContext::CheckProducesHandle(const FQueryHash& Identity) const
 	checkf(Session.GetDataItemProducingQuery(Identity) == QueryIdentity, TEXT("Handle %s was finalized or forwarded by a query that does not produce it."), *LexToString(Identity));
 }
 
-void FQueryContext::Suspend(const TQueryHandleUntyped& WaitingOnHandle)
+void FQueryContext::Suspend(const TQueryHandleUntyped& Handle, FHandleIndex HandleIndex)
 {
-	check(!WaitingOnHandle.Identity.IsZero());
+	check(HandleIndex.IsValid());
 
-	checkf(Session.GetDataItemProducingQuery(WaitingOnHandle.Identity) != QueryIdentity, TEXT("A query read handle %s, which it produces and has not finalized."), *LexToString(WaitingOnHandle.Identity));
+	checkf(Session.GetDataItemProducingQuery(Handle.Identity) != QueryIdentity, TEXT("A query read handle %s, which it produces and has not finalized."), *LexToString(Handle.Identity));
 
-	WaitingOnIdentity = WaitingOnHandle.Identity;
+	WaitingOnHandle = HandleIndex;
 	FFiber::Suspend();
 }

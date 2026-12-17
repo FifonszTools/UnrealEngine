@@ -60,6 +60,7 @@
 #include "HAL/Event.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMemory.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformOutputDevices.h"
 #include "HAL/UnrealMemory.h"
@@ -307,6 +308,14 @@ public:
 		else if (Command == TEXT("desugar"))
 		{
 			Desugar();
+		}
+		else if (Command == TEXT("glitchtime"))
+		{
+			GlitchTime(Arguments.TrimQuotes());
+		}
+		else if (Command == TEXT("memory"))
+		{
+			PrintMemory();
 		}
 		else if (Command == TEXT("sema"))
 		{
@@ -630,6 +639,94 @@ private:
 		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath);
 		QuerySession.Execute(ProjectHandle);
 		PrintDesugaredProject(*ProjectHandle.Get(), MakeBuildSettings().UploadedAtFNVersion);
+	}
+
+	// The glitches of every snippet of the package, or of every package: what a build has to analyze, and nothing printed
+	// of it. Timed, for measuring the queries.
+	void GlitchTime(const FString& PackageName)
+	{
+		if (ProjectFilePath.IsEmpty())
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "No project is open. Use `open <project>` first.");
+			return;
+		}
+
+		const FQueryCounters QueriesBefore = StartCountingQueries();
+		BeginQuerySession();
+		const double Start = FPlatformTime::Seconds();
+		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath);
+
+		TArray<TQueryHandle<FDesugaredPackage>> Packages;
+		for (const TQueryHandle<FCompilationUnit>& Unit : ProjectHandle.Get()->CompilationUnits)
+		{
+			for (const FCompilationUnitPackage& UnitPackage : Unit.Get()->Packages)
+			{
+				Packages.Add(UnitPackage.Package);
+			}
+		}
+
+		const uLang::CUTF8String Name = ToUtf8String(PackageName);
+		for (const TQueryHandle<FDesugaredPackage>& Package : Packages)
+		{
+			if (!PackageName.IsEmpty() && Name != GetPackageName(Package))
+			{
+				continue;
+			}
+
+			const double PackageStart = FPlatformTime::Seconds();
+			const FQueryCounters PackageBefore = QuerySession.GetQueryCounters();
+			int32 NumSnippets = 0;
+			int32 NumGlitches = QuerySession.RequestQuery(&PackageGlitchesQuery, ProjectHandle, Package).Get()->Glitches.Num();
+			CountModuleGlitches(ProjectHandle, Package, Package.Get()->Settings.Get()->Settings._VersePath, Package.Get()->RootModule, NumSnippets, NumGlitches);
+			UE_LOGF(LogVerseTestIncremental, Display, "  %.3f s  %s: %d snippets, %d glitches", FPlatformTime::Seconds() - PackageStart, GetPackageName(Package), NumSnippets, NumGlitches);
+			PrintQueryCounters(QuerySession.GetQueryCounters() - PackageBefore);
+		}
+
+		UE_LOGF(LogVerseTestIncremental, Display, "  %.3f s  total", FPlatformTime::Seconds() - Start);
+		PrintQueryCounters(QuerySession.GetQueryCounters() - QueriesBefore);
+		PrintMemory();
+	}
+
+	void CountModuleGlitches(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredModule>& ModuleHandle, int32& NumSnippets, int32& NumGlitches)
+	{
+		const TQueryHandle<FModuleParts> PartsHandle = QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, GetRootRole(*PackageHandle.Get()), Path);
+		const bool bHasPart = PartsHandle.Get()->Parts.ContainsByPredicate([&PackageHandle, &ModuleHandle](const FModulePart& Part) { return Part.Package == PackageHandle && Part.Module == ModuleHandle; });
+		if (!bHasPart)
+		{
+			return;
+		}
+
+		const FDesugaredModule* Module = ModuleHandle.Get();
+		for (const TQueryHandle<FDesugaredSnippet>& SnippetHandle : Module->Snippets)
+		{
+			const TQueryHandle<FScope> ScopeHandle = RequestSnippetScope(ProjectHandle, PackageHandle, Path, SnippetHandle);
+			const TQueryHandle<FSnippetGlitches> GlitchesHandle = QuerySession.RequestQuery(&SnippetGlitchesQuery, ProjectHandle, SnippetHandle, TLazyQueryHandle<FScope>(ScopeHandle));
+			NumGlitches += GlitchesHandle.Get()->Glitches.Num();
+			++NumSnippets;
+		}
+
+		for (const TQueryHandle<FDesugaredModule>& Submodule : Module->Submodules)
+		{
+			CountModuleGlitches(ProjectHandle, PackageHandle, uLang::CUTF8String("%s/%s", Path.AsCString(), Submodule.Get()->Name.AsCString()), Submodule, NumSnippets, NumGlitches);
+		}
+	}
+
+	// What the session holds, next to what the process uses
+	void PrintMemory() const
+	{
+		const FQueryMemoryStats Stats = QuerySession.GetMemoryStats();
+		const FPlatformMemoryStats Process = FPlatformMemory::GetStats();
+		const double Megabyte = 1024.0 * 1024.0;
+
+		UE_LOGF(LogVerseTestIncremental, Display, "  Memory: %.0f MB used by the process, %.0f MB at its peak", Process.UsedPhysical / Megabyte, Process.PeakUsedPhysical / Megabyte);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu contents", Stats.ContentBytes / Megabyte, Stats.NumContents);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu handle entries", Stats.HandleBytes / Megabyte, Stats.NumHandles);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu execution records, without their lists", Stats.RecordBytes / Megabyte, Stats.NumRecords);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    their arguments", Stats.RecordArgumentBytes / Megabyte);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the handles they opened", Stats.RecordOpenedBytes / Megabyte);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the types they read handles as", Stats.RecordSchemaBytes / Megabyte);
+		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the handles they made", Stats.RecordCreatedBytes / Megabyte);
+		UE_LOGF(LogVerseTestIncremental, Display, "    not counted: %llu values loaded from their content", Stats.NumLiveObjects);
 	}
 
 	// Semantic analysis through the queries, of one package: what each snippet declares, the type of each data definition
@@ -6030,6 +6127,10 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  files          List the packages and source files of the last build.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  stats          Show one line per build so far: result and file reads.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  queries        Show one line per query: the counts of the last `Queries:` line, by query.");
+		UE_LOGF(LogVerseTestIncremental, Display, "  glitchtime [package]");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 Ask the queries for the glitches of every snippet of the package, or of every package,");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 and print the time and the query counts of each, then `memory`. For measuring.");
+		UE_LOGF(LogVerseTestIncremental, Display, "  memory         Show what the query session holds: contents, handle entries and execution records.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  help           Show this list.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  exit           End the session.");
 	}

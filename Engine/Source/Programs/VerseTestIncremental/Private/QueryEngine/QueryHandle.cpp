@@ -122,18 +122,18 @@ static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool 
 			GCurrentQuerySession->Execute(Handle);
 			continue;
 		}
-		GCurrentQueryContext->Suspend(Handle);
+		GCurrentQueryContext->Suspend(Handle, Read.Handle);
 	}
 
 	if (GCurrentQueryContext != nullptr)
 	{
 		// Every handle in the chain is a dependency: a change to any of them changes what was read.
-		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
+		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, Read.Handle, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 		if (Read.bForwarded)
 		{
-			for (FQueryHash Link = GCurrentQuerySession->GetDataItemForward(Handle.Identity); !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
+			for (FHandleIndex Link = GCurrentQuerySession->GetDataItemForward(Read.Handle); Link.IsValid(); Link = GCurrentQuerySession->GetDataItemForward(Link))
 			{
-				GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
+				GCurrentQueryContext->NotifyHandleOpened(GCurrentQuerySession->GetDataItemIdentity(Link), Link, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 			}
 		}
 	}

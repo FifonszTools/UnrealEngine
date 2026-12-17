@@ -163,8 +163,9 @@ public:
 	 * The query read the handle, which is finalized. ReaderType is the type it read the value as, null if it did not read a typed value.
 	 * bReadsContent is false if it only asked whether the handle is empty: it then depends on that alone.
 	 * ContentHash is the handle's, zero if it is empty. Object is the value as ReaderType, null if there is none.
+	 * Handle is where the session has the handle, see FDataItemRead.
 	 */
-	virtual void NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) = 0;
+	virtual void NotifyHandleOpened(const FQueryHash& Identity, FHandleIndex Handle, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) = 0;
 
 	/**
 	 * What the handle gave when the query made this same read of it before: of its content or of its emptiness, as this type.
@@ -178,7 +179,8 @@ public:
 	virtual void FinalizeHandleEmpty(const FQueryHash& Identity) = 0;
 	virtual void FinalizeHandleForward(const FQueryHash& Identity, const FQueryHash& Target) = 0;
 
-	virtual void Suspend(const TQueryHandleUntyped& WaitingOnHandle) = 0;
+	// HandleIndex is where the session has the handle, see FDataItemRead
+	virtual void Suspend(const TQueryHandleUntyped& Handle, FHandleIndex HandleIndex) = 0;
 
 protected:
 	virtual const void* GetQueryData(const FDataItemType* Type) = 0;

@@ -20,7 +20,7 @@ public:
 
 	virtual IQuerySession& GetSession() override;
 
-	virtual void NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) override;
+	virtual void NotifyHandleOpened(const FQueryHash& Identity, FHandleIndex Handle, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) override;
 	virtual bool FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) override;
 
 	virtual void FinalizeHandle(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
@@ -28,7 +28,7 @@ public:
 	virtual void FinalizeHandleEmpty(const FQueryHash& Identity) override;
 	virtual void FinalizeHandleForward(const FQueryHash& Identity, const FQueryHash& Target) override;
 
-	virtual void Suspend(const TQueryHandleUntyped& WaitingOnHandle) override;
+	virtual void Suspend(const TQueryHandleUntyped& Handle, FHandleIndex HandleIndex) override;
 
 	// Handles the query read, each once, in the order it first read them
 	TArray<FOpenedHandle> OpenedHandles;
@@ -52,8 +52,8 @@ public:
 	// Types the query read handles as, each once
 	TArray<const FDataItemType*> OpenedTypes;
 
-	// Handle the query suspended on, zero if none
-	FQueryHash WaitingOnIdentity;
+	// Handle the query suspended on, not valid if none
+	FHandleIndex WaitingOnHandle;
 
 	// Handles the query made, in order. The first is its output.
 	TArray<FQueryHash> CreatedHandles;

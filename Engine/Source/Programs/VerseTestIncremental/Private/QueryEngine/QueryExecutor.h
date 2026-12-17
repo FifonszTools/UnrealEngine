@@ -4,7 +4,8 @@
 #pragma once
 
 #include "QueryEngine/Fiber.h"
-#include "QueryEngine/QueryHash.h"
+#include "QueryEngine/QueryHandleIndex.h"
+#include "QueryEngine/QueryIndex.h"
 #include "QueryEngine/QueryList.h"
 #include "QueryEngine/QuerySession.h"
 
@@ -20,7 +21,7 @@ class FQueryRegistration;
 // What a turn of a query's fiber came back with
 struct FQueryRunOutcome
 {
-	FQueryHash QueryIdentity;
+	FQueryIndex Query;
 
 	// False if the query suspended on a handle
 	bool bFinished = false;
@@ -48,12 +49,12 @@ public:
 	FQueryExecutor(const FQueryExecutor&) = delete;
 	FQueryExecutor& operator=(const FQueryExecutor&) = delete;
 
-	// Makes the execution of the query, ready for its first turn. Request must live until the query finishes.
-	void Start(const FQueryRequest& Request, const FQueryRegistration& Registration);
+	// Makes the execution of the record's query, ready for its first turn
+	void Start(const FExecutionRecord& Record, const FQueryRegistration& Registration);
 
 	// The handle was finalized or forwarded. The queries that wait on it are ready for a turn, unless it was forwarded
 	// to a handle that is pending, which they then wait on.
-	void NotifyHandleBound(const FQueryHash& Identity);
+	void NotifyHandleBound(FHandleIndex Handle);
 
 	bool HasReadyQuery() const { return !Ready.IsEmpty(); }
 
@@ -64,20 +65,20 @@ public:
 
 private:
 	// The handle at the end of the forwards from the given one
-	FQueryHash ResolveForwards(const FQueryHash& Identity) const;
+	FHandleIndex ResolveForwards(FHandleIndex Handle) const;
 
 	IQuerySession& Session;
 
 	// Before the executions that run on its fibers, so that it outlives them
 	FFiberPool FiberPool;
 
-	// By query identity: each query that started and has not finished
-	TMap<FQueryHash, TUniquePtr<FExecutingQuery>> Executions;
+	// Each query that started and has not finished
+	TArray<TUniquePtr<FExecutingQuery>> Executions;
 
 	TQueryList<FExecutingQuery> Ready;
 
-	// By the identity of a pending handle that no forward leaves: the queries suspended until it is bound
-	TMap<FQueryHash, TQueryList<FExecutingQuery>> Waiting;
+	// By a pending handle that no forward leaves: the queries suspended until it is bound
+	TMap<FHandleIndex, TQueryList<FExecutingQuery>> Waiting;
 
 	// Number of executions in the lists of Waiting
 	int32 NumWaiting = 0;

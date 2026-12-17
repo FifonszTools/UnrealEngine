@@ -4,6 +4,7 @@
 #pragma once
 
 #include "QueryEngine/QueryArguments.h"
+#include "QueryEngine/QueryCounters.h"
 #include "QueryEngine/QueryHash.h"
 
 #include "Containers/Array.h"
@@ -95,6 +96,9 @@ public:
 	const UPTRINT Function;
 
 	FQueryInvoker* const Invoke;
+
+	// Of the executions and requests of this query, since the session was created
+	FQueryCounters Counters;
 
 private:
 	// The Ness names of the output and input types, in order. The output counts as the handle that reads it.

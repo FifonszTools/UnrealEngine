@@ -5,6 +5,8 @@
 
 #include "QueryEngine/QueryArguments.h"
 #include "QueryEngine/QueryHandle.h"
+#include "QueryEngine/QueryHandleIndex.h"
+#include "QueryEngine/QueryIndex.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -49,6 +51,9 @@ struct FDataItemRead
 	// The handle is forwarded, see IQuerySession::GetDataItemForward
 	bool bForwarded = false;
 
+	// The handle that was asked for, not the one at the end of the forwards
+	FHandleIndex Handle;
+
 	// Zero if the handle is not finalized, or has no value
 	FQueryHash ContentHash;
 
@@ -66,7 +71,7 @@ struct FQueryRequest
 
 struct FOpenedHandle
 {
-	FQueryHash Identity;
+	FHandleIndex Handle;
 	FQueryHash ContentHash;
 	bool bDependsOnEmptiness = false; // The query asked whether ContentHash is zero
 	bool bDependsOnContent = false; // The query read the value, or ContentHash itself
@@ -82,9 +87,9 @@ struct FOpenedSchema
 struct FQueryResult
 {
 	TArray<FQueryHash> HandleContentHashes; // Of each of FExecutionRecord::CreatedHandles. Zero for a forwarded one.
-	TArray<FQueryHash> HandleForwards; // Handle each was forwarded to. Zero if it was finalized.
+	TArray<FHandleIndex> HandleForwards; // Handle each was forwarded to. Not valid if it was finalized.
 	TArray<FQueryHash> MetadataContentHashes; // As HandleContentHashes, of the metadata of each handle. Zero for none.
-	TArray<FQueryHash> MetadataForwards; // As HandleForwards, of the metadata of each handle
+	TArray<FHandleIndex> MetadataForwards; // As HandleForwards, of the metadata of each handle
 	TArray<FOpenedHandle> OpenedHandles;
 	TArray<FOpenedSchema> OpenedSchemas;
 	FQueryHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
@@ -105,13 +110,25 @@ struct FOpenerLink
 
 struct FExecutionRecord
 {
+	// Where the record is in the table of its session
+	FQueryIndex Index;
+
 	EQueryExecutionState State = EQueryExecutionState::Requested;
+
+	// Of the query's function
+	FQueryRegistration* Registration = nullptr;
+
+	// The handle the query's output is read from
+	FHandleIndex OutputHandle;
+
+	// What FQueryRequest::InputHandleDependencies had, which is emptied
+	TArray<FHandleIndex> InputHandles;
 
 	FQueryRequest Request;
 	FQueryResult Result;
 
 	// Handles the last run made, its output first. Kept when the result is not.
-	TArray<FQueryHash> CreatedHandles;
+	TArray<FHandleIndex> CreatedHandles;
 
 	// One for each of Result.OpenedHandles, in order. Not resized while linked: the links point into it.
 	TArray<FOpenerLink> OpenerLinks;
@@ -141,24 +158,6 @@ struct FExternalQuery
 	FMemoryView Arguments;
 };
 
-struct FQueryCounters
-{
-	uint64 NumRun = 0;
-	uint64 NumRevalidated = 0;
-	uint64 NumReusedFinished = 0;
-	uint64 NumReusedInProgress = 0;
-
-	FQueryCounters operator+(const FQueryCounters& Other) const
-	{
-		return FQueryCounters{NumRun + Other.NumRun, NumRevalidated + Other.NumRevalidated, NumReusedFinished + Other.NumReusedFinished, NumReusedInProgress + Other.NumReusedInProgress};
-	}
-
-	FQueryCounters operator-(const FQueryCounters& Other) const
-	{
-		return FQueryCounters{NumRun - Other.NumRun, NumRevalidated - Other.NumRevalidated, NumReusedFinished - Other.NumReusedFinished, NumReusedInProgress - Other.NumReusedInProgress};
-	}
-};
-
 // The counters of one registered query
 struct FNamedQueryCounters
 {
@@ -183,8 +182,10 @@ public:
 		static_assert(std::is_base_of_v<FOutputHandleUntyped, std::decay_t<TOutput>>, "A query's parameter after the context must be its output handle.");
 		static_assert(sizeof...(TArgs) == sizeof...(TInputs), "Pass one argument per input parameter of the query.");
 
+		FQueryRegistration& Registration = FindQueryRegistrationByAddress(reinterpret_cast<UPTRINT>(Function));
+
 		FQueryRequest Query;
-		Query.BaseIdentity = FindQueryRegistration(Function).BaseIdentity;
+		Query.BaseIdentity = Registration.BaseIdentity;
 
 		FQueryArgumentWriter Writer(Query.Arguments);
 		(PackArgument<std::decay_t<TInputs>>(Query, Writer, Forward<TArgs>(Args)), ...);
@@ -195,25 +196,7 @@ public:
 		Query.Identity = IdentityBuilder.Finalize();
 
 		std::decay_t<TOutput> OutHandle;
-		OutHandle.Identity = MakeQueryOutputIdentity(Query.Identity);
-
-		switch (GetQueryExecutionState(Query.Identity))
-		{
-		case EQueryExecutionState::NotRequested:
-			AddQuery(MoveTemp(Query));
-			break;
-		case EQueryExecutionState::Stale:
-		case EQueryExecutionState::Suspect:
-			break;
-		case EQueryExecutionState::Requested:
-		case EQueryExecutionState::Queued:
-		case EQueryExecutionState::Checking:
-		case EQueryExecutionState::Executing:
-		case EQueryExecutionState::Completed:
-			CountReusedRequest(Query.Identity);
-			break;
-		}
-
+		OutHandle.Identity = FindOrAddQuery(Registration, MoveTemp(Query));
 		return ToReadHandle(OutHandle);
 	}
 
@@ -261,16 +244,13 @@ public:
 
 	virtual IQueryFileSystem& GetFileSystem() = 0;
 
-	virtual EQueryExecutionState GetQueryExecutionState(const FQueryHash& QueryIdentity) = 0;
-
 	/** Totals since the session was created. */
 	virtual FQueryCounters GetQueryCounters() const = 0;
 
 	/** The same for each query that was requested, in order of name. */
 	virtual TArray<FNamedQueryCounters> GetQueryCountersByName() const = 0;
 
-	/** A request found a query that was asked for before. */
-	virtual void CountReusedRequest(const FQueryHash& QueryIdentity) = 0;
+	virtual FQueryMemoryStats GetMemoryStats() const = 0;
 
 	/**
 	 * Makes a pending slot that the query fills in, and the one of its metadata.
@@ -293,19 +273,26 @@ public:
 	 */
 	virtual void ForwardDataItem(const FQueryHash& Identity, const FQueryHash& Target) = 0;
 
-	/** The slot this one was forwarded to, zero if it was not forwarded. */
-	virtual FQueryHash GetDataItemForward(const FQueryHash& Identity) = 0;
+	/** The slot this one was forwarded to, not valid if it was not forwarded. */
+	virtual FHandleIndex GetDataItemForward(FHandleIndex Handle) = 0;
+
+	virtual FQueryHash GetDataItemIdentity(FHandleIndex Handle) = 0;
 
 	/**
 	 * The slot is going to be read: the query that fills it in is queued, to run or to be checked, unless it is
 	 * already, and so is the one of each slot it is forwarded to, now or later. Waits for nothing.
 	 */
 	virtual void DemandDataItem(const FQueryHash& Identity) = 0;
+	virtual void DemandDataItem(FHandleIndex Handle) = 0;
 
 	virtual EDataItemState GetDataItemState(const FQueryHash& Identity) = 0;
+	virtual EDataItemState GetDataItemState(FHandleIndex Handle) = 0;
 
 	/** Identity of the query that fills the handle in. */
 	virtual FQueryHash GetDataItemProducingQuery(const FQueryHash& Identity) = 0;
+
+	/** The same, as where the session has the query's execution record. */
+	virtual FQueryIndex GetDataItemProducingQuery(FHandleIndex Handle) = 0;
 
 	/**
 	 * What a read of the slot needs, with one lookup of each slot in its forwarding chain.
@@ -324,15 +311,16 @@ protected:
 
 	/** The registration of the function from an earlier BeginSession, initialized again. Null if there is none. */
 	virtual FQueryRegistration* ReinitializeQueryRegistration(UPTRINT Function, const ANSICHAR* Name) = 0;
-	virtual const FQueryRegistration& FindQueryRegistrationByAddress(UPTRINT Function) = 0;
+	virtual FQueryRegistration& FindQueryRegistrationByAddress(UPTRINT Function) = 0;
 
-	/** Makes the execution record of the query, and creates the slot of its output. */
-	virtual void AddQuery(FQueryRequest&& Query) = 0;
+	/**
+	 * The query of a request, which is one of Registration. Makes its execution record and the slot of its output if it
+	 * has none. A request that finds a query asked for before, and not invalidated since, is counted.
+	 * Returns the identity of the handle its output is read from.
+	 */
+	virtual FQueryHash FindOrAddQuery(FQueryRegistration& Registration, FQueryRequest&& Query) = 0;
 
 private:
-	// Identity of the handle a query's output is read from
-	static FQueryHash MakeQueryOutputIdentity(const FQueryHash& QueryIdentity);
-
 	// Writes the argument of an input of type TInput, from where the caller has it
 	template <typename TInput, typename TArg>
 	static void PackArgument(FQueryRequest& Query, FQueryArgumentWriter& Writer, TArg&& Argument)

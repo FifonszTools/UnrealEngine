@@ -13,26 +13,30 @@
 
 struct FExecutingQuery
 {
-	FExecutingQuery(const FQueryRequest& InRequest, IQuerySession& Session, const FQueryRegistration& InRegistration, FFiberPool& FiberPool)
-		: Request(InRequest)
+	FExecutingQuery(const FExecutionRecord& InRecord, IQuerySession& Session, const FQueryRegistration& InRegistration, FFiberPool& FiberPool)
+		: Record(InRecord)
 		, Registration(InRegistration)
-		, Context(Session, InRequest.Identity, InRegistration)
+		, Context(Session, InRecord.Request.Identity, InRegistration)
 		, Fiber(FiberPool, [this]() { Run(); })
 	{
 	}
 
 	void Run()
 	{
+		const FQueryRequest& Request = Record.Request;
 		Registration.Invoke(Registration.Function, Context, MakeHandleIdentity(Request.Identity, 0), MakeMemoryView(Request.Arguments));
 	}
 
-	const FQueryRequest& Request;
+	const FExecutionRecord& Record;
 
 	const FQueryRegistration& Registration;
 
 	FQueryContext Context;
 
 	FFiber Fiber;
+
+	// Where it is in FQueryExecutor::Executions
+	int32 ExecutionIndex = INDEX_NONE;
 
 	// The one after it in the list it is in
 	FExecutingQuery* Next = nullptr;
@@ -45,44 +49,45 @@ FQueryExecutor::FQueryExecutor(IQuerySession& InSession)
 
 FQueryExecutor::~FQueryExecutor() = default;
 
-void FQueryExecutor::Start(const FQueryRequest& Request, const FQueryRegistration& Registration)
+void FQueryExecutor::Start(const FExecutionRecord& Record, const FQueryRegistration& Registration)
 {
-	check(!Executions.Contains(Request.Identity));
+	const int32 ExecutionIndex = Executions.Add(MakeUnique<FExecutingQuery>(Record, Session, Registration, FiberPool));
+	FExecutingQuery& Executing = *Executions[ExecutionIndex];
+	Executing.ExecutionIndex = ExecutionIndex;
 
-	const TUniquePtr<FExecutingQuery>& Executing = Executions.Add(Request.Identity, MakeUnique<FExecutingQuery>(Request, Session, Registration, FiberPool));
-	QueryTrace::Start(QueryTrace::GetExecutionId(Request.Identity), Registration.Name);
-	Ready.Add(*Executing);
+	QueryTrace::Start(QueryTrace::GetExecutionId(Record.Request.Identity), Registration.Name);
+	Ready.Add(Executing);
 }
 
-FQueryHash FQueryExecutor::ResolveForwards(const FQueryHash& Identity) const
+FHandleIndex FQueryExecutor::ResolveForwards(FHandleIndex Handle) const
 {
-	FQueryHash ResolvedHandleIdentity = Identity;
-	for (FQueryHash ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity); !ForwardedTo.IsZero(); ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity))
+	FHandleIndex Resolved = Handle;
+	for (FHandleIndex ForwardedTo = Session.GetDataItemForward(Resolved); ForwardedTo.IsValid(); ForwardedTo = Session.GetDataItemForward(Resolved))
 	{
-		ResolvedHandleIdentity = ForwardedTo;
+		Resolved = ForwardedTo;
 	}
-	return ResolvedHandleIdentity;
+	return Resolved;
 }
 
-void FQueryExecutor::NotifyHandleBound(const FQueryHash& Identity)
+void FQueryExecutor::NotifyHandleBound(FHandleIndex Handle)
 {
 	TQueryList<FExecutingQuery> Woken;
-	if (!Waiting.RemoveAndCopyValue(Identity, Woken))
+	if (!Waiting.RemoveAndCopyValue(Handle, Woken))
 	{
 		return;
 	}
 
-	const FQueryHash ResolvedHandleIdentity = ResolveForwards(Identity);
-	if (Session.GetDataItemState(ResolvedHandleIdentity) != EDataItemState::Finalized)
+	const FHandleIndex Resolved = ResolveForwards(Handle);
+	if (Session.GetDataItemState(Resolved) != EDataItemState::Finalized)
 	{
 		// Forwarded to a handle that is pending. Whoever asked for the handle asked for that one too, see IQuerySession::ForwardDataItem.
-		Waiting.FindOrAdd(ResolvedHandleIdentity).Append(MoveTemp(Woken));
+		Waiting.FindOrAdd(Resolved).Append(MoveTemp(Woken));
 		return;
 	}
 
 	for (const FExecutingQuery* Executing = Woken.Head; Executing != nullptr; Executing = Executing->Next)
 	{
-		QueryTrace::Wake(QueryTrace::GetExecutionId(Executing->Request.Identity));
+		QueryTrace::Wake(QueryTrace::GetExecutionId(Executing->Record.Request.Identity));
 		--NumWaiting;
 	}
 	Ready.Append(MoveTemp(Woken));
@@ -94,11 +99,11 @@ FQueryRunOutcome FQueryExecutor::RunNextQuery()
 	FQueryContext& Context = Executing.Context;
 
 	FQueryRunOutcome Outcome;
-	Outcome.QueryIdentity = Executing.Request.Identity;
+	Outcome.Query = Executing.Record.Index;
 
-	Context.WaitingOnIdentity = FQueryHash();
+	Context.WaitingOnHandle = FHandleIndex();
 
-	const uint64 TraceId = QueryTrace::GetExecutionId(Outcome.QueryIdentity);
+	const uint64 TraceId = QueryTrace::GetExecutionId(Executing.Record.Request.Identity);
 	QueryTrace::Resume(TraceId);
 	{
 		TGuardValue<IQueryContext*> CurrentContextGuard(GCurrentQueryContext, &Context);
@@ -113,28 +118,35 @@ FQueryRunOutcome FQueryExecutor::RunNextQuery()
 		Outcome.CreatedHandles = MoveTemp(Context.CreatedHandles);
 		Outcome.OpenedHandles = MoveTemp(Context.OpenedHandles);
 		Outcome.OpenedTypes = MoveTemp(Context.OpenedTypes);
-		Executions.Remove(Outcome.QueryIdentity);
+
+		// The last one takes its place
+		const int32 ExecutionIndex = Executing.ExecutionIndex;
+		Executions.RemoveAtSwap(ExecutionIndex);
+		if (ExecutionIndex < Executions.Num())
+		{
+			Executions[ExecutionIndex]->ExecutionIndex = ExecutionIndex;
+		}
 		return Outcome;
 	}
 
 	QueryTrace::Suspend(TraceId);
 
-	checkf(!Context.WaitingOnIdentity.IsZero(), TEXT("A query suspended without a handle to wait on."));
+	checkf(Context.WaitingOnHandle.IsValid(), TEXT("A query suspended without a handle to wait on."));
 
-	const FQueryHash ResolvedHandleIdentity = ResolveForwards(Context.WaitingOnIdentity);
-	if (Session.GetDataItemState(ResolvedHandleIdentity) == EDataItemState::Finalized)
+	const FHandleIndex Resolved = ResolveForwards(Context.WaitingOnHandle);
+	if (Session.GetDataItemState(Resolved) == EDataItemState::Finalized)
 	{
 		QueryTrace::Wake(TraceId);
 		Ready.Add(Executing);
 		return Outcome;
 	}
 
-	checkf(Session.GetDataItemProducingQuery(ResolvedHandleIdentity) != Outcome.QueryIdentity, TEXT("A query read handle %ls, which is forwarded to one it produces and has not finalized."), *LexToString(ResolvedHandleIdentity));
+	checkf(Session.GetDataItemProducingQuery(Resolved) != Outcome.Query, TEXT("A query read handle %ls, which is forwarded to one it produces and has not finalized."), *LexToString(Session.GetDataItemIdentity(Resolved)));
 
 	// Nothing else may have demanded the handle.
-	Session.DemandDataItem(ResolvedHandleIdentity);
+	Session.DemandDataItem(Resolved);
 
-	Waiting.FindOrAdd(ResolvedHandleIdentity).Add(Executing);
+	Waiting.FindOrAdd(Resolved).Add(Executing);
 	++NumWaiting;
 	return Outcome;
 }

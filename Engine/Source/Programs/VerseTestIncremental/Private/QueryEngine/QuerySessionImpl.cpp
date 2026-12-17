@@ -20,11 +20,6 @@ static TAutoConsoleVariable<bool> CVarPedanticContentHash(
 	true,
 	TEXT("When a typed data item is finalized, load its saved blob into a scratch value, save that again, and report an error if the hash differs from the content hash."));
 
-FQueryHash IQuerySession::MakeQueryOutputIdentity(const FQueryHash& QueryIdentity)
-{
-	return MakeHandleIdentity(QueryIdentity, 0);
-}
-
 FQuerySession::FQuerySession(IQueryFileSystem& InFileSystem)
 	: FileSystem(InFileSystem)
 	, Executor(*this)
@@ -116,18 +111,12 @@ FQueryRegistration& FQuerySession::AddQueryRegistration(TUniquePtr<FQueryRegistr
 	return *Registrations.Add(BaseIdentity, MoveTemp(Registration));
 }
 
-const FQueryRegistration& FQuerySession::FindQueryRegistrationByAddress(UPTRINT Function)
+FQueryRegistration& FQuerySession::FindQueryRegistrationByAddress(UPTRINT Function)
 {
 	FQueryRegistration* const* Registration = RegistrationsByAddress.Find(Function);
 	checkf(Registration != nullptr, TEXT("A query function was requested that no FQueryRegistrar registers."));
 
 	return **Registration;
-}
-
-const FQueryRegistration* FQuerySession::FindRegistration(const FQueryHash& BaseIdentity) const
-{
-	const TUniquePtr<FQueryRegistration>* Registration = Registrations.Find(BaseIdentity);
-	return Registration != nullptr ? Registration->Get() : nullptr;
 }
 
 FQuerySession::~FQuerySession()
@@ -140,13 +129,14 @@ FQuerySession::~FQuerySession()
 
 void FQuerySession::DestroyLiveObjects()
 {
-	for (TPair<FQueryHash, FHandleEntry>& Handle : Handles)
+	for (uint32 Value = 1; Value < Handles.Num(); ++Value)
 	{
-		if (Handle.Value.Object != nullptr)
+		FHandleEntry& Handle = Handles[FHandleIndex{Value}];
+		if (Handle.Object != nullptr)
 		{
-			Handle.Value.Type->Destroy(Handle.Value.Object);
-			FMemory::Free(Handle.Value.Object);
-			Handle.Value.Object = nullptr;
+			Handle.Type->Destroy(Handle.Object);
+			FMemory::Free(Handle.Object);
+			Handle.Object = nullptr;
 		}
 	}
 }
@@ -159,7 +149,7 @@ void FQuerySession::BeginSession(TConstArrayView<FQueryHash> ChangedExternalQuer
 	const bool bSchemaHashChanged = UpdateSchemaHashes();
 
 	DestroyLiveObjects();
-	InvalidateQueries(ExecutionRecords, Handles, SchemaTypes, Registrations, ChangedExternalQueries, bReuseResultChanged || bSchemaHashChanged);
+	InvalidateQueries(ExecutionRecords, Handles, SchemaTypes, ChangedExternalQueries, bReuseResultChanged || bSchemaHashChanged);
 }
 
 TArray<FExternalQuery> FQuerySession::GetExternalQueries() const
@@ -173,7 +163,7 @@ TArray<FExternalQuery> FQuerySession::GetExternalQueries() const
 			continue;
 		}
 
-		const FQueryRegistration* Registration = FindRegistration(Record.Request.BaseIdentity);
+		const FQueryRegistration* Registration = Record.Registration;
 		check(Registration != nullptr);
 
 		// It may have been registered again since, as a query that is not external
@@ -188,7 +178,7 @@ TArray<FExternalQuery> FQuerySession::GetExternalQueries() const
 void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 {
 	check(!Target.Identity.IsZero());
-	DemandHandle(Target.Identity);
+	DemandHandle(Handles.FindChecked(Target.Identity));
 
 	AdvanceRecords();
 
@@ -198,12 +188,13 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 
 		if (Outcome.bFinished)
 		{
-			FExecutionRecord& Record = *ExecutionRecords.FindChecked(Outcome.QueryIdentity);
-			const FQueryRegistration* Registration = FindRegistration(Record.Request.BaseIdentity);
+			const FQueryIndex QueryIndex = Outcome.Query;
+			FExecutionRecord& Record = ExecutionRecords[QueryIndex];
+			const FQueryRegistration* Registration = Record.Registration;
 			check(Registration != nullptr);
 
 			Record.State = EQueryExecutionState::Completed;
-			++QueryCounters.FindOrAdd(Record.Request.BaseIdentity).NumRun;
+			++Record.Registration->Counters.NumRun;
 
 			if (Registration->GetValidation() == EQueryValidation::External && !Record.bListedAsExternal)
 			{
@@ -211,8 +202,15 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 				ExternalRecords.Add(&Record);
 			}
 
-			OrphanHandles(Record.CreatedHandles, Outcome.CreatedHandles);
-			Record.CreatedHandles = MoveTemp(Outcome.CreatedHandles);
+			TArray<FHandleIndex> CreatedHandles;
+			CreatedHandles.Reserve(Outcome.CreatedHandles.Num());
+			for (const FQueryHash& Identity : Outcome.CreatedHandles)
+			{
+				CreatedHandles.Add(Handles.FindChecked(Identity));
+			}
+
+			OrphanHandles(Record.CreatedHandles, CreatedHandles);
+			Record.CreatedHandles = MoveTemp(CreatedHandles);
 
 			// A query that runs has no result: it was dropped when the query was invalidated, or when its check found a change
 			check(Record.OpenerLinks.IsEmpty());
@@ -222,27 +220,26 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 			Result.ReuseResult = Registration->GetReuseResult();
 
 			// A query does not depend on what it made itself
-			Outcome.OpenedHandles.RemoveAll([this, &Record](const FOpenedHandle& Opened)
+			Outcome.OpenedHandles.RemoveAll([this, QueryIndex](const FOpenedHandle& Opened)
 			{
-				return GetHandleEntry(Opened.Identity).ProducingQuery == Record.Request.Identity;
+				return Handles[Opened.Handle].ProducingQuery == QueryIndex;
 			});
 
-			const auto RecordSlot = [this, Registration](const FQueryHash& OwnIdentity, uint32 Index, const ANSICHAR* What, TArray<FQueryHash>& OutForwards, TArray<FQueryHash>& OutContentHashes)
+			const auto RecordSlot = [this, Registration](FHandleIndex OwnIndex, uint32 Index, const ANSICHAR* What, TArray<FHandleIndex>& OutForwards, TArray<FQueryHash>& OutContentHashes)
 			{
 				// The slot's own state: one that was forwarded may not have a value yet.
-				const FHandleEntry& OwnHandle = GetHandleEntry(OwnIdentity);
-				const FQueryHash ForwardedTo = OwnHandle.ForwardedTo;
-				checkf(OwnHandle.State == EDataItemState::Finalized, TEXT("Query %hs returned without finalizing %hs %u, %s."), Registration->Name, What, Index, *LexToString(OwnIdentity));
+				const FHandleEntry& OwnHandle = Handles[OwnIndex];
+				checkf(OwnHandle.State == EDataItemState::Finalized, TEXT("Query %hs returned without finalizing %hs %u, %s."), Registration->Name, What, Index, *LexToString(OwnHandle.Identity));
 
-				OutForwards.Add(ForwardedTo);
-				OutContentHashes.Add(ForwardedTo.IsZero() ? GetDataItemContentHash(OwnIdentity) : FQueryHash());
+				OutForwards.Add(OwnHandle.ForwardedTo);
+				OutContentHashes.Add(OwnHandle.ForwardedTo.IsValid() ? FQueryHash() : OwnHandle.ContentHash);
 			};
 
 			for (int32 Index = 0; Index < Record.CreatedHandles.Num(); ++Index)
 			{
-				const FQueryHash OwnIdentity = Record.CreatedHandles[Index];
-				RecordSlot(OwnIdentity, static_cast<uint32>(Index), "its handle", Result.HandleForwards, Result.HandleContentHashes);
-				RecordSlot(MakeMetadataIdentity(OwnIdentity), static_cast<uint32>(Index), "the metadata of its handle", Result.MetadataForwards, Result.MetadataContentHashes);
+				const FHandleIndex OwnIndex = Record.CreatedHandles[Index];
+				RecordSlot(OwnIndex, static_cast<uint32>(Index), "its handle", Result.HandleForwards, Result.HandleContentHashes);
+				RecordSlot(FHandleTable::GetMetadataIndex(OwnIndex), static_cast<uint32>(Index), "the metadata of its handle", Result.MetadataForwards, Result.MetadataContentHashes);
 			}
 			Result.OpenedHandles = MoveTemp(Outcome.OpenedHandles);
 			LinkOpenedHandles(Record, Handles);
@@ -262,42 +259,30 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 	check(GetDataItemState(Target.Identity) == EDataItemState::Finalized);
 }
 
-EQueryExecutionState FQuerySession::GetQueryExecutionState(const FQueryHash& QueryIdentity)
-{
-	const TUniquePtr<FExecutionRecord>* Record = ExecutionRecords.Find(QueryIdentity);
-	return Record != nullptr ? (*Record)->State : EQueryExecutionState::NotRequested;
-}
-
-void FQuerySession::CreateHandle(const FQueryHash& Identity, const FQueryHash& ProducingQuery)
-{
-	check(!Identity.IsZero() && !Handles.Contains(Identity));
-
-	FHandleEntry Handle;
-	Handle.ProducingQuery = ProducingQuery;
-	Handles.Add(Identity, Handle);
-	Handles.Add(MakeMetadataIdentity(Identity), Handle);
-}
-
 void FQuerySession::CreateDataItem(const FQueryHash& Identity, const FQueryHash& ProducingQuery)
 {
-	if (FHandleEntry* Existing = Handles.Find(Identity))
+	const FQueryIndex ProducingIndex = ExecutionRecords.FindChecked(ProducingQuery);
+
+	const FHandleIndex ExistingIndex = Handles.Find(Identity);
+	if (ExistingIndex.IsValid())
 	{
 		// The query ran before and made this handle then. Invalidation cleared it, or a run that did not make it orphaned it.
-		check(Existing->ProducingQuery == ProducingQuery && Existing->State != EDataItemState::Finalized);
-		Existing->State = EDataItemState::Pending;
-		Handles.FindChecked(MakeMetadataIdentity(Identity)).State = EDataItemState::Pending;
+		FHandleEntry& Existing = Handles[ExistingIndex];
+		check(Existing.ProducingQuery == ProducingIndex && Existing.State != EDataItemState::Finalized);
+		Existing.State = EDataItemState::Pending;
+		Handles[FHandleTable::GetMetadataIndex(ExistingIndex)].State = EDataItemState::Pending;
 		return;
 	}
 
-	CreateHandle(Identity, ProducingQuery);
+	Handles.Add(Identity, ProducingIndex);
 }
 
 FQueryCounters FQuerySession::GetQueryCounters() const
 {
 	FQueryCounters Total;
-	for (const TPair<FQueryHash, FQueryCounters>& Query : QueryCounters)
+	for (const TPair<FQueryHash, TUniquePtr<FQueryRegistration>>& Registration : Registrations)
 	{
-		Total = Total + Query.Value;
+		Total = Total + Registration.Value->Counters;
 	}
 	return Total;
 }
@@ -305,11 +290,13 @@ FQueryCounters FQuerySession::GetQueryCounters() const
 TArray<FNamedQueryCounters> FQuerySession::GetQueryCountersByName() const
 {
 	TArray<FNamedQueryCounters> Queries;
-	for (const TPair<FQueryHash, FQueryCounters>& Query : QueryCounters)
+	for (const TPair<FQueryHash, TUniquePtr<FQueryRegistration>>& Registration : Registrations)
 	{
-		const FQueryRegistration* Registration = FindRegistration(Query.Key);
-		check(Registration != nullptr);
-		Queries.Add(FNamedQueryCounters{Registration->Name, Query.Value});
+		const FQueryCounters& Counters = Registration.Value->Counters;
+		if (Counters.NumRun != 0 || Counters.NumRevalidated != 0 || Counters.NumReusedFinished != 0 || Counters.NumReusedInProgress != 0)
+		{
+			Queries.Add(FNamedQueryCounters{Registration.Value->Name, Counters});
+		}
 	}
 
 	Queries.Sort([](const FNamedQueryCounters& A, const FNamedQueryCounters& B)
@@ -319,32 +306,19 @@ TArray<FNamedQueryCounters> FQuerySession::GetQueryCountersByName() const
 	return Queries;
 }
 
-void FQuerySession::CountReusedRequest(const FQueryHash& QueryIdentity)
-{
-	const FExecutionRecord& Record = *ExecutionRecords.FindChecked(QueryIdentity);
-	FQueryCounters& Counters = QueryCounters.FindOrAdd(Record.Request.BaseIdentity);
-	if (Record.State == EQueryExecutionState::Completed)
-	{
-		++Counters.NumReusedFinished;
-	}
-	else
-	{
-		++Counters.NumReusedInProgress;
-	}
-}
-
 void FQuerySession::FinalizeDataItem(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
 {
 	check(Type != nullptr);
 
-	FHandleEntry& Handle = GetPendingHandleEntry(Identity);
+	const FHandleIndex Index = Handles.FindChecked(Identity);
+	FHandleEntry& Handle = GetPendingHandleEntry(Index);
 
 	Handle.Type = Type;
 	Handle.SchemaHash = Type->GetSchemaHash();
 	SchemaHashes.Add(Type, Handle.SchemaHash);
 	FinalizeWithContent(Handle, MoveTemp(Saved));
 	CheckContentResaves(Handle, Identity);
-	OnHandleBound(Identity);
+	OnHandleBound(Index);
 }
 
 void FQuerySession::CheckContentResaves(const FHandleEntry& Handle, const FQueryHash& Identity)
@@ -371,10 +345,11 @@ void FQuerySession::CheckContentResaves(const FHandleEntry& Handle, const FQuery
 
 void FQuerySession::FinalizeDataItemBytes(const FQueryHash& Identity, TArray64<uint8>&& Bytes)
 {
-	FHandleEntry& Handle = GetPendingHandleEntry(Identity);
+	const FHandleIndex Index = Handles.FindChecked(Identity);
+	FHandleEntry& Handle = GetPendingHandleEntry(Index);
 
 	FinalizeWithContent(Handle, MoveTemp(Bytes));
-	OnHandleBound(Identity);
+	OnHandleBound(Index);
 }
 
 void FQuerySession::FinalizeWithContent(FHandleEntry& Handle, TArray64<uint8>&& Bytes)
@@ -390,23 +365,24 @@ void FQuerySession::FinalizeWithContent(FHandleEntry& Handle, TArray64<uint8>&& 
 
 void FQuerySession::FinalizeEmptyDataItem(const FQueryHash& Identity)
 {
-	FHandleEntry& Handle = GetPendingHandleEntry(Identity);
+	const FHandleIndex Index = Handles.FindChecked(Identity);
+	FHandleEntry& Handle = GetPendingHandleEntry(Index);
 
 	Handle.State = EDataItemState::Finalized;
-	OnHandleBound(Identity);
+	OnHandleBound(Index);
 }
 
-void FQuerySession::OnHandleBound(const FQueryHash& Identity)
+void FQuerySession::OnHandleBound(FHandleIndex Index)
 {
-	Executor.NotifyHandleBound(Identity);
+	Executor.NotifyHandleBound(Index);
 
-	FHandleEntry& Handle = GetHandleEntry(Identity);
+	FHandleEntry& Handle = Handles[Index];
 	if (Handle.Waiting.IsEmpty())
 	{
 		return;
 	}
 
-	FHandleEntry& ResolvedHandle = GetForwardedHandleEntry(Identity);
+	FHandleEntry& ResolvedHandle = GetForwardedHandleEntry(Handle);
 	if (ResolvedHandle.State == EDataItemState::Finalized)
 	{
 		RecordsToAdvance.Append(MoveTemp(Handle.Waiting));
@@ -419,33 +395,45 @@ void FQuerySession::OnHandleBound(const FQueryHash& Identity)
 
 void FQuerySession::ForwardDataItem(const FQueryHash& Identity, const FQueryHash& Target)
 {
-	FHandleEntry& Handle = GetPendingHandleEntry(Identity);
+	const FHandleIndex Index = Handles.FindChecked(Identity);
+	FHandleEntry& Handle = GetPendingHandleEntry(Index);
 
-	for (FQueryHash Link = Target; !Link.IsZero(); Link = GetHandleEntry(Link).ForwardedTo)
+	const FHandleIndex TargetIndex = Target.IsZero() ? FHandleIndex() : Handles.FindChecked(Target);
+	for (FHandleIndex Link = TargetIndex; Link.IsValid(); Link = Handles[Link].ForwardedTo)
 	{
-		checkf(Link != Identity, TEXT("Handle %ls was forwarded to itself, through %ls."), *LexToString(Identity), *LexToString(Target));
+		checkf(&Handles[Link] != &Handle, TEXT("Handle %ls was forwarded to itself, through %ls."), *LexToString(Identity), *LexToString(Target));
 	}
 
-	Handle.ForwardedTo = Target;
+	Handle.ForwardedTo = TargetIndex;
 	Handle.State = EDataItemState::Finalized;
 
 	// Those that asked for this handle did so before it had a forward.
 	if (Handle.bDemanded)
 	{
-		DemandHandle(Target);
+		DemandHandle(TargetIndex);
 	}
 
-	OnHandleBound(Identity);
+	OnHandleBound(Index);
 }
 
 void FQuerySession::DemandDataItem(const FQueryHash& Identity)
 {
-	DemandHandle(Identity);
+	DemandHandle(Handles.FindChecked(Identity));
 }
 
-FQueryHash FQuerySession::GetDataItemForward(const FQueryHash& Identity)
+void FQuerySession::DemandDataItem(FHandleIndex Handle)
 {
-	return GetHandleEntry(Identity).ForwardedTo;
+	DemandHandle(Handle);
+}
+
+FHandleIndex FQuerySession::GetDataItemForward(FHandleIndex Handle)
+{
+	return Handles[Handle].ForwardedTo;
+}
+
+FQueryHash FQuerySession::GetDataItemIdentity(FHandleIndex Handle)
+{
+	return Handles[Handle].Identity;
 }
 
 EDataItemState FQuerySession::GetDataItemState(const FQueryHash& Identity)
@@ -453,15 +441,26 @@ EDataItemState FQuerySession::GetDataItemState(const FQueryHash& Identity)
 	return GetForwardedHandleEntry(Identity).State;
 }
 
+EDataItemState FQuerySession::GetDataItemState(FHandleIndex Handle)
+{
+	return GetForwardedHandleEntry(Handles[Handle]).State;
+}
+
+FQueryIndex FQuerySession::GetDataItemProducingQuery(FHandleIndex Handle)
+{
+	return Handles[Handle].ProducingQuery;
+}
+
 FQueryHash FQuerySession::GetDataItemProducingQuery(const FQueryHash& Identity)
 {
-	return GetHandleEntry(Identity).ProducingQuery;
+	return ExecutionRecords[GetHandleEntry(Identity).ProducingQuery].Request.Identity;
 }
 
 FDataItemRead FQuerySession::ReadDataItem(const FQueryHash& Identity, const FDataItemType* ReaderType)
 {
 	FDataItemRead Read;
-	FHandleEntry& Handle = GetForwardedHandleEntry(Identity, &Read.bForwarded);
+	Read.Handle = Handles.FindChecked(Identity);
+	FHandleEntry& Handle = GetForwardedHandleEntry(Handles[Read.Handle], &Read.bForwarded);
 
 	Read.State = Handle.State;
 	if (Handle.State == EDataItemState::Finalized)
@@ -515,38 +514,36 @@ FQueryHash FQuerySession::GetDataItemContentHash(const FQueryHash& Identity)
 
 FHandleEntry& FQuerySession::GetHandleEntry(const FQueryHash& Identity)
 {
-	FHandleEntry* Handle = Handles.Find(Identity);
-	checkf(Handle != nullptr, TEXT("Handle %ls does not exist."), *LexToString(Identity));
-	return *Handle;
+	return Handles[Handles.FindChecked(Identity)];
 }
 
-FHandleEntry& FQuerySession::GetPendingHandleEntry(const FQueryHash& Identity)
+FHandleEntry& FQuerySession::GetPendingHandleEntry(FHandleIndex Index)
 {
-	FHandleEntry& Handle = GetHandleEntry(Identity);
-	checkf(Handle.State == EDataItemState::Pending, TEXT("Handle %ls was finalized twice."), *LexToString(Identity));
+	FHandleEntry& Handle = Handles[Index];
+	checkf(Handle.State == EDataItemState::Pending, TEXT("Handle %ls was finalized twice."), *LexToString(Handle.Identity));
 	return Handle;
 }
 
-void FQuerySession::OrphanHandles(const TArray<FQueryHash>& OldHandles, const TArray<FQueryHash>& NewHandles)
+void FQuerySession::OrphanHandles(const TArray<FHandleIndex>& OldHandles, const TArray<FHandleIndex>& NewHandles)
 {
 	if (OldHandles.IsEmpty())
 	{
 		return;
 	}
 
-	const TSet<FQueryHash> Kept(NewHandles);
-	for (const FQueryHash& OldIdentity : OldHandles)
+	const TSet<FHandleIndex> Kept(NewHandles);
+	for (const FHandleIndex OldIndex : OldHandles)
 	{
-		if (Kept.Contains(OldIdentity))
+		if (Kept.Contains(OldIndex))
 		{
 			continue;
 		}
 
-		for (const FQueryHash& Identity : {OldIdentity, MakeMetadataIdentity(OldIdentity)})
+		for (const FHandleIndex Index : {OldIndex, FHandleTable::GetMetadataIndex(OldIndex)})
 		{
-			FHandleEntry& Handle = Handles.FindChecked(Identity);
+			FHandleEntry& Handle = Handles[Index];
 			check(Handle.State == EDataItemState::Pending && Handle.Object == nullptr);
-			checkf(Handle.Waiting.IsEmpty(), TEXT("A query waits on handle %ls, which is orphaned: the query that made it ran again and did not make it."), *LexToString(Identity));
+			checkf(Handle.Waiting.IsEmpty(), TEXT("A query waits on handle %ls, which is orphaned: the query that made it ran again and did not make it."), *LexToString(Handle.Identity));
 			Handle.State = EDataItemState::Orphaned;
 			Handle.bDemanded = false;
 		}
@@ -555,23 +552,26 @@ void FQuerySession::OrphanHandles(const TArray<FQueryHash>& OldHandles, const TA
 
 FHandleEntry& FQuerySession::GetForwardedHandleEntry(const FQueryHash& Identity, bool* bOutForwarded)
 {
-	const auto GetLink = [this](const FQueryHash& Link) -> FHandleEntry*
-	{
-		FHandleEntry* Handle = &GetHandleEntry(Link);
-		checkf(Handle->State != EDataItemState::Orphaned, TEXT("Handle %ls is orphaned: the query that made it ran again and did not make it."), *LexToString(Link));
-		return Handle;
-	};
+	return GetForwardedHandleEntry(GetHandleEntry(Identity), bOutForwarded);
+}
 
-	FHandleEntry* Handle = GetLink(Identity);
+FHandleEntry& FQuerySession::GetForwardedHandleEntry(FHandleEntry& First, bool* bOutForwarded)
+{
 	if (bOutForwarded != nullptr)
 	{
-		*bOutForwarded = !Handle->ForwardedTo.IsZero();
+		*bOutForwarded = First.ForwardedTo.IsValid();
 	}
-	while (!Handle->ForwardedTo.IsZero())
+
+	FHandleEntry* Handle = &First;
+	while (true)
 	{
-		Handle = GetLink(Handle->ForwardedTo);
+		checkf(Handle->State != EDataItemState::Orphaned, TEXT("Handle %ls is orphaned: the query that made it ran again and did not make it."), *LexToString(Handle->Identity));
+		if (!Handle->ForwardedTo.IsValid())
+		{
+			return *Handle;
+		}
+		Handle = &Handles[Handle->ForwardedTo];
 	}
-	return *Handle;
 }
 
 FHandleEntry& FQuerySession::GetFinalizedHandleEntry(const FQueryHash& Identity)
@@ -581,20 +581,79 @@ FHandleEntry& FQuerySession::GetFinalizedHandleEntry(const FQueryHash& Identity)
 	return Handle;
 }
 
-void FQuerySession::AddQuery(FQueryRequest&& Query)
+FQueryMemoryStats FQuerySession::GetMemoryStats() const
 {
-	check(!ExecutionRecords.Contains(Query.Identity));
+	FQueryMemoryStats Stats;
 
-	CreateHandle(MakeHandleIdentity(Query.Identity, 0), Query.Identity);
+	Stats.NumContents = static_cast<uint64>(Contents.Num());
+	Stats.ContentBytes = Contents.GetAllocatedSize();
+	for (const TPair<FQueryHash, TArray64<uint8>>& Content : Contents)
+	{
+		Stats.ContentBytes += Content.Value.GetAllocatedSize();
+	}
 
-	const FQueryHash Identity = Query.Identity;
-	TUniquePtr<FExecutionRecord>& Record = ExecutionRecords.Add(Identity, MakeUnique<FExecutionRecord>());
-	Record->Request = MoveTemp(Query);
+	Stats.NumHandles = Handles.Num() - 1;
+	Stats.HandleBytes = Handles.GetAllocatedSize();
+	for (uint32 Value = 1; Value < Handles.Num(); ++Value)
+	{
+		if (Handles[FHandleIndex{Value}].Object != nullptr)
+		{
+			++Stats.NumLiveObjects;
+		}
+	}
+
+	ExecutionRecords.AddMemoryStats(Stats);
+	return Stats;
 }
 
-void FQuerySession::DemandQuery(const FQueryHash& QueryIdentity)
+FQueryHash FQuerySession::FindOrAddQuery(FQueryRegistration& Registration, FQueryRequest&& Query)
 {
-	FExecutionRecord& Record = *ExecutionRecords.FindChecked(QueryIdentity);
+	const FQueryIndex ExistingIndex = ExecutionRecords.Find(Query.Identity);
+	if (ExistingIndex.IsValid())
+	{
+		const FExecutionRecord& Existing = ExecutionRecords[ExistingIndex];
+		switch (Existing.State)
+		{
+		case EQueryExecutionState::Stale:
+		case EQueryExecutionState::Suspect:
+			break;
+		case EQueryExecutionState::Completed:
+			++Registration.Counters.NumReusedFinished;
+			break;
+		case EQueryExecutionState::Requested:
+		case EQueryExecutionState::Queued:
+		case EQueryExecutionState::Checking:
+		case EQueryExecutionState::Executing:
+			++Registration.Counters.NumReusedInProgress;
+			break;
+		case EQueryExecutionState::NotRequested:
+			checkNoEntry();
+			break;
+		}
+		return Handles[Existing.OutputHandle].Identity;
+	}
+
+	const FQueryHash OutputIdentity = MakeHandleIdentity(Query.Identity, 0);
+	const FQueryIndex QueryIndex = ExecutionRecords.Add(MoveTemp(Query));
+
+	FExecutionRecord& Record = ExecutionRecords[QueryIndex];
+	Record.Registration = &Registration;
+	Record.OutputHandle = Handles.Add(OutputIdentity, QueryIndex);
+
+	TArray<FQueryHash>& InputIdentities = Record.Request.InputHandleDependencies;
+	Record.InputHandles.Reserve(InputIdentities.Num());
+	for (const FQueryHash& InputIdentity : InputIdentities)
+	{
+		Record.InputHandles.Add(Handles.FindChecked(InputIdentity));
+	}
+	InputIdentities.Empty();
+
+	return OutputIdentity;
+}
+
+void FQuerySession::DemandQuery(FQueryIndex QueryIndex)
+{
+	FExecutionRecord& Record = ExecutionRecords[QueryIndex];
 	switch (Record.State)
 	{
 	case EQueryExecutionState::Requested:
@@ -623,18 +682,18 @@ void FQuerySession::QueueToRun(FExecutionRecord& Record)
 	++NumQueued;
 	RecordsToAdvance.Add(Record);
 
-	for (const FQueryHash& InputIdentity : Record.Request.InputHandleDependencies)
+	for (const FHandleIndex Input : Record.InputHandles)
 	{
-		DemandHandle(InputIdentity);
+		DemandHandle(Input);
 	}
 }
 
-void FQuerySession::DemandHandle(const FQueryHash& HandleIdentity)
+void FQuerySession::DemandHandle(FHandleIndex Index)
 {
-	FQueryHash NextLink;
-	for (FQueryHash Link = HandleIdentity; !Link.IsZero(); Link = NextLink)
+	FHandleIndex NextLink;
+	for (FHandleIndex Link = Index; Link.IsValid(); Link = NextLink)
 	{
-		FHandleEntry& Handle = GetHandleEntry(Link);
+		FHandleEntry& Handle = Handles[Link];
 		Handle.bDemanded = true;
 		NextLink = Handle.ForwardedTo;
 
@@ -669,10 +728,10 @@ void FQuerySession::AdvanceRecords()
 
 void FQuerySession::AdvanceQueuedQuery(FExecutionRecord& Record)
 {
-	const TArray<FQueryHash>& Inputs = Record.Request.InputHandleDependencies;
+	const TArray<FHandleIndex>& Inputs = Record.InputHandles;
 	for (; Record.NextDependencyIndex < Inputs.Num(); ++Record.NextDependencyIndex)
 	{
-		FHandleEntry& Handle = GetForwardedHandleEntry(Inputs[Record.NextDependencyIndex]);
+		FHandleEntry& Handle = GetForwardedHandleEntry(Handles[Inputs[Record.NextDependencyIndex]]);
 		if (Handle.State != EDataItemState::Finalized)
 		{
 			Handle.Waiting.Add(Record);
@@ -680,12 +739,12 @@ void FQuerySession::AdvanceQueuedQuery(FExecutionRecord& Record)
 		}
 	}
 
-	const FQueryRegistration* Registration = FindRegistration(Record.Request.BaseIdentity);
+	const FQueryRegistration* Registration = Record.Registration;
 	check(Registration != nullptr);
 
 	Record.State = EQueryExecutionState::Executing;
 	--NumQueued;
-	Executor.Start(Record.Request, *Registration);
+	Executor.Start(Record, *Registration);
 }
 
 void FQuerySession::AdvanceSuspectCheck(FExecutionRecord& Record)
@@ -698,9 +757,9 @@ void FQuerySession::AdvanceSuspectCheck(FExecutionRecord& Record)
 		const FOpenedHandle& Opened = Result.OpenedHandles[Record.NextDependencyIndex];
 
 		// Requesting the handle can queue other queries, and other checks
-		DemandHandle(Opened.Identity);
+		DemandHandle(Opened.Handle);
 
-		FHandleEntry& Handle = GetForwardedHandleEntry(Opened.Identity);
+		FHandleEntry& Handle = GetForwardedHandleEntry(Handles[Opened.Handle]);
 		if (Handle.State != EDataItemState::Finalized)
 		{
 			Handle.Waiting.Add(Record);
@@ -722,9 +781,9 @@ void FQuerySession::AdvanceSuspectCheck(FExecutionRecord& Record)
 	}
 
 	// Nothing is loaded: the handles are bound to content that is already stored, or forwarded as they were.
-	const auto BindSlot = [this](const FQueryHash& Identity, const FQueryHash& ContentHash, const FQueryHash& ForwardedTo)
+	const auto BindSlot = [this](FHandleIndex Index, const FQueryHash& ContentHash, FHandleIndex ForwardedTo)
 	{
-		FHandleEntry& Handle = GetHandleEntry(Identity);
+		FHandleEntry& Handle = Handles[Index];
 		check(Handle.State == EDataItemState::Pending);
 
 		Handle.ContentHash = ContentHash;
@@ -737,16 +796,16 @@ void FQuerySession::AdvanceSuspectCheck(FExecutionRecord& Record)
 			DemandHandle(ForwardedTo);
 		}
 
-		OnHandleBound(Identity);
+		OnHandleBound(Index);
 	};
 
 	for (int32 HandleIndex = 0; HandleIndex < Record.CreatedHandles.Num(); ++HandleIndex)
 	{
-		const FQueryHash& Identity = Record.CreatedHandles[HandleIndex];
-		BindSlot(Identity, Result.HandleContentHashes[HandleIndex], Result.HandleForwards[HandleIndex]);
-		BindSlot(MakeMetadataIdentity(Identity), Result.MetadataContentHashes[HandleIndex], Result.MetadataForwards[HandleIndex]);
+		const FHandleIndex Index = Record.CreatedHandles[HandleIndex];
+		BindSlot(Index, Result.HandleContentHashes[HandleIndex], Result.HandleForwards[HandleIndex]);
+		BindSlot(FHandleTable::GetMetadataIndex(Index), Result.MetadataContentHashes[HandleIndex], Result.MetadataForwards[HandleIndex]);
 	}
 
 	Record.State = EQueryExecutionState::Completed;
-	++QueryCounters.FindOrAdd(Record.Request.BaseIdentity).NumRevalidated;
+	++Record.Registration->Counters.NumRevalidated;
 }
