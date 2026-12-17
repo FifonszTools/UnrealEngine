@@ -5,6 +5,7 @@
 #include "VerseNessBindings.h"
 #include "VerseNessDynValueBindings.h"
 #include "NessUObjectBindingsInternal.h"
+#include "NessUObjectRuntime.h"
 #include "Modules/ModuleManager.h"
 #include "Templates/UniquePtr.h"
 
@@ -121,10 +122,12 @@ static TUniquePtr<Ness::UE::FVerseNessBindingScope> VerseBindingScope = nullptr;
 
 void FVerseNessModule::StartupModule()
 {
+	NESS_WRITE_LOCK(VerseNess_Startup);
 	VerseBindingScope = MakeUnique<Ness::UE::FVerseNessBindingScope>();
 }
 
 void FVerseNessModule::ShutdownModule()
 {
+	NESS_WRITE_LOCK(VerseNess_Shutdown);
 	VerseBindingScope.Reset();
 }

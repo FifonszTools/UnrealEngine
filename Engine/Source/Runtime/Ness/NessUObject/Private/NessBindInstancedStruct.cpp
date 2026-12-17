@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NessBindInstancedStruct.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectRuntime.h"
 #include "StructUtils/InstancedStructContainer.h"
 #include "Templates/Casts.h"
@@ -54,6 +55,7 @@ void FInstancedStructBinding::Load(FInstancedStruct& Dst, FStructLoadView Src, E
 
 	if (Dst.GetScriptStruct() != ScriptStruct)
 	{
+		NESS_ASSERT_UNLOCKED();
 		Dst.InitializeAs(ScriptStruct);
 	}
 

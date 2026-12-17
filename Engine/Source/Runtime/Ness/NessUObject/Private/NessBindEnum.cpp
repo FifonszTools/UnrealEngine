@@ -4,6 +4,7 @@
 #include "NessBindEnum.h"
 #include "NessBindStruct.h"
 #include "NessDrainBinding.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "Algo/Find.h"
@@ -89,6 +90,8 @@ FEnumId DeclareEnum(const UEnum* Enum)
 
 void DeclareNewEnums(TConstArrayView<const UEnum*> NewEnums)
 {
+	NESS_ASSERT_WRITING();
+
 	for (const UEnum* Enum : NewEnums)
 	{
 		DeclareEnum(Enum);

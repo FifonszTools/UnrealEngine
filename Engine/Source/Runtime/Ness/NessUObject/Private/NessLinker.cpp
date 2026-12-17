@@ -6,6 +6,8 @@
 #include "NessLoadMember.h"
 #include "NessLog.h"
 #include "NessSpecify.h"
+#include "NessThreadCheck.h"
+#include "NessUObjectRuntime.h"
 #include "StructUtils/PropertyBag.h"
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
@@ -56,7 +58,12 @@ UObject* FLinkerResolver::ResolveObject(int32 Index) const
 	UObject* Object = PackageIdx.IsImport()
 		? Linker.ImportMap[PackageIdx.ToImport()].XObject
 		: Linker.ExportMap[PackageIdx.ToExport()].Object;
-	return Object ? Object : ::UE::Private::Serialization::ResolveResource(Linker, PackageIdx);
+	if (Object)
+	{
+		return Object;
+	}
+	NESS_ASSERT_UNLOCKED();
+	return ::UE::Private::Serialization::ResolveResource(Linker, PackageIdx);
 }
 
 FSoftObjectPath FLinkerResolver::ResolveSoftObjectPath(int32 Index) const

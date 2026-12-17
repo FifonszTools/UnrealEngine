@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NessBindUE.h"
+#include "NessThreadCheck.h"
 #include "Animation/AnimData/AttributeIdentifier.h"
 #include "Animation/AttributeCurve.h"
 #include "Animation/AttributeTypes.h"
@@ -67,6 +68,7 @@ UE_NESS_END_MEMBERS()
 		const UScriptStruct* ValueStruct = Cast<UScriptStruct>(Op.Dst.ScriptStructPath.ResolveObject());
 		In.LoadInto(Op.Dst.Keys, [ValueStruct](FAttributeKey& Key) -> void*
 		{
+			NESS_ASSERT_UNLOCKED();
 			Key.Value.InitializeAs(ValueStruct);
 			return Key.Value.GetMutableMemory();
 		});

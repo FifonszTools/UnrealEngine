@@ -104,12 +104,14 @@ void FPreparedDefault::FDeleter::operator()(uint8* Instance) const
 	// Runs the struct's destructor
 	if (Instance)
 	{
+		NESS_ASSERT_UNLOCKED();
 		DeleteDefaultStruct(Instance);
 	}
 }
 
 void FDefaultStructs::Bind(FBindId Id, const UScriptStruct* Struct)
 {
+	NESS_ASSERT_WRITING();
 	Commit(Id, Prepare(Struct));
 }
 
@@ -146,6 +148,7 @@ FPreparedDefault FDefaultStructs::Prepare(const UScriptStruct* Struct)
 	else
 	{
 		check(Ops->GetSize() == Size);
+		NESS_ASSERT_UNLOCKED();
 		FDefaultStruct* Default = NewDefaultStruct(*Ops);
 		if (FMemory::MemIsZero(Default->Instance, Size))
 		{
@@ -166,6 +169,7 @@ FPreparedDefault FDefaultStructs::Prepare(const UScriptStruct* Struct)
 
 void FDefaultStructs::Commit(FBindId Id, FPreparedDefault&& Default)
 {
+	NESS_ASSERT_WRITING();
 	check(Default.IsValid());
 
 	ReserveFlags(Id.Idx);
@@ -192,6 +196,7 @@ void FDefaultStructs::Commit(FBindId Id, FPreparedDefault&& Default)
 
 void FDefaultStructs::BindZeroes(FBindId Id, SIZE_T Size, uint32 Alignment)
 {
+	NESS_ASSERT_WRITING();
 	ReserveFlags(Id.Idx);
 	verifyf(Flip(Bound[Id.Idx]), TEXT("'%s' already bound"), *GIds.Debug.Print(Id));
 	ReserveZeroes(Size, Alignment);
@@ -199,6 +204,7 @@ void FDefaultStructs::BindZeroes(FBindId Id, SIZE_T Size, uint32 Alignment)
 
 void FDefaultStructs::BindStatic(FBindId Id, const void* Struct)
 {
+	NESS_ASSERT_WRITING();
 	ReserveFlags(Id.Idx);
 	verifyf(Flip(Bound[Id.Idx]), TEXT("'%s' already bound"), *GIds.Debug.Print(Id));
 	check(!Instanced[Id.Idx]);
@@ -210,6 +216,7 @@ void FDefaultStructs::BindStatic(FBindId Id, const void* Struct)
 
 void FDefaultStructs::Drop(FBindId Id)
 {
+	NESS_ASSERT_WRITING();
 	verifyf(!Flip(Bound[Id.Idx]), TEXT("'%s' isn't bound"), *GIds.Debug.Print(Id));
 	if (Instanced[Id.Idx])
 	{
@@ -220,11 +227,14 @@ void FDefaultStructs::Drop(FBindId Id)
 
 bool FDefaultStructs::IsBound(FBindId Id) const
 {
+	NESS_ASSERT_READING();
 	return Id.Idx < uint32(Bound.Num()) && Bound[Id.Idx];
 }
 
 const void* FDefaultStructs::Find(FBindId Id)
 {
+	NESS_ASSERT_READING();
+
 	if (Id.Idx < static_cast<uint32>(Bound.Num()) && Bound[Id.Idx])
 	{
 		return Instanced[Id.Idx] ? GetInstance(Instances.FindChecked(Id)) : Zeroes.GetData(); 
@@ -271,6 +281,7 @@ private:
 
 void FGlobalDynamicIds::AddEnum(const UEnum* Enum, FEnumId Id)
 {
+	NESS_ASSERT_WRITING();
 	checkf(!Enums.Contains(Enum), TEXT("'%s' already has a dynamic id"), *Enum->GetPathName());
 	checkf(!EnumOwners.Contains(Id), TEXT("'%s' takes the id of '%s'"), *Enum->GetPathName(), *EnumOwners.FindChecked(Id)->GetPathName());
 	Enums.Add(Enum, Id);
@@ -279,6 +290,7 @@ void FGlobalDynamicIds::AddEnum(const UEnum* Enum, FEnumId Id)
 
 void FGlobalDynamicIds::AddStruct(const UStruct* Struct, FBindId Id)
 {
+	NESS_ASSERT_WRITING();
 	checkf(!Structs.Contains(Struct), TEXT("'%s' already has a dynamic id"), *Struct->GetPathName());
 	checkf(!StructOwners.Contains(Id), TEXT("'%s' takes the id of '%s'"), *Struct->GetPathName(), *StructOwners.FindChecked(Id)->GetPathName());
 	Structs.Add(Struct, FDualStructId(Id));
@@ -287,16 +299,20 @@ void FGlobalDynamicIds::AddStruct(const UStruct* Struct, FBindId Id)
 
 FEnumId FGlobalDynamicIds::GetEnum(const UEnum* Enum) const
 {
+	NESS_ASSERT_READING();
 	return Enums.FindChecked(Enum);
 }
 
 FDualStructId FGlobalDynamicIds::GetStruct(const UStruct* Struct) const
 {
+	NESS_ASSERT_READING();
 	return Structs.FindChecked(Struct);
 }
 
 void FGlobalDynamicIds::DropTypes(TConstArrayView<const UStruct*> InStructs, TConstArrayView<const UEnum*> InEnums, TArray<FIndexedStruct>& OutStructs, TArray<FEnumId>& OutEnums)
 {
+	NESS_ASSERT_WRITING();
+
 	for (const UEnum* Enum : InEnums)
 	{
 		FEnumId Id;
@@ -320,6 +336,8 @@ void FGlobalDynamicIds::DropTypes(TConstArrayView<const UStruct*> InStructs, TCo
 
 FOptionalBindId FGlobalDynamicIds::FindStruct(const UStruct* Struct) const
 {
+	NESS_ASSERT_READING();
+
 	if (const FDualStructId* Id = Structs.Find(Struct))
 	{
 		return FBindId(*Id);
@@ -329,6 +347,8 @@ FOptionalBindId FGlobalDynamicIds::FindStruct(const UStruct* Struct) const
 
 FOptionalEnumId FGlobalDynamicIds::FindEnum(const UEnum* Enum) const
 {
+	NESS_ASSERT_READING();
+
 	if (const FEnumId* Id = Enums.Find(Enum))
 	{
 		return *Id;
@@ -338,21 +358,25 @@ FOptionalEnumId FGlobalDynamicIds::FindEnum(const UEnum* Enum) const
 
 const UStruct* FGlobalDynamicIds::FindStructOwner(FBindId Id) const
 {
+	NESS_ASSERT_READING();
 	return StructOwners.FindRef(Id);
 }
 
 const UEnum* FGlobalDynamicIds::FindEnumOwner(FEnumId Id) const
 {
+	NESS_ASSERT_READING();
 	return EnumOwners.FindRef(Id);
 }
 
 FDualStructId FGlobalDynamicIds::GetStruct(const void* Struct) const
 {
+	NESS_ASSERT_READING();
 	return Structs.FindChecked(static_cast<const UStruct*>(Struct));
 }
 
 FEnumId FGlobalDynamicIds::GetEnum(const void* Enum) const
 {
+	NESS_ASSERT_READING();
 	return Enums.FindChecked(static_cast<const UEnum*>(Enum));
 }
 
@@ -495,6 +519,7 @@ bool IsGUEWriteLockHeld()
 
 FBindContext FDefaultRuntime::MakeBindContext(const FCustomBindings& Customs)
 {
+	NESS_ASSERT_READING();
 	return FBindContext{FBindings{GUE.Schemas, Customs}, GUEDynamicIds};
 }
 

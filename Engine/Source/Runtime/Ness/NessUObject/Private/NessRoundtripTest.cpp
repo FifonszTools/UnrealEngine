@@ -17,6 +17,7 @@
 #include "NessPropertyBindingFactories.h"
 #include "NessSave.h"
 #include "NessSpecify.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectDiffInternal.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
@@ -599,6 +600,7 @@ struct FInstance
 			Orig->SetFlags(RF_NewerVersionExists);
 		}
 
+		NESS_READ_LOCK(RoundTrip);
 		const UClass* EffectiveClass = FindEffectiveClass(Class);
 		checkf(EffectiveClass, TEXT("Memory roundtrip objects are expected to have passed the IncludeObject check"));
 		Id = GIds.Indexer.IndexBindId(IndexType(EffectiveClass));
@@ -830,7 +832,10 @@ void FLinkerSandbox::SaveNess(FLinkerSave& LinkerSave)
 
 void FLinkerSandbox::ClearLoadedNessPackages()
 {
-	LoadingNessPackages.Empty();
+	{
+		NESS_READ_LOCK(RoundTrip);
+		LoadingNessPackages.Empty();
+	}
 	DrainBindings();
 }
 
@@ -892,7 +897,11 @@ FLoadingHooks* FLinkerSandbox::EnsureBegin(UObject* Object)
 		.LinkerLoad = LinkerLoad,
 		.NameRemap = RemapPackageName,
 	};
-	TUniquePtr<FLoadingHooks> NewHooks = MakeUnique<FLoadingHooks>(MoveTemp(State), PacketOffset);
+	TUniquePtr<FLoadingHooks> NewHooks;
+	{
+		NESS_READ_LOCK(RoundTrip);
+		NewHooks = MakeUnique<FLoadingHooks>(MoveTemp(State), PacketOffset);
+	}
 	FLoadingHooks* Hooks = LoadingNessPackages.Add(PackageName, MoveTemp(NewHooks)).Get();
 	Hooks->Prepare();
 	return Hooks;
@@ -978,7 +987,12 @@ static bool IncludeObject(UObject* Object)
 		return false;
 	}
 	
-	if (!FindEffectiveClass(Class) || !IncludeClass(Class))
+	bool bHasEffectiveClass;
+	{
+		NESS_READ_LOCK(RoundTrip);
+		bHasEffectiveClass = FindEffectiveClass(Class) != nullptr;
+	}
+	if (!bHasEffectiveClass || !IncludeClass(Class))
 	{
 		return false;
 	}
@@ -1096,14 +1110,16 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 	}
 	FlushAsyncLoading();
 
-	SchemaBindPendingDataDefinedTypes();
-
-	// Structs save their child properties through their native parametric FProperty schemas, cache those up front
-	for (const FInstance& Instance : Instances)
 	{
-		if (const UStruct* Struct = Cast<UStruct>(Instance.Orig))
+		NESS_WRITE_LOCK(RoundTrip);
+		SchemaBindPendingDataDefinedTypes();
+
+		for (const FInstance& Instance : Instances)
 		{
-			CacheParametricProperties(Struct);
+			if (const UStruct* Struct = Cast<UStruct>(Instance.Orig))
+			{
+				CacheParametricProperties(Struct);
+			}
 		}
 	}
 	DispatchDefaultBinds();
@@ -1127,9 +1143,6 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 		check(!Instance.UPS || (Instance.UPS != Instance.Base));
 	}
 
-	FMemoryBatch Plain;
-	FMemoryPropertyBatchBindings Customs(GUE.Customs);
-
 	// We want to ignore diffs that happen during TPS serialization when comparing the
 	// results of Ness::UE serialization. For this reason we start with TPS. Such
 	// differences could be a result of the way objects are instantiated in the test.
@@ -1148,6 +1161,19 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 		LoadArchive<false>(Archive, Instances);
 	}
 
+	FMemoryBatch Plain;
+	TOptional<FMemoryPropertyBatchBindings> CustomsStorage;
+	{
+		NESS_WRITE_LOCK(RoundTrip);
+		CustomsStorage.Emplace(GUE.Customs);
+	}
+	ON_SCOPE_EXIT
+	{
+		NESS_WRITE_LOCK(RoundTrip);
+		CustomsStorage.Reset();
+	};
+	FMemoryPropertyBatchBindings& Customs = *CustomsStorage;
+
 	static const FName SkipClasses[] = {
 	"BodySetup", // Skips some structs due to native FCollisionResponse::operator==
 	"NiagaraScript", "NiagaraNodeFunctionCall", "NiagaraMeshRendererProperties", // FNiagaraTypeDefinition::Serialize resets ClassStructOrEnum
@@ -1165,6 +1191,7 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 	{
 		// Diff original vs TPS
 		UE_LOGFMT(LogNessUObject, Display, "Diffing UObjects roundtripped via TPS...");
+		NESS_READ_LOCK(RoundTrip);
 		FDiffContext DiffCtx = { FDefaultRuntime::MakeBindContext(Customs.Overlay), GatherMode };
 		TUtf8StringBuilder<256> TpsDiffs;
 		TArray<int32> TpsDiffIdxs;
@@ -1213,6 +1240,7 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 	uint32 NumTextDiffs = 0;
 	UE_LOGFMT(LogNessUObject, Display, "Saving UObjects to Ness with InMemoryNames...");
 	{
+		NESS_WRITE_LOCK(RoundTrip);
 		FMemoryBatchSaver Batch(Customs.Overlay, GUObjectArray.GetObjectArrayNum());
 		SaveNess(Batch, Instances);
 		Plain.Packet = Batch.Write(/* out */ Plain.RuntimeIds);
@@ -1231,11 +1259,17 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 	uint32 NumNessDiffs = 0;
 	{
 		UE_LOGFMT(LogNessUObject, Display, "Loading UObjects from Ness...");
-		FMemoryBatchLoader Batch(Customs.Overlay, Plain.Packet, Plain.RuntimeIds);
-		LoadNess(Batch, Instances);
+		TOptional<FMemoryBatchLoader> Batch;
+		{
+			NESS_READ_LOCK(RoundTrip);
+			Batch.Emplace(Customs.Overlay, Plain.Packet, Plain.RuntimeIds);
+		}
+		LoadNess(*Batch, Instances);
 
 		// Diff original vs Ness::UE
 		UE_LOGFMT(LogNessUObject, Display, "Diffing UObjects roundtripped via Ness...");
+		NESS_READ_LOCK(RoundTrip);
+		Batch.Reset();
 		FDiffContext DiffCtx = { FDefaultRuntime::MakeBindContext(Customs.Overlay), GatherMode };
 		TUtf8StringBuilder<256> NessDiffPaths;
 
@@ -1309,6 +1343,7 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 
 		// Diff original vs UPS
 		UE_LOGFMT(LogNessUObject, Display, "Diffing UObjects roundtripped via UPS...");
+		NESS_READ_LOCK(RoundTrip);
 		FDiffContext DiffCtx = { FDefaultRuntime::MakeBindContext(Customs.Overlay), GatherMode };
 		TUtf8StringBuilder<256> UpsDiffs;
 		TArray<int32> UpsDiffIdxs;
@@ -1526,7 +1561,10 @@ static void DropPackages(TArray<UPackage*>&& Packages, FDropPackagesFunc DropPac
 			return true;
 		});
 	}
-	DropTypes(Structs, Enums);
+	{
+		NESS_WRITE_LOCK(RoundTrip);
+		DropTypes(Structs, Enums);
+	}
 
 	// Drop all blueprints to not have any old ones lingering aobut, but keep their schemas.
 	// Blueprint dependencies will be reloaded from disk using the legacy path.

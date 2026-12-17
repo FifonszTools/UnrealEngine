@@ -8,6 +8,7 @@
 #include "NessDeepMemberType.h"
 #include "NessLinker.h"
 #include "NessLog.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "NessUObjectMetaBindingsInternal.h"
@@ -147,6 +148,7 @@ FLinkerBatchSaver::FLinkerBatchSaver(const FLinkerSave& InLinkerSave, const FCus
 , Bindings(GUE.Schemas, Customs.GetOverlay())
 , DeltaCtx{FBindContext{Bindings, InDynamicIds}, Scratch, &GUE.Defaults}
 {
+	NESS_ASSERT_READING();
 	const int32 NumReserve = InLinkerSave.ExportMap.Num();
 	SavedObjects.Reserve(NumReserve);
 	ObjectMap.Reserve(NumReserve);
@@ -289,6 +291,7 @@ void FLinkerBatchSaver::WriteStableNames(TArray64<uint8>& Out, TConstArrayView<F
 
 FUObjectPacket FLinkerBatchSaver::Write() const
 {
+	NESS_ASSERT_READING();
 	if (SavedObjects.Num() == 0)
 	{
 		return {};
@@ -543,8 +546,12 @@ FUObjectPacket SaveUObjectPacket(const FLinkerSave& LinkerSave, FUObjectPacketRe
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SaveUObjectPacket);
 
-	TArray<FExportClass, TInlineAllocator<8>> Exports = IndexExportClasses(LinkerSave);
-	BindExportClasses(Exports);
+	TArray<FExportClass, TInlineAllocator<8>> Exports;
+	{
+		NESS_WRITE_LOCK(SaveUObjectPacket);
+		Exports = IndexExportClasses(LinkerSave);
+		BindExportClasses(Exports);
+	}
 	DispatchDefaultBinds();
 	if (!IsInGameThread() && HasPendingDefaultBinds())
 	{
@@ -554,6 +561,7 @@ FUObjectPacket SaveUObjectPacket(const FLinkerSave& LinkerSave, FUObjectPacketRe
 			LinkerSave.LinkerRoot ? LinkerSave.LinkerRoot->GetName() : FString(TEXT("<unknown>")));
 	}
 
+	NESS_READ_LOCK(SaveUObjectPacket);
 	FRecordingDynamicIds DynamicIds(GetUEDynamicIds());
 	FLinkerBatchSaver BatchSaver(LinkerSave, GUE.Customs, DynamicIds);
 	SaveExports(BatchSaver, DynamicIds, Exports, OutReport);

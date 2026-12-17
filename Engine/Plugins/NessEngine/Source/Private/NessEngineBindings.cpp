@@ -188,6 +188,7 @@ struct UUserDefinedEnum::FSerializer
 	UE_NESS_LIST_MEMBERS(UUserDefinedEnum)
 	UE_NESS_FINISH_LOAD(FLoadScope& Op)
 	{
+		NESS_ASSERT_UNLOCKED();
 		::UE::Private::EnumHelpers::MakeEnumValuesSequentialFromZero(Op.Dst);
 		FEnumEditorUtils::UpdateAfterPathChanged(&Op.Dst);
 		FEnumEditorUtils::EnsureAllDisplayNamesExist(&Op.Dst);

@@ -4,7 +4,9 @@
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "NessEngineLog.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectBindingsInternal.h"
+#include "NessUObjectRuntime.h"
 #include "NiagaraTypes.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -17,7 +19,10 @@ namespace Ness::UE
 
 static void PreBindAllEngineTypes()
 {
-	BindUObjectModuleOnce();
+	{
+		NESS_WRITE_LOCK(NessEngine_Pre);
+		BindUObjectModuleOnce();
+	}
 
 	// FNiagaraTypeDefinitionHandle is saved and loaded via the type registry, which loads data enums.
 	// Must happen after UUserDefinedEnum is bound, i.e. after static registrations are bound above.
@@ -29,7 +34,7 @@ static void BindEngine(FName Name, ECompiledInUObjectsRegisteredStatus Status)
 {
 	if (Status == ECompiledInUObjectsRegisteredStatus::PreCDO)
 	{
-		UE_CALL_ONCE(PreBindAllEngineTypes);
+		UE_CALL_ONCE(PreBindAllEngineTypes); // Opens its own region, see above
 	}
 	else if (Status == ECompiledInUObjectsRegisteredStatus::PostCDO)
 	{

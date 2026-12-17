@@ -80,6 +80,13 @@ void FBindingDrainQueue::NotePark()
 
 void DrainBindings()
 {
+	if (NumMountedReadSchemas() != 0)
+	{
+		return;
+	}
+
+	NESS_WRITE_LOCK(DrainBindings);
+
 	if (!FreeDroppedBindings())
 	{
 		return;
@@ -93,6 +100,8 @@ void DrainBindings()
 
 bool FreeDroppedBindings()
 {
+	NESS_ASSERT_WRITING();
+
 	if (NumMountedReadSchemas() != 0)
 	{
 		return false;

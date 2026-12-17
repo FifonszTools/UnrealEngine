@@ -5,6 +5,7 @@
 #include "NessCastUE.h"
 #include "NessInternalPrivateMemberPtr.h"
 #include "NessPropertyBindingFactories.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectGlobals.h"
 #include "Misc/DefinePrivateMemberPtr.h"
 #include "StructUtils/UserDefinedStruct.h"
@@ -699,6 +700,7 @@ void UEnumBinding::Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method
 	check(!Members.HasMore());
 
 	// Call the base UEnum::SetEnums so child class overrides are bypassed.
+	NESS_ASSERT_UNLOCKED();
 	Dst.UEnum::SetEnums(NameValuePairs, CppForm, UnderlyingType, EEnumFlags::None, UEnum::EAddMaxKeyIfMissing::No);
 }
 
@@ -1244,6 +1246,8 @@ FDualStructId FFieldBindings::GetPropertyClassBindId(const FField* Property) con
 
 FDualStructId FFieldBindings::BindFromSchema(FDualStructId Id)
 {
+	NESS_ASSERT_WRITING();
+
 	if (GUE.Customs.FindStruct(Id))
 	{
 		return Id;
@@ -1452,6 +1456,8 @@ FOptionalBindId GetStructDefaultInstanceId(const UStruct* Struct)
 
 void CacheParametricProperties(const UStruct* Struct)
 {
+	NESS_ASSERT_WRITING();
+
 	// Only parametric FProperty schemas (e.g. ArrayProperty<BoolProperty>) are bound on demand, the rest at startup
 	for (const FField* Child = Struct->ChildProperties; Child; Child = Child->Next)
 	{

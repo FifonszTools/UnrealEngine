@@ -7,6 +7,7 @@
 #include "NessDrainBinding.h"
 #include "NessLog.h"
 #include "NessRegister.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectBindingsInternal.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
@@ -22,6 +23,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/AsyncPackageLoader.h"
@@ -199,6 +201,8 @@ private:
 	bool bLocked;
 };
 
+#define NESS_PENDING_LOCK() FPendingLockScope UE_JOIN(NessPendingLock, __COUNTER__); NESS_PENDING_PROBE()
+
 class FNessBindingCapture
 {
 public:
@@ -220,10 +224,14 @@ protected:
 private:
 	void					OnNewEnums(TConstArrayView<const UEnum*> NewEnums);
 	static void				DropField(const UField* Field);
+	static bool				IsBound(const UField* Field);
 	void					UpdateNumPending();
 
 	FDelegateHandle			PostCDODelegateHandle;
+
 	TSet<TWeakObjectPtr<const UField>>	PendingDataDefinedTypes;
+	TSet<const UField*>		PendingDrops;
+	int32					NumBindingPending = 0;
 	std::atomic<int32>		NumPending{0};
 	TSet<FBindId>			PendingDefaultBinds;
 	int32					NumBuildingDefaults = 0;
@@ -243,8 +251,11 @@ FNessBindingCapture::FNessBindingCapture()
 
 		// Schema bind new reflected types before statically registered custom bindings replace or extend some of them.
 		// PreCDO is only broadcast for modules with reflected classes, others can have reflected structs and custom bindings too.
-		OnNewCompiledInTypes();
-		BindStaticRegistrations();
+		{
+			NESS_WRITE_LOCK(FNessBindingCapture);
+			OnNewCompiledInTypes();
+			BindStaticRegistrations();
+		}
 
 		if (Status == ECompiledInUObjectsRegisteredStatus::PostCDO)
 		{
@@ -263,13 +274,11 @@ FNessBindingCapture::~FNessBindingCapture()
 
 void FNessBindingCapture::UpdateNumPending()
 {
-	NumPending.store(PendingDataDefinedTypes.Num(), std::memory_order_release);
+	NumPending.store(PendingDataDefinedTypes.Num() + PendingDrops.Num() + NumBindingPending, std::memory_order_release);
 }
 
 void FNessBindingCapture::OnTypeRegistered(const UField* Field)
 {
-	// todo: thread-safety
-	check(IsInGameThread());
 	check(Field);
 	check(Field->HasAnyCastFlags(CASTCLASS_UClass | CASTCLASS_UScriptStruct | CASTCLASS_UEnum | CASTCLASS_UFunction));
 	
@@ -285,18 +294,30 @@ void FNessBindingCapture::OnTypeRegistered(const UField* Field)
 		return;
 	}
 
+	NESS_PENDING_LOCK();
 	PendingDataDefinedTypes.Add(Field);
 	UpdateNumPending();
 }
 
+bool FNessBindingCapture::IsBound(const UField* Field)
+{
+	NESS_ASSERT_READING();
+
+	if (const UEnum* Enum = Cast<UEnum>(Field))
+	{
+		return !!FindDynamicEnum(Enum);
+	}
+	return !!FindDynamicStruct(CastChecked<UStruct>(Field));
+}
+
 void FNessBindingCapture::OnTypeUnregistered(const UField* Field)
 {
-	// todo: thread-safety
-	check(IsInGameThread());
-
 	// The layout is going away, so anything queued for it is stale.
-	PendingDataDefinedTypes.Remove(Field);
-	UpdateNumPending();
+	{
+		NESS_PENDING_LOCK();
+		PendingDataDefinedTypes.Remove(Field);
+		UpdateNumPending();
+	}
 
 	// Compiled-in types stay bound for the whole process
 	if (Field->IsNative())
@@ -304,8 +325,36 @@ void FNessBindingCapture::OnTypeUnregistered(const UField* Field)
 		return;
 	}
 
-	// Bindings are found by pointer, drop them before another type reuses this address
-	DropField(Field);
+	if (IsGUELockHeld())
+	{
+		// The held lock can't be retaken. The next schema bind drops it, which is exact for enums (dropped by pointer
+		// alone) but unbinds a struct against whatever layout it has by then.
+		UE_CLOGFMT(!Field->IsA<UEnum>(), LogNessUObject, Warning,
+			"Deferring the drop of {Struct}, unregistered while this thread holds GUE.Lock; its bindings are released against its new layout",
+			*Field->GetPathName());
+		NESS_PENDING_LOCK();
+		PendingDrops.Add(Field);
+		UpdateNumPending();
+		return;
+	}
+
+	// Drop before the property chain goes: unbinding walks it, and the write lock
+	// waits out any binder still reading it
+	// Most links are of types that were never bound (a struct links once after it loads), keep those off the write lock
+	bool bBound;
+	{
+		NESS_READ_LOCK(OnTypeUnregistered);
+		bBound = IsBound(Field);
+	}
+	if (bBound)
+	{
+		NESS_WRITE_LOCK(OnTypeRegistered);
+		DropField(Field);
+	}
+
+	NESS_PENDING_LOCK();
+	PendingDrops.Remove(Field);
+	UpdateNumPending();
 }
 
 void FNessBindingCapture::DropField(const UField* Field)
@@ -322,34 +371,49 @@ void FNessBindingCapture::DropField(const UField* Field)
 
 void FNessBindingCapture::SchemaBindPendingDataDefinedTypes()
 {
-	// todo: thread-safety
-	check(IsInGameThread());
+	NESS_ASSERT_WRITING();
 
-	if (PendingDataDefinedTypes.IsEmpty())
+	TSet<const UField*> Drops;
+	TArray<TWeakObjectPtr<const UField>> Pendings;
+	{
+		NESS_PENDING_LOCK();
+		Drops = MoveTemp(PendingDrops);
+		PendingDrops.Reset();
+
+		const EInternalObjectFlags InternalExclusionFlags = GetObjectIteratorDefaultInternalExclusionFlags(EInternalObjectFlags::None);
+		for (auto It = PendingDataDefinedTypes.CreateIterator(); It; ++It)
+		{
+			const UStruct* Struct = Cast<UStruct>(It->Get());
+			if (Struct && Struct->HasAnyInternalFlags(InternalExclusionFlags))
+			{
+				UE_LOGFMT(LogNessUObject, Verbose, "Deferring schema bind of {Struct}, still loading (internal flags {Flags})",
+					*Struct->GetPathName(), static_cast<int32>(Struct->GetInternalFlags() & InternalExclusionFlags));
+				continue;
+			}
+			Pendings.Add(*It);
+			It.RemoveCurrent();
+		}
+		NumBindingPending = Pendings.Num();
+		UpdateNumPending();
+	}
+	for (const UField* Field : Drops)
+	{
+		DropField(Field);
+	}
+	if (Pendings.IsEmpty())
 	{
 		return;
 	}
 
-	TRACE_CPUPROFILER_EVENT_SCOPE(SchemaBindPendingDataDefinedTypes);
-
-	// Takes the types this thread can bind. One excluded here while another thread still loads it (e.g. a game thread
-	// save flushes a type the loading thread just linked) stays pending for a flush on a thread that sees it. The thread
-	// loading a type never excludes it, only a thread outside the loader does
-	const EInternalObjectFlags InternalExclusionFlags = GetObjectIteratorDefaultInternalExclusionFlags(EInternalObjectFlags::None);
-	TArray<TWeakObjectPtr<const UField>> Pendings;
-	for (auto It = PendingDataDefinedTypes.CreateIterator(); It; ++It)
+	// Counted until bound, so a loader that sees none pending sees the new generation
+	ON_SCOPE_EXIT
 	{
-		const UStruct* Struct = Cast<UStruct>(It->Get());
-		if (Struct && Struct->HasAnyInternalFlags(InternalExclusionFlags))
-		{
-			UE_LOGFMT(LogNessUObject, Verbose, "Deferring schema bind of {Struct}, still loading (internal flags {Flags})",
-				*Struct->GetPathName(), static_cast<int32>(Struct->GetInternalFlags() & InternalExclusionFlags));
-			continue;
-		}
-		Pendings.Add(*It);
-		It.RemoveCurrent();
-	}
-	UpdateNumPending();
+		NESS_PENDING_LOCK();
+		NumBindingPending = 0;
+		UpdateNumPending();
+	};
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(SchemaBindPendingDataDefinedTypes);
 
 	TArray<const UEnum*> NewEnums;
 	TArray<const UStruct*> NewStructs;
@@ -388,6 +452,8 @@ void FNessBindingCapture::OnNewEnums(TConstArrayView<const UEnum*> NewEnums)
 
 void FNessBindingCapture::QueueDefaultBind(FIndexedStruct Bound)
 {
+	NESS_ASSERT_WRITING();
+
 	if (!Bound.Struct->HasAnyCastFlags(CASTCLASS_UScriptStruct))
 	{
 		return;
@@ -400,6 +466,7 @@ void FNessBindingCapture::QueueDefaultBind(FIndexedStruct Bound)
 void FNessBindingCapture::OnNewCompiledInTypes()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(OnNewCompiledInTypes);
+	NESS_ASSERT_WRITING();
 
 	TArray<const UEnum*> NewEnums;
 	TArray<const UStruct*> NewStructs;
@@ -463,6 +530,7 @@ void FNessBindingCapture::BindStaticRegistrations()
 
 void FNessBindingCapture::DispatchDefaultBinds()
 {
+	NESS_ASSERT_UNLOCKED();
 	if (!IsInGameThread() || NumPendingDefaultBinds.load(std::memory_order_acquire) == 0)
 	{
 		return;
@@ -472,6 +540,7 @@ void FNessBindingCapture::DispatchDefaultBinds()
 
 	TArray<FBindId> Ready;
 	{
+		NESS_WRITE_LOCK(DispatchDefaultBinds_0);
 		TSet<FBindId> Queued;
 		Swap(Queued, PendingDefaultBinds);
 		Ready.Reserve(Queued.Num());
@@ -510,24 +579,34 @@ void FNessBindingCapture::DispatchDefaultBinds()
 	Prepared.Reserve(Ready.Num());
 	for (FBindId Id : Ready)
 	{
-		// Dropped or rebound by an earlier constructor
-		if (const UStruct* Struct = FindDynamicStructOwner(Id))
+		const UStruct* Struct;
+		{
+			// Dropped or rebound by an earlier constructor
+			NESS_READ_LOCK(DispatchDefaultBinds_1);
+			Struct = FindDynamicStructOwner(Id);
+		}
+		if (Struct)
 		{
 			Prepared.Add({Id, Struct, PrepareStructDefault(Struct)});
 		}
 	}
 
-	for (FPrepared& Item : Prepared)
 	{
-		// Dropped, rebound or queued again while the defaults were built. A requeued id is built at the next dispatch
-		if (FindDynamicStructOwner(Item.Id) != Item.Struct || PendingDefaultBinds.Contains(Item.Id) || GUE.Defaults.IsBound(Item.Id))
+		// Closed before Prepared goes away, so defaults left uncommitted are
+		// destroyed outside the region
+		NESS_WRITE_LOCK(DispatchDefaultBinds_2);
+
+		for (FPrepared& Item : Prepared)
 		{
-			continue;
+			if (FindDynamicStructOwner(Item.Id) != Item.Struct || PendingDefaultBinds.Contains(Item.Id) || GUE.Defaults.IsBound(Item.Id))
+			{
+				continue;
+			}
+			CommitStructDefault(Item.Id, MoveTemp(Item.Default));
 		}
-		CommitStructDefault(Item.Id, MoveTemp(Item.Default));
+		NumBuildingDefaults -= Ready.Num();
+		NumPendingDefaultBinds.store(PendingDefaultBinds.Num() + NumBuildingDefaults, std::memory_order_release);
 	}
-	NumBuildingDefaults -= Ready.Num();
-	NumPendingDefaultBinds.store(PendingDefaultBinds.Num() + NumBuildingDefaults, std::memory_order_release);
 }
 
 
@@ -821,6 +900,7 @@ void NotifyTypeUnregistered(const UField* Field)
 
 void BindUObjectModuleOnceImpl()
 {
+	NESS_ASSERT_WRITING();
 	UE_CALL_ONCE([]()
 	{
 		check(IsInGameThread() && !IsAsyncLoadingMultithreaded());
@@ -843,7 +923,10 @@ static void BindUObject(FName Name, ECompiledInUObjectsRegisteredStatus Status)
 {
 	if (Status == ECompiledInUObjectsRegisteredStatus::PreCDO)
 	{
-		BindUObjectModuleOnceImpl();
+		{
+			NESS_WRITE_LOCK(PreCDO);
+			BindUObjectModuleOnceImpl();
+		}
 		FCoreUObjectDelegates::CompiledInUObjectsRegisteredDelegate.Remove(GBindUObjectHandle);
 		GBindUObjectHandle.Reset();
 	}
@@ -860,12 +943,19 @@ static void StartupUObject()
 
 	UE_LOGFMT(LogNessUObject, Display, "Ness is enabled with automatic binding registration on module loads.");
 
+#if NESS_THREAD_CHECKS
+	ThreadCheck::Arm(true);
+#endif
+
 	PatchUeLoadSaveSettings();
 	GBindUObjectHandle = FCoreUObjectDelegates::CompiledInUObjectsRegisteredDelegate.AddStatic(BindUObject);
 	GPostGarbageCollectHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddStatic(&DrainBindings);
 
-	DebugIdScopePtr = MakeUnique<DbgVis::FIdScope>(GIds.Indexer, "SensName");
-	InitBatchedProperties();
+	{
+		NESS_WRITE_LOCK(StartupUObject);
+		DebugIdScopePtr = MakeUnique<DbgVis::FIdScope>(GIds.Indexer, "SensName");
+		InitBatchedProperties();
+	}
 
 #if UE_WITH_NESS
 	SetEngineHooks(HookMode);
@@ -881,8 +971,15 @@ void ShutdownUObject()
 	FCoreUObjectDelegates::GetPostGarbageCollect().Remove(GPostGarbageCollectHandle);
 	GPostGarbageCollectHandle.Reset();
 
-	BindingScopePtr.Reset();
-	DebugIdScopePtr.Reset();
+	{
+		NESS_WRITE_LOCK(ShutdownUObject);
+		BindingScopePtr.Reset();
+		DebugIdScopePtr.Reset();
+	}
+
+#if NESS_THREAD_CHECKS
+	ThreadCheck::Arm(false);
+#endif
 }
 
 } // namespace Ness::UE

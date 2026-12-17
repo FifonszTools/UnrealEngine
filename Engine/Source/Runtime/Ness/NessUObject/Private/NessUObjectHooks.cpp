@@ -9,6 +9,7 @@
 #include "NessLinker.h"
 #include "NessLoadingHooks.h"
 #include "NessLog.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectGlobals.h"
 #include "NessUObjectLoad.h"
 #include "NessUObjectPacketInternal.h"
@@ -210,7 +211,11 @@ static void EndHooks(UPTRINT Key)
 		GHooksMap.RemoveAndCopyValue(Key, Hooks);
 	}
 	// The hooks own the batch loader and its mount, bindings dropped during the load can only be destroyed after it
-	delete Hooks;
+	NESS_ASSERT_UNLOCKED();
+	{
+		NESS_READ_LOCK(Hook_End);
+		delete Hooks;
+	}
 	DrainBindings();
 }
 
@@ -299,7 +304,12 @@ static FLoadingHooks* BeginHooks(UPTRINT Key)
 		.LinkerLoad = Linker,
 		.NameRemap = {FSensitiveName(EmptyName), FSensitiveName(EmptyName)},
 	};
-	return new FLoadingHooks(MoveTemp(State), PacketOffset);
+	FLoadingHooks* Hooks;
+	{
+		NESS_READ_LOCK(Hook_Begin);
+		Hooks = new FLoadingHooks(MoveTemp(State), PacketOffset);
+	}
+	return Hooks;
 }
 
 static FLoadingHooks* FindOrInstallHooks(UPTRINT Key)
@@ -316,13 +326,21 @@ static FLoadingHooks* FindOrInstallHooks(UPTRINT Key)
 		return nullptr;
 	}
 
-	if (!Hooks->MatchSchemas())
+	bool bMatched;
+	{
+		NESS_READ_LOCK(Hook_FindInstall);
+		bMatched = Hooks->MatchSchemas();
+	}
+	if (!bMatched)
 	{
 		const FLinkerLoad& Linker = *(FLinkerLoad*)Key;
 		UE_LOGFMT(LogNessUObject, Warning, "Ness schema mismatch in {Package}; skipping Ness serialization", Linker.LinkerRoot ? Linker.LinkerRoot->GetName() : FString(TEXT("<unknown>")));
 		UE_NESS_HOOKS_REPORT_PACKAGE(&Linker, SchemaMismatch);
 		PublishHooks(Key, nullptr);
-		delete Hooks;
+		{
+			NESS_READ_LOCK(Hook_Mismatch);
+			delete Hooks;
+		}
 		return nullptr;
 	}
 

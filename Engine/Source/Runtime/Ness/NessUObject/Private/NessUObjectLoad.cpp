@@ -10,6 +10,7 @@
 #include "NessMount.h"
 #include "NessPropertyBindingFactories.h"
 #include "NessRestoreOverridableInternal.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectGlobals.h"
 #include "NessUObjectMetaBindingsInternal.h"
 #include "NessUObjectPacketInternal.h"
@@ -268,6 +269,7 @@ FPackageBatchLoader::FPackageBatchLoader(const IPackageBatchResolver& InResolver
 
 bool FPackageBatchLoader::MatchSchemas() const
 {
+	NESS_ASSERT_READING();
 	return MatchBatchSchemas(*Batch.TranslatedSchemas, Batch.LoadStructIds, BatchCustoms.GetOverlay());
 }
 
@@ -278,14 +280,19 @@ void FPackageBatchLoader::Prepare()
 	FMetaSchemasArray StructSchemas;   // debug only
 	FMetaSchemasArray PropertySchemas; // actively used in CacheParametricPropertySchemas
 	IdentifyMetaTypes(EnumSchemas, StructSchemas, PropertySchemas);
-	CacheParametricPropertySchemas(PropertySchemas);
-
-	SchemaBindPendingDataDefinedTypes();
+	{
+		NESS_WRITE_LOCK(Loader_Prepare);
+		CacheParametricPropertySchemas(PropertySchemas);
+		SchemaBindPendingDataDefinedTypes();
+	}
 
 	// Create load plans
-	const uint32 Generation = GetSchemaBindGeneration();
-	Plans = CreateLoadPlans(Batch.MountedBatch, Bindings, Batch.LoadStructIds, ESchemaFormat::StableNames);
-	SnapshotPlans(Generation);
+	{
+		NESS_READ_LOCK(Loader_Prepare);
+		const uint32 Generation = GetSchemaBindGeneration();
+		Plans = CreateLoadPlans(Batch.MountedBatch, Bindings, Batch.LoadStructIds, ESchemaFormat::StableNames);
+		SnapshotPlans(Generation);
+	}
 
 	// Load and bind property bags before any export is loaded
 	LoadAndBindPropertyBags();
@@ -396,14 +403,17 @@ void FPackageBatchLoader::LoadAndBindPropertyBags()
 	for (const FStructView& PropertyBagView : PropertyBagViews)
 	{
 		FPropertyBagMeta Meta;
+		NESS_ASSERT_UNLOCKED();
 		LoadStruct(&Meta, PropertyBagView.Values, PropertyBagView.Schema.Id, *Plans);
 		GetUObjectLoadStats().NumLoadedPropertyBags.fetch_add(1, std::memory_order_relaxed);
 
+		NESS_ASSERT_UNLOCKED();
 		const UPropertyBag* PropertyBag = UPropertyBag::GetOrCreateFromDescs(Meta.Descs);
 		LoadState.PropertyBags.Add(PropertyBag);
 		Bags.Add(PropertyBag);
 	}
 
+	NESS_WRITE_LOCK(Loader_PropBags);
 	const int32 NumBound = BindStructs(Bags);
 	GetUObjectLoadStats().NumBoundMetaSchemas.fetch_add(NumBound, std::memory_order_relaxed);
 }
@@ -438,6 +448,8 @@ void FPackageBatchLoader::LoadObject(UObject* Dst, int32 ObjectIndex)
 void FPackageBatchLoader::RefreshAndLoad(UObject* Dst, FStructView In)
 {
 	RefreshLatePlans();
+
+	NESS_ASSERT_UNLOCKED();
 	LoadStruct(Dst, In.Values, In.Schema.Id, *Plans);
 }
 
@@ -460,6 +472,7 @@ void FPackageBatchLoader::SnapshotPlans(uint32 Generation)
 
 void FPackageBatchLoader::RefreshLatePlans()
 {
+	NESS_ASSERT_UNLOCKED();
 	if (PlansGeneration == PlansComplete)
 	{
 		return;
@@ -467,6 +480,7 @@ void FPackageBatchLoader::RefreshLatePlans()
 
 	if (HasPendingDataDefinedTypes())
 	{
+		NESS_WRITE_LOCK(Loader_LateBind);
 		SchemaBindPendingDataDefinedTypes();
 	}
 
@@ -476,6 +490,7 @@ void FPackageBatchLoader::RefreshLatePlans()
 		return;
 	}
 
+	NESS_READ_LOCK(Loader_RefreshLatePlans);
 	UpdateLoadPlans(*Plans, Bindings, Batch.LoadStructIds);
 	GetUObjectLoadStats().NumUpdatedLoadPlans.fetch_add(1, std::memory_order_relaxed);
 	SnapshotPlans(Generation);
@@ -505,6 +520,7 @@ bool FPackageBatchLoader::LoadProperties(UObject* Dst, int32 ObjectIndex)
 	{
 		FScopeRestoreOverrides RestoreScope(Overrides);
 		RefreshAndLoad(Dst, In);
+		NESS_READ_LOCK(Loader_Properties);
 		RestoreObjectOverrides(Dst, ObjectIndex, *Overrides);
 	}
 	else
@@ -539,12 +555,17 @@ void FPackageBatchLoader::LoadMetaEnum(UEnum* Enum, int32 ObjectIndex)
 {
 	RefreshAndLoad(Enum, GetStructView(ObjectIndex));
 
-	SchemaBindPendingDataDefinedTypes();
+	{
+		NESS_WRITE_LOCK(Loader_PreloadChild);
+		SchemaBindPendingDataDefinedTypes();
+	}
 }
 
 void FPackageBatchLoader::LoadMetaStruct(UStruct* Struct, int32 ObjectIndex)
 {
 	RefreshAndLoad(Struct, GetStructView(ObjectIndex));
+
+	NESS_ASSERT_UNLOCKED();
 	PreloadChildProperties(Struct);
 
 	// Explicitly call Link for all types immediately after loading all named and type-declared meta properties
@@ -563,7 +584,10 @@ void FPackageBatchLoader::LoadMetaStruct(UStruct* Struct, int32 ObjectIndex)
 	}
 
 	// The default instance loads through the schema just bound. Its default is only built before a save, see DispatchDefaultBinds
-	SchemaBindPendingDataDefinedTypes();
+	{
+		NESS_WRITE_LOCK(Loader_MetaStruct);
+		SchemaBindPendingDataDefinedTypes();
+	}
 
 	LoadDefaultInstance(Struct, ObjectIndex);
 }
@@ -581,6 +605,7 @@ void FPackageBatchLoader::LoadDefaultInstance(UStruct* Struct, int32 ObjectIndex
 
 void FPackageBatchLoader::RestoreObjectOverrides(UObject* Object, int32 ObjectIndex, FOverriddenPropertySet& Overrides)
 {
+	NESS_ASSERT_READING();
 	FStructView StructView = GetStructView(ObjectIndex);
 
 	FRestoreContext Ctx{ FDefaultRuntime::MakeBindContext(), MakeConstArrayView(Batch.LoadStructIds) };

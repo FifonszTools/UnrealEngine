@@ -9,6 +9,7 @@
 #include "NessCastUE.h"
 #include "NessLog.h"
 #include "NessPropertyBindingFactories.h" // GUE.Factories
+#include "NessThreadCheck.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "NessVisitMember.h"
@@ -857,6 +858,8 @@ void FStructSchemaBinder::PrepareDataDefinedBinds()
 
 TArray<FIndexedStruct> FStructSchemaBinder::BindSchemas()
 {
+	NESS_ASSERT_WRITING();
+
 	if (!bNativeBatch)
 	{
 		PrepareDataDefinedBinds();
@@ -905,6 +908,8 @@ FPreparedDefault PrepareStructDefault(const UStruct* Struct)
 
 void CommitStructDefault(FBindId Id, FPreparedDefault&& Default)
 {
+	NESS_ASSERT_WRITING();
+
 	if (Default.IsValid())
 	{
 		GUE.Defaults.Commit(Id, MoveTemp(Default));
@@ -913,6 +918,8 @@ void CommitStructDefault(FBindId Id, FPreparedDefault&& Default)
 
 static void BindStructDefaults(FBindId Id, const UStruct* Struct)
 {
+	NESS_ASSERT_WRITING();
+
 	// Don't bind CDO defaults, object defaults are passed in from top and objects aren't owned by containers
 	if (HasStructDefault(Struct))
 	{
@@ -930,6 +937,8 @@ void BindStructDefaults(TConstArrayView<FIndexedStruct> Structs)
 
 static void BindStruct(FBindId Id, const UStruct* Struct)
 {
+	NESS_ASSERT_WRITING();
+
 	FStructSchemaBinder Binder;
 	Binder.Request({ Id, Struct });
 	BindStructDefaults(Binder.BindSchemas());
@@ -1196,6 +1205,8 @@ static void DropStructBinding(FBindId Id, const UStruct* Struct)
 
 void DropTypes(TConstArrayView<const UStruct*> Structs, TConstArrayView<const UEnum*> Enums)
 {
+	NESS_ASSERT_WRITING();
+
 	TArray<FIndexedStruct> DroppedStructs;
 	TArray<FEnumId> DroppedEnums;
 	DropDynamicTypes(Structs, Enums, DroppedStructs, DroppedEnums);
