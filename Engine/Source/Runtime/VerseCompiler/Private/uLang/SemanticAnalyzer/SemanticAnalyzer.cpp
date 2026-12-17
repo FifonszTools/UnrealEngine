@@ -6562,6 +6562,16 @@ private:
             });
         }
 
+        if (Class->IsParametric()
+            && !Class->_ConstructorEffects[EEffect::dictates]
+            && !Class->CanAccessEpicInternal())
+        {
+            AppendGlitch(
+                *DefinitionAst,
+                EDiagnostic::ErrSemantic_Unimplemented,
+                "Parametric <predicts> types are not supported.");
+        }
+
         // Analyze the members of this class.
         {
             ULANG_ASSERTF(!_Context._Self, "Unexpected nested class");
@@ -9085,6 +9095,12 @@ private:
         return !AllowedEffects[EEffect::dictates] && !_Context._Scope->CanAccessEpicInternal();
     }
 
+    static bool IsDirectMemberOfParametricClass(const CScope& Scope)
+    {
+        const CClass* DirectClass = Scope.AsClass();
+        return DirectClass && DirectClass->IsParametric();
+    }
+
     SEffectSet GetAndValidateClassEffectsFromAttributes(CExpressionBase& AttributedNode, EClassKind ClassKind)
     {
         SEffectSet Effects = GetEffectsFromAttributes(AttributedNode, EffectSets::ClassAndInterfaceDefault);
@@ -10426,6 +10442,24 @@ private:
                 });
             }
 
+            if (!Effects[EEffect::dictates] && !Function->_EnclosingScope.CanAccessEpicInternal())
+            {
+                if (!PositiveFunctionType->GetTypeVariables().IsEmpty())
+                {
+                    AppendGlitch(
+                        *FunctionDefinitionAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "Parametric <predicts> functions are not supported.");
+                }
+                else if (IsDirectMemberOfParametricClass(Function->_EnclosingScope))
+                {
+                    AppendGlitch(
+                        *FunctionDefinitionAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "<predicts> methods on parametric types are not supported.");
+                }
+            }
+
             Function->_NegativeType = NegativeFunctionType;
 
             Function->MapSignature(*PositiveFunctionType, _NextRevision);
@@ -10560,6 +10594,33 @@ private:
             {
                 TGuardValue<CScope*> CurrentScopeGuard(_Context._Scope, &Function->_EnclosingScope);
                 DetectIncorrectOverrideAttribute(*Function);
+
+                if (!Effects[EEffect::dictates] && !Function->_EnclosingScope.CanAccessEpicInternal())
+                {
+                    for (const CFunction* Overridden = Function->GetOverriddenDefinition();
+                         Overridden;
+                         Overridden = Overridden->GetOverriddenDefinition())
+                    {
+                        const CFunction* Prototype = Overridden->GetPrototypeDefinition();
+                        if (!Prototype)
+                        {
+                            continue;
+                        }
+
+                        const CFunctionType* PrototypeFunctionType = Prototype->_Signature.GetFunctionType();
+                        const bool bPrototypeIsParametric =
+                            IsDirectMemberOfParametricClass(Prototype->_EnclosingScope)
+                            || (PrototypeFunctionType && !PrototypeFunctionType->GetTypeVariables().IsEmpty());
+                        if (bPrototypeIsParametric)
+                        {
+                            AppendGlitch(
+                                *FunctionDefinitionAst,
+                                EDiagnostic::ErrSemantic_Unimplemented,
+                                "<predicts> overrides of parametric members are not supported.");
+                            break;
+                        }
+                    }
+                }
 
                 // Check dependency on task class if async
                 if (Effects[EEffect::suspends])
@@ -22668,6 +22729,15 @@ private:
 
             if (DataDefinition.HasPredictsAttribute())
             {
+                if (!DataDefinition._EnclosingScope.CanAccessEpicInternal()
+                    && IsDirectMemberOfParametricClass(DataDefinition._EnclosingScope))
+                {
+                    AppendGlitch(
+                        *DataDefAst,
+                        EDiagnostic::ErrSemantic_Unimplemented,
+                        "<predicts> data members on parametric types are not supported.");
+                }
+
                 EnqueueDeferredTask(Deferred_OpenFunctionBodyExpressions, [this, DataDefAst]
                 {
                     const CTypeBase* DataType =
