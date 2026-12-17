@@ -3,7 +3,12 @@
 
 #include "HarmonixMetasound/MusicClock/MusicClockTriggers.h"
 
+#include "Logging/LogMacros.h"
+#include "UObject/Class.h"
+
 #include <atomic>
+
+DEFINE_LOG_CATEGORY_STATIC(LogMusicClockTriggers, Log, All)
 
 namespace MusicClockTriggersPrivate
 {
@@ -77,18 +82,23 @@ uint32 GetTypeHash(const FMusicTimestampTriggerHandle& Handle)
 
 FMusicSubdivisionTriggerHandle FMusicClockTriggers::AddSubdivisionTrigger(const FMusicTimeInterval& Interval, bool bRepeating, FOnMusicTriggerNative Delegate)
 {
-	// As the pulse generator does, so an interval of 0 shares a grid with an interval of 1.
-	FMusicTimeInterval ClampedInterval = Interval;
-	ClampedInterval.IntervalMultiplier = FMath::Max(ClampedInterval.IntervalMultiplier, 1);
-
-	FSubdivisionTriggerBatch* Batch = SubdivisionBatches.FindByPredicate([&ClampedInterval](const FSubdivisionTriggerBatch& Candidate)
+	// Unlike a node's inputs, a registered interval can't change, so it is rejected rather than clamped.
+	if (!Interval.IsValid())
 	{
-		return Candidate.Interval == ClampedInterval;
+		UE_LOGF(LogMusicClockTriggers, Error, "Subdivision trigger not added: interval %ls x %d with offset %ls x %d isn't valid. The interval can't be None, its multiplier must be %d to %d and the offset multiplier %d to %d.",
+			*UEnum::GetValueAsString(Interval.Interval), Interval.IntervalMultiplier, *UEnum::GetValueAsString(Interval.Offset), Interval.OffsetMultiplier,
+			FMusicTimeInterval::MinIntervalMultiplier, FMusicTimeInterval::MaxIntervalMultiplier, FMusicTimeInterval::MinOffsetMultiplier, FMusicTimeInterval::MaxOffsetMultiplier);
+		return FMusicSubdivisionTriggerHandle();
+	}
+
+	FSubdivisionTriggerBatch* Batch = SubdivisionBatches.FindByPredicate([&Interval](const FSubdivisionTriggerBatch& Candidate)
+	{
+		return Candidate.Interval == Interval;
 	});
 	if (!Batch)
 	{
 		Batch = &SubdivisionBatches.AddDefaulted_GetRef();
-		Batch->Interval = ClampedInterval;
+		Batch->Interval = Interval;
 	}
 
 	const FMusicSubdivisionTriggerHandle Handle = FMusicSubdivisionTriggerHandle(MusicClockTriggersPrivate::MakeTriggerId());
@@ -419,7 +429,7 @@ bool FMusicClockTriggers::AdvanceSubdivisionGrid(FSubdivisionTriggerBatch& Batch
 		{
 			FirstTick = AsTimeSignatureChange->Tick;
 		}
-		AlignSubdivisionGridToBar(Batch, Maps, FirstTick);
+		AlignSubdivisionGrid(Batch, Maps, FirstTick);
 	}
 
 	bool bHit = false;
@@ -427,7 +437,7 @@ bool FMusicClockTriggers::AdvanceSubdivisionGrid(FSubdivisionTriggerBatch& Batch
 	{
 		if (const FAdvance* AsAdvance = Event.TryGet<FAdvance>())
 		{
-			if (!Batch.NextPulse || Batch.Interval.Interval == EMidiClockSubdivisionQuantization::None)
+			if (!Batch.NextPulse)
 			{
 				continue;
 			}
@@ -435,16 +445,14 @@ bool FMusicClockTriggers::AdvanceSubdivisionGrid(FSubdivisionTriggerBatch& Batch
 			int32 PulseTick = FMath::TruncToInt32(Maps.MusicTimestampToTick(*Batch.NextPulse));
 			while (AsAdvance->LastTick >= PulseTick)
 			{
-				const FMusicTimestamp NextPulse = Maps.IncrementTimestampByInterval(*Batch.NextPulse, Batch.Interval);
-				const float NextPulseTick = Maps.MusicTimestampToTick(NextPulse);
-				if (NextPulseTick <= PulseTick)
+				const TOptional<FMusicTimestamp> NextPulse = MusicSubdivisionGrid::NextGridPositionAfter(Maps, Batch.Interval, *Batch.NextPulse);
+				if (!NextPulse)
 				{
-					// An interval with no length has no next pulse, and the node fires none.
 					break;
 				}
 				bHit = true;
 				Batch.NextPulse = NextPulse;
-				PulseTick = FMath::TruncToInt32(NextPulseTick);
+				PulseTick = FMath::TruncToInt32(Maps.MusicTimestampToTick(*NextPulse));
 			}
 		}
 		else if (!Batch.NextPulse)
@@ -454,43 +462,24 @@ bool FMusicClockTriggers::AdvanceSubdivisionGrid(FSubdivisionTriggerBatch& Batch
 		}
 		else if (const FTimeSignatureChange* AsTimeSignatureChange = Event.TryGet<FTimeSignatureChange>())
 		{
-			// The change lands on a downbeat, and the grid restarts there.
-			Batch.NextPulse = Maps.IncrementTimestampByOffset(Maps.TickToMusicTimestamp(AsTimeSignatureChange->Tick), Batch.Interval);
+			AlignSubdivisionGrid(Batch, Maps, AsTimeSignatureChange->Tick);
 		}
 		else if (const FLoop* AsLoop = Event.TryGet<FLoop>())
 		{
-			// The loop start sets the grid's phase.
-			Batch.NextPulse = Maps.IncrementTimestampByOffset(Maps.TickToMusicTimestamp(AsLoop->FirstTickInLoop), Batch.Interval);
+			AlignSubdivisionGrid(Batch, Maps, AsLoop->FirstTickInLoop);
 		}
 		else if (const FSeek* AsSeek = Event.TryGet<FSeek>())
 		{
-			AlignSubdivisionGridToBar(Batch, Maps, AsSeek->NewTick);
+			AlignSubdivisionGrid(Batch, Maps, AsSeek->NewTick);
 		}
 	}
 
 	return bHit;
 }
 
-void FMusicClockTriggers::AlignSubdivisionGridToBar(FSubdivisionTriggerBatch& Batch, const ISongMapEvaluator& Maps, int32 Tick)
+void FMusicClockTriggers::AlignSubdivisionGrid(FSubdivisionTriggerBatch& Batch, const ISongMapEvaluator& Maps, int32 Tick)
 {
-	if (Maps.BarMapIsEmpty())
-	{
-		Batch.NextPulse.Reset();
-		return;
-	}
-
-	// The first grid position at or after Tick, counted from the start of its bar, as in the node's FirstPulseAtOrAfter.
-	const FMusicTimestamp TickTimestamp = Maps.TickToMusicTimestamp(Tick);
-	FMusicTimestamp& Pulse = Batch.NextPulse.Emplace(Maps.IncrementTimestampByOffset(FMusicTimestamp{ TickTimestamp.Bar, 1.0f }, Batch.Interval));
-	while (Pulse < TickTimestamp)
-	{
-		const FMusicTimestamp Next = Maps.IncrementTimestampByInterval(Pulse, Batch.Interval);
-		if (!(Pulse < Next))
-		{
-			break;
-		}
-		Pulse = Next;
-	}
+	Batch.NextPulse = MusicSubdivisionGrid::FirstGridPositionAtOrAfter(Maps, Batch.Interval, Tick);
 }
 
 bool FMusicClockTriggers::IsTimestampTriggerDue(const FTimestampTrigger& Trigger, const ISongMapEvaluator& Maps, TConstArrayView<FElapsedEvent> Events)

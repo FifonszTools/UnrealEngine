@@ -213,8 +213,8 @@ namespace HarmonixMetasound::Nodes::MidiPulseGeneratorNode
 				{
 					*Inputs.Interval,
 					*Inputs.Offset,
-					static_cast<uint16>(*Inputs.IntervalMultiplier),
-					static_cast<uint16>(*Inputs.OffsetMultiplier)
+					*Inputs.IntervalMultiplier,
+					*Inputs.OffsetMultiplier
 				});
 			PulseGenerator.SetDutyCycle(*Inputs.DutyCycle);
 		}

@@ -93,14 +93,10 @@ namespace HarmonixMetasound::MidiStream::Tests
 				return;
 			}
 
-			// The first grid position after now, counted from the start of the current bar.
-			const FMusicTimestamp Now = GetCurrentTimestamp();
+			// The first grid position after now, on the song's grid.
 			const ISongMapEvaluator& SongMaps = MusicClockComponent->GetSongMaps();
-			ExpectedTime = SongMaps.IncrementTimestampByOffset(FMusicTimestamp(Now.Bar, 1.0f), Interval);
-			while (ExpectedTime <= Now)
-			{
-				ExpectedTime = SongMaps.IncrementTimestampByInterval(ExpectedTime, Interval);
-			}
+			const int32 NowTick = FMath::FloorToInt32(SongMaps.MusicTimestampToTick(GetCurrentTimestamp()));
+			ExpectedTime = MusicSubdivisionGrid::FirstGridPositionAtOrAfter(SongMaps, Interval, NowTick + 1).GetValue();
 
 			const bool bRepeating = false;
 			const FMusicSubdivisionTriggerHandle Handle = MusicClockComponent->AddSubdivisionTrigger(Interval, Timebase, bRepeating, MakeOnTriggered());
@@ -157,8 +153,9 @@ namespace HarmonixMetasound::MidiStream::Tests
 			return TimeSignature;
 		}
 
-		// Runs Start once the clock has a position, so a trigger added there starts after it rather than on the clock's first frame.
-		void WhenClockHasPosition(TFunction<void()> Start)
+		// Runs Start once the clock is past the song's first downbeat, which is on every subdivision grid, so a trigger added
+		// there waits for a position of its own rather than firing as the song starts.
+		void WhenClockIsPastSongStart(TFunction<void()> Start)
 		{
 			if (!AutomationTestBase)
 			{
@@ -168,7 +165,8 @@ namespace HarmonixMetasound::MidiStream::Tests
 			// Timed from the first update, since earlier commands may run for a while before this one starts.
 			AutomationTestBase->AddCommand(new FFunctionLatentCommand([this, Start = MoveTemp(Start), StartTimeSeconds = TOptional<double>()]() mutable
 			{
-				if (MusicClockComponent && MusicClockComponent->TryGetSongPos(Timebase))
+				const TOptional<FMidiSongPos>* SongPos = MusicClockComponent ? &MusicClockComponent->TryGetSongPos(Timebase) : nullptr;
+				if (SongPos && SongPos->IsSet() && FMusicTimestamp{ 1, 1.0f } < (*SongPos)->Timestamp)
 				{
 					Start();
 					return true;
@@ -181,7 +179,7 @@ namespace HarmonixMetasound::MidiStream::Tests
 				}
 				if (NowSeconds - *StartTimeSeconds > TimeoutInSeconds)
 				{
-					AutomationTestBase->AddError(TEXT("The clock never had a position."));
+					AutomationTestBase->AddError(TEXT("The clock never passed the start of the song."));
 					return true;
 				}
 				return false;
@@ -237,7 +235,7 @@ namespace HarmonixMetasound::MidiStream::Tests
 	{
 		TSharedRef<FMusicClockTestHelper> TestHelper = MakeShared<FMusicClockTestHelper>(&Test);
 		TestHelper->CreateMusicClock();
-		TestHelper->WhenClockHasPosition([TestHelper, Interval]()
+		TestHelper->WhenClockIsPastSongStart([TestHelper, Interval]()
 		{
 			TestHelper->StartSubdivisionTrigger(Interval);
 			TestHelper->WaitForTrigger(FSimpleDelegate::CreateLambda([TestHelper]()
@@ -293,7 +291,7 @@ namespace HarmonixMetasound::MidiStream::Tests
 	{
 		TSharedRef<FMusicClockTestHelper> TestHelper = MakeShared<FMusicClockTestHelper>(this);
 		TestHelper->CreateMusicClock();
-		TestHelper->WhenClockHasPosition([TestHelper]()
+		TestHelper->WhenClockIsPastSongStart([TestHelper]()
 		{
 			FMusicTimestamp Timestamp = TestHelper->GetCurrentTimestamp();
 			Timestamp.IncrementByBeats(6.0f, TestHelper->GetTimeSignature());

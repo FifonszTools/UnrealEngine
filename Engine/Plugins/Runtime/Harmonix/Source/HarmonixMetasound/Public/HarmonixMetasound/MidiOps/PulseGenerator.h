@@ -85,6 +85,11 @@ namespace Harmonix::Midi::Ops
 		};
 
 		TArray<FPulse> NextPulses;
+
+	private:
+		// Moves a pending pulse on to the grid's first pulse at or after Tick and a pending pulse off to Tick, or clears
+		// them when there is no grid.
+		void AlignSubdivisionGrid(const ISongMapEvaluator& SongMaps, int32 Tick);
 	};
 	
 	class FMidiPulseGenerator : public FPulseGenerator
