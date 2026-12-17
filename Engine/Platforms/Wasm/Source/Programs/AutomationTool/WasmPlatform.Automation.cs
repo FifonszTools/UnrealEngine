@@ -193,6 +193,7 @@ public class WasmPlatform : Platform
 		("IOSPthreadPoolSize", "ue-pool-ios", PoolMeta),
 		("AndroidPthreadPoolSize", "ue-pool-android", PoolMeta),
 		("DesktopPthreadPoolSize", "ue-pool-desktop", PoolMeta),
+		("bWasmCodeCache", "ue-wasm-code-cache", BoolMeta),
 		("StageFetchChunkKB", "ue-stage-chunk-kb", ChunkMeta),
 	};
 

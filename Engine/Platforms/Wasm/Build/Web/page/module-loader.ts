@@ -22,6 +22,8 @@ export function refusedMismatch(response: Response): { expected: FileVersion; go
 
 export type CompileHost = Pick<Host, "fetch" | "compileStreaming" | "compile" | "log" | "after"> & {
   readonly signal: AbortSignal;
+  /** Let the browser code-cache the module (ue-wasm-code-cache). */
+  readonly keepCodeCache: boolean;
   /** The module came short or with an error status: the card names it. */
   fileProblem(status: number, got: number): void;
 };
@@ -36,7 +38,10 @@ export const RETRY_STALL_MS = 30_000;
 export function compileEarly(host: CompileHost, module: CacheEntry): Promise<WebAssembly.Module> {
   const url = `${module.url}?v=${module.sha256}`;
   const first = host.fetch(url, { cache: "force-cache", credentials: "same-origin", signal: host.signal });
-  return host.compileStreaming(first).catch(async (error: unknown) => {
+  // A Response without a URL is not code-cached: otherwise Chrome serializes the module again and again as functions
+  // tier up, over 100 ms each time on the page's thread, while the game runs.
+  const body = host.keepCodeCache ? first : first.then(withoutUrl);
+  return host.compileStreaming(body).catch(async (error: unknown) => {
     if (host.signal.aborted) throw error;
     host.log("PAGE WASM_EARLY compile failed, compiling from bytes: " + String(error));
     const { status, bytes } = await fetchRetry(host, url);
@@ -44,6 +49,12 @@ export function compileEarly(host: CompileHost, module: CacheEntry): Promise<Web
     else if (bytes.byteLength < module.size) host.fileProblem(status, bytes.byteLength);
     return host.compile(bytes);
   });
+}
+
+/** The same body without the URL; an error status or a missing body passes through for the retry to report. */
+function withoutUrl(response: Response): Response {
+  if (!response.ok || !response.body) return response;
+  return new Response(response.body, { status: 200, headers: { "Content-Type": "application/wasm" } });
 }
 
 /**

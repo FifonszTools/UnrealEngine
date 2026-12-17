@@ -141,19 +141,25 @@ const stalled = (
 const compileHost = (
   respond: (init: RequestInit | undefined) => Response,
   streamingFails: boolean,
+  keepCodeCache = false,
 ) => {
   const inits: (RequestInit | undefined)[] = [];
+  const fetched: Response[] = [];
+  const streamed: Response[] = [];
   const timers: (() => void)[] = [];
   const problems: [number, number][] = [];
   const compiled: number[] = [];
   const host: CompileHost = {
     fetch: async (_url, init) => {
       inits.push(init);
-      return respond(init);
+      const response = respond(init);
+      fetched.push(response);
+      return response;
     },
     signal: new AbortController().signal,
+    keepCodeCache,
     compileStreaming: async (r) => {
-      await r;
+      streamed.push(await r);
       if (streamingFails)
         throw new TypeError("Response body loading was aborted");
       return {} as WebAssembly.Module;
@@ -174,7 +180,7 @@ const compileHost = (
       problems.push([status, got]);
     },
   };
-  return { host, inits, timers, problems, compiled };
+  return { host, inits, fetched, streamed, timers, problems, compiled };
 };
 
 test("the module compiles from a force-cache fetch when streaming works", async () => {
@@ -184,6 +190,29 @@ test("the module compiles from a force-cache fetch when streaming works", async 
     h.inits.map((i) => i?.cache),
     ["force-cache"],
   );
+});
+
+test("the module streams without its URL, so the browser does not code-cache it", async () => {
+  const h = compileHost(() => new Response(new Uint8Array(4)), false);
+  await compileEarly(h.host, MODULE);
+  const [streamed] = h.streamed;
+  assert.ok(streamed);
+  assert.notEqual(streamed, h.fetched[0]);
+  assert.equal(streamed.url, "");
+  assert.equal(streamed.headers.get("Content-Type"), "application/wasm");
+  assert.equal((await streamed.arrayBuffer()).byteLength, 4);
+});
+
+test("with the code cache setting on, the fetched response itself streams, so the browser may code-cache it", async () => {
+  const h = compileHost(() => new Response(new Uint8Array(4)), false, true);
+  await compileEarly(h.host, MODULE);
+  assert.equal(h.streamed[0], h.fetched[0]);
+});
+
+test("an error status streams as fetched, for the retry to report", async () => {
+  const h = compileHost(() => new Response("", { status: 404 }), false);
+  await compileEarly(h.host, MODULE);
+  assert.equal(h.streamed[0], h.fetched[0]);
 });
 
 test("a failed streaming compile retries once past the HTTP cache and compiles the bytes", async () => {

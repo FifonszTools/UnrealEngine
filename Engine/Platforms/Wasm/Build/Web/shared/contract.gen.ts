@@ -332,6 +332,15 @@ export const PAGE_SETTINGS = {
     "setting": "DesktopPthreadPoolSize",
     "default": "0"
   },
+  "ue-wasm-code-cache": {
+    "setting": "bWasmCodeCache",
+    "description": "1 lets the browser code-cache the game's module; off by default, since Chrome serializes it again on the page's thread each time functions tier up",
+    "default": "0",
+    "values": [
+      "0",
+      "1"
+    ]
+  },
   "ue-stage-chunk-kb": {
     "setting": "StageFetchChunkKB",
     "description": "KiB the engine fetches per stage file read past what is downloaded; 0 keeps WasmFS's 16 MiB. Smaller chunks wait less on a slow link and cost more service worker round trips",

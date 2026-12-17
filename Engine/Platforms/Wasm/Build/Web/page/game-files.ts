@@ -13,6 +13,7 @@ import {
 import { NOTICES } from "./messages.ts";
 import { megabytes } from "./cover.ts";
 import type { PageRuntime } from "./runtime.ts";
+import { isOn } from "./config.ts";
 
 const pathOf = (url: string, base: string): string => {
   try {
@@ -85,6 +86,7 @@ export function loadCode(rt: PageRuntime, wasm: CacheEntry): Promise<WebAssembly
     {
       ...h,
       signal: h.loads.signal,
+      keepCodeCache: isOn(rt.config.settings, "ue-wasm-code-cache"),
       fileProblem: (status, got) => {
         rt.stop.fileProblem({ path: wasm.url, status, expected: wasm.size, got });
       },
