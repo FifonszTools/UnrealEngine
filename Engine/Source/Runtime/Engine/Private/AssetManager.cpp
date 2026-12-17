@@ -4,6 +4,7 @@
 #include "Engine/AssetManager.h"
 #include "Editor/EditorEngineDelegates.h"
 
+#include "Algo/AnyOf.h"
 #include "Algo/Compare.h"
 #include "Algo/Transform.h"
 #include "Algo/Unique.h"
@@ -4165,6 +4166,12 @@ FName UAssetManager::GetEncryptionKeyAssetTagName()
 	return NAME_EncryptionKey;
 }
 
+FName UAssetManager::GetPublicCookRootAssetTagName()
+{
+	static const FName NAME_PublicCookRoot("PublicCookRoot");
+	return NAME_PublicCookRoot;
+}
+
 bool UAssetManager::ShouldScanPrimaryAssetType(FPrimaryAssetTypeInfo& TypeInfo) const
 {
 	if (!ensureMsgf(TypeInfo.PrimaryAssetType != PackageChunkType.GetName(), TEXT("Cannot use %s as an asset manager type, this is reserved for internal use"), *TypeInfo.PrimaryAssetType.ToString()))
@@ -5165,6 +5172,37 @@ static void AddPackageCookRule(TMap<FName, UE::Cook::FPackageCookRule>& InOutPac
 	}
 }
 
+/**
+ * Whether the asset registry records that the package is cooked only when referenced: one of its top level assets has the
+ * public cook root tag set to false and none of them is a public cook root.
+ */
+static bool IsCookedOnlyWhenReferenced(const UAssetManager& AssetManager, FName PackageName)
+{
+	const FName TagName = UAssetManager::GetPublicCookRootAssetTagName();
+	bool bHasCookedOnlyWhenReferencedAsset = false;
+	bool bHasPublicCookRootAsset = false;
+	TArray<FAssetData> PackageAssets;
+	AssetManager.GetAssetRegistry().GetAssetsByPackageName(PackageName, PackageAssets, true /* bIncludeOnlyOnDiskAssets */);
+	for (const FAssetData& AssetData : PackageAssets)
+	{
+		if (!AssetData.IsTopLevelAsset())
+		{
+			continue;
+		}
+		if (AssetManager.IsPublicCookRootAsset(AssetData))
+		{
+			bHasPublicCookRootAsset = true;
+			break;
+		}
+		FString TagValue;
+		if (AssetData.GetTagValue(TagName, TagValue) && TagValue.Equals(TEXT("False"), ESearchCase::IgnoreCase))
+		{
+			bHasCookedOnlyWhenReferencedAsset = true;
+		}
+	}
+	return bHasCookedOnlyWhenReferencedAsset && !bHasPublicCookRootAsset;
+}
+
 } // namespace UE::AssetManager::Private
 
 void UAssetManager::ModifyCook(TConstArrayView<const ITargetPlatform*> TargetPlatforms, TArray<FName>& PackagesToCook,
@@ -5295,15 +5333,28 @@ void UAssetManager::ModifyDLCCook(UE::Cook::ICookInfo& CookInfo, TMap<FName, UE:
 	TArray<FString> Files;
 	IFileManager::Get().FindFilesRecursive(Files, *DLCPath, *(FString("*") + FPackageName::GetAssetPackageExtension()), true, false, false);
 	IFileManager::Get().FindFilesRecursive(Files, *DLCPath, *(FString("*") + FPackageName::GetMapPackageExtension()), true, false, false);
+	bool bScannedNewlyMountedDLC = false;
 	for (const FString& CurrentFile : Files)
 	{
 		const FString StdFile = FPaths::CreateStandardFilename(CurrentFile);
-		AddPackageCookRule(InOutPackageCookRules, FName(StdFile), EPackageCookRule::AddToCook);
 		FString LongPackageName;
 		if (!FPackageName::IsValidLongPackageName(StdFile) && !FPackageName::TryConvertFilenameToLongPackageName(StdFile, LongPackageName))
 		{
 			FPackageName::RegisterMountPoint(ExternalMountPointName, DLCPath);
+			if (!bScannedNewlyMountedDLC)
+			{
+				bScannedNewlyMountedDLC = true;
+				GetAssetRegistry().ScanFilesSynchronous(Files);
+			}
+			FPackageName::TryConvertFilenameToLongPackageName(StdFile, LongPackageName);
 		}
+		if (!LongPackageName.IsEmpty() && IsCookedOnlyWhenReferenced(*this, FName(LongPackageName)))
+		{
+			// The cook still takes the package when a cooked package references it
+			UE_LOGF(LogAssetManager, Verbose, "ModifyDLCCook: Not adding %ls, it is cooked only when referenced", *LongPackageName);
+			continue;
+		}
+		AddPackageCookRule(InOutPackageCookRules, FName(StdFile), EPackageCookRule::AddToCook);
 	}
 }
 
@@ -5321,6 +5372,23 @@ void UAssetManager::ModifyCookReferences(FName PackageName, TArray<FName>& Packa
 	}
 	Algo::Sort(PackagesToCook, FNameFastLess());
 	PackagesToCook.SetNum(Algo::Unique(PackagesToCook));
+}
+
+bool UAssetManager::IsPublicCookRootAsset(const FAssetData& AssetData) const
+{
+	if (!AssetData.IsTopLevelAsset() || AssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private)
+	{
+		return false;
+	}
+	FString TagValue;
+	return AssetData.GetTagValue(GetPublicCookRootAssetTagName(), TagValue) && TagValue.Equals(TEXT("True"), ESearchCase::IgnoreCase);
+}
+
+bool UAssetManager::IsPublicCookRootPackage(FName PackageName) const
+{
+	TArray<FAssetData> PackageAssets;
+	GetAssetRegistry().GetAssetsByPackageName(PackageName, PackageAssets, true /* bIncludeOnlyOnDiskAssets */);
+	return Algo::AnyOf(PackageAssets, [this](const FAssetData& AssetData) { return IsPublicCookRootAsset(AssetData); });
 }
 
 void UAssetManager::GatherPublicAssetsForPackage(FName PackagePath, TSet<FSoftObjectPath>& AssetsToCook) const

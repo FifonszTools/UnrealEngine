@@ -16,6 +16,7 @@
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Engine/AssetManager.h"
 #include "Entity.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/ITransactionObjectAnnotation.h"
@@ -59,6 +60,28 @@ bool FEntityPrefabMetaData::TryReadFromAssetData(const FAssetData& AssetData, FE
 		return false;
 	}
 	return true;
+}
+
+TOptional<bool> UEntityPrefab::IsPublicCookRoot(const FVerseAccessSpecifier& InReadAccess)
+{
+	const TOptional<EVerseAccessLevel> Access = InReadAccess.GetAccess();
+	if (!Access.IsSet())
+	{
+		return {};
+	}
+	switch (Access.GetValue())
+	{
+	case EVerseAccessLevel::Public:
+		return true;
+	case EVerseAccessLevel::Internal:
+	case EVerseAccessLevel::Protected:
+	case EVerseAccessLevel::Private:
+		return false;
+	case EVerseAccessLevel::Scoped:
+	case EVerseAccessLevel::EpicInternal:
+	default:
+		return {};
+	}
 }
 
 #if WITH_EDITOR
@@ -351,6 +374,12 @@ void UEntityPrefab::GetAssetRegistryTags(FAssetRegistryTagsContext Context) cons
 	Super::GetAssetRegistryTags(Context);
 
 	Context.AddTag(GetPrefabMetaDataTag());
+
+	// Read from the asset registry by UAssetManager so a cook can decide whether to take the prefab without loading it
+	if (const TOptional<bool> bIsPublicCookRoot = IsPublicCookRoot(ReadAccess))
+	{
+		Context.AddTag(FAssetRegistryTag(UAssetManager::GetPublicCookRootAssetTagName(), bIsPublicCookRoot.GetValue() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Hidden));
+	}
 
 	if (const UClass* Class = GeneratedClass.Get())
 	{

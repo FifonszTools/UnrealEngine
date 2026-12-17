@@ -136,6 +136,9 @@ public:
 	/** Get the asset registry tag name for encryption key data */
 	static ENGINE_API FName GetEncryptionKeyAssetTagName();
 
+	/** Get the asset registry tag name for public cook root state ("True" or "False") */
+	static ENGINE_API FName GetPublicCookRootAssetTagName();
+
 	/** Creates a PrimaryAssetId from a chunk id */
 	static ENGINE_API FPrimaryAssetId CreatePrimaryAssetIdFromChunkId(int32 ChunkId);
 
@@ -887,6 +890,15 @@ public:
 	 * are recorded in the AssetManager but have cooktype Unknown and so are not returned from ModifyCook.
 	 */
 	ENGINE_API virtual void ModifyCookReferences(FName PackageName, TArray<FName>& PackagesToCook);
+
+	/**
+	 * Returns whether the asset is a public cook root: a top level asset of an externally referenceable package whose
+	 * GetPublicCookRootAssetTagName tag is "True". Reads only the asset registry data, never loads the package.
+	 */
+	ENGINE_API virtual bool IsPublicCookRootAsset(const FAssetData& AssetData) const;
+
+	/** Returns whether the asset registry records a public cook root asset (see IsPublicCookRootAsset) in the package. */
+	ENGINE_API bool IsPublicCookRootPackage(FName PackageName) const;
 
 	/**
 	 * Bound to FCoreUObjectDelegates::OnCookEvent. Adds an incremental cook dependency on the object's

@@ -5,6 +5,7 @@
 
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Misc/Optional.h"
 #include "VerseVM/VVMVerseAccessSpecifier.h"
 #include "Templates/SharedPointer.h"
 
@@ -72,6 +73,12 @@ public:
 	const FVerseAccessSpecifier& GetConstructAccess() const { return ConstructAccess; }
 	void SetReadAccess(FVerseAccessSpecifier InAccess) { ReadAccess = MoveTemp(InAccess); }
 	void SetConstructAccess(FVerseAccessSpecifier InAccess) { ConstructAccess = MoveTemp(InAccess); }
+
+	/**
+	 * Maps a prefab's read access to the UAssetManager::GetPublicCookRootAssetTagName asset registry tag.
+	 * Returns true for public, false for internal/protected/private, and unset otherwise.
+	 */
+	ENTITY_API static TOptional<bool> IsPublicCookRoot(const FVerseAccessSpecifier& InReadAccess);
 
 #if WITH_EDITOR
 
