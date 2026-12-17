@@ -37,6 +37,11 @@ const FName FRewindDebuggerModule::MainStatusBarName = FName("RewindDebugger.Sta
 
 #include "TraceServices/ModuleService.h"
 
+namespace UE::RewindDebugger::Private
+{
+	static const FName LevelEditorModuleName("LevelEditor");
+}
+
 FRewindDebuggerModule& FRewindDebuggerModule::Get()
 {
 	return FModuleManager::Get().LoadModuleChecked<FRewindDebuggerModule>(TEXT("RewindDebugger"));
@@ -249,6 +254,64 @@ TSharedRef<SDockTab> FRewindDebuggerModule::SpawnRewindDebuggerTab(const FSpawnT
 static FAnimInstanceDoubleClickHandler AnimInstanceDoubleClickHandler;
 static FBlueprintDoubleClickHandler BlueprintDoubleClickHandler;
 
+void FRewindDebuggerModule::RegisterTabSpawners(FTabManager& LevelEditorTabManager)
+{
+	LevelEditorTabManager.RegisterTabSpawner(
+		MainTabName, FOnSpawnTab::CreateRaw(this, &FRewindDebuggerModule::SpawnRewindDebuggerTab))
+		.SetDisplayName(LOCTEXT("TabTitle", "Rewind Debugger"))
+		.SetIcon(FSlateIcon("RewindDebuggerStyle", "RewindDebugger.RewindIcon"))
+		.SetTooltipText(LOCTEXT("TooltipText", "Opens Rewind Debugger."))
+		.SetGroup(WorkspaceMenu::GetMenuStructure().GetDeveloperToolsDebugCategory());
+
+	LevelEditorTabManager.RegisterTabSpawner(
+		DetailsTabName, FOnSpawnTab::CreateRaw(this, &FRewindDebuggerModule::SpawnRewindDebuggerDetailsTab))
+		.SetDisplayName(LOCTEXT("DetailsTabTitle", "Rewind Debugger Details"))
+		.SetIcon(FSlateIcon("RewindDebuggerStyle", "RewindDebugger.RewindDetailsIcon"))
+		.SetTooltipText(LOCTEXT("DetailsWindowTooltipText", "Opens Rewind Debugger Details Window."))
+		.SetGroup(WorkspaceMenu::GetMenuStructure().GetDeveloperToolsDebugCategory());
+}
+
+void FRewindDebuggerModule::RegisterLevelEditorExtensions(FLevelEditorModule& LevelEditorModule)
+{
+	// OnTabManagerChanged only fires for a newly created tab manager, so this and the registration below never target the same one
+	LevelEditorTabManagerChangedHandle = LevelEditorModule.OnTabManagerChanged().AddLambda([this, &LevelEditorModule]()
+		{
+			if (TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager())
+			{
+				RegisterTabSpawners(*LevelEditorTabManager);
+			}
+		});
+
+	// This module can start after the level editor UI exists, when OnTabManagerChanged has already fired
+	if (TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager())
+	{
+		RegisterTabSpawners(*LevelEditorTabManager);
+	}
+
+	LevelEditorLayoutExtensionHandle = LevelEditorModule.OnRegisterLayoutExtensions().AddLambda(
+		[this](FLayoutExtender& Extender)
+		{
+			Extender.ExtendLayout(FName("LevelEditorSelectionDetails"), ELayoutExtensionPosition::After, FTabManager::FTab(DetailsTabName, ETabState::ClosedTab));
+			Extender.ExtendLayout(FName("Sequencer"), ELayoutExtensionPosition::After, FTabManager::FTab(MainTabName, ETabState::ClosedTab));
+		}
+	);
+}
+
+void FRewindDebuggerModule::HandleModulesChanged(FName ModuleName, EModuleChangeReason ChangeReason)
+{
+	if (ChangeReason != EModuleChangeReason::ModuleLoaded || ModuleName != UE::RewindDebugger::Private::LevelEditorModuleName)
+	{
+		return;
+	}
+
+	if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(UE::RewindDebugger::Private::LevelEditorModuleName))
+	{
+		FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
+		ModulesChangedHandle.Reset();
+		RegisterLevelEditorExtensions(*LevelEditorModule);
+	}
+}
+
 void FRewindDebuggerModule::StartupModule()
 {
 	// @todo: this should only require UE_WITH_TRACE_BASED_DEBUGGERS_ANALYSIS,
@@ -269,36 +332,15 @@ void FRewindDebuggerModule::StartupModule()
 	FRewindDebuggerStyle::Initialize();
 	FRewindDebuggerCommands::Register();
 
-	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-
-	LevelEditorTabManagerChangedHandle = LevelEditorModule.OnTabManagerChanged().AddLambda([this]()
-		{
-			FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-			TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager();
-
-			LevelEditorTabManager->RegisterTabSpawner(
-				MainTabName, FOnSpawnTab::CreateRaw(this, &FRewindDebuggerModule::SpawnRewindDebuggerTab))
-				.SetDisplayName(LOCTEXT("TabTitle", "Rewind Debugger"))
-				.SetIcon(FSlateIcon("RewindDebuggerStyle", "RewindDebugger.RewindIcon"))
-				.SetTooltipText(LOCTEXT("TooltipText", "Opens Rewind Debugger."))
-				.SetGroup(WorkspaceMenu::GetMenuStructure().GetDeveloperToolsDebugCategory());
-
-			LevelEditorTabManager->RegisterTabSpawner(
-				DetailsTabName, FOnSpawnTab::CreateRaw(this, &FRewindDebuggerModule::SpawnRewindDebuggerDetailsTab))
-				.SetDisplayName(LOCTEXT("DetailsTabTitle", "Rewind Debugger Details"))
-				.SetIcon(FSlateIcon("RewindDebuggerStyle", "RewindDebugger.RewindDetailsIcon"))
-				.SetTooltipText(LOCTEXT("DetailsWindowTooltipText", "Opens Rewind Debugger Details Window."))
-				.SetGroup(WorkspaceMenu::GetMenuStructure().GetDeveloperToolsDebugCategory());
-			
-		});
-
-	LevelEditorLayoutExtensionHandle = LevelEditorModule.OnRegisterLayoutExtensions().AddLambda(
-		[this](FLayoutExtender& Extender)
-		{
-			Extender.ExtendLayout(FName("LevelEditorSelectionDetails"), ELayoutExtensionPosition::After, FTabManager::FTab(DetailsTabName, ETabState::ClosedTab));
-			Extender.ExtendLayout(FName("Sequencer"), ELayoutExtensionPosition::After, FTabManager::FTab(MainTabName, ETabState::ClosedTab));
-		}
-	);
+	if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(UE::RewindDebugger::Private::LevelEditorModuleName))
+	{
+		RegisterLevelEditorExtensions(*LevelEditorModule);
+	}
+	else
+	{
+		// Hosts without a level editor can start this module on demand, for example to use its settings classes
+		ModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddRaw(this, &FRewindDebuggerModule::HandleModulesChanged);
+	}
 
 	RewindDebuggerCameraExtension.Initialize();
 	RewindDebuggerAnimationExtension.Initialize();
@@ -318,7 +360,9 @@ void FRewindDebuggerModule::ShutdownModule()
 	RewindDebuggerAnimationExtension.Shutdown();
 	RewindDebuggerCameraExtension.Shutdown();
 
-	if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
+	FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
+
+	if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(UE::RewindDebugger::Private::LevelEditorModuleName))
 	{
 		LevelEditorModule->OnTabManagerChanged().Remove(LevelEditorTabManagerChangedHandle);
 		LevelEditorModule->OnRegisterLayoutExtensions().Remove(LevelEditorLayoutExtensionHandle);

@@ -12,9 +12,12 @@ namespace UE::TraceBasedDebuggers
 class FTraceSessionsManager;
 }
 
+class FLevelEditorModule;
+class FTabManager;
 class SDockTab;
 class SRewindDebugger;
 class SRewindDebuggerDetails;
+enum class EModuleChangeReason;
 
 class FRewindDebuggerModule : public IRewindDebuggerModule
 {
@@ -59,6 +62,18 @@ private:
 #endif // UE_WITH_TRACE_BASED_DEBUGGERS_ANALYSIS
 
 private:
+	/** Registers the Rewind Debugger tabs with one level editor tab manager */
+	void RegisterTabSpawners(FTabManager& LevelEditorTabManager);
+
+	/**
+	 * Registers the tabs with the level editor's current tab manager and subscribes to register them with each later one.
+	 * Also subscribes to the level editor's layout extensions, which apply to layouts built from then on.
+	 */
+	void RegisterLevelEditorExtensions(FLevelEditorModule& LevelEditorModule);
+
+	/** Registers with the level editor once it loads, when this module started before it */
+	void HandleModulesChanged(FName ModuleName, EModuleChangeReason ChangeReason);
+
 	TSharedPtr<SRewindDebugger> RewindDebuggerWidget;
 
 	FRewindDebuggerCamera RewindDebuggerCameraExtension;
@@ -66,4 +81,5 @@ private:
 
 	FDelegateHandle LevelEditorTabManagerChangedHandle;
 	FDelegateHandle LevelEditorLayoutExtensionHandle;
+	FDelegateHandle ModulesChangedHandle;
 };
