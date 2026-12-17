@@ -137,6 +137,12 @@ public:
 		return (Flags & (uint8)EFlags::OneWay) != 0;
 	}
 
+	/** @return true if this Binding is enabled. A disabled binding is not executed at initialization, when FieldId is broadcasted, delayed or ticked. */
+	bool IsEnabledByDefault() const
+	{
+		return (Flags & (uint8)EFlags::EnabledByDefault) != 0;
+	}
+
 	/**
 	 * A view binding may require more than one view sources to run the binding.
 	 * A binding will not execute if any view source is invalid.

@@ -756,6 +756,11 @@ void UMVVMView::ExecuteBindingImmediately(const FMVVMViewClass_Binding& ClassBin
 {
 	check(GeneratedViewClass);
 	check(GetUserWidget())
+	if (!ClassBinding.IsEnabledByDefault())
+	{
+		return;
+	}
+
 	if ((ClassBinding.GetSources() & ValidSources) == ClassBinding.GetSources())
 	{
 	
@@ -918,6 +923,11 @@ void UMVVMView::ExecuteConditionInternal(const FMVVMViewClass_SourceCondition& S
 void UMVVMView::ExecuteBindingInternal(const FMVVMViewClass_SourceBinding& SourceBinding) const
 {
 	const FMVVMViewClass_Binding& ClassBinding = GeneratedViewClass->GetBinding(SourceBinding.GetBindingKey());
+	if (!ClassBinding.IsEnabledByDefault())
+	{
+		return;
+	}
+
 	if (ensure(ClassBinding.IsOneWay()))
 	{
 		// Design time forces Immediate: Delayed/Tick would register with UMVVMBindingSubsystem,
