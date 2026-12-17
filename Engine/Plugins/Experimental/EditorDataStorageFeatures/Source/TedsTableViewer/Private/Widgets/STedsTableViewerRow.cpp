@@ -183,9 +183,10 @@ namespace UE::Editor::DataStorage
 		const FHierarchyHandle WidgetHierarchy = InStorage.FindHierarchyByName(TableViewerUtils::GetWidgetHierarchyName());
 		InStorage.SetParentRow(WidgetHierarchy, InUIRowHandle, WidgetRowHandle);
 
-		// Currently only this column is needed (not FExternalWidgetExclusiveSelectionColumn) since the double-click action will automatically
-		// deselect all and select only the desired row. 
-		InStorage.AddColumn(InUIRowHandle, FExternalWidgetSelectionColumn { .IsSelected = MakeShared<FIsSelected>(FIsSelected::CreateSP(this, &STedsTableViewerRow::IsSelected))});
+		InStorage.ChangeColumns(InUIRowHandle)
+			.AddData(FExternalWidgetSelectionColumn { .IsSelected = MakeShared<FIsSelected>(FIsSelected::CreateSP(this, &STedsTableViewerRow::IsSelected))})
+			.AddData(FExternalWidgetExclusiveSelectionColumn { .IsSelectedExclusively = MakeShared<FIsSelected>(FIsSelected::CreateSP(this, &STedsTableViewerRow::IsSelectedExclusively))})
+			.Commit();
 
 		if (bHasRowToolTip)
 		{

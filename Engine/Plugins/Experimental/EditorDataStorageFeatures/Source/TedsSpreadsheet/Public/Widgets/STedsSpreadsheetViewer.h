@@ -111,6 +111,7 @@ namespace UE::Editor::DataStorage
 	private:
 		FReply HandleCellMouseDown(const FGeometry& Geometry, const FPointerEvent& MouseEvent, FName ColumnName);
 		bool IsColumnSelected(FName ColumnName) const;
+		bool IsColumnSelectedExclusively(FName ColumnName) const;
 		static const FSlateBrush* GetSelectedCellBrush();
 
 		TWeakPtr<STedsSpreadsheetViewer> Viewer;

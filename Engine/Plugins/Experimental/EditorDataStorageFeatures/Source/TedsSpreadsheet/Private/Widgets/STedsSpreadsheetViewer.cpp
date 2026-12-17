@@ -12,6 +12,7 @@
 #include "ScopedTransaction.h"
 #include "TedsSpreadsheetCellWidget.h"
 #include "TedsTableViewerColumn.h"
+#include "TedsTableViewerWidgetColumns.h"
 #include "Elements/Framework/TypedElementMetaData.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -64,11 +65,17 @@ namespace UE::Editor::DataStorage
 					SetupWidgetColumns(InStorage, InUIRowHandle);
 					CreatedWidgetRowHandle = InUIRowHandle;
 					
-					// Rebind so it gets attached to the cell rather than the entire row
-					InStorage.AddColumn(InUIRowHandle, FExternalWidgetSelectionColumn{
-						.IsSelected = MakeShared<FIsSelected>(
-							FIsSelected::CreateSP(this, &STedsSpreadsheetViewerRow::IsColumnSelected, ColumnName))
-						});
+					// Rebind both so they get attached to the cell rather than the entire row
+					InStorage.ChangeColumns(InUIRowHandle)
+						.AddData(FExternalWidgetSelectionColumn{
+							.IsSelected = MakeShared<FIsSelected>(
+								FIsSelected::CreateSP(this, &STedsSpreadsheetViewerRow::IsColumnSelected, ColumnName))
+							})
+						.AddData(FExternalWidgetExclusiveSelectionColumn{
+							.IsSelectedExclusively = MakeShared<FIsSelected>(
+								FIsSelected::CreateSP(this, &STedsSpreadsheetViewerRow::IsColumnSelectedExclusively, ColumnName))
+							})
+						.Commit();
 					
 					if (!bWritable)
 					{
@@ -172,6 +179,12 @@ namespace UE::Editor::DataStorage
 			return CellInfo->bSelected;
 		}
 		return false;
+	}
+	
+	bool STedsSpreadsheetViewerRow::IsColumnSelectedExclusively(FName ColumnName) const
+	{
+		const TSharedPtr<STedsSpreadsheetViewer> PinnedViewer = Viewer.Pin();
+		return PinnedViewer && PinnedViewer->GetSelectedCells().Num() == 1 && IsColumnSelected(ColumnName);
 	}
 	
 	const FSlateBrush* STedsSpreadsheetViewerRow::GetSelectedCellBrush()
