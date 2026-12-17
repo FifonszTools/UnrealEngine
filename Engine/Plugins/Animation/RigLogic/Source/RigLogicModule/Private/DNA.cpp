@@ -243,6 +243,7 @@ TSharedPtr<IDNAReader> UDNA::GetDNAReader()
 
 void UDNA::SetDNAReader(TSharedPtr<IDNAReader> SourceDNAReader, EDNACopyPolicy CopyPolicy, ERigLogicInitPolicy InitPolicy)
 {
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	Residency.OnOwnerAcquiredDNA();
 
 	UE::TWriteScopeLock DNAScopeLock(DNAUpdateLock);
@@ -919,6 +920,7 @@ void UDNA::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 		// Always reload through the new DNAConfig to immediately apply user-defined filters (layers, LODs), not just on next reload.
 		{
 			UE::TWriteScopeLock DNAScopeLock(DNAUpdateLock);
+			LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 			pma::ScopedPtr<dna::MemoryStream> MemoryStream = pma::makeScoped<dna::MemoryStream>();
 			pma::ScopedPtr<dna::BinaryStreamWriter> DNAWriter = pma::makeScoped<dna::BinaryStreamWriter>(MemoryStream.get());
 			DNAWriter->setFrom(DNAReader->Unwrap());

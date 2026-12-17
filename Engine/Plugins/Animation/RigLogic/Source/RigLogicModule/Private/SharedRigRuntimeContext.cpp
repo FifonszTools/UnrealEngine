@@ -107,6 +107,7 @@ TSharedPtr<FDNAIndexMapping> FSharedRigRuntimeContext::GetOrCreateIndexMapping(c
 		}
 	}
 
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	TSharedPtr<FDNAIndexMapping> Mapping = MakeShared<FDNAIndexMapping>();
 	Mapping->Init(DNAReader.Get(), Skeleton, SkeletalMesh);
 	IndexMappings.Add(Key, Mapping);

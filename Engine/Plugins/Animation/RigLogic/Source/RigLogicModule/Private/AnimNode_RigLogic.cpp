@@ -209,6 +209,7 @@ void FAnimNode_RigLogic::ReleaseRuntimeBinding()
 
 void FAnimNode_RigLogic::RefreshRuntimeBinding(FAnimInstanceProxy* Proxy)
 {
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	if (Proxy == nullptr)
 	{
 		return;

@@ -14,6 +14,7 @@
 #include "RigLogic.h"
 #include "SharedRigRuntimeContext.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "Math/TransformNonVectorized.h"
 #include "Units/RigUnitContext.h"
 
@@ -78,6 +79,7 @@ FRigUnit_RigLogic_Data::FRigUnit_RigLogic_Data(const FRigUnit_RigLogic_Data& Oth
 
 FRigUnit_RigLogic_Data& FRigUnit_RigLogic_Data::operator=(const FRigUnit_RigLogic_Data& Other)
 {
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	SkelMeshComponent = Other.SkelMeshComponent;
 	ResidencyClaim.Reset();
 	ReleaseRuntime();
@@ -101,6 +103,7 @@ void FRigUnit_RigLogic_Data::InitializeRigLogic(const URigHierarchy* InHierarchy
 {
 	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_RigUnit_RigLogic_InitializeRigLogic);
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 
 	if (!NewContext.IsValid())
 	{

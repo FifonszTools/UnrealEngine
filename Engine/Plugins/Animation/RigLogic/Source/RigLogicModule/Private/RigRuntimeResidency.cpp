@@ -91,6 +91,7 @@ FRigResidencyHandle FRigRuntimeResidency::Request(const FRigResidencyRequest& In
 
 void FRigRuntimeResidency::Release(FRigResidencyHandle Handle, bool bImmediate)
 {
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	if (!Handle.IsValid() || Handle.Issuer != Owner)
 	{
 		return;
@@ -415,6 +416,7 @@ void FRigRuntimeResidency::LaunchArmedRestore(uint32 LoadId)
 	// IsReadyForFinishDestroy gates on it (HasWorkerFinished), so this object outlives the task.
 	Async(EAsyncExecution::ThreadPool, [this, LoadId]()
 	{
+		LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 		TSharedPtr<FSharedRigRuntimeContext> Pending = BuildFromBulk();
 		if (PublishRestoredRuntime(LoadId, MoveTemp(Pending)))
 		{

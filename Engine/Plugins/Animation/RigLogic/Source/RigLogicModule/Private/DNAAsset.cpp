@@ -80,6 +80,7 @@ TSharedPtr<IDNAReader> UDNAAsset::GetDNAReader()
 
 void UDNAAsset::SetDNAReader(TSharedPtr<IDNAReader> SourceDNAReader, EDNACopyPolicy CopyPolicy, ERigLogicInitPolicy InitPolicy)
 {
+	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 	UE::TWriteScopeLock DNAScopeLock{DNAUpdateLock};
 
 	if (CopyPolicy == EDNACopyPolicy::Copy)
