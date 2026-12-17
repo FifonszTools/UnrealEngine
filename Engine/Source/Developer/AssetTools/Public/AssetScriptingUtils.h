@@ -46,6 +46,14 @@ namespace AssetScriptingUtils
 	 */
 	ASSETTOOLS_API EAssetAccess GetPathAccess(const FString& Path, bool bRequireWritable);
 
+	/**
+	 * GetPathAccess for a name as the engine loaders and finders take it, with no virtual path conversion, read from the asset registry
+	 * so that nothing is loaded. A redirector is judged by its folder and the asset it leads to.
+	 * @param Outer The object Name is relative to, or null.
+	 * @param Name An object path, a package path, an export text path ("Class'/Package/Path.Name'") or the path of a package file.
+	 */
+	ASSETTOOLS_API EAssetAccess GetPathAccess(const UObject* Outer, const FString& Name, bool bRequireWritable);
+
 	/** Whether an asset or a folder the user can see is at Path. False for a hidden one, as for a missing one. */
 	ASSETTOOLS_API bool DoesPathExist(const FString& Path);
 

@@ -19,10 +19,12 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Subsystems/EditorAssetSubsystem.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/IsSavingPackageIgnoreScope.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/TopLevelAssetPath.h"
 #include "UObject/UnrealType.h"
 
 namespace AssetScriptingUtils
@@ -172,17 +174,10 @@ namespace AssetScriptingUtils
 			return EAssetAccess::Allowed;
 		}
 
-		/** The access to the asset found at PackageName, or to the folder PackageName names when no asset is there. */
-		EAssetAccess GetAssetOrFolderAccess(const FAssetData& Asset, const FString& PackageName, bool bRequireWritable)
+		/** Whether the user can see Folder, and write in it if bRequireWritable, for a path the asset registry has no asset for. */
+		EAssetAccess GetFolderAccess(const FString& Folder, bool bRequireWritable)
 		{
-			if (Asset.IsValid() && Asset.GetOptionalOuterPathName().IsNone())
-			{
-				return GetAssetDataAccess(Asset, bRequireWritable);
-			}
-			// A folder decides for a path with no asset, and for an external object (an OFPA actor, a data layer instance),
-			// which is not an asset type and so fails the class allow list IsAssetVisible checks first when one is set (UEFN).
 			IAssetTools& AssetTools = IAssetTools::Get();
-			const FString Folder = Asset.IsValid() ? Asset.PackagePath.ToString() : PackageName;
 			if (!AssetTools.GetFolderPermissionList()->PassesStartsWithFilter(Folder))
 			{
 				return EAssetAccess::NotVisible;
@@ -192,6 +187,42 @@ namespace AssetScriptingUtils
 				return EAssetAccess::ReadOnly;
 			}
 			return EAssetAccess::Allowed;
+		}
+
+		/** Whether AssetName is the name of Asset, or of the class Asset generates when it is a Blueprint. */
+		bool IsAssetNamed(const FAssetData& Asset, const FString& AssetName)
+		{
+			// A Blueprint class (Foo.Foo_C) is judged through its Blueprint, the only one of the two the permission lists know.
+			const FString GeneratedClassPath = FPackageName::ExportTextPathToObjectPath(Asset.GetTagValueRef<FString>(FBlueprintTags::GeneratedClassPath));
+			return Asset.AssetName.ToString() == AssetName || FPackageName::ObjectPathToObjectName(GeneratedClassPath) == AssetName;
+		}
+
+		/** GetAssetDataAccess for Asset. A redirector also needs its own folder to be visible, and is judged as the asset it leads to. */
+		EAssetAccess GetAssetOrRedirectionAccess(IAssetRegistry& AssetRegistry, const FAssetData& Asset, bool bRequireWritable)
+		{
+			if (!Asset.IsRedirector())
+			{
+				return GetAssetDataAccess(Asset, bRequireWritable);
+			}
+			// A redirector is not an asset type the user sees, so its own folder stands in for it.
+			if (!IAssetTools::Get().GetFolderPermissionList()->PassesStartsWithFilter(Asset.PackagePath))
+			{
+				return EAssetAccess::NotVisible;
+			}
+			// A redirector that leads to a sub-object or to a Blueprint class is judged as the asset that holds it.
+			const FSoftObjectPath DestinationPath = AssetRegistry.GetRedirectedObjectPath(Asset.GetSoftObjectPath());
+			const FString DestinationName = DestinationPath.GetAssetName();
+			TArray<FAssetData> DestinationAssets;
+			AssetRegistry.GetAssetsByPackageName(DestinationPath.GetLongPackageFName(), DestinationAssets);
+			const FAssetData* Destination = DestinationAssets.FindByPredicate([&DestinationName](const FAssetData& Candidate)
+			{
+				return IsAssetNamed(Candidate, DestinationName);
+			});
+			if (!Destination || Destination->IsRedirector())
+			{
+				return GetFolderAccess(DestinationPath.GetLongPackageName(), bRequireWritable);
+			}
+			return GetAssetDataAccess(*Destination, bRequireWritable);
 		}
 	}
 
@@ -213,23 +244,105 @@ namespace AssetScriptingUtils
 		return AssetData.IsValid() ? Private::GetAssetDataAccess(AssetData, bRequireWritable) : EAssetAccess::Allowed;
 	}
 
-	EAssetAccess GetPathAccess(const FString& Path, bool bRequireWritable)
+	EAssetAccess GetPathAccess(const UObject* Outer, const FString& Name, bool bRequireWritable)
 	{
-		FString NormalizedPath;
-		if (!TryConvertToInternalPath(Path, NormalizedPath))
+		if (Name.Len() >= NAME_SIZE)
 		{
 			return EAssetAccess::NotVisible;
 		}
-		const FString PackageName = FPackageName::ObjectPathToPackageName(NormalizedPath);
+
+		// 1. Package: The one the engine loaders resolve Name to
+		const FString ObjectPath = FPackageName::ExportTextPathToObjectPath(Name);
+		FStringView FirstNameView;
+		FStringView NameAfterFirst;
+		FPackageName::ObjectPathSplitFirstName(FStringView(ObjectPath), FirstNameView, NameAfterFirst);
+		const FString FirstName(FirstNameView);
+		FString PackageName = FirstName;
+		// With no outer, a short first name followed by more is the name of any object in memory, which then stands as the outer.
+		if (!Outer && FPackageName::IsShortPackageName(FirstName) && FirstName.Len() < ObjectPath.Len() && !FPackageName::FindScriptPackageName(*FirstName))
+		{
+			Outer = StaticFindFirstObject(UObject::StaticClass(), FirstName, EFindFirstObjectOptions::NativeFirst, ELogVerbosity::NoLogging);
+		}
+		const bool bIsRelativeToOuter = Outer && FPackageName::IsShortPackageName(FirstName);
+		if (bIsRelativeToOuter)
+		{
+			PackageName = Outer->GetPackage()->GetName();
+		}
+		// A short script package name ("Engine.Actor") stands for its long name.
+		else if (const FName* ScriptPackageName = FPackageName::IsShortPackageName(FirstName) ? FPackageName::FindScriptPackageName(*FirstName) : nullptr)
+		{
+			PackageName = ScriptPackageName->ToString();
+		}
+		else
+		{
+			// A name that is the path of a package file is judged as the package of that file.
+			FString MountedPackageName;
+			if (FPackageName::TryConvertToMountedPath(ObjectPath, nullptr, &MountedPackageName, nullptr, nullptr, nullptr))
+			{
+				PackageName = MoveTemp(MountedPackageName);
+			}
+			PackageName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, FCoreRedirectObjectName(NAME_None, NAME_None, FName(*PackageName))).PackageName.ToString();
+		}
+
+		// 2. Not content: Code and objects in memory are always visible, code is never writable, and the folder lists decide the rest
 		if (FPackageName::IsScriptPackage(PackageName))
 		{
 			return bRequireWritable ? EAssetAccess::ReadOnly : EAssetAccess::Allowed;
 		}
-		// Path may be a package path ("/Game/Foo"), an object path ("/Game/Foo.Foo") or a folder: GetAssetsByPackageName matches
-		// the package in every case, so a Blueprint class path (Foo.Foo_C) finds its Blueprint without special handling.
-		TArray<FAssetData> Assets;
-		IAssetRegistry::GetChecked().GetAssetsByPackageName(FName(*PackageName), Assets);
-		return Private::GetAssetOrFolderAccess(Assets.IsEmpty() ? FAssetData() : Assets[0], PackageName, bRequireWritable);
+		// A name the loaders resolve to no package is judged as a folder, like any unknown path.
+		if (!PackageName.StartsWith(TEXT("/")))
+		{
+			return Private::GetFolderAccess(PackageName, bRequireWritable);
+		}
+		if (FPackageName::IsMemoryPackage(PackageName) || FPackageName::IsTempPackage(PackageName) || FPackageName::IsInEngineTransientPackages(PackageName))
+		{
+			return bRequireWritable ? Private::GetFolderAccess(PackageName, bRequireWritable) : EAssetAccess::Allowed;
+		}
+		// A package of types generated at runtime (e.g. by Python) is not under /Script, and holds no asset either.
+		const UPackage* LoadedPackage = FindPackage(nullptr, *PackageName);
+		if (LoadedPackage && LoadedPackage->HasAnyPackageFlags(PKG_ContainsScript))
+		{
+			return bRequireWritable ? EAssetAccess::ReadOnly : EAssetAccess::Allowed;
+		}
+
+		// 3. Assets: The ones the registry has for the package, and the name of the one Name refers to
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		TArray<FAssetData> PackageAssets;
+		AssetRegistry.WaitForPackage(PackageName);
+		AssetRegistry.GetAssetsByPackageName(FName(*PackageName), PackageAssets);
+
+		const FString FullObjectPath = bIsRelativeToOuter ? FPackageName::ObjectPathCombine(Outer->GetPathName(), ObjectPath) : ObjectPath;
+		const FString AssetName = FSoftObjectPath(FullObjectPath).GetAssetName();
+
+		// 4. Decision: The asset Name refers to, or is a sub-object of, decides.
+		// With none in the registry (a package path, an object that is not an asset), the main asset of the package does,
+		// and the folder when the package has no asset.
+		TArray<const FAssetData*> Assets;
+		for (const FAssetData& Asset : PackageAssets)
+		{
+			// An external object (an actor saved in its own package) is not an asset type, so its folder decides.
+			if (!Asset.GetOptionalOuterPathName().IsNone())
+			{
+				continue;
+			}
+			if (!AssetName.IsEmpty() && Private::IsAssetNamed(Asset, AssetName))
+			{
+				return Private::GetAssetOrRedirectionAccess(AssetRegistry, Asset, bRequireWritable);
+			}
+			Assets.Add(&Asset);
+		}
+		const FAssetData* MainAsset = UE::AssetRegistry::GetMostImportantAsset(Assets);
+		return MainAsset ? Private::GetAssetOrRedirectionAccess(AssetRegistry, *MainAsset, bRequireWritable) : Private::GetFolderAccess(PackageName, bRequireWritable);
+	}
+
+	EAssetAccess GetPathAccess(const FString& Path, bool bRequireWritable)
+	{
+		FString NormalizedPath;
+		if (Path.Len() >= NAME_SIZE || !TryConvertToInternalPath(Path, NormalizedPath))
+		{
+			return EAssetAccess::NotVisible;
+		}
+		return GetPathAccess(nullptr, NormalizedPath, bRequireWritable);
 	}
 
 	bool DoesPathExist(const FString& Path)
@@ -326,7 +439,7 @@ namespace AssetScriptingUtils
 		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 		const FString AssetName = Path.GetAssetName().IsEmpty() ? FPackageName::GetShortName(PackageName) : Path.GetAssetName();
 
-		// A Blueprint class (Foo.Foo_C) is judged through its Blueprint, the only one of the two the permission lists know.
+		// A Blueprint class name (Foo_C) is looked up as its Blueprint.
 		FAssetData Asset;
 		FSoftObjectPath GeneratedClassPath;
 		const bool bIsClassName = AssetName.EndsWith(TEXT("_C"), ESearchCase::IgnoreCase);
@@ -358,7 +471,7 @@ namespace AssetScriptingUtils
 		{
 			return nullptr;
 		}
-		if (Private::GetAssetOrFolderAccess(Asset, PackageName, /* bRequireWritable */ false) == EAssetAccess::NotVisible)
+		if (GetPathAccess(nullptr, FTopLevelAssetPath(Asset.PackageName, Asset.AssetName).ToString(), /* bRequireWritable */ false) == EAssetAccess::NotVisible)
 		{
 			Access = EAssetAccess::NotVisible;
 			return nullptr;

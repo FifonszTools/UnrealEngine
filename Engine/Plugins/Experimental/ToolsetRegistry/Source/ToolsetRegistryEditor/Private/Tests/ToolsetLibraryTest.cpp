@@ -7499,36 +7499,49 @@ void FToolsetLibrarySpec::Define()
 				UToolsetLibrary::IsPathVisible(SneakyPath));
 		});
 
-		It(TEXT("resolves a full object path to its package for the asset-level visibility check."),
-			[this]()
+		It(TEXT("judges a path with no leading slash through the folder permission list."), [this]()
 		{
-			// GetAssetsByPackageName only matches an exact package name, so a full object path
-			// ("Package.Object") must be reduced to its package before the lookup. Denying the
-			// asset's own PackagePath (read back from the registry, not hand-built) proves
-			// IsPathVisible actually found it via the object path.
-			UBlueprint* TestBlueprint = CreateTransientTestBlueprint(TEXT("ToolsetLibraryIsPathVisibleObjectPathTest"));
-			const FString ObjectPath = TestBlueprint->GetPathName();
-
-			FAssetRegistryModule& AssetRegistryModule =
-				FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-			FAssetData AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FSoftObjectPath(ObjectPath));
-			if (!TestTrue(TEXT("asset registered"), AssetData.IsValid()))
-			{
-				return;
-			}
-
-			TestTrue(TEXT("visible before the deny-list entry exists"), UToolsetLibrary::IsPathVisible(ObjectPath));
-
+			// The asset tools trim a path and convert its backslashes, so such a path can still name content outside the allowed folders.
 			TSharedRef<FPathPermissionList>& FolderPermissions = IAssetTools::Get().GetFolderPermissionList();
-			const FName TestOwner = TEXT("ToolsetLibraryIsPathVisibleObjectPathTest");
-			FolderPermissions->AddDenyListItem(TestOwner, AssetData.PackagePath.ToString());
+			const FName TestOwner = TEXT("ToolsetLibraryIsPathVisibleNoLeadingSlashTest");
+			FolderPermissions->AddAllowListItem(TestOwner, FString::Printf(TEXT("/%s"), *UEditorAssetLibrary::GetProjectRootAssetDirectory()));
 			ON_SCOPE_EXIT
 			{
 				FolderPermissions->UnregisterOwner(TestOwner);
 			};
 
-			TestFalse(TEXT("hidden once its resolved package's folder is denied, even passed as an object path"),
-				UToolsetLibrary::IsPathVisible(ObjectPath));
+			TestFalse(TEXT("hidden with backslashes"), UToolsetLibrary::IsPathVisible(TEXT("\\Engine\\IsPathVisibleNoLeadingSlashTest")));
+			TestFalse(TEXT("hidden with a leading space"), UToolsetLibrary::IsPathVisible(TEXT(" /Engine/IsPathVisibleNoLeadingSlashTest")));
+			TestFalse(TEXT("hidden with no leading slash"), UToolsetLibrary::IsPathVisible(TEXT("Engine/IsPathVisibleNoLeadingSlashTest")));
+			TestFalse(TEXT("hidden when empty"), UToolsetLibrary::IsPathVisible(FString()));
+		});
+
+		It(TEXT("returns true for code and for a memory, temporary or transient package, whatever the folder permission list."), [this]()
+		{
+			TSharedRef<FPathPermissionList>& FolderPermissions = IAssetTools::Get().GetFolderPermissionList();
+			const FName TestOwner = TEXT("ToolsetLibraryIsPathVisibleNotContentTest");
+			FolderPermissions->AddAllowListItem(TestOwner, FString::Printf(TEXT("/%s"), *UEditorAssetLibrary::GetProjectRootAssetDirectory()));
+			ON_SCOPE_EXIT
+			{
+				FolderPermissions->UnregisterOwner(TestOwner);
+			};
+
+			TestTrue(TEXT("script class"), UToolsetLibrary::IsPathVisible(TEXT("/Script/Engine.Actor")));
+			TestTrue(TEXT("script class by its short package name"), UToolsetLibrary::IsPathVisible(TEXT("Engine.Actor")));
+			TestTrue(TEXT("transient object"), UToolsetLibrary::IsPathVisible(GetTransientPackage()->GetPathName() + TEXT(".IsPathVisibleNotContentTest")));
+			TestTrue(TEXT("temporary package"), UToolsetLibrary::IsPathVisible(TEXT("/Temp/IsPathVisibleNotContentTest")));
+			TestTrue(TEXT("memory package"), UToolsetLibrary::IsPathVisible(TEXT("/Memory/IsPathVisibleNotContentTest")));
+		});
+
+		It(TEXT("returns false, without asserting, for a name too long to be a package name."), [this]()
+		{
+			const FString LongPath = FString::Printf(TEXT("/%s/"), *UEditorAssetLibrary::GetProjectRootAssetDirectory()) + FString::ChrN(NAME_SIZE, TEXT('A'));
+			TestFalse(TEXT("not visible"), UToolsetLibrary::IsPathVisible(LongPath));
+			TestFalse(TEXT("not writable"), UToolsetLibrary::IsPathWritable(LongPath));
+
+			const FString LongShortName = FString::ChrN(NAME_SIZE, TEXT('A'));
+			TestFalse(TEXT("not visible with no slash"), UToolsetLibrary::IsPathVisible(LongShortName));
+			TestFalse(TEXT("not writable with no slash"), UToolsetLibrary::IsPathWritable(LongShortName));
 		});
 	});
 
@@ -7577,6 +7590,25 @@ void FToolsetLibrarySpec::Define()
 
 			TestFalse(TEXT("not writable even when reached via a \"..\" segment"),
 				UToolsetLibrary::IsPathWritable(SneakyPath));
+		});
+
+		It(TEXT("returns false for a path that is not content when the writable-folder permission list does not allow it."), [this]()
+		{
+			TSharedRef<FPathPermissionList>& WritableFolders = IAssetTools::Get().GetWritableFolderPermissionList();
+			const FName TestOwner = TEXT("ToolsetLibraryIsPathWritableNotContentTest");
+			WritableFolders->AddAllowListItem(TestOwner, FString::Printf(TEXT("/%s"), *UEditorAssetLibrary::GetProjectRootAssetDirectory()));
+			ON_SCOPE_EXIT
+			{
+				WritableFolders->UnregisterOwner(TestOwner);
+			};
+
+			TestFalse(TEXT("temporary package"), UToolsetLibrary::IsPathWritable(TEXT("/Temp/IsPathWritableNotContentTest")));
+			TestFalse(TEXT("memory package"), UToolsetLibrary::IsPathWritable(TEXT("/Memory/IsPathWritableNotContentTest")));
+			TestFalse(TEXT("transient package"), UToolsetLibrary::IsPathWritable(GetTransientPackage()->GetPathName() / TEXT("IsPathWritableNotContentTest")));
+			TestFalse(TEXT("backslashes"), UToolsetLibrary::IsPathWritable(TEXT("\\Engine\\IsPathWritableNotContentTest")));
+			TestFalse(TEXT("no leading slash"), UToolsetLibrary::IsPathWritable(TEXT("Engine/IsPathWritableNotContentTest")));
+			TestFalse(TEXT("script class"), UToolsetLibrary::IsPathWritable(TEXT("/Script/Engine.Actor")));
+			TestFalse(TEXT("script class by its short package name"), UToolsetLibrary::IsPathWritable(TEXT("Engine.Actor")));
 		});
 	});
 

@@ -1692,14 +1692,7 @@ bool UToolsetLibrary::IsPathVisible(const FString& Path)
 
 bool UToolsetLibrary::IsPathWritable(const FString& Path)
 {
-	using namespace UE::ToolsetRegistry::Internal;
-
-	FString NormalizedPath;
-	if (!TryNormalizeVirtualPath(Path, NormalizedPath))
-	{
-		return false;
-	}
-	return IAssetTools::Get().AllPassWritableFolderFilter({ NormalizedPath });
+	return AssetScriptingUtils::GetPathAccess(Path, /* bRequireWritable */ true) == AssetScriptingUtils::EAssetAccess::Allowed;
 }
 
 bool UToolsetLibrary::IsObjectWritable(const UObject* Object)
