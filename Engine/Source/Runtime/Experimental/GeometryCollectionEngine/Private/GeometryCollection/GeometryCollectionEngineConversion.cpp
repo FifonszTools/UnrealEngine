@@ -650,7 +650,7 @@ bool FGeometryCollectionEngineConversion::AppendStaticMesh(const UStaticMesh* St
 			{
 				AppendStaticMeshTask.EnterProgressFrame(1);
 
-				int32 MaxVID = MeshDescription->Vertices().Num();
+				int32 MaxVID = MeshDescription->Vertices().GetArraySize();
 				UE::Geometry::FVertexConnectedComponents Components(MaxVID);
 				for (const FTriangleID TriangleID : MeshDescription->Triangles().GetElementIDs())
 				{
@@ -696,7 +696,7 @@ bool FGeometryCollectionEngineConversion::AppendStaticMesh(const UStaticMesh* St
 						Builders[Idx].ReserveNewVertices(NumVertices);
 					}
 					TArray<int32> VertexIDMap;
-					VertexIDMap.Init(INDEX_NONE, MeshDescription->Vertices().Num());
+					VertexIDMap.Init(INDEX_NONE, MaxVID);
 
 					for (const FVertexID VertexID : MeshDescription->Vertices().GetElementIDs())
 					{
