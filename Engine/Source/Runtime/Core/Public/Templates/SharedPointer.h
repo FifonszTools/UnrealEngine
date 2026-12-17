@@ -26,7 +26,8 @@
  *		Clean syntax.  You can copy, dereference and compare shared pointers just like regular C++ pointers.
  *		Prevents memory leaks.  Resources are destroyed automatically when there are no more shared references.
  *		Weak referencing.  Weak pointers allow you to safely check when an object has been destroyed.
- *		Thread safety.  Includes "thread safe" version that can be safely accessed from multiple threads.
+ *		Thread safety.  Reference counts are thread-safe by default, so separate copies of a shared pointer can
+ *		               be safely used on different threads.
  *		Ubiquitous.  You can create shared pointers to virtually *any* type of object.
  *		Runtime safety.  Shared references are never null and can always be dereferenced.
  *		No reference cycles.  Use weak pointers to break reference cycles.
@@ -69,7 +70,7 @@
  *		- Shared pointers assume ownership of objects -- no need to call delete yourself!
  *		- Usually you should "operator new" when passing a C++ pointer to a new shared pointer
  *		- Use TSharedRef or TSharedPtr when passing smart pointers as function parameters, not TWeakPtr
- *		- The "thread-safe" versions of smart pointers are a bit slower -- only use them when needed
+ *		- Do not specify the ESPMode argument; see ESPMode.
  *		- You can forward declare shared pointers to incomplete types, just how you'd expect to!
  *		- Shared pointers of compatible types will be converted implicitly (e.g. upcasting)
  *		- You can create a typedef to TSharedRef< MyClass > to make it easier to type
@@ -91,7 +92,6 @@
  *
  *		- Type names and method names are more consistent with Unreal's codebase
  *		- You must use Pin() to convert weak pointers to shared pointers (no explicit constructor)
- *		- Thread-safety features are optional instead of forced
  *		- TSharedFromThis returns a shared *reference*, not a shared *pointer*
  *		- Some features were omitted (e.g. use_count(), unique(), etc.)
  *		- No exceptions are allowed (all related features have been omitted)
@@ -106,7 +106,6 @@
  *		- Allows for a more consistent implementation on all compilers and platforms
  *		- Can work seamlessly with other Unreal containers and types
  *		- Better control over platform specifics, including threading and optimizations
- *		- We want thread-safety features to be optional (for performance)
  *		- We've added our own improvements (MakeShareable, assign to nullptr, etc.)
  *		- Exceptions were not needed nor desired in our implementation
  *		- We wanted more control over performance (inlining, memory, use of virtuals, etc.)
@@ -151,7 +150,7 @@ namespace UE::Core::Private
 /**
  * TSharedRef is a non-nullable, non-intrusive reference-counted authoritative object reference.
  *
- * This shared reference will be conditionally thread-safe when the optional Mode template argument is set to ThreadSafe.
+ * Reference counting is thread-safe.
  */
 // NOTE: TSharedRef is an Unreal extension to standard smart pointer feature set
 template< class ObjectType, ESPMode InMode >
@@ -705,8 +704,7 @@ struct TCallTraits<TSharedRef<ObjectType, Mode>> : public TCallTraitsBase<TShare
 
 
 /**
- * TSharedPtr is a non-intrusive reference-counted authoritative object pointer.  This shared pointer
- * will be conditionally thread-safe when the optional Mode template argument is set to ThreadSafe.
+ * TSharedPtr is a non-intrusive reference-counted authoritative object pointer.  Reference counting is thread-safe.
  */
 template< class ObjectType, ESPMode InMode >
 class TSharedPtr
@@ -1383,8 +1381,7 @@ struct TCallTraits<TSharedPtr<ObjectType, Mode>> : public TCallTraitsBase<TShare
 
 
 /**
- * TWeakPtr is a non-intrusive reference-counted weak object pointer.  This weak pointer will be
- * conditionally thread-safe when the optional Mode template argument is set to ThreadSafe.
+ * TWeakPtr is a non-intrusive reference-counted weak object pointer.  Reference counting is thread-safe.
  */
 template< class ObjectType, ESPMode InMode >
 class TWeakPtr
@@ -1764,7 +1761,7 @@ struct TCallTraits<TWeakPtr<ObjectType, Mode>> : public TCallTraitsBase<TWeakPtr
 
 /**
  * Derive your class from TSharedFromThis to enable access to a TSharedRef directly from an object
- * instance that's already been allocated.  Use the optional Mode template argument for thread-safety.
+ * instance that's already been allocated.
  */
 template< class ObjectType, ESPMode Mode >
 class TSharedFromThis : private UE::Core::Private::FSharedFromThisBase
