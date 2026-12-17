@@ -1982,10 +1982,7 @@ void UAnimSequence::GetBonePose(FAnimationPoseData& OutAnimationPoseData, const 
 	FAnimExtractContext RootMotionContext = ExtractionContext;
 	RootMotionContext.CurrentTime = 0.0;
 	const FRootMotionReset RootMotionReset(bEnableRootMotion, RootMotionRootLock,
-#if WITH_EDITOR
-		!ExtractionContext.bIgnoreRootLock &&
-#endif // WITH_EDITOR
-		bForceRootLock,
+		!ExtractionContext.bIgnoreRootLock && bForceRootLock,
 		ExtractRootTrackTransform_Lockless(RootMotionContext, &RequiredBones), bTreatAnimAsAdditive);
 
 #if WITH_EDITOR

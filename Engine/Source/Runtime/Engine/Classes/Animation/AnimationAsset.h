@@ -290,9 +290,10 @@ struct FAnimExtractContext
 	 */
 	TOptional<EAnimInterpolationType> InterpolationOverride;
 
-#if WITH_EDITOR
+	/** When set, the pose is extracted as though the sequence's bForceRootLock were false */
 	bool bIgnoreRootLock;
 
+#if WITH_EDITOR
 	// Experimental
 	bool bExtractWithRootMotionProvider;
 
@@ -312,8 +313,8 @@ struct FAnimExtractContext
 		, PoseCurves()
 		, BonesRequired()
 		, InterpolationOverride()
-#if WITH_EDITOR
 		, bIgnoreRootLock(false)
+#if WITH_EDITOR
 		, bExtractWithRootMotionProvider(true)
 #endif 
 	{
