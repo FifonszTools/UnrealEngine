@@ -25,22 +25,6 @@
 #include "ComponentRecreateRenderStateContext.h"
 #include "UnrealEngine.h"
 
-int32 GPSOPrecacheComponents = 1;
-static FAutoConsoleVariableRef CVarPSOPrecacheComponents(
-	TEXT("r.PSOPrecache.Components"),
-	GPSOPrecacheComponents,
-	TEXT("Precache all possible used PSOs by components during Postload (default 1 if PSOPrecaching is enabled)."),
-	ECVF_ReadOnly
-);
-
-int32 GPSOPrecacheResources = 0;
-static FAutoConsoleVariableRef CVarPSOPrecacheResources(
-	TEXT("r.PSOPrecache.Resources"),
-	GPSOPrecacheResources,
-	TEXT("Precache all possible used PSOs by resources during Postload (default 0 if PSOPrecaching is enabled)."),
-	ECVF_ReadOnly
-);
-
 int32 GPSOPrecacheProxyCreationStrategy = 1;
 static FAutoConsoleVariableRef CVarPSOPrecacheProxyCreationStrategy(
 	TEXT("r.PSOPrecache.ProxyCreationStrategy"), 
@@ -220,16 +204,6 @@ void ShutdownPSOShaderPreloadCVarBindings()
 
 CSV_DECLARE_CATEGORY_EXTERN(PSOPrecache);
 
-bool IsComponentPSOPrecachingEnabled()
-{
-	return FApp::CanEverRender() && (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled()) && GPSOPrecacheComponents && !GIsEditor;
-}
-
-bool IsResourcePSOPrecachingEnabled()
-{
-	return FApp::CanEverRender() && (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled()) && GPSOPrecacheResources && !GIsEditor;
-}
-
 bool ShouldBoostPSOPrecachePriorityOnDraw()
 {
 	return FApp::CanEverRender() && PipelineStateCache::IsPSOPrecachingEnabled() && GPSODrawnComponentBoostStrategy && !GIsEditor;
@@ -260,39 +234,10 @@ void BoostPrecachedPSORequestsOnDraw(const FPrimitiveSceneInfo* SceneInfo)
 #endif
 }
 
-FPSOPrecacheParams::FPSOPrecacheParams()
-{
-	PrimitiveType = (uint8)PT_TriangleList;
-	bDefaultMaterial = false;
-	bCanvasMaterial = false;
-	bSplineMesh = false;
-	bSkinnedMesh = false;
-	bRenderInMainPass = true;
-	bRenderInDepthPass = true;
-	bStaticLighting = true;
-	bCastShadow = true;
-	bRenderCustomDepth = false;
-	bAffectDynamicIndirectLighting = true;
-	bReverseCulling = false;
-	bDisableBackFaceCulling = false;
-	bCastShadowAsTwoSided = false;
-	bForceLODModel = false;
-	Mobility = (uint8)EComponentMobility::Static;
-	bAnyMaterialHasWorldPositionOffset = false;
-	StencilWriteMask = (uint8)EStencilMask::SM_Default;
-	BasePassPixelFormat = (uint16)PF_Unknown;
-	bHasWPODistance = false;
-	bHasPixelDistance = false;
-	bIgnoreMaskMaterial = false;
-	bRequireRTDynamicGeometryUpdate = false;
-
-	Unused = 0;
-}
-
-bool FPSOPrecacheParams::IsMoveable() const
-{
-	return Mobility == EComponentMobility::Movable || Mobility == EComponentMobility::Stationary;
-}
+// A mobility that maps to the static key loses the PSOs of the movable path.
+static_assert(!IsMovableForPSOPrecache(EComponentMobility::Static));
+static_assert(IsMovableForPSOPrecache(EComponentMobility::Stationary));
+static_assert(IsMovableForPSOPrecache(EComponentMobility::Movable));
 
 void AddMaterialInterfacePSOPrecacheParamsToList(const FMaterialInterfacePSOPrecacheParams& EntryToAdd, FMaterialInterfacePSOPrecacheParamsList& List)
 {

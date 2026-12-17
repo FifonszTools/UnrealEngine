@@ -232,14 +232,12 @@ private:
 
 
 /**
- * Precaching PSOs for components?
+ * Whether a primitive of this mobility needs the PSOs of the movable path. Stationary primitives do, as their lighting can change.
  */
-extern ENGINE_API bool IsComponentPSOPrecachingEnabled();
-
-/**
- * Precaching PSOs for resources?
- */
-extern ENGINE_API bool IsResourcePSOPrecachingEnabled();
+constexpr bool IsMovableForPSOPrecache(EComponentMobility::Type Mobility)
+{
+	return Mobility != EComponentMobility::Static;
+}
 
 /**
  * Boost drawn PSO precache request priority

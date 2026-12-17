@@ -962,7 +962,7 @@ static void LogPSOPrecacheParams(const FPSOPrecacheParams& Params, PSOMissString
 	LogParam(TEXT("bDisableBackFaceCulling"), (uint32)Params.bDisableBackFaceCulling);
 	LogParam(TEXT("bCastShadowAsTwoSided"), (uint32)Params.bCastShadowAsTwoSided);
 	LogParam(TEXT("bForceLODModel"), (uint32)Params.bForceLODModel);
-	LogParam(TEXT("Mobility"), (uint32)Params.GetMobility());
+	LogParam(TEXT("bMovable"), (uint32)Params.IsMoveable());
 	LogParam(TEXT("bAnyMaterialHasWorldPositionOffset"), (uint32)Params.bAnyMaterialHasWorldPositionOffset);
 	LogParam(TEXT("StencilWriteMask"), (uint32)Params.GetStencilWriteMask());
 	LogParam(TEXT("BasePassPixelFormat"), (uint32)Params.GetBassPixelFormat());

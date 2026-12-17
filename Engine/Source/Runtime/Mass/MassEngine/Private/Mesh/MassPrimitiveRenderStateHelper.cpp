@@ -754,7 +754,7 @@ void FMassPrimitiveRenderStateHelper::SetupPrecachePSOParams(FPSOPrecacheParams&
 	// Ideally precache those with lower priority and don't wait on these (UE-174426)
 	Params.bRenderCustomDepth = SceneProxyDesc.bRenderInDepthPass;
 	Params.bCastShadowAsTwoSided = SceneProxyDesc.bCastShadowAsTwoSided;
-	Params.SetMobility(SceneProxyDesc.Mobility);
+	Params.SetMovable(IsMovableForPSOPrecache(SceneProxyDesc.Mobility));
 	Params.SetStencilWriteMask(FRendererStencilMaskEvaluation::ToStencilMask(SceneProxyDesc.CustomDepthStencilWriteMask));
 
 	TArray<UMaterialInterface*> UsedMaterials;

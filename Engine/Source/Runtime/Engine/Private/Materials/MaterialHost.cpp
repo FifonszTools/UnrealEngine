@@ -323,7 +323,7 @@ static struct FEngineMaterialHost final : IMaterialHost
 
 		auto PrecachePSOsFn = [&](EComponentMobility::Type Mobility, bool bReverseCulling)
 		{
-			PrecachePSOParams.Mobility = Mobility;
+			PrecachePSOParams.SetMovable(IsMovableForPSOPrecache(Mobility));
 			PrecachePSOParams.bReverseCulling = bReverseCulling;
 			MaterialInterface->PrecachePSOs(AllVertexFactoryTypes, PrecachePSOParams, EPSOPrecachePriority::High, MaterialPrecacheRequestIDs);
 		};

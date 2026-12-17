@@ -766,7 +766,7 @@ void FPackedMeshBatchRenderState::SetupBatchPSOPrecacheParams(FPSOPrecacheParams
 	OutParams.bCastShadow = SceneProxyDesc.CastShadow;
 	OutParams.bCastShadowAsTwoSided = SceneProxyDesc.bCastShadowAsTwoSided;
 	OutParams.bAffectDynamicIndirectLighting = SceneProxyDesc.bAffectDynamicIndirectLighting;
-	OutParams.SetMobility(SceneProxyDesc.Mobility);
+	OutParams.SetMovable(IsMovableForPSOPrecache(SceneProxyDesc.Mobility));
 	OutParams.SetStencilWriteMask(FRendererStencilMaskEvaluation::ToStencilMask(SceneProxyDesc.CustomDepthStencilWriteMask));
 
 	TArray<UMaterialInterface*> UsedMaterials;

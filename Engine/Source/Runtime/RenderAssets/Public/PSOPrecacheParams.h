@@ -3,23 +3,33 @@
 
 #pragma once
 
-#include "RHIDefinitions.h"
-#include "RHIResources.h"
-#include "Engine/EngineTypes.h"
 #include "PipelineStateCache.h"
 #include "PSOPrecacheFwd.h"
 #include "PSOPrecacheVertexFactoryData.h"
+#include "RHIDefinitions.h"
+#include "RHIResources.h"
 
 class FVertexFactoryType;
 class UMaterialInterface;
-namespace EComponentMobility { enum Type : int; }
 
 /**
  * Parameters which are needed to collect all possible PSOs used by the PSO collectors
  */
 struct FPSOPrecacheParams
 {
-	ENGINE_API FPSOPrecacheParams();
+	FPSOPrecacheParams()
+	{
+		// Every bit takes part in operator== and GetTypeHash, so none may be left uninitialized.
+		Data = 0;
+		PrimitiveType = (uint8)PT_TriangleList;
+		bRenderInMainPass = true;
+		bRenderInDepthPass = true;
+		bStaticLighting = true;
+		bCastShadow = true;
+		bAffectDynamicIndirectLighting = true;
+		StencilWriteMask = (uint8)EStencilMask::SM_Default;
+		BasePassPixelFormat = (uint16)PF_Unknown;
+	}
 
 	bool operator==(const FPSOPrecacheParams& Other) const
 	{
@@ -36,17 +46,16 @@ struct FPSOPrecacheParams
 		return GetTypeHash(Params.Data);
 	}
 
-	void SetMobility(EComponentMobility::Type InMobility)
+	/** Whether the primitive can move or change its lighting after it is placed, and so needs the PSOs of the movable path. */
+	void SetMovable(bool bInMovable)
 	{
-		Mobility = (uint8)InMobility;
+		bMovable = bInMovable;
 	}
 
-	TEnumAsByte<EComponentMobility::Type> GetMobility() const
+	bool IsMoveable() const
 	{
-		return TEnumAsByte<EComponentMobility::Type>((EComponentMobility::Type)Mobility);
+		return bMovable;
 	}
-
-	ENGINE_API bool IsMoveable() const;
 
 	void SetStencilWriteMask(EStencilMask InStencilMask)
 	{
@@ -73,27 +82,27 @@ struct FPSOPrecacheParams
 		struct
 		{
 			uint64 PrimitiveType : 6;
-			
+
 			uint64 bDefaultMaterial : 1;
 			uint64 bCanvasMaterial : 1;
 
 			uint64 bSplineMesh : 1;
 			uint64 bSkinnedMesh : 1;
-			
+
 			uint64 bRenderInMainPass : 1;
 			uint64 bRenderInDepthPass : 1;
 			uint64 bStaticLighting : 1;
 			uint64 bCastShadow : 1;
 			uint64 bRenderCustomDepth : 1;
-			
+
 			uint64 bUsesIndirectLightingCache : 1;
 			uint64 bAffectDynamicIndirectLighting : 1;
 			uint64 bReverseCulling : 1;
 			uint64 bDisableBackFaceCulling : 1;
 			uint64 bCastShadowAsTwoSided : 1;
 			uint64 bForceLODModel : 1;
-			
-			uint64 Mobility : 4;
+
+			uint64 bMovable : 1;
 			uint64 bAnyMaterialHasWorldPositionOffset : 1;
 			uint64 StencilWriteMask : 4;
 
@@ -105,7 +114,7 @@ struct FPSOPrecacheParams
 
 			uint64 bRequireRTDynamicGeometryUpdate : 1;
 
-			uint64 Unused : 14;
+			uint64 Unused : 17;
 		};
 		uint64 Data;
 	};

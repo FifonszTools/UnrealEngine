@@ -240,8 +240,7 @@ void FMobileSingleLayerWaterPassMeshProcessor::CollectPSOInitializers(const FSce
 	const bool bLitMaterial = ShadingModels.IsLit();
 
 	bool bMovable =
-		PreCacheParams.Mobility == EComponentMobility::Movable ||
-		PreCacheParams.Mobility == EComponentMobility::Stationary ||
+		PreCacheParams.IsMoveable() ||
 		PreCacheParams.bUsesIndirectLightingCache; // ILC uses movable path
 
 	// Setup the draw state

@@ -25,4 +25,10 @@ UE_API EPSOPrecacheMode GetPSOPrecacheMode();
 /** Whether shaders are preloaded dynamically, in place of compiling full PSOs. */
 UE_API bool IsPSOShaderPreloadingEnabled();
 
+/** Whether the PSOs a primitive can draw with are precached when it loads. Set by r.PSOPrecache.Components. */
+UE_API bool IsComponentPSOPrecachingEnabled();
+
+/** Whether the PSOs a render asset can draw with are precached when it loads. Set by r.PSOPrecache.Resources. */
+UE_API bool IsResourcePSOPrecachingEnabled();
+
 #undef UE_API

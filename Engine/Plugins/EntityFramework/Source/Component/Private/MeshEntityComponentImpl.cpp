@@ -615,7 +615,7 @@ void FMeshEntityComponentImpl::SetupPrecachePSOParams(FPSOPrecacheParams& Params
 	Params.bUsesIndirectLightingCache = SceneProxyDesc.bHasStaticLighting && SceneProxyDesc.IndirectLightingCacheQuality != ILCQ_Off;
 	Params.bStaticLighting = SceneProxyDesc.bHasStaticLighting;
 	Params.SetStencilWriteMask(FRendererStencilMaskEvaluation::ToStencilMask(SceneProxyDesc.CustomDepthStencilWriteMask));
-	Params.SetMobility(SceneProxyDesc.Mobility);
+	Params.SetMovable(IsMovableForPSOPrecache(SceneProxyDesc.Mobility));
 
 	// Dynamic fields
 	verse::mesh_component* MeshComponent = GetMeshComponent();

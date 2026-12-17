@@ -1085,8 +1085,7 @@ void FMobileBasePassMeshProcessor::CollectPSOInitializers(const FSceneTexturesCo
 	const bool bLitMaterial = ShadingModels.IsLit();
 
 	bool bMovable = 
-		PreCacheParams.Mobility == EComponentMobility::Movable || 
-		PreCacheParams.Mobility == EComponentMobility::Stationary || 
+		PreCacheParams.IsMoveable() || 
 		PreCacheParams.bUsesIndirectLightingCache; // ILC uses movable path
 
 	// Must match the access the renderer binds for the base pass render targets, it is part of the PSO key.

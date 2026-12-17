@@ -1840,7 +1840,7 @@ namespace FPackedMeshRenderTests
 					ENTITY_TEST_TRUE(TEXT("Two-sided shadow casting from the batch"), Request.PSOPrecacheParams.bCastShadowAsTwoSided != 0);
 					ENTITY_TEST_TRUE(TEXT("Custom depth from the batch"), Request.PSOPrecacheParams.bRenderCustomDepth != 0);
 					ENTITY_TEST_TRUE(TEXT("Reverse culling from the batch"), Request.PSOPrecacheParams.bReverseCulling != 0);
-					ENTITY_TEST_TRUE(TEXT("Static mobility, like the batch primitive"), Request.PSOPrecacheParams.GetMobility() == EComponentMobility::Static);
+					ENTITY_TEST_TRUE(TEXT("Static mobility, like the batch primitive"), !Request.PSOPrecacheParams.IsMoveable());
 				}
 
 				for (int32 SlotIndex = 0; SlotIndex < NumSlots; ++SlotIndex)

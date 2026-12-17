@@ -140,7 +140,7 @@ void FNiagaraSystemInstanceController::CollectPSOPrecacheData(const FPSOPrecache
 	}
 
 	FMaterialInterfacePSOPrecacheParams NewEntry;
-	NewEntry.PSOPrecacheParams.SetMobility(EComponentMobility::Movable);
+	NewEntry.PSOPrecacheParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
 
 	for (const FNiagaraEmitterInstanceRef& EmitterInst : SystemInstance->GetEmitters())
 	{

@@ -533,7 +533,7 @@ void UParticleSystem::PrecacheAssetPSOs()
 	FMaterialInterfacePSOPrecacheParamsList PSOPrecacheParamsList;
 
 	FMaterialInterfacePSOPrecacheParams NewEntry;
-	NewEntry.PSOPrecacheParams.SetMobility(EComponentMobility::Movable);
+	NewEntry.PSOPrecacheParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
 
 	// No per component emitter materials known at this point in time
 	TArray<UMaterialInterface*> EmptyEmitterMaterials;

@@ -178,7 +178,7 @@ void USkinnedAsset::PostLoad()
 		// Precache using default material & PSO precache params but mark movable
 		const TArray<FSkeletalMaterial>& Materials = GetMaterials();
 		FPSOPrecacheParams PrecachePSOParams;
-		PrecachePSOParams.SetMobility(EComponentMobility::Movable);
+		PrecachePSOParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
 		PrecachePSOParams.bCastShadow = bAnySectionCastsShadows;
 
 		TArray<FMaterialPSOPrecacheRequestID> MaterialPSOPrecacheRequestIDs;

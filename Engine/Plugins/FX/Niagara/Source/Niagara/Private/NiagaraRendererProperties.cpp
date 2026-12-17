@@ -1046,7 +1046,7 @@ void UNiagaraRendererProperties::CollectPSOPrecacheData(FNiagaraEmitterInstance*
 	}
 
 	FMaterialInterfacePSOPrecacheParams NewEntry;
-	NewEntry.PSOPrecacheParams.SetMobility(EComponentMobility::Movable);
+	NewEntry.PSOPrecacheParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
 	NewEntry.PSOPrecacheParams.bDisableBackFaceCulling = IsBackfaceCullingDisabled();
 
 	UNiagaraRendererProperties::FPSOPrecacheParamsList PSOPrecacheParamsList;

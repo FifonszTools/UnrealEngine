@@ -6,6 +6,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "CoreGlobals.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
 #include "PSOPrecacheEnabled.h"
@@ -19,6 +20,24 @@ TEST_CASE("RenderAssets::PSOPrecache::ModeVariable", "[RenderAssets][PSOPrecache
 	IConsoleVariable* ModeByName = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PSOPrecache.Mode"));
 	REQUIRE(ModeByName != nullptr);
 	CHECK(ModeByName == &*CVarPSOPrecacheMode);
+}
+
+TEST_CASE("RenderAssets::PSOPrecache::PrecacheSwitches", "[RenderAssets][PSOPrecache]")
+{
+	// Ini files set these by name, so they must be registered from this module.
+	for (const TCHAR* Name : { TEXT("r.PSOPrecache.Components"), TEXT("r.PSOPrecache.Resources") })
+	{
+		IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name);
+		REQUIRE(Variable != nullptr);
+		CHECK((Variable->GetFlags() & ECVF_ReadOnly) != 0);
+	}
+
+	// Editors never precache.
+	const bool bOldIsEditor = GIsEditor;
+	ON_SCOPE_EXIT { GIsEditor = bOldIsEditor; };
+	GIsEditor = true;
+	CHECK_FALSE(IsComponentPSOPrecachingEnabled());
+	CHECK_FALSE(IsResourcePSOPrecachingEnabled());
 }
 
 TEST_CASE("RenderAssets::PSOPrecache::Mode", "[RenderAssets][PSOPrecache]")

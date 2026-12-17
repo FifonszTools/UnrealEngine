@@ -2037,7 +2037,7 @@ void UStaticMesh::PostLoad()
 		// Use default precache PSO params but take shadow casting into account and mark movable to have better coverage
 		FPSOPrecacheParams PrecachePSOParams;
 		PrecachePSOParams.bCastShadow = bAnySectionCastsShadows;
-		PrecachePSOParams.SetMobility(EComponentMobility::Movable);
+		PrecachePSOParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
 
 		TArray<const FVertexFactoryType*, TInlineAllocator<2>> CachingFactories;
 		if (bUseNanite)
