@@ -5714,17 +5714,6 @@ float UMaterialInstance::GetExportResolutionScale() const
 }
 
 #if WITH_EDITOR
-bool UMaterialInstance::GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const
-{
-	// @TODO: This needs to handle overridden functions, layers and blends
-	const UMaterial* BaseMaterial = GetMaterial();
-	if (BaseMaterial && BaseMaterial->GetGroupSortPriority(InGroupName, OutSortPriority))
-	{
-		return true;
-	}
-
-	return false;
-}
 bool UMaterialInstance::GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures,  
 	TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
@@ -6107,10 +6096,6 @@ FStaticParameterSet UMaterialInstance::GetStaticParameters() const
 }
 
 #if WITH_EDITOR
-int32 UMaterialInstance::CompilePropertyEx( class FMaterialCompiler* Compiler, const FGuid& AttributeID )
-{
-	return Parent ? Parent->CompilePropertyEx(Compiler, AttributeID) : INDEX_NONE;
-}
 
 bool UMaterialInstance::TryGetUsedTexturesInCookCache(TArray<TObjectPtr<UObject>>& OutTextures)
 {

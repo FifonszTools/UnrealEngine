@@ -95,7 +95,7 @@ public:
 	virtual UThumbnailInfo* CreateWorldThumbnailInfo(UObject* Outer) = 0;
 
 	/**
-	 * UMaterial::ShouldForcePlanePreview helper: reads bUserModifiedShape off the material's
+	 * FMaterialInterfaceBuildData::ShouldForcePlanePreview helper: reads bUserModifiedShape off the material's
 	 * USceneThumbnailInfoWithPrimitive (or its CDO when ThumbnailInfo isn't that type).
 	 */
 	virtual bool GetThumbnailInfoUserModifiedShape(const UObject* ThumbnailInfo) = 0;

@@ -9,6 +9,7 @@ class FProperty;
 class UMaterial;
 class UMaterialEditorOnlyData;
 class UMaterialInstance;
+class UMaterialInterface;
 struct FMaterialCachedExpressionData;
 
 namespace UE::Materials::Private
@@ -48,7 +49,8 @@ struct FMaterialBuildEngineFixups
 	static void RebuildShadingModelField(UMaterial& Owner);
 
 	static bool CanEditChange(const UMaterial& Material, const FProperty* InProperty);
-	static bool ShouldForcePlanePreview(UMaterial& Material);
+	/** Plane preview flag of any material interface; a base material also forces it for UI and particle sprite usage. */
+	static bool ShouldForcePlanePreview(UMaterialInterface& MaterialInterface);
 	static bool IsRefractionPinPluggedIn(UMaterial& Material, const UMaterialEditorOnlyData* EditorOnly);
 
 	/** The Engine load steps of IMaterialBuildEngineHost: legacy content fixups, and the post-propagate Substrate and volumetric cloud fixups. */

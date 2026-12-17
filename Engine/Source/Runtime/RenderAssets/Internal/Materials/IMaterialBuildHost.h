@@ -55,7 +55,6 @@ namespace EMaterialQualityLevel { enum Type : uint8; }
 
 struct FExpressionInput;
 struct FFunctionExpressionOutput;
-struct FMaterialAnalysisResult;
 struct FMaterialAttributesInput;
 struct FMaterialInstanceBasePropertyOverrides;
 struct FMaterialParameterInfo;
@@ -106,10 +105,6 @@ public:
 	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) = 0;
 	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions) = 0;
 
-	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) = 0;
-	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult) = 0;
-	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult) = 0;
-
 	// UMaterialFunction hooks that need Engine: the preview material, the editor's graph and the legacy compile. MaterialBuild's
 	// FMaterialFunctionEditorEvents reads the rest of the function's graph.
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction& Function, FPropertyChangedEvent& PropertyChangedEvent) = 0;
@@ -142,18 +137,12 @@ public:
 	virtual bool AsyncCache_EnterResourceCacheScope(const UMaterialInterface& Owner) = 0;
 	virtual void AsyncCache_LeaveResourceCacheScope(const UMaterialInterface& Owner, bool bAddedOwner) = 0;
 
-	// UMaterialInterface / UMaterialFunctionInterface / UMaterial / UMaterialInstance editor hooks
-	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags) = 0;
-	virtual void MaterialInterface_AnalyzeMaterialTranslationOutput(UMaterialInterface& Material, FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult) = 0;
-	virtual bool MaterialInterface_IsTextureReferencedByProperty(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture) = 0;
+	// UMaterialFunctionInterface / UMaterial / UMaterialInstance editor hooks
 	virtual void MaterialFunctionInterface_ForceRecompileForRendering(UMaterialFunctionInterface& Function, FMaterialUpdateContext& UpdateContext, UMaterial* InPreviewMaterial) = 0;
 
 	virtual bool Material_CanEditChange(const UMaterial& Material, const FProperty* InProperty) = 0;
 	virtual void Material_PostEditChangeProperty(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent) = 0;
-	virtual bool Material_GetGroupSortPriority(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority) = 0;
 	virtual bool Material_GetTexturesInPropertyChain(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) = 0;
-	virtual int32 Material_CompilePropertyEx(UMaterial& Material, FMaterialCompiler* Compiler, const FGuid& AttributeID) = 0;
-	virtual bool Material_ShouldForcePlanePreview(UMaterial& Material) = 0;
 	virtual bool Material_SetMaterialUsageEditor(UMaterial& Material, int32 Usage) = 0;
 	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) = 0;
 	virtual void Material_PreSaveEditor(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext) = 0;

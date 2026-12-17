@@ -17,6 +17,7 @@
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "CanvasItem.h"
 #include "CanvasTypes.h"
@@ -418,12 +419,12 @@ public:
 			{
 			case MP_EmissiveColor:
 				// Emissive is ALWAYS returned...
-				return Compiler->Max(MaterialInterface->CompileProperty(&ProxyCompiler,MP_EmissiveColor, ForceCast_Exact_Replicate), Compiler->Constant3(0, 0, 0));
+				return Compiler->Max(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler,MP_EmissiveColor, ForceCast_Exact_Replicate), Compiler->Constant3(0, 0, 0));
 			case MP_DiffuseColor:
 				// Only return for Opaque and Masked...
 				if (bIsOpaque || bIsMasked)
 				{
-					return Compiler->Saturate(MaterialInterface->CompileProperty(&ProxyCompiler, DiffuseInput, ForceCast_Exact_Replicate));
+					return Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, DiffuseInput, ForceCast_Exact_Replicate));
 				}
 				break;
 			case MP_SpecularColor: 
@@ -431,36 +432,36 @@ public:
 				if (bIsOpaque || bIsMasked)
 				{
 					return Compiler->AppendVector(
-						Compiler->Saturate(MaterialInterface->CompileProperty(&ProxyCompiler, MP_SpecularColor, ForceCast_Exact_Replicate)), 
-						Compiler->Saturate(MaterialInterface->CompileProperty(&ProxyCompiler, MP_Roughness, MFCF_ForceCast)));
+						Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_SpecularColor, ForceCast_Exact_Replicate)), 
+						Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_Roughness, MFCF_ForceCast)));
 				}
 				break;
 			case MP_Normal:
 				// Only return for Opaque and Masked...
 				if (bIsOpaque || bIsMasked)
 				{
-					return MaterialInterface->CompileProperty(&ProxyCompiler, MP_Normal, ForceCast_Exact_Replicate);
+					return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_Normal, ForceCast_Exact_Replicate);
 				}
 				break;
 			
 			case MP_Opacity:
 				if (bIsMasked)
 				{
-					return MaterialInterface->CompileProperty(&ProxyCompiler, MP_OpacityMask);
+					return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_OpacityMask);
 				}
 				else if (IsTranslucentBlendMode(*MaterialInterface) && ProxyMaterial->GetCastShadowAsMasked())
 				{
-					return MaterialInterface->CompileProperty(&ProxyCompiler, MP_Opacity);
+					return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_Opacity);
 				}
 				else if (bIsModulate)
 				{
 					if (bIsMaterialUnlit)
 					{
-						return MaterialInterface->CompileProperty(Compiler, MP_EmissiveColor, ForceCast_Exact_Replicate);
+						return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_EmissiveColor, ForceCast_Exact_Replicate);
 					}
 					else
 					{
-						return Compiler->Saturate(MaterialInterface->CompileProperty(Compiler, DiffuseInput, ForceCast_Exact_Replicate));
+						return Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, DiffuseInput, ForceCast_Exact_Replicate));
 					}
 				}
 				else if (bIsTranslucentOnly || bIsAdditive || bIsAlphaComposite || bIsAlphaHoldout)
@@ -468,23 +469,23 @@ public:
 					int32 ColoredOpacity = INDEX_NONE;
 					if (bIsMaterialUnlit)
 					{
-						ColoredOpacity = MaterialInterface->CompileProperty(Compiler, MP_EmissiveColor, ForceCast_Exact_Replicate);
+						ColoredOpacity = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_EmissiveColor, ForceCast_Exact_Replicate);
 					}
 					else
 					{
-						ColoredOpacity = Compiler->Saturate(MaterialInterface->CompileProperty(Compiler, DiffuseInput, ForceCast_Exact_Replicate));
+						ColoredOpacity = Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, DiffuseInput, ForceCast_Exact_Replicate));
 					}
-					return Compiler->Lerp(Compiler->Constant3(1.0f, 1.0f, 1.0f), ColoredOpacity, Compiler->Saturate(MaterialInterface->CompileProperty(&ProxyCompiler,MP_Opacity,MFCF_ForceCast)));
+					return Compiler->Lerp(Compiler->Constant3(1.0f, 1.0f, 1.0f), ColoredOpacity, Compiler->Saturate(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler,MP_Opacity,MFCF_ForceCast)));
 				}
 				break;
 			case MP_ShadingModel:
-				return MaterialInterface->CompileProperty(&ProxyCompiler, MP_ShadingModel);
+				return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_ShadingModel);
 			case MP_FrontMaterial:
 				if (bSubstrateEnabled)
 				{
 					// When using Substrate, material property always compile from material. 
 					// We cannot use rediction so instead we instruct the compiler the type of data export we are looking for.
-					return MaterialInterface->CompileProperty(&ProxyCompiler, MP_FrontMaterial);
+					return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_FrontMaterial);
 				}
 				else
 				{
@@ -504,27 +505,27 @@ public:
 		else if (Property >= MP_CustomizedUVs0 && Property <= MP_CustomizedUVs7)
 		{
 			// Pass through customized UVs
-			return MaterialInterface->CompileProperty(Compiler, Property);
+			return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 		}
 		else if (Property == MP_ShadingModel)
 		{
-			return MaterialInterface->CompileProperty(Compiler, MP_ShadingModel); // useless with Substrate
+			return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_ShadingModel); // useless with Substrate
 		}
 		// When using Substrate, we need to actually compile more root node inputs, 
 		// and then we handle what needs to actually be exported from the shader code (see SUBSTRATE_MATERIAL_EXPORT_TYPE).
 		else if (Property == MP_OpacityMask)
 		{
-			return MaterialInterface->CompileProperty(Compiler, MP_OpacityMask);
+			return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_OpacityMask);
 		}
 		else if (Property == MP_SurfaceThickness)
 		{
-			return MaterialInterface->CompileProperty(Compiler, MP_SurfaceThickness);
+			return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_SurfaceThickness);
 		}
 		else if (Property == MP_FrontMaterial)
 		{
 			if (bSubstrateEnabled)
 			{
-				return MaterialInterface->CompileProperty(Compiler, MP_FrontMaterial);
+				return MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_FrontMaterial);
 			}
 			else
 			{

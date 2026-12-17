@@ -12,6 +12,7 @@
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialFunctionInterface.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "MaterialShared.h"
 #include "MaterialEditor/PreviewMaterial.h"
@@ -67,7 +68,7 @@ static void GetPreviewMaterials(UTexture2D* InTexture, TArray<UMaterialInterface
 		for (uint32 PropertyIndex = 0u; PropertyIndex < MP_MAX; ++PropertyIndex)
 		{
 			const EMaterialProperty PropertyToValidate = (EMaterialProperty)PropertyIndex;
-			if (Material->IsTextureReferencedByProperty(PropertyToValidate, InTexture))
+			if (Material->GetPartial<FMaterialInterfaceBuildData>().IsTextureReferencedByProperty(PropertyToValidate, InTexture))
 			{
 				OutMaterials.Add(Material);
 				break;
@@ -85,7 +86,7 @@ bool IsVirtualTextureValidForMaterial(UMaterialInterface* InMaterial, UTexture2D
 		if (PropertyToValidate == MP_OpacityMask || ShaderFrequencyToValidate != SF_Pixel)
 		{
 			// see if the texture is referenced by a property that doesn't support virtual texture access
-			if (InMaterial->IsTextureReferencedByProperty(PropertyToValidate, InTexture))
+			if (InMaterial->GetPartial<FMaterialInterfaceBuildData>().IsTextureReferencedByProperty(PropertyToValidate, InTexture))
 			{
 				return false;
 			}

@@ -903,16 +903,6 @@ public:
 	* @return					True if successful
 	*/
 	UE_API bool GetParameterSortPriority(const FHashedMaterialParameterInfo& ParameterInfo, int32& OutSortPriority) const;
-
-	/**
-	* Get the sort priority index of the given parameter group
-	*
-	* @param	InGroupName	The name of the parameter group
-	* @param	OutSortPriority	Will contain the sort priority of the parameter group if successful
-	* @return					True if successful
-	*/
-	virtual bool GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const
-		PURE_VIRTUAL(UMaterialInterface::GetGroupSortPriority, return false;);
 #endif // WITH_EDITOR
 
 	UE_API virtual void GetAllParameterInfoOfType(EMaterialParameterType Type, TArray<FMaterialParameterInfo>& OutParameterInfo, TArray<FGuid>& OutParameterIds) const;
@@ -1426,18 +1416,6 @@ public:
 	UE_API virtual bool IsPropertyActive(EMaterialProperty InProperty) const;
 
 #if WITH_EDITOR
-	/** Compiles a material property. */
-	UE_API int32 CompileProperty(FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags = 0);
-
-	/** Allows material properties to be compiled with the option of being overridden by the material attributes input. */
-	UE_API virtual int32 CompilePropertyEx( class FMaterialCompiler* Compiler, const FGuid& AttributeID );
-
-	/** True if this Material Interface should force a plane preview */
-	virtual bool ShouldForcePlanePreview()
-	{
-		return bShouldForcePlanePreview;
-	}
-	
 	/** Set whether or not this Material Interface should force a plane preview */
 	void SetShouldForcePlanePreview(const bool bInShouldForcePlanePreview)
 	{
@@ -1447,28 +1425,6 @@ public:
 
 	/** Get bitfield indicating which feature levels should be compiled by default */
 	UE_API static uint32 GetFeatureLevelsToCompileForAllMaterials();
-
-#if WITH_EDITOR
-	/** Return number of used texture coordinates and whether or not the Vertex data is used in the shader graph */
-	UE_API void AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData);
-
-	/** Return insight on what (e.g. texture coordinates, vertex data, etc) is used in the shader graph of a material property */
-	UE_API void AnalyzeMaterialPropertyEx(EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
-
-	/** Return insight on what (e.g. texture coordinates, vertex data, etc) is used in the shader graph of a material custom output */
-	UE_API void AnalyzeMaterialCustomOutput(UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
-
-	/** Return insight on what (e.g. texture coordinates, vertex data, etc) is used in the shader graph compiled by a callback */
-	UE_API void AnalyzeMaterialCompilationInCallback(TFunctionRef<void (FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
-
-	/** Return insight on errors or warnings generated during translation. */
-	UE_DEPRECATED(5.7, "Please use AnalyzeMaterialTranslationOutput with ValidationMode argument")
-	UE_API void AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, FMaterialAnalysisResult& OutResult);
-	UE_API void AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult);
-
-	/** Checks to see if the given property references the texture */
-	UE_API bool IsTextureReferencedByProperty(EMaterialProperty InProperty, const UTexture* InTexture);
-#endif // WITH_EDITOR
 
 	/** Iterate over all feature levels currently marked as active */
 	template <typename FunctionType>

@@ -1868,8 +1868,15 @@ bool FMaterialBuildEngineFixups::CanEditChange(const UMaterial& Material, const 
 	return true;
 }
 
-bool FMaterialBuildEngineFixups::ShouldForcePlanePreview(UMaterial& Material)
+bool FMaterialBuildEngineFixups::ShouldForcePlanePreview(UMaterialInterface& MaterialInterface)
 {
+	UMaterial* BaseMaterial = Cast<UMaterial>(&MaterialInterface);
+	if (!BaseMaterial)
+	{
+		return MaterialInterface.bShouldForcePlanePreview;
+	}
+	UMaterial& Material = *BaseMaterial;
+
 	bool bUserModifiedShape = false;
 	if (GetEditorMiscProvider())
 	{
@@ -1878,7 +1885,7 @@ bool FMaterialBuildEngineFixups::ShouldForcePlanePreview(UMaterial& Material)
 	// UI and particle sprite material thumbnails always get a 2D plane centered at the camera which is a better representation of the what the material will look like
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const bool bUsedWithNiagara = Material.bUsedWithNiagaraSprites || Material.bUsedWithNiagaraRibbons || Material.bUsedWithNiagaraMeshParticles;
-	return Material.UMaterialInterface::ShouldForcePlanePreview() || Material.IsUIMaterial() || (Material.bUsedWithParticleSprites && !bUserModifiedShape) || (bUsedWithNiagara && !bUserModifiedShape);
+	return MaterialInterface.bShouldForcePlanePreview || Material.IsUIMaterial() || (Material.bUsedWithParticleSprites && !bUserModifiedShape) || (bUsedWithNiagara && !bUserModifiedShape);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 

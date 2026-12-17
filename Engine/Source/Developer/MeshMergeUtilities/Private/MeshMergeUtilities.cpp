@@ -33,6 +33,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/MaterialUpdateContext.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Modules/ModuleManager.h"
@@ -279,7 +280,7 @@ void FMeshMergeUtilities::BakeMaterialsForComponent(TArray<TWeakObjectPtr<UObjec
 						{
 							int32 NumTextureCoordinates;
 							bool bUsesVertexData;
-							Material->AnalyzeMaterialProperty(Entry.Property, NumTextureCoordinates, bUsesVertexData);
+							Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialProperty(Entry.Property, NumTextureCoordinates, bUsesVertexData);
 
 							MaterialSettings.PropertySizes.Add(Entry.Property, Entry.bUseCustomSize ? Entry.CustomSize : MaterialOptions->TextureSize);
 						}
@@ -697,11 +698,11 @@ static FMaterialDataUsage DetermineMaterialDataUsage(UMaterialInterface* Materia
 			bool bUsesWorldSpacePrimitiveData = false;
 
 			FMaterialAnalysisResult Result;
-			Material->AnalyzeMaterialCompilationInCallback([Material, Property = Entry.Property, &bUsesLocalBounds, &bUsesWorldSpacePrimitiveData](FMaterialCompiler* Compiler)
+			Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialCompilationInCallback([Material, Property = Entry.Property, &bUsesLocalBounds, &bUsesWorldSpacePrimitiveData](FMaterialCompiler* Compiler)
 			{
 				FPrimitiveDataUsageCompiler UsageCompiler(Compiler);
 				UsageCompiler.SetMaterialProperty(Property, SF_NumFrequencies, false);
-				Material->CompileProperty(&UsageCompiler, Property);
+				Material->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&UsageCompiler, Property);
 
 				bUsesLocalBounds = UsageCompiler.bUsesLocalBounds;
 				bUsesWorldSpacePrimitiveData = UsageCompiler.bUsesWorldSpaceData;

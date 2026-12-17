@@ -3271,59 +3271,6 @@ bool UMaterialInterface::IsPropertyActive(EMaterialProperty InProperty)const
 	return false;
 }
 
-#if WITH_EDITOR
-
-int32 UMaterialInterface::CompilePropertyEx(FMaterialCompiler* Compiler, const FGuid& AttributeID )
-{
-	return INDEX_NONE;
-}
-
-int32 UMaterialInterface::CompileProperty(FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags)
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInterface_CompileProperty(*this, Compiler, Property, ForceCastFlags);
-}
-
-void UMaterialInterface::AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData)
-{
-	FMaterialAnalysisResult Result;
-	AnalyzeMaterialPropertyEx(InProperty, Result);
-
-	OutNumTextureCoordinates = Result.TextureCoordinates.FindLast(true) + 1;
-	bOutRequiresVertexData = Result.bRequiresVertexData;
-}
-
-void UMaterialInterface::AnalyzeMaterialPropertyEx(EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult)
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialPropertyEx(*this, InProperty, OutResult);
-}
-
-void UMaterialInterface::AnalyzeMaterialCustomOutput(UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult)
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialCustomOutput(*this, InCustomOutput, InOutputIndex, OutResult);
-}
-
-void UMaterialInterface::AnalyzeMaterialCompilationInCallback(TFunctionRef<void (FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult)
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialCompilationInCallback(*this, InCompilationCallback, OutResult);
-}
-
-void UMaterialInterface::AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, FMaterialAnalysisResult& OutResult)
-{
-	UMaterialInterface::AnalyzeMaterialTranslationOutput(MaterialResource, ShaderPlatform, false, OutResult);
-}
-
-void UMaterialInterface::AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult)
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialTranslationOutput(*this, MaterialResource, ShaderPlatform, ValidationMode, OutResult);
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-bool UMaterialInterface::IsTextureReferencedByProperty(EMaterialProperty InProperty, const UTexture* InTexture)
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInterface_IsTextureReferencedByProperty(*this, InProperty, InTexture);
-}
-#endif // WITH_EDITOR
 //////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
 bool FMaterialShaderMapId::ContainsShaderType(const FShaderType* ShaderType, int32 PermutationId) const

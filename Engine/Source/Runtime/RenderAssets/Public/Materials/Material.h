@@ -982,7 +982,6 @@ public:
 	UE_API virtual bool GetMaterialLayers(FMaterialLayersFunctions& OutLayers, TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
 	UE_API virtual bool UpdateLightmassTextureTracking() override;
 #if WITH_EDITOR
-	UE_API virtual bool GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const override;
 	UE_API virtual bool GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, 
 		TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 		ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override;
@@ -1037,9 +1036,6 @@ public:
 	UE_API bool IsPropertyActiveInDerived(EMaterialProperty InProperty, const UMaterialInterface* DerivedMaterial) const;
 
 #if WITH_EDITOR
-	/** Allows material properties to be compiled with the option of being overridden by the material attributes input. */
-	UE_API virtual int32 CompilePropertyEx( class FMaterialCompiler* Compiler, const FGuid& AttributeID ) override;
-	UE_API virtual bool ShouldForcePlanePreview() override;
 	UE_API virtual void ForceRecompileForRendering(EMaterialShaderPrecompileMode CompileMode = EMaterialShaderPrecompileMode::Default) override;
 
 	/* returns whether valid compilation output exists. Outputs all default textures used by the material, based on the compilation output. */

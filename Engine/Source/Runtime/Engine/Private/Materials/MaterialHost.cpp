@@ -91,25 +91,15 @@ extern void MaterialInstance_ClearFinalStashImpl(UMaterialInstance& Instance);
 extern void FMaterialResource_GatherCustomOutputExpressionsImpl(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs);
 extern void FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions);
 
-extern void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
-extern void MaterialInterface_AnalyzeMaterialCustomOutputImpl(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
-extern void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
-
 extern bool FMaterial_GetMaterialExpressionSourceImpl(FMaterial& Material, FString& OutSource);
 extern void FMaterial_GetPreshaderStatsImpl(const FMaterial& Material, FPreshaderStats& OutStats);
 extern EMaterialTranslateValidationFlags FMaterialResource_GetMaterialTranslateValidationFlagsImpl(const FMaterialResource& Resource);
 extern bool FMaterialResource_CheckInValidStateForCompilationImpl(const FMaterialResource& Resource, FMaterialCompiler* Compiler);
 extern int32 FMaterialResource_CompilePropertyAndSetMaterialPropertyImpl(const FMaterialResource& Resource, EMaterialProperty Property, FMaterialCompiler* Compiler, EShaderFrequency OverrideShaderFrequency, bool bUsePreviousFrameTime);
 extern int32 FMaterialResource_CompileCustomAttributeImpl(const FMaterialResource& Resource, const FGuid& AttributeID, FMaterialCompiler* Compiler);
-extern int32 MaterialInterface_CompilePropertyImpl(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags);
-extern void MaterialInterface_AnalyzeMaterialTranslationOutputImpl(UMaterialInterface& Material, FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult);
-extern bool MaterialInterface_IsTextureReferencedByPropertyImpl(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture);
 extern bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InProperty);
 extern void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent);
-extern bool Material_GetGroupSortPriorityImpl(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority);
 extern bool Material_GetTexturesInPropertyChainImpl(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality);
-extern int32 Material_CompilePropertyExImpl(UMaterial& Material, FMaterialCompiler* Compiler, const FGuid& AttributeID);
-extern bool Material_ShouldForcePlanePreviewImpl(UMaterial& Material);
 extern bool Material_SetMaterialUsageEditorImpl(UMaterial& Material, int32 Usage);
 extern void Material_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders);
 extern void Material_PreSaveEditorImpl(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext);
@@ -539,21 +529,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(Resource, OutExpressions);
 	}
 
-	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) override
-	{
-		MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(Material, InCompilationCallback, OutResult);
-	}
-
-	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult) override
-	{
-		MaterialInterface_AnalyzeMaterialCustomOutputImpl(Material, InCustomOutput, InOutputIndex, OutResult);
-	}
-
-	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult) override
-	{
-		MaterialInterface_AnalyzeMaterialPropertyExImpl(Material, InProperty, OutResult);
-	}
-
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction& Function, FPropertyChangedEvent& PropertyChangedEvent) override { MaterialFunction_PostEditChangePropertyImpl(Function, PropertyChangedEvent); }
 	virtual UMaterialInterface* MaterialFunction_GetPreviewMaterial(UMaterialFunction& Function) override { return MaterialFunction_GetPreviewMaterialImpl(Function); }
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) override { return MaterialFunction_ValidateFunctionUsageImpl(Function, Compiler, Output); }
@@ -666,21 +641,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		FMaterialAsyncCacheTracker::Get().LeaveResourceCacheScope(Owner, bAddedOwner);
 	}
 
-	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags) override
-	{
-		return MaterialInterface_CompilePropertyImpl(Material, Compiler, Property, ForceCastFlags);
-	}
-
-	virtual void MaterialInterface_AnalyzeMaterialTranslationOutput(UMaterialInterface& Material, FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult) override
-	{
-		MaterialInterface_AnalyzeMaterialTranslationOutputImpl(Material, MaterialResource, ShaderPlatform, ValidationMode, OutResult);
-	}
-
-	virtual bool MaterialInterface_IsTextureReferencedByProperty(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture) override
-	{
-		return MaterialInterface_IsTextureReferencedByPropertyImpl(Material, InProperty, InTexture);
-	}
-
 	virtual void MaterialFunctionInterface_ForceRecompileForRendering(UMaterialFunctionInterface& Function, FMaterialUpdateContext& UpdateContext, UMaterial* InPreviewMaterial) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialFunctionInterface::ForceRecompileForRendering);
@@ -745,24 +705,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		Material_PostEditChangePropertyImpl(Material, PropertyChangedEvent);
 	}
 
-	virtual bool Material_GetGroupSortPriority(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority) override
-	{
-		return Material_GetGroupSortPriorityImpl(Material, InGroupName, OutSortPriority);
-	}
-
 	virtual bool Material_GetTexturesInPropertyChain(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override
 	{
 		return Material_GetTexturesInPropertyChainImpl(Material, InProperty, OutTextures, OutTextureParamNames, InStaticParameterSet, InFeatureLevel, InQuality);
-	}
-
-	virtual int32 Material_CompilePropertyEx(UMaterial& Material, FMaterialCompiler* Compiler, const FGuid& AttributeID) override
-	{
-		return Material_CompilePropertyExImpl(Material, Compiler, AttributeID);
-	}
-
-	virtual bool Material_ShouldForcePlanePreview(UMaterial& Material) override
-	{
-		return Material_ShouldForcePlanePreviewImpl(Material);
 	}
 
 	virtual bool Material_SetMaterialUsageEditor(UMaterial& Material, int32 Usage) override

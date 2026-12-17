@@ -9,6 +9,7 @@
 #include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Misc/DataValidation.h"
 #include "Widgets/Input/SComboBox.h"
 
@@ -147,7 +148,7 @@ EDataValidationResult UEditorValidator_Material::ValidateLoadedAsset_Implementat
 		FMaterialAnalysisResult Result;
 		// Translate in validation mode only when not allowing compiling shaders, otherwise the estimates can be higher and trigger unnecessary compilations.
 		const bool bValidationMode = !bAllowCompilingShaders;
-		OriginalMaterial->AnalyzeMaterialTranslationOutput(MaterialResource, ValidationPlatform.ShaderPlatform, bValidationMode, Result);
+		OriginalMaterial->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialTranslationOutput(MaterialResource, ValidationPlatform.ShaderPlatform, bValidationMode, Result);
 
 		if (!Result.bTranslationSuccess) // translation failed, report errors and early out
 		{

@@ -5,6 +5,7 @@
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "ShowFlags.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Engine/Texture2D.h"
@@ -662,23 +663,23 @@ public:
 			case MP_CustomData0:
 			case MP_CustomData1:
 			case MP_SubsurfaceColor:
-				return GetMaterialInterface()->CompileProperty(&ProxyCompiler, PropertyToCompile, ForceCast_Exact_Replicate);
+				return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, PropertyToCompile, ForceCast_Exact_Replicate);
 			case MP_Normal:
 			case MP_Tangent:
 				return CompileNormalEncoding(
 					Compiler,
-					CompileNormalTransform(&ProxyCompiler, GetMaterialInterface()->CompileProperty(&ProxyCompiler, PropertyToCompile, ForceCast_Exact_Replicate)));
+					CompileNormalTransform(&ProxyCompiler, GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, PropertyToCompile, ForceCast_Exact_Replicate)));
 			case MP_Refraction:
 				// Only index of refraction can be supported because other methods don't have values within a suitable range for encoding into 8-bit baked textures
 				if (Material->RefractionMethod == RM_IndexOfRefraction)
 				{
 					return CompileRefractionEncoding(
 						Compiler,
-						GetMaterialInterface()->CompileProperty(&ProxyCompiler, MP_Refraction, ForceCast_Exact_Replicate));
+						GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_Refraction, ForceCast_Exact_Replicate));
 				}
 				break;
 			case MP_ShadingModel:
-				return CompileShadingModelEncoding(Compiler, GetMaterialInterface()->CompileProperty(&ProxyCompiler, MP_ShadingModel));
+				return CompileShadingModelEncoding(Compiler, GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_ShadingModel));
 			case MP_CustomOutput:
 				if (const FMaterialCustomOutputAttributeDefinition* CustomAttribute = FMaterialAttributeDefinitionMap::GetCustomAttribute(CustomOutputToCompile))
 				{
@@ -691,7 +692,7 @@ public:
 				{
 					// When using Substrate, material property always compile from material. 
 					// We cannot use rediction so instead we instruct the compiler the type of data export we are looking for.
-					return GetMaterialInterface()->CompileProperty(&ProxyCompiler, MP_FrontMaterial);
+					return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, MP_FrontMaterial);
 				}
 				else
 				{
@@ -711,25 +712,25 @@ public:
 		else if (Property >= MP_CustomizedUVs0 && Property <= MP_CustomizedUVs7)
 		{
 			// Pass through customized UVs
-			return GetMaterialInterface()->CompileProperty(Compiler, Property);
+			return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 		}
 		else if (Property == MP_OpacityMask)
 		{
-			return GetMaterialInterface()->CompileProperty(Compiler, MP_OpacityMask);
+			return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_OpacityMask);
 		}
 		else if (Property == MP_ShadingModel)
 		{
-			return GetMaterialInterface()->CompileProperty(Compiler, MP_ShadingModel);
+			return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_ShadingModel);
 		}
 		else if (Property == MP_SurfaceThickness)
 		{
-			return GetMaterialInterface()->CompileProperty(Compiler, MP_SurfaceThickness);
+			return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_SurfaceThickness);
 		}
 		else if (Property == MP_FrontMaterial)
 		{
 			if (Substrate::IsSubstrateEnabled())
 			{
-				return GetMaterialInterface()->CompileProperty(Compiler, MP_FrontMaterial);
+				return GetMaterialInterface()->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_FrontMaterial);
 			}
 			else
 			{
@@ -1645,7 +1646,7 @@ void FMaterialUtilities::AnalyzeMaterial(UMaterialInterface* InMaterial, const s
 			// Analyze this material channel.
 			int32 NumTextureCoordinates = 0;
 			bool bUseVertexData = false;
-			InMaterial->AnalyzeMaterialProperty(Property, NumTextureCoordinates, bUseVertexData);
+			InMaterial->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialProperty(Property, NumTextureCoordinates, bUseVertexData);
 			// Accumulate data.
 			OutNumTexCoords = FMath::Max(NumTextureCoordinates, OutNumTexCoords);
 			OutRequiresVertexData |= bUseVertexData;
@@ -1679,7 +1680,7 @@ void FMaterialUtilities::AnalyzeMaterial(class UMaterialInterface* InMaterial, c
 		// Analyze this material channel.
 		int32 NumTextureCoordinates = 0;
 		bool bUseVertexData = false;
-		InMaterial->AnalyzeMaterialProperty(Property, NumTextureCoordinates, bUseVertexData);
+		InMaterial->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialProperty(Property, NumTextureCoordinates, bUseVertexData);
 		// Accumulate data.
 		OutNumTexCoords = FMath::Max(NumTextureCoordinates, OutNumTexCoords);
 		OutRequiresVertexData |= bUseVertexData;

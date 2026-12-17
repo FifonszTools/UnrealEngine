@@ -242,11 +242,11 @@ void FMaterialThumbnailScene::SetMaterialInterface(UMaterialInterface* InMateria
 
 		if(BaseMaterial)
 		{
-			bForcePlaneThumbnail = BaseMaterial->ShouldForcePlanePreview();
+			bForcePlaneThumbnail = BaseMaterial->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview();
 		}
 		else
 		{
-			bForcePlaneThumbnail = InMaterial->ShouldForcePlanePreview();
+			bForcePlaneThumbnail = InMaterial->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview();
 		}
 
 		EThumbnailPrimType PrimitiveType = bForcePlaneThumbnail ? TPT_Plane : ThumbnailInfo->PrimitiveType.GetValue();

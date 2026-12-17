@@ -30,6 +30,7 @@
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialFunctionInterfaceUtils.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #endif
 
 #include "Materials/MaterialInstance.h"
@@ -381,7 +382,7 @@ void FGLTFMaterialUtilities::AnalyzeMaterialProperty(const UMaterialInterface* I
 	bool bRequiresPrimitiveData = false;
 
 	// To extend and improve the analysis for glTF's specific use-case, we compile using FGLTFProxyMaterialCompiler
-	BaseMaterial->AnalyzeMaterialCompilationInCallback([InProperty, BaseMaterial, &bRequiresPrimitiveData](FMaterialCompiler* Compiler)
+	BaseMaterial->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialCompilationInCallback([InProperty, BaseMaterial, &bRequiresPrimitiveData](FMaterialCompiler* Compiler)
 	{
 		FGLTFProxyMaterialCompiler ProxyCompiler(Compiler);
 
@@ -394,7 +395,7 @@ void FGLTFMaterialUtilities::AnalyzeMaterialProperty(const UMaterialInterface* I
 		else
 		{
 			ProxyCompiler.SetMaterialProperty(InProperty.Type, SF_NumFrequencies, false);
-			BaseMaterial->CompileProperty(&ProxyCompiler, InProperty.Type);
+			BaseMaterial->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(&ProxyCompiler, InProperty.Type);
 		}
 
 		bRequiresPrimitiveData = ProxyCompiler.UsesPrimitiveData();

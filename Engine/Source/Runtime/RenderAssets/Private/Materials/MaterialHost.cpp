@@ -135,10 +135,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource&, TArray<UMaterialExpressionCustomOutput*>&) override {}
 	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource&, TArray<UMaterialExpression*>&) override {}
 
-	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface&, TFunctionRef<void(FMaterialCompiler*)>, FMaterialAnalysisResult&) override {}
-	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface&, UMaterialExpressionCustomOutput*, int32, FMaterialAnalysisResult&) override {}
-	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface&, EMaterialProperty, FMaterialAnalysisResult&) override {}
-
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction&, FPropertyChangedEvent&) override {}
 	virtual UMaterialInterface* MaterialFunction_GetPreviewMaterial(UMaterialFunction&) override { return nullptr; }
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction&, FMaterialCompiler*, const FFunctionExpressionOutput&) override { return true; }
@@ -172,17 +168,11 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual bool AsyncCache_EnterResourceCacheScope(const UMaterialInterface&) override { return false; }
 	virtual void AsyncCache_LeaveResourceCacheScope(const UMaterialInterface&, bool) override {}
 
-	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface&, FMaterialCompiler*, EMaterialProperty, uint32) override { return INDEX_NONE; }
-	virtual void MaterialInterface_AnalyzeMaterialTranslationOutput(UMaterialInterface&, FMaterialResource*, EShaderPlatform, bool, FMaterialAnalysisResult&) override {}
-	virtual bool MaterialInterface_IsTextureReferencedByProperty(UMaterialInterface&, EMaterialProperty, const UTexture*) override { return false; }
 	virtual void MaterialFunctionInterface_ForceRecompileForRendering(UMaterialFunctionInterface&, FMaterialUpdateContext&, UMaterial*) override {}
 
 	virtual bool Material_CanEditChange(const UMaterial&, const FProperty*) override { return true; }
 	virtual void Material_PostEditChangeProperty(UMaterial&, FPropertyChangedEvent&) override {}
-	virtual bool Material_GetGroupSortPriority(const UMaterial&, const FString&, int32&) override { return false; }
 	virtual bool Material_GetTexturesInPropertyChain(UMaterial&, EMaterialProperty, TArray<UTexture*>&, TArray<FName>*, FStaticParameterSet*, ERHIFeatureLevel::Type, EMaterialQualityLevel::Type) override { return false; }
-	virtual int32 Material_CompilePropertyEx(UMaterial&, FMaterialCompiler*, const FGuid&) override { return INDEX_NONE; }
-	virtual bool Material_ShouldForcePlanePreview(UMaterial&) override { return false; }
 	virtual bool Material_SetMaterialUsageEditor(UMaterial&, int32) override { return false; }
 	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool, bool) override {}
 	virtual void Material_PreSaveEditor(UMaterial&, FObjectPreSaveContext) override {}

@@ -20,6 +20,7 @@
 #include "Styling/AppStyle.h"
 #include "Materials/MaterialEnumeration.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/MaterialBuildData.h"
 #include "MaterialEditor/DEditorFontParameterValue.h"
 #include "MaterialEditor/DEditorMaterialLayersParameterValue.h"
@@ -1713,7 +1714,7 @@ FEditorParameterGroup&  FMaterialPropertyHelpers::GetParameterGroup(UMaterial* I
 	Group.GroupName = ParameterGroup;
 	UMaterial* ParentMaterial = InMaterial;
 	int32 NewSortPriority;
-	if (ParentMaterial->GetGroupSortPriority(ParameterGroup.ToString(), NewSortPriority))
+	if (ParentMaterial->GetPartial<FMaterialInterfaceBuildData>().GetGroupSortPriority(ParameterGroup.ToString(), NewSortPriority))
 	{
 		Group.GroupSortPriority = NewSortPriority;
 	}

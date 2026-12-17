@@ -281,7 +281,7 @@ namespace UnFbx
 
 			if (BaseMaterial)
 			{
-				BaseMaterial->AnalyzeMaterialPropertyEx(InProperty.Type, OutAnalysis);
+				BaseMaterial->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialPropertyEx(InProperty.Type, OutAnalysis);
 			}
 
 			// Also make sure the analysis takes into account primitive data

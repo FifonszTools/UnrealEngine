@@ -14,6 +14,7 @@
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "RenderUtils.h"
 
 #if WITH_EDITOR
@@ -46,30 +47,38 @@ static uint16 GetMIRSamplerEstimateBias()
 
 #endif // WITH_EDITOR
 
-namespace UE::Materials::Private
-{
-
 #if WITH_EDITOR
-void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult)
+void FMaterialInterfaceBuildData::AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData)
 {
-	Material.AnalyzeMaterialCompilationInCallback([InProperty, &Material](FMaterialCompiler* Compiler)
+	FMaterialAnalysisResult Result;
+	AnalyzeMaterialPropertyEx(InProperty, Result);
+
+	OutNumTextureCoordinates = Result.TextureCoordinates.FindLast(true) + 1;
+	bOutRequiresVertexData = Result.bRequiresVertexData;
+}
+
+void FMaterialInterfaceBuildData::AnalyzeMaterialPropertyEx(EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult)
+{
+	AnalyzeMaterialCompilationInCallback([this, InProperty](FMaterialCompiler* Compiler)
 	{
 		Compiler->SetMaterialProperty(InProperty);
-		Material.CompileProperty(Compiler, InProperty);
+		CompileProperty(Compiler, InProperty);
 	}, OutResult);
 }
 
-void MaterialInterface_AnalyzeMaterialCustomOutputImpl(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult)
+void FMaterialInterfaceBuildData::AnalyzeMaterialCustomOutput(UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult)
 {
-	Material.AnalyzeMaterialCompilationInCallback([InCustomOutput, InOutputIndex](FMaterialCompiler* Compiler)
+	AnalyzeMaterialCompilationInCallback([InCustomOutput, InOutputIndex](FMaterialCompiler* Compiler)
 	{
 		Compiler->SetMaterialProperty(MP_MAX, InCustomOutput->GetShaderFrequency(InOutputIndex));
 		InCustomOutput->Compile(Compiler, InOutputIndex);
 	}, OutResult);
 }
 
-void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult)
+void FMaterialInterfaceBuildData::AnalyzeMaterialCompilationInCallback(TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult)
 {
+	UMaterialInterface& Material = GetOwner();
+
 	// FHLSLMaterialTranslator collects all required information during translation, but these data are protected. Needs to
 	// derive own class from it to get access to these data.
 	class FMaterialAnalyzer : public FHLSLMaterialTranslator
@@ -121,7 +130,12 @@ void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterfa
 	OutResult.EstimatedNumTextureSamplesVS = TempOutput.EstimatedNumTextureSamplesVS;
 	OutResult.EstimatedNumTextureSamplesPS = TempOutput.EstimatedNumTextureSamplesPS;
 }
+#endif // WITH_EDITOR
 
+namespace UE::Materials::Private
+{
+
+#if WITH_EDITOR
 // The FMaterial and FMaterialResource bodies that need Engine code. They read and write private members of FMaterial,
 // FMaterialResource and FUniformExpressionSet, which befriend this struct.
 struct FMaterialLegacyCompileAccess
@@ -323,13 +337,19 @@ bool FMaterialResource_CheckInValidStateForCompilationImpl(const FMaterialResour
 	return FMaterialLegacyCompileAccess::Resource_CheckInValidStateForCompilation(Resource, Compiler);
 }
 
-int32 MaterialInterface_CompilePropertyImpl(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags)
+#endif // WITH_EDITOR
+
+} // namespace UE::Materials::Private
+
+#if WITH_EDITOR
+int32 FMaterialInterfaceBuildData::CompileProperty(FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags)
 {
+	UMaterialInterface& Material = GetOwner();
 	int32 Result = INDEX_NONE;
 
 	if (Material.IsPropertyActive(Property))
 	{
-		Result = Material.CompilePropertyEx(Compiler, FMaterialAttributeDefinitionMap::GetID(Property));
+		Result = CompilePropertyEx(Compiler, FMaterialAttributeDefinitionMap::GetID(Property));
 	}
 	else
 	{
@@ -355,8 +375,7 @@ int32 MaterialInterface_CompilePropertyImpl(UMaterialInterface& Material, FMater
 	return Result;
 }
 
-void MaterialInterface_AnalyzeMaterialTranslationOutputImpl(
-	UMaterialInterface& Material,
+void FMaterialInterfaceBuildData::AnalyzeMaterialTranslationOutput(
 	FMaterialResource* MaterialResource,
 	EShaderPlatform ShaderPlatform,
 	bool ValidationMode,
@@ -411,8 +430,10 @@ void MaterialInterface_AnalyzeMaterialTranslationOutputImpl(
 	}
 }
 
-bool MaterialInterface_IsTextureReferencedByPropertyImpl(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture)
+bool FMaterialInterfaceBuildData::IsTextureReferencedByProperty(EMaterialProperty InProperty, const UTexture* InTexture)
 {
+	UMaterialInterface& Material = GetOwner();
+
 	class FFindTextureVisitor : public IMaterialExpressionVisitor
 	{
 	public:
@@ -452,5 +473,3 @@ bool MaterialInterface_IsTextureReferencedByPropertyImpl(UMaterialInterface& Mat
 }
 
 #endif // WITH_EDITOR
-
-} // namespace UE::Materials::Private

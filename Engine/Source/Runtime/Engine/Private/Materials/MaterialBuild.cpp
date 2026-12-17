@@ -31,6 +31,7 @@
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
@@ -1349,20 +1350,20 @@ struct FMaterialBuildAccess
 			if (SelectionColorIndex != INDEX_NONE)
 			{
 				// Alpha channel is used to as toggle between EmissiveColor and SelectionColor
-				Ret = Compiler->Lerp(MaterialInterface->CompileProperty(Compiler, MP_EmissiveColor, MFCF_ForceCast), SelectionColorIndex, SelectionColorToggle);
+				Ret = Compiler->Lerp(MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_EmissiveColor, MFCF_ForceCast), SelectionColorIndex, SelectionColorToggle);
 			}
 			else
 			{
-				Ret = MaterialInterface->CompileProperty(Compiler, MP_EmissiveColor);
+				Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_EmissiveColor);
 			}
 			break;
 
 		case MP_DiffuseColor: 
-			Ret = MaterialInterface->CompileProperty(Compiler, MP_DiffuseColor, MFCF_ForceCast);
+			Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_DiffuseColor, MFCF_ForceCast);
 			break;
 
 		case MP_BaseColor: 
-			Ret = MaterialInterface->CompileProperty(Compiler, MP_BaseColor, MFCF_ForceCast);
+			Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, MP_BaseColor, MFCF_ForceCast);
 			break;
 
 		case MP_Opacity:
@@ -1371,7 +1372,7 @@ struct FMaterialBuildAccess
 			// Some features can force the material to create a masked variant which unintentionally runs this dormant code
 			if (Resource.GetMaterialDomain() != MD_Surface || !IsOpaqueBlendMode(Resource.GetBlendMode()) || (Resource.GetShadingModels().IsLit() && !Resource.GetShadingModels().HasOnlyShadingModel(MSM_DefaultLit)))
 			{
-				Ret = MaterialInterface->CompileProperty(Compiler, Property);
+				Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 			}
 			else
 			{
@@ -1379,14 +1380,14 @@ struct FMaterialBuildAccess
 			}
 			break;
 		case MP_ShadingModel:
-			Ret = MaterialInterface->CompileProperty(Compiler, Property);
+			Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 			break;
 		case MP_MaterialAttributes:
-			Ret = MaterialInterface->CompileProperty(Compiler, Property);
+			Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 			break;
 
 		default:
-			Ret = MaterialInterface->CompileProperty(Compiler, Property);
+			Ret = MaterialInterface->GetPartial<FMaterialInterfaceBuildData>().CompileProperty(Compiler, Property);
 	};
 	
 	EMaterialValueType AttributeType = FMaterialAttributeDefinitionMap::GetValueType(Property);
@@ -1424,7 +1425,7 @@ struct FMaterialBuildAccess
 
 	static int32 CompileCustomAttribute(const FMaterialResource& Resource, const FGuid& AttributeID, FMaterialCompiler* Compiler)
 	{
-		return Resource.Material->CompilePropertyEx(Compiler, AttributeID);
+		return Resource.Material->GetPartial<FMaterialInterfaceBuildData>().CompilePropertyEx(Compiler, AttributeID);
 	}
 
 	// See IMaterialBuildEngineHost::ApplyLegacyPostLoadFixups.
@@ -1843,24 +1844,6 @@ void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEv
 	FMaterialBuildAccess::PostEditChangePropertyInternal(Material, PropertyChangedEvent, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders::Default);
 }
 
-bool Material_GetGroupSortPriorityImpl(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority)
-{
-	const UMaterialEditorOnlyData* LocalData = Material.GetEditorOnlyData();
-	if (LocalData)
-	{
-		const FParameterGroupData* ParameterGroupDataElement = LocalData->ParameterGroupData.FindByPredicate([&InGroupName](const FParameterGroupData& DataElement)
-		{
-			return InGroupName == DataElement.GroupName;
-		});
-		if (ParameterGroupDataElement != nullptr)
-		{
-			OutSortPriority = ParameterGroupDataElement->GroupSortPriority;
-			return true;
-		}
-	}
-	return false;
-}
-
 bool Material_GetTexturesInPropertyChainImpl(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
 {
 	TArray<UMaterialExpression*> ChainExpressions;
@@ -2084,11 +2067,6 @@ int32 Material_CompilePropertyExImpl(UMaterial& Material, FMaterialCompiler* Com
 	return INDEX_NONE;
 }
 
-bool Material_ShouldForcePlanePreviewImpl(UMaterial& Material)
-{
-	return FMaterialBuildEngineFixups::ShouldForcePlanePreview(Material);
-}
-
 bool Material_SetMaterialUsageEditorImpl(UMaterial& Material, int32 Usage)
 {
 	return FMaterialBuildAccess::SetMaterialUsageEditor(Material, Usage);
@@ -2116,6 +2094,44 @@ void Material_RebuildShadingModelFieldImpl(UMaterial& Material)
 } // namespace UE::Materials::Private
 
 #if WITH_EDITOR
+int32 FMaterialInterfaceBuildData::CompilePropertyEx(FMaterialCompiler* Compiler, const FGuid& AttributeID)
+{
+	UMaterialInterface& Owner = GetOwner();
+	if (UMaterial* Material = Cast<UMaterial>(&Owner))
+	{
+		return UE::Materials::Private::Material_CompilePropertyExImpl(*Material, Compiler, AttributeID);
+	}
+	if (UMaterialInstance* Instance = Cast<UMaterialInstance>(&Owner))
+	{
+		return Instance->Parent ? Instance->Parent->GetPartial<FMaterialInterfaceBuildData>().CompilePropertyEx(Compiler, AttributeID) : INDEX_NONE;
+	}
+	return INDEX_NONE;
+}
+
+bool FMaterialInterfaceBuildData::ShouldForcePlanePreview()
+{
+	return UE::Materials::Private::FMaterialBuildEngineFixups::ShouldForcePlanePreview(GetOwner());
+}
+
+bool FMaterialInterfaceBuildData::GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const
+{
+	const UMaterial* BaseMaterial = GetOwner().GetMaterial();
+	const UMaterialEditorOnlyData* LocalData = BaseMaterial ? BaseMaterial->GetEditorOnlyData() : nullptr;
+	if (LocalData)
+	{
+		const FParameterGroupData* ParameterGroupDataElement = LocalData->ParameterGroupData.FindByPredicate([&InGroupName](const FParameterGroupData& DataElement)
+		{
+			return InGroupName == DataElement.GroupName;
+		});
+		if (ParameterGroupDataElement != nullptr)
+		{
+			OutSortPriority = ParameterGroupDataElement->GroupSortPriority;
+			return true;
+		}
+	}
+	return false;
+}
+
 void FMaterialBuildEngineData::PostEditChangePropertyInternal(FPropertyChangedEvent& PropertyChangedEvent, EPostEditChangeEffectOnShaders EffectOnShaders)
 {
 	UE::Materials::Private::FMaterialBuildAccess::PostEditChangePropertyInternal(GetOwner(), PropertyChangedEvent, EffectOnShaders);

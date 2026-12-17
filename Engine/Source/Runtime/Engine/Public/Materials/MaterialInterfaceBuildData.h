@@ -8,9 +8,12 @@
 #include "Containers/UnrealString.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Guid.h"
+#include "Templates/Function.h"
 #include "UObject/SoftObjectPath.h"
 
 #include "MaterialInterfaceBuildData.generated.h"
+
+#define UE_API ENGINE_API
 
 class UAssetImportData;
 class UThumbnailInfo;
@@ -63,6 +66,43 @@ struct FMaterialInterfaceBuildData
 	/** Unique ID for this material, used for caching during distributed lighting */
 	UPROPERTY()
 	FGuid LightingGuid;
+
+#if WITH_EDITOR
+	/** Compiles a material property with the HLSL material translator. */
+	UE_API int32 CompileProperty(FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags = 0);
+
+	/** Returns the number of texture coordinates the shader graph of a material property uses, and whether it uses vertex data. */
+	UE_API void AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData);
+
+	/** Returns what (texture coordinates, vertex data, ...) the shader graph of a material property uses. */
+	UE_API void AnalyzeMaterialPropertyEx(EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
+
+	/** Returns what (texture coordinates, vertex data, ...) the shader graph of a material custom output uses. */
+	UE_API void AnalyzeMaterialCustomOutput(UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
+
+	/** Returns what (texture coordinates, vertex data, ...) the shader graph compiled by a callback uses. */
+	UE_API void AnalyzeMaterialCompilationInCallback(TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
+
+	/** Translates the material resource and returns whether it succeeded, with its estimated texture sample counts. Errors are left on the resource. */
+	UE_API void AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult);
+
+	/** Returns true if the shader graph of the property references the texture. */
+	UE_API bool IsTextureReferencedByProperty(EMaterialProperty InProperty, const UTexture* InTexture);
+
+	/**
+	 * Compiles the root input of a property, or of a material attribute, from the base material's graph. A material instance
+	 * compiles its parent's; returns INDEX_NONE when there is none.
+	 */
+	UE_API int32 CompilePropertyEx(FMaterialCompiler* Compiler, const FGuid& AttributeID);
+
+	/** Returns true if the editor previews and thumbnails this material on a plane rather than its preview mesh. */
+	UE_API bool ShouldForcePlanePreview();
+
+	/** Gets the sort priority of a parameter group of the base material. Returns false if the group has none. */
+	UE_API bool GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const;
+#endif // WITH_EDITOR
 };
 
 #endif // WITH_EDITORONLY_DATA
+
+#undef UE_API

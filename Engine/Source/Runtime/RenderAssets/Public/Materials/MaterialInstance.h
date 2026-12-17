@@ -1129,7 +1129,6 @@ public:
 	virtual UE_API float GetDiffuseBoost() const override;
 	virtual UE_API float GetExportResolutionScale() const override;
 #if WITH_EDITOR
-	virtual UE_API bool GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const override;
 	virtual UE_API bool GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures,
 		TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 		ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override;
@@ -1183,9 +1182,6 @@ public:
 	/** Checks to see if an input property should be active, based on the state of the material */
 	UE_API virtual bool IsPropertyActive(EMaterialProperty InProperty) const override;
 #if WITH_EDITOR
-	/** Allows material properties to be compiled with the option of being overridden by the material attributes input. */
-	UE_API virtual int32 CompilePropertyEx(class FMaterialCompiler* Compiler, const FGuid& AttributeID) override;
-
 	/* returns whether valid compilation output exists. Outputs all default textures used by the material, based on the compilation output. */
 	UE_API virtual bool TryGetUsedTexturesInCookCache(TArray<TObjectPtr<UObject>>& OutTextures) override;
 

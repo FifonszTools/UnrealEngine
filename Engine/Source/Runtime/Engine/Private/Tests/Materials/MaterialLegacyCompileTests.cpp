@@ -6,24 +6,30 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Engine/Texture2D.h"
+#include "MaterialDomain.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialInterfaceBuildData.h"
 #include "Misc/App.h"
 #include "RHIGlobals.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 
 /**
- * The FMaterial and UMaterialInterface bodies that need Engine's legacy HLSL translator: the expression source dump, the preshader
+ * The FMaterial and FMaterialInterfaceBuildData bodies that need Engine's legacy HLSL translator: the expression source dump, the preshader
  * stats, the translate validation flags, the property, custom output and translation analysis, and the texture reference lookup. Each runs on a
  * material that samples a texture into BaseColor and scales a scalar parameter into EmissiveColor, once with the legacy translator
- * and once with the new one.
+ * and once with the new one. An instance of that material compiles its parent's graph. The editor helpers test covers the
+ * parentless instance, the parameter group sort priorities and the plane preview choice, which need no rendering.
  */
 namespace MaterialLegacyCompileTests
 {
@@ -57,6 +63,16 @@ namespace MaterialLegacyCompileTests
 		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Multiply);
 
 		return Material;
+	}
+
+	static TStrongObjectPtr<UMaterialInstanceConstant> CreateInstance(UMaterialInterface* InParent)
+	{
+		TStrongObjectPtr<UMaterialInstanceConstant> Instance(NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient));
+		if (InParent)
+		{
+			Instance->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(InParent);
+		}
+		return Instance;
 	}
 }
 
@@ -115,20 +131,26 @@ bool FMaterialLegacyCompileEngineBoundBodiesTest::RunTest(const FString& Paramet
 
 		// Analysis of BaseColor sees the texture coordinate its sample reads; EmissiveColor reads none.
 		FMaterialAnalysisResult BaseColorAnalysis;
-		Material->AnalyzeMaterialPropertyEx(MP_BaseColor, BaseColorAnalysis);
+		Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialPropertyEx(MP_BaseColor, BaseColorAnalysis);
 		TestTrue(*FString::Printf(TEXT("The %s translator's BaseColor analysis uses a texture coordinate"), ProfileName), BaseColorAnalysis.TextureCoordinates.Contains(true));
 		FMaterialAnalysisResult EmissiveAnalysis;
-		Material->AnalyzeMaterialPropertyEx(MP_EmissiveColor, EmissiveAnalysis);
+		Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialPropertyEx(MP_EmissiveColor, EmissiveAnalysis);
 		TestFalse(*FString::Printf(TEXT("The %s translator's EmissiveColor analysis uses no texture coordinate"), ProfileName), EmissiveAnalysis.TextureCoordinates.Contains(true));
 
+		// An instance compiles its parent's graph, so it sees the same texture coordinate.
+		TStrongObjectPtr<UMaterialInstanceConstant> Instance = CreateInstance(Material.Get());
+		FMaterialAnalysisResult InstanceAnalysis;
+		Instance->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialPropertyEx(MP_BaseColor, InstanceAnalysis);
+		TestTrue(*FString::Printf(TEXT("The %s translator's instance BaseColor analysis uses its parent's texture coordinate"), ProfileName), InstanceAnalysis.TextureCoordinates.Contains(true));
+
 		FMaterialAnalysisResult TranslationAnalysis;
-		Material->AnalyzeMaterialTranslationOutput(Resource, GMaxRHIShaderPlatform, false, TranslationAnalysis);
+		Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialTranslationOutput(Resource, GMaxRHIShaderPlatform, false, TranslationAnalysis);
 		TestTrue(*FString::Printf(TEXT("The %s translator's translation analysis succeeds"), ProfileName), TranslationAnalysis.bTranslationSuccess);
 		TestTrue(*FString::Printf(TEXT("The %s translator's translation analysis counts a pixel texture sample"), ProfileName), TranslationAnalysis.EstimatedNumTextureSamplesPS > 0);
 
 		// The texture is referenced through BaseColor only.
-		TestTrue(*FString::Printf(TEXT("The %s translator's BaseColor references the texture"), ProfileName), Material->IsTextureReferencedByProperty(MP_BaseColor, Texture));
-		TestFalse(*FString::Printf(TEXT("The %s translator's EmissiveColor does not reference the texture"), ProfileName), Material->IsTextureReferencedByProperty(MP_EmissiveColor, Texture));
+		TestTrue(*FString::Printf(TEXT("The %s translator's BaseColor references the texture"), ProfileName), Material->GetPartial<FMaterialInterfaceBuildData>().IsTextureReferencedByProperty(MP_BaseColor, Texture));
+		TestFalse(*FString::Printf(TEXT("The %s translator's EmissiveColor does not reference the texture"), ProfileName), Material->GetPartial<FMaterialInterfaceBuildData>().IsTextureReferencedByProperty(MP_EmissiveColor, Texture));
 
 		// Analysis of a custom output sees the texture coordinate of the sample that feeds it.
 		UMaterialExpressionTextureSample* CustomSample = AddExpression<UMaterialExpressionTextureSample>(*Material);
@@ -136,9 +158,45 @@ bool FMaterialLegacyCompileEngineBoundBodiesTest::RunTest(const FString& Paramet
 		UMaterialExpressionClearCoatNormalCustomOutput* CustomOutput = AddExpression<UMaterialExpressionClearCoatNormalCustomOutput>(*Material);
 		CustomOutput->Input.Connect(0, CustomSample);
 		FMaterialAnalysisResult CustomOutputAnalysis;
-		Material->AnalyzeMaterialCustomOutput(CustomOutput, 0, CustomOutputAnalysis);
+		Material->GetPartial<FMaterialInterfaceBuildData>().AnalyzeMaterialCustomOutput(CustomOutput, 0, CustomOutputAnalysis);
 		TestTrue(*FString::Printf(TEXT("The %s translator's custom output analysis uses a texture coordinate"), ProfileName), CustomOutputAnalysis.TextureCoordinates.Contains(true));
 	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialLegacyCompileEditorHelpersTest,
+	"System.Engine.Materials.LegacyCompile.EditorHelpers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialLegacyCompileEditorHelpersTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialLegacyCompileTests;
+
+	TStrongObjectPtr<UMaterial> Material = CreateMaterial(EMaterialTranslatorProfile::Legacy, nullptr);
+	TStrongObjectPtr<UMaterialInstanceConstant> Instance = CreateInstance(Material.Get());
+	TStrongObjectPtr<UMaterialInstanceConstant> Orphan = CreateInstance(nullptr);
+
+	// An instance without a parent has no graph to compile; the compiler is never reached.
+	TestEqual(TEXT("An instance without a parent compiles no property"),
+		Orphan->GetPartial<FMaterialInterfaceBuildData>().CompilePropertyEx(nullptr, FMaterialAttributeDefinitionMap::GetID(MP_BaseColor)), INDEX_NONE);
+
+	// Group sort priorities live on the base material; an instance reads its base material's.
+	Material->GetEditorOnlyData()->ParameterGroupData.Add(FParameterGroupData(TEXT("Surface"), 7));
+	int32 Priority = 0;
+	TestTrue(TEXT("The material finds its group's sort priority"), Material->GetPartial<FMaterialInterfaceBuildData>().GetGroupSortPriority(TEXT("Surface"), Priority));
+	TestEqual(TEXT("The material's group sort priority"), Priority, 7);
+	Priority = 0;
+	TestTrue(TEXT("The instance finds its base material's group sort priority"), Instance->GetPartial<FMaterialInterfaceBuildData>().GetGroupSortPriority(TEXT("Surface"), Priority));
+	TestEqual(TEXT("The instance's group sort priority"), Priority, 7);
+	TestFalse(TEXT("The material has no priority for an unknown group"), Material->GetPartial<FMaterialInterfaceBuildData>().GetGroupSortPriority(TEXT("Missing"), Priority));
+
+	// An instance previews on a plane only when asked to; a surface material does not, a UI material always does.
+	TestFalse(TEXT("An instance does not force a plane preview by default"), Instance->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview());
+	Instance->SetShouldForcePlanePreview(true);
+	TestTrue(TEXT("An instance forces a plane preview when asked to"), Instance->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview());
+	TestFalse(TEXT("A surface material does not force a plane preview"), Material->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview());
+	Material->MaterialDomain = MD_UI;
+	TestTrue(TEXT("A UI material forces a plane preview"), Material->GetPartial<FMaterialInterfaceBuildData>().ShouldForcePlanePreview());
 
 	return true;
 }

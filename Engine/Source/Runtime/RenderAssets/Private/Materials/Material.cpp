@@ -3102,26 +3102,11 @@ bool UMaterial::UpdateLightmassTextureTracking()
 }
 
 #if WITH_EDITOR
-bool UMaterial::GetGroupSortPriority(const FString& InGroupName, int32& OutSortPriority) const
-{
-	return UE::Materials::GetMaterialBuildHost().Material_GetGroupSortPriority(*this, InGroupName, OutSortPriority);
-}
-
 bool UMaterial::GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures,
 	TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
 {
 	return UE::Materials::GetMaterialBuildHost().Material_GetTexturesInPropertyChain(*this, InProperty, OutTextures, OutTextureParamNames, InStaticParameterSet, InFeatureLevel, InQuality);
-}
-
-int32 UMaterial::CompilePropertyEx(FMaterialCompiler* Compiler, const FGuid& AttributeID)
-{
-	return UE::Materials::GetMaterialBuildHost().Material_CompilePropertyEx(*this, Compiler, AttributeID);
-}
-
-bool UMaterial::ShouldForcePlanePreview()
-{
-	return UE::Materials::GetMaterialBuildHost().Material_ShouldForcePlanePreview(*this);
 }
 
 void UMaterial::NotifyCompilationFinished(UMaterialInterface* Material)
