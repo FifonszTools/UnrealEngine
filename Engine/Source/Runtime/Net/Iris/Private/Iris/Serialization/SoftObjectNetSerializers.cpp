@@ -4,6 +4,8 @@
 #include "Iris/Serialization/SoftObjectNetSerializers.h"
 #include "Iris/Core/NetObjectReference.h"
 #include "Iris/ReplicationSystem/NameTokenStore.h"
+#include "Iris/ReplicationSystem/ObjectReplicationBridge.h"
+#include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/Serialization/InternalNetSerializationContext.h"
 #include "Iris/Serialization/InternalNetSerializer.h"
 #include "Iris/Serialization/NetBitStreamReader.h"
@@ -429,7 +431,32 @@ void FSoftObjectNetSerializer::Quantize(FNetSerializationContext& Context, const
 		QuantizeArgs.NetSerializerConfig = 0;
 		QuantizeArgs.Source = 0;
 		QuantizeArgs.Target = reinterpret_cast<NetSerializerValuePointer>(&TempValue.Path);
-		Super::QuantizePath(Context, QuantizeArgs, Source.GetUniqueID());
+
+		bool bRemappedForPIE = false;
+
+#if WITH_EDITOR
+		// If the path we send has our PIE world prefix, Dequantize won't add the receiving world's prefix.
+		UReplicationSystem* ReplicationSystem = Context.GetInternalContext() ? Context.GetInternalContext()->ReplicationSystem : nullptr;
+		if (ReplicationSystem && ReplicationSystem->GetPIEInstanceID() != INDEX_NONE)
+		{
+			if (const UObjectReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			{
+				FString PathWithoutPIEPrefix = Source.GetUniqueID().ToString();
+
+				constexpr bool bReading = false;
+				if (ReplicationBridge->RemapPathForPIE(InvalidConnectionId, PathWithoutPIEPrefix, bReading))
+				{
+					Super::QuantizePath(Context, QuantizeArgs, FSoftObjectPath(PathWithoutPIEPrefix));
+					bRemappedForPIE = true;
+				}
+			}
+		}
+#endif
+
+		if (!bRemappedForPIE)
+		{
+			Super::QuantizePath(Context, QuantizeArgs, Source.GetUniqueID());
+		}
 	}
 
 	Target = TempValue;
@@ -464,7 +491,16 @@ void FSoftObjectNetSerializer::Dequantize(FNetSerializationContext& Context, con
 		Super::DequantizePath(Context, DequantizeArgs, Target.GetUniqueID());
 	}
 
-	Target.GetUniqueID().FixupForPIE();
+#if WITH_EDITOR
+	if (const UReplicationSystem* ReplicationSystem = Context.GetInternalContext() ? Context.GetInternalContext()->ReplicationSystem : nullptr)
+	{
+		Target.GetUniqueID().FixupForPIE(ReplicationSystem->GetPIEInstanceID());
+	}
+	else
+#endif
+	{
+		Target.GetUniqueID().FixupForPIE();
+	}
 }
 
 void FSoftObjectNetSerializer::Serialize(FNetSerializationContext& Context, const FNetSerializeArgs& Args)
