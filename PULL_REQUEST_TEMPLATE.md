@@ -5,5 +5,5 @@
 
 ## Checklist:
 <!--- Go over all the following points, and put an `X` in all the boxes that apply like this: [X] -->
-- [ ] My code adheres to the **[Epic coding standards](https://docs.unrealengine.com/latest/INT/Programming/Development/CodingStandard/)**
+- [ ] My code adheres to the **[Epic coding standards](https://dev.epicgames.com/documentation/unreal-engine/epic-cplusplus-coding-standard-for-unreal-engine)**
 - [ ] I have read CONTRIBUTING.md, and I provide this pull request, including the code and other content in it, to Epic as Feedback under Section 5 of the Unreal Engine End User License Agreement (LICENSE.txt in the root of this repository).
