@@ -1912,6 +1912,7 @@ private:
 
 	friend class FDynamicMeshAttributeSet;
 	friend class FDynamicMeshBulkEdit;
+	friend class FMeshRefineTriangles;
 };
 
 
