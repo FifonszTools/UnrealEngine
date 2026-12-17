@@ -86,8 +86,6 @@
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionEyeAdaptation.h"
-#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFloor.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionFontSample.h"
@@ -169,7 +167,6 @@
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSceneDepth.h"
 #include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
-#include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
@@ -213,8 +210,6 @@
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
-#include "Materials/MaterialExpressionViewProperty.h"
-#include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionFloatToUInt.h"
@@ -565,15 +560,6 @@ void UMaterialExpressionPrimitiveData::Build(FMaterialEmitter& Em)
 }
 
 /* Binary Operators */
-
-void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
-{
-	check(ExternalCodeIdentifiers.Num() == 1);
-	FValueRef LightValue = Em.CastToFloat(Em.InputDefaultFloat(&LightValueInput, 1.0f), 3);
-	FValueRef AlphaValue = Em.CastToFloat(Em.InputDefaultFloat(&AlphaInput, 1.0f), 1);
-	FValueRef MultiplierValue = EmitExternalCode(Em, 0, { AlphaValue });
-	Em.Output(0, Em.Multiply(LightValue, MultiplierValue));
-}
 
 
 // Coordinates is an offset fraction (DefaultOffset if unset) when DefaultOffset is set, otherwise a viewport UV (the
@@ -1684,27 +1670,6 @@ void UMaterialExpressionConvert::Build(FMaterialEmitter& Em)
 
 		Em.Output(OutputIndex, OutValue);
 	}
-}
-
-void UMaterialExpressionViewProperty::Build(FMaterialEmitter& Em)
-{
-	for (int32 OutputIndex = 0; OutputIndex < 2; ++OutputIndex)
-	{
-		const bool bInvProperty = OutputIndex == 1;
-		Em.Output(OutputIndex, Em.ViewProperty(Property, bInvProperty));
-	}
-}
-
-void UMaterialExpressionViewSize::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ViewProperty(MEVP_ViewSize));
-}
-
-void UMaterialExpressionSceneTexelSize::Build(FMaterialEmitter& Em)
-{
-	// To make sure any material that were correctly handling BufferUV != ViewportUV, we just lie to material
-	// to make it believe ViewSize == BufferSize, so they are still compatible with SceneTextureLookup().
-	Em.Output(0, Em.ViewProperty(MEVP_ViewSize, true));
 }
 
 static constexpr MIR::EOperator MaterialExpressionOperatorToMIR(EMaterialExpressionOperatorKind Operator)

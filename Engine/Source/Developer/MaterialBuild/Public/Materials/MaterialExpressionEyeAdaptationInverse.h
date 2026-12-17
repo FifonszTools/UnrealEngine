@@ -16,14 +16,13 @@
 
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
 class UMaterialExpressionEyeAdaptationInverse : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 

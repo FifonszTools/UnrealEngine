@@ -9,11 +9,11 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionIsFirstPerson.generated.h"
+#include "MaterialExpressionDeltaTime.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
-class UMaterialExpressionIsFirstPerson : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionDeltaTime : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 

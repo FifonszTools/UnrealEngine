@@ -7,25 +7,20 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
-#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionViewSize.generated.h"
+#include "MaterialExpressionIsOrthographic.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
-class UMaterialExpressionViewSize : public UMaterialExpression
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionIsOrthographic : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
-
-
-

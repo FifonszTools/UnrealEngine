@@ -15,13 +15,13 @@
 #include "Materials/MaterialExpressionKey.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
 #include "Materials/MaterialExpressionTextureProperty.h"
-#include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionEnums.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/SubstrateTranslatorDataInterface.h"
 #endif

@@ -112,12 +112,15 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
+#include "Materials/MaterialExpressionDeltaTime.h"
 #include "Materials/MaterialExpressionDistance.h"
 #include "Materials/MaterialExpressionDivide.h"
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionExponential.h"
 #include "Materials/MaterialExpressionExponential2.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#include "Materials/MaterialExpressionEyeAdaptation.h"
+#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFloor.h"
 #include "Materials/MaterialExpressionFmod.h"
 #include "Materials/MaterialExpressionFrac.h"
@@ -129,6 +132,8 @@
 #include "Materials/MaterialExpressionIf.h"
 #include "Materials/MaterialExpressionIfThenElse.h"
 #include "Materials/MaterialExpressionInverseLinearInterpolate.h"
+#include "Materials/MaterialExpressionIsFirstPerson.h"
+#include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionLength.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
@@ -161,6 +166,7 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureReplace.h"
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSign.h"
@@ -190,6 +196,8 @@
 #include "Materials/MaterialExpressionTruncateLWC.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionViewProperty.h"
+#include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -217,8 +225,6 @@
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
-#include "Materials/MaterialExpressionEyeAdaptation.h"
-#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFontSignedDistance.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
@@ -267,7 +273,6 @@
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSceneDepth.h"
 #include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
-#include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionSobol.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
@@ -281,14 +286,10 @@
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCubeArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
-#include "Materials/MaterialExpressionDeltaTime.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
-#include "Materials/MaterialExpressionViewProperty.h"
-#include "Materials/MaterialExpressionIsOrthographic.h"
-#include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionDistanceToNearestSurface.h"
 #include "Materials/MaterialExpressionDistanceFieldGradient.h"
@@ -306,7 +307,6 @@
 #include "Materials/MaterialExpressionSparseVolumeTextureBase.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureObject.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
-#include "Materials/MaterialExpressionIsFirstPerson.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
 #include "Materials/MaterialExpressionOperator.h"
 #include "Materials/MaterialExpressionAggregate.h"
@@ -6228,81 +6228,41 @@ int32 FMaterialExpressionScreenPositionTranslation::Compile(class FMaterialCompi
 	return Compiler->GetViewportUV();
 }
 
-UMaterialExpressionViewProperty::UMaterialExpressionViewProperty(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionViewPropertyTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bShowOutputNameOnPin = true;
-	
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Property")));
-	Outputs.Add(FExpressionOutput(TEXT("InvProperty")));
-}
+	const UMaterialExpressionViewProperty& ViewProperty = GetOwner();
 
-int32 UMaterialExpressionViewProperty::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
 	// To make sure any material that were correctly handling BufferUV != ViewportUV, we just lie to material
 	// to make it believe ViewSize == BufferSize, so they are still compatible with SceneTextureLookup().
-	// TODO: Remove MEVP_BufferSize, MEVP_ViewportOffset and do this at material load time. 
-	if (Property == MEVP_BufferSize)
+	// TODO: Remove MEVP_BufferSize, MEVP_ViewportOffset and do this at material load time.
+	if (ViewProperty.Property == MEVP_BufferSize)
 	{
 		return Compiler->ViewProperty(MEVP_ViewSize, OutputIndex == 1);
 	}
-	else if (Property == MEVP_ViewportOffset)
+	else if (ViewProperty.Property == MEVP_ViewportOffset)
 	{
-		// We don't care about OutputIndex == 1 because doesn't have any meaning and 
+		// We don't care about OutputIndex == 1 because doesn't have any meaning and
 		// was already returning NaN on unconstrained unique view rendering.
 		return Compiler->Constant2(0.0f, 0.0f);
 	}
 
-	return Compiler->ViewProperty(Property, OutputIndex == 1);
-}
-
-void UMaterialExpressionViewProperty::GetCaption(TArray<FString>& OutCaptions) const
-{
-	const UEnum* ViewPropertyEnum = StaticEnum<EMaterialExposedViewProperty>();
-	check(ViewPropertyEnum);
-
-	OutCaptions.Add(ViewPropertyEnum->GetDisplayNameTextByValue(Property).ToString());
+	return Compiler->ViewProperty(ViewProperty.Property, OutputIndex == 1);
 }
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionViewSize::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionViewSizeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ViewProperty(MEVP_ViewSize);
 }
-
-void UMaterialExpressionViewSize::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("ViewSize"));
-}
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-void UMaterialExpressionIsOrthographic::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("IsOrthographic"));
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-void UMaterialExpressionDeltaTime::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("DeltaTime"));
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-int32 UMaterialExpressionSceneTexelSize::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSceneTexelSizeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	// To make sure any material that were correctly handling BufferUV != ViewportUV, we just lie to material
 	// to make it believe ViewSize == BufferSize, so they are still compatible with SceneTextureLookup().
 	return Compiler->ViewProperty(MEVP_ViewSize, /* InvProperty = */ true);
-}
-
-void UMaterialExpressionSceneTexelSize::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("SceneTexelSize"));
 }
 #endif // WITH_EDITOR
 
@@ -12579,44 +12539,21 @@ bool UMaterialExpressionSpeedTree::CanEditChange(const FProperty* InProperty) co
 // UMaterialExpressionEyeAdaptation
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-UMaterialExpressionEyeAdaptation::UMaterialExpressionEyeAdaptation(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionEyeAdaptationTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("EyeAdaptation")));
-}
-
-int32 UMaterialExpressionEyeAdaptation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{    
 	return Compiler->EyeAdaptation();
-}
-
-void UMaterialExpressionEyeAdaptation::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString("EyeAdaptation"));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionEyeAdaptationInverse
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionEyeAdaptationInverse::UMaterialExpressionEyeAdaptationInverse(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionEyeAdaptationInverseTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("EyeAdaptationInverse")));
-}
-
-int32 UMaterialExpressionEyeAdaptationInverse::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{    
-	int32 LightValueArg = (LightValueInput.GetTracedInput().Expression ? LightValueInput.Compile(Compiler) : Compiler->Constant3(1.0f,1.0f,1.0f));
-	int32 AlphaArg = (AlphaInput.GetTracedInput().Expression ? AlphaInput.Compile(Compiler) : Compiler->Constant(1.0f));
+	UMaterialExpressionEyeAdaptationInverse& EyeAdaptationInverse = GetOwner();
+	int32 LightValueArg = (EyeAdaptationInverse.LightValueInput.GetTracedInput().Expression ? EyeAdaptationInverse.LightValueInput.Compile(Compiler) : Compiler->Constant3(1.0f,1.0f,1.0f));
+	int32 AlphaArg = (EyeAdaptationInverse.AlphaInput.GetTracedInput().Expression ? EyeAdaptationInverse.AlphaInput.Compile(Compiler) : Compiler->Constant(1.0f));
 
 	return Compiler->EyeAdaptationInverse(LightValueArg,AlphaArg);
-}
-
-void UMaterialExpressionEyeAdaptationInverse::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString("EyeAdaptationInverse"));
 }
 
 //
@@ -14616,11 +14553,6 @@ int32 FMaterialExpressionFirstPersonOutputTranslation::Compile(class FMaterialCo
 	}
 
 	return Compiler->CustomOutput(&Output, OutputIndex, CodeInput);
-}
-
-void UMaterialExpressionIsFirstPerson::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("IsFirstPerson"));
 }
 #endif // WITH_EDITOR
 

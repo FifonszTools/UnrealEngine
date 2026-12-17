@@ -13,14 +13,21 @@
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionDeterminantSign.h"
+#include "Materials/MaterialExpressionEyeAdaptation.h"
+#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
+#include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
+#include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionTwoSidedSign.h"
+#include "Materials/MaterialExpressionViewProperty.h"
+#include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "MaterialShared.h"
@@ -318,6 +325,176 @@ bool FMaterialTranslationLegacyBatch3Test::RunTest(const FString& Parameters)
 		UTEST_TRUE(TEXT("ActorPositionWS reports that it is only available in the surface and deferred decal domains"), Errors.ContainsByPredicate([](const FString& Error) { return Error.Contains(TEXT("Expression only available in the Surface and Deferred Decal material domains.")); }));
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyBatch3ViewTest,
+	"System.Engine.Materials.Translation.Legacy.Batch3ViewExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyBatch3ViewTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	const auto CountOf = [](const FString& Source, const TCHAR* Fragment)
+	{
+		int32 Count = 0;
+		for (int32 Position = Source.Find(Fragment, ESearchCase::CaseSensitive); Position != INDEX_NONE; Position = Source.Find(Fragment, ESearchCase::CaseSensitive, ESearchDir::FromStart, Position + 1))
+		{
+			++Count;
+		}
+		return Count;
+	};
+
+	// The first line of the source that holds the fragment and is not a comment, without its indentation, or an empty string.
+	const auto FindLine = [](const FString& Source, const TCHAR* Fragment)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			const FString Trimmed = Line.TrimStartAndEnd();
+			if (!Trimmed.StartsWith(TEXT("//")) && Trimmed.Contains(Fragment, ESearchCase::CaseSensitive))
+			{
+				return Trimmed;
+			}
+		}
+		return FString();
+	};
+
+	// The translated source of a material whose roughness is set by Connect, or of the empty material.
+	const auto TranslateWith = [this](TFunctionRef<void(UMaterial&)> Connect)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Connect(*Material);
+		return TranslateLegacy(*this, *Material);
+	};
+	const auto ViewProperty = [](EMaterialExposedViewProperty Property, int32 OutputIndex)
+	{
+		return [Property, OutputIndex](UMaterial& Material)
+		{
+			UMaterialExpressionViewProperty* View = AddExpression<UMaterialExpressionViewProperty>(Material);
+			View->Property = Property;
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, View, 0, OutputIndex));
+		};
+	};
+
+	IConsoleVariable* AnalyticDeriv = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaterialEditor.AnalyticDeriv"));
+	UTEST_NOT_NULL(TEXT("The analytic derivative console variable exists"), AnalyticDeriv);
+	const int32 PreviousAnalyticDeriv = AnalyticDeriv->GetInt();
+	ON_SCOPE_EXIT { AnalyticDeriv->SetWithCurrentPriority(PreviousAnalyticDeriv); };
+
+	// The template names some of the fragments itself, so a fragment counts only when the material with the expression has more of it
+	// than the empty material.
+	for (const int32 AnalyticDerivValue : { 1, 0 })
+	{
+		AnalyticDeriv->SetWithCurrentPriority(AnalyticDerivValue);
+		UTEST_EQUAL(TEXT("The analytic derivative setting took effect"), AnalyticDeriv->GetInt(), AnalyticDerivValue);
+		const FString Setting = FString::Printf(TEXT("analytic derivatives %d"), AnalyticDerivValue);
+		const FString EmptySource = TranslateWith([](UMaterial&) {});
+		UTEST_FALSE(*FString::Printf(TEXT("The legacy translation of the empty material produced source (%s)"), *Setting), EmptySource.IsEmpty());
+		const auto Reads = [&](const FString& Source, const TCHAR* Fragment) { return CountOf(Source, Fragment) > CountOf(EmptySource, Fragment); };
+
+		// The view property reads the field of view, and its inverse output divides it.
+		const FString FieldOfViewSource = TranslateWith(ViewProperty(MEVP_FieldOfView, 0));
+		UTEST_TRUE(*FString::Printf(TEXT("ViewProperty reads the field of view (%s)"), *Setting), Reads(FieldOfViewSource, TEXT("View.FieldOfViewWideAngles")));
+		UTEST_FALSE(*FString::Printf(TEXT("The property output of ViewProperty does not divide (%s)"), *Setting), Reads(FieldOfViewSource, TEXT("/ ")));
+		const FString InverseFieldOfViewSource = TranslateWith(ViewProperty(MEVP_FieldOfView, 1));
+		// The division is one over a local, and that local is the one assigned from the field of view.
+		const FString DivisionLine = FindLine(InverseFieldOfViewSource, TEXT(" / Local"));
+		const int32 DivisorBegin = DivisionLine.Find(TEXT(" / Local"));
+		const int32 DivisorEnd = DivisorBegin == INDEX_NONE ? INDEX_NONE : DivisionLine.Find(TEXT(")"), ESearchCase::CaseSensitive, ESearchDir::FromStart, DivisorBegin);
+		UTEST_TRUE(*FString::Printf(TEXT("The inverse output of ViewProperty divides one by a local (%s)"), *Setting), DivisionLine.Contains(TEXT("1.00000000f")) && DivisorBegin != INDEX_NONE && DivisorEnd != INDEX_NONE);
+		const FString DivisorName = DivisionLine.Mid(DivisorBegin + 3, DivisorEnd - DivisorBegin - 3);
+		UTEST_TRUE(*FString::Printf(TEXT("The inverse output of ViewProperty divides one by the field of view (%s)"), *Setting),
+			FindLine(InverseFieldOfViewSource, *FString::Printf(TEXT(" %s = "), *DivisorName)).Contains(TEXT("View.FieldOfViewWideAngles")));
+
+		// The buffer size reads the view size, whatever its outputs, so that materials made when the buffer and the view differed keep working.
+		const FString BufferSizeSource = TranslateWith(ViewProperty(MEVP_BufferSize, 0));
+		UTEST_TRUE(*FString::Printf(TEXT("ViewProperty of the buffer size reads the view size (%s)"), *Setting), Reads(BufferSizeSource, TEXT("= View.ViewSizeAndInvSize.xy;")));
+		UTEST_FALSE(*FString::Printf(TEXT("ViewProperty of the buffer size does not read the buffer size (%s)"), *Setting), Reads(BufferSizeSource, TEXT("View.BufferSizeAndInvSize")));
+		const FString InverseBufferSizeSource = TranslateWith(ViewProperty(MEVP_BufferSize, 1));
+		UTEST_TRUE(*FString::Printf(TEXT("The inverse output of the buffer size reads the inverse view size (%s)"), *Setting), Reads(InverseBufferSizeSource, TEXT("= View.ViewSizeAndInvSize.zw;")));
+
+		// The viewport offset is the origin: it reads nothing from the view.
+		const FString ViewportOffsetSource = TranslateWith(ViewProperty(MEVP_ViewportOffset, 0));
+		UTEST_FALSE(*FString::Printf(TEXT("ViewProperty of the viewport offset reads nothing from the view (%s)"), *Setting), Reads(ViewportOffsetSource, TEXT("View.ViewRectMin")));
+		const FString ZeroVectorSource = TranslateWith([](UMaterial& Material)
+		{
+			UMaterialExpressionConstant2Vector* Zero = AddExpression<UMaterialExpressionConstant2Vector>(Material);
+			Zero->R = 0.0f;
+			Zero->G = 0.0f;
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, Zero, 0));
+		});
+		const auto RoughnessLine = [](const FString& Source)
+		{
+			TArray<FString> Lines;
+			Source.ParseIntoArrayLines(Lines);
+			for (const FString& Line : Lines)
+			{
+				if (Line.Contains(TEXT("PixelMaterialInputs.Roughness =")))
+				{
+					return Line.TrimStartAndEnd();
+				}
+			}
+			return FString();
+		};
+		UTEST_FALSE(*FString::Printf(TEXT("The roughness of the viewport offset is assigned (%s)"), *Setting), RoughnessLine(ViewportOffsetSource).IsEmpty());
+		UTEST_TRUE(*FString::Printf(TEXT("ViewProperty of the viewport offset assigns the zero vector (%s)"), *Setting), RoughnessLine(ViewportOffsetSource).Contains(TEXT("MaterialFloat2(0.00000000f,0.00000000f)")));
+		UTEST_TRUE(*FString::Printf(TEXT("The zero vector expression assigns the same constant (%s)"), *Setting), RoughnessLine(ZeroVectorSource).Contains(TEXT("MaterialFloat2(0.00000000f,0.00000000f)")));
+
+		// The view size and the scene texel size read the size and the inverse size.
+		const FString ViewSizeSource = TranslateWith([](UMaterial& Material)
+		{
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, AddExpression<UMaterialExpressionViewSize>(Material), 0));
+		});
+		UTEST_TRUE(*FString::Printf(TEXT("ViewSize reads the view size (%s)"), *Setting), Reads(ViewSizeSource, TEXT("= View.ViewSizeAndInvSize.xy;")));
+		const FString TexelSizeSource = TranslateWith([](UMaterial& Material)
+		{
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, AddExpression<UMaterialExpressionSceneTexelSize>(Material), 0));
+		});
+		UTEST_TRUE(*FString::Printf(TEXT("SceneTexelSize reads the inverse view size (%s)"), *Setting), Reads(TexelSizeSource, TEXT("= View.ViewSizeAndInvSize.zw;")));
+
+		// The eye adaptation inverse looks up its factor from the alpha and multiplies the light value by it. Both inputs come from other expressions here
+		// so that the product is not folded to a constant.
+		const FString InverseSource = TranslateWith([](UMaterial& Material)
+		{
+			UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(Material);
+			Inverse->LightValueInput.Connect(0, AddExpression<UMaterialExpressionPixelNormalWS>(Material));
+			Inverse->AlphaInput.Connect(0, AddExpression<UMaterialExpressionPixelDepth>(Material));
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, Inverse, 0));
+		});
+		// The lookup reads the connected alpha, which is the pixel depth, directly or through the local variable that holds it.
+		// With analytic derivatives the depth is reached through a chain of locals, so follow the locals the line reads.
+		FString Line = FindLine(InverseSource, TEXT("EyeAdaptationInverseLookup("));
+		bool bLookupReadsDepth = false;
+		for (int32 Hop = 0; Hop < 4 && !bLookupReadsDepth && !Line.IsEmpty(); ++Hop)
+		{
+			bLookupReadsDepth = Line.Contains(TEXT("GetPixelDepth(Parameters)"));
+			const TCHAR* LocalPrefix = TEXT("DERIV_BASE_VALUE(");
+			const int32 LocalBegin = Line.Find(LocalPrefix);
+			const int32 NameBegin = LocalBegin + FCString::Strlen(LocalPrefix);
+			const int32 NameEnd = LocalBegin == INDEX_NONE ? INDEX_NONE : Line.Find(TEXT(")"), ESearchCase::CaseSensitive, ESearchDir::FromStart, NameBegin);
+			Line = NameEnd == INDEX_NONE ? FString() : FindLine(InverseSource, *FString::Printf(TEXT(" %s = "), *Line.Mid(NameBegin, NameEnd - NameBegin)));
+		}
+		UTEST_TRUE(*FString::Printf(TEXT("EyeAdaptationInverse looks up its factor from the alpha (%s)"), *Setting), bLookupReadsDepth);
+		UTEST_TRUE(*FString::Printf(TEXT("EyeAdaptationInverse looks up its factor (%s)"), *Setting), Reads(InverseSource, TEXT("EyeAdaptationInverseLookup(")));
+		UTEST_TRUE(*FString::Printf(TEXT("EyeAdaptationInverse multiplies the light value (%s)"), *Setting), Reads(InverseSource, TEXT("Parameters.WorldNormal * ")));
+
+		// The eye adaptation is read next to a pixel depth, which keeps the product in the source; the depth alone gives the baseline.
+		const FString DepthSource = TranslateWith([](UMaterial& Material)
+		{
+			Material.GetEditorOnlyData()->Roughness.Connect(0, AddExpression<UMaterialExpressionPixelDepth>(Material));
+		});
+		const FString EyeAdaptationSource = TranslateWith([](UMaterial& Material)
+		{
+			UMaterialExpressionMultiply* Product = AddExpression<UMaterialExpressionMultiply>(Material);
+			Product->A.Connect(0, AddExpression<UMaterialExpressionPixelDepth>(Material));
+			Product->B.Connect(0, AddExpression<UMaterialExpressionEyeAdaptation>(Material));
+			Material.GetEditorOnlyData()->Roughness.Connect(0, Product);
+		});
+		UTEST_TRUE(*FString::Printf(TEXT("EyeAdaptation is read by the material (%s)"), *Setting), CountOf(EyeAdaptationSource, TEXT("EyeAdaptationLookup()")) > CountOf(DepthSource, TEXT("EyeAdaptationLookup()")));
+		UTEST_EQUAL(*FString::Printf(TEXT("EyeAdaptation does not look up the inverse (%s)"), *Setting), CountOf(EyeAdaptationSource, TEXT("EyeAdaptationInverseLookup(")), CountOf(DepthSource, TEXT("EyeAdaptationInverseLookup(")));
+	}
 	return true;
 }
 
