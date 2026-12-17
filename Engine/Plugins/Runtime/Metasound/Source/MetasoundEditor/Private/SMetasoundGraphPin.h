@@ -188,10 +188,11 @@ namespace Metasound
 				AccessType = EMetasoundFrontendVertexAccessType::Unset;
 
 				bTakesArrayValue = false;
-				if (const FMetasoundFrontendVertex* Vertex = GetFrontendVertex())
+				const FMetasoundFrontendVertex* FrontendVertex = GetFrontendVertex();
+				if (FrontendVertex && !FrontendVertex->IsUnset())
 				{
 					FMetasoundFrontendLiteral TypeDefault;
-					TypeDefault.SetFromLiteral(Frontend::IDataTypeRegistry::Get().CreateDefaultLiteral(Vertex->TypeName));
+					TypeDefault.SetFromLiteral(Frontend::IDataTypeRegistry::Get().CreateDefaultLiteral(FrontendVertex->TypeName));
 					bTakesArrayValue = TypeDefault.IsArray();
 				}
 
