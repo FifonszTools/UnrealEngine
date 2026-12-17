@@ -525,20 +525,6 @@ ESubtype MatchClassClass(FTypeRelationContext& Relation, const FClassType& Class
 			return bMatched ? ESubtype::Yes : ESubtype::No;
 		}
 
-		if (!VerseLegacy::VerseFN::UploadedAtFNVersion::AgentInheritsFromEntity(Relation.UploadedAtFNVersion))
-		{
-			// `agent` is below no other class in such a package (LST:1858)
-			bool bAgent = false;
-			if (!IsAgentTypeExclusive(Relation, Class1, bAgent))
-			{
-				return NotHandled(Relation, "agent class");
-			}
-			if (bAgent)
-			{
-				return ESubtype::No;
-			}
-		}
-
 		TQueryHandle<FType> Superclass;
 		if (!GetAvailableSuperclass(Relation, Class1, Superclass))
 		{

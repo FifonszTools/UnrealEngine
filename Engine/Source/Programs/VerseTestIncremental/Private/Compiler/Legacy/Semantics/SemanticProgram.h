@@ -503,8 +503,6 @@ public:
 
     TCachedIntrinsicDefinition<CClass> _entitlementClassDefinition{ *this, "/UnrealEngine.com/Marketplace/entitlement" };
 
-    TCachedIntrinsicDefinition<CClass> _agent_class{ *this, "/Verse.org/Simulation/agent" };
-
     TCachedIntrinsicDefinition<CClass> _replicated{ *this, "/Verse.org/Temporary/EpicGamesRestricted/Network/replicated_attribute" };
     TCachedIntrinsicDefinition<CClass> _replicatable{ *this, "/Verse.org/Temporary/EpicGamesRestricted/Network/replicatable" };
 

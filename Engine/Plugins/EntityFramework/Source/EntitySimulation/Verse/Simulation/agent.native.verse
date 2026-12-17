@@ -14,7 +14,7 @@ user<epic_internal><native> := class<epic_internal>(){}
 unique_net_id_internal<native> := struct<concrete>{}
 
 @hide_in_editor
-agent<native><public> := class<unique>(entity):
+agent<native><public> := class<unique>(@available{MinUploadedAtFNVersion := 3800} entity):
 
     User<native><epic_internal>:?user = false
 

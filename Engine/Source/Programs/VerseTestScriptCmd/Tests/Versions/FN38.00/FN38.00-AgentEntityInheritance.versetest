@@ -1,0 +1,382 @@
+# Copyright Epic Games, Inc. All Rights Reserved.
+# Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+# agent inherits entity through `@available{MinUploadedAtFNVersion := 3800}` on its super-type entry.
+# Packages uploaded before 3800 must not see agent as a subtype of entity (or of the entity super-types),
+# and packages uploaded at 3800 or later must see it.
+# test_tags, test_entity, test_agent and test_player model has_tags, entity, agent and player.
+
+# Case 1: Before 3800, overloads on agent and entity stay distinct. The overloads return different
+# types, so G compiles only if the call with an agent resolves to the agent overload.
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            F(X:test_agent):int = 1
+            F(X:test_entity):float = 2.0
+            G(A:test_agent):int = F(A)
+}
+
+# Case 1b: Overloads on a class and on an interface are never distinct (a subclass can implement the
+# interface), so the gate does not make overloads on agent and on an interface of entity distinct before 3800
+assert_semantic_error(3532)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            F(X:test_agent):int = 1
+            F(X:test_tags):int = 2
+}
+
+# Case 2: From 3800, agent is a subtype of entity, so the same overloads are ambiguous
+assert_semantic_error(3532)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(NewUser, /NewUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Engine}
+
+            F(X:test_agent):int = 1
+            F(X:test_entity):int = 2
+}
+
+# Case 3: Before 3800, an agent does not convert to an entity
+assert_semantic_error(3509)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            TakesEntity(X:test_entity):void = {}
+            H(A:test_agent):void = TakesEntity(A)
+}
+
+# Case 3b: Before 3800, a subclass of agent does not convert to an entity either
+assert_semantic_error(3509)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            TakesEntity(X:test_entity):void = {}
+            H(P:test_player):void = TakesEntity(P)
+}
+
+# Case 4: From 3800, an agent converts to an entity
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(NewUser, /NewUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Engine}
+
+            TakesEntity(X:test_entity):void = {}
+            H(A:test_agent):void = TakesEntity(A)
+}
+
+# Case 4b: From 3800, a subclass of agent converts to an entity
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(NewUser, /NewUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Engine}
+
+            TakesEntity(X:test_entity):void = {}
+            H(P:test_player):void = TakesEntity(P)
+}
+
+# Cases 5, 6 and 9 are an intended behavior change. With the old IsAgentTypeExclusive special case, only the
+# class-to-class relation agent <: entity was blocked before 3800. The gate on the super-type entry now also blocks
+# the conversion to the interfaces of entity, member lookup through entity and its interfaces, and the join.
+# Case 5: Before 3800, an agent does not convert to an interface of entity
+assert_semantic_error(3509)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            TakesTags(X:test_tags):void = {}
+            H(A:test_agent):void = TakesTags(A)
+}
+
+# Intended behavior change (see Case 5): the old special case allowed this member lookup before 3800.
+# Case 6: Before 3800, members of entity and its interfaces are not accessible through an agent
+assert_semantic_error(3506)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(A:test_agent):void = A.Ping()
+}
+
+# Case 7: From 3800, members of entity and its interfaces are accessible through an agent
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(NewUser, /NewUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(A:test_agent):int =
+                A.Ping()
+                A.Name
+}
+
+# Case 8: Before 3800, a cast from an agent to an entity compiles, because a dynamic cast does not
+# require a subtype relation between the classes
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(A:test_agent):logic =
+                if (test_entity[A]) then true else false
+}
+
+# Case 8b: Before 3800, a cast from an agent to an interface of entity compiles too
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(A:test_agent):logic =
+                if (test_tags[A]) then true else false
+}
+
+# Intended behavior change (see Case 5): the old special case made this join an entity before 3800.
+# Case 9: Before 3800, the join of an agent and an entity is not an entity
+assert_semantic_error(3509)
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(OldUser, /OldUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3799):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(C:logic, A:test_agent, E:test_entity):void =
+                X:test_entity = if (C?) then A else E
+}
+
+# Case 10: From 3800, the join of an agent and an entity is an entity
+assert_valid
+{
+    vpackage(Engine, /Verse.org/Engine, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(NewUser, /NewUser, ?Dependencies := (Engine), ?Scope := PublicUser, ?UploadedAtFNVersion := 3800):
+        snippet:
+            using {/Verse.org/Engine}
+
+            H(C:logic, A:test_agent, E:test_entity):void =
+                X:test_entity = if (C?) then A else E
+}
+
+# Case 11: Adding the version gate to an ungated super-type entry passes the compatibility check
+# against the published API. The Source package compiles at the latest version, as the real API does.
+assert_valid
+{
+    vpackage(P0, /Verse.org/Engine, ?Role := GeneralCompatConstraint, ?Scope := PublicAPI, ?UploadedAtFNVersion := 3800):
+        snippet:
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+
+    vpackage(P1, /Verse.org/Engine, ?Role := Source, ?Scope := PublicAPI):
+        snippet:
+            using {/Verse.org/Native}
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+
+            test_player<public> := class<unique>(test_agent):
+}

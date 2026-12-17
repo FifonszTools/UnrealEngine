@@ -1,0 +1,143 @@
+# Copyright Epic Games, Inc. All Rights Reserved.
+# Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+# FORT-1111038: agent <: entity only from 3800 (@available on the super type), and MakeNavigationTarget
+# moves from (:agent) to (:entity). The API is modeled as
+#   @deprecated{DiscontinuedAtFNVersion := 4500} F(:agent):int
+#   @available{MinUploadedAtFNVersion := 4500} F(:entity):float
+# The overloads overlap at the API's version (agent <: entity) but their version ranges are disjoint
+# (discontinued at 4500, available from 4500), so they must not conflict. The return types differ so
+# that the type of the call shows which overload was chosen.
+# test_entity, test_agent and test_vec model entity, agent and a vector-like struct.
+
+# Case 1: A package at 3799 calls F(agent) and gets the agent overload (int).
+assert_semantic_error(2009):
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=3799, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(A:test_agent):int = F(A)
+
+# Case 2: A package at 4499 calls F(agent): the agent overload is still the one chosen (int).
+assert_semantic_error(2009):
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4499, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(A:test_agent):int = F(A)
+
+# Case 3: A package at 4500 calls F(agent) and gets the entity overload (float).
+assert_valid:
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(A:test_agent):float = F(A)
+
+# Case 4: A package at 4500 calls F(entity): the entity overload (float).
+assert_valid:
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(E:test_entity):float = F(E)
+
+# Case 5: A package at 3799 cannot call F(entity): the entity overload is not available yet.
+assert_semantic_error(3509):
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=3799, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(E:test_entity):float = F(E)
+
+# Case 6: The non-overlapping struct overload is unaffected.
+assert_valid:
+    vpackage(Engine, /Verse.org/Engine, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            @deprecated{Message := "Use F(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:test_agent):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:test_entity):float = 2.0
+            F<public>(V:test_vec):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Engine)):
+        snippet:
+            using { /Verse.org/Engine }
+            G(V:test_vec):logic = F(V)

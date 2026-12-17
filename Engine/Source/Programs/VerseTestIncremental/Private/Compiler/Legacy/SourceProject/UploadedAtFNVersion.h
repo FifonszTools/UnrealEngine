@@ -56,7 +56,6 @@ namespace VerseLegacy::VerseFN
         inline bool ForcePublicInternalTransformsOnTransformComponent(const uint32_t CurrentVersion) { return CurrentVersion < 3630; }
         inline bool EnforceConvergesInDefaultInitializers(const uint32_t CurrentVersion)     { return CurrentVersion >= 3730; }
         inline bool ScopeDefinitionsToDefaultInitializers(const uint32_t CurrentVersion)     { return CurrentVersion >= 3730; }
-        inline bool AgentInheritsFromEntity(const uint32_t CurrentVersion)                   { return CurrentVersion >= 3800; }
         inline bool EnforceAllInitializersBeforeDelegatingConstructor(const uint32_t CurrentVersion) { return CurrentVersion >= 3750; }
         inline bool FixAllowReadsInComputesDefaultExpressions(const uint32_t CurrentVersion)         { return CurrentVersion >= 3910; }
         inline bool EnforceMarketplaceMessageMaxLength(const uint32_t CurrentVersion) { return CurrentVersion >= 3930; }

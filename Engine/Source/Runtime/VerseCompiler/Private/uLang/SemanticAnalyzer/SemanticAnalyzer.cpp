@@ -2227,6 +2227,7 @@ public:
         // either overrides exactly one of them, or has a distinct domain from the existing overloads.
         TArray<CDefinition*> OverriddenNonFunctionDefinitions;
         TArrayG<const CFunction*, TInlineElementAllocator<4>> OverriddenFunctionCandidates;
+        TArrayG<const CFunction*, TInlineElementAllocator<4>> ExactParamCandidates;
         TArrayG<const CFunction*, TInlineElementAllocator<4>> IndistinctDomainFunctions;
         for (CDefinition* OverriddenDefinition : OverriddenDefinitions)
         {
@@ -2249,6 +2250,10 @@ public:
                     || IsSuspendingOverrideOfHostProvidedFunction(*Function, InstFunctionType, *OverriddenFunctionCandidate, OverriddenFunctionCandidateType))
                 {
                     OverriddenFunctionCandidates.Add(OverriddenFunctionCandidate);
+                    if (IsSubtype(&InstFunctionType->GetParamsType(), &OverriddenFunctionCandidateType->GetParamsType()))
+                    {
+                        ExactParamCandidates.Add(OverriddenFunctionCandidate);
+                    }
                 }
                 else if (!SemanticTypeUtils::AreDomainsDistinct(&OverriddenFunctionCandidateType->GetParamsType(), &FunctionType->GetParamsType(), _Context._Package->_UploadedAtFNVersion))
                 {
@@ -2256,6 +2261,66 @@ public:
                 }
             }
         }
+
+        auto LinkToOverriddenFunction = [this, Function](const CFunction& OverriddenFunction)
+        {
+            // Link the function to the function it overrides.
+            Function->SetOverriddenDefinition(OverriddenFunction);
+            DeferredRequireOverrideDoesntChangeDeprecation(Function->GetAstNode()->GetMappedVstNode(), *Function);
+
+            // If qualifier then it is either the same as the enclosing scope (this is a new function)
+            // or the defining scope, not one that only overrides.
+            if (Function->_Qualifier.GetNominalType())
+            {
+                const CDefinition* BaseDefinition = &Function->GetBaseOverriddenDefinition();
+                if (Function->_Qualifier.GetNominalType() != BaseDefinition->_EnclosingScope.ScopeAsType())
+                {
+                    AppendGlitch(
+                        *Function->GetAstNode(),
+                        EDiagnostic::ErrSemantic_InvalidQualifier,
+                        CUTF8String(
+                            "This qualifier must be the defining class '%s'",
+                            BaseDefinition->_EnclosingScope.GetScopeName().AsCString()));
+                }
+            }
+        };
+
+        // A method and its version-disjoint replacement may have overlapping parameter types, so an override can match both. It
+        // then targets the only member it matches, or the one whose parameter types it repeats; the other members are checked
+        // to be version-disjoint from it once attributes are analyzed.
+        auto FindVersionDisjointTarget = [this, &OverriddenFunctionCandidates, &ExactParamCandidates, &IndistinctDomainFunctions]() -> const CFunction*
+        {
+            if (!IndistinctDomainFunctions.Num() && OverriddenFunctionCandidates.Num() <= 1)
+            {
+                return nullptr;
+            }
+            const CFunction* Target = nullptr;
+            if (OverriddenFunctionCandidates.Num() == 1)
+            {
+                Target = OverriddenFunctionCandidates[0];
+            }
+            else if (ExactParamCandidates.Num() == 1)
+            {
+                Target = ExactParamCandidates[0];
+            }
+            if (!Target)
+            {
+                return nullptr;
+            }
+            auto MayAllBeVersionDisjointFromTarget = [this, Target](const TArrayG<const CFunction*, TInlineElementAllocator<4>>& Others)
+            {
+                for (const CFunction* Other : Others)
+                {
+                    if (Other != Target && !MayBeVersionDisjointFunctions(*Target, *Other))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            return MayAllBeVersionDisjointFromTarget(OverriddenFunctionCandidates) && MayAllBeVersionDisjointFromTarget(IndistinctDomainFunctions)
+                ? Target : nullptr;
+        };
 
         if (OverriddenNonFunctionDefinitions.Num())
         {
@@ -2278,6 +2343,46 @@ public:
                 CUTF8String(
                     "This isn't a class function but tries to override:%s",
                     FormatOverloadList(OverriddenFunctionCandidates).AsCString()));
+        }
+        else if (const CFunction* VersionDisjointTarget = FindVersionDisjointTarget())
+        {
+            LinkToOverriddenFunction(*VersionDisjointTarget);
+
+            // The errors of the branches below, for the members that turn out not to be version-disjoint from the target.
+            EnqueueDeferredTask(Deferred_ValidateAttributes, [this, Function, VersionDisjointTarget, OverriddenFunctionCandidates, IndistinctDomainFunctions]
+            {
+                auto AreAllVersionDisjointFromTarget = [this, VersionDisjointTarget](const TArrayG<const CFunction*, TInlineElementAllocator<4>>& Others)
+                {
+                    for (const CFunction* Other : Others)
+                    {
+                        if (Other != VersionDisjointTarget && !AreVersionDisjointFunctions(*VersionDisjointTarget, *Other))
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                if (!AreAllVersionDisjointFromTarget(IndistinctDomainFunctions))
+                {
+                    AppendGlitch(
+                        *Function->GetAstNode(),
+                        EDiagnostic::ErrSemantic_AmbiguousDefinition,
+                        CUTF8String(
+                            "Function %s must have a distinct domain from these other functions with the same name:%s",
+                            GetQualifiedNameString(*Function).AsCString(),
+                            FormatOverloadList(IndistinctDomainFunctions).AsCString()));
+                }
+                else if (!AreAllVersionDisjointFromTarget(OverriddenFunctionCandidates))
+                {
+                    AppendGlitch(
+                        *Function->GetAstNode(),
+                        EDiagnostic::ErrSemantic_AmbiguousOverride,
+                        CUTF8String(
+                            "Function %s override is ambiguous. Could be any of:%s",
+                            GetQualifiedNameString(*Function).AsCString(),
+                            FormatOverloadList(OverriddenFunctionCandidates).AsCString()));
+                }
+            });
         }
         else if (IndistinctDomainFunctions.Num())
         {
@@ -2303,25 +2408,7 @@ public:
         }
         else if (OverriddenFunctionCandidates.Num() == 1)
         {
-            // Link the function to the function it overrides.
-            Function->SetOverriddenDefinition(*OverriddenFunctionCandidates[0]);
-            DeferredRequireOverrideDoesntChangeDeprecation(Function->GetAstNode()->GetMappedVstNode(), *Function);
-
-            // If qualifier then it is either the same as the enclosing scope (this is a new function)
-            // or the defining scope, not one that only overrides.
-            if (Function->_Qualifier.GetNominalType())
-            {
-                const CDefinition* BaseDefinition = &Function->GetBaseOverriddenDefinition();
-                if (Function->_Qualifier.GetNominalType() != BaseDefinition->_EnclosingScope.ScopeAsType())
-                {
-                    AppendGlitch(
-                        *Function->GetAstNode(),
-                        EDiagnostic::ErrSemantic_InvalidQualifier,
-                        CUTF8String(
-                            "This qualifier must be the defining class '%s'",
-                            BaseDefinition->_EnclosingScope.GetScopeName().AsCString()));
-                }
-            }
+            LinkToOverriddenFunction(*OverriddenFunctionCandidates[0]);
         }
     }
 
@@ -2560,15 +2647,25 @@ public:
         const CTypeBase* CompatConstraintDefinitionType,
         ETypeCompatibility Compatibility)
     {
+        return IsCompatibleType(DefinitionType, CompatConstraintDefinitionType, Compatibility, _Context._Package->_UploadedAtFNVersion);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    bool IsCompatibleType(
+        const CTypeBase* DefinitionType,
+        const CTypeBase* CompatConstraintDefinitionType,
+        ETypeCompatibility Compatibility,
+        uint32_t FNVersion)
+    {
         // Instantiate flow types for any type variables used in the types.
         if (const CFunctionType* DefinitionFunctionType = DefinitionType->GetNormalType().AsNullable<CFunctionType>())
         {
-            DefinitionType = SemanticTypeUtils::Instantiate(DefinitionFunctionType, _Context._Package->_UploadedAtFNVersion);
+            DefinitionType = SemanticTypeUtils::Instantiate(DefinitionFunctionType, FNVersion);
         }
 
         if (const CFunctionType* CompatConstraintDefinitionFunctionType = CompatConstraintDefinitionType->GetNormalType().AsNullable<CFunctionType>())
         {
-            CompatConstraintDefinitionType = SemanticTypeUtils::Instantiate(CompatConstraintDefinitionFunctionType, _Context._Package->_UploadedAtFNVersion);
+            CompatConstraintDefinitionType = SemanticTypeUtils::Instantiate(CompatConstraintDefinitionFunctionType, FNVersion);
         }
 
         // Remap any nominal types in the compatibility constraint type from the compatibility constraint version to the source version.
@@ -2581,9 +2678,9 @@ public:
         case ETypeCompatibility::UnionVariant:
         case ETypeCompatibility::PublicNonFinalInstanceFunction:
         case ETypeCompatibility::InstanceData:
-            return SemanticTypeUtils::IsEquivalent(DefinitionType, CompatConstraintDefinitionType, _Context._Package->_UploadedAtFNVersion);
+            return SemanticTypeUtils::IsEquivalent(DefinitionType, CompatConstraintDefinitionType, FNVersion);
         case ETypeCompatibility::Other:
-            return SemanticTypeUtils::IsSubtype(DefinitionType, CompatConstraintDefinitionType, _Context._Package->_UploadedAtFNVersion);
+            return SemanticTypeUtils::IsSubtype(DefinitionType, CompatConstraintDefinitionType, FNVersion);
         default:
             ULANG_UNREACHABLE();
         }
@@ -3431,6 +3528,73 @@ public:
     }
 
     //-------------------------------------------------------------------------------------------------
+    // Packages at or above the @available version of a version-disjoint replacement of the discontinued Definition call it in
+    // place of the published definition when their parameter types overlap while it can be called, so it must keep the
+    // published accessibility. This covers every later member of a chain. Must run after Deferred_Attributes.
+    // Calls OnLessAccessibleReplacement for each replacement that is less accessible than CompatConstraintAccessibilityScope.
+    void ForEachLessAccessibleVersionDisjointReplacement(
+        const CDefinition& Definition,
+        const SAccessibilityScope& CompatConstraintAccessibilityScope,
+        const TFunction<void(const CDefinition& Replacement, const SAccessibilityScope& ReplacementScope)>& OnLessAccessibleReplacement)
+    {
+        const CFunction* Function = Definition.AsNullable<CFunction>();
+        if (!Function || !ResolveDeprecatedUsage(Definition, *_Program)._DiscontinuedAtFNVersion.IsSet())
+        {
+            return;
+        }
+        for (const CDefinition* Replacement : FindVersionDisjointPartnerCandidates(Definition))
+        {
+            if (Replacement == &Definition
+                || !AreVersionDisjointFunctions(Definition, *Replacement)
+                || !IsDiscontinuedBeforeAvailable(Definition, *Replacement))
+            {
+                continue;
+            }
+            // IsDiscontinuedBeforeAvailable checked that the replacement has an @available version.
+            const CFunction& ReplacementFunction = Replacement->AsChecked<CFunction>();
+            const uint32_t ReplacementVersion = static_cast<uint32_t>(CalculateVersionDisjointAvailableVersion(*Replacement).GetValue());
+            // A replacement discontinued at or below its @available version can never be called. A super type gated after
+            // ReplacementVersion can make the parameter types overlap only later, so the last callable version is tested too.
+            const TOptional<uint64_t> ReplacementCutoff = ResolveDeprecatedUsage(*Replacement, *_Program)._DiscontinuedAtFNVersion;
+            if (ReplacementCutoff.IsSet() && ReplacementCutoff.GetValue() <= ReplacementVersion)
+            {
+                continue;
+            }
+            const uint32_t LastCallableVersion = ReplacementCutoff.IsSet() && ReplacementCutoff.GetValue() <= UINT32_MAX
+                ? static_cast<uint32_t>(ReplacementCutoff.GetValue()) - 1
+                : UINT32_MAX;
+            if (!AreParameterDomainsOverlapping(*Function, ReplacementFunction, ReplacementVersion)
+                && !AreParameterDomainsOverlapping(*Function, ReplacementFunction, LastCallableVersion))
+            {
+                continue;
+            }
+            const SAccessibilityScope ReplacementScope = GetAccessibilityScope(*Replacement);
+            if (CompatConstraintAccessibilityScope.IsMoreAccessibleThan(ReplacementScope, _Context._Package->_UploadedAtFNVersion))
+            {
+                OnLessAccessibleReplacement(*Replacement, ReplacementScope);
+            }
+        }
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    void AnalyzeVersionDisjointReplacementAccess(const CDefinition& Definition, const SAccessibilityScope& CompatConstraintAccessibilityScope)
+    {
+        ForEachLessAccessibleVersionDisjointReplacement(Definition, CompatConstraintAccessibilityScope,
+            [this, &Definition, &CompatConstraintAccessibilityScope](const CDefinition& Replacement, const SAccessibilityScope& ReplacementScope)
+        {
+            AppendGlitch(
+                *Definition.GetAstNode(),
+                EDiagnostic::ErrSemantic_CompatibilityRequirementAccess,
+                CUTF8String("The replacement %s of this definition is less accessible (%s) than the published definition's accessibility (%s). "
+                    "Packages at or above its @available version call the replacement in place of the published definition.",
+                    DescribeAmbiguousDefinition(Replacement).AsCString(),
+                    ReplacementScope.Describe().AsCString(),
+                    CompatConstraintAccessibilityScope.Describe().AsCString()
+                    ));
+        });
+    }
+
+    //-------------------------------------------------------------------------------------------------
     void AnalyzeDefinitionCompatConstraints(
         const CDefinition& Definition,
         const CDefinition& CompatConstraintDefinition,
@@ -3450,6 +3614,7 @@ public:
                         CompatConstraintAccessibilityScope.Describe().AsCString()
                         ));
             }
+            AnalyzeVersionDisjointReplacementAccess(Definition, CompatConstraintAccessibilityScope);
 
             // Changing a final instance field to be non-final is ok, but not vice-versa.
             const uint32_t UploadedAtFNVersion = Definition._EnclosingScope.GetPackage()->_UploadedAtFNVersion;
@@ -4046,6 +4211,79 @@ public:
                     ConstrainedDefinitionCandidates.Add(ConstrainedDefinition);
                 }
             }
+
+            // For the roles that report an ambiguity, candidates that are mutually version-disjoint match the published function
+            // as a whole: it constrains the one the packages at its earliest version can use, and is missing if there is none.
+            // Attributes are analyzed later, so the link is made then. The other roles keep several candidates unlinked.
+            if (CompatConstraintFunction
+                && ConstrainedDefinitionCandidates.Num() > 1
+                && IsAmbiguousCompatConstraintReported(*CompatConstraintDefinition))
+            {
+                CUTF8String FormattedDefinitionList = FormatDefinitionList(ConstrainedDefinitionCandidates);
+                EnqueueDeferredTask(Deferred_ValidateAttributes, [this, &ConstrainedDefinitionScope, CompatConstraintDefinition, Candidates = ConstrainedDefinitionCandidates, Definitions = ConstrainedDefinitions, FormattedDefinitionList]
+                {
+                    if (AreMutuallyVersionDisjointFunctions(Candidates))
+                    {
+                        CDefinition* ConstrainedCandidate = nullptr;
+                        for (CDefinition* Candidate : Candidates)
+                        {
+                            if (IsAvailableToEarliestUsersOf(*Candidate, *CompatConstraintDefinition))
+                            {
+                                ConstrainedCandidate = Candidate;
+                                break;
+                            }
+                        }
+                        if (!ConstrainedCandidate)
+                        {
+                            // The candidates match the published type, so the published definition is missing whether or not
+                            // the packages at its earliest version call a partner outside them.
+                            const CDefinition* CalledPartner = FindVersionDisjointPartnerForEarliestUsers(Definitions, Candidates, *CompatConstraintDefinition);
+                            AppendMissingVersionDisjointOverloadGlitch(ConstrainedDefinitionScope, *CompatConstraintDefinition, CalledPartner);
+                            return;
+                        }
+                        CompatConstraintDefinition->SetConstrainedDefinition(*ConstrainedCandidate);
+                        CVisitSet VisitSet;
+                        LinkFunctionCompatConstraints(ConstrainedCandidate->AsChecked<CFunction>(), CompatConstraintDefinition->AsChecked<CFunction>(), VisitSet);
+                        return;
+                    }
+                    AppendAmbiguousCompatConstraintGlitch(ConstrainedDefinitionScope, *CompatConstraintDefinition, FormattedDefinitionList);
+                });
+                return;
+            }
+            // The only candidate stays linked. When the packages at the earliest version of the published function cannot call
+            // it, the published definition is missing if it has a version-disjoint partner that they do not call, or that fails
+            // the compat checks of a linked function at that version (a super type may be gated above the source package).
+            else if (CompatConstraintFunction
+                && ConstrainedDefinitionCandidates.Num() == 1)
+            {
+                EnqueueDeferredTask(Deferred_ValidateAttributes, [this, &ConstrainedDefinitionScope, CompatConstraintDefinition, Candidates = ConstrainedDefinitionCandidates, Definitions = ConstrainedDefinitions]
+                {
+                    if (GetConstraintPackageRole(*CompatConstraintDefinition) == EPackageRole::PersistenceCompatConstraint
+                        && !CompatConstraintDefinition->IsPersistenceCompatConstraint())
+                    {
+                        return;
+                    }
+                    if (IsAvailableToEarliestUsersOf(*Candidates[0], *CompatConstraintDefinition))
+                    {
+                        return;
+                    }
+                    bool bHasPartner = false;
+                    const CDefinition* CalledPartner = FindVersionDisjointPartnerForEarliestUsers(Definitions, Candidates, *CompatConstraintDefinition, bHasPartner);
+                    if (!bHasPartner)
+                    {
+                        return;
+                    }
+                    if (const CFunction* CalledPartnerFunction = CalledPartner ? CalledPartner->AsNullable<CFunction>() : nullptr)
+                    {
+                        const uint32_t PublishedVersion = static_cast<uint32_t>(CalculateCombinedAvailableAttributeVersion(*CompatConstraintDefinition, *_Program).Get(0));
+                        if (IsCompatibleVersionDisjointPartner(*CalledPartnerFunction, CompatConstraintDefinition->AsChecked<CFunction>(), PublishedVersion))
+                        {
+                            return;
+                        }
+                    }
+                    AppendMissingVersionDisjointOverloadGlitch(ConstrainedDefinitionScope, *CompatConstraintDefinition, CalledPartner);
+                });
+            }
             ConstrainedDefinitions = Move(ConstrainedDefinitionCandidates);
         }
 
@@ -4147,19 +4385,105 @@ public:
             CUTF8String FormattedDefinitionList = FormatDefinitionList(ConstrainedDefinitions);
             EnqueueDeferredTask(Deferred_ValidateAttributes, [this, &ConstrainedDefinitionScope, CompatConstraintDefinition, FormattedDefinitionList]
             {
-                if (CompatConstraintDefinition->IsPersistenceCompatConstraint() ||
-                    CompatConstraintDefinition->IsEntitlementCompatConstraint() ||
-                    GetConstraintPackageRole(*CompatConstraintDefinition) == EPackageRole::GeneralCompatConstraint)
-                {
-                    // Produce an error if it's ambiguous which overload this definition constrains.
-                    AppendGlitch(
-                        GetErrorAstNodeForScope(ConstrainedDefinitionScope),
-                        GetCompatRequirementAmbiguousDiagnostic(GetConstraintPackageRole(*CompatConstraintDefinition)),
-                        CUTF8String(
-                            "Published definition corresponds to multiple possible source definitions:%s",
-                            FormattedDefinitionList.AsCString()));
-                }
+                AppendAmbiguousCompatConstraintGlitch(ConstrainedDefinitionScope, *CompatConstraintDefinition, FormattedDefinitionList);
             });
+        }
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    bool IsAmbiguousCompatConstraintReported(const CDefinition& CompatConstraintDefinition) const
+    {
+        return CompatConstraintDefinition.IsPersistenceCompatConstraint() ||
+            CompatConstraintDefinition.IsEntitlementCompatConstraint() ||
+            GetConstraintPackageRole(CompatConstraintDefinition) == EPackageRole::GeneralCompatConstraint;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    void AppendAmbiguousCompatConstraintGlitch(CLogicalScope& ConstrainedDefinitionScope, const CDefinition& CompatConstraintDefinition, const CUTF8String& FormattedDefinitionList)
+    {
+        if (IsAmbiguousCompatConstraintReported(CompatConstraintDefinition))
+        {
+            // Produce an error if it's ambiguous which overload this definition constrains.
+            AppendGlitch(
+                GetErrorAstNodeForScope(ConstrainedDefinitionScope),
+                GetCompatRequirementAmbiguousDiagnostic(GetConstraintPackageRole(CompatConstraintDefinition)),
+                CUTF8String(
+                    "Published definition corresponds to multiple possible source definitions:%s",
+                    FormattedDefinitionList.AsCString()));
+        }
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // Applies at PublishedVersion the checks of AnalyzeDefinitionCompatConstraints for a linked function to PartnerFunction,
+    // which the packages at that version call in place of the published function.
+    bool IsCompatibleVersionDisjointPartner(const CFunction& PartnerFunction, const CFunction& CompatConstraintFunction, uint32_t PublishedVersion)
+    {
+        if (!IsCompatibleType(
+                PartnerFunction._Signature.GetFunctionType(),
+                CompatConstraintFunction._Signature.GetFunctionType(),
+                GetTypeCompatibility(PartnerFunction),
+                PublishedVersion))
+        {
+            return false;
+        }
+        if (PartnerFunction.HasAttributeClass(_Program->_constructorClass, *_Program)
+            != CompatConstraintFunction.HasAttributeClass(_Program->_constructorClass, *_Program))
+        {
+            return false;
+        }
+        if (GetConstraintPackageRole(CompatConstraintFunction) == EPackageRole::GeneralCompatConstraint)
+        {
+            const SAccessibilityScope CompatConstraintAccessibilityScope = GetRemappedAccessibilityScope(CompatConstraintFunction);
+            if (CompatConstraintAccessibilityScope.IsMoreAccessibleThan(GetAccessibilityScope(PartnerFunction), PublishedVersion))
+            {
+                return false;
+            }
+            bool bHasLessAccessibleReplacement = false;
+            TGuardValue<CAstPackage*> PackageContextGuard(_Context._Package, PartnerFunction._EnclosingScope.GetPackage());
+            ForEachLessAccessibleVersionDisjointReplacement(PartnerFunction, CompatConstraintAccessibilityScope,
+                [&bHasLessAccessibleReplacement](const CDefinition&, const SAccessibilityScope&)
+            {
+                bHasLessAccessibleReplacement = true;
+            });
+            if (bHasLessAccessibleReplacement)
+            {
+                return false;
+            }
+            const uint32_t UploadedAtFNVersion = PartnerFunction._EnclosingScope.GetPackage()->_UploadedAtFNVersion;
+            if (PartnerFunction.IsInstanceMember()
+                && PartnerFunction.IsFinal(UploadedAtFNVersion)
+                && !CompatConstraintFunction.IsFinal(UploadedAtFNVersion))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // Reports the published function as missing when the packages at its earliest version call CalledOverload, a
+    // version-disjoint overload that is not compatible with it, or no overload when CalledOverload is null.
+    void AppendMissingVersionDisjointOverloadGlitch(CLogicalScope& ConstrainedDefinitionScope, const CDefinition& CompatConstraintDefinition, const CDefinition* CalledOverload)
+    {
+        const EDiagnostic Diagnostic = GetCompatRequirementMissingDiagnostic(GetConstraintPackageRole(CompatConstraintDefinition));
+        if (CalledOverload)
+        {
+            AppendGlitch(
+                GetErrorAstNodeForScope(ConstrainedDefinitionScope),
+                Diagnostic,
+                CUTF8String(
+                    "Missing definition in source package that corresponds to published definition %s. Packages at its earliest version call its version-disjoint overload %s, which is not compatible with the published definition.",
+                    GetQualifiedNameString(CompatConstraintDefinition).AsCString(),
+                    GetQualifiedNameString(*CalledOverload).AsCString()));
+        }
+        else
+        {
+            AppendGlitch(
+                GetErrorAstNodeForScope(ConstrainedDefinitionScope),
+                Diagnostic,
+                CUTF8String(
+                    "Missing definition in source package that corresponds to published definition %s. No overload of its version-disjoint set is available to packages at its earliest version.",
+                    GetQualifiedNameString(CompatConstraintDefinition).AsCString()));
         }
     }
 
@@ -5122,6 +5446,343 @@ private:
         return false;
     }
 
+    //-------------------------------------------------------------------------------------------------
+    // The @available version from which Definition may replace or be replaced by a same-name function. An explicit gate on
+    // Definition wins, even when it is lower than that of the member it overrides, as it does in lookup. An override without
+    // a gate of its own is available from the version of the member it overrides, its accessibility root.
+    TOptional<uint64_t> CalculateVersionDisjointAvailableVersion(const CDefinition& Definition) const
+    {
+        if (GetAvailableAttributeVersion(Definition, *_Program).IsSet())
+        {
+            return CalculateLookupAvailableAttributeVersion(Definition, *_Program);
+        }
+        return CalculateLookupAvailableAttributeVersion(Definition.GetDefinitionAccessibilityRoot(), *_Program);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    bool IsVersionDisjointOverloadAvailableAtVersion(const CDefinition& Definition, uint64_t Version) const
+    {
+        const TOptional<uint64_t> MinVersion = CalculateVersionDisjointAvailableVersion(Definition);
+        return !MinVersion.IsSet() || MinVersion.GetValue() <= Version;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when New replaces Old: Old is discontinued at version V and New is only available from version W, with V <= W.
+    // Must run after Deferred_Attributes.
+    bool IsDiscontinuedBeforeAvailable(const CDefinition& Old, const CDefinition& New) const
+    {
+        const TOptional<uint64_t> Cutoff = ResolveDeprecatedUsage(Old, *_Program)._DiscontinuedAtFNVersion;
+        const TOptional<uint64_t> MinVersion = CalculateVersionDisjointAvailableVersion(New);
+        return Cutoff.IsSet() && MinVersion.IsSet() && Cutoff.GetValue() <= MinVersion.GetValue();
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when one of A and B is discontinued at or below the @available version of the other (IsDiscontinuedBeforeAvailable).
+    // Holds for definitions of any kind. Must run after Deferred_Attributes.
+    bool AreVersionRangesDisjoint(const CDefinition& A, const CDefinition& B) const
+    {
+        return IsDiscontinuedBeforeAvailable(A, B) || IsDiscontinuedBeforeAvailable(B, A);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // Whether two definitions can be version-disjoint functions, apart from their version ranges. The reason they cannot
+    // chooses the V3710 message.
+    enum class EVersionDisjointEligibility : uint8_t
+    {
+        Eligible,
+        NotReplaceable, // Not two functions, or not of one module (or a nested one) or of one class or interface.
+        DefinesParametricType,
+        SameRuntimeName
+    };
+
+    //-------------------------------------------------------------------------------------------------
+    // Tells whether A and B are functions that may replace each other under one name: module functions of the same or a
+    // nested module, or methods of one class or interface. An override is judged by the member it overrides, its
+    // accessibility root. Does not read attributes, so it may run at any phase.
+    EVersionDisjointEligibility GetVersionDisjointEligibility(const CDefinition& A, const CDefinition& B) const
+    {
+        const CFunction* FunctionA = A.AsNullable<CFunction>();
+        const CFunction* FunctionB = B.AsNullable<CFunction>();
+        if (!FunctionA || !FunctionB)
+        {
+            return EVersionDisjointEligibility::NotReplaceable;
+        }
+
+        // Code generation names the type that a parametric type function defines by its path and name, not by its
+        // signature, so the types of two such functions would collide.
+        if (FunctionA->_bIsParametricTypeScope || FunctionB->_bIsParametricTypeScope)
+        {
+            return EVersionDisjointEligibility::DefinesParametricType;
+        }
+
+        // Two overrides of one member share its runtime name.
+        const CDefinition& RootA = A.GetDefinitionAccessibilityRoot();
+        const CDefinition& RootB = B.GetDefinitionAccessibilityRoot();
+        if (&RootA == &RootB)
+        {
+            return EVersionDisjointEligibility::SameRuntimeName;
+        }
+
+        // Top-level definitions of a file are enclosed by its snippet scope.
+        if (RootA._EnclosingScope.IsModuleOrSnippet() && RootB._EnclosingScope.IsModuleOrSnippet())
+        {
+            // A replacement lives in the module of the discontinued function or in a module nested in it (or the reverse);
+            // a same-name function of an unrelated module is not a replacement.
+            auto IsSameOrNestedModule = [](const CModule* Ancestor, const CModule* Module)
+            {
+                for (const CScope* Scope = Module; Scope; Scope = Scope->GetParentScope())
+                {
+                    if (Scope->GetModule() == Ancestor)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const CModule* ModuleA = RootA._EnclosingScope.GetModule();
+            const CModule* ModuleB = RootB._EnclosingScope.GetModule();
+            if (!ModuleA || !ModuleB || (!IsSameOrNestedModule(ModuleA, ModuleB) && !IsSameOrNestedModule(ModuleB, ModuleA)))
+            {
+                return EVersionDisjointEligibility::NotReplaceable;
+            }
+        }
+        // A method and its replacement are members of one class or interface.
+        else if (&RootA._EnclosingScope.GetLogicalScope() != &RootB._EnclosingScope.GetLogicalScope()
+            || RootA._EnclosingScope.GetLogicalScope().GetKind() != CScope::EKind::Class)
+        {
+            return EVersionDisjointEligibility::NotReplaceable;
+        }
+
+        // Code generation and native binding key overloads on the decorated name, so two functions with the same one can never coexist.
+        if (FunctionA->GetDecoratedName() == FunctionB->GetDecoratedName())
+        {
+            return EVersionDisjointEligibility::SameRuntimeName;
+        }
+        return EVersionDisjointEligibility::Eligible;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when A and B may turn out to be version-disjoint functions once attributes are analyzed: they are eligible, and
+    // one of them has an @available version. Does not read @deprecated, so it may run before Deferred_Attributes.
+    bool MayBeVersionDisjointFunctions(const CDefinition& A, const CDefinition& B) const
+    {
+        if (GetVersionDisjointEligibility(A, B) != EVersionDisjointEligibility::Eligible)
+        {
+            return false;
+        }
+        return CalculateVersionDisjointAvailableVersion(A).IsSet() || CalculateVersionDisjointAvailableVersion(B).IsSet();
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when A and B are functions that may replace each other under one name and whose version ranges cannot overlap.
+    // Must run after Deferred_Attributes.
+    bool AreVersionDisjointFunctions(const CDefinition& A, const CDefinition& B) const
+    {
+        return GetVersionDisjointEligibility(A, B) == EVersionDisjointEligibility::Eligible
+            && AreVersionRangesDisjoint(A, B);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // The same-name definitions in the scopes where GetVersionDisjointEligibility may find a partner of Definition: its
+    // logical scope, inherited members included, and for a module function also the enclosing modules and the modules nested
+    // in its module. GetVersionDisjointEligibility still decides which of them are eligible.
+    SmallDefinitionArray FindVersionDisjointPartnerCandidates(const CDefinition& Definition) const
+    {
+        const CSymbol Name = Definition.GetName();
+        SmallDefinitionArray Candidates = Definition._EnclosingScope.GetLogicalScope().FindDefinitions(Name);
+        const CModule* DefinitionModule = Definition._EnclosingScope.IsModuleOrSnippet() ? Definition._EnclosingScope.GetModule() : nullptr;
+        if (!DefinitionModule)
+        {
+            return Candidates;
+        }
+        for (const CScope* Scope = DefinitionModule->GetParentScope(); Scope; Scope = Scope->GetParentScope())
+        {
+            if (Scope->GetKind() == CScope::EKind::Module)
+            {
+                for (CDefinition* Candidate : Scope->AsLogicalScopeNullable()->FindDefinitions(Name))
+                {
+                    Candidates.Add(Candidate);
+                }
+            }
+        }
+        DefinitionModule->IterateRecurseLogicalScopes([DefinitionModule, &Name, &Candidates](const CLogicalScope& LogicalScope)
+        {
+            if (LogicalScope.GetKind() != CScope::EKind::Module)
+            {
+                return EVisitResult::SkipChildren;
+            }
+            if (&LogicalScope != DefinitionModule)
+            {
+                for (CDefinition* Candidate : LogicalScope.FindDefinitions(Name))
+                {
+                    Candidates.Add(Candidate);
+                }
+            }
+            return EVisitResult::Continue;
+        });
+        return Candidates;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when the parameter types of the functions A and B share a value for a package at Version, so that A and B could
+    // not be overloads without their version ranges. A super type that is only available from a later version does not
+    // relate the parameter types.
+    bool AreParameterDomainsOverlapping(const CFunction& A, const CFunction& B, uint32_t Version) const
+    {
+        const CFunctionType* FunctionTypeA = A._Signature.GetFunctionType();
+        const CFunctionType* FunctionTypeB = B._Signature.GetFunctionType();
+        if (!FunctionTypeA || !FunctionTypeB || FunctionTypeA->IsClosed() || FunctionTypeB->IsClosed())
+        {
+            return true;
+        }
+        return !SemanticTypeUtils::AreDomainsDistinct(&FunctionTypeA->GetParamsType(), &FunctionTypeB->GetParamsType(), Version);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when Overload is available and not discontinued at the earliest version that can use PublishedDefinition (its
+    // combined @available version), so those packages call Overload. Must run after Deferred_Attributes.
+    bool IsAvailableToEarliestUsersOf(const CDefinition& Overload, const CDefinition& PublishedDefinition) const
+    {
+        const uint64_t PublishedVersion = CalculateCombinedAvailableAttributeVersion(PublishedDefinition, *_Program).Get(0);
+        if (!IsVersionDisjointOverloadAvailableAtVersion(Overload, PublishedVersion))
+        {
+            return false;
+        }
+        const TOptional<uint64_t> Cutoff = ResolveDeprecatedUsage(Overload, *_Program)._DiscontinuedAtFNVersion;
+        return !Cutoff.IsSet() || Cutoff.GetValue() > PublishedVersion;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when every two of Definitions are version-disjoint functions, as the members of a chain of replacements are.
+    // Must run after Deferred_Attributes.
+    bool AreMutuallyVersionDisjointFunctions(const SmallDefinitionArray& Definitions) const
+    {
+        for (int32_t IndexA = 0; IndexA < Definitions.Num(); ++IndexA)
+        {
+            for (int32_t IndexB = IndexA + 1; IndexB < Definitions.Num(); ++IndexB)
+            {
+                if (!AreVersionDisjointFunctions(*Definitions[IndexA], *Definitions[IndexB]))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // Finds the version-disjoint partner of one of Overloads, among Definitions, that the packages at the earliest version of
+    // PublishedDefinition call instead: one whose parameter types overlap at that version. bOutHasPartner is set when such a
+    // partner exists, whether or not it is available to them. Must run after Deferred_Attributes.
+    const CDefinition* FindVersionDisjointPartnerForEarliestUsers(
+        const SmallDefinitionArray& Definitions,
+        const SmallDefinitionArray& Overloads,
+        const CDefinition& PublishedDefinition,
+        bool& bOutHasPartner) const
+    {
+        bOutHasPartner = false;
+        // Not the version of the source package: a super type gated by @available may relate the parameter types at one
+        // version and not at the other.
+        const uint32_t PublishedVersion = static_cast<uint32_t>(CalculateCombinedAvailableAttributeVersion(PublishedDefinition, *_Program).Get(0));
+        for (CDefinition* Definition : Definitions)
+        {
+            if (Overloads.Contains(Definition))
+            {
+                continue;
+            }
+            bool bIsPartner = false;
+            for (const CDefinition* Overload : Overloads)
+            {
+                if (AreVersionDisjointFunctions(*Definition, *Overload)
+                    && AreParameterDomainsOverlapping(Definition->AsChecked<CFunction>(), Overload->AsChecked<CFunction>(), PublishedVersion))
+                {
+                    bIsPartner = true;
+                    break;
+                }
+            }
+            if (!bIsPartner)
+            {
+                continue;
+            }
+            bOutHasPartner = true;
+            if (IsAvailableToEarliestUsersOf(*Definition, PublishedDefinition))
+            {
+                return Definition;
+            }
+        }
+        return nullptr;
+    }
+
+    // For callers that do not need to know whether a partner exists when none is available to those packages.
+    const CDefinition* FindVersionDisjointPartnerForEarliestUsers(
+        const SmallDefinitionArray& Definitions,
+        const SmallDefinitionArray& Overloads,
+        const CDefinition& PublishedDefinition) const
+    {
+        bool bHasPartner = false;
+        return FindVersionDisjointPartnerForEarliestUsers(Definitions, Overloads, PublishedDefinition, bHasPartner);
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // True when Overload gives way to its version-disjoint partner Other, available at Version, when their parameter types
+    // overlap there: an overload that is not available yet yields; a discontinued one yields to a partner that is not
+    // discontinued; of two discontinued ones, the one discontinued first yields. Must run after Deferred_Attributes.
+    bool YieldsToVersionDisjointOverload(const CDefinition& Overload, const CDefinition& Other, uint64_t Version) const
+    {
+        if (!IsVersionDisjointOverloadAvailableAtVersion(Other, Version) || !AreVersionDisjointFunctions(Overload, Other))
+        {
+            return false;
+        }
+        if (!AreParameterDomainsOverlapping(Overload.AsChecked<CFunction>(), Other.AsChecked<CFunction>(), static_cast<uint32_t>(Version)))
+        {
+            return false;
+        }
+        if (!IsVersionDisjointOverloadAvailableAtVersion(Overload, Version))
+        {
+            return true;
+        }
+        const SDeprecatedUsage OverloadUsage = ResolveDeprecatedUsage(Overload, *_Program);
+        if (ClassifyDeprecatedUsage(OverloadUsage, Version) != EDeprecatedUsageStatus::Discontinued)
+        {
+            return false;
+        }
+        const SDeprecatedUsage OtherUsage = ResolveDeprecatedUsage(Other, *_Program);
+        if (ClassifyDeprecatedUsage(OtherUsage, Version) != EDeprecatedUsageStatus::Discontinued)
+        {
+            return true;
+        }
+        // Both cutoffs are set, since both overloads are discontinued. The strict order keeps one of the two.
+        return OverloadUsage._DiscontinuedAtFNVersion.GetValue() < OtherUsage._DiscontinuedAtFNVersion.GetValue();
+    }
+
+    //-------------------------------------------------------------------------------------------------
+    // Removes the overloads that yield to a version-disjoint partner in Overloads, for the current package.
+    template <typename OverloadArrayType>
+    void RemoveYieldingVersionDisjointOverloads(OverloadArrayType& Overloads) const
+    {
+        using OverloadType = typename OverloadArrayType::ElementType;
+        const uint64_t Version = _Context._Package->_UploadedAtFNVersion;
+        TArrayG<const CDefinition*, TInlineElementAllocator<4>> YieldingDefinitions;
+        for (const OverloadType& Overload : Overloads)
+        {
+            for (const OverloadType& Other : Overloads)
+            {
+                if (YieldsToVersionDisjointOverload(*Overload._Definition, *Other._Definition, Version))
+                {
+                    YieldingDefinitions.Add(Overload._Definition);
+                    break;
+                }
+            }
+        }
+        if (YieldingDefinitions.Num())
+        {
+            Overloads.RemoveAll([&YieldingDefinitions](const OverloadType& Overload)
+            {
+                return YieldingDefinitions.Contains(Overload._Definition);
+            });
+        }
+    }
+
     void CollectConflictingDefinitions(
         TArrayG<const CDefinition*, TInlineElementAllocator<4>>& ConflictingDefinitions,
         const CDefinition& Definition,
@@ -5200,6 +5861,13 @@ private:
             // Allow a conflicting definition if it cannot be seen from the original definition's package, or, for a module,
             // which has no package of its own, from the package of any of its parts.
             if (!CanDefinitionSeeConflict(Definition, Package, *ExistingResolvedDefn._Definition))
+            {
+                continue;
+            }
+
+            // Allow a discontinued function or method and its replacement when the cutoff V is at or below the replacement's
+            // MinUploadedAtFNVersion W. An override is compared through the member it overrides.
+            if (AreVersionDisjointFunctions(Definition, *ExistingResolvedDefn._Definition))
             {
                 continue;
             }
@@ -5320,6 +5988,48 @@ private:
                         }
                     }
                 }
+            }
+
+            // Definitions of one scope whose version ranges do not overlap still conflict, except functions that can replace
+            // each other: state that boundary.
+            TArrayG<const CDefinition*, TInlineElementAllocator<4>> VersionDisjointConflicts;
+            for (int32_t Index = 0; Index < ConflictingDefinitions.Num();)
+            {
+                const CDefinition* ConflictingDefinition = ConflictingDefinitions[Index];
+                if (&ConflictingDefinition->_EnclosingScope.GetLogicalScope() == &Definition._EnclosingScope.GetLogicalScope()
+                    && AreVersionRangesDisjoint(Definition, *ConflictingDefinition))
+                {
+                    VersionDisjointConflicts.Add(ConflictingDefinition);
+                    ConflictingDefinitions.RemoveAt(Index);
+                }
+                else
+                {
+                    ++Index;
+                }
+            }
+            if (VersionDisjointConflicts.IsFilled())
+            {
+                auto AllHaveEligibility = [this, &Definition, &VersionDisjointConflicts](EVersionDisjointEligibility Eligibility)
+                {
+                    return !VersionDisjointConflicts.ContainsByPredicate([this, &Definition, Eligibility](const CDefinition* ConflictingDefinition)
+                    {
+                        return GetVersionDisjointEligibility(Definition, *ConflictingDefinition) != Eligibility;
+                    });
+                };
+                const bool bHaveSameRuntimeName = AllHaveEligibility(EVersionDisjointEligibility::SameRuntimeName);
+                const bool bDefineParametricTypes = AllHaveEligibility(EVersionDisjointEligibility::DefinesParametricType);
+                AppendGlitch(
+                    ErrorVstNode,
+                    EDiagnostic::ErrSemantic_VersionDisjointCoexistenceUnsupported,
+                    CUTF8String(
+                        bHaveSameRuntimeName
+                            ? "The %s cannot share its name with %s:%s Their version ranges do not overlap, but the functions have the same parameter types or override the same function, so they have one runtime name. Give the replacement a new name."
+                        : bDefineParametricTypes
+                            ? "The %s cannot share its name with %s:%s Their version ranges do not overlap, but the runtime name of a parametric type does not include its parameter types, so the types would have one runtime name. Give the new definition a different name."
+                            : "The %s cannot share its name with %s:%s Their version ranges do not overlap, but only functions with different parameter types, of one module or of one class or interface, can replace each other under one name. Give the new definition a different name.",
+                        DescribeAmbiguousDefinition(Definition).AsCString(),
+                        VersionDisjointConflicts.Num() == 1 ? "this definition" : "these definitions",
+                        FormatConflictList(VersionDisjointConflicts).AsCString()));
             }
 
             if (ConflictingDefinitions.IsFilled())
@@ -13488,9 +14198,22 @@ private:
         // so we have to use FindMappedVstNode instead of GetMappedVstNode to find an appropriate error context.
         const Vst::Node* VstNode = FindMappedVstNode(Identifier);
 
-        const SResolvedDefinitionArray Definitions = FoundDefinitions.Num() > 1
+        SResolvedDefinitionArray Definitions = FoundDefinitions.Num() > 1
             ? RemoveAliasesOfSameType(FoundDefinitions)
             : FoundDefinitions;
+
+        // A reference that does not call the function names the one overload of a version-disjoint set that this package can use.
+        // References analyzed before attributes, module functions and methods alike, keep every overload. An ignored reference
+        // keeps them too and names the first one, so that its target, which use telemetry records, does not depend on the version.
+        if (Definitions.Num() > 1
+            && ExprCtx.ResultContext != ResultIsCalled
+            && ExprCtx.ResultContext != ResultIsCalledAsMacro
+            && ExprCtx.ResultContext != ResultIsIgnored
+            && !ExprCtx.bAllowNonInvokedReferenceToOverloadedFunction
+            && _CurrentTaskPhase >= Deferred_ValidateAttributes)
+        {
+            RemoveYieldingVersionDisjointOverloads(Definitions);
+        }
 
         // Handle overloaded functions.
         if (Definitions.Num() > 1)
@@ -16706,6 +17429,14 @@ private:
         // Gather the list of overloads that match the provided arguments.
         TArrayG<SOverload, TInlineElementAllocator<4>> ResolvedOverloads;
         ResolveOverloads(OverloadedCallee._FunctionOverloads, ArgumentsType, ExtensionArgumentsType, ResolvedOverloads);
+
+        // Of matching version-disjoint overloads, only the one this package can use is kept.
+        // Calls analyzed before attributes (closed function bodies) skip this and keep the ambiguity, for module functions
+        // and methods alike.
+        if (ResolvedOverloads.Num() > 1 && _CurrentTaskPhase >= Deferred_ValidateAttributes)
+        {
+            RemoveYieldingVersionDisjointOverloads(ResolvedOverloads);
+        }
 
         if (ResolvedOverloads.Num() == 1)
         {

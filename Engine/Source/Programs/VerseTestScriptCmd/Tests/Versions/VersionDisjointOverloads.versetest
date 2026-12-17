@@ -1,0 +1,2176 @@
+# Copyright Epic Games, Inc. All Rights Reserved.
+# Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+# Version-disjoint overloads: a function discontinued at version V and a same-name overload that is only
+# available from version W do not conflict when V <= W, even if their parameter types overlap.
+# The return types differ so that the type of the call shows which overload was chosen.
+# T<n> ids are local labels for cross-references between this file and VersionDisjoint{Methods|Overloads}.versetest; the two files share one number space.
+
+# T1: V == W. A package at W picks the available overload.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(b{})
+
+# T2: V == W. A package below W sees only the deprecated overload and gets the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})
+
+# T3: V > W. The version ranges overlap, so the overloads still conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+    F<public>(X:b):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    F<public>(X:a):float = 2.0
+
+# T4: V < W. A package at W picks the available overload.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(b{})
+
+# T5: A call that only the discontinued overload accepts still gets the discontinued-use error.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:int).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:int):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})
+
+# T6: The new overload has no @available, so the overloads still conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+    F<public>(X:b):int = 1
+    F<public>(X:a):float = 2.0
+
+# T7: T1 with the available overload declared first.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(b{})
+
+# T8: An Epic-internal package above W sees both overloads, and the discontinued one yields.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=9999, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():float = F(b{})
+
+# T10: Identical parameter types are never disjoint: both overloads would get the same decorated name. The version ranges do
+# not overlap, so the error states that boundary.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new F.", DiscontinuedAtFNVersion := 4420}
+    F<public>(X:int):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    F<public>(X:int):int = 2
+
+# T11: A cutoff of 0 next to a function without @available still conflicts.
+assert_semantic_error(3532):
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 0}
+    F<public>(X:b):int = 1
+    F<public>(X:a):float = 2.0
+
+# T12: A discontinued overload without a version-disjoint replacement does not yield to an unrelated overload.
+assert_semantic_error(3518):
+    vpackage(M1, /Verse.org/M1, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            @deprecated{Message := "Use M2.", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:int):int = 1
+    vpackage(M2, /Verse.org/M2, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            F<public>(X:int):int = 2
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(M1, M2)):
+        snippet:
+            using { /Verse.org/M1 }
+            using { /Verse.org/M2 }
+            G():int = F(1)
+
+# T12b: The same with @available on the overload in the unrelated module: it is not a replacement, so the call stays ambiguous.
+assert_semantic_error(3518):
+    vpackage(M1, /Verse.org/M1, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            @deprecated{Message := "Use M2.", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:int):int = 1
+    vpackage(M2, /Verse.org/M2, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:int):int = 2
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(M1, M2)):
+        snippet:
+            using { /Verse.org/M1 }
+            using { /Verse.org/M2 }
+            G():int = F(1)
+
+# T13: A package in the gap [V, W) cannot use the replacement, with an unqualified call.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4415, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})
+
+# T13b: The same with a qualified call.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4415, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = (/Verse.org/VDO:)F(b{})
+
+# T14: @available on an enclosing module instead of on the function.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use New.F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            New<public> := module:
+                F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/New }
+            G():float = F(b{})
+
+# T15: The cutoff on an enclosing module instead of on the function makes the pair version-disjoint, so the Epic package
+# compiles. A package at or above the cutoff cannot import Old (its use is discontinued), so the consumer is below the cutoff:
+# it imports Old, sees only Old.F (int), and gets the deprecation warning for the import and for the call.
+assert_semantic_error(2009, 2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/Old }
+            G():int = F(b{})
+# T15b: T15 with the cutoff on Old at 4500, above the gate 4420 of F(:a): the version ranges overlap, so the overloads conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+    Old<public> := module:
+        F<public>(X:b):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    F<public>(X:a):float = 2.0
+# T15c: A user package at the cutoff that reaches into the discontinued module with Old.F keeps the discontinued function and reports its use.
+assert_semantic_error(3695, 3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = Old.F(b{})
+# T15d: T15 with a consumer at the cutoff that imports Old: the import is reported as discontinued, and Old.F, discontinued
+# through Old, yields to F(:a) (float).
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/Old }
+            G():float = F(b{})
+# T15e: F(:a) has its own gate 4420 in a module New gated at 4500. The higher gate of the module counts, so the cutoff 4500 of
+# F(:b) is at or below it and the pair is version-disjoint; a consumer at 4500 calls F(:a) (float).
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4500):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use New.F(:a).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            New<public> := module:
+                @available{MinUploadedAtFNVersion := 4420}
+                F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/New }
+            G():float = F(b{})
+# T15f: T15e with the cutoff at 4600, above the gate 4500 of New: the version ranges overlap, so the overloads conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use New.F(:a).", DiscontinuedAtFNVersion := 4600}
+    F<public>(X:b):int = 1
+    @available{MinUploadedAtFNVersion := 4500}
+    New<public> := module:
+        @available{MinUploadedAtFNVersion := 4420}
+        F<public>(X:a):float = 2.0
+# T15g: F(:a) in a module Inner gated at 4500, nested in a module Outer gated at 4420. The highest gate counts, so the cutoff
+# 4450 of F(:b) is at or below it and the pair is version-disjoint; a consumer at 4500 calls F(:a) (float).
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4500):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use Outer.Inner.F(:a).", DiscontinuedAtFNVersion := 4450}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            Outer<public> := module:
+                @available{MinUploadedAtFNVersion := 4500}
+                Inner<public> := module:
+                    F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/Outer/Inner }
+            G():float = F(b{})
+# T15h: T15g with the cutoff at 4600, above the gate 4500 of Inner: the version ranges overlap, so the overloads conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use Outer.Inner.F(:a).", DiscontinuedAtFNVersion := 4600}
+    F<public>(X:b):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    Outer<public> := module:
+        @available{MinUploadedAtFNVersion := 4500}
+        Inner<public> := module:
+            F<public>(X:a):float = 2.0
+# T15i: A cutoff on Old at 4420 and one on Old.F at 4600: the earliest cutoff counts, so the pair is version-disjoint.
+assert_valid:
+    using { /Verse.org/Native }
+    a<public> := class {}
+    b<public> := class(a) {}
+    @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+    Old<public> := module:
+        @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4600}
+        F<public>(X:b):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    F<public>(X:a):float = 2.0
+# T15j: Compat constraint: the published Old.F(:b) is discontinued through Old in the source, and replaced by the public F(:a).
+# Old has one F, so the published function is linked to it.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+# T15k: T15j with an <internal> replacement: the replacement must be as accessible as the published function.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            Old<public> := module:
+                F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):float = 2.0
+# T15l: T15g with the higher gate on the outer module: the highest enclosing gate counts, not the nearest one.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4500):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use Outer.Inner.F(:a).", DiscontinuedAtFNVersion := 4450}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            Outer<public> := module:
+                @available{MinUploadedAtFNVersion := 4420}
+                Inner<public> := module:
+                    F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/Outer/Inner }
+            G():float = F(b{})
+
+# T16: Three overloads: the discontinued F(:b) yields to its partner F(:a), and F(:int) is unrelated. F(b{}) is float (F(:a)), F(1) is logic (F(:int)).
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+            F<public>(X:int):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(b{})
+            H():logic = F(1)
+# T16b: The same, with a wrong return type for F(b{}): proves that F(b{}) did not pick F(:b) (int).
+assert_semantic_error(3510):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+            F<public>(X:int):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})
+            H():logic = F(1)
+# T17: A package below V sees only the old overload (the partner is not available yet): the deprecation warning, no ambiguity.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4430):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4430}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})
+# T18: Compat constraint: the equivalent overload is <internal>, which is not a replacement for the published one. The ambiguity is still reported,
+# and no overload is linked, so the <internal> overload gets no accessibility error.
+assert_semantic_error(3644, 3532):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+            F<internal>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+# T19: T1 with a reference to F that is not a call. The discontinued overload yields, so F names the replacement alone.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():void =
+                H:type{_(:b):float} = F
+# T19b: The same with the type of the discontinued overload's result: proves that F did not name F(:b) (int).
+assert_semantic_error(3509):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():void =
+                H:type{_(:b):int} = F
+# T20: Compat constraint: the replacement has the published type, but packages below its @available version call the
+# discontinued overload, which is now <internal>. The discontinued overload is the one checked against the published function.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+# T21: Compat constraint: both version-disjoint overloads are only subtypes of the published function. The discontinued one is linked.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):a = a{}
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):b = b{}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):a = a{}
+# T21b: T21 with an <internal> discontinued overload: proves that the discontinued overload is the one linked.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):a = a{}
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:b):b = b{}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):a = a{}
+# T22: Compat constraint: only the replacement has the published type, and the discontinued overload does not accept the published
+# parameter type. Their parameter types do not overlap, so the discontinued overload is an unrelated overload that callers of the
+# published function cannot reach, and the replacement is linked as for any other single candidate (T32 has overlapping types).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            b<public> := class {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            b<public> := class {}
+            c<public> := class {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:c):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+# T23: An Epic-internal package below W sees both overloads; the replacement is not available to it, so it yields and F(b{}) is F(:b) (int), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():int = F(b{})
+# T24: The package that defines the overloads, below W, calls F(b{}): the replacement yields.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4410):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+            G<public>():int = F(b{})
+# T25: T23 with @available on an enclosing module of the replacement.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use New.F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            New<public> := module:
+                F<public>(X:a):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            using { /Verse.org/VDO/New }
+            G<epic_internal>():int = F(b{})
+# T26: T23 with a qualified call.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():int = (/Verse.org/VDO:)F(b{})
+# T27: T23 with the call in a module-scope data initializer instead of a function body (int and any overlap like b and a).
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420, ?AllowNative:=true):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:any).", DiscontinuedAtFNVersion := 4420}
+            F<public><native>(X:int)<converges>:int
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public><native>(X:any)<converges>:float
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            V<epic_internal>:int = F(1)
+# T28: A user package below W with a qualified call: lookup already hides the replacement, so F(b{}) is F(:b) (int), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = (/Verse.org/VDO:)F(b{})
+# T27b: T27 with an inferred type: the initializer is analyzed before attributes, so both overloads are kept and the call is ambiguous.
+# This is a known limit: such a reference needs an explicit type, as in T27.
+assert_semantic_error(3518):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420, ?AllowNative:=true):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:any).", DiscontinuedAtFNVersion := 4420}
+            F<public><native>(X:int)<converges>:int
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public><native>(X:any)<converges>:float
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4410, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            V<epic_internal> := F(1)
+# T29: T1 published again after the replacement exists: each published overload corresponds to its own source overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+# T29b: T21 published again after the replacement exists.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):b = b{}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):a = a{}
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):b = b{}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):a = a{}
+# T29c: T22 published again after the replacement exists: the discontinued overload, whose type is unrelated to the published
+# replacement, does not make the unchanged replacement missing.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            b<public> := class {}
+            c<public> := class {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:c):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            b<public> := class {}
+            c<public> := class {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:c):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+# T29d: T20 published again after the replacement exists, with the discontinued overload already <internal> when published.
+# Both overloads match the published replacement, which must correspond to the replacement and not to the <internal> overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+# T30: An unchanged published overload next to an unrelated version-disjoint pair that was not published.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            F<public>(X:int):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:int):int = 1
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+# T32: Compat constraint: the published function predates the replacement, and the discontinued overload's return type changed.
+# Only the replacement has the published type, but packages below its @available version call the discontinued overload, so the break is reported.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:a):float = 1.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+# T33: A chain of version-disjoint overloads F(:a) (to 4410), F(:b) (4410 to 4420) and F(:c) (from 4420), published again.
+# Every two overloads of the chain are version-disjoint, so each published function is linked to the overload that the packages at
+# its earliest version call: the published F(:c) to F(:c), F(:b) to F(:b), and F(:a), which matches only F(:a), to F(:a).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):int = 3
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):int = 3
+# T33b: The chain of T33 on a first publish of F(:c): the published function matches all three overloads of the chain. It has no
+# @available, so the packages at its earliest version call F(:a), the oldest overload, and it is linked to F(:a), as in T21.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            F<public>(X:c):int = 3
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):int = 3
+# T34: A chain where the first replacement is discontinued too: F(:a) (to 4420), F(:b) (4420 to 4430) and F(:c) (from 4430), published again.
+# As in T33, the published F(:c), F(:b) and F(:a) are each linked to their own overload of the chain.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4430}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4430}
+            F<public>(X:c):int = 3
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4430}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4430}
+            F<public>(X:c):int = 3
+# T35: Calls into the chain of T33: a package at 4405 can only use F(:a) (int), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4405, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(c{})
+# T35b: A package at 4415 can only use F(:b) (float), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4415, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(c{})
+# T35c: A package at 4425 uses F(:c) (logic).
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4425, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():logic = F(c{})
+# T36: A chain whose return types differ, on a first publish of F(:c): the published function matches only the newest overload of
+# the chain. Packages below its @available version call F(:a), which does not have the published type, so the break is reported, as in T32.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            F<public>(X:c):logic = true
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+# T36b: The chain of T36 published again: each published overload matches only its own overload of the chain, and is linked to it.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4410}
+            @deprecated{Message := "Use F(:c).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 2.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:c):logic = true
+# T37a: Compat constraint: the pair of T21 next to an unrelated overload F(:c) that is available from 4500. F(:c) is version-disjoint
+# from the discontinued F(:b), but their parameter types do not overlap, so they are not a chain. The published F(:b) links F(:b).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(X:c):int = 3
+# T37b: T37a with the replacement published: the published F(:a) links F(:a).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class {}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(X:c):int = 3
+# T37c: The pair of T21 next to an unrelated overload F(:d) that is discontinued at 4500 with no replacement. The published F(:b) links F(:b).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            d<public> := class {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            d<public> := class {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+            @deprecated{Message := "F(:d) is discontinued.", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:d):int = 4
+# T37d: T37c with F(:d) discontinued at 4420: F(:d) is version-disjoint from the replacement F(:a), but their parameter types do
+# not overlap, so they are not a chain. Both published overloads link their own source overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            d<public> := class {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            d<public> := class {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+            @deprecated{Message := "F(:d) is discontinued.", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:d):int = 4
+# T38: Compat constraint: the published function is available from 4415, the discontinued overload only up to 4410 and the
+# replacement only from 4420. No overload of the pair serves packages at 4415, so the published definition is missing.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @available{MinUploadedAtFNVersion := 4415}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4410}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+# T39: Compat constraint: the published replacement is available from 4420, and the source replacement is now discontinued at 4500.
+# Packages from 4420 call the replacement, so the published F(:a) links it; its later cutoff is an ordinary deprecation.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "F(:a) is discontinued.", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:a):int = 2
+# T39b: T39 with the published function matching both overloads: packages from 4420 call the replacement, which is linked.
+# The discontinued overload is <internal>, so linking it would report an accessibility error.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:a):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "F(:b) is discontinued.", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:b):int = 2
+# T40: The MakeNavigationTarget overload set: the (:test_agent) overload is discontinued at 4500 and replaced by a (:test_entity)
+# wrapper from 4500, next to two unrelated position overloads and an <epic_internal> (:test_seat) overload available from 4400.
+# The overloads published before the change each link their own source overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_vec_legacy<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_seat<public> := class {}
+            test_navigation_target<public> := class {}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec_legacy):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4400}
+            MakeNavigationTarget<epic_internal>(Seat:test_seat):test_navigation_target = test_navigation_target{}
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_vec_legacy<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_seat<public> := class {}
+            test_navigation_target<public> := class {}
+            @deprecated{Message := "Use MakeNavigationTarget(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_entity):test_navigation_target = MakeEntityNavigationTarget(Target)
+            MakeEntityNavigationTarget<internal>(Target:test_entity):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec_legacy):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4400}
+            MakeNavigationTarget<epic_internal>(Seat:test_seat):test_navigation_target = test_navigation_target{}
+# T40b: The overload set of T40 published again: every published overload links its own source overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_vec_legacy<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_seat<public> := class {}
+            test_navigation_target<public> := class {}
+            @deprecated{Message := "Use MakeNavigationTarget(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_entity):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec_legacy):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4400}
+            MakeNavigationTarget<epic_internal>(Seat:test_seat):test_navigation_target = test_navigation_target{}
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_vec_legacy<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_seat<public> := class {}
+            test_navigation_target<public> := class {}
+            @deprecated{Message := "Use MakeNavigationTarget(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_entity):test_navigation_target = MakeEntityNavigationTarget(Target)
+            MakeEntityNavigationTarget<internal>(Target:test_entity):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec_legacy):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4400}
+            MakeNavigationTarget<epic_internal>(Seat:test_seat):test_navigation_target = test_navigation_target{}
+# T40c: The source overload set of T40 with a subclass test_player of test_agent. A user package at 4500 calls MakeNavigationTarget
+# with a test_player: the (:test_agent) overload is discontinued at 4500 and yields, so the (:test_entity) overload is picked. Had the
+# call picked the (:test_agent) overload, its discontinued use would be reported.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_player<public> := class<unique>(test_agent):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_vec_legacy<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_seat<public> := class {}
+            test_navigation_target<public> := class {}
+            @deprecated{Message := "Use MakeNavigationTarget(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_entity):test_navigation_target = MakeEntityNavigationTarget(Target)
+            MakeEntityNavigationTarget<internal>(Target:test_entity):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec_legacy):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4400}
+            MakeNavigationTarget<epic_internal>(Seat:test_seat):test_navigation_target = test_navigation_target{}
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G(Player:test_player):test_navigation_target = MakeNavigationTarget(Player)
+# T40d: T40c with a distinguishing return type: the (:test_entity) overload returns a test_entity_navigation_target, which the
+# (:test_agent) overload does not, so G compiles only if the call picks the (:test_entity) overload.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            test_tags<public> := interface:
+                Ping<public>():void = {}
+            test_entity<public> := class<unique>(test_tags):
+                Name<public>:int = 0
+            test_agent<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} test_entity):
+            test_player<public> := class<unique>(test_agent):
+            test_vec<public> := struct<concrete>:
+                X<public>:float = 0.0
+            test_navigation_target<public> := class {}
+            test_entity_navigation_target<public> := class(test_navigation_target) {}
+            @deprecated{Message := "Use MakeNavigationTarget(:test_entity).", DiscontinuedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_agent):test_navigation_target = test_navigation_target{}
+            @available{MinUploadedAtFNVersion := 4500}
+            MakeNavigationTarget<public>(Target:test_entity):test_entity_navigation_target = test_entity_navigation_target{}
+            MakeNavigationTarget<public>(Position:test_vec):test_navigation_target = test_navigation_target{}
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G(Player:test_player):test_entity_navigation_target = MakeNavigationTarget(Player)
+# T41: Compat constraint: the source raised the @available version of the published F(:int) to 3000, next to an unrelated F(:string)
+# discontinued at 2000. The two are version-disjoint, but their parameter types do not overlap, so F(:string) is no partner that
+# callers of the published function reach, and F(:int) is linked as for any other single candidate.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            F<public>(X:int):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            @available{MinUploadedAtFNVersion := 3000}
+            F<public>(X:int):int = 1
+            @deprecated{Message := "F(:string) is discontinued.", DiscontinuedAtFNVersion := 2000}
+            F<public>(X:string):int = 2
+# T42: The chain F(:t) (to 4500), F(:u) (4500 to 4600), F(:k) (4600 to 4700), F(:l) (from 4700). A package at 4800 sees only F(:l), so F(l{}) is a string.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():string = F(l{})
+# T42b: T42 with a wrong return type: proves that F(l{}) did not pick F(:k) (logic).
+assert_semantic_error(3510):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():logic = F(l{})
+# T42c: A package at 4650 sees only F(:k) (logic), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4650, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():logic = F(l{})
+# T42d: A package at 4550 sees only F(:u) (float), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4550, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(l{})
+# T42e: A package at 4400 sees only F(:t) (int), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4400, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(l{})
+# T43: An Epic-internal package at 4400 sees all four overloads of T42; the ones not yet available yield, and F(l{}) is int, with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4400, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():int = F(l{})
+# T43b: An Epic-internal package at 4500 sees all four overloads of T42; the ones not yet available yield, and F(l{}) is float, with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4500, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():float = F(l{})
+# T43c: An Epic-internal package at 4550 sees all four overloads of T42; the ones not yet available yield, and F(l{}) is float, with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4550, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():float = F(l{})
+# T43d: An Epic-internal package at 4600 sees all four overloads of T42; the ones not yet available yield, and F(l{}) is logic, with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4600, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():logic = F(l{})
+# T43e: A native chain F(:int) (to 4500), F(:comparable) (4500 to 4600), F(:any) (from 4600) used from an Epic-internal package at 4550 in a module-scope initializer: F(1) is float (F(:comparable)), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800, ?AllowNative:=true):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:comparable).", DiscontinuedAtFNVersion := 4500}
+            F<public><native>(X:int)<converges>:int
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:any).", DiscontinuedAtFNVersion := 4600}
+            F<public><native>(X:comparable)<converges>:float
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public><native>(X:any)<converges>:logic
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4550, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            V<epic_internal>:float = F(1)
+# T44: A reference to F that is not a call, in a package at 4800: the three older overloads are not available, so F names F(:l) alone.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():void =
+                H:type{_(:l):string} = F
+# T44b: T44 with the result type of F(:k): proves that F did not name F(:k) (logic).
+assert_semantic_error(3509):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():void =
+                H:type{_(:l):logic} = F
+# T45: A chain where F(:t) is discontinued at 4600 but F(:u) is available from 4500: the ranges overlap and the parameter types overlap, so the overloads conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    t<public> := class {}
+    u<public> := class(t) {}
+    k<public> := class(u) {}
+    l<public> := class(k) {}
+    @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4600}
+    F<public>(X:t):int = 1
+    @available{MinUploadedAtFNVersion := 4500}
+    @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+    F<public>(X:u):float = 2.0
+    @available{MinUploadedAtFNVersion := 4600}
+    F<public>(X:k):logic = true
+# T46: A chain whose parameter types do not overlap: a package at 4800 calls the newest overload.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:string).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:int):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:float).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:string):string = "s"
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:logic).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:float):float = 1.0
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:logic):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():logic = F(true)
+# T46b: T46: a call that only a discontinued overload accepts still gets the discontinued-use error.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:string).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:int):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:float).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:string):string = "s"
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:logic).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:float):float = 1.0
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:logic):logic = true
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(1)
+# T47: Telemetry: the call picks the replacement F(:l), which is not deprecated: no telemetry.
+assert_valid(?CurrentFNVersion:=4800, ?ExpectUseOfDeprecatedDefinition:=false, ?ExpectUseOfDiscontinuedDefinition:=false):
+    vpackage(P0, /Verse.org/A, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(P1, /Verse.org/B, ?Scope:=InternalUser, ?UploadedAtFNVersion:=4800, ?Dependencies:=(P0)):
+        snippet:
+            using { /Verse.org/A }
+            @deprecated{Message := "Caller is deprecated so its uses do not warn."}
+            G():string =
+                F(l{})
+# T47b: Telemetry: a package at 4400 picks F(:t), discontinued at 4500, with the current version at 4800: discontinued flag.
+assert_valid(?CurrentFNVersion:=4800, ?ExpectUseOfDeprecatedDefinition:=false, ?ExpectUseOfDiscontinuedDefinition:=true):
+    vpackage(P0, /Verse.org/A, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(P1, /Verse.org/B, ?Scope:=InternalUser, ?UploadedAtFNVersion:=4400, ?Dependencies:=(P0)):
+        snippet:
+            using { /Verse.org/A }
+            @deprecated{Message := "Caller is deprecated so its uses do not warn."}
+            G():int =
+                F(l{})
+# T47c: Telemetry: a package at 4550 picks the middle overload F(:u), discontinued at 4600, with the current version at 4650: discontinued flag.
+assert_valid(?CurrentFNVersion:=4650, ?ExpectUseOfDeprecatedDefinition:=false, ?ExpectUseOfDiscontinuedDefinition:=true):
+    vpackage(P0, /Verse.org/A, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(P1, /Verse.org/B, ?Scope:=InternalUser, ?UploadedAtFNVersion:=4550, ?Dependencies:=(P0)):
+        snippet:
+            using { /Verse.org/A }
+            @deprecated{Message := "Caller is deprecated so its uses do not warn."}
+            G():float =
+                F(l{})
+# T47d: Telemetry: the same pick with the current version at 4550, below the cutoff: deprecated flag only.
+assert_valid(?CurrentFNVersion:=4550, ?ExpectUseOfDeprecatedDefinition:=true, ?ExpectUseOfDiscontinuedDefinition:=false):
+    vpackage(P0, /Verse.org/A, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(P1, /Verse.org/B, ?Scope:=InternalUser, ?UploadedAtFNVersion:=4550, ?Dependencies:=(P0)):
+        snippet:
+            using { /Verse.org/A }
+            @deprecated{Message := "Caller is deprecated so its uses do not warn."}
+            G():float =
+                F(l{})
+# T48: F(:int) discontinued at 4420 next to F(:string) available from 4420. Their parameter types do not overlap, so they are a plain overload set. A reference that is not a call names both overloads: 3502 (an overloaded function can only be called, see Bugs/SOL-6109-OverloadedFunctionNotUsed.versetest).
+assert_semantic_error(3502):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:string).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:int):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:string):string = "s"
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=9999, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():void =
+                H:type{_(:int):int} = F
+# T49: Compat constraint: the chain of T46 (unrelated parameter types) published again unchanged.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:string).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:int):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:float).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:string):string = "s"
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:logic).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:float):float = 1.0
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:logic):logic = true
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            @deprecated{Message := "Use F(:string).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:int):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:float).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:string):string = "s"
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:logic).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:float):float = 1.0
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:logic):logic = true
+# T50: Compat constraint: the four-member chain of T42 published again unchanged. Each published overload is linked to its own overload of the chain, as in T33 and T34 for three members.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+# T50b: Compat constraint: a member F(:l) is added at 4700 to the published chain F(:t), F(:u), F(:k); F(:k) is discontinued at 4700. The published overloads are unchanged, and each is linked to its own overload of the chain.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:k):logic = true
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            k<public> := class(u) {}
+            l<public> := class(k) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Use F(:k).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:l).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:k):logic = true
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:l):string = "l"
+# T51: A pair whose replacement F(:u) is discontinued too: a package at 4700, above both cutoffs, calls F(:u). F(:t), discontinued
+# first, gives way to F(:u), and the call gets the discontinued-use error. The float result shows that F(:u) is picked.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Removed.", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4700, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():float = F(u{})
+# T51b: T51 with an epic_internal caller.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Removed.", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4700, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():float = F(u{})
+# T51c: T51 with a reference that is not a call: F(:t) gives way to F(:u), so the reference names F(:u) only.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            t<public> := class {}
+            u<public> := class(t) {}
+            @deprecated{Message := "Use F(:u).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            @deprecated{Message := "Removed.", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:u):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=4700, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():void =
+                H:type{_(:u):float} = F
+# T52: Compat constraint: a chain with a gap, F(:b) discontinued at 4500 and F(:a) available from 4600. The published F(:b) has no
+# @available, so the packages at its earliest version call F(:b), and it is linked to F(:b).
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:a):int = 2
+# T52b: The chain of T52 with the published F(:b) available from 4550, inside the gap: no overload is available to the packages at
+# that version, so the published definition is missing.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @available{MinUploadedAtFNVersion := 4550}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:a):int = 2
+# T53: Compat constraint: the published F(:b) is public, and the overload of the pair it is linked to is internal: reduced
+# accessibility is reported, as for a single definition.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+# T54: The parameter classes are related only from 3800 (@available on the super type). The defining package is at 3700, where
+# agent_t and entity_t are distinct, and the caller is at 4600, where agent_t <: entity_t. For the caller both overloads accept the
+# argument, F(:agent_t) is discontinued and gives way to F(:entity_t): the float result shows that F(:entity_t) is picked.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=3700):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique>:
+                Name<public>:int = 0
+            agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} entity_t):
+            @deprecated{Message := "Use F(:entity_t).", DiscontinuedAtFNVersion := 4500}
+            F<public>(A:agent_t):int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(E:entity_t):float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4600, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G(A:agent_t):float = F(A)
+# T54b: The reverse: the defining package is at the latest version, where agent_t <: entity_t, and the caller is at 3700, where the
+# classes are distinct. For the caller the overloads are a plain overload set, so a reference that is not a call names both: 3502.
+assert_semantic_error(3502):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique>:
+                Name<public>:int = 0
+            agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} entity_t):
+            @deprecated{Message := "Use F(:entity_t).", DiscontinuedAtFNVersion := 3600}
+            F<public>(A:agent_t):int = 1
+            @available{MinUploadedAtFNVersion := 3600}
+            F<public>(E:entity_t):float = 2.0
+    vpackage(Internal, /Verse.org/VDOInternal, ?Scope:=InternalAPI, ?UploadedAtFNVersion:=3700, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G<epic_internal>():void =
+                H:type{_(:agent_t):int} = F
+# T54c: The classes of T54 with overlapping version ranges: F(:agent_t) is discontinued at 4600 but F(:entity_t) is available from
+# 4500. The defining package is at the default version, where agent_t <: entity_t, so the parameter types overlap and the overloads conflict (as T3, T45).
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    entity_t<public> := class<unique>:
+        Name<public>:int = 0
+    agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} entity_t):
+    @deprecated{Message := "Use F(:entity_t).", DiscontinuedAtFNVersion := 4600}
+    F<public>(A:agent_t):int = 1
+    @available{MinUploadedAtFNVersion := 4500}
+    F<public>(E:entity_t):float = 2.0
+# T54d: Version-disjoint extension methods on the classes of T54: (:agent_t).F is discontinued at 4500 and (:entity_t).F is
+# available from 4500. A user package at 4600 calls F on an agent_t: the float result shows that (:entity_t).F is picked.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique>:
+                Name<public>:int = 0
+            agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} entity_t):
+            @deprecated{Message := "Use (:entity_t).F.", DiscontinuedAtFNVersion := 4500}
+            (X:agent_t).F<public>():int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            (X:entity_t).F<public>():float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4600, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G(A:agent_t):float = A.F()
+# T54e: T54d with a user package at 4400: it sees only (:agent_t).F (int), with the deprecation warning.
+assert_semantic_error(2009):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4800):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique>:
+                Name<public>:int = 0
+            agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=3800} entity_t):
+            @deprecated{Message := "Use (:entity_t).F.", DiscontinuedAtFNVersion := 4500}
+            (X:agent_t).F<public>():int = 1
+            @available{MinUploadedAtFNVersion := 4500}
+            (X:entity_t).F<public>():float = 2.0
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4400, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G(A:agent_t):int = A.F()
+# T55: Two classes with one name, one discontinued at 4420 and one available from 4420: only functions can replace each other under one name.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new c.", DiscontinuedAtFNVersion := 4420}
+    c<public> := class {}
+    @available{MinUploadedAtFNVersion := 4420}
+    c<public> := class { X<public>:int = 0 }
+# T55b: T55 for structs.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new s.", DiscontinuedAtFNVersion := 4420}
+    s<public> := struct {}
+    @available{MinUploadedAtFNVersion := 4420}
+    s<public> := struct { X<public>:int = 0 }
+# T55c: T55 for interfaces.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new i.", DiscontinuedAtFNVersion := 4420}
+    i<public> := interface {}
+    @available{MinUploadedAtFNVersion := 4420}
+    i<public> := interface {}
+# T55d: T55 for enums.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new e.", DiscontinuedAtFNVersion := 4420}
+    e<public> := enum { A }
+    @available{MinUploadedAtFNVersion := 4420}
+    e<public> := enum { A, B }
+# T55e: T55 for enumerators.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    e<public> := enum:
+        @deprecated{Message := "Use the new A.", DiscontinuedAtFNVersion := 4420}
+        A
+        @available{MinUploadedAtFNVersion := 4420}
+        A
+# T55f: T55 for module data.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new D.", DiscontinuedAtFNVersion := 4420}
+    D<public>:int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    D<public>:float = 2.0
+# T55g: T55 for class data members.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    k<public> := class:
+        @deprecated{Message := "Use the new D.", DiscontinuedAtFNVersion := 4420}
+        D<public>:int = 1
+        @available{MinUploadedAtFNVersion := 4420}
+        D<public>:float = 2.0
+# T55h: T55 for class var members.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    k<public> := class:
+        @deprecated{Message := "Use the new D.", DiscontinuedAtFNVersion := 4420}
+        var D<public>:int = 1
+        @available{MinUploadedAtFNVersion := 4420}
+        var D<public>:float = 2.0
+# T55i: T55 for type aliases.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new t.", DiscontinuedAtFNVersion := 4420}
+    t<public> := int
+    @available{MinUploadedAtFNVersion := 4420}
+    t<public> := float
+# T55j: T55 for module aliases. A module alias takes no attributes (3596), and the boundary is reported too.
+assert_semantic_error(3596, 3596, 3710):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            M0<public> := module {}
+            M1<public> := module {}
+            @deprecated{Message := "Use the new N.", DiscontinuedAtFNVersion := 4420}
+            N<public> := import(/Verse.org/VDO/M0)
+            @available{MinUploadedAtFNVersion := 4420}
+            N<public> := import(/Verse.org/VDO/M1)
+# T56: T55 with the cutoff 4500 above the gate 4420: the version ranges overlap, so the classes conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new c.", DiscontinuedAtFNVersion := 4500}
+    c<public> := class {}
+    @available{MinUploadedAtFNVersion := 4420}
+    c<public> := class { X<public>:int = 0 }
+# T56b: T55 with the new class without @available: the classes conflict.
+assert_semantic_error(3532):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new c.", DiscontinuedAtFNVersion := 4420}
+    c<public> := class {}
+    c<public> := class { X<public>:int = 0 }
+# T57: A discontinued function and an @available class with the same name.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the class c.", DiscontinuedAtFNVersion := 4420}
+    c<public>(X:int):int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    c<public> := class {}
+# T58: Two parts of one module, one discontinued and one @available: module parts must share one version.
+assert_semantic_error(3552, 3552):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use the new part of m.", DiscontinuedAtFNVersion := 4420}
+    m<public> := module:
+        X<public>:int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    m<public> := module:
+        Y<public>:int = 2
+# T74: Compat constraint: the published F(:agent_t):int is usable from 4600, and the published agent_t has no super class. The
+# source adds entity_t as a super class of agent_t from 4600, discontinues F(:agent_t) at 4600 and adds F(:entity_t):float from
+# 4600. Packages at 4600 call F(:entity_t), which does not have the published type. The source package is at 4400, where agent_t
+# is not yet a subtype of entity_t: the overlap of the parameter types is read at 4600, where the published definition is used.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique> {}
+            agent_t<public> := class<unique> {}
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:agent_t):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            entity_t<public> := class<unique> {}
+            agent_t<public> := class<unique>(@available{MinUploadedAtFNVersion:=4600} entity_t) {}
+            @deprecated{Message := "Use F(:entity_t).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:agent_t):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:entity_t):float = 2.0
+# T75: Parametric classes are not version-disjoint functions: code generation names the class that a parametric type function
+# defines by its path and name, so p(:type) and p(:subtype(comparable)) would collide. As for other definitions of one scope
+# whose version ranges do not overlap (T55), the boundary is reported.
+assert_semantic_error(3710):
+    using { /Verse.org/Native }
+    @deprecated{Message := "Use p(:subtype(comparable)).", DiscontinuedAtFNVersion := 4420}
+    p<public>(t:type) := class:
+        X<public>:int = 1
+    @available{MinUploadedAtFNVersion := 4420}
+    p<public>(u:subtype(comparable)) := class:
+        Y<public>:int = 2
+# T76: Without a publication, a discontinued public function may be replaced by an <internal> overload: no published contract
+# exists yet, and the compat constraint check reports the narrower replacement once the function is published.
+assert_valid:
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+# T76b: T76 with a user package at the cutoff: the call to the discontinued F(:b) is reported, though the user package cannot
+# reach the <internal> replacement.
+assert_semantic_error(3695):
+    vpackage(Epic, /Verse.org/VDO, ?Scope:=PublicAPI, ?UploadedAtFNVersion:=4420):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+    vpackage(User, /UserPkg, ?Scope:=PublicUser, ?UploadedAtFNVersion:=4420, ?Dependencies:=(Epic)):
+        snippet:
+            using { /Verse.org/VDO }
+            G():int = F(b{})

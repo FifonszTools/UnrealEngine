@@ -297,6 +297,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3707, Error,   ErrSemantic_PersistableClassFieldNameCollision, "") \
     v(3708, Error,   ErrSemantic_PersistableClassSuperclassInOtherPackage, "") \
     v(3709, Error,   ErrSemantic_PersistableClassSubclassMustBePersistable, "") \
+    v(3710, Error,   ErrSemantic_VersionDisjointCoexistenceUnsupported, "") \
     /* Assembler errors */ \
     v(9000, Error,   ErrAssembler_Internal,                         "Assembler encountered an internal error") \
     v(9001, Error,   ErrAssembler_Unsupported,                      "Assembler cannot generate code because target architecture does not allow it") \

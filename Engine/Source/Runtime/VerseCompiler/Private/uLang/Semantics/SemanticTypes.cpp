@@ -1852,11 +1852,6 @@ namespace {
             }
             else
             {
-                if (!VerseFN::UploadedAtFNVersion::AgentInheritsFromEntity(UploadedAtFnVersion) && SemanticTypeUtils::IsAgentTypeExclusive(Class1._Generalized))
-                {
-                    return false;
-                }
-
                 if (const CClass* Superclass = Class1.GetAvailableSuperclass(UploadedAtFnVersion))
                 {
                     return uLang::Invoke(
@@ -5666,13 +5661,6 @@ bool SemanticTypeUtils::IsEntitlementType(const CTypeBase* Type, uint32_t Upload
 bool SemanticTypeUtils::IsConcreteEntitlement(const CClass& Class, uint32_t UploadedAtFnVersion)
 {
     return Class.IsMarkedConcrete() && IsEntitlementType(&Class, UploadedAtFnVersion);
-}
-
-bool SemanticTypeUtils::IsAgentTypeExclusive(const CTypeBase* Type)
-{
-    const CClass* TypeAsClass = Type ? Type->GetNormalType().AsNullable<CClass>() : nullptr;
-    const CClass* TypeAsPositiveClass = TypeAsClass ? &AsPositiveClass(*TypeAsClass) : nullptr;
-    return TypeAsPositiveClass && (TypeAsPositiveClass == Type->GetNormalType().GetProgram()._agent_class.Get());
 }
 
 SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableType(const uLang::CTypeBase* Type, const CAstPackage* ContextPackage)

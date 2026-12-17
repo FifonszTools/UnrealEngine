@@ -2843,3 +2843,557 @@ assert_semantic_error(3643):
                 A<public>:int = 0
                 B<public>:int = 0
             derived<public> := class<persistable>(base) {}
+
+# A published function can be discontinued and replaced by a version-disjoint overload with an overlapping parameter type.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):float = 2.0
+
+# The same with equal return types, so that both source overloads are subtypes of the published function.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+
+# The ambiguity is still reported when the other source overload is not a version-disjoint partner (cutoff above the @available version).
+assert_semantic_error(3644, 3532):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+
+# A chain of three overloads in which no two are version-disjoint (each cutoff is above the next @available version): the overloads conflict and the published function is ambiguous.
+assert_semantic_error(3644, 3532, 3532, 3532):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            F<public>(X:c):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:c):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4500}
+            F<public>(X:a):int = 3
+
+# The discontinued overload no longer has the published type, so packages below the cutoff lose the published signature.
+# The replacement is a subtype of the published function but only serves packages at or above its @available version.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):float = 1.0
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+
+# A source overload that is only a subtype of the published function is still valid next to an unrelated overload.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:a):int = 2
+            F<public>(X:int):int = 3
+
+# The replacement of a discontinued published function must be as accessible as the published function: <internal> is not.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+
+# A replacement whose parameter type overlaps only from a later version (gated super type) is still checked for accessibility.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4500} a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+
+# A replacement that is discontinued before a gated super type makes the parameter types overlap is never called in place of
+# the published function, so its accessibility is not checked.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4500} a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Gone.", DiscontinuedAtFNVersion := 4450}
+            F<internal>(X:a):int = 2
+
+# A replacement that is discontinued after a gated super type makes the parameter types overlap is still checked for
+# accessibility.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4500} a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Gone.", DiscontinuedAtFNVersion := 4600}
+            F<internal>(X:a):int = 2
+
+# A replacement that is discontinued at its own @available version can never be called, so its accessibility is not checked.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Gone.", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+
+# The same holds for a replacement that is discontinued below its own @available version.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Gone.", DiscontinuedAtFNVersion := 4400}
+            F<internal>(X:a):int = 2
+
+# A replacement that is discontinued one version above its @available version can be called at that version, so it is still checked.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            @deprecated{Message := "Gone.", DiscontinuedAtFNVersion := 4421}
+            F<internal>(X:a):int = 2
+
+# A discontinued overload less accessible than the published function is reported, even with a public replacement.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<internal>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+
+# An <epic_internal> replacement of a discontinued public published function is less accessible than the published function.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<epic_internal>(X:a):int = 2
+
+# An <epic_internal> discontinued overload of a public published function is reported, even with a public replacement.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<epic_internal>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:a):int = 2
+
+# A <protected> discontinued method of a public published method is reported, even with a public replacement.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class<unique>:
+                M<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class<unique>:
+                @deprecated{Message := "Use M(:a).", DiscontinuedAtFNVersion := 4420}
+                M<protected>(X:b):int = 1
+                @available{MinUploadedAtFNVersion := 4420}
+                M<public>(X:a):int = 2
+
+# A <protected> replacement of a discontinued public published method is less accessible than the published method.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class<unique>:
+                M<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class<unique>:
+                @deprecated{Message := "Use M(:a).", DiscontinuedAtFNVersion := 4420}
+                M<public>(X:b):int = 1
+                @available{MinUploadedAtFNVersion := 4420}
+                M<protected>(X:a):int = 2
+
+# The last member of a chain of replacements of a published function must be as accessible as the published function.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            F<public>(X:c):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            c<public> := class(b) {}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:c):int = 1
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4500}
+            @available{MinUploadedAtFNVersion := 4420}
+            F<public>(X:b):int = 2
+            @available{MinUploadedAtFNVersion := 4500}
+            F<internal>(X:a):int = 3
+
+# A narrower version-disjoint overload whose parameter type does not overlap the discontinued one is not its replacement.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:int).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:int):int = 2
+
+# The replacement is compared with the published accessibility, not with the discontinued overload: <epic_internal> is enough.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<epic_internal>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<epic_internal>(X:a):int = 2
+
+# A published function linked to an <internal> replacement. The 3646 comes from the access check of the linked definition,
+# not from the replacement check, and the 3643 from the single-candidate path: packages at the earliest version of the
+# published function have no overload of the published type.
+assert_semantic_error(3643, 3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:a):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4420}
+            F<internal>(X:a):int = 2
+
+# The replacement of a discontinued published function may live in a nested module, and must then be as accessible too.
+assert_semantic_error(3646):
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser):
+        snippet:
+            a<public> := class {}
+            b<public> := class(a) {}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class(a) {}
+            @deprecated{Message := "Use Sub.F(:a).", DiscontinuedAtFNVersion := 4420}
+            F<public>(X:b):int = 1
+            Sub<public> := module:
+                @available{MinUploadedAtFNVersion := 4420}
+                F<internal>(X:a):int = 2
+
+# A source package below the @available version of the published function: the overload that its earliest users call matches it only through a super type gated above the package version, and is not missing.
+assert_valid:
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:a):int = 2
+
+# The same with a replacement of another return type: the published function is missing.
+assert_semantic_error(3643):
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:a):float = 2.0
+
+# The same with a less accessible replacement: it is not accepted, and its accessibility is reported.
+assert_semantic_error(3643, 3646):
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @deprecated{Message := "Use F(:a).", DiscontinuedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            F<internal>(X:a):int = 2
+
+# The overload that the earliest users call is less accessible than the published function, and the only candidate is available later: the published function is missing.
+assert_semantic_error(3643):
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4700}
+            F<public>(X:b):int = 1
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4700}
+            F<internal>(X:a):int = 2
+
+# An overridable method: the overload that the earliest users call takes a wider type, which is not the published type of a method that can be overridden.
+assert_semantic_error(3643):
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            k<public> := class:
+                @available{MinUploadedAtFNVersion := 4600}
+                M<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            k<public> := class:
+                @deprecated{Message := "Use M(:a).", DiscontinuedAtFNVersion := 4600}
+                M<public>(X:b):int = 1
+                @available{MinUploadedAtFNVersion := 4600}
+                M<public>(X:a):int = 2
+
+# A less accessible overload follows the overload that the earliest users call: the published function is missing.
+assert_semantic_error(3643):
+    vpackage(Dep,/Verse.org/VerseTests/Dep,?Scope:=InternalAPI):
+        snippet:
+            using { /Verse.org/Native }
+            a<public> := class {}
+            i<public> := interface {}
+            b<public> := class<unique>(@available{MinUploadedAtFNVersion := 4600} a, @available{MinUploadedAtFNVersion := 4600} i) {}
+    vpackage(P0,/Verse.org/VerseTests/Module,?Role:=GeneralCompatConstraint,?Scope:=InternalUser,?Dependencies:=(Dep)):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            F<public>(X:b):int = 1
+    vpackage(P1,/Verse.org/VerseTests/Module,?Role:=Source,?Scope:=InternalUser,?Dependencies:=(Dep),?UploadedAtFNVersion:=4400):
+        snippet:
+            using { /Verse.org/Native }
+            using { /Verse.org/VerseTests/Dep }
+            @available{MinUploadedAtFNVersion := 4600}
+            @deprecated{Message := "Use F(:i).", DiscontinuedAtFNVersion := 4700}
+            F<public>(X:a):int = 2
+            @available{MinUploadedAtFNVersion := 4700}
+            @deprecated{Message := "Use F(:b).", DiscontinuedAtFNVersion := 4800}
+            F<internal>(X:i):int = 3
+            @available{MinUploadedAtFNVersion := 4800}
+            F<public>(X:b):int = 1

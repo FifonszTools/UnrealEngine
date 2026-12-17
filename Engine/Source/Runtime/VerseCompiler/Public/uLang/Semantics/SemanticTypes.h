@@ -1612,9 +1612,6 @@ namespace SemanticTypeUtils
     // Returns whether the type is a localizable message type
     bool IsMessageType(const CTypeBase*, uint32_t UploadedAtFnVersion);
 
-    // Returns whether the type is agent
-    bool IsAgentTypeExclusive(const CTypeBase* Type);
-
     // Returns whether the type is a leaderboard type
     bool IsLeaderboardType(const CTypeBase*, uint32_t UploadedAtFnVersion);
 
