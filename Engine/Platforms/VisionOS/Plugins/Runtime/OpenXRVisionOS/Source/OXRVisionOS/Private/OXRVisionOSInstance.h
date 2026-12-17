@@ -19,7 +19,7 @@ enum class EOXRVisionOSControllerButton : int32;
 class FOXRVisionOSInstance
 {
 public:
-	static XrResult Create(TSharedPtr<FOXRVisionOSInstance, ESPMode::ThreadSafe>& OutInstance, const XrInstanceCreateInfo* createInfo, FOXRVisionOS* InModule);
+	static XrResult Create(TSharedPtr<FOXRVisionOSInstance>& OutInstance, const XrInstanceCreateInfo* createInfo, FOXRVisionOS* InModule);
 	FOXRVisionOSInstance(const XrInstanceCreateInfo* createInfo, FOXRVisionOS* Module);
 
 	~FOXRVisionOSInstance();
@@ -100,7 +100,7 @@ public:
 	template <typename T1>
 	void EnqueueEvent(T1& InEvent)
 	{
-		TSharedPtr<IEventDataHolder, ESPMode::ThreadSafe> DataHolderPtr(new FEventDataHolder<T1>(InEvent));
+		TSharedPtr<IEventDataHolder> DataHolderPtr(new FEventDataHolder<T1>(InEvent));
 		EventQueue.Enqueue(DataHolderPtr);
 	}
 
@@ -109,7 +109,7 @@ public:
 private:
 	bool bCreateFailed = false;
 	FOXRVisionOS* Module = nullptr;
-	static TSharedPtr<FOXRVisionOSSession, ESPMode::ThreadSafe> Session;
+	static TSharedPtr<FOXRVisionOSSession> Session;
 
 	void OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaTime);
 	FDelegateHandle OnWorldTickStartDelegateHandle;
@@ -168,7 +168,7 @@ private:
 		T1 Event;
 	};
 
-	TQueue<TSharedPtr<IEventDataHolder, ESPMode::ThreadSafe>, EQueueMode::Mpsc> EventQueue;
+	TQueue<TSharedPtr<IEventDataHolder>, EQueueMode::Mpsc> EventQueue;
 
 	XrPath StringToPath(const char* pathString);
 	XrPath StringToPath(const char* pathString, uint32 PathSize);
@@ -197,9 +197,9 @@ private:
 		}
 	};
 	TMap<const ANSICHAR*, XrPath, FDefaultSetAllocator, FStringToXrPathKeyFunc> StringToXrPathMap;
-	TArray<TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>> ActionSets;
+	TArray<TSharedPtr<FOXRVisionOSActionSet>> ActionSets;
 public:
-	TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe> GetActionSetSharedPtr(XrActionSet ActionSet);
+	TSharedPtr<FOXRVisionOSActionSet> GetActionSetSharedPtr(XrActionSet ActionSet);
 private:
 
 

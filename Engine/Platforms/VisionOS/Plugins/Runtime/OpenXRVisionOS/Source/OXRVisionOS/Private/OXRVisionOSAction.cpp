@@ -8,7 +8,7 @@
 #include "OXRVisionOSTracker.h"
 #include "HAL/PlatformMemory.h"
 
-XrResult FOXRVisionOSAction::Create(TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe>& OutAction, const XrActionCreateInfo* createInfo, FOXRVisionOSActionSet* ActionSet)
+XrResult FOXRVisionOSAction::Create(TSharedPtr<FOXRVisionOSAction>& OutAction, const XrActionCreateInfo* createInfo, FOXRVisionOSActionSet* ActionSet)
 {
 	if (createInfo == nullptr || ActionSet == nullptr)
 	{
@@ -20,7 +20,7 @@ XrResult FOXRVisionOSAction::Create(TSharedPtr<FOXRVisionOSAction, ESPMode::Thre
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	OutAction = MakeShared<FOXRVisionOSAction, ESPMode::ThreadSafe>(createInfo, ActionSet);
+	OutAction = MakeShared<FOXRVisionOSAction>(createInfo, ActionSet);
 	if (OutAction->bCreateFailed)
 	{
 		OutAction = nullptr;
@@ -173,7 +173,7 @@ XrResult FOXRVisionOSAction::GetActionStatePose(XrPath SubActionPath, XrActionSt
 	return XrResult::XR_SUCCESS;
 }
 
-void FOXRVisionOSAction::Sync(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe>& Tracker)
+void FOXRVisionOSAction::Sync(TSharedPtr<FOXRVisionOSController>& Controllers, TSharedPtr <FOXRVisionOSTracker>& Tracker)
 {
 	for (auto& Elem : SubactionPathBoundSourcesAndStates)
 	{
@@ -203,7 +203,7 @@ void FOXRVisionOSAction::Sync(TSharedPtr<FOXRVisionOSController, ESPMode::Thread
 	}
 }
 
-void FOXRVisionOSAction::SyncPathsBoolean(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateBoolean& OutActionState)
+void FOXRVisionOSAction::SyncPathsBoolean(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateBoolean& OutActionState)
 {
 	// OpenXR spec says boolean input sources are combined as: OR
 
@@ -264,7 +264,7 @@ void FOXRVisionOSAction::SyncPathsBoolean(TSharedPtr<FOXRVisionOSController, ESP
 	//}
 }
 
-void FOXRVisionOSAction::SyncPathsFloat(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateFloat& OutActionState)
+void FOXRVisionOSAction::SyncPathsFloat(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateFloat& OutActionState)
 {
 	// OpenXR spec says float input sources are combined as: largest absolute value
 
@@ -306,7 +306,7 @@ void FOXRVisionOSAction::SyncPathsFloat(TSharedPtr<FOXRVisionOSController, ESPMo
 	//}
 }
 
-void FOXRVisionOSAction::SyncPathsVector2f(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateVector2f& OutActionState)
+void FOXRVisionOSAction::SyncPathsVector2f(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateVector2f& OutActionState)
 {
 	// OpenXR spec says pose input sources are combined as: largest vector magnitude wins
 
@@ -352,7 +352,7 @@ void FOXRVisionOSAction::SyncPathsVector2f(TSharedPtr<FOXRVisionOSController, ES
 
 }
 
-void FOXRVisionOSAction::SyncPathsPose(TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe>& Tracker, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStatePose& OutActionState)
+void FOXRVisionOSAction::SyncPathsPose(TSharedPtr <FOXRVisionOSTracker>& Tracker, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStatePose& OutActionState)
 {
 	// OpenXR spec says pose input sources are combined as: always the same source
 

@@ -183,7 +183,7 @@ bool FWasmHttpRequest::SetContentAsStreamedFile(const FString& Filename)
 }
 
 
-bool FWasmHttpRequest::SetContentFromStream(TSharedRef<FArchive, ESPMode::ThreadSafe> Stream)
+bool FWasmHttpRequest::SetContentFromStream(TSharedRef<FArchive> Stream)
 {
 	UE_LOGF(LogHttp, Warning, "FWasmHttpRequest::SetContentFromStream is not implemented");
 	return false;

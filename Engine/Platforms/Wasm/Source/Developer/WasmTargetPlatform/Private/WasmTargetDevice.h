@@ -14,12 +14,12 @@ class ITargetPlatform;
 /**
  * Type definition for shared pointers to instances of FWasmTargetDevice.
  */
-typedef TSharedPtr<class FWasmTargetDevice, ESPMode::ThreadSafe> FWasmTargetDevicePtr;
+typedef TSharedPtr<class FWasmTargetDevice> FWasmTargetDevicePtr;
 
 /**
  * Type definition for shared references to instances of FWasmTargetDevice.
  */
-typedef TSharedRef<class FWasmTargetDevice, ESPMode::ThreadSafe> FWasmTargetDeviceRef;
+typedef TSharedRef<class FWasmTargetDevice> FWasmTargetDeviceRef;
 
 
 /**

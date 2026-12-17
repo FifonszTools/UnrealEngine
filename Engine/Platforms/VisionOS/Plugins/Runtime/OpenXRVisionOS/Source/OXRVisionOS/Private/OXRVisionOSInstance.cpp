@@ -23,7 +23,7 @@
 // Note: This is not a real registered vendorid, it is the khronos id + 1.
 #define OXRVISIONOS_VENDOR_ID 0x10001
 
-TSharedPtr<FOXRVisionOSSession, ESPMode::ThreadSafe> FOXRVisionOSInstance::Session;
+TSharedPtr<FOXRVisionOSSession> FOXRVisionOSInstance::Session;
 
 namespace OXRVisionOSInstanceHelpers
 {
@@ -34,7 +34,7 @@ namespace OXRVisionOSInstanceHelpers
 	constexpr uint32 DefaultMaxPerEyeSwapchainHeight = 512;
 }
 
-XrResult FOXRVisionOSInstance::Create(TSharedPtr<FOXRVisionOSInstance, ESPMode::ThreadSafe>& OutInstance, const XrInstanceCreateInfo* CreateInfo, FOXRVisionOS* InModule)
+XrResult FOXRVisionOSInstance::Create(TSharedPtr<FOXRVisionOSInstance>& OutInstance, const XrInstanceCreateInfo* CreateInfo, FOXRVisionOS* InModule)
 {
 	if (CreateInfo == nullptr || CreateInfo->type != XR_TYPE_INSTANCE_CREATE_INFO)
 	{
@@ -70,7 +70,7 @@ XrResult FOXRVisionOSInstance::Create(TSharedPtr<FOXRVisionOSInstance, ESPMode::
 		}
 	}
 
-	OutInstance = MakeShared<FOXRVisionOSInstance, ESPMode::ThreadSafe>(CreateInfo, InModule);
+	OutInstance = MakeShared<FOXRVisionOSInstance>(CreateInfo, InModule);
 	if (OutInstance->bCreateFailed)
 	{
 		OutInstance = nullptr;
@@ -521,7 +521,7 @@ XrResult FOXRVisionOSInstance::XrCreateActionSet(
 	const XrActionSetCreateInfo* CreateInfo,
 	XrActionSet* ActionSet)
 {
-	TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe> NewActionSet;
+	TSharedPtr<FOXRVisionOSActionSet> NewActionSet;
 	XrResult Ret = FOXRVisionOSActionSet::Create(NewActionSet, CreateInfo, this);
 	if (Ret == XrResult::XR_SUCCESS)
 	{
@@ -533,7 +533,7 @@ XrResult FOXRVisionOSInstance::XrCreateActionSet(
 
 XrResult FOXRVisionOSInstance::DestroyActionSet(class FOXRVisionOSActionSet* ActionSet)
 {
-	uint32 ArrayIndex = ActionSets.IndexOfByPredicate([ActionSet](const TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& Data) { return (Data.Get() == ActionSet); });
+	uint32 ArrayIndex = ActionSets.IndexOfByPredicate([ActionSet](const TSharedPtr<FOXRVisionOSActionSet>& Data) { return (Data.Get() == ActionSet); });
 
 	if (ArrayIndex == INDEX_NONE)
 	{
@@ -545,9 +545,9 @@ XrResult FOXRVisionOSInstance::DestroyActionSet(class FOXRVisionOSActionSet* Act
 	return XrResult::XR_SUCCESS;
 }
 
-TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe> FOXRVisionOSInstance::GetActionSetSharedPtr(XrActionSet ActionSet)
+TSharedPtr<FOXRVisionOSActionSet> FOXRVisionOSInstance::GetActionSetSharedPtr(XrActionSet ActionSet)
 {
-	for (TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& ActionSetPtr : ActionSets)
+	for (TSharedPtr<FOXRVisionOSActionSet>& ActionSetPtr : ActionSets)
 	{
 		if (reinterpret_cast<XrActionSet>(ActionSetPtr.Get()) == ActionSet)
 		{
@@ -745,7 +745,7 @@ XrResult FOXRVisionOSInstance::XrPollEvent(
 	XrEventDataBuffer* EventData)
 {
 	// Get the next event buffer
-	TSharedPtr<IEventDataHolder, ESPMode::ThreadSafe> EventHolder;
+	TSharedPtr<IEventDataHolder> EventHolder;
 	if (EventQueue.Dequeue(EventHolder) == false)
 	{
 		return XR_EVENT_UNAVAILABLE;

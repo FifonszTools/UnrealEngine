@@ -11,7 +11,7 @@
 //#include "../../../../../../../../Source/ThirdParty/OpenXR/include/openxr/openxr_platform.h"
 //#include <openxr/openxr_platform.h>
 
-XrResult FOXRVisionOSSpace::CreateActionSpace(TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& OutSpace, const XrActionSpaceCreateInfo* CreateInfo, FOXRVisionOSSession* Session)
+XrResult FOXRVisionOSSpace::CreateActionSpace(TSharedPtr<FOXRVisionOSSpace>& OutSpace, const XrActionSpaceCreateInfo* CreateInfo, FOXRVisionOSSession* Session)
 {
 	if (CreateInfo == nullptr || Session == nullptr)
 	{
@@ -34,7 +34,7 @@ XrResult FOXRVisionOSSpace::CreateActionSpace(TSharedPtr<FOXRVisionOSSpace, ESPM
 		return XR_ERROR_ACTION_TYPE_MISMATCH;
 	}
 
-	OutSpace = MakeShared<FOXRVisionOSSpace, ESPMode::ThreadSafe>(CreateInfo, Session);
+	OutSpace = MakeShared<FOXRVisionOSSpace>(CreateInfo, Session);
 	if (OutSpace->bCreateFailed)
 	{
 		OutSpace = nullptr;
@@ -54,7 +54,7 @@ FOXRVisionOSSpace::FOXRVisionOSSpace(const XrActionSpaceCreateInfo* CreateInfo, 
 	Pose = CreateInfo->poseInActionSpace;
 }
 
-XrResult FOXRVisionOSSpace::CreateReferenceSpace(TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& OutSpace, const XrReferenceSpaceCreateInfo* CreateInfo, FOXRVisionOSSession* Session)
+XrResult FOXRVisionOSSpace::CreateReferenceSpace(TSharedPtr<FOXRVisionOSSpace>& OutSpace, const XrReferenceSpaceCreateInfo* CreateInfo, FOXRVisionOSSession* Session)
 {
 	if (CreateInfo == nullptr || Session == nullptr)
 	{
@@ -66,7 +66,7 @@ XrResult FOXRVisionOSSpace::CreateReferenceSpace(TSharedPtr<FOXRVisionOSSpace, E
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	OutSpace = MakeShared<FOXRVisionOSSpace, ESPMode::ThreadSafe>(CreateInfo, Session);
+	OutSpace = MakeShared<FOXRVisionOSSpace>(CreateInfo, Session);
 	if (OutSpace->bCreateFailed)
 	{
 		OutSpace = nullptr;

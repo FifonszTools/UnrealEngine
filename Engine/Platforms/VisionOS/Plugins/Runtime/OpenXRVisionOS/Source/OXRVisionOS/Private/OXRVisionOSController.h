@@ -73,7 +73,7 @@ public:
 class FOXRVisionOSController
 {
 public:
-	static bool Create(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& OutController, FOXRVisionOSSession* InSession);
+	static bool Create(TSharedPtr<FOXRVisionOSController>& OutController, FOXRVisionOSSession* InSession);
 	FOXRVisionOSController(FOXRVisionOSSession* InSession);
 	~FOXRVisionOSController();
 

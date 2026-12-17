@@ -58,7 +58,7 @@ namespace OXRVisionOSSessionHelpers
 	constexpr uint32 MaxOXRVisionOSLayers = 1; //TODO for now I only want the one stereo layer, 
 }
 
-XrResult FOXRVisionOSSession::Create(TSharedPtr<FOXRVisionOSSession, ESPMode::ThreadSafe>& OutSession, const XrSessionCreateInfo* createInfo, FOXRVisionOSInstance* Instance)
+XrResult FOXRVisionOSSession::Create(TSharedPtr<FOXRVisionOSSession>& OutSession, const XrSessionCreateInfo* createInfo, FOXRVisionOSInstance* Instance)
 {
 	if (createInfo == nullptr || Instance == nullptr)
 	{
@@ -76,7 +76,7 @@ XrResult FOXRVisionOSSession::Create(TSharedPtr<FOXRVisionOSSession, ESPMode::Th
 		//TODO use the graphics binding?
 	}
 
-	OutSession = MakeShared<FOXRVisionOSSession, ESPMode::ThreadSafe>(createInfo, Instance);
+	OutSession = MakeShared<FOXRVisionOSSession>(createInfo, Instance);
 	if (OutSession->bCreateFailed)
 	{
 		OutSession = nullptr;
@@ -258,7 +258,7 @@ XrResult FOXRVisionOSSession::XrCreateReferenceSpace(
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe> NewSpace = nullptr;
+	TSharedPtr<FOXRVisionOSSpace> NewSpace = nullptr;
 	XrResult Ret = FOXRVisionOSSpace::CreateReferenceSpace(NewSpace, CreateInfo, this);
 	if (Ret == XrResult::XR_SUCCESS)
 	{
@@ -304,7 +304,7 @@ XrResult FOXRVisionOSSession::XrCreateActionSpace(
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe> NewSpace = nullptr;
+	TSharedPtr<FOXRVisionOSSpace> NewSpace = nullptr;
 	XrResult Ret = FOXRVisionOSSpace::CreateActionSpace(NewSpace, CreateInfo, this);
 	if (Ret == XrResult::XR_SUCCESS)
 	{
@@ -317,7 +317,7 @@ XrResult FOXRVisionOSSession::XrCreateActionSpace(
 const FOXRVisionOSSpace* FOXRVisionOSSession::ToFOXRVisionOSSpace(const XrSpace& Space)
 {
 	// Check that this is a space we know about.
-	uint32 ArrayIndex = Spaces.IndexOfByPredicate([Space](const TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& Data) { return (Data.Get() == (FOXRVisionOSSpace*)Space); });
+	uint32 ArrayIndex = Spaces.IndexOfByPredicate([Space](const TSharedPtr<FOXRVisionOSSpace>& Data) { return (Data.Get() == (FOXRVisionOSSpace*)Space); });
 	if (ArrayIndex == INDEX_NONE)
 	{
 		return nullptr;
@@ -328,7 +328,7 @@ const FOXRVisionOSSpace* FOXRVisionOSSession::ToFOXRVisionOSSpace(const XrSpace&
 
 XrResult FOXRVisionOSSession::DestroySpace(FOXRVisionOSSpace* Space)
 {
-	uint32 ArrayIndex = Spaces.IndexOfByPredicate([Space](const TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& Data) { return (Data.Get() == Space); });
+	uint32 ArrayIndex = Spaces.IndexOfByPredicate([Space](const TSharedPtr<FOXRVisionOSSpace>& Data) { return (Data.Get() == Space); });
 
 	if (ArrayIndex == INDEX_NONE)
 	{
@@ -384,7 +384,7 @@ XrResult FOXRVisionOSSession::XrCreateSwapchain(
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	TSharedPtr<FOXRVisionOSSwapchain, ESPMode::ThreadSafe> NewSwapchain = nullptr;
+	TSharedPtr<FOXRVisionOSSwapchain> NewSwapchain = nullptr;
 	XrResult Ret = FOXRVisionOSSwapchain::Create(NewSwapchain, CreateInfo, OXRVisionOSSessionHelpers::OXRVisionOSBackbufferLength, this);
 	if (Ret == XrResult::XR_SUCCESS)
 	{
@@ -397,7 +397,7 @@ XrResult FOXRVisionOSSession::XrCreateSwapchain(
 XrResult FOXRVisionOSSession::DestroySwapchain(
 	FOXRVisionOSSwapchain* Swapchain)
 {
-	uint32 ArrayIndex = Swapchains.IndexOfByPredicate([Swapchain](const TSharedPtr<FOXRVisionOSSwapchain, ESPMode::ThreadSafe>& Data) { return (Data.Get() == Swapchain); });
+	uint32 ArrayIndex = Swapchains.IndexOfByPredicate([Swapchain](const TSharedPtr<FOXRVisionOSSwapchain>& Data) { return (Data.Get() == Swapchain); });
 
 	if (ArrayIndex == INDEX_NONE)
 	{
@@ -429,7 +429,7 @@ XrResult FOXRVisionOSSession::XrAttachSessionActionSets(
 	{
 		XrActionSet ActionSet = AttachInfo->actionSets[i];
 		check(ActionSet != XR_NULL_HANDLE);
-		TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe> ActionSetPtr = Instance->GetActionSetSharedPtr(ActionSet);
+		TSharedPtr<FOXRVisionOSActionSet> ActionSetPtr = Instance->GetActionSetSharedPtr(ActionSet);
 		ActionSetPtr->Attach(this);
 		ActionSets.Add(ActionSetPtr); 
 	}
@@ -445,10 +445,10 @@ XrResult FOXRVisionOSSession::XrAttachSessionActionSets(
 			UE_LOGF(LogOXRVisionOS, Verbose, "XrAttachSessionActionSets found interaction profile %s and will bind inputs using it.", Instance->PathToString(IPB->InteractionProfilePath));
 			bBoundAnInteractionProfile = true;
 
-			for (TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& ActionSet : ActionSets)
+			for (TSharedPtr<FOXRVisionOSActionSet>& ActionSet : ActionSets)
 			{
 				// Each action may be bound to one or more source
-				for (TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe> ActionSP : ActionSet->GetActions())
+				for (TSharedPtr<FOXRVisionOSAction> ActionSP : ActionSet->GetActions())
 				{
 					FOXRVisionOSAction* Action = ActionSP.Get();
 					for (const FOXRVisionOSInstance::FInteractionProfileBinding::FBinding& Binding : IPB->Bindings)
@@ -575,7 +575,7 @@ XrResult FOXRVisionOSSession::XrSyncActions(
 	Tracker->SyncActions(PipelinedFrameState.FrameCounter, PipelinedFrameState.PredictedDisplayTime);
 
 	// Clear active from all action sets
-	for (TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& ActionSet : ActionSets)
+	for (TSharedPtr<FOXRVisionOSActionSet>& ActionSet : ActionSets)
 	{
 		ActionSet->ClearActive();
 	}
@@ -594,7 +594,7 @@ XrResult FOXRVisionOSSession::XrSyncActions(
 //UE_LOGF(LogOXRVisionOS, Log, "XrSyncActions PipelinedFrameState.PredictedDisplayTime %lld", PipelinedFrameState.PredictedDisplayTime);
 
 	// Go through the action sets updating state per hardware.
-//	for (TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& ActionSet : ActionSets)
+//	for (TSharedPtr<FOXRVisionOSActionSet>& ActionSet : ActionSets)
 //	{
 //		ActionSet->SyncActions(Controllers, Tracker);
 //	}

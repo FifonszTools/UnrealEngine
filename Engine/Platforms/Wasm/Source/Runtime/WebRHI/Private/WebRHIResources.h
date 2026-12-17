@@ -33,7 +33,7 @@ struct FWebFenceReads
 // One copy's read-back: holds a reference on Buffer until it lands
 struct FWebStagingRead
 {
-	TArray<TSharedRef<FWebFenceReads, ESPMode::ThreadSafe>> Fences;
+	TArray<TSharedRef<FWebFenceReads>> Fences;
 	WGPUBuffer Buffer = nullptr;
 	uint64 Generation = 0;
 	uint32 Lead = 0;
@@ -65,7 +65,7 @@ struct FWebGpuBuffer
 	uint64 BaseOffset = 0;
 	FWebPoolChunk* Chunk = nullptr;
 	EWebPoolClass PoolClass = EWebPoolClass::None;
-	TSharedPtr<FWebStagingShadow, ESPMode::ThreadSafe> Shadow;
+	TSharedPtr<FWebStagingShadow> Shadow;
 
 	// The size of Handle, which a pooled buffer shares
 	uint64 GetHandleSize() const;

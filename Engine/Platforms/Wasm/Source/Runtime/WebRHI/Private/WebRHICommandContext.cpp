@@ -592,7 +592,7 @@ void FWebRHICommandContext::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, 
 	{
 		RecordDeleteBuffer(Staging->Gpu);
 		Staging->Gpu = CreateGpuBuffer(Lead + InNumBytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, TEXT("WebRHIStagingBuffer"));
-		Staging->Gpu->Shadow = MakeShared<FWebStagingShadow, ESPMode::ThreadSafe>();
+		Staging->Gpu->Shadow = MakeShared<FWebStagingShadow>();
 		Staging->Gpu->Shadow->Data.SetNumUninitialized(Staging->Gpu->Size);
 		Staging->GpuSizeBytes = Staging->Gpu->Size;
 	}

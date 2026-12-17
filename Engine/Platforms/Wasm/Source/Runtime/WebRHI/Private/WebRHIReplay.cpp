@@ -304,7 +304,7 @@ namespace UE::WebRHI
 		uint64 CopyScratchSize = 0;
 		struct FStagingCopy
 		{
-			TSharedPtr<FWebStagingShadow, ESPMode::ThreadSafe> Shadow;
+			TSharedPtr<FWebStagingShadow> Shadow;
 			FWebStagingRead Read;
 		};
 		// Copies into staging buffers recorded in the open encoder: its submission starts their read-backs
@@ -547,7 +547,7 @@ namespace UE::WebRHI
 		return false;
 	}
 
-	static void ReadStagingAsync(const TSharedPtr<FWebStagingShadow, ESPMode::ThreadSafe>& Shadow, FWebStagingRead&& Read)
+	static void ReadStagingAsync(const TSharedPtr<FWebStagingShadow>& Shadow, FWebStagingRead&& Read)
 	{
 		if (Shadow->bIsMapping)
 		{
@@ -577,7 +577,7 @@ namespace UE::WebRHI
 			wgpuBufferRelease(Read.Buffer);
 			Shadow->bIsMapping = false;
 			--Shadow->NumPendingReads;
-			for (const TSharedRef<FWebFenceReads, ESPMode::ThreadSafe>& Fence : Read.Fences)
+			for (const TSharedRef<FWebFenceReads>& Fence : Read.Fences)
 			{
 				if (--Fence->Pending == 0)
 				{

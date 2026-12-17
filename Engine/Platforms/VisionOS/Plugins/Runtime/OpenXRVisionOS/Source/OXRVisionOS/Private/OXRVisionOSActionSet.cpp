@@ -6,7 +6,7 @@
 #include "OXRVisionOSAction.h"
 #include "OXRVisionOSController.h"
 
-XrResult FOXRVisionOSActionSet::Create(TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>& OutActionSet, const XrActionSetCreateInfo* createInfo, FOXRVisionOSInstance* Instance)
+XrResult FOXRVisionOSActionSet::Create(TSharedPtr<FOXRVisionOSActionSet>& OutActionSet, const XrActionSetCreateInfo* createInfo, FOXRVisionOSInstance* Instance)
 {
 	if (createInfo == nullptr || Instance == nullptr)
 	{
@@ -19,7 +19,7 @@ XrResult FOXRVisionOSActionSet::Create(TSharedPtr<FOXRVisionOSActionSet, ESPMode
 	}
 
 
-	OutActionSet = MakeShared<FOXRVisionOSActionSet, ESPMode::ThreadSafe>(createInfo, Instance);
+	OutActionSet = MakeShared<FOXRVisionOSActionSet>(createInfo, Instance);
 	if (OutActionSet->bCreateFailed)
 	{
 		OutActionSet = nullptr;
@@ -58,7 +58,7 @@ XrResult FOXRVisionOSActionSet::XrCreateAction(
 		return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
 	}
 
-	TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe> NewAction;
+	TSharedPtr<FOXRVisionOSAction> NewAction;
 	XrResult Ret = FOXRVisionOSAction::Create(NewAction, createInfo, this);
 	if (Ret == XrResult::XR_SUCCESS)
 	{
@@ -70,7 +70,7 @@ XrResult FOXRVisionOSActionSet::XrCreateAction(
 
 XrResult FOXRVisionOSActionSet::DestroyAction(FOXRVisionOSAction* Action)
 {
-	uint32 ArrayIndex = Actions.IndexOfByPredicate([Action](const TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe>& Data) { return (Data.Get() == Action); });
+	uint32 ArrayIndex = Actions.IndexOfByPredicate([Action](const TSharedPtr<FOXRVisionOSAction>& Data) { return (Data.Get() == Action); });
 
 	if (ArrayIndex == INDEX_NONE)
 	{
@@ -105,14 +105,14 @@ void FOXRVisionOSActionSet::SetActive(XrPath SubActionPath)
 	}
 }
 
-void FOXRVisionOSActionSet::SyncActions(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe>& Tracker)
+void FOXRVisionOSActionSet::SyncActions(TSharedPtr<FOXRVisionOSController>& Controllers, TSharedPtr <FOXRVisionOSTracker>& Tracker)
 {
 	if (bAllActive == false)
 	{
 		return;
 	}
 
-	for (TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe>& Action : Actions)
+	for (TSharedPtr<FOXRVisionOSAction>& Action : Actions)
 	{
 		// Update the state
 		Action->Sync(Controllers, Tracker);

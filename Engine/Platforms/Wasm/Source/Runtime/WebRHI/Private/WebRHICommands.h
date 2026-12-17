@@ -340,7 +340,7 @@ struct FWebGpuFence
 	// Bumped by Clear and by each write at top of pipe: only the latest write sets Serial
 	std::atomic<uint64> Generation = 0;
 	// Staging read-backs of copies recorded before the fence that have not landed yet: the fence signals only after them
-	TSharedRef<FWebFenceReads, ESPMode::ThreadSafe> Reads = MakeShared<FWebFenceReads, ESPMode::ThreadSafe>();
+	TSharedRef<FWebFenceReads> Reads = MakeShared<FWebFenceReads>();
 };
 
 struct FWebGpuQuery

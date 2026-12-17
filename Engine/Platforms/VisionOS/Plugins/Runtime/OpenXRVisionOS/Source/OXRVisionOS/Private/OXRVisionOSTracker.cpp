@@ -11,9 +11,9 @@ DECLARE_LOG_CATEGORY_CLASS(LogOXRVisionOSTracker, Log, All);
 #include "OXRVisionOSInstance.h"
 #include "OXRVisionOSSession.h"
 
-bool FOXRVisionOSTracker::Create(TSharedPtr<FOXRVisionOSTracker, ESPMode::ThreadSafe>& OutTracker, bool bEnableGaze)
+bool FOXRVisionOSTracker::Create(TSharedPtr<FOXRVisionOSTracker>& OutTracker, bool bEnableGaze)
 {
-	OutTracker = MakeShared<FOXRVisionOSTracker, ESPMode::ThreadSafe>(bEnableGaze);
+	OutTracker = MakeShared<FOXRVisionOSTracker>(bEnableGaze);
 	if (OutTracker->bCreateFailed)
 	{
 		OutTracker = nullptr;

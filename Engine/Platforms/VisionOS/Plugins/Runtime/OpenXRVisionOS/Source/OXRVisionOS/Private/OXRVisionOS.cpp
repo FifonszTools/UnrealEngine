@@ -19,7 +19,7 @@
 
 DEFINE_LOG_CATEGORY(LogOXRVisionOS);
 
-TSharedPtr<FOXRVisionOSInstance, ESPMode::ThreadSafe> FOXRVisionOS::Instance;
+TSharedPtr<FOXRVisionOSInstance> FOXRVisionOS::Instance;
 
 #define OXRVISIONOS_CHECK_MODULE_EARLY_RETURN(Module) \
 check(Module); \

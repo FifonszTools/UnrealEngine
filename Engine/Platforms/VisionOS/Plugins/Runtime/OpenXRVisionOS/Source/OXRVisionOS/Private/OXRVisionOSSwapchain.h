@@ -35,7 +35,7 @@ public:
 		EImageState ImageState = EImageState::Released;
 	};
 
-	static XrResult Create(TSharedPtr<FOXRVisionOSSwapchain, ESPMode::ThreadSafe>& OutSwapchain, const XrSwapchainCreateInfo* createInfo, uint32 SwapchainLength, FOXRVisionOSSession* Session);
+	static XrResult Create(TSharedPtr<FOXRVisionOSSwapchain>& OutSwapchain, const XrSwapchainCreateInfo* createInfo, uint32 SwapchainLength, FOXRVisionOSSession* Session);
 
 	FOXRVisionOSSwapchain(const XrSwapchainCreateInfo* createInfo, uint32 SwapchainLength, FOXRVisionOSSession* Session);
 	~FOXRVisionOSSwapchain();

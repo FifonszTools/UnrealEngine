@@ -131,6 +131,6 @@ private:
 		}
 	};	
 	TMap<const ANSICHAR*, int32_t, FDefaultSetAllocator, FStringToVersionKeyFunc> SupportedExtensions;
-	static TSharedPtr<FOXRVisionOSInstance, ESPMode::ThreadSafe> Instance;
+	static TSharedPtr<FOXRVisionOSInstance> Instance;
 	FOpenXRRenderBridge* RenderBridge = nullptr;
 };

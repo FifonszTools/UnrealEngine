@@ -31,7 +31,7 @@ FOXRVisionOSSwapchain::FSwapchainImage::FSwapchainImage(FTextureRHIRef InImage, 
 
 FOXRVisionOSSwapchain::FSwapchainImage::~FSwapchainImage() = default;
 
-XrResult FOXRVisionOSSwapchain::Create(TSharedPtr<FOXRVisionOSSwapchain, ESPMode::ThreadSafe>& OutSwapchain, const XrSwapchainCreateInfo* createInfo, uint32 SwapchainLength, FOXRVisionOSSession* Session)
+XrResult FOXRVisionOSSwapchain::Create(TSharedPtr<FOXRVisionOSSwapchain>& OutSwapchain, const XrSwapchainCreateInfo* createInfo, uint32 SwapchainLength, FOXRVisionOSSession* Session)
 {
 	if (createInfo == nullptr || Session == nullptr)
 	{
@@ -43,7 +43,7 @@ XrResult FOXRVisionOSSwapchain::Create(TSharedPtr<FOXRVisionOSSwapchain, ESPMode
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	OutSwapchain = MakeShared<FOXRVisionOSSwapchain, ESPMode::ThreadSafe>(createInfo, SwapchainLength, Session);
+	OutSwapchain = MakeShared<FOXRVisionOSSwapchain>(createInfo, SwapchainLength, Session);
 	if (OutSwapchain->CreateFailureResult != XrResult::XR_SUCCESS)
 	{
 		XrResult Ret = OutSwapchain->CreateFailureResult;

@@ -73,9 +73,9 @@ bool VrControllerAPI::ControllerIsReady(int32 Handle)
 
 
 /** FOXRVisionOSController implementation */
-bool FOXRVisionOSController::Create(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& OutController, FOXRVisionOSSession* InSession)
+bool FOXRVisionOSController::Create(TSharedPtr<FOXRVisionOSController>& OutController, FOXRVisionOSSession* InSession)
 {
-	OutController = MakeShared<FOXRVisionOSController, ESPMode::ThreadSafe>(InSession);
+	OutController = MakeShared<FOXRVisionOSController>(InSession);
 	if (OutController->bCreateFailed)
 	{
 		OutController = nullptr;

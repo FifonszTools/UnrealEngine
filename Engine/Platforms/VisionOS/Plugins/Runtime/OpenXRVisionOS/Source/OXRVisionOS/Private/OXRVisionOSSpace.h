@@ -12,9 +12,9 @@ class FOXRVisionOSSession;
 class FOXRVisionOSSpace
 {
 public:
-	static XrResult CreateActionSpace(TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& OutSpace, const XrActionSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
+	static XrResult CreateActionSpace(TSharedPtr<FOXRVisionOSSpace>& OutSpace, const XrActionSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
 	FOXRVisionOSSpace(const XrActionSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
-	static XrResult CreateReferenceSpace(TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>& OutSpace, const XrReferenceSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
+	static XrResult CreateReferenceSpace(TSharedPtr<FOXRVisionOSSpace>& OutSpace, const XrReferenceSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
 	FOXRVisionOSSpace(const XrReferenceSpaceCreateInfo* createInfo, FOXRVisionOSSession* Session);
 	~FOXRVisionOSSpace();
 	XrResult XrDestroySpace();

@@ -30,7 +30,7 @@ enum class EOXRVisionOSControllerButton : int32;
 class FOXRVisionOSSession
 {
 public:
-	static XrResult Create(TSharedPtr<FOXRVisionOSSession, ESPMode::ThreadSafe>& OutSession, const XrSessionCreateInfo* createInfo, FOXRVisionOSInstance* Instance);
+	static XrResult Create(TSharedPtr<FOXRVisionOSSession>& OutSession, const XrSessionCreateInfo* createInfo, FOXRVisionOSInstance* Instance);
 	FOXRVisionOSSession(const XrSessionCreateInfo* createInfo, FOXRVisionOSInstance* Instance);
 	~FOXRVisionOSSession();
 	XrResult XrDestroySession();
@@ -211,9 +211,9 @@ private:
 	uint64_t XRTimeScale = 1;
 	XrSessionState SessionState = XR_SESSION_STATE_UNKNOWN;
 	bool ActionSetsAlreadyAttached = false;
-	TArray<TSharedPtr<FOXRVisionOSActionSet, ESPMode::ThreadSafe>> ActionSets;
-	TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe> Controllers;
-	TArray<TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>> Spaces;
+	TArray<TSharedPtr<FOXRVisionOSActionSet>> ActionSets;
+	TSharedPtr<FOXRVisionOSController> Controllers;
+	TArray<TSharedPtr<FOXRVisionOSSpace>> Spaces;
 	FQuat GripPoseAdjustment;
 	FQuat AimPoseAdjustment;
 	FQuat GripSurfacePoseAdjustment;
@@ -221,7 +221,7 @@ private:
 	FPlatformMemory::FPlatformVirtualMemoryBlock m_reprojectionData;
 	FPlatformMemory::FPlatformVirtualMemoryBlock m_displayData;
 
-	TArray<TSharedPtr<FOXRVisionOSSwapchain, ESPMode::ThreadSafe>> Swapchains;
+	TArray<TSharedPtr<FOXRVisionOSSwapchain>> Swapchains;
 
 	int32 NextBackBufferIndex = 0;
 	int32 PreviousBackBufferIndexInBegin = -1;
@@ -230,7 +230,7 @@ private:
 	static const int32 INVALID_DEVICE_HANDLE = -1;
 	int32 HMDHandle = INVALID_DEVICE_HANDLE;
 
-	TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe> Tracker;
+	TSharedPtr <FOXRVisionOSTracker> Tracker;
 
 	//TEMP
 	static const int32 RESULT_OK = 0;

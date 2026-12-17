@@ -15,7 +15,7 @@ enum class EOXRVisionOSControllerButton : int32;
 class FOXRVisionOSAction
 {
 public:
-	static XrResult Create(TSharedPtr<FOXRVisionOSAction, ESPMode::ThreadSafe>& OutAction, const XrActionCreateInfo* createInfo, FOXRVisionOSActionSet* ActionSet);
+	static XrResult Create(TSharedPtr<FOXRVisionOSAction>& OutAction, const XrActionCreateInfo* createInfo, FOXRVisionOSActionSet* ActionSet);
 	FOXRVisionOSAction(const XrActionCreateInfo* createInfo, FOXRVisionOSActionSet* ActionSet);
 	~FOXRVisionOSAction();
 	XrResult XrDestroyAction();
@@ -31,7 +31,7 @@ public:
 	XrResult GetActionStateVector2f(XrPath SubActionPath, XrActionStateVector2f& OutState) const;
 	XrResult GetActionStatePose(XrPath SubActionPath, XrActionStatePose& OutState) const;
 
-	void Sync(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe>& Tracker);
+	void Sync(TSharedPtr<FOXRVisionOSController>& Controllers, TSharedPtr <FOXRVisionOSTracker>& Tracker);
 	EOXRVisionOSControllerButton GetPoseButton(XrPath SubactionPath) const;
 
 	FName GetActionName() const { return ActionName; }
@@ -67,8 +67,8 @@ private:
 	EActionStateTranslation GetActionStateTranslation(EOXRVisionOSControllerButton Button) const;
 
 
-	void SyncPathsBoolean(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateBoolean& OutActionState);
-	void SyncPathsFloat(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateFloat& OutActionState);
-	void SyncPathsVector2f(TSharedPtr<FOXRVisionOSController, ESPMode::ThreadSafe>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateVector2f& OutActionState);
-	void SyncPathsPose(TSharedPtr <FOXRVisionOSTracker, ESPMode::ThreadSafe>& Tracker, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStatePose& OutActionState);
+	void SyncPathsBoolean(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateBoolean& OutActionState);
+	void SyncPathsFloat(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateFloat& OutActionState);
+	void SyncPathsVector2f(TSharedPtr<FOXRVisionOSController>& Controllers, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStateVector2f& OutActionState);
+	void SyncPathsPose(TSharedPtr <FOXRVisionOSTracker>& Tracker, const TArray<TPair<EOXRVisionOSControllerButton, EActionStateTranslation>>& Buttons, XrActionStatePose& OutActionState);
 };

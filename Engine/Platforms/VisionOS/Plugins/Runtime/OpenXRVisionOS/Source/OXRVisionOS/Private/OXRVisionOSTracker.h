@@ -27,7 +27,7 @@ enum class TrackerDeviceType : int32
 class FOXRVisionOSTracker
 {
 public:
-	static bool Create(TSharedPtr<FOXRVisionOSTracker, ESPMode::ThreadSafe>& OutTracker, bool bEnableGaze);
+	static bool Create(TSharedPtr<FOXRVisionOSTracker>& OutTracker, bool bEnableGaze);
 	FOXRVisionOSTracker(bool bEnableGaze);
 	~FOXRVisionOSTracker();
 
