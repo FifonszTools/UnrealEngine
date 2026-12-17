@@ -5,6 +5,7 @@
 #include "Profile/MediaProfile.h"
 
 #include "IAnalyticsProviderET.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "MediaProfileModule.h"
 
 #include "Engine/Engine.h"
@@ -17,7 +18,53 @@
 
 #if WITH_EDITOR
 #include "EngineAnalytics.h"
+#include "ScopedTransaction.h"
 #endif
+
+namespace UE::MediaProfile::Private
+{
+	/** Raises a script error and returns false when InIndex is not an index of a list of InNum items. */
+	bool RaiseIfOutOfRange(int32 InIndex, int32 InNum, const TCHAR* InWhat)
+	{
+		if (InIndex >= 0 && InIndex < InNum)
+		{
+			return true;
+		}
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The %s index %d is out of range: the media profile has %d."), InWhat, InIndex, InNum));
+		return false;
+	}
+
+	/** Raises a script error and returns false when InObject is null. */
+	bool RaiseIfNull(const UObject* InObject, const TCHAR* InWhat)
+	{
+		if (InObject != nullptr)
+		{
+			return true;
+		}
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("No %s was given."), InWhat));
+		return false;
+	}
+
+	/** Makes the change to a media profile made while it lives one undo step. Does nothing outside the editor. */
+	class FScopedProfileEdit
+	{
+	public:
+		FScopedProfileEdit(UMediaProfile& InProfile, const FText& InDescription)
+#if WITH_EDITOR
+			: Transaction(InDescription)
+#endif
+		{
+#if WITH_EDITOR
+			InProfile.Modify();
+#endif
+		}
+
+	private:
+#if WITH_EDITOR
+		FScopedTransaction Transaction;
+#endif
+	};
+}
 
 #if WITH_EDITOR
 namespace MediaProfileAnalytics
@@ -258,6 +305,98 @@ void UMediaProfile::SetLabelForMediaSource(int32 Index, const FString& NewLabel)
 	
 	FPropertyChangedEvent PropertyChangedEvent(StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMediaProfile, MediaSourceLabels)), EPropertyChangeType::ValueSet);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(this, PropertyChangedEvent);
+}
+#endif //WITH_EDITOR
+
+
+void UMediaProfile::SetMediaSourceWithUndo(int32 Index, UMediaSource* MediaSource)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaSources.Num(), TEXT("media source")) || !RaiseIfNull(MediaSource, TEXT("media source")))
+	{
+		return;
+	}
+
+	// Nothing to change, so no undo step.
+	if (MediaSources[Index] == MediaSource)
+	{
+		return;
+	}
+
+	// The playback manager keeps the player of an open source by index, and would keep playing the replaced source.
+	if (PlaybackManager->IsSourceOpenFromIndex(Index))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The media source at index %d is open. Close it before replacing it."), Index));
+		return;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetMediaSource", "Set Media Profile Source"));
+	SetMediaSource(Index, MediaSource);
+}
+
+#if WITH_EDITOR
+void UMediaProfile::SetLabelForMediaSourceWithUndo(int32 Index, const FString& NewLabel)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaSources.Num(), TEXT("media source")))
+	{
+		return;
+	}
+
+	// Nothing to change, so no undo step.
+	if (GetLabelForMediaSource(Index) == NewLabel)
+	{
+		return;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetLabelForMediaSource", "Set Media Profile Source Label"));
+	SetLabelForMediaSource(Index, NewLabel);
+}
+#endif //WITH_EDITOR
+
+void UMediaProfile::SetMediaOutputWithUndo(int32 Index, UMediaOutput* MediaOutput)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaOutputs.Num(), TEXT("media output")) || !RaiseIfNull(MediaOutput, TEXT("media output")))
+	{
+		return;
+	}
+
+	// Nothing to change, so no undo step.
+	if (MediaOutputs[Index] == MediaOutput)
+	{
+		return;
+	}
+
+	// The playback manager keeps the capture of an output by index, and would keep capturing to the replaced output.
+	bool bHasError = false;
+	if (PlaybackManager->GetOutputCaptureStateFromIndex(Index, bHasError).IsSet())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The media output at index %d has a capture. Close it before replacing it."), Index));
+		return;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetMediaOutput", "Set Media Profile Output"));
+	SetMediaOutput(Index, MediaOutput);
+}
+
+#if WITH_EDITOR
+void UMediaProfile::SetLabelForMediaOutputWithUndo(int32 Index, const FString& NewLabel)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaOutputs.Num(), TEXT("media output")))
+	{
+		return;
+	}
+
+	// Nothing to change, so no undo step.
+	if (GetLabelForMediaOutput(Index) == NewLabel)
+	{
+		return;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetLabelForMediaOutput", "Set Media Profile Output Label"));
+	SetLabelForMediaOutput(Index, NewLabel);
 }
 #endif //WITH_EDITOR
 

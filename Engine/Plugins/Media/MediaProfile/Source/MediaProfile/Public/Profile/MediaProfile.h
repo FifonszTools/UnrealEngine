@@ -80,6 +80,7 @@ public:
 	 *
 	 * @return The media source, or nullptr if not set.
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API UMediaSource* GetMediaSource(int32 Index) const;
 
 	/**
@@ -92,6 +93,7 @@ public:
 	/**
 	 * Get the number of media source.
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API int32 NumMediaSources() const;
 
 	/**
@@ -137,6 +139,7 @@ public:
 	 * @param Index The index of the media source
 	 * @return The label that has been set for the media source
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API FString GetLabelForMediaSource(int32 Index);
 
 	/**
@@ -146,12 +149,31 @@ public:
 	 */
 	UE_API void SetLabelForMediaSource(int32 Index, const FString& NewLabel);
 #endif //WITH_EDITOR
+
+	/**
+	 * Sets the media source at an index, for scripts: one undo step, and a script error for an index that is not one of the
+	 * profile's media sources, for no source, or while the source at that index is open. Create the source with the profile
+	 * as its outer, so that it is saved with it.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "SetMediaSource"), Category = "Media Profile")
+	UE_API void SetMediaSourceWithUndo(int32 Index, UMediaSource* MediaSource);
+
+#if WITH_EDITOR
+	/**
+	 * Sets the label the Media Profile editor shows for the media source at an index, for scripts: one undo step, and a script
+	 * error for an index that is not one of the profile's media sources. A label another media source already has gets a number
+	 * added. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "SetLabelForMediaSource"), Category = "Media Profile")
+	UE_API void SetLabelForMediaSourceWithUndo(int32 Index, const FString& NewLabel);
+#endif //WITH_EDITOR
 	
 	/**
 	 * Get the media output for the selected proxy.
 	 *
 	 * @return The media output, or nullptr if not set.
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API UMediaOutput* GetMediaOutput(int32 Index) const;
 
 	/**
@@ -164,6 +186,7 @@ public:
 	/**
 	 * Get the number of media output.
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API int32 NumMediaOutputs() const;
 
 	/**
@@ -209,6 +232,7 @@ public:
 	 * @param Index The index of the media output
 	 * @return The label that has been set for the media output
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API FString GetLabelForMediaOutput(int32 Index);
 
 	/**
@@ -217,6 +241,24 @@ public:
 	 * @param NewLabel The label to set for the media output
 	 */
 	UE_API void SetLabelForMediaOutput(int32 Index, const FString& NewLabel);
+#endif //WITH_EDITOR
+
+	/**
+	 * Sets the media output at an index, for scripts: one undo step, and a script error for an index that is not one of the
+	 * profile's media outputs, for no output, or while the output at that index has a capture. Create the output with the
+	 * profile as its outer, so that it is saved with it.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "SetMediaOutput"), Category = "Media Profile")
+	UE_API void SetMediaOutputWithUndo(int32 Index, UMediaOutput* MediaOutput);
+
+#if WITH_EDITOR
+	/**
+	 * Sets the label the Media Profile editor shows for the media output at an index, for scripts: one undo step, and a script
+	 * error for an index that is not one of the profile's media outputs. A label another media output already has gets a number
+	 * added. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "SetLabelForMediaOutput"), Category = "Media Profile")
+	UE_API void SetLabelForMediaOutputWithUndo(int32 Index, const FString& NewLabel);
 #endif //WITH_EDITOR
 	
 	/**
