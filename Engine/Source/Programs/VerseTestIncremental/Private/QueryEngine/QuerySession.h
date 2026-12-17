@@ -235,6 +235,12 @@ public:
 	virtual FQueryMemoryStats GetMemoryStats() const = 0;
 
 	/**
+	 * The handle entries, grouped by the query that makes them if bByQuery, and otherwise by the type of their value:
+	 * those with no value are in groups of their own. Largest ContentBytes first.
+	 */
+	virtual TArray<FHandleGroupStats> GetHandleStats(bool bByQuery) const = 0;
+
+	/**
 	 * Makes a pending slot that the query fills in, and the one of its metadata.
 	 * The slots may be left from an earlier run of the query, pending or orphaned.
 	 */

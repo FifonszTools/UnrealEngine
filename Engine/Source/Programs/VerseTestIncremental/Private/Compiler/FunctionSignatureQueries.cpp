@@ -797,7 +797,7 @@ struct FSignatureAnalysis
 		}
 
 		// The qualifier of the parameter's name is analyzed in a task of its own, in the function (LSA:9203-9209): the
-		// parameter is made whatever it is, and what is reported of it is DefinitionQualifierQuery's and, of its names,
+		// parameter is made whatever it is, and what is reported of it is CheckDefinitionQualifier's and, of its names,
 		// DefinitionUseValidationQuery's
 		if (bReportAttributes && (OutElement.Identifier->HasAttributes() || ParamAst.HasAttributes()))
 		{
@@ -1480,7 +1480,7 @@ struct FSignatureAnalysis
 			Result.Params[ParamIndex].PositiveType = OutType.PositiveType;
 		}
 
-		// The default value is ParameterDefaultsQuery's (the Deferred_NonFunctionExpressions task of AnalyzeParam), which
+		// The default value is CheckParameterDefaults's (the Deferred_NonFunctionExpressions task of AnalyzeParam), which
 		// has the types of a parameter of the function from its parameter, and of any other from here
 		if (ParamIndex == INDEX_NONE && ParamAst.Value())
 		{
@@ -1635,7 +1635,7 @@ struct FSignatureAnalysis
 		// any other
 
 		// A qualifier of the function's name is kept on the definition and no lookup reads it. Its checks are
-		// DefinitionQualifierQuery's (AnalyzeDefinitionQualifier, LSA:21031-21041).
+		// CheckDefinitionQualifier's (AnalyzeDefinitionQualifier, LSA:21031-21041).
 
 		// As AnalyzeFunctionDefinition (LSA:9815-9845): the effects, before anything else of the function is analyzed
 		ReportRedundantConstructors();
@@ -2446,7 +2446,7 @@ struct FSignatureAnalysis
 			return false;
 		}
 
-		// An attribute class is no return type of a method (ValidateNonAttributeType): FunctionDefinitionValidationQuery's
+		// An attribute class is no return type of a method (ValidateNonAttributeType): CheckFunctionDefinition's
 		if (DefinitionAst.ValueDomain())
 		{
 			const VerseInc::CExpressionBase& ReturnTypeAst = *DefinitionAst.ValueDomain();
@@ -2525,11 +2525,11 @@ struct FSignatureAnalysis
 		if (State.TypeVariables.Num() > 0 && !Effects[EVerseEffect::Dictates] && !CanAccessEpicInternal(Context, Scope.Scope))
 		{
 			// As LSA:10446-10454. Of a method of the class of a parametric type with no type variable of its own,
-			// FunctionDefinitionValidationQuery reports.
+			// CheckFunctionDefinition reports.
 			ReportGlitch(Scope, DefinitionAst, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Parametric <predicts> functions are not supported.");
 		}
 
-		// The uses of the type variables in these types are FunctionDefinitionValidationQuery's to check
+		// The uses of the type variables in these types are CheckFunctionDefinition's to check
 		FTypeVariableList TypeVariables;
 		for (const FFunctionTypeVariable& TypeVariable : State.TypeVariables)
 		{

@@ -41,7 +41,7 @@
 // 11 - reports a function as the value domain of a `var` or of live data that is native, has `predicts` or has accessors
 // 12 - of a function as the value domain, what it returns is checked to be no attribute class
 // 13 - reports a `predicts` member of the class of a parametric type in a package that cannot access `epic_internal` (3502)
-static constexpr uint32 GDataDefinitionValidationQueryVersion = 13;
+static constexpr uint32 GDataDefinitionValidationVersion = 13;
 
 // 1 - initial version
 static constexpr uint32 GPersistentVarsQueryVersion = 1;
@@ -55,15 +55,15 @@ struct FPersistentVarLimits
 };
 NESS_REFLECT_STRUCT(, FPersistentVarLimits, void, MaxNumNonClassPersistentVars);
 
+void AddDataMemberCheck(FQueryRegistration& Registration)
+{
+	Registration.AddVersion(GDataDefinitionValidationVersion)
+		.AddData(FPersistentVarLimits());
+	AddNativeTypeValidation(Registration);
+}
+
 static void RegisterDataDefinitionValidationQueries(IQuerySession& Session)
 {
-	// For RequireEffects, and with it the accessibility scopes and their relations
-	FQueryRegistration& Registration = Session.RegisterQuery(&DataDefinitionValidationQuery, "DataDefinitionValidationQuery")
-		.AddVersion(GDataDefinitionValidationQueryVersion)
-		.AddData(FPersistentVarLimits());
-	AddExpressionAnalysis(Registration);
-	AddNativeTypeValidation(Registration);
-
 	// The relations of the types of the `var`s, and the attributes of the classes of their keys
 	FQueryRegistration& PersistentVars = Session.RegisterQuery(&PersistentVarsQuery, "PersistentVarsQuery")
 		.AddVersion(GPersistentVarsQueryVersion);
@@ -787,23 +787,23 @@ void PersistentVarsQuery(IQueryContext& Context, TOutputHandle<FPersistentVars> 
 	OutHandle.Finalize(MoveTemp(Result));
 }
 
-void DataDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckDataMember(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Self = *Definition.Get();
 	check(IsSourceMember(Self) && Self.Kind == EDeclarationKind::Data);
 
-	FDefinitionValidation Result;
+	bool bNotHandled = false;
 	if (GetDataMemberName(Self) == nullptr)
 	{
 		// An extension field is an error and no data member (LSA:21645-21653)
-		OutHandle.Finalize(MoveTemp(Result));
-		return;
+		return !bNotHandled;
 	}
 
 	const VerseInc::CExpressionBase* Node = Self.Node.Get();
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
 	FDataDefinitionValidation Validation{Context, Project, Definition, Self, static_cast<const VerseInc::CExprDefinition&>(*Node), *Self.Scope.Get()};
 	Validation.Validate();
-	Result.bNotHandled = Validation.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
+	bNotHandled = Validation.bNotHandled;
+	Append(Glitches, Validation.Glitches);
+	return !bNotHandled;
 }

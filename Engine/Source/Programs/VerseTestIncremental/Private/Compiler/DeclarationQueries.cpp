@@ -623,7 +623,7 @@ void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWord
 	}
 
 	// A qualifier on the name is kept on the definition, and no lookup reads it (CDefinition::_Qualifier). Its checks are
-	// DefinitionQualifierQuery's.
+	// CheckDefinitionQualifier's.
 	if (Invocation != nullptr)
 	{
 		Declaration.Kind = EDeclarationKind::Function;

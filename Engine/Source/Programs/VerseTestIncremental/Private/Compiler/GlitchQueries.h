@@ -148,18 +148,18 @@ NESS_REFLECT_STRUCT(, FSnippetGlitches, void, Glitches, Uses, NotHandled);
 // place in the text.
 // It asks for the analysis of each member and reads only its glitch list, not its result, but for the type of a data
 // definition and of a type alias, which has the handle of the analysis of the value domain or of the alias's value, and
-// for whether TypePositionValuesQuery, ParameterDefaultsQuery, TypeMacroDefaultsQuery and BlockClausesQuery say not handled.
+// for whether TypePositionValuesQuery, CheckParameterDefaults, CheckTypeMacroDefaults and CheckBlockClauses say not handled.
 // It opens the Vst only if a list has something.
 // So far of the members the value domain, the type and the value of a data definition and the checks of it that neither
-// makes (DataDefinitionValidationQuery), the signature and the body of a
+// makes (CheckDataMember), the signature and the body of a
 // function, a type alias and its value, and the specifiers of a class, struct or interface, the override links of its
-// members, the checks of its members across its super types (ClassMembersValidationQuery) and those of one that is
-// persistable (PersistableValidationQuery): those of a module, and the
+// members, the checks of its members across its super types (CheckClassMembers) and those of one that is
+// persistable (CheckClassPersistable): those of a module, and the
 // data and functions that are members of a class, struct or interface, the class of a parametric type too. And of every
 // definition that is no local, a parameter and an enumerator too, the glitches of its name, of the definitions it
 // conflicts with, of its attributes, of its dependencies and of what it overrides, and of the qualifier of its name
-// (DefinitionNameQuery, DefinitionConflictsQuery, DefinitionAttributeGlitchesQuery, DefinitionDependenciesQuery,
-// OverrideValidationQuery, DefinitionQualifierQuery), and of a `using` those of its attributes (UsingAttributeGlitchesQuery).
+// (DefinitionNameQuery, DefinitionConflictsQuery, DefinitionAttributeGlitchesQuery, CheckDefinitionDependencies,
+// CheckDefinitionOverrides, CheckDefinitionQualifier), and of a `using` those of its attributes (UsingAttributeGlitchesQuery).
 // A check that is not made, or the part of a class's check, of the checks against what a definition overrides or of the
 // checks of attributes (one attribute, or a rule over several) that is not, reports nothing. And of every definition that is
 // no member of a function, a `module{..}` too, the glitches of its

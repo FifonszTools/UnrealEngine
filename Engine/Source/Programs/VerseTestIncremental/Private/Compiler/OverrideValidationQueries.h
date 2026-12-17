@@ -8,10 +8,12 @@
 #include "Compiler/GlitchQueries.h"
 #include "QueryEngine/QueryContext.h"
 
+class FQueryRegistration;
+
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
-// The checks of Definition, a definition of Project that is a member of the source, against what it overrides. Its glitches
-// are the metadata of its output, and no type or lookup reads it. Each is a check of the legacy compiler:
+// The checks of Definition, a definition of Project that is a member of the source, against what it overrides. Adds what
+// it reports to Glitches, and is false where a check is not handled. No type or lookup reads it. Each is a check of the legacy compiler:
 // - a function: `override` with no link, by nothing inherited (3523) or by one it cannot access (3593), and a link with no
 //   `override` (3523), as DetectIncorrectOverrideAttribute. Of a function of a module and of a method whose name no class
 //   its class inherits from has, no link is asked for.
@@ -47,4 +49,8 @@
 // (IsInheritedAccessibleFrom), and the checks of the use of what such a member overrides; of
 // a data member of a class, what the class inherits of the name where the walk is not handled, and whether the data member
 // it overrides has accessors, where that member has an attribute that is a call.
-void OverrideValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+bool CheckDefinitionOverrides(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckDefinitionOverrides. A query that calls it registers with it, AddAccessLevelAnalysis,
+// AddIdentifierLookup, AddDefinitionUseChecks, AddAvailableWords and AddFunctionSignatureAnalysis.
+void AddDefinitionOverridesCheck(FQueryRegistration& Registration);

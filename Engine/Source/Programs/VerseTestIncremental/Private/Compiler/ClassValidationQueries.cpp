@@ -41,7 +41,7 @@
 //     that version
 // 3 - the classes a class inherits at its upload version, and whether it inherits from itself, are read from
 //     InheritanceClosureQuery
-// 4 - a final method with no body is not reported here: FunctionDefinitionValidationQuery reports it of every function
+// 4 - a final method with no body is not reported here: CheckFunctionDefinition reports it of every function
 // 5 - the final data members of a class that is the body of a function marked `constructor` are not handled
 // 6 - reports each data member of a class below the built-in `attribute` that has no attribute; the class of a
 //     parametric type is not handled there
@@ -62,7 +62,7 @@
 // 16 - a class that inherits a parametric class more than once and implements each function it inherits is handled
 // 17 - the functions of an instance of a parametric class among the ancestors are read for the check of their versions;
 //      one that is gated later than its path is not handled
-static constexpr uint32 GClassMembersValidationQueryVersion = 17;
+static constexpr uint32 GClassMembersValidationVersion = 17;
 
 // 1 - initial version
 // 2 - reports each super type expression that is an attribute class, of a class no module of Epic's has; a built-in
@@ -72,7 +72,7 @@ static constexpr uint32 GClassMembersValidationQueryVersion = 17;
 // 5 - reports a class that is not persistable below a super class that is (3709)
 // 6 - reports the class, struct or interface of a parametric type with `predicts` in a package that cannot access
 //     `epic_internal` (3502); a struct is checked for it
-static constexpr uint32 GClassSuperTypesValidationQueryVersion = 6;
+static constexpr uint32 GClassSuperTypesValidationVersion = 6;
 
 // The versions of the legacy compiler that the checks of a class against its super types read
 struct FClassSuperTypesRules
@@ -84,29 +84,12 @@ struct FClassSuperTypesRules
 };
 NESS_REFLECT_STRUCT(, FClassSuperTypesRules, void, UniqueRequiresAllocatesVersion);
 
-static void RegisterClassValidationQueries(IQuerySession& Session)
+void AddClassChecks(FQueryRegistration& Registration)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&ClassMembersValidationQuery, "ClassMembersValidationQuery")
-		.AddVersion(GClassMembersValidationQueryVersion);
-	AddTypeRelations(Registration);
-
-	// For IsConstructorFunctionBody
-	AddFunctionSignatureAnalysis(Registration);
-
-	// For the versions and the accessibility scope of CheckAvailableAbstractFunctions. AddIdentifierLookup has the words of
-	// the type declarations.
-	AddIdentifierLookup(Registration);
-	AddAccessLevelAnalysis(Registration);
-	AddAvailableWords(Registration);
-
-	FQueryRegistration& SuperTypes = Session.RegisterQuery(&ClassSuperTypesValidationQuery, "ClassSuperTypesValidationQuery")
-		.AddVersion(GClassSuperTypesValidationQueryVersion)
+	Registration.AddVersion(GClassMembersValidationVersion)
+		.AddVersion(GClassSuperTypesValidationVersion)
 		.AddData(FClassSuperTypesRules{VerseLegacy::Verse::Version::UniqueAttributeRequiresAllocatesEffect});
-
-	// For CheckNonAttributeSuperTypes, which analyzes the super type expressions: with the access levels (AddAccessLevelAnalysis)
-	AddTypeExpressionAnalysis(SuperTypes);
 }
-static const FQueryRegistrar GClassValidationQueriesRegistrar(&RegisterClassValidationQueries);
 
 bool HasValue(const FDefinition& Definition)
 {
@@ -1041,12 +1024,12 @@ struct FClassMembersCheck : FCheckParts
 
 		MakePart([this, bClosureNotKnown] { return bMembersListed && !bClosureNotKnown && CheckFinalOverrides(); });
 
-		// The constructor and the effects of each super interface (LSA:6417-6426) are ClassSuperTypesValidationQuery's
+		// The constructor and the effects of each super interface (LSA:6417-6426) are CheckClassSuperTypes's
 
 		if (ClassKind == EClassDefinitionKind::Class)
 		{
-			// ValidateFinalSuperAttribute (LSA:6430) is ClassSuperTypesValidationQuery's
-			// The data members that shadow or override an inherited one (LSA:6435-6493) are OverrideValidationQuery's
+			// ValidateFinalSuperAttribute (LSA:6430) is CheckClassSuperTypes's
+			// The data members that shadow or override an inherited one (LSA:6435-6493) are CheckDefinitionOverrides's
 			MakePart([this] { return bMembersListed && CheckAttributeClassHasAttributes(); });
 
 			// TODO: the `concrete` `entitlement` subclasses (LSA:6504-6526)
@@ -1079,15 +1062,15 @@ struct FClassMembersCheck : FCheckParts
 			MakePart([this, Concrete, bClosureNotKnown] { return Concrete == ESpecifier::No || (Concrete == ESpecifier::Yes && !bClosureNotKnown && CheckConcreteClassDataMemberValues()); });
 
 			// ValidatePersistableClass and ValidatePersistableClassDataMemberTypes (LSA:6613-6620) are
-			// PersistableValidationQuery's
-			// The checks against the super class (LSA:6622-6661) are ClassSuperTypesValidationQuery's
+			// CheckClassPersistable's
+			// The checks against the super class (LSA:6622-6661) are CheckClassSuperTypes's
 		}
 
-		// The data members of an interface with `override` or that override one (LSA:6666-6692) are OverrideValidationQuery's
-		// The `allocates` effect of a unique class (LSA:6694-6711) is ClassSuperTypesValidationQuery's
+		// The data members of an interface with `override` or that override one (LSA:6666-6692) are CheckDefinitionOverrides's
+		// The `allocates` effect of a unique class (LSA:6694-6711) is CheckClassSuperTypes's
 
 		// Of the Deferred_FinalValidation task (LSA:6366-6371): its DetectAvailableMismatchInAttributes is
-		// DefinitionDependenciesQuery's, and its DetectAvailableOverrides OverrideValidationQuery's
+		// CheckDefinitionDependencies's, and its DetectAvailableOverrides CheckDefinitionOverrides's
 		MakePart([this, ClassKind] { return CheckAvailableAbstractFunctions(ClassKind); });
 	}
 
@@ -1254,7 +1237,7 @@ struct FClassMembersCheck : FCheckParts
 		});
 
 		// A `persistable` parametric struct and ValidatePersistableDataMemberType (LSA:6826-6854) are
-		// PersistableValidationQuery's
+		// CheckClassPersistable's
 
 		// "Structs may not contain themselves, either directly or indirectly"
 		MakePart([this]
@@ -1274,7 +1257,7 @@ struct FClassMembersCheck : FCheckParts
 	}
 
 	// As the Deferred_ValidateAttributes task of AnalyzeDataDefinition for a definition with no value (LSA:22025-22039), of
-	// the data members of the class. That of a function is FunctionDefinitionValidationQuery's.
+	// the data members of the class. That of a function is CheckFunctionDefinition's.
 	bool CheckFinalMembers()
 	{
 		if (!VerseLegacy::VerseFN::UploadedAtFNVersion::EnableFinalSpecifierFixes(UploadedAtFNVersion))
@@ -1820,7 +1803,7 @@ bool HasImplementation(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 	return true;
 }
 
-void ClassMembersValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
+bool CheckClassMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Class.Get();
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
@@ -1831,12 +1814,12 @@ void ClassMembersValidationQuery(IQueryContext& Context, TOutputHandle<FDefiniti
 	Check.Check(ClassKind);
 
 	// The glitches are of the parts that were made, also where another part is not handled
-	FDefinitionValidation Result;
-	Result.bNotHandled = Check.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Check.Glitches));
+	const bool bNotHandled = Check.bNotHandled;
+	Append(Glitches, Check.Glitches);
+	return !bNotHandled;
 }
 
-void ClassSuperTypesValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
+bool CheckClassSuperTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FGlitchList& Glitches)
 {
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	const VerseInc::CExprMacroCall* MacroCall = GetClassMacroCall(Context, *Class.Get(), ClassKind);
@@ -1846,7 +1829,7 @@ void ClassSuperTypesValidationQuery(IQueryContext& Context, TOutputHandle<FDefin
 	Check.Check();
 
 	// The glitches are of the parts that were made, also where another part is not handled
-	FDefinitionValidation Result;
-	Result.bNotHandled = Check.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Check.Glitches));
+	const bool bNotHandled = Check.bNotHandled;
+	Append(Glitches, Check.Glitches);
+	return !bNotHandled;
 }

@@ -690,6 +690,85 @@ FHandleEntry* FQuerySession::FindFinalizedHandleEntry(const FQueryHash& Identity
 	return Handle;
 }
 
+TArray<FHandleGroupStats> FQuerySession::GetHandleStats(bool bByQuery) const
+{
+	struct FGroup
+	{
+		FHandleGroupStats Stats;
+		TSet<FQueryHash> Contents;
+	};
+	TMap<FString, FGroup> Groups;
+
+	for (uint32 Value = 1; Value < Handles.Num(); ++Value)
+	{
+		const FHandleEntry& Handle = Handles[FHandleIndex{Value}];
+		const bool bFinalized = Handle.State == EDataItemState::Finalized;
+		const bool bForwarded = bFinalized && Handle.ForwardedTo.IsValid();
+		const bool bHasValue = bFinalized && !bForwarded && !Handle.ContentHash.IsZero();
+
+		FString Name;
+		if (bByQuery)
+		{
+			Name = Handle.ProducingQuery.IsValid() ? FString(ANSI_TO_TCHAR(ExecutionRecords[Handle.ProducingQuery].Registration->Name)) : FString(TEXT("(no query)"));
+		}
+		else if (!bFinalized)
+		{
+			Name = TEXT("(not finalized)");
+		}
+		else if (bForwarded)
+		{
+			Name = TEXT("(forwarded)");
+		}
+		else if (!bHasValue)
+		{
+			Name = TEXT("(empty)");
+		}
+		else
+		{
+			Name = Handle.Type != nullptr ? Handle.Type->GetTypeName() : FString(TEXT("(raw bytes)"));
+		}
+		if (IsMetadataIdentity(Handle.Identity))
+		{
+			Name += TEXT(", metadata");
+		}
+
+		FGroup& Group = Groups.FindOrAdd(Name);
+		FHandleGroupStats& Stats = Group.Stats;
+		++Stats.NumHandles;
+		Stats.NumPending += bFinalized ? 0 : 1;
+		Stats.NumForwarded += bForwarded ? 1 : 0;
+		Stats.NumEmpty += bFinalized && !bForwarded && !bHasValue ? 1 : 0;
+		if (bHasValue)
+		{
+			const uint64 Size = static_cast<uint64>(Contents.FindChecked(Handle.ContentHash).Num());
+			++Stats.NumWithValue;
+			Stats.ValueBytes += Size;
+			if (!Group.Contents.Contains(Handle.ContentHash))
+			{
+				Group.Contents.Add(Handle.ContentHash);
+				++Stats.NumContents;
+				Stats.ContentBytes += Size;
+			}
+		}
+	}
+
+	TArray<FHandleGroupStats> Result;
+	for (TPair<FString, FGroup>& Group : Groups)
+	{
+		Group.Value.Stats.Name = Group.Key;
+		Result.Add(MoveTemp(Group.Value.Stats));
+	}
+	Result.Sort([](const FHandleGroupStats& A, const FHandleGroupStats& B)
+	{
+		if (A.ContentBytes != B.ContentBytes)
+		{
+			return A.ContentBytes > B.ContentBytes;
+		}
+		return A.NumHandles != B.NumHandles ? A.NumHandles > B.NumHandles : A.Name < B.Name;
+	});
+	return Result;
+}
+
 FQueryMemoryStats FQuerySession::GetMemoryStats() const
 {
 	FQueryMemoryStats Stats;

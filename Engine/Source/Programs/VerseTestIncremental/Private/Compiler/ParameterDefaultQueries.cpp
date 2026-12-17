@@ -31,14 +31,12 @@
 //     no `type{..}` is not counted as a default that is not analyzed
 // 5 - the default of a parameter of a parameter that is a function is analyzed
 // 6 - the defaults of the function of a `type{..}` in the type of a parameter are analyzed
-static constexpr uint32 GParameterDefaultsQueryVersion = 6;
+static constexpr uint32 GParameterDefaultsVersion = 6;
 
-static void RegisterParameterDefaultQueries(IQuerySession& Session)
+void AddParameterDefaultsCheck(FQueryRegistration& Registration)
 {
-	AddExpressionAnalysis(Session.RegisterQuery(&ParameterDefaultsQuery, "ParameterDefaultsQuery")
-			.AddVersion(GParameterDefaultsQueryVersion));
+	Registration.AddVersion(GParameterDefaultsVersion);
 }
-static const FQueryRegistrar GParameterDefaultQueriesRegistrar(&RegisterParameterDefaultQueries);
 
 int32 CountParameterDefaults(IQueryContext& Context, const VerseInc::CAstNode& Node)
 {
@@ -124,7 +122,7 @@ bool AnalyzeDefault(IQueryContext& Context, const TQueryHandle<FDesugaredProject
 }
 } // namespace
 
-void ParameterDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Function)
+bool CheckParameterDefaults(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Function, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Function.Get();
 	check(Declaration.Kind == EDeclarationKind::Function);
@@ -133,8 +131,8 @@ void ParameterDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionVal
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
 	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Node);
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
+	bool bNotHandled = false;
+	FGlitchList Reported;
 	const int32 NumDefaults = DefinitionNode.Element() ? CountParameterDefaults(Context, *DefinitionNode.Element()) : 0;
 	if (NumDefaults > 0)
 	{
@@ -172,7 +170,7 @@ void ParameterDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionVal
 				if (!ParamDefinition.IsNullOrEmpty() && AnalyzeDefault(Context, Project, Function, Signature, ParamDefinition, Param.NegativeType, Param.PositiveType,
 						static_cast<const VerseInc::CExprDefinition&>(*ParamNode), DefaultGlitches))
 				{
-					Append(Glitches, DefaultGlitches);
+					Append(Reported, DefaultGlitches);
 					++NumAnalyzed;
 				}
 			}
@@ -185,19 +183,20 @@ void ParameterDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionVal
 				if (AnalyzeDefault(Context, Project, Function, Signature, TQueryHandle<FDefinition>(), Default.NegativeType, Default.PositiveType,
 						static_cast<const VerseInc::CExprDefinition&>(*Default.Node.Get()), DefaultGlitches))
 				{
-					Append(Glitches, DefaultGlitches);
+					Append(Reported, DefaultGlitches);
 					++NumAnalyzed;
 				}
 			}
 
 			// The function of a `type{..}` in the type of a parameter is analyzed as any function, in this one
-			NumAnalyzed += AnalyzeParameterTypeMacroDefaults(Context, Project, Function, *DefinitionNode.Element(), Glitches);
+			NumAnalyzed += AnalyzeParameterTypeMacroDefaults(Context, Project, Function, *DefinitionNode.Element(), Reported);
 		}
 
 		// TODO: the default of a parameter with no definition of the function, whose task the legacy analyzer queues all
 		// the same
-		Result.bNotHandled = NumAnalyzed != NumDefaults;
+		bNotHandled = NumAnalyzed != NumDefaults;
 	}
 
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return !bNotHandled;
 }

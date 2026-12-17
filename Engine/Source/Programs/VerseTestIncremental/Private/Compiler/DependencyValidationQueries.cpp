@@ -47,18 +47,12 @@
 // 8 - an attribute that is a call is no `available`, and what its analyzed expression names is a dependency
 // 9 - a function that is the value domain of data may be named with a qualifier, and after a dot: the modules on the left
 //     of the dot are dependencies
-static constexpr uint32 GDefinitionDependenciesQueryVersion = 9;
+static constexpr uint32 GDefinitionDependenciesVersion = 9;
 
-static void RegisterDependencyValidationQueries(IQuerySession& Session)
+void AddDefinitionDependenciesCheck(FQueryRegistration& Registration)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionDependenciesQuery, "DefinitionDependenciesQuery")
-		.AddVersion(GDefinitionDependenciesQueryVersion);
-	AddIdentifierLookup(Registration);
-	AddTypeRelations(Registration);
-	AddAvailableWords(Registration);
-	AddAccessLevelAnalysis(Registration);
+	Registration.AddVersion(GDefinitionDependenciesVersion);
 }
-static const FQueryRegistrar GDependencyValidationQueriesRegistrar(&RegisterDependencyValidationQueries);
 
 namespace
 {
@@ -780,7 +774,7 @@ struct FDefinitionDependencies
 	}
 
 	// As the task of AnalyzeClass of a class or an interface (LSA:6366-6371). Its DetectAvailableAbstractFunctions is
-	// ClassMembersValidationQuery's, and its DetectAvailableOverrides OverrideValidationQuery's, of each member.
+	// CheckClassMembers's, and its DetectAvailableOverrides CheckDefinitionOverrides's, of each member.
 	void CheckClass(const VerseInc::CExprMacroCall& MacroCall)
 	{
 		GlitchNode = &MacroCall;
@@ -858,21 +852,19 @@ struct FDefinitionDependencies
 };
 } // namespace
 
-void DefinitionDependenciesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckDefinitionDependencies(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Self = *Definition.Get();
 	check(IsSourceMember(Self));
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
-	FDefinitionDependencies Dependencies{Context, Project, Definition, Self, Glitches};
+	FGlitchList Reported;
+	FDefinitionDependencies Dependencies{Context, Project, Definition, Self, Reported};
 	Dependencies.UploadedAtFNVersion = GetUploadedAtFNVersion(*Self.Scope.Get());
 	Dependencies.Check();
-
-	Result.bNotHandled = Dependencies.bNotHandled;
-	if (Result.bNotHandled)
+	if (Dependencies.bNotHandled)
 	{
-		Glitches.Glitches.Empty();
+		return false;
 	}
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return true;
 }

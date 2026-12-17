@@ -34,6 +34,13 @@ struct FExpressionAnalysis;
 // known.
 void DefinitionConflictsQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
+// What DefinitionConflictsQuery checks. Adds what it reports to Glitches. False where it is not handled: nothing is added.
+bool CheckDefinitionConflicts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckDefinitionConflicts. A query that calls it registers with it, AddDefinitionConflicts,
+// AddIdentifierLookup and AddTypeRelations.
+void AddDefinitionConflictsCheck(FQueryRegistration& Registration);
+
 // The same of Local, a row of the locals of the tree of Analysis, once the root is analyzed and each local has its type:
 // what the legacy compiler's task finds from the control scope the local is in, the locals that are visible from it, whatever
 // the order they are written in, and then what the scope of the root finds. A nested control scope is a scope of its own;

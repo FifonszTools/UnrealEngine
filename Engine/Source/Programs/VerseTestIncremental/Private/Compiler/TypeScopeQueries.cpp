@@ -347,7 +347,7 @@ void AnalyzeSuperTypeExpression(IQueryContext& Context, const TQueryHandle<FDesu
 static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind, const FTypeExpression& SuperType, const VerseInc::CExpressionBase& SuperTypeAst, FSuperTypes& Result,
 	FGlitchList& Glitches, TQueryHandle<FDefinition>& OutDefinition)
 {
-	// The ValidateNonAttributeType of both types, unless the class is authored by Epic, is of ClassSuperTypesValidationQuery,
+	// The ValidateNonAttributeType of both types, unless the class is authored by Epic, is of CheckClassSuperTypes,
 	// for each expression: whether a super type is an attribute class reads the super types of that class
 
 	const TQueryHandle<FType> NegativeType = GetNormalType(SuperType.NegativeType);

@@ -1738,7 +1738,7 @@ struct FAttributeValidation
 
 	// As the checks of `native`, `native_callable` and `constructor` on a function by where it is written, of the
 	// Deferred_ValidateAttributes task of AnalyzeFunctionDefinition (LSA:9893-9921, 9945-9967). What that task reports of the
-	// function's effects and of its body is FunctionDefinitionValidationQuery's.
+	// function's effects and of its body is CheckFunctionDefinition's.
 	void ValidateFunctionAttributes(const VerseInc::CExprDefinition& DefinitionNode, const FDefinitionAttributes& Attributes)
 	{
 		// As CFunction::IsNative, and HasAttributeClass of `native_callable` and of `constructor`

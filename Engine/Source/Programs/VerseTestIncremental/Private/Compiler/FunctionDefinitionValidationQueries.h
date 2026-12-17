@@ -8,9 +8,11 @@
 #include "Compiler/GlitchQueries.h"
 #include "QueryEngine/QueryContext.h"
 
+class FQueryRegistration;
+
 // The checks of Definition, a function of Project that is a member of a module or of a class, struct or interface, that
 // read `native`, `constructor` and `final` as DefinitionAttributesQuery has them, against whether the function has a body
-// and a return type and its effects as they are written. Its glitches are the metadata of its output, and no type or lookup
+// and a return type and its effects as they are written. Adds what it reports to Glitches, and no type or lookup
 // reads it. Each is a check of a task of AnalyzeFunctionDefinition of the legacy compiler:
 // - no body, not `native`, in a module (3598)
 // - `native` with a body that is not the class of a parametric type (3597)
@@ -36,7 +38,7 @@
 // DefinitionAttributeGlitchesQuery's: `native` and `native_callable` against the class of a method, `constructor` outside
 // a module, and `varies` or what is no effect where the effects are written.
 // Not asked of a definition in a body, nor of a function that is a parameter or is in a `type{..}`.
-// A check that reads something that is not handled reports nothing and the output says not handled; the glitches are those
+// A check that reads something that is not handled reports nothing and it is false; the glitches are those
 // of the other checks. Not handled: a function whose left side is no `Name(..)` or `Name[..]`; an attribute whose class is
 // not handled, where it may be the one a check reads; `native` on a
 // function marked `constructor` whose body is a class; a method of a class that is the body of such a function. Of the
@@ -45,9 +47,13 @@
 // explicit type parameter or the bound is another type variable; a type with a `union` in it.
 // Not checked: the use of what it overrides (ValidateDefinitionUseOrOverride), an RPC function (ValidateRpcFunction), and that the type of a function with no return
 // type is not made of itself (RequireTypeIsNotRecursive): FunctionSignatureQuery has no signature of one whose body is no class.
-void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+bool CheckFunctionDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckFunctionDefinition, and what it reads alone. A query that calls it registers with it and
+// AddExpressionAnalysis.
+void AddFunctionDefinitionCheck(FQueryRegistration& Registration);
 
 // The checks of the uses of the type variables of Definition, a function written in a body, in its type, as
-// FunctionDefinitionValidationQuery makes them of a member: what they report goes to OutGlitches. False if not handled.
+// CheckFunctionDefinition makes them of a member: what they report goes to OutGlitches. False if not handled.
 [[nodiscard]] bool ValidateLocalFunctionTypeVariables(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition,
 	FGlitchList& OutGlitches);

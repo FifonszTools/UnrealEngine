@@ -239,7 +239,7 @@ static bool AnalyzeBody(IQueryContext& Context, const TQueryHandle<FDesugaredPro
 	// effects 3565 of `varies`, 3506 of an effect that is unknown, and 3553, 3593 and 3596 of an attribute where an effect
 	// goes; of its signature 3502, 3629 and 3625 of the default of a parameter. With the glitches of a function definition.
 	// A native function with a body (3597) and `converges` on one that is not native (3565) are
-	// FunctionDefinitionValidationQuery's.
+	// CheckFunctionDefinition's.
 
 	// As the guards of the body task: _Context._Function is the function, and _Context._Scope is it too, whose definitions
 	// its parameters are
@@ -417,7 +417,7 @@ void FunctionBodyQuery(IQueryContext& Context, TOutputHandle<FFunctionBody> OutH
 	if (!DefinitionNode.Value())
 	{
 		// No body task is queued (LSA:10302). What is reported of a function with no body is of its definition, which
-		// FunctionDefinitionValidationQuery reports: 3598 of a function of a module that is not native (LSA:10232-10237),
+		// CheckFunctionDefinition reports: 3598 of a function of a module that is not native (LSA:10232-10237),
 		// 3673 of a final function (LSA:10370-10384).
 		Result.Kind = EFunctionBodyKind::NoBody;
 	}

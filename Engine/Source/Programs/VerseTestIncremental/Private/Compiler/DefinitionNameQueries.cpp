@@ -50,7 +50,7 @@ static constexpr uint32 GDefinitionNameQueryVersion = 8;
 // 7 - a qualifier that names a type alias of the source is the nominal type the alias is, and an error if it is none
 // 8 - reports such an alias whose type names a function the definition is in the class of; not handled where its type
 //     leads to that function through another definition
-static constexpr uint32 GDefinitionQualifierQueryVersion = 8;
+static constexpr uint32 GDefinitionQualifierVersion = 8;
 
 // As SReservedSymbol of the legacy compiler (LegacyReservedSymbols.cpp)
 struct FReservedSymbol
@@ -110,15 +110,22 @@ void AddReservedSymbols(FQueryRegistration& Registration)
 	Registration.AddData(MakeReservedSymbols());
 }
 
+void AddDefinitionNameCheck(FQueryRegistration& Registration)
+{
+	Registration.AddVersion(GDefinitionNameQueryVersion);
+}
+
+void AddDefinitionQualifierCheck(FQueryRegistration& Registration)
+{
+	Registration.AddVersion(GDefinitionQualifierVersion);
+}
+
 static void RegisterDefinitionNameQueries(IQuerySession& Session)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionNameQuery, "DefinitionNameQuery")
-		.AddVersion(GDefinitionNameQueryVersion);
+	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionNameQuery, "DefinitionNameQuery");
+	AddDefinitionNameCheck(Registration);
 	AddReservedSymbols(Registration);
 	AddAccessibility(Registration);
-
-	AddIdentifierLookup(Session.RegisterQuery(&DefinitionQualifierQuery, "DefinitionQualifierQuery")
-			.AddVersion(GDefinitionQualifierQueryVersion));
 }
 static const FQueryRegistrar GDefinitionNameQueriesRegistrar(&RegisterDefinitionNameQueries);
 
@@ -290,6 +297,14 @@ struct FDefinitionNameCheck
 
 void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
 {
+	FDefinitionValidation Result;
+	FGlitchList Glitches;
+	Result.bNotHandled = !CheckDefinitionName(Context, Project, Definition, Glitches);
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+}
+
+bool CheckDefinitionName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
+{
 	const FDefinition& Declaration = *Definition.Get();
 	check(IsSourceMember(Declaration));
 
@@ -430,9 +445,10 @@ void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValida
 
 	if (Result.bNotHandled)
 	{
-		Check.Glitches.Glitches.Empty();
+		return false;
 	}
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Check.Glitches));
+	Append(Glitches, Check.Glitches);
+	return true;
 }
 
 namespace
@@ -976,27 +992,25 @@ FDefinitionQualifier AnalyzeDefinitionQualifierOfTypes(IQueryContext& Context, c
 	return Result;
 }
 
-void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Definition.Get();
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
-
-	const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifierOfTypes(Context, Project, Definition, &Glitches);
+	FGlitchList Reported;
+	const FDefinitionQualifier Analyzed = AnalyzeDefinitionQualifierOfTypes(Context, Project, Definition, &Reported);
 	if (Analyzed.Kind != EIdentifierLookupKind::Scope)
 	{
-		Result.bNotHandled = true;
+		return false;
 	}
-	else if (Analyzed.Node != nullptr && Analyzed.bVerified)
+	if (Analyzed.Node != nullptr && Analyzed.bVerified)
 	{
-		FQualificationCheck Check{Context, Project, Declaration, *Analyzed.Node, Glitches};
-		Result.bNotHandled = !Check.Verify(Analyzed.Qualifier, GetUploadedAtFNVersion(*Declaration.Scope.Get()));
+		FQualificationCheck Check{Context, Project, Declaration, *Analyzed.Node, Reported};
+		if (!Check.Verify(Analyzed.Qualifier, GetUploadedAtFNVersion(*Declaration.Scope.Get())))
+		{
+			return false;
+		}
 	}
 
-	if (Result.bNotHandled)
-	{
-		Glitches.Glitches.Empty();
-	}
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return true;
 }

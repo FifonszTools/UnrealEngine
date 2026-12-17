@@ -218,7 +218,7 @@ struct FDefinitionUseValidation
 			}
 		}
 
-		// Each name is a use whatever the qualifier is found to be: one that is no scope is DefinitionQualifierQuery's error.
+		// Each name is a use whatever the qualifier is found to be: one that is no scope is CheckDefinitionQualifier's error.
 		// As _Context._EnclosingDefinitions there: an enumerator's enumeration, no type alias (LSA:22706-22708), no module (LSA:5320)
 		FDefinitionUse Use{Context, Project, Qualifier.Scope, &Glitches};
 		EDefinitionKind Kind = EDefinitionKind::Data;

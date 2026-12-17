@@ -44,21 +44,12 @@
 // 8 - an attribute that is a call is no `available`
 // 9 - reports a `predicts` function of a package that cannot access `epic_internal` that overrides a member of the class
 //     of a parametric type or a function with a type variable (3502)
-static constexpr uint32 GOverrideValidationQueryVersion = 9;
+static constexpr uint32 GOverrideValidationVersion = 9;
 
-static void RegisterOverrideValidationQueries(IQuerySession& Session)
+void AddDefinitionOverridesCheck(FQueryRegistration& Registration)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&OverrideValidationQuery, "OverrideValidationQuery")
-		.AddVersion(GOverrideValidationQueryVersion);
-	AddAccessLevelAnalysis(Registration);
-	AddIdentifierLookup(Registration);
-	AddDefinitionUseChecks(Registration);
-	AddAvailableWords(Registration);
-
-	// For GetFunctionDefinitionEffects
-	AddFunctionSignatureAnalysis(Registration);
+	Registration.AddVersion(GOverrideValidationVersion);
 }
-static const FQueryRegistrar GOverrideValidationQueriesRegistrar(&RegisterOverrideValidationQueries);
 
 namespace
 {
@@ -670,21 +661,19 @@ struct FOverrideValidation
 };
 } // namespace
 
-void OverrideValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckDefinitionOverrides(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Self = *Definition.Get();
 	check(IsSourceMember(Self));
 
-	FDefinitionValidation Result;
 	if (Self.Kind != EDeclarationKind::Function && Self.Kind != EDeclarationKind::Data)
 	{
 		// No other definition overrides one
-		OutHandle.Finalize(MoveTemp(Result));
-		return;
+		return true;
 	}
 
 	FOverrideValidation Validation{Context, Project, Definition, Self, *Context.Execute(BuiltInTableQuery).Get(), *Context.Execute(DefinitionAttributesQuery, Project, Definition).Get()};
 	Validation.Validate();
-	Result.bNotHandled = Validation.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
+	Append(Glitches, Validation.Glitches);
+	return !Validation.bNotHandled;
 }

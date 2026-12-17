@@ -46,25 +46,12 @@
 // 8 - `var F()` with a return type is validated as any function
 // 9 - reports a native function with data in a type of its signature whose type is that of its value (3502), and a
 //     `predicts` method of the class of a parametric type in a package that cannot access `epic_internal` (3502)
-static constexpr uint32 GFunctionDefinitionValidationQueryVersion = 9;
+static constexpr uint32 GFunctionDefinitionValidationVersion = 9;
 
-static void RegisterFunctionDefinitionValidationQueries(IQuerySession& Session)
+void AddFunctionDefinitionCheck(FQueryRegistration& Registration)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&FunctionDefinitionValidationQuery, "FunctionDefinitionValidationQuery")
-		.AddVersion(GFunctionDefinitionValidationQueryVersion);
-
-	// For GetFunctionDefinitionEffects and GetClassMacroCall
-	AddFunctionSignatureAnalysis(Registration);
-	AddTypeDeclarationWords(Registration);
-	AddNativeTypeValidation(Registration);
-
-	// For Substitute and GetInstanceMemberType
-	AddTypeRelations(Registration);
-
-	// For CanAccessEpicInternal
-	AddAccessibility(Registration);
+	Registration.AddVersion(GFunctionDefinitionValidationVersion);
 }
-static const FQueryRegistrar GFunctionDefinitionValidationQueriesRegistrar(&RegisterFunctionDefinitionValidationQueries);
 
 namespace
 {
@@ -649,7 +636,7 @@ struct FFunctionDefinitionValidation
 		// The first two are of one task, queued for a function with an attribute or with no `diverges` (LSA:9888): a
 		// function with neither has nothing they report. What that task reports of an attribute by where the function is
 		// written is DefinitionAttributeGlitchesQuery's (LSA:9893-9921, 9945-9967).
-		// ValidateDefinitionUseOrOverride of the definition the function overrides (LSA:9923-9926) is OverrideValidationQuery's
+		// ValidateDefinitionUseOrOverride of the definition the function overrides (LSA:9923-9926) is CheckDefinitionOverrides's
 		ValidateConverges();
 		ValidateConstructorEffects();
 		ValidateParametricPredicts();
@@ -1067,7 +1054,7 @@ struct FFunctionDefinitionValidation
 };
 } // namespace
 
-void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckFunctionDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Self = *Definition.Get();
 	check(IsSourceMember(Self) && Self.Kind == EDeclarationKind::Function);
@@ -1076,15 +1063,13 @@ void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDe
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
 	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Node);
 
-	FDefinitionValidation Result;
+	bool bNotHandled = false;
 	const VerseInc::CExprInvocation* Invocation = Self.bLive || (Self.bVar && !DefinitionNode.ValueDomain()) ? nullptr : GetFunctionInvocation(DefinitionNode);
 	if (Invocation == nullptr || !Invocation->GetCallee() || Invocation->GetCallee()->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
 	{
 		// TODO: the function `var F()` with no return type defines, a live function, and one whose callee is no identifier
 		// (TryAnalyzeDefinitionLhs)
-		Result.bNotHandled = true;
-		OutHandle.Finalize(MoveTemp(Result));
-		return;
+		return false;
 	}
 
 	const FScope& Scope = *Self.Scope.Get();
@@ -1093,16 +1078,15 @@ void FunctionDefinitionValidationQuery(IQueryContext& Context, TOutputHandle<FDe
 		// TODO: a method of a class that is the body of a function marked `constructor`. The legacy compiler analyzes that
 		// class as a definition in the function's body (ValidateConstructorFunctionBody), and does not report all of these
 		// of its methods: no ErrSemantic_InvalidReturnType of a constructor.
-		Result.bNotHandled = true;
-		OutHandle.Finalize(MoveTemp(Result));
-		return;
+		return false;
 	}
 
 	FFunctionDefinitionValidation Validation{Context, Project, Definition, Self, DefinitionNode, *Invocation, Scope, *Context.Execute(BuiltInTableQuery).Get()};
 	Validation.ReadSpecifiers(*Context.Execute(DefinitionAttributesQuery, Project, Definition).Get());
 	Validation.Validate();
-	Result.bNotHandled = Validation.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Validation.Glitches));
+	bNotHandled = Validation.bNotHandled;
+	Append(Glitches, Validation.Glitches);
+	return !bNotHandled;
 }
 
 bool ValidateLocalFunctionTypeVariables(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition,

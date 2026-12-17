@@ -26,7 +26,7 @@
 // 1 - initial version
 // 2 - has the uses the analysis of each block tracked
 // 3 - a block of a struct or an interface whose clause is not analyzed is reported as one that is
-static constexpr uint32 GBlockClausesQueryVersion = 3;
+static constexpr uint32 GBlockClausesVersion = 3;
 
 struct FBlockClauseWords
 {
@@ -37,18 +37,15 @@ struct FBlockClauseWords
 };
 NESS_REFLECT_STRUCT(, FBlockClauseWords, void, BlockMacro);
 
-static void RegisterBlockClauseQueries(IQuerySession& Session)
+void AddBlockClausesCheck(FQueryRegistration& Registration)
 {
 	// From the reserved symbols of the legacy compiler
 	FBlockClauseWords Words;
 	Words.BlockMacro = uLang::CUTF8String(VerseLegacy::GetReservedSymbol(VerseLegacy::EReservedSymbol::Block));
 
-	FQueryRegistration& Registration = Session.RegisterQuery(&BlockClausesQuery, "BlockClausesQuery")
-		.AddVersion(GBlockClausesQueryVersion);
+	Registration.AddVersion(GBlockClausesVersion);
 	Registration.AddData(MoveTemp(Words));
-	AddExpressionAnalysis(Registration);
 }
-static const FQueryRegistrar GBlockClauseQueriesRegistrar(&RegisterBlockClauseQueries);
 
 namespace
 {
@@ -90,22 +87,22 @@ void ReportBlockOfNoClass(const VerseInc::CExpressionBase& Block, EClassDefiniti
 }
 } // namespace
 
-void BlockClausesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Declaration)
+bool CheckBlockClauses(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Declaration, FGlitchList& Glitches)
 {
 	const FDefinition& Definition = *Declaration.Get();
 	const FBlockClauseWords& Words = *Context.GetQueryData<FBlockClauseWords>();
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
-	const auto Analyze = [&Context, &Project, &Result, &Glitches](const TQueryHandle<FScope>& Scope, const SAstNodeRef& Block)
+	bool bNotHandled = false;
+	FGlitchList Reported;
+	const auto Analyze = [&Context, &Project, &bNotHandled, &Reported](const TQueryHandle<FScope>& Scope, const SAstNodeRef& Block)
 	{
 		FGlitchList BlockGlitches;
 		if (AnalyzeBlock(Context, Project, Scope, Block, BlockGlitches))
 		{
-			Append(Glitches, BlockGlitches);
+			Append(Reported, BlockGlitches);
 			return true;
 		}
-		Result.bNotHandled = true;
+		bNotHandled = true;
 		return false;
 	};
 
@@ -130,16 +127,17 @@ void BlockClausesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidati
 			{
 				// TODO: a block of the class of a parametric type, which is analyzed in the function and where a name may
 				// mean a type variable of it: with the body of a parametric type
-				Result.bNotHandled = true;
-				ReportBlockOfNoClass(*MemberAst, ClassKind, Glitches);
+				bNotHandled = true;
+				ReportBlockOfNoClass(*MemberAst, ClassKind, Reported);
 				continue;
 			}
 			if (!Analyze(Scope, MakeAstNodeRef(Definition.Node, *MemberAst)))
 			{
-				ReportBlockOfNoClass(*MemberAst, ClassKind, Glitches);
+				ReportBlockOfNoClass(*MemberAst, ClassKind, Reported);
 			}
 		}
 	}
 
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return !bNotHandled;
 }

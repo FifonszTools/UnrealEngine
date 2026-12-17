@@ -10,12 +10,14 @@
 #include "Compiler/GlitchQueries.h"
 #include "QueryEngine/QueryContext.h"
 
+class FQueryRegistration;
+
 #include "uLang/Common/Text/UTF8String.h"
 
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // The checks of Class over its members and those of the classes it inherits from, Class the definition of a class, struct or
-// interface of Project, or the function's of a parametric type. Its glitches are the metadata of its output, and nothing a
+// interface of Project, or the function's of a parametric type. Adds what it reports to Glitches, and nothing a
 // class is reads it: SnippetGlitchesQuery alone asks.
 // As the parts of AnalyzeClass of the legacy compiler that read the members:
 // - a class or interface: no member overrides one that is `final` (3568)
@@ -31,11 +33,11 @@
 //   final, in a package with a Verse scope of PublicAPI or InternalAPI, accessible universally, and with a public or
 //   protected constructor.
 // and of AnalyzeDataDefinition: a data member that is `final` has a value (3673). That a final function has a body is
-// FunctionDefinitionValidationQuery's.
+// CheckFunctionDefinition's.
 // It reads the members of each class (TypeMembersQuery), the super types, the specifiers and attributes, what each member
 // overrides (OverrideLinksQuery), of a struct the types of the data members, and for the functions with no body the
 // accessibility scope of the class and the versions `@available` says.
-// Each of these is a part. A part that reads something that is not handled reports nothing and the output says not handled;
+// Each of these is a part. A part that reads something that is not handled reports nothing and it is false;
 // the glitches are those of the other parts. Not handled: a member TypeMembersQuery does not handle; a data member whose
 // default value holds a definition, in a package uploaded before such a definition is the value's own
 // (ScopeDefinitionsToDefaultInitializers); for what a part reads of an inherited class, a ring of classes and a
@@ -44,7 +46,7 @@
 // body of a function marked `constructor`; for the functions with no body under `@available`, a specifier, an accessibility
 // scope or a constructor level of the class or of one it inherits from that is not handled, and a version read by the name
 // `available` that may not be the legacy compiler's (IsAvailableVersionByName).
-void ClassMembersValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class);
+bool CheckClassMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FGlitchList& Glitches);
 
 // The message of RequireConstructorAccessible (LSA:2018-2029): the constructor of Class, a class or interface as Kind says,
 // of the level Level cannot be used from the scope of the kind ScopeKind at ScopePath. False if not handled: the name of a
@@ -70,7 +72,7 @@ bool HasValue(const FDefinition& Definition);
 bool HasImplementation(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FBuiltInTable& Table, const TQueryHandle<FDefinition>& Function, bool& bOutHasImplementation);
 
 // The checks of Class against its super types, Class the definition of a class, struct or interface of Project, or the
-// function's of a parametric type. Its glitches are the metadata of its output, and nothing a class is reads it:
+// function's of a parametric type. Adds what it reports to Glitches, and nothing a class is reads it:
 // SnippetGlitchesQuery alone asks.
 // As the parts of AnalyzeClass of the legacy compiler that read a fact of a super type, and no member:
 // - a class, struct or interface: that of a parametric type has `dictates` among its constructor effects, or its package
@@ -85,7 +87,11 @@ bool HasImplementation(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 //   below the Verse version of that rule the warning 2018)
 // It reads the super types, whether the class inherits from itself (InheritanceClosureQuery), and the specifiers and
 // attributes of the class and of each super type. It reads no member of a class.
-// Each of these is a part. A part that reads something that is not handled reports nothing and the output says not handled;
+// Each of these is a part. A part that reads something that is not handled reports nothing and it is false;
 // the glitches are those of the other parts. Not handled: the super types of a class that inherits from itself, or through a
 // super type list that is not handled; a constructor level, an access level, an attribute or effects that are not handled.
-void ClassSuperTypesValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class);
+bool CheckClassSuperTypes(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FGlitchList& Glitches);
+
+// The version of CheckClassMembers and CheckClassSuperTypes, and what they read alone. A query that calls them registers with it and
+// AddExpressionAnalysis.
+void AddClassChecks(FQueryRegistration& Registration);

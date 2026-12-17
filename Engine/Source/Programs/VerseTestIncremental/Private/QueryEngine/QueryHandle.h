@@ -233,6 +233,7 @@ protected:
 	// The metadata of a handle is finalized before the handle is.
 	void FinalizeUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
 	void FinalizeForwardUntyped(const TQueryHandleUntyped& Target) const;
+	void FinalizeEmptyUntyped() const;
 	void FinalizeMetadataUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
 	void FinalizeMetadataEmpty() const;
 };
@@ -282,6 +283,10 @@ public:
 	/** As Finalize, and publishes Metadata as the handle's metadata, see GetMetadataHandle. TMetadata as T. */
 	template <typename TMetadata>
 	void FinalizeWithMetadata(const T& Value, const TMetadata& Metadata) const;
+
+	/** Publishes the handle with no value, and Metadata as its metadata. */
+	template <typename TMetadata>
+	void FinalizeEmptyWithMetadata(const TMetadata& Metadata) const;
 
 	void FinalizeForward(const TQueryHandle<T>& Target) const;
 
@@ -371,6 +376,14 @@ void TOutputHandle<T>::FinalizeForwardWithMetadata(const TQueryHandle<T>& Target
 {
 	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
 	FinalizeForwardUntyped(Target);
+}
+
+template <typename T>
+template <typename TMetadata>
+void TOutputHandle<T>::FinalizeEmptyWithMetadata(const TMetadata& Metadata) const
+{
+	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
+	FinalizeEmptyUntyped();
 }
 
 template <typename T>

@@ -27,14 +27,12 @@
 // LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // 1 - initial version
-static constexpr uint32 GTypeMacroDefaultsQueryVersion = 1;
+static constexpr uint32 GTypeMacroDefaultsVersion = 1;
 
-static void RegisterTypeMacroDefaultQueries(IQuerySession& Session)
+void AddTypeMacroDefaultsCheck(FQueryRegistration& Registration)
 {
-	AddExpressionAnalysis(Session.RegisterQuery(&TypeMacroDefaultsQuery, "TypeMacroDefaultsQuery")
-			.AddVersion(GTypeMacroDefaultsQueryVersion));
+	Registration.AddVersion(GTypeMacroDefaultsVersion);
 }
-static const FQueryRegistrar GTypeMacroDefaultQueriesRegistrar(&RegisterTypeMacroDefaultQueries);
 
 namespace
 {
@@ -351,7 +349,7 @@ int32 AnalyzeParameterTypeMacroDefaults(IQueryContext& Context, const TQueryHand
 	return AnalyzeDefaultsInParameters(Context, Project, Function, Where, Params, OutGlitches);
 }
 
-void TypeMacroDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
+bool CheckTypeMacroDefaults(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Definition.Get();
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
@@ -394,8 +392,8 @@ void TypeMacroDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionVal
 		NumDefaults += CountTypeMacroDefaults(Context, *Type);
 	}
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
+	bool bNotHandled = false;
+	FGlitchList Reported;
 	if (NumDefaults > 0)
 	{
 		int32 NumAnalyzed = 0;
@@ -406,11 +404,12 @@ void TypeMacroDefaultsQuery(IQueryContext& Context, TOutputHandle<FDefinitionVal
 		{
 			for (const VerseInc::CExpressionBase* Type : Types)
 			{
-				NumAnalyzed += AnalyzeDefaultsUnder(Context, Project, Definition, Where, *Type, Glitches);
+				NumAnalyzed += AnalyzeDefaultsUnder(Context, Project, Definition, Where, *Type, Reported);
 			}
 		}
-		Result.bNotHandled = NumAnalyzed != NumDefaults;
+		bNotHandled = NumAnalyzed != NumDefaults;
 	}
 
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return !bNotHandled;
 }

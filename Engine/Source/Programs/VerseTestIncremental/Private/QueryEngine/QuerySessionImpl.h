@@ -36,6 +36,7 @@ public:
 	virtual FQueryCounters GetQueryCounters() const override;
 	virtual TArray<FNamedQueryCounters> GetQueryCountersByName() const override;
 	virtual FQueryMemoryStats GetMemoryStats() const override;
+	virtual TArray<FHandleGroupStats> GetHandleStats(bool bByQuery) const override;
 
 	virtual void CreateDataItem(const FQueryHash& Identity, const FQueryHash& ProducingQuery) override;
 	virtual void FinalizeDataItem(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;

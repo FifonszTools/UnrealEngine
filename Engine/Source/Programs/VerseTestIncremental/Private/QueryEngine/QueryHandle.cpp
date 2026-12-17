@@ -208,9 +208,14 @@ void FOutputHandleUntyped::FinalizeBytes(TArray64<uint8>&& Bytes) const
 
 void FOutputHandleUntyped::FinalizeEmpty() const
 {
+	FinalizeMetadataEmpty();
+	FinalizeEmptyUntyped();
+}
+
+void FOutputHandleUntyped::FinalizeEmptyUntyped() const
+{
 	check(!Identity.IsZero());
 	check(GCurrentQueryContext != nullptr);
-	FinalizeMetadataEmpty();
 	GCurrentQueryContext->FinalizeHandleEmpty(Identity);
 }
 

@@ -317,6 +317,11 @@ public:
 		{
 			PrintMemory();
 		}
+		else if (Command == TEXT("handles"))
+		{
+			PrintHandles(false);
+			PrintHandles(true);
+		}
 		else if (Command == TEXT("sema"))
 		{
 			Sema(Arguments.TrimQuotes());
@@ -709,6 +714,33 @@ private:
 		{
 			CountModuleGlitches(ProjectHandle, PackageHandle, uLang::CUTF8String("%s/%s", Path.AsCString(), Submodule.Get()->Name.AsCString()), Submodule, NumSnippets, NumGlitches);
 		}
+	}
+
+	// One line per group of handle entries: by the type of their value, or by the query that makes them
+	void PrintHandles(bool bByQuery) const
+	{
+		const double Megabyte = 1024.0 * 1024.0;
+
+		UE_LOGF(LogVerseTestIncremental, Display, "  Handles by %ls:", bByQuery ? TEXT("the query that makes them") : TEXT("the type of their value"));
+		UE_LOGF(LogVerseTestIncremental, Display, "     handles      empty  forwarded with value   contents  content MB  if not shared MB  bytes each");
+
+		FHandleGroupStats Total;
+		for (const FHandleGroupStats& Group : QuerySession.GetHandleStats(bByQuery))
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  %10llu %10llu %10llu %10llu %10llu  %10.1f  %16.1f  %10.0f  %ls",
+				Group.NumHandles, Group.NumEmpty, Group.NumForwarded, Group.NumWithValue, Group.NumContents,
+				Group.ContentBytes / Megabyte, Group.ValueBytes / Megabyte,
+				Group.NumContents != 0 ? static_cast<double>(Group.ContentBytes) / Group.NumContents : 0.0, *Group.Name);
+
+			Total.NumHandles += Group.NumHandles;
+			Total.NumEmpty += Group.NumEmpty;
+			Total.NumForwarded += Group.NumForwarded;
+			Total.NumWithValue += Group.NumWithValue;
+			Total.NumPending += Group.NumPending;
+			Total.ValueBytes += Group.ValueBytes;
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "  %10llu %10llu %10llu %10llu  in all, %llu not finalized, %.1f MB if no content were shared",
+			Total.NumHandles, Total.NumEmpty, Total.NumForwarded, Total.NumWithValue, Total.NumPending, Total.ValueBytes / Megabyte);
 	}
 
 	// What the session holds, next to what the process uses
@@ -4823,7 +4855,7 @@ private:
 
 	// Glitches with each 3552 of a type variable in the type of a `var` member left out where it is in the list before, with
 	// the same range and text. The legacy compiler reports it again for each object it has of the member's class
-	// (ValidateFunctionTypeVariableVarUse); FunctionDefinitionValidationQuery reports it once.
+	// (ValidateFunctionTypeVariableVarUse); CheckFunctionDefinition reports it once.
 	static TArray<FGlitchRecord> GetGlitchesWithoutRepeatedVarUse(TConstArrayView<FGlitchRecord> Glitches)
 	{
 		TArray<FGlitchRecord> Result;
@@ -6131,6 +6163,7 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "                 Ask the queries for the glitches of every snippet of the package, or of every package,");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 and print the time and the query counts of each, then `memory`. For measuring.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  memory         Show what the query session holds: contents, handle entries and execution records.");
+		UE_LOGF(LogVerseTestIncremental, Display, "  handles        Show the handle entries by the type of their value, then by the query that makes them.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  help           Show this list.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  exit           End the session.");
 	}

@@ -627,7 +627,7 @@ struct FOverrideLinker
 		}
 		else if (OverriddenFunctionCandidates.Num() == 1)
 		{
-			// DeferredRequireOverrideDoesntChangeDeprecation (LSA:2309) is OverrideValidationQuery's
+			// DeferredRequireOverrideDoesntChangeDeprecation (LSA:2309) is CheckDefinitionOverrides's
 			// ErrSemantic_InvalidQualifier, "This qualifier must be the defining class '..'" (LSA:2310-2325), is of no link made
 			// here: a qualifier leaves what the class inherits from the qualifier's class alone (ListQualifiedInherited)
 			// TODO: that glitch of a member of an instance of a parametric class, whose first definition is of the instance
@@ -646,7 +646,7 @@ struct FOverrideLinker
 	// As LinkDataDefinitionOverride (LSA:2350-2448), of the inherited definitions the data member can access
 	// ErrSemantic_AmbiguousDefinition of AnalyzeClass, "Instance data member .. is already defined in .." of a member that
 	// overrides one with no <override> (LSA:6473), and "Interface data member .. is already defined in .." (LSA:6685), are
-	// OverrideValidationQuery's
+	// CheckDefinitionOverrides's
 	void LinkDataDefinitionOverride(FOverrideLink& Link, TConstArrayView<TQueryHandle<FDefinition>> Accessible)
 	{
 		// TODO: a member with no value domain, `X<override> := 1`: the legacy compiler has its type as Unknown, not null
@@ -749,7 +749,7 @@ struct FOverrideLinker
 		}
 		else if (OverriddenCandidates.Num() == 1)
 		{
-			// DeferredRequireOverrideDoesntChangeDeprecation (LSA:2426) is OverrideValidationQuery's
+			// DeferredRequireOverrideDoesntChangeDeprecation (LSA:2426) is CheckDefinitionOverrides's
 			Link.Kind = EOverrideLinkKind::Overrides;
 			Link.Overridden = OverriddenCandidates[0];
 		}
@@ -1087,7 +1087,7 @@ void OverrideLinksQuery(IQueryContext& Context, TOutputHandle<FOverrideLinks> Ou
 
 		// A link made with no glitch is the candidate's, where the candidate is of the same definitions and of no type. Of a
 		// function one is made and the other is not where its `override` is ErrSemantic_IncorrectOverride
-		// (DetectIncorrectOverrideAttribute, which OverrideValidationQuery reports).
+		// (DetectIncorrectOverrideAttribute, which CheckDefinitionOverrides reports).
 		if (Link.Kind != EOverrideLinkKind::NotHandled && Linker.Glitches.Glitches.Num() == NumGlitches
 			&& (Candidate.Kind == EOverrideCandidateKind::None || Candidate.Kind == EOverrideCandidateKind::Overrides)
 			&& TArray<TQueryHandle<FDefinition>>(Accessible) == Candidate.Accessible)

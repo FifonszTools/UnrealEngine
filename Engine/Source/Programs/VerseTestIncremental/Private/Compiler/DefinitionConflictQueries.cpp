@@ -87,10 +87,15 @@ void AddDefinitionConflicts(FQueryRegistration& Registration)
 	Registration.AddData(MakeDefinitionConflictWords());
 }
 
+void AddDefinitionConflictsCheck(FQueryRegistration& Registration)
+{
+	Registration.AddVersion(GDefinitionConflictsQueryVersion);
+}
+
 static void RegisterDefinitionConflictQueries(IQuerySession& Session)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionConflictsQuery, "DefinitionConflictsQuery")
-		.AddVersion(GDefinitionConflictsQueryVersion);
+	FQueryRegistration& Registration = Session.RegisterQuery(&DefinitionConflictsQuery, "DefinitionConflictsQuery");
+	AddDefinitionConflictsCheck(Registration);
 	AddDefinitionConflicts(Registration);
 	AddIdentifierLookup(Registration);
 	AddTypeRelations(Registration);
@@ -1229,30 +1234,39 @@ bool RequireUnambiguousLocalFunctionParameter(FExpressionAnalysis& Analysis, con
 
 void DefinitionConflictsQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
 {
+	FDefinitionValidation Result;
+	FGlitchList Glitches;
+	Result.bNotHandled = !CheckDefinitionConflicts(Context, Project, Definition, Glitches);
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+}
+
+bool CheckDefinitionConflicts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches)
+{
 	const FDefinition& Self = *Definition.Get();
 	check(IsSourceMember(Self) || IsModule(Self));
 
-	FDefinitionValidation Result;
-	FGlitchList Glitches;
+	FGlitchList Reported;
+	bool bHandled = false;
 	if (IsModule(Self))
 	{
-		Result.bNotHandled = !RequireUnambiguousFileModule(Context, Project, *Self.Module.Get(), Glitches);
+		bHandled = RequireUnambiguousFileModule(Context, Project, *Self.Module.Get(), Reported);
 	}
 	else if (Self.Kind == EDeclarationKind::Module)
 	{
 		// What is checked is the module, not the definition that gives it a part
-		Result.bNotHandled = !RequireUnambiguousModule(Context, Project, Definition, Glitches);
+		bHandled = RequireUnambiguousModule(Context, Project, Definition, Reported);
 	}
 	else
 	{
 		FDefinitionConflicts Conflicts{Context, Project, *Context.GetQueryData<FDefinitionConflictWords>(), Definition, Self};
 		Conflicts.EnclosingScope = Self.Scope;
 		Conflicts.UploadedAtFNVersion = GetUploadedAtFNVersion(*Self.Scope.Get());
-		Result.bNotHandled = !Conflicts.RequireUnambiguousDefinition(Glitches);
+		bHandled = Conflicts.RequireUnambiguousDefinition(Reported);
 	}
-	if (Result.bNotHandled)
+	if (!bHandled)
 	{
-		Glitches.Glitches.Empty();
+		return false;
 	}
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+	Append(Glitches, Reported);
+	return true;
 }

@@ -124,7 +124,7 @@ NESS_REFLECT_STRUCT(, FOverrideCandidates, void, Candidates, Visible, bWalkNotHa
 // function among them, and one without overrides none; of two or more functions the types choose, and so does what a class
 // inherits below such a choice. A link that is made of the same definitions and reports no glitch is that definition or
 // none, which OverrideLinksQuery checks; one that reports a glitch (3602, 3523, 3532, 3609) may be another, and so may that
-// of a function whose `override` is ErrSemantic_IncorrectOverride (DetectIncorrectOverrideAttribute, OverrideValidationQuery).
+// of a function whose `override` is ErrSemantic_IncorrectOverride (DetectIncorrectOverrideAttribute, CheckDefinitionOverrides).
 // It reads no type of a member, no signature, no relation and no link. It reads the candidates of the classes the class
 // inherits from, for what a definition found before hides and for the first definition of a chain, and of a method with a
 // qualifier on its name the lookup of the qualifier (AnalyzeDefinitionQualifier). Of a method that can access an inherited
@@ -162,7 +162,7 @@ bool GetAccessibilityRoot(IQueryContext& Context, const TQueryHandle<FDesugaredP
 // What the class inherits of the name is OverrideCandidatesQuery's. What a definition of it hides is of that definition's
 // link, as the legacy compiler's, not of its candidate.
 // Its glitch list has what LinkFunctionOverride and LinkDataDefinitionOverride report of each member: a link that reports
-// one is none. What DetectIncorrectOverrideAttribute reports of a method (LSA:1642-1676) is OverrideValidationQuery's.
+// one is none. What DetectIncorrectOverrideAttribute reports of a method (LSA:1642-1676) is CheckDefinitionOverrides's.
 // A method with a qualifier on its name, `(q:)F`: where the qualifier is its class it overrides none, and else it is linked
 // of what the class inherits of the name whose first definition, by the links, is of what the qualifier names
 // (CLogicalScope::FindDefinitions). The qualifier is a use in the class's scope (AnalyzeDefinitionQualifier); one the legacy

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
 
 struct FQueryCounters
@@ -21,6 +22,22 @@ struct FQueryCounters
 	{
 		return FQueryCounters{NumRun - Other.NumRun, NumRevalidated - Other.NumRevalidated, NumReusedFinished - Other.NumReusedFinished, NumReusedInProgress - Other.NumReusedInProgress};
 	}
+};
+
+// The handle entries of a session that have one thing in common, which Name says
+struct FHandleGroupStats
+{
+	FString Name;
+
+	uint64 NumHandles = 0;
+	uint64 NumPending = 0; // Not finalized, or orphaned
+	uint64 NumEmpty = 0;
+	uint64 NumForwarded = 0;
+	uint64 NumWithValue = 0;
+
+	uint64 ValueBytes = 0; // The content of each handle with a value, counted once per handle
+	uint64 NumContents = 0; // The contents those handles have between them
+	uint64 ContentBytes = 0; // Each of those contents counted once
 };
 
 // What a session holds, in bytes

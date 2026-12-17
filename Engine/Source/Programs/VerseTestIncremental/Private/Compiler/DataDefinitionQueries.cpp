@@ -141,7 +141,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 	if (Declaration.bVar && ScopeKind == EScopeKind::Class)
 	{
 		// As LSA:21732-21745: a `var` of an interface that is the class of a parametric type. `allocates` required of the
-		// context (LSA:21730-21731) is DataDefinitionValidationQuery's.
+		// context (LSA:21730-21731) is CheckDataMember's.
 		const FScope& Scope = *Declaration.Scope.Get();
 		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 		if (GetClassMacroCall(Context, *Scope.Type.Get(), ClassKind) != nullptr && ClassKind == EClassDefinitionKind::Interface && Scope.Parent.Get()->Kind == EScopeKind::Function
@@ -217,7 +217,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 		}
 
 		// An attribute class is not a type of data, ErrSemantic_Unsupported (ValidateNonAttributeType, LSA:21802):
-		// DataDefinitionValidationQuery's.
+		// CheckDataMember's.
 		// TODO: a built-in class as a type (the type identifier of TypeExpressionQueries.cpp)
 		if (!bIsType)
 		{
@@ -226,7 +226,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 		else if (bPointer || TypeExpression.Effects[EVerseEffect::Reads])
 		{
 			// What a function in type position reports of data that is native or has accessors (LSA:21814-21830) is
-			// DataDefinitionValidationQuery's
+			// CheckDataMember's
 			if (!bPointer)
 			{
 				// A function with `reads` makes the data live (CDataDefinition::IsLive): of data that is no `var` and has
@@ -239,7 +239,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 			}
 
 			// TODO: the reference type of the element (GetOrCreateReferenceType)
-			// The weak map a `var` of a module must be (LSA:21717-21725) is DataDefinitionValidationQuery's
+			// The weak map a `var` of a module must be (LSA:21717-21725) is CheckDataMember's
 			Result.Kind = EDataDefinitionTypeKind::HasType;
 			Result.NegativeType = Context.Execute(PointerTypeQuery, PositiveType, NegativeType);
 			Result.PositiveType = Context.Execute(PointerTypeQuery, NegativeType, PositiveType);

@@ -33,16 +33,12 @@
 // 1 - initial version
 // 2 - a class may have a super class that is persistable and of its package (3665, 3708), and then no data member of a
 //     name a class up the super class chain has unless it overrides one (3707); a class need not be `final`
-static constexpr uint32 GPersistableValidationQueryVersion = 2;
+static constexpr uint32 GPersistableValidationVersion = 2;
 
-static void RegisterPersistableValidationQueries(IQuerySession& Session)
+void AddClassPersistableCheck(FQueryRegistration& Registration)
 {
-	FQueryRegistration& Registration = Session.RegisterQuery(&PersistableValidationQuery, "PersistableValidationQuery")
-		.AddVersion(GPersistableValidationQueryVersion);
-	AddTypeDeclarationWords(Registration);
-	AddTypeRelations(Registration);
+	Registration.AddVersion(GPersistableValidationVersion);
 }
-static const FQueryRegistrar GPersistableValidationQueriesRegistrar(&RegisterPersistableValidationQueries);
 
 namespace
 {
@@ -343,7 +339,7 @@ struct FPersistableCheck
 };
 } // namespace
 
-void PersistableValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
+bool CheckClassPersistable(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FGlitchList& Glitches)
 {
 	const FDefinition& Declaration = *Class.Get();
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
@@ -351,20 +347,20 @@ void PersistableValidationQuery(IQueryContext& Context, TOutputHandle<FDefinitio
 	check(MacroCall != nullptr);
 
 	// As CClass::IsPersistable: no interface is
-	FDefinitionValidation Result;
+	bool bNotHandled = false;
 	const FClassSpecifiers& Specifiers = *Context.Execute(ClassSpecifiersQuery, Project, Class).Get();
 	if (Specifiers.Persistable != ESpecifier::Yes)
 	{
 		// TODO: an attribute of the macro that is not handled (DefinitionAttributesQuery) may be `persistable`
-		Result.bNotHandled = Specifiers.Persistable == ESpecifier::NotHandled;
-		OutHandle.Finalize(MoveTemp(Result));
-		return;
+		bNotHandled = Specifiers.Persistable == ESpecifier::NotHandled;
+		return !bNotHandled;
 	}
 
 	FPersistableCheck Check{Context, Project, *Context.Execute(BuiltInTableQuery).Get(), Class, *MacroCall, ClassKind, GetUploadedAtFNVersion(*Declaration.Scope.Get())};
 	Check.Check();
 
 	// The glitches are of the parts that were made, also where another part is not handled
-	Result.bNotHandled = Check.bNotHandled;
-	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Check.Glitches));
+	bNotHandled = Check.bNotHandled;
+	Append(Glitches, Check.Glitches);
+	return !bNotHandled;
 }

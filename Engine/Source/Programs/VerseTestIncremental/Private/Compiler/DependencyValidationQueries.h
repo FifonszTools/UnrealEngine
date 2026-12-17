@@ -8,10 +8,12 @@
 #include "Compiler/GlitchQueries.h"
 #include "QueryEngine/QueryContext.h"
 
+class FQueryRegistration;
+
 // Whether Definition, a definition of Project that is a member of the source, depends on a definition that is less accessible
 // or available from a later version than it is: as DetectInaccessibleTypeDependencies of the legacy compiler, with its
-// DetectInaccessibleDependency, DetectAvailableMismatch and DetectAvailableMismatchInAttributes. Its glitches are the
-// metadata of its output, and no type or lookup reads it.
+// DetectInaccessibleDependency, DetectAvailableMismatch and DetectAvailableMismatchInAttributes. Adds what it reports to
+// Glitches. False where it is not handled: nothing is added. No type or lookup reads it.
 // The dependencies are the classes, structs, interfaces, enumerations and modules in the type of a data definition, in the
 // signature of a function and in what a type alias names: each once, an instance of a parametric type with its arguments, a
 // type variable of an explicit type parameter with its bound. A class of a parametric type is as accessible as its function.
@@ -33,4 +35,8 @@
 // attribute that names modules by anything but their names or paths; and, where versions are compared, a definition, a
 // dependency or a definition around one of them with an attribute that is not handled, or with `@available` where the name
 // does not mean the built-in class alone: the version is read by the attribute's name (GetCombinedAvailableVersion).
-void DefinitionDependenciesQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+bool CheckDefinitionDependencies(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckDefinitionDependencies. A query that calls it registers with it, AddIdentifierLookup,
+// AddTypeRelations, AddAvailableWords and AddAccessLevelAnalysis.
+void AddDefinitionDependenciesCheck(FQueryRegistration& Registration);

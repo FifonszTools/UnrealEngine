@@ -29,6 +29,12 @@ class CExprIdentifierUnresolved;
 // Not handled: a `castable_subtype` family call as the value.
 void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
+// What DefinitionNameQuery checks. Adds what it reports to Glitches. False where it is not handled: nothing is added.
+bool CheckDefinitionName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckDefinitionName. A query that calls it registers with it, AddReservedSymbols and AddAccessibility.
+void AddDefinitionNameCheck(FQueryRegistration& Registration);
+
 // As RequireNonReservedSymbol of the legacy compiler, of Identifier, the name of a definition of a package of the two
 // versions: what DefinitionNameQuery reports of a member, for a definition in a body, whose glitches are its root's.
 // A query that calls it registers with AddReservedSymbols.
@@ -39,8 +45,8 @@ bool IsNonReservedSymbol(IQueryContext& Context, const uLang::CUTF8StringView& N
 
 void AddReservedSymbols(FQueryRegistration& Registration);
 
-// The checks of the qualifier of the name Definition defines, `(Qualifier:)Name`: Definition as of DefinitionNameQuery. Its
-// glitches are the metadata of its output, and no type or lookup reads it: the qualifier is kept on the definition; a
+// The checks of the qualifier of the name Definition defines, `(Qualifier:)Name`: Definition as of DefinitionNameQuery.
+// Adds what it reports to Glitches. False where it is not handled: nothing is added. No type or lookup reads it: the qualifier is kept on the definition; a
 // method's override link reads it (OverrideLinksQuery).
 // As AnalyzeQualifier and VerifyQualificationIsOk of the legacy compiler (3612) where AnalyzeFunctionDefinition and
 // AnalyzeDataDefinition call them, and ProcessQualifier of a class, struct, interface, enumeration, enumerator, module and
@@ -55,7 +61,10 @@ void AddReservedSymbols(FQueryRegistration& Registration);
 // family or `generator` call, the name of a built-in definition in a message and that of the class of a parametric type in
 // one of a module or of a class with no definition of the name, and what a class inherits or has of the name where that is
 // not known.
-void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+bool CheckDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, FGlitchList& Glitches);
+
+// The version of CheckDefinitionQualifier. A query that calls it registers with it and AddIdentifierLookup.
+void AddDefinitionQualifierCheck(FQueryRegistration& Registration);
 
 // What the legacy compiler makes of the qualifier of the name a definition defines
 struct FDefinitionQualifier
@@ -84,7 +93,7 @@ struct FDefinitionQualifier
 
 // The qualifier of the name Definition defines, a member of the source, as the legacy compiler analyzes it: a use in the
 // scope the definition is written in, of an enumerator in the scope of its enumeration's definition. What
-// DefinitionQualifierQuery verifies, what the lookup of the definitions the name conflicts with is made with
+// CheckDefinitionQualifier verifies, what the lookup of the definitions the name conflicts with is made with
 // (DefinitionConflictsQuery), and what DefinitionUseValidationQuery checks the names of. With Glitches, what the analysis reports. A query that calls it registers with
 // AddIdentifierLookup. It has no version of its own: the version of every query that calls it changes with it.
 FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDefinition>& Definition, FGlitchList* Glitches = nullptr);

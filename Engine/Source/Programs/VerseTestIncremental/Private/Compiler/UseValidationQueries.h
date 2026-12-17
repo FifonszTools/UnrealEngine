@@ -18,7 +18,7 @@
 // checks no use: an access level, an attribute and an override link read those queries, and a rule reads all three. This
 // query analyzes the same expressions again from the same scopes with every name checked, and keeps what the rules report:
 // - data: its value domain
-// - a function: its signature, but the defaults of its parameters, whose analysis checks their uses (ParameterDefaultsQuery)
+// - a function: its signature, but the defaults of its parameters, whose analysis checks their uses (CheckParameterDefaults)
 // - a type alias: what it names
 // - a class and an interface, the class of a parametric type too: its super types
 // - a module alias: the module at its path, as ResolvePathToModule (LSA:7569)
