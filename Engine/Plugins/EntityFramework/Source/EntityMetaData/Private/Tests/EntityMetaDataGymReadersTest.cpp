@@ -109,19 +109,6 @@ bool FEntityMetaDataGymReadersTest::RunTest(const FString& Parameters)
 	AddExpectedMessagePlain(TEXT("names class '/VerseEngineAssets/_Verse/VNI/VerseEngineAssets.BasicShapes_cube', which is not in memory"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 34);
 	// The map check of the test materials M_Test*: logged in an editor with a renderer, not in a -nullrhi run, so any number
 	AddExpectedMessagePlain(TEXT("MapCheck: M_Test"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-	// Loading the template of Prefab_MatrixL3 instances the subobjects of a default object the loader has not serialized yet. The engine
-	// reports it with an ensure, once per run of the editor, and the entity reference of a component of the child MidCompAdd is defaulted.
-	// Any number: none of this is logged by a loader that serializes the nested subobjects first
-	// @todo_sg_metadata drop once the loader serializes the nested subobjects of the default objects of the super classes
-	AddExpectedMessagePlain(TEXT("Failed to serialize value for non-nullable property"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-	// The script stack the ensure logs before its report
-	AddExpectedMessagePlain(TEXT("Script Stack ("), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-	for (const TCHAR* EnsureLine : { TEXT("=== Handled ensure: ==="), TEXT("Ensure condition failed: !ObjectArchetype || !ObjectArchetype->HasAnyFlags(RF_NeedLoad)"), TEXT("that has not been serialized yet"), TEXT("Stack: "), TEXT("[Callstack]") })
-	{
-		AddExpectedMessagePlain(EnsureLine, ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, -1);
-	}
-	// The empty lines of the ensure's report
-	AddExpectedMessage(TEXT("^\\s*$"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, -1);
 
 	// PackageTables checks every package of the folder in detail, so the folder's own check at the end is not run
 	const UE::EntityMetaData::Tests::FScopedTestContentFolder TestContent(*this, TEXT("GymReaders"), /*bInCheckPackageTables*/ false);
