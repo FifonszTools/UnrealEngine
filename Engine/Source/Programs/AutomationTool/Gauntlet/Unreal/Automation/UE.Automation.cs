@@ -166,6 +166,16 @@ namespace UE
 		/// </summary>
 		public string SessionID { get; } = Guid.NewGuid().ToString();
 
+		/// <summary>
+		/// True if the role takes part in the automation session: it gets the automation arguments and counts as another role
+		/// for the editor. A role this returns false for gets only the base test arguments, and an editor whose other roles all
+		/// return false runs its tests locally. Default: every role that is not InstallOnly.
+		/// </summary>
+		/// <param name="Role">A role of this test's session</param>
+		protected virtual bool IsPartOfThisSession(UnrealSessionRole Role)
+		{
+			return !Role.InstallOnly;
+		}
 
 		/// <summary>
 		/// Implement how the settings above are applied to different roles in the session. This is the main avenue for converting options
@@ -184,6 +194,13 @@ namespace UE
 			{
 				throw new AutomationException("No AutomationTest argument specified. Use -RunTest=\"Group:AI\", -RunTest=\"Project\", -RunTest=\"Navigation.Landscape Ramp Test\" etc.");
 			}
+
+			// A role outside the automation session keeps only the base arguments, and the editor does not wait for it
+			if (!IsPartOfThisSession(ConfigRole))
+			{
+				return;
+			}
+			OtherRoles = OtherRoles.Where(IsPartOfThisSession);
 
 			if (ConfigRole.RoleType.IsEditor())
 			{
