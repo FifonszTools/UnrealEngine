@@ -102032,7 +102032,6 @@
     <File Name="Engine/Plugins/Solaris/Resources/Icons/Icon_VerseExplorer.svg" Hash="5b7b07028ad68532a0dab4d10e37ef68d9e19b95" />
     <File Name="Engine/Plugins/Solaris/Resources/Icons/Icon_VerseLog.svg" Hash="8c1ca82ff008aacb1cb03707c40719e46121ae22" />
     <File Name="Engine/Plugins/Solaris/ScriptTemplates/Solaris_ScriptTemplates.vmodule" Hash="da39a3ee5e6b4b0d3255bfef95601890afd80709" />
-    <File Name="Engine/Plugins/Solaris/Source/Solaris/Solaris.natvis" Hash="a38d058004e760577a654476e419f80b95611af0" />
     <File Name="Engine/Plugins/Solaris/Source/VersePredicts/Verse/Predicts.vmodule" Hash="adc83b19e793491b1c6ea0fd8b46cd9f32e592fc" />
     <File Name="Engine/Plugins/SubtitlesAndClosedCaptions/Content/EditorUtilities/SubtitleAssetAction.uasset" Hash="48b02d7277504f6b18c3768cc9db83cb5df8a581" />
     <File Name="Engine/Plugins/SubtitlesAndClosedCaptions/Content/EditorUtilities/SubtitleMigrationAction.uasset" Hash="75d836115c5fada607d5a67919505430976cb237" />
@@ -107244,6 +107243,7 @@
     <File Name="Engine/Source/Runtime/RadAudioCodec/SDK/Lib/radaudio_encoder_win64.lib" Hash="c015bad81134bf482862e50254ae7ba5722ac62e" />
     <File Name="Engine/Source/Runtime/RadAudioCodec/SDK/Lib/radaudio_encoder_winarm64.lib" Hash="6cb88868d0b270ac7e5dbac2c7c62c537a763697" />
     <File Name="Engine/Source/Runtime/RenderCore/RenderCore.natvis" Hash="7965aa7876b4333ec9c463f2f064033a96182fb2" />
+    <File Name="Engine/Source/Runtime/Solaris/Solaris/Solaris.natvis" Hash="a38d058004e760577a654476e419f80b95611af0" />
     <File Name="Engine/Source/Runtime/Solaris/VerseAssist/.clang-format" Hash="c76979cf27b9b7160339d7c4813308738e23e1d0" />
     <File Name="Engine/Source/Runtime/Solaris/VerseNative/Verse/Concurrency/Concurrency.vmodule" Hash="da39a3ee5e6b4b0d3255bfef95601890afd80709" />
     <File Name="Engine/Source/Runtime/Solaris/VerseNative/Verse/Diagnostics/Diagnostics.vmodule" Hash="da39a3ee5e6b4b0d3255bfef95601890afd80709" />

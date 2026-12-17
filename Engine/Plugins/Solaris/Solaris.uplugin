@@ -20,7 +20,7 @@
 	],
 	"Modules": [
 		{
-			"Name": "Solaris",
+			"Name": "SolarisLoader",
 			"Type": "RuntimeAndProgram",
 			"LoadingPhase": "PreDefault",
 			"ProgramAllowList": [
@@ -61,7 +61,7 @@
 			"LoadingPhase": "EarliestPossible"
 		},
 		{
-			"Name": "SolarisLoadCompiler",
+			"Name": "SolarisLoadCompilerLoader",
 			"Type": "Runtime",
 			"LoadingPhase": "PreLoadingScreen"
 		},
