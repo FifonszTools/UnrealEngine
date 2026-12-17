@@ -137,16 +137,21 @@ EM_BOOL FWasmApplication::OnFocusEvent(int eventType, const EmscriptenFocusEvent
 
 EM_BOOL FWasmApplication::OnPointerLockChangeEvent(int eventType, const EmscriptenPointerlockChangeEvent *pointerlockChange)
 {
-	UE_LOGF(LogWasmApplication, Verbose, "PointerLockChangeEvent: Active:%d", pointerlockChange->isActive);
-
+	// Runs on the game thread, which registered it, but between frames: the poll logs and sends it
+	// Only a lock that undoes a deactivation activates: Slate releases all pointer capture on activation, which would end a drag
 	if (pointerlockChange->isActive)
 	{
-		MessageHandler->OnCursorSet();
-		MessageHandler->OnWindowActivationChanged(ApplicationWindow, EWindowActivation::Activate);
+		if (bDeactivatedByLockLoss)
+		{
+			bDeactivatedByLockLoss = false;
+			PendingPointerLockActivations.Add(EWindowActivation::Activate);
+		}
 	}
-	else
+	// Only a lock the engine still wanted (Escape, another window) deactivates; the engine releasing it to show a cursor does not
+	else if (!bDeactivatedByLockLoss && InputInterface->IsUsingHighPrecisionMouseMode())
 	{
-		MessageHandler->OnWindowActivationChanged(ApplicationWindow, EWindowActivation::Deactivate);
+		bDeactivatedByLockLoss = true;
+		PendingPointerLockActivations.Add(EWindowActivation::Deactivate);
 	}
 
 	return EM_FALSE;
@@ -173,7 +178,7 @@ FWasmApplication::FWasmApplication()
 
 #if !ENABLE_WEBGPU_DEVTOOLS
 	// @todo wasm - was pasing 0 for first param, found SDL was passing this TARGET_DOCUMENT. no idea
-	emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, 0, true, pointerlockchange_callback);
+	emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, this, true, pointerlockchange_callback);
 #endif
 
 //	emscripten_set_focus_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, focus_callback);
@@ -202,6 +207,18 @@ void FWasmApplication::SetMessageHandler( const TSharedRef< FGenericApplicationM
 	InputInterface->SetMessageHandler( MessageHandler );
 }
 
+void FWasmApplication::DestroyApplication()
+{
+#if !ENABLE_WEBGPU_DEVTOOLS
+	// The page releases the lock after the game ends (its end card), which must not reach a freed application
+	emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, true, nullptr);
+#endif
+	PendingPointerLockActivations.Reset();
+	bDeactivatedByLockLoss = false;
+
+	GenericApplication::DestroyApplication();
+}
+
 void FWasmApplication::PollGameDeviceState( const float TimeDelta )
 {
 	InputInterface->Tick(TimeDelta);
@@ -212,6 +229,18 @@ void FWasmApplication::PollGameDeviceState( const float TimeDelta )
 	{
 		bSceneScaleApplied = true;
 		ApplySceneScale();
+	}
+
+	// Taken first: a lock change proxied in while Slate handles one would otherwise add to the array mid-loop
+	const TArray<EWindowActivation, TInlineAllocator<2>> Activations = MoveTemp(PendingPointerLockActivations);
+	for (const EWindowActivation Activation : Activations)
+	{
+		UE_LOGF(LogWasmApplication, Verbose, "PointerLockChangeEvent: Active:%d", Activation == EWindowActivation::Activate);
+		if (Activation == EWindowActivation::Activate)
+		{
+			MessageHandler->OnCursorSet();
+		}
+		MessageHandler->OnWindowActivationChanged(ApplicationWindow, Activation);
 	}
 
 /*

@@ -23,6 +23,8 @@ public:
 
 	virtual void SetMessageHandler( const TSharedRef< FGenericApplicationMessageHandler >& InMessageHandler ) override;
 
+	virtual void DestroyApplication() override;
+
 	virtual void PollGameDeviceState( const float TimeDelta ) override;
 
 	virtual FPlatformRect GetWorkArea( const FPlatformRect& CurrentWindow ) const override;
@@ -48,6 +50,12 @@ private:
 
 	int32 WindowWidth;
 	int32 WindowHeight;
+
+	/** Game thread: pointer lock changes in browser order, sent after the queued key events so a key repeat queued before a deactivation cannot press the key again. */
+	TArray<EWindowActivation, TInlineAllocator<2>> PendingPointerLockActivations;
+
+	/** Game thread: a lost lock deactivated the window, so the next lock activates it again */
+	bool bDeactivatedByLockLoss = false;
 
 	/** Game thread: the page's scene scale has been handed to the renderer (it is set once, on the first poll). */
 	bool bSceneScaleApplied = false;
