@@ -879,6 +879,14 @@ void verse::material::PostSetAssetPath()
 	// Use this for now since AsyncLoad is not thread-safe
 	UpdateSoftObjectPtr();
 
+	for (const UObject* TestOuter = this; TestOuter; TestOuter = TestOuter->GetOuter())
+	{
+		if (TestOuter->HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject))
+		{
+			return;
+		}
+	}
+
 	if ((CVar_VerseMaterial_InitMIDOnServer || FApp::CanEverRender()) && !AssetForEditor.IsNull())
 	{
 		if (CVar_VerseMaterial_SkipAsyncLoadCallbackIfLoaded && AssetForEditor.Get() != nullptr)
