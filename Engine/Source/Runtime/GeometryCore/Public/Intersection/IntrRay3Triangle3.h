@@ -58,6 +58,28 @@ struct TWatertightRay3
 		Origin = InOrigin;
 		Direction = InDirection;
 	}
+
+	// Projects a position along the ray onto a 2D plane in which the ray is the point (0,0). Takes the position relative to Origin.
+	// FindCrossing tests these 2D points with exact predicates. Use this projection wherever results must match TIntrRay3Triangle3::FindCrossing's.
+	TVector2<Real> ProjectRelative(const TVector<Real>& RelativePosition) const
+	{
+		return TVector2<Real>(
+			RelativePosition[DimRemap.X] - Shear.X * RelativePosition[DimRemap.Z],
+			RelativePosition[DimRemap.Y] - Shear.Y * RelativePosition[DimRemap.Z]);
+	}
+};
+
+// Result of TIntrRay3Triangle3::FindCrossing
+template<typename Real>
+struct TRayTriangleCrossing
+{
+	Real RayParameter = (Real)0;
+	FVector3d BaryCoords = FVector3d::Zero();
+	// Sign of Dot(RayDirection, VectorUtil::Normal(Triangle)), computed with exact predicates on the triangle as projected by TWatertightRay3::ProjectRelative.
+	// Can differ from the unprojected sign for a triangle within rounding of parallel to the ray. 0 if the projected triangle collapses onto a line through the ray.
+	int32 Sign = 0;
+	// True if the crossing can't be counted robustly (ray exactly through a projected edge or vertex, projected triangle collapsed onto a line through the ray, or computed ray parameter exactly 0)
+	bool bDegenerate = false;
 };
 
 /**
@@ -247,6 +269,67 @@ public:
 		return FindIntersection(Ray, Triangle, RayParameter, TriangleBaryCoords, IntersectionType);
 	}
 
+	// Finds the signed crossing of a watertight ray and a triangle, for exact crossing counting such as winding numbers.
+	// Results are exact for the triangle as projected by TWatertightRay3::ProjectRelative.
+	// Triangles sharing a vertex share its projection, so crossing counts over a mesh are consistent.
+	// A ray exactly through a shared projected edge or vertex gives a degenerate crossing for every incident triangle.
+	// An origin on or within rounding of the triangle may be reported as a crossing, a miss, or degenerate.
+	// @return false if the ray misses the triangle
+	static bool FindCrossing(const TWatertightRay3<Real>& InRay, const TTriangle3<Real>& InTriangle, TRayTriangleCrossing<Real>& OutCrossing)
+	{
+		OutCrossing = TRayTriangleCrossing<Real>();
+
+		TTriangle3<Real> OriginRelTri(InTriangle.V[0] - InRay.Origin, InTriangle.V[1] - InRay.Origin, InTriangle.V[2] - InRay.Origin);
+		TTriangle2<Real> Tri2D;
+		for (int32 Idx = 0; Idx < 3; ++Idx)
+		{
+			Tri2D.V[Idx] = InRay.ProjectRelative(OriginRelTri.V[Idx]);
+		}
+
+		TVector<Real> BaryScaled(
+			ExactPredicates::Orient2Origin(Tri2D.V[2], Tri2D.V[1]),
+			ExactPredicates::Orient2Origin(Tri2D.V[0], Tri2D.V[2]),
+			ExactPredicates::Orient2Origin(Tri2D.V[1], Tri2D.V[0])
+		);
+
+		if ((BaryScaled.X < 0 || BaryScaled.Y < 0 || BaryScaled.Z < 0) &&
+			(BaryScaled.X > 0 || BaryScaled.Y > 0 || BaryScaled.Z > 0))
+		{
+			return false;
+		}
+
+		Real Det = BaryScaled.X + BaryScaled.Y + BaryScaled.Z;
+		if (Det == 0)
+		{
+			// All predicates are exactly zero, so the projected triangle collapses onto a line through the ray, or onto a single point.
+			if (Tri2D.V[0] == Tri2D.V[1] && Tri2D.V[0] == Tri2D.V[2] && Tri2D.V[0] != TVector2<Real>::Zero())
+			{
+				return false;
+			}
+			// Report a degenerate crossing without testing whether the ray touches the triangle. FindIntersection reports a miss here.
+			OutCrossing.bDegenerate = true;
+			return true;
+		}
+
+		// Same operation order as FindWatertightIntersectionInternal, for identical ray parameters
+		Real ScaledT = 0;
+		for (int32 Idx = 0; Idx < 3; ++Idx)
+		{
+			ScaledT += BaryScaled[Idx] * (InRay.Shear.Z * OriginRelTri.V[Idx][InRay.DimRemap.Z]);
+		}
+		if ((ScaledT < 0 && Det > 0) || (ScaledT > 0 && Det < 0))
+		{
+			return false;
+		}
+
+		Real InvDet = (Real)1.0 / Det;
+		OutCrossing.RayParameter = ScaledT * InvDet;
+		OutCrossing.BaryCoords = BaryScaled * InvDet;
+		OutCrossing.Sign = (Det > 0) ? 1 : -1;
+		OutCrossing.bDegenerate = (BaryScaled.X == 0 || BaryScaled.Y == 0 || BaryScaled.Z == 0 || ScaledT == 0);
+		return true;
+	}
+
 
 private:
 	// Watertight raycast implementation
@@ -262,8 +345,7 @@ private:
 		TTriangle2<Real> Tri2D;
 		for (int32 Idx = 0; Idx < 3; ++Idx)
 		{
-			TVector<Real> V = OriginRelTri.V[Idx];
-			Tri2D.V[Idx] = TVector2<Real>(V[InRay.DimRemap.X] - InRay.Shear.X * V[InRay.DimRemap.Z], V[InRay.DimRemap.Y] - InRay.Shear.Y * V[InRay.DimRemap.Z]);
+			Tri2D.V[Idx] = InRay.ProjectRelative(OriginRelTri.V[Idx]);
 		}
 
 		// Use exact predicate for orientation test of triangle segments vs the origin
@@ -316,6 +398,7 @@ private:
 
 typedef TWatertightRay3<float> FWatertightRay3f;
 typedef TWatertightRay3<double> FWatertightRay3d;
+typedef TRayTriangleCrossing<double> FRayTriangleCrossingd;
 typedef TIntrRay3Triangle3<float> FIntrRay3Triangle3f;
 typedef TIntrRay3Triangle3<double> FIntrRay3Triangle3d;
 

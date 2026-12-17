@@ -7,6 +7,7 @@
 
 #include "Util/DynamicVector.h"
 #include "Intersection/IntrRay3AxisAlignedBox3.h"
+#include "Intersection/IntrRay3Triangle3.h"
 #include "Intersection/IntrTriangle3Triangle3.h"
 #include "Intersection/IntersectionUtil.h"
 #include "MeshQueries.h"
@@ -55,6 +56,12 @@ using namespace UE::Math;
 
 template <class TriangleMeshType>
 class TFastWindingTree;
+
+/** TIntrRay3Triangle3::FindCrossing result for one mesh triangle */
+struct FMeshRayCrossing : FRayTriangleCrossingd
+{
+	int TriangleID = IndexConstants::InvalidID;
+};
 
 
 template <class TriangleMeshType>
@@ -515,7 +522,48 @@ public:
 	{
 		return FindAllHitTrianglesImpl<FWatertightRay3d>(Ray, OutHits, Options);
 	}
+
+	/**
+	 * Finds every triangle a watertight ray crosses, with crossing signs and degeneracy flags from TIntrRay3Triangle3::FindCrossing, for exact crossing counting such as winding numbers.
+	 * Reports every triangle the ray touches within Options.MaxDistance that passes Options.TriangleFilterF.
+	 * Degenerate results with Sign 0 may also include triangles the ray misses.
+	 * Results are unsorted. OutCrossings is reset first.
+	 * @return true if any crossing was found
+	 */
+	template<typename AllocatorType = FDefaultAllocator>
+	bool FindAllRayCrossings(const FWatertightRay3d& Ray, TArray<FMeshRayCrossing, AllocatorType>& OutCrossings, const FQueryOptions& Options = FQueryOptions()) const
+	{
+		OutCrossings.Reset();
+		if constexpr (bValidatePerAccess)
+		{
+			if (ensure(IsValid(Options.bAllowUnsafeModifiedMeshQueries)) == false)
+			{
+				return false;
+			}
+		}
+		FindRayCrossings(RootIndex, Ray, OutCrossings, Options);
+		return OutCrossings.Num() > 0;
+	}
 private:
+
+	// Returns the ray parameter at Options.MaxDistance, capped at TNumericLimits<float>::Max()
+	template<typename RayType>
+	static double GetMaxRayParameter(const RayType& Ray, const FQueryOptions& Options)
+	{
+		// Treat NaN as unlimited
+		if (!(Options.MaxDistance < TNumericLimits<float>::Max()))
+		{
+			return TNumericLimits<float>::Max();
+		}
+		if constexpr (std::is_same_v<RayType, FWatertightRay3d>) // FWatertightRay3d supports non-unit directions for precision reasons
+		{
+			return FMath::Min(Options.MaxDistance / Ray.Direction.Length(), (double)TNumericLimits<float>::Max());
+		}
+		else // FRay3d uses unit-length direction
+		{
+			return Options.MaxDistance;
+		}
+	}
 
 	template<typename RayType>
 	bool FindNearestHitTriangleImpl(
@@ -528,7 +576,7 @@ private:
 		// Note: using TNumericLimits<float>::Max() here because we need to use <= to compare Box hit
 		//   to NearestT, and Box hit returns TNumericLimits<double>::Max() on no-hit. So, if we set
 		//   nearestT to TNumericLimits<double>::Max(), then we will test all boxes (!)
-		NearestT = (Options.MaxDistance < TNumericLimits<float>::Max()) ? Options.MaxDistance : TNumericLimits<float>::Max();
+		NearestT = GetMaxRayParameter(Ray, Options);
 
 		if constexpr (bValidatePerAccess)
 		{
@@ -648,11 +696,41 @@ private:
 		int IBox, const RayType& Ray, TArray<MeshIntersection::FHitIntersectionResult>& Intersections,
 		const FQueryOptions& Options = FQueryOptions()) const
 	{
+		ForEachTriangleInBoxesOnRay(IBox, Ray, Options, [&Ray, &Intersections](int TID, const FTriangle3d& Triangle, double MaxT)
+		{
+			TIntrRay3Triangle3<double, RayType> Query(Ray, Triangle);
+			if (Query.Find() && Query.RayParameter <= MaxT)
+			{
+				MeshIntersection::FHitIntersectionResult NewIntersection({TID, Query.RayParameter, Query.TriangleBaryCoords});
+				Intersections.Emplace(MoveTemp(NewIntersection));
+			}
+		});
+	}
+
+	template<typename AllocatorType>
+	void FindRayCrossings(int IBox, const FWatertightRay3d& Ray, TArray<FMeshRayCrossing, AllocatorType>& Crossings, const FQueryOptions& Options) const
+	{
+		ForEachTriangleInBoxesOnRay(IBox, Ray, Options, [&Ray, &Crossings](int TID, const FTriangle3d& Triangle, double MaxT)
+		{
+			FRayTriangleCrossingd Crossing;
+			if (TIntrRay3Triangle3<double, FWatertightRay3d>::FindCrossing(Ray, Triangle, Crossing) && Crossing.RayParameter <= MaxT)
+			{
+				Crossings.Add(FMeshRayCrossing{ Crossing, TID });
+			}
+		});
+	}
+
+	// Calls TriangleFunc(TID, Triangle, MaxT) for every triangle passing Options.TriangleFilterF in the leaf boxes the ray reaches within MaxT.
+	// MaxT is GetMaxRayParameter plus a small tolerance. Descends into the closer child box first.
+	template<typename RayType, typename TriangleFuncType>
+	void ForEachTriangleInBoxesOnRay(int IBox, const RayType& Ray, const FQueryOptions& Options, TriangleFuncType&& TriangleFunc) const
+	{
 		// Note: using TNumericLimits<float>::Max() here because we need to use <= to compare Box hit
         //   to MaxDistance, and Box hit returns TNumericLimits<double>::Max() on no-hit. So, if we set
         //   MaxDistance to TNumericLimits<double>::Max(), then we will test all boxes (!)
-        const double MaxDistance = (Options.MaxDistance < TNumericLimits<float>::Max()) ? Options.MaxDistance : TNumericLimits<float>::Max();
+        const double MaxRayParameter = GetMaxRayParameter(Ray, Options);
 		static constexpr double e = FMathd::ZeroTolerance;
+		const double MaxT = MaxRayParameter + e;
 
 		const FBoxRayTest BoxTest(Ray.Origin, Ray.Direction, GetRayBoxEps(IBox, Ray.Origin));
 		FTriangle3d Triangle;
@@ -672,12 +750,7 @@ private:
 					}
 
 					Mesh->GetTriVertices(ti, Triangle.V[0], Triangle.V[1], Triangle.V[2]);
-					TIntrRay3Triangle3<double, RayType> Query(Ray, Triangle);
-					if (Query.Find() && Query.RayParameter <= MaxDistance + e)
-					{
-						MeshIntersection::FHitIntersectionResult NewIntersection({ti, Query.RayParameter, Query.TriangleBaryCoords});
-						Intersections.Emplace(MoveTemp(NewIntersection));
-					}
+					TriangleFunc(ti, Triangle, MaxT);
 				}
 			}
 			else
@@ -687,7 +760,7 @@ private:
 				double fChild2T = BoxTest.BoxT(Node.Center[1], Node.Extents[1]);
 				if (fChild1T < fChild2T)
 				{
-					if (fChild1T <= MaxDistance + e)
+					if (fChild1T <= MaxT)
 					{
 						Stack.Add({ Node.Child[1], Node.NumTris[1], fChild2T });
 						Child = Node.Child[0];
@@ -697,7 +770,7 @@ private:
 				}
 				else
 				{
-					if (fChild2T <= MaxDistance + e)
+					if (fChild2T <= MaxT)
 					{
 						Stack.Add({ Node.Child[0], Node.NumTris[0], fChild1T });
 						Child = Node.Child[1];
@@ -706,7 +779,7 @@ private:
 					}
 				}
 			}
-			if (!PopStack(Stack, Child, NumTris, [MaxDistance](double T) { return T <= MaxDistance + e; }))
+			if (!PopStack(Stack, Child, NumTris, [MaxT](double T) { return T <= MaxT; }))
 			{
 				return;
 			}
