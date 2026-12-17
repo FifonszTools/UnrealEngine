@@ -2723,6 +2723,7 @@ void FOnDemandContentInstaller::ExecuteInstallRequest(FRequest& Request)
 
 	FIoHttpBatch Batch = FHttpIoDispatcher::NewBatch();
 
+	const bool bAllowBackgroundDownload = EnumHasAnyFlags(InstallRequest.Args.Options, EOnDemandInstallOptions::AllowBackgroundDownload);
 	constexpr const int32 HttpRetryCount = 2;
 	for (FChunkHttpRequestHandle& HttpRequest : InstallRequest.AsDownload().HttpRequestHandles)
 	{
@@ -2756,6 +2757,12 @@ void FOnDemandContentInstaller::ExecuteInstallRequest(FRequest& Request)
 				PendingChunkRequest->HttpHandle.UpdatePriorty(Request.Priority);
 			}
 
+			if (bAllowBackgroundDownload && !PendingChunkRequest->bAllowBackgroundDownload)
+			{
+				PendingChunkRequest->bAllowBackgroundDownload = true;
+				PendingChunkRequest->HttpHandle.AllowBackgroundDownload();
+			}
+
 			PendingChunkRequest->ChunkRequestHttpHandles.AddHead(&HttpRequest);
 		}
 		else
@@ -2764,11 +2771,13 @@ void FOnDemandContentInstaller::ExecuteInstallRequest(FRequest& Request)
 
 			PendingChunkRequest = &PendingChunkDownloads.Add(ChunkHash);
 			PendingChunkRequest->RequestId = Request.SeqNo;
+			PendingChunkRequest->bAllowBackgroundDownload = bAllowBackgroundDownload;
 			PendingChunkRequest->ChunkRequestHttpHandles.AddHead(&HttpRequest);
 			PendingDownloadBytes += EntryDiskSize;
 
-			// Setting HTTP flags to None to not use the HTTP cache
-			FIoHttpOptions HttpOptions = FIoHttpOptions(Request.Priority, HttpRetryCount, EIoHttpFlags::None);
+			// No ReadCache flag, so the HTTP cache isn't used
+			const EIoHttpFlags HttpFlags = bAllowBackgroundDownload ? EIoHttpFlags::AllowBackgroundDownload : EIoHttpFlags::None;
+			FIoHttpOptions HttpOptions = FIoHttpOptions(Request.Priority, HttpRetryCount, HttpFlags);
 			HttpOptions.SetCategory(HttpCategory);
 			HttpOptions.SetRange(FIoHttpRange(
 				ChunkInfo.PartitionOffset(HttpRequest.EntryIndex),

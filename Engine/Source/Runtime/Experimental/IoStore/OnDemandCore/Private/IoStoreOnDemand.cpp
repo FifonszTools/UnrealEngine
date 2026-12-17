@@ -557,9 +557,13 @@ static void InstallPackage(const TArray<FString>& Args)
 		{
 			Options |= EOnDemandInstallOptions::CountIdenticalChunksOnce;
 		}
+		else if (Args[Idx] == TEXT("-AllowBackgroundDownload"))
+		{
+			Options |= EOnDemandInstallOptions::AllowBackgroundDownload;
+		}
 		else
 		{
-			UE_LOGF(LogIoStoreOnDemand, Error, "Unrecognized argument '%ls'. Usage: iostore.InstallPackage <PackageName> [-CountIdenticalChunksOnce]", *Args[Idx]);
+			UE_LOGF(LogIoStoreOnDemand, Error, "Unrecognized argument '%ls'. Usage: iostore.InstallPackage <PackageName> [-CountIdenticalChunksOnce] [-AllowBackgroundDownload]", *Args[Idx]);
 			return;
 		}
 	}
@@ -624,6 +628,10 @@ static void InstallTags(const TArray<FString>& Args)
 		{
 			InstallArgs.Options |= EOnDemandInstallOptions::CountIdenticalChunksOnce;
 		}
+		else if (Arg == TEXT("-AllowBackgroundDownload"))
+		{
+			InstallArgs.Options |= EOnDemandInstallOptions::AllowBackgroundDownload;
+		}
 		else
 		{
 			InstallArgs.TagSets.Add(Arg.TrimQuotes());
@@ -632,7 +640,7 @@ static void InstallTags(const TArray<FString>& Args)
 
 	if (InstallArgs.TagSets.IsEmpty())
 	{
-		UE_LOGF(LogIoStoreOnDemand, Error, "Usage: iostore.InstallTags [MountId=<MountId>] [-CountIdenticalChunksOnce] <Tag> [Tag...]");
+		UE_LOGF(LogIoStoreOnDemand, Error, "Usage: iostore.InstallTags [MountId=<MountId>] [-CountIdenticalChunksOnce] [-AllowBackgroundDownload] <Tag> [Tag...]");
 		return;
 	}
 
@@ -812,12 +820,12 @@ static FAutoConsoleCommand MountFileCommand(
 
 static FAutoConsoleCommand InstallPackageCommand(
 	TEXT("iostore.InstallPackage"),
-	TEXT("<PackageName> [-CountIdenticalChunksOnce]"),
+	TEXT("<PackageName> [-CountIdenticalChunksOnce] [-AllowBackgroundDownload]"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(InstallPackage));
 
 static FAutoConsoleCommand InstallTagsCommand(
 	TEXT("iostore.InstallTags"),
-	TEXT("[MountId=<MountId>] [-CountIdenticalChunksOnce] <Tag> [Tag...] - Install the packages in these tag sets of the mounted containers, or of the containers mounted with MountId"),
+	TEXT("[MountId=<MountId>] [-CountIdenticalChunksOnce] [-AllowBackgroundDownload] <Tag> [Tag...] - Install the packages in these tag sets of the mounted containers, or of the containers mounted with MountId"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(InstallTags));
 
 static FAutoConsoleCommand DryRunInstallCommand(

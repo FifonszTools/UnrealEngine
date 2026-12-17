@@ -240,7 +240,12 @@ enum class EOnDemandInstallOptions : uint16
 	 * Count chunks with identical content once in the progress sizes, since they are downloaded and stored once. Costs a
 	 * set lookup per resolved chunk, so only use it when the sizes need to be accurate.
 	 */
-	CountIdenticalChunksOnce	= 1 << 5
+	CountIdenticalChunksOnce	= 1 << 5,
+	/**
+	 * Allow the chunks to be downloaded by the platform's background downloader while the application is not in the
+	 * foreground, see FHttpIoDispatcher::Suspend.
+	 */
+	AllowBackgroundDownload		= 1 << 6
 };
 ENUM_CLASS_FLAGS(EOnDemandInstallOptions);
 

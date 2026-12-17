@@ -1,0 +1,23 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "IoStore Background Handoff",
+	"Description": "Hands pending IoStore on-demand install downloads to the platform background downloader when the application leaves the foreground.",
+	"Category": "IO",
+	"CreatedBy": "Epic Games, Inc.",
+	"EnabledByDefault": false,
+	"CanContainContent": false,
+	"IsExperimentalVersion": true,
+	"Modules": [
+		{
+			"Name": "IoStoreBackgroundHandoff",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [
+				"Android",
+				"IOS"
+			]
+		}
+	]
+}

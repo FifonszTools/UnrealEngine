@@ -585,6 +585,8 @@ UE_IAX_MEMORY_COUNTER(HttpPendingBytes, FCounterAtomicInt);
 UE_IAX_COUNTER(HttpInflightCount, FCounterInt);
 UE_IAX_MEMORY_COUNTER(HttpInflightBytes, FCounterInt);
 UE_IAX_MEMORY_COUNTER(HttpDownloadedBytes, FCounterInt);
+UE_IAX_COUNTER(HttpLocalSourceCount, FCounterAtomicInt);
+UE_IAX_MEMORY_COUNTER(HttpLocalSourceBytes, FCounterAtomicInt);
 UE_IAX_COUNTER(HttpDurationMs, FCounterInt);
 UE_IAX_COUNTER(HttpBandwidthMbps, FCounterFloat);
 UE_IAX_COUNTER(TotalResolveCount, FCounterAtomicInt);
@@ -1242,7 +1244,7 @@ void FOnDemandIoBackendStats::PrintPeriodicLogging()
 
 		auto HttpLog = [](const TCHAR* Title, EHttpRequestType Type)
 			{
-				UE_LOGF(LogIoStoreOnDemand, Log, "Http: Category: %ls, DownloadedKiB=%d, Get=%d, Retry=%d, Cancel=%d, Error=%d, CurPending=%d, CurDurationMsAvg=%d, CurDurationMsMax=%d",
+				UE_LOGF(LogIoStoreOnDemand, Log, "Http: Category: %ls, DownloadedKiB=%d, Get=%d, Retry=%d, Cancel=%d, Error=%d, CurPending=%d, CurDurationMsAvg=%d, CurDurationMsMax=%d, LocalSourceKiB=%d, LocalSourceGet=%d",
 					Title,
 					(int32)((float)GHttpDownloadedBytes[(uint8)Type].Get() * OneOver1024),
 					(int32)GHttpGetCount[(uint8)Type].Get(),
@@ -1251,7 +1253,9 @@ void FOnDemandIoBackendStats::PrintPeriodicLogging()
 					(int32)GHttpErrorCount[(uint8)Type].Get(),
 					(int32)GHttpPendingCount[(uint8)Type].Get(),
 					(int32)GHttpDurationMsAvg[(uint8)Type],
-					GHttpDurationMsMax[(uint8)Type]);
+					GHttpDurationMsMax[(uint8)Type],
+					(int32)((float)GHttpLocalSourceBytes[(uint8)Type].Get() * OneOver1024),
+					(int32)GHttpLocalSourceCount[(uint8)Type].Get());
 			};
 
 		HttpLog(TEXT("Streaming"), EHttpRequestType::Streaming);
@@ -1929,6 +1933,8 @@ void FOnDemandIoBackendStats::ReportEndPointAnalytics(TArray<FAnalyticsEventAttr
 				, UE_TRACK_DELTA(UE_PREFIX("HttpErrorCount"), GHttpErrorCount[(uint8)Type].Get())
 				, UE_TRACK_DELTA(UE_PREFIX("HttpDecodeErrors"), GHttpDecodeErrorCount[(uint8)Type].Get())
 				, UE_TRACK_DELTA(UE_PREFIX("HttpRetryCount"), GHttpRetryCount[(uint8)Type].Get())
+				, UE_TRACK_DELTA(UE_PREFIX("HttpLocalSourceCount"), GHttpLocalSourceCount[(uint8)Type].Get())
+				, UE_TRACK_DELTA(UE_PREFIX("HttpLocalSourceBytes"), GHttpLocalSourceBytes[(uint8)Type].Get())
 				, *UE_PREFIX(TEXT("HttpGetCount")), GetCount
 				, *UE_PREFIX(TEXT("HttpDownloadedBytes")), ByteCount
 				, *UE_PREFIX(TEXT("HttpDurationMean")), DurationMean
@@ -2362,6 +2368,18 @@ void FOnDemandIoBackendStats::OnHttpEnqueued(EHttpRequestType Type, uint64 Range
 	GTotalRequestedCount[(uint8)Type].Increment();
 }
 
+void FOnDemandIoBackendStats::OnHttpRequeued(EHttpRequestType Type, uint64 RangeSize)
+{
+	GHttpPendingCount[(uint8)Type].Increment();
+	GHttpPendingBytes[(uint8)Type].Add(RangeSize);
+}
+
+void FOnDemandIoBackendStats::OnHttpLocalSourceRead(EHttpRequestType Type, uint64 SizeBytes)
+{
+	GHttpLocalSourceCount[(uint8)Type].Increment();
+	GHttpLocalSourceBytes[(uint8)Type].Add(SizeBytes);
+}
+
 void FOnDemandIoBackendStats::OnHttpDequeued(EHttpRequestType Type, uint64 RangeSize, bool bWasCanceled)
 {
 	const uint8 Index = (uint8)Type;
@@ -2444,11 +2462,6 @@ void FOnDemandIoBackendStats::OnHttpCompleted(
 		HttpCounters.ErrorCount.Increment();
 		GHttpErrorCount[Index].Increment();
 	}
-}
-
-void FOnDemandIoBackendStats::OnHttpOnRemovedPending(EHttpRequestType Type)
-{
-	GHttpPendingCount[(uint8)Type].Decrement();
 }
 
 void FOnDemandIoBackendStats::OnHttpPaused(EHttpRequestType Type)

@@ -3,13 +3,18 @@
 
 #include "IO/HttpIoDispatcher.h"
 
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "Containers/AnsiString.h"
 #include "HAL/CriticalSection.h"
+#include "IO/HttpIoDispatcherInternal.h"
 #include "IO/IoChunkId.h"
 #include "IO/IoDispatcherPrioritizer.h"
 #include "IO/IoStoreOnDemand.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/StringBuilder.h"
+
+#include <atomic>
 
 DEFINE_LOG_CATEGORY(LogHttpIoDispatcher);
 
@@ -31,6 +36,12 @@ const FIoHttpOptions FIoHttpOptions::Default = FIoHttpOptions();
 //     the instance alive until they're done.
 static FCriticalSection							GHttpPrioritizerLock;
 static TSharedPtr<IIoDispatcherPrioritizer>		GHttpPrioritizer;
+
+// Held on the facade for the same reasons as the prioritizer. GHasHttpLocalChunkSource lets the issue path skip the
+// lock when no source is registered.
+static FMutex									GHttpLocalChunkSourceLock;
+static TSharedPtr<IIoHttpLocalChunkSource>		GHttpLocalChunkSource;
+static std::atomic<bool>						GHasHttpLocalChunkSource = false;
 
 ////////////////////////////////////////////////////////////////////////////////
 FIoHttpHeaders& FIoHttpHeaders::Add(FAnsiString&& HeaderName, FAnsiString&& HeaderValue)
@@ -135,6 +146,12 @@ void FIoHttpRequest::UpdatePriorty(int32 NewPriority)
 {
 	FIoHttpRequest ToUpdate(*this);
 	GHttpIoDispatcher->UpdateRequestPriority(ToUpdate, NewPriority);
+}
+
+void FIoHttpRequest::AllowBackgroundDownload()
+{
+	FIoHttpRequest ToUpdate(*this);
+	GHttpIoDispatcher->AllowBackgroundDownload(ToUpdate);
 }
 
 EIoErrorCode FIoHttpRequest::Status() const
@@ -348,5 +365,103 @@ TSharedPtr<IIoDispatcherPrioritizer> FHttpIoDispatcher::GetPrioritizer()
 	FScopeLock Lock(&GHttpPrioritizerLock);
 	return GHttpPrioritizer;
 }
+
+FIoHttpSuspension FHttpIoDispatcher::Suspend()
+{
+	FIoHttpSuspension Suspension;
+	if (GHttpIoDispatcher.IsValid())
+	{
+		Suspension.SuspensionId = GHttpIoDispatcher->Suspend(Suspension.Downloads);
+	}
+	return Suspension;
+}
+
+static void SetLocalChunkSource(TSharedPtr<IIoHttpLocalChunkSource> Source)
+{
+	TUniqueLock Lock(GHttpLocalChunkSourceLock);
+	GHasHttpLocalChunkSource.store(Source.IsValid(), std::memory_order_relaxed);
+	GHttpLocalChunkSource = MoveTemp(Source);
+}
+
+void FHttpIoDispatcher::SetPreviousRunChunkSource(TSharedPtr<IIoHttpLocalChunkSource> Source)
+{
+	SetLocalChunkSource(MoveTemp(Source));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FIoHttpSuspension::FIoHttpSuspension(FIoHttpSuspension&& Other)
+	: SuspensionId(Other.SuspensionId)
+	, Downloads(MoveTemp(Other.Downloads))
+{
+	Other.SuspensionId = 0;
+}
+
+FIoHttpSuspension::~FIoHttpSuspension()
+{
+	Resume();
+}
+
+FIoHttpSuspension& FIoHttpSuspension::operator=(FIoHttpSuspension&& Other)
+{
+	if (this != &Other)
+	{
+		Resume();
+		SuspensionId		= Other.SuspensionId;
+		Downloads			= MoveTemp(Other.Downloads);
+		Other.SuspensionId	= 0;
+	}
+	return *this;
+}
+
+void FIoHttpSuspension::Resume(TSharedPtr<IIoHttpLocalChunkSource> Source)
+{
+	if (Source.IsValid())
+	{
+		SetLocalChunkSource(MoveTemp(Source));
+	}
+
+	const uint32 Id = SuspensionId;
+	SuspensionId = 0;
+	Downloads = FIoHttpBackgroundDownloads();
+
+	if (Id != 0 && GHttpIoDispatcher.IsValid())
+	{
+		GHttpIoDispatcher->Resume(Id);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+namespace HttpIoDispatcher::Private
+{
+
+bool HasLocalChunkSource()
+{
+	return GHasHttpLocalChunkSource.load(std::memory_order_relaxed);
+}
+
+TSharedPtr<IIoHttpLocalChunkSource> GetLocalChunkSource()
+{
+	TUniqueLock Lock(GHttpLocalChunkSourceLock);
+	return GHttpLocalChunkSource;
+}
+
+void UnregisterLocalChunkSourceIfEmpty(const IIoHttpLocalChunkSource& Source)
+{
+	// Destroyed after the lock is released
+	TSharedPtr<IIoHttpLocalChunkSource> Unregistered;
+	{
+		// Checked again under the lock, so a source that was filled and registered again in the meantime stays
+		TUniqueLock Lock(GHttpLocalChunkSourceLock);
+		if (GHttpLocalChunkSource.Get() != &Source || !Source.IsEmpty())
+		{
+			return;
+		}
+
+		GHasHttpLocalChunkSource.store(false, std::memory_order_relaxed);
+		Unregistered = MoveTemp(GHttpLocalChunkSource);
+	}
+}
+
+} // namespace HttpIoDispatcher::Private
 
 } // namespace UE

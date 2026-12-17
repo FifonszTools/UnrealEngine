@@ -46,6 +46,8 @@ enum class EIoHttpFlags
 	ResponseHeaders						= (1 << 1),
 	/** Whether to allow stripping 'if-none-match' and 'if-modified-since' on cache miss. */
 	StripConditionalHeadersOnCacheMiss	= (1 << 2),
+	/** Whether a suspended request may be downloaded by another system, see FHttpIoDispatcher::Suspend. */
+	AllowBackgroundDownload				= (1 << 3),
 	/** Default flags. */
 	Default								= ReadCache
 };
@@ -301,6 +303,8 @@ public:
 	bool					IsValid() const { return Handle.IsValid(); }
 	UE_API void				Cancel();
 	UE_API void				UpdatePriorty(int32 NewPriority);
+	/** Adds EIoHttpFlags::AllowBackgroundDownload, for a request shared by callers that do not all allow it. */
+	UE_API void				AllowBackgroundDownload();
 	UE_API EIoErrorCode		Status() const;
 	IIoHttpRequestHandle*	GetHandle() { return Handle.GetReference(); }
 
@@ -422,6 +426,95 @@ private:
 	IIoHttpRequestHandle* Last = nullptr;
 };
 
+/** A suspended request, see FHttpIoDispatcher::Suspend. */
+struct FIoHttpBackgroundRequest
+{
+	/** Index into FIoHttpBackgroundDownloads::Files. */
+	int32					FileIndex = INDEX_NONE;
+	/** Part of the remote file the request reads. */
+	FIoHttpRange			Range;
+	int32					Priority = 0;
+};
+
+/** A remote file read by suspended requests. */
+struct FIoHttpBackgroundFile
+{
+	/** Identifies the data when it is handed back through IIoHttpLocalChunkSource. */
+	FIoHash					ChunkHash;
+	/** Index into FIoHttpBackgroundDownloads::HostSets. */
+	int32					HostSetIndex = INDEX_NONE;
+	/** Appended to each host URL of the host set, starts with a slash. */
+	FAnsiString				RelativeUrl;
+};
+
+/** The suspended requests that may be downloaded by another system. */
+struct FIoHttpBackgroundDownloads
+{
+	/** Host URLs, one set per host group, the host currently used first. */
+	TArray<TArray<FAnsiString>>			HostSets;
+	TArray<FIoHttpBackgroundFile>		Files;
+	TArray<FIoHttpBackgroundRequest>	Requests;
+};
+
+/**
+ * Chunk data that is already on the device, for example downloaded by another system.
+ * The HTTP dispatcher asks it before the HTTP cache and the network. The content installer
+ * still verifies every chunk it receives, so a source can't introduce bad data.
+ */
+class IIoHttpLocalChunkSource
+{
+public:
+	virtual					~IIoHttpLocalChunkSource() = default;
+
+	/** Whether Read can serve the range of the remote file. Called on the thread issuing the request, so must be cheap. */
+	virtual bool			Contains(const FIoHash& ChunkHash, const FIoHttpRange& Range) const = 0;
+
+	/** Reads the range, or returns an empty buffer if it can't; the request then goes to the network. Called from a background task. */
+	virtual FIoBuffer		Read(const FIoHash& ChunkHash, const FIoHttpRange& Range) = 0;
+
+	/** Whether nothing is left to read. The dispatcher then unregisters the source. */
+	virtual bool			IsEmpty() const = 0;
+};
+
+/**
+ * Keeps the HTTP dispatcher suspended until Resume is called or the suspension is destroyed.
+ * Destroying it without calling Resume resumes without a local chunk source.
+ */
+class FIoHttpSuspension
+{
+public:
+								FIoHttpSuspension() = default;
+	UE_API						FIoHttpSuspension(FIoHttpSuspension&& Other);
+	UE_API						~FIoHttpSuspension();
+								FIoHttpSuspension(const FIoHttpSuspension&) = delete;
+	FIoHttpSuspension&			operator=(const FIoHttpSuspension&) = delete;
+	UE_API FIoHttpSuspension&	operator=(FIoHttpSuspension&& Other);
+
+	bool						IsValid() const
+	{
+		return SuspensionId != 0;
+	}
+
+	/** The suspended requests created with EIoHttpFlags::AllowBackgroundDownload. */
+	const FIoHttpBackgroundDownloads&	GetDownloads() const
+	{
+		return Downloads;
+	}
+
+	/**
+	 * Resumes the dispatcher. Source, if set, is registered as the local chunk source before the suspended
+	 * requests are released, so they are read from it where it contains them. The dispatcher unregisters it
+	 * once it is empty.
+	 */
+	UE_API void					Resume(TSharedPtr<IIoHttpLocalChunkSource> Source = {});
+
+private:
+	friend class FHttpIoDispatcher;
+
+	uint32						SuspensionId = 0;
+	FIoHttpBackgroundDownloads	Downloads;
+};
+
 /** HTTP I/O dispatcher . */
 class FHttpIoDispatcher
 {
@@ -489,6 +582,23 @@ public:
 	 * the HTTP backend impl. Thread-safe.
 	 */
 	[[nodiscard]] UE_API static TSharedPtr<IIoDispatcherPrioritizer>	GetPrioritizer();
+
+	/**
+	 * Stops sending requests until the returned suspension is resumed or destroyed. Queued and new requests wait, and
+	 * requests in flight that fail are queued again instead of completing with an error, without counting against
+	 * their host group. Downloads in flight for requests with EIoHttpFlags::AllowBackgroundDownload are cancelled and
+	 * their requests wait as well. For when the network is about to go away, such as the application leaving the
+	 * foreground. Suspensions nest, the dispatcher resumes when the last one is resumed.
+	 */
+	[[nodiscard]] UE_API static FIoHttpSuspension	Suspend();
+
+	/**
+	 * Registers chunk data left over from a previous run of the application, such as background downloads that
+	 * finished after it ended, as the local chunk source. It is consulted before the HTTP cache and network for
+	 * chunk requests, and unregistered once it is empty. Pass an empty pointer to unregister. Thread-safe.
+	 * Data downloaded during a suspension is passed to FIoHttpSuspension::Resume instead.
+	 */
+	UE_API static void							SetPreviousRunChunkSource(TSharedPtr<IIoHttpLocalChunkSource> Source);
 };
 
 /** A reference counted HTTP I/O dispatcher request handle. */
@@ -523,9 +633,15 @@ public:
 	virtual void					IssueRequest(IIoHttpRequestHandle& Handle) = 0;
 	virtual void					CancelRequest(FIoHttpRequest Handle) = 0;
 	virtual void					UpdateRequestPriority(FIoHttpRequest Handle, int32 NewPriority) = 0;
+	virtual void					AllowBackgroundDownload(FIoHttpRequest Handle) = 0;
 
 	virtual FIoStatus				CacheResponse(const FIoHttpResponse& Response) = 0;
 	virtual FIoStatus				EvictFromCache(const FIoHttpResponse& Response) = 0;
+
+	/** Returns a non-zero suspension ID, see FHttpIoDispatcher::Suspend. */
+	virtual uint32					Suspend(FIoHttpBackgroundDownloads& OutDownloads) = 0;
+	/** Ends the suspension, releasing the suspended requests if it was the last one. */
+	virtual void					Resume(uint32 SuspensionId) = 0;
 };
 
 } // namespace UE

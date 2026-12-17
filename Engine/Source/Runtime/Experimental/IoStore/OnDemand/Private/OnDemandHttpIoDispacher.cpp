@@ -19,6 +19,7 @@
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 #include "IO/HttpIoDispatcher.h"
+#include "IO/HttpIoDispatcherInternal.h"
 #include "IO/IoContainers.h"
 #include "IO/IoDispatcherPrioritizer.h"
 #include "IO/IoStoreChunkLifecycle.h"     // backend-generic NotifyChunkCompleted
@@ -682,6 +683,17 @@ static FIoHash GetCacheKey(const FName& HostGroup, const FIoRelativeUrl Url, con
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+static void AppendPartitionUrl(FAnsiStringBuilderBase& Url, const FIoRelativeUrl& RelativeUrl, const FIoHash& ChunkHash)
+{
+	TAnsiStringBuilder<41> HashString;
+	HashString << ChunkHash;
+	Url << *RelativeUrl
+		<< "/" << HashString.ToView().Left(2)
+		<< "/" << HashString
+		<< UE::IoStore::Serialization::FOnDemandFileExt::Partition;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 struct FHttpRequestBlockAllocationTag : FDefaultBlockAllocationTag
 {
 	static constexpr uint32			BlockSize = 4 * 1024;
@@ -703,7 +715,16 @@ enum class EHttpRequestFlags : uint32
 	HttpInflight		= (1 << 3),
 	CancelRequested		= (1 << 4),
 	Completing			= (1 << 5),
-	Completed			= (1 << 6)
+	Completed			= (1 << 6),
+	// EIoHttpFlags::AllowBackgroundDownload, kept here as well because it can be added after the request was created
+	AllowBackgroundDownload	= (1 << 7),
+	// Its download was cancelled by Suspend, so it is queued again instead of completed
+	SuspendAborted			= (1 << 8),
+	// Counted as requested, so queueing it again after a pause or a failed download does not count it twice
+	CountedAsRequested		= (1 << 9),
+	// Set on the first request of a batch in flight when the dispatcher was suspended. A failure is queued again
+	// without counting against the host group, even when reported after the dispatcher resumed.
+	InflightAtSuspend		= (1 << 10)
 };
 ENUM_CLASS_FLAGS(EHttpRequestFlags);
 
@@ -834,6 +855,19 @@ TArray<FIoOffsetAndLength> GetTotalRange(FHttpRequest* Request)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+static bool AllowsBackgroundDownload(const FHttpRequest& Batch)
+{
+	for (const FHttpRequest* It = &Batch; It != nullptr; It = It->Next)
+	{
+		if (EnumHasAnyFlags(It->Flags.Get(), EHttpRequestFlags::AllowBackgroundDownload))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // Per-type inflight counts, indexed by EHttpRequestType.
 using FInflightCountsByType = TStaticArray<int32, (int32)EHttpRequestType::NUM_SOURCES>;
 
@@ -847,7 +881,8 @@ public:
 	bool							IsIdle() const											{ return InflightCount == 0; }
 	bool							IsSaturated() const;
 	void							OnRequestStarted(FHttpRequest& Request);
-	void							OnRequestCompleted(const FHttpRequest& Request, const FMultiEndpointHttpClientResponse& Response);
+	/** bRequeued counts a failed request that will be sent again as cancelled rather than as an error */
+	void							OnRequestCompleted(const FHttpRequest& Request, const FMultiEndpointHttpClientResponse& Response, bool bRequeued);
 
 	static FHttpRequestList			CreateBatch(
 										FHttpRequest& Request,
@@ -888,7 +923,7 @@ void FHttpFlowController::OnRequestStarted(FHttpRequest& Request)
 	FOnDemandIoBackendStats::Get()->OnHttpStarted(Request.GetHttpRequestType(), Request.TotalRangeSize);
 }
 
-void FHttpFlowController::OnRequestCompleted(const FHttpRequest& Request, const FMultiEndpointHttpClientResponse& Response)
+void FHttpFlowController::OnRequestCompleted(const FHttpRequest& Request, const FMultiEndpointHttpClientResponse& Response, bool bRequeued)
 {
 	const EHttpRequestType RequestType	= Request.GetHttpRequestType();
 	ensure(InflightCount > 0 && InflightCountsByType[(int32)RequestType] > 0 && InflightBytes >= Request.TotalRangeSize);
@@ -903,7 +938,7 @@ void FHttpFlowController::OnRequestCompleted(const FHttpRequest& Request, const 
 		Response.Sample.GetTotalMs(),
 		Response.RetryCount,
 		Response.CDNCacheStatus,
-		Response.IsCanceled(),
+		Response.IsCanceled() || bRequeued,
 		Request.TotalRangeSize);
 }
 
@@ -1213,23 +1248,35 @@ public:
 	int32			SnapshotForDisplay(TArray<FQueuedRequestSnapshot, TInlineAllocator<32>>& OutSnapshot);
 #endif // !UE_BUILD_SHIPPING
 
-#if UE_ALLOW_HTTP_PAUSE
 	void			OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter);
 	bool			IsPaused(FHttpRequest* Request) const;
-#endif // UE_ALLOW_HTTP_PAUSE
+
+	/** Pauses every request, see FHttpIoDispatcher::Suspend. */
+	void			Suspend();
+	/** Ends the suspension and returns the requests that are no longer paused, for the caller to enqueue or complete. */
+	void			Resume(TArray<FHttpRequest*>& OutReleased);
+	bool			IsSuspended() const
+	{
+		return bSuspended.load(std::memory_order_relaxed);
+	}
+	/** Queues an in-flight request again, paused if requests are paused. Returns false if it was cancelled, for the caller to complete. */
+	bool			Requeue(FHttpRequest* Request);
+	/** Calls Visitor under the lock for every paused request while suspended. */
+	void			ForEachSuspendedRequest(TFunctionRef<void(const FHttpRequest&)> Visitor);
 
 private:
 
 	void			EnqueueInternal(FHttpRequest* Request);
+	void			PauseQueuedRequests();
+	void			UnpauseRequests(TArray<FHttpRequest*>* OutReleased);
 
 	TArray<FHttpRequest*>			Heap;
 	TMap<FIoHash, FHttpRequestList>	ByChunkKey;
 	FHttpFlowController&			FlowController;
 	FMutex							Mutex;
-#if UE_ALLOW_HTTP_PAUSE
 	EHttpRequestTypeFilter			PauseFilter = EHttpRequestTypeFilter::None;
 	TArray<FHttpRequest*>			PausedRequests;
-#endif // UE_ALLOW_HTTP_PAUSE
+	std::atomic<bool>				bSuspended = false;
 	bool							bReprioritize = false;
 
 	/** Slack to leave in containers when emptying them */
@@ -1249,13 +1296,11 @@ void FHttpQueue::Reprioritize(FHttpRequest* Request, int32 NewPriority)
 {
 	TUniqueLock Lock(Mutex);
 
-#if UE_ALLOW_HTTP_PAUSE
 	if (IsPaused(Request))
 	{
 		Request->Options.SetPriority(NewPriority);
 		return;
 	}
-#endif //UE_ALLOW_HTTP_PAUSE
 
 	const bool bGenericHttpRequest = Request->ChunkHash.IsZero();
 	if (bGenericHttpRequest)
@@ -1419,23 +1464,34 @@ int32 FHttpQueue::SnapshotForDisplay(TArray<FQueuedRequestSnapshot, TInlineAlloc
 }
 #endif // !UE_BUILD_SHIPPING
 
+static void ReportEnqueued(FHttpRequest& Request, uint64 RangeSize)
+{
+	const EHttpRequestFlags PreviousFlags = Request.Flags.Add(EHttpRequestFlags::CountedAsRequested);
+	if (EnumHasAnyFlags(PreviousFlags, EHttpRequestFlags::CountedAsRequested))
+	{
+		FOnDemandIoBackendStats::Get()->OnHttpRequeued(Request.GetHttpRequestType(), RangeSize);
+	}
+	else
+	{
+		FOnDemandIoBackendStats::Get()->OnHttpEnqueued(Request.GetHttpRequestType(), RangeSize);
+	}
+}
+
 bool FHttpQueue::Cancel(FHttpRequest* Request)
 {
 	TUniqueLock Lock(Mutex);
 
-#if UE_ALLOW_HTTP_PAUSE
 	if (IsPaused(Request))
 	{
 		if(PausedRequests.Remove(Request) != 0)
 		{
 			// Cancel stats assume that the request was enqueued, so we have to add that back
-			FOnDemandIoBackendStats::Get()->OnHttpEnqueued(Request->GetHttpRequestType(), 0);
+			ReportEnqueued(*Request, 0);
 			FOnDemandIoBackendStats::Get()->OnHttpDequeued(Request->GetHttpRequestType(), 0, /*bWasCanceled=*/true);
 			FOnDemandIoBackendStats::Get()->OnHttpUnpaused(Request->GetHttpRequestType());
 			return true;
 		}
 	}
-#endif //UE_ALLOW_HTTP_PAUSE
 
 	const bool bGenericHttpRequest = Request->ChunkHash.IsZero();
 	if (bGenericHttpRequest)
@@ -1490,7 +1546,6 @@ void FHttpQueue::Enqueue(FHttpRequest* Request)
 {
 	TUniqueLock Lock(Mutex);
 
-#if UE_ALLOW_HTTP_PAUSE
 	if (IsPaused(Request))
 	{
 		PausedRequests.Add(Request);
@@ -1498,7 +1553,6 @@ void FHttpQueue::Enqueue(FHttpRequest* Request)
 
 		return;
 	}
-#endif //UE_ALLOW_HTTP_PAUSE
 
 	EnqueueInternal(Request);
 }
@@ -1508,7 +1562,7 @@ void FHttpQueue::EnqueueInternal(FHttpRequest* Request)
 	check(Request->Next == nullptr);
 
 	Request->Flags.Remove(EHttpRequestFlags::CacheInflight);
-	FOnDemandIoBackendStats::Get()->OnHttpEnqueued(Request->GetHttpRequestType(), Request->GetRangeSize());
+	ReportEnqueued(*Request, Request->GetRangeSize());
 
 	const bool bGenericHttpRequest = Request->ChunkHash.IsZero();
 	if (bGenericHttpRequest)
@@ -1700,8 +1754,6 @@ FHttpRequest* FHttpQueue::Dequeue()
 	return Next;
 }
 
-#if UE_ALLOW_HTTP_PAUSE
-
 void FHttpQueue::OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter)
 {
 	UE::TUniqueLock _(Mutex);
@@ -1709,61 +1761,115 @@ void FHttpQueue::OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter)
 	if (bPause)
 	{
 		EnumAddFlags(PauseFilter, Filter);
+		PauseQueuedRequests();
+	}
+	else
+	{
+		EnumRemoveFlags(PauseFilter, Filter);
+		UnpauseRequests(nullptr);
+	}
+}
 
-		// Remove any queued requests which now be paused
-		TArray<FHttpRequest*> NewHeap;
-		for (FHttpRequest* HeadRequest :Heap)
+void FHttpQueue::Suspend()
+{
+	UE::TUniqueLock _(Mutex);
+
+	bSuspended.store(true, std::memory_order_relaxed);
+	PauseQueuedRequests();
+}
+
+void FHttpQueue::Resume(TArray<FHttpRequest*>& OutReleased)
+{
+	UE::TUniqueLock _(Mutex);
+
+	bSuspended.store(false, std::memory_order_relaxed);
+	UnpauseRequests(&OutReleased);
+}
+
+bool FHttpQueue::Requeue(FHttpRequest* Request)
+{
+	check(Request->Next == nullptr);
+	UE::TUniqueLock _(Mutex);
+
+	Request->Flags.Remove(EHttpRequestFlags::HttpInflight);
+
+	// Checked under the lock: FHttpQueue::Cancel runs after the flag is set, so a cancel either sees the request here or the flag stops it
+	if (Request->Flags.HasAny(EHttpRequestFlags::CancelRequested))
+	{
+		return false;
+	}
+
+	if (IsPaused(Request))
+	{
+		PausedRequests.Add(Request);
+		FOnDemandIoBackendStats::Get()->OnHttpPaused(Request->GetHttpRequestType());
+	}
+	else
+	{
+		EnqueueInternal(Request);
+	}
+
+	return true;
+}
+
+void FHttpQueue::ForEachSuspendedRequest(TFunctionRef<void(const FHttpRequest&)> Visitor)
+{
+	UE::TUniqueLock _(Mutex);
+
+	if (!IsSuspended())
+	{
+		return;
+	}
+
+	for (const FHttpRequest* Request : PausedRequests)
+	{
+		Visitor(*Request);
+	}
+}
+
+void FHttpQueue::PauseQueuedRequests()
+{
+	// Remove any queued requests which now be paused
+	TArray<FHttpRequest*> NewHeap;
+	for (FHttpRequest* HeadRequest :Heap)
+	{
+		if (FHttpRequestList* List = ByChunkKey.Find(HeadRequest->ChunkHash))
 		{
-			if (FHttpRequestList* List = ByChunkKey.Find(HeadRequest->ChunkHash))
+			bool bRemovedHeadRequest = false;
+
+			// Strip paused requests from the list
+			FHttpRequest* Iterator = List->PeekHead();
+			while (Iterator != nullptr)
 			{
-				bool bRemovedHeadRequest = false;
+				FHttpRequest* ListRequest = Iterator;
+				Iterator = ListRequest->Next;
 
-				// Strip paused requests from the list
-				FHttpRequest* Iterator = List->PeekHead();
-				while (Iterator != nullptr)
+				if (IsPaused(ListRequest))
 				{
-					FHttpRequest* ListRequest = Iterator;
-					Iterator = ListRequest->Next;
-
-					if (IsPaused(ListRequest))
+					if (ListRequest == HeadRequest)
 					{
-						if (ListRequest == HeadRequest)
-						{
-							bRemovedHeadRequest = true;
-						}
-
-						List->Remove(ListRequest);
-
-						check(ListRequest->Next == nullptr);
-						PausedRequests.Add(ListRequest);
-						FOnDemandIoBackendStats::Get()->OnHttpPaused(ListRequest->GetHttpRequestType());
+						bRemovedHeadRequest = true;
 					}
-				}
 
-				// If the list is now empty we can remove the entire request from Heap
-				if (List->IsEmpty())
-				{
-					FOnDemandIoBackendStats::Get()->OnHttpOnRemovedPending(HeadRequest->GetHttpRequestType());
-					ByChunkKey.Remove(HeadRequest->ChunkHash);
-				}
-				// If we removed the head request we need to replace it in Heap with a non paused request
-				else if (bRemovedHeadRequest)
-				{
-					FOnDemandIoBackendStats::Get()->OnHttpOnRemovedPending(HeadRequest->GetHttpRequestType());
+					List->Remove(ListRequest);
 
-					FHttpRequest* NewHeadRequest = List->PeekHead();
-					NewHeap.Add(NewHeadRequest);
-					Algo::HeapPushBy(NewHeap, UE::Dereference, HttpRequestSortPredicate);
-					FOnDemandIoBackendStats::Get()->OnHttpEnqueued(NewHeadRequest->GetHttpRequestType(), NewHeadRequest->GetRangeSize());
+					check(ListRequest->Next == nullptr);
+					PausedRequests.Add(ListRequest);
+					FOnDemandIoBackendStats::Get()->OnHttpDequeued(ListRequest->GetHttpRequestType(), ListRequest->GetRangeSize(), /*bWasCanceled*/ false);
+					FOnDemandIoBackendStats::Get()->OnHttpPaused(ListRequest->GetHttpRequestType());
 				}
 			}
-			else if (IsPaused(HeadRequest))
-			{
-				check(HeadRequest->Next == nullptr);
-				PausedRequests.Add(HeadRequest);
 
-				FOnDemandIoBackendStats::Get()->OnHttpOnRemovedPending(HeadRequest->GetHttpRequestType());
-				FOnDemandIoBackendStats::Get()->OnHttpPaused(HeadRequest->GetHttpRequestType());
+			// If the list is now empty we can remove the entire request from Heap
+			if (List->IsEmpty())
+			{
+				ByChunkKey.Remove(HeadRequest->ChunkHash);
+			}
+			// If we removed the head request we need to replace it in Heap with a non paused request
+			else if (bRemovedHeadRequest)
+			{
+				NewHeap.Add(List->PeekHead());
+				Algo::HeapPushBy(NewHeap, UE::Dereference, HttpRequestSortPredicate);
 			}
 			else
 			{
@@ -1771,33 +1877,64 @@ void FHttpQueue::OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter)
 				Algo::HeapPushBy(NewHeap, UE::Dereference, HttpRequestSortPredicate);
 			}
 		}
-
-		Heap = MoveTemp(NewHeap);
-	}
-	else
-	{
-		EnumRemoveFlags(PauseFilter, Filter);
-
-		for (int32 Index = 0; Index < PausedRequests.Num(); ++Index)
+		else if (IsPaused(HeadRequest))
 		{
-			FHttpRequest* Request = PausedRequests[Index];
+			check(HeadRequest->Next == nullptr);
+			PausedRequests.Add(HeadRequest);
 
-			if (IsPaused(Request) == false)
-			{
-				// Add the newly unpaused request back to the queue
-				EnqueueInternal(Request);
-				FOnDemandIoBackendStats::Get()->OnHttpUnpaused(Request->GetHttpRequestType());
-
-				PausedRequests.RemoveAt(Index);
-				--Index;
-			}
+			FOnDemandIoBackendStats::Get()->OnHttpDequeued(HeadRequest->GetHttpRequestType(), HeadRequest->GetRangeSize(), /*bWasCanceled*/ false);
+			FOnDemandIoBackendStats::Get()->OnHttpPaused(HeadRequest->GetHttpRequestType());
+		}
+		else
+		{
+			NewHeap.Add(HeadRequest);
+			Algo::HeapPushBy(NewHeap, UE::Dereference, HttpRequestSortPredicate);
 		}
 	}
+
+	Heap = MoveTemp(NewHeap);
+}
+
+void FHttpQueue::UnpauseRequests(TArray<FHttpRequest*>* OutReleased)
+{
+	TArray<FHttpRequest*> StillPaused;
+	for (FHttpRequest* Request : PausedRequests)
+	{
+		if (IsPaused(Request))
+		{
+			StillPaused.Add(Request);
+			continue;
+		}
+
+		if (OutReleased != nullptr)
+		{
+			OutReleased->Add(Request);
+		}
+		else
+		{
+			// Add the newly unpaused request back to the queue
+			EnqueueInternal(Request);
+		}
+		FOnDemandIoBackendStats::Get()->OnHttpUnpaused(Request->GetHttpRequestType());
+	}
+
+	PausedRequests = MoveTemp(StillPaused);
 }
 
 bool FHttpQueue::IsPaused(FHttpRequest* Request) const
 {
 	check(Request != nullptr);
+
+	if (IsSuspended())
+	{
+		return true;
+	}
+
+	// Only iax.HttpPause sets the filter, so in Shipping this returns here
+	if (PauseFilter == EHttpRequestTypeFilter::None)
+	{
+		return false;
+	}
 
 	switch (Request->GetHttpRequestType())
 	{
@@ -1816,8 +1953,6 @@ bool FHttpQueue::IsPaused(FHttpRequest* Request) const
 		}
 	}
 }
-
-#endif // UE_ALLOW_HTTP_PAUSE
 
 ////////////////////////////////////////////////////////////////////////////////
 class FHttpDispatcher final
@@ -1859,9 +1994,13 @@ private:
 	virtual void					IssueRequest(IIoHttpRequestHandle& Handle) override;
 	virtual void					CancelRequest(FIoHttpRequest Handle) override;
 	virtual void					UpdateRequestPriority(FIoHttpRequest Handle, int32 NewPriority) override;
+	virtual void					AllowBackgroundDownload(FIoHttpRequest Handle) override;
 
 	virtual FIoStatus				CacheResponse(const FIoHttpResponse& Response) override;
 	virtual FIoStatus				EvictFromCache(const FIoHttpResponse& Response) override;
+
+	virtual uint32					Suspend(FIoHttpBackgroundDownloads& OutDownloads) override;
+	virtual void					Resume(uint32 SuspensionId) override;
 
 	// IOnDemandHttpIoDispatcher
 #if UE_IAS_CACHE_LAYOUT_DEBUG
@@ -1875,6 +2014,11 @@ private:
 	void							RecreateHttpClientIfNeeded();
 
 	bool							TryReadFromCache(FHttpRequest* Request);
+	bool							TryReadFromLocalSource(const TSharedPtr<IIoHttpLocalChunkSource>& LocalSource, FHttpRequest* Request);
+	/** Queues the requests of an unfinished batch again, paused while suspended, completing any that were cancelled. */
+	void							RequeueSuspendedRequests(FHttpRequest* RequestChain);
+	/** Lists the suspended requests that allow a background download. */
+	void							GetBackgroundDownloads(FIoHttpBackgroundDownloads& OutDownloads);
 	
 	bool							ProcessHttpRequests();
 	void							CancelRemainingHttpRequests();
@@ -1926,6 +2070,15 @@ private:
 	FEventRef								WakeUp;
 	/** Keeps assignment of the CancellationToken safe between ::CancelRequest and ::ProcessHttpRequests */
 	FMutex									CancellationMutex;
+	/** The first request of every batch taken from the queue, until its HTTP request completes */
+	TArray<FHttpRequest*>					InflightBatches;
+	/** Taken before the queue's lock and CancellationMutex */
+	FMutex									InflightBatchesMutex;
+	/** The suspensions not resumed yet. The queue is suspended while there is any. */
+	TArray<uint32>							ActiveSuspensions;
+	uint32									NextSuspensionId = 0;
+	/** Taken before InflightBatchesMutex */
+	FMutex									SuspensionMutex;
 	/** Guards HttpClient recreation and access from other threads. */
 	mutable FMutex							HttpClientMutex;
 	FDelegateHandle							OnRecreateHttpClientHandle;
@@ -2492,6 +2645,11 @@ FIoHttpRequest FHttpDispatcher::CreateRequest(
 	Request->HostGroupName	= HostGroupName;
 	check(Request->Next == nullptr);
 
+	if (EnumHasAnyFlags(Options.GetFlags(), EIoHttpFlags::AllowBackgroundDownload))
+	{
+		Request->Flags.Add(EHttpRequestFlags::AllowBackgroundDownload);
+	}
+
 	if (ChunkHash != nullptr)
 	{
 		Request->ChunkHash = *ChunkHash;
@@ -2572,6 +2730,11 @@ void FHttpDispatcher::IssueRequest(IIoHttpRequestHandle& Handle)
 	// IssueRequest, not this one - which is the right granularity since all
 	// requests in a chain are part of the same dispatch decision.
 	TSharedPtr<IIoDispatcherPrioritizer> Prioritizer = FHttpIoDispatcher::GetPrioritizer();
+	TSharedPtr<IIoHttpLocalChunkSource> LocalSource;
+	if (UE::HttpIoDispatcher::Private::HasLocalChunkSource())
+	{
+		LocalSource = UE::HttpIoDispatcher::Private::GetLocalChunkSource();
+	}
 
 	while (NextRequest != nullptr)
 	{
@@ -2593,6 +2756,11 @@ void FHttpDispatcher::IssueRequest(IIoHttpRequestHandle& Handle)
 			const FIoChunkId& ChunkId = Request->Options.GetMetadata().GetChunkId();
 			Request->Options.SetPriority(
 				Prioritizer->GetPriority(ChunkId, Request->Options.GetPriority()));
+		}
+
+		if (TryReadFromLocalSource(LocalSource, Request))
+		{
+			continue;
 		}
 
 		if (TryReadFromCache(Request) == false)
@@ -2667,6 +2835,14 @@ FIoStatus FHttpDispatcher::RegisterHostGroup(FOnDemandRegisterHostGroupArgs&& Ar
 bool FHttpDispatcher::IsHostGroupRegistered(const FName& HostGroup) const
 {
 	return FOnDemandHostGroupRegistry::Get().IsRegistered(HostGroup);
+}
+
+void FHttpDispatcher::AllowBackgroundDownload(FIoHttpRequest Handle)
+{
+	if (FHttpRequest* Request = static_cast<FHttpRequest*>(Handle.GetHandle()))
+	{
+		Request->Flags.Add(EHttpRequestFlags::AllowBackgroundDownload);
+	}
 }
 
 FIoStatus FHttpDispatcher::CacheResponse(const FIoHttpResponse& Response)
@@ -2912,6 +3088,312 @@ bool FHttpDispatcher::TryReadFromCache(FHttpRequest* Request)
 	return false;
 }
 
+bool FHttpDispatcher::TryReadFromLocalSource(const TSharedPtr<IIoHttpLocalChunkSource>& LocalSource, FHttpRequest* Request)
+{
+	const FIoHttpRange& Range = Request->Options.GetRange();
+	if (!LocalSource.IsValid() || Request->ChunkHash.IsZero() || !Range.IsValid() || Range.GetSize() == 0
+		|| !LocalSource->Contains(Request->ChunkHash, Range))
+	{
+		return false;
+	}
+
+	Request->Flags.Remove(EHttpRequestFlags::HttpQueued);
+	InflightRequestCount.fetch_add(1, std::memory_order_relaxed);
+
+	UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, Request, LocalSource]
+	{
+		const FIoHttpRange& RequestRange = Request->Options.GetRange();
+		const bool bCancelled = Request->Flags.HasAny(EHttpRequestFlags::CancelRequested);
+		FIoBuffer Data = bCancelled ? FIoBuffer() : LocalSource->Read(Request->ChunkHash, RequestRange);
+
+		if (bCancelled || Data.GetSize() == RequestRange.GetSize())
+		{
+			if (!bCancelled)
+			{
+				FOnDemandIoBackendStats::Get()->OnHttpLocalSourceRead(Request->GetHttpRequestType(), Data.GetSize());
+				UE::HttpIoDispatcher::Private::UnregisterLocalChunkSourceIfEmpty(*LocalSource);
+			}
+			CompleteRequest(*Request, TArray<FAnsiString>(), FResponseBody(MoveTemp(Data), RequestRange.ToOffsetAndLength()), 200, false);
+			return;
+		}
+
+		UE_LOGF(LogHttpIoDispatcher, Warning, "Local chunk source returned %llu of %u bytes, downloading instead, ChunkHash=%ls",
+			Data.GetSize(), RequestRange.GetSize(), *LexToString(Request->ChunkHash));
+		UE::HttpIoDispatcher::Private::UnregisterLocalChunkSourceIfEmpty(*LocalSource);
+		ensure(InflightRequestCount.fetch_sub(1, std::memory_order_relaxed) > 0);
+		HttpQueue.Enqueue(Request);
+		WakeUp->Trigger();
+	}, UE::Tasks::ETaskPriority::BackgroundLow);
+
+	return true;
+}
+
+void FHttpDispatcher::RequeueSuspendedRequests(FHttpRequest* RequestChain)
+{
+	FHttpRequest* CancelledHead = nullptr;
+	FHttpRequest* CancelledTail = nullptr;
+	int32 RequeuedCount = 0;
+
+	while (RequestChain != nullptr)
+	{
+		FHttpRequest* Request	= RequestChain;
+		RequestChain			= Request->Next;
+		Request->Next			= nullptr;
+		Request->Flags.Remove(EHttpRequestFlags::SuspendAborted | EHttpRequestFlags::InflightAtSuspend);
+
+		if (HttpQueue.Requeue(Request))
+		{
+			++RequeuedCount;
+			continue;
+		}
+
+		if (CancelledTail != nullptr)
+		{
+			CancelledTail->Next = Request;
+		}
+		else
+		{
+			CancelledHead = Request;
+		}
+		CancelledTail = Request;
+	}
+
+	UE_LOGF(LogHttpIoDispatcher, Log, "Requeued %d request(s) of an unfinished batch", RequeuedCount);
+
+	if (RequeuedCount > 0)
+	{
+		// The HTTP client can be idle now, and the suspension may have ended already
+		WakeUp->Trigger();
+	}
+
+	if (CancelledHead != nullptr)
+	{
+		// Takes over the inflight count of the failed batch
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, CancelledHead]
+		{
+			CompleteRequest(*CancelledHead, FIoBuffer(), 0, false);
+		}, UE::Tasks::ETaskPriority::BackgroundLow);
+	}
+	else
+	{
+		ensure(InflightRequestCount.fetch_sub(1, std::memory_order_relaxed) > 0);
+	}
+}
+
+uint32 FHttpDispatcher::Suspend(FIoHttpBackgroundDownloads& OutDownloads)
+{
+	uint32 SuspensionId = 0;
+	int32 SuspensionCount = 0;
+	int32 CancelledCount = 0;
+	int32 InflightCount = 0;
+	{
+		TUniqueLock SuspensionLock(SuspensionMutex);
+
+		SuspensionId = ++NextSuspensionId;
+		if (SuspensionId == 0)
+		{
+			SuspensionId = ++NextSuspensionId;
+		}
+		ActiveSuspensions.Add(SuspensionId);
+		SuspensionCount = ActiveSuspensions.Num();
+
+		if (SuspensionCount == 1)
+		{
+			// Every batch taken from the queue before the suspension is in InflightBatches
+			TUniqueLock InflightLock(InflightBatchesMutex);
+			HttpQueue.Suspend();
+			InflightCount = InflightBatches.Num();
+
+			TUniqueLock CancellationLock(CancellationMutex);
+			for (FHttpRequest* Batch : InflightBatches)
+			{
+				Batch->Flags.Add(EHttpRequestFlags::InflightAtSuspend);
+
+				// A download in flight rarely survives in the background and starts over afterwards, so it waits for the background downloader as well
+				if (!GIaxHttpEnableInflightCancellation || !AllowsBackgroundDownload(*Batch) || Batch->Flags.HasAny(EHttpRequestFlags::SuspendAborted))
+				{
+					continue;
+				}
+
+				for (FHttpRequest* It = Batch; It != nullptr; It = It->Next)
+				{
+					It->Flags.Add(EHttpRequestFlags::SuspendAborted);
+					It->CancellationToken.Reset();
+				}
+				++CancelledCount;
+			}
+		}
+	}
+
+	GetBackgroundDownloads(OutDownloads);
+
+	UE_LOGF(LogHttpIoDispatcher, Log, "Suspended HTTP requests, SuspensionId=%u, Suspensions=%d, cancelled %d of %d download(s) in flight, %d request(s) may be downloaded in the background",
+		SuspensionId, SuspensionCount, CancelledCount, InflightCount, OutDownloads.Requests.Num());
+
+	return SuspensionId;
+}
+
+void FHttpDispatcher::Resume(uint32 SuspensionId)
+{
+	TUniqueLock SuspensionLock(SuspensionMutex);
+
+	if (ActiveSuspensions.RemoveSingleSwap(SuspensionId, EAllowShrinking::No) == 0)
+	{
+		UE_LOGF(LogHttpIoDispatcher, Warning, "Resuming an unknown HTTP suspension, SuspensionId=%u", SuspensionId);
+		return;
+	}
+
+	if (!ActiveSuspensions.IsEmpty())
+	{
+		UE_LOGF(LogHttpIoDispatcher, Log, "Resumed HTTP suspension, SuspensionId=%u, %d suspension(s) left", SuspensionId, ActiveSuspensions.Num());
+		return;
+	}
+
+	TArray<FHttpRequest*> Released;
+	HttpQueue.Resume(Released);
+
+	TSharedPtr<IIoHttpLocalChunkSource> LocalSource;
+	if (UE::HttpIoDispatcher::Private::HasLocalChunkSource())
+	{
+		LocalSource = UE::HttpIoDispatcher::Private::GetLocalChunkSource();
+	}
+
+	// Queued under SuspensionMutex, so a new suspension lists every released request
+	int32 LocalCount = 0;
+	for (FHttpRequest* Request : Released)
+	{
+		if (TryReadFromLocalSource(LocalSource, Request))
+		{
+			++LocalCount;
+		}
+		else
+		{
+			HttpQueue.Enqueue(Request);
+		}
+	}
+
+	UE_LOGF(LogHttpIoDispatcher, Log, "Resumed HTTP requests, SuspensionId=%u, released %d request(s), %d served from the local chunk source, %d queued for download",
+		SuspensionId, Released.Num(), LocalCount, Released.Num() - LocalCount);
+
+	WakeUp->Trigger();
+}
+
+void FHttpDispatcher::GetBackgroundDownloads(FIoHttpBackgroundDownloads& OutDownloads)
+{
+	struct FSuspendedRequest
+	{
+		FIoHash			ChunkHash;
+		FIoRelativeUrl	RelativeUrl;
+		FName			HostGroupName;
+		FIoHttpRange	Range;
+		int32			Priority = 0;
+	};
+
+	TArray<FSuspendedRequest> Suspended;
+	auto AddRequest = [&Suspended](const FHttpRequest& Request)
+	{
+		const EHttpRequestFlags Flags = Request.Flags.Get();
+		if (Request.GetHttpRequestType() != EHttpRequestType::Installed || Request.ChunkHash.IsZero() || !Request.Options.GetRange().IsValid()
+			|| !EnumHasAnyFlags(Flags, EHttpRequestFlags::AllowBackgroundDownload) || EnumHasAnyFlags(Flags, EHttpRequestFlags::CancelRequested))
+		{
+			return;
+		}
+
+		Suspended.Add(FSuspendedRequest
+		{
+			.ChunkHash		= Request.ChunkHash,
+			.RelativeUrl	= Request.RelativeUrl,
+			.HostGroupName	= Request.HostGroupName,
+			.Range			= Request.Options.GetRange(),
+			.Priority		= Request.Options.GetPriority()
+		});
+	};
+
+	{
+		// Locked so that no batch cancelled by Suspend is missed while it moves to the suspended requests
+		TUniqueLock InflightLock(InflightBatchesMutex);
+		if (HttpQueue.IsSuspended())
+		{
+			for (const FHttpRequest* Batch : InflightBatches)
+			{
+				if (EnumHasAnyFlags(Batch->Flags.Get(), EHttpRequestFlags::SuspendAborted))
+				{
+					for (const FHttpRequest* It = Batch; It != nullptr; It = It->Next)
+					{
+						AddRequest(*It);
+					}
+				}
+			}
+		}
+		HttpQueue.ForEachSuspendedRequest(AddRequest);
+	}
+
+	// Strings are built outside the locks, once per remote file and once per host
+	TMap<FIoHash, int32> FileIndices;
+	TMap<FName, int32> HostSetIndices;
+	TAnsiStringBuilder<256> RelativeUrl;
+	OutDownloads.Requests.Reserve(OutDownloads.Requests.Num() + Suspended.Num());
+
+	for (const FSuspendedRequest& Request : Suspended)
+	{
+		int32 FileIndex = INDEX_NONE;
+		if (const int32* ExistingFileIndex = FileIndices.Find(Request.ChunkHash))
+		{
+			FileIndex = *ExistingFileIndex;
+		}
+		else
+		{
+			int32 HostSetIndex = INDEX_NONE;
+			if (const int32* ExistingHostSetIndex = HostSetIndices.Find(Request.HostGroupName))
+			{
+				HostSetIndex = *ExistingHostSetIndex;
+			}
+			else
+			{
+				const FSharedOnDemandHostGroup HostGroup	= FOnDemandHostGroupRegistry::Get().Find(Request.HostGroupName);
+				const TConstArrayView<FAnsiString> HostUrls	= HostGroup.IsValid() ? HostGroup->GetUrls() : TConstArrayView<FAnsiString>();
+				const int32 PrimaryIndex					= HostGroup.IsValid() ? HostGroup->GetPrimaryIndex() : INDEX_NONE;
+
+				HostSetIndex = OutDownloads.HostSets.Num();
+				HostSetIndices.Add(Request.HostGroupName, HostSetIndex);
+
+				TArray<FAnsiString>& HostSet = OutDownloads.HostSets.AddDefaulted_GetRef();
+				HostSet.Reserve(HostUrls.Num());
+				if (HostUrls.IsValidIndex(PrimaryIndex))
+				{
+					HostSet.Add(HostUrls[PrimaryIndex]);
+				}
+				for (int32 HostIndex = 0; HostIndex < HostUrls.Num(); ++HostIndex)
+				{
+					if (HostIndex != PrimaryIndex)
+					{
+						HostSet.Add(HostUrls[HostIndex]);
+					}
+				}
+			}
+
+			RelativeUrl.Reset();
+			AppendPartitionUrl(RelativeUrl, Request.RelativeUrl, Request.ChunkHash);
+
+			FileIndex = OutDownloads.Files.Num();
+			FileIndices.Add(Request.ChunkHash, FileIndex);
+			OutDownloads.Files.Add(FIoHttpBackgroundFile
+			{
+				.ChunkHash		= Request.ChunkHash,
+				.HostSetIndex	= HostSetIndex,
+				.RelativeUrl	= FAnsiString(RelativeUrl.ToView())
+			});
+		}
+
+		OutDownloads.Requests.Add(FIoHttpBackgroundRequest
+		{
+			.FileIndex	= FileIndex,
+			.Range		= Request.Range,
+			.Priority	= Request.Priority
+		});
+	}
+}
+
 bool FHttpDispatcher::ProcessHttpRequests()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FHttpDispatcher::ProcessHttpRequests);
@@ -2928,7 +3410,6 @@ bool FHttpDispatcher::ProcessHttpRequests()
 	}
 
 	TAnsiStringBuilder<128> Url;
-	TAnsiStringBuilder<41>	HashString;
 
 	while (NextHttpRequest)
 	{
@@ -2947,6 +3428,10 @@ bool FHttpDispatcher::ProcessHttpRequests()
 				const bool bWasCanceled = !bHostGroupConnected;
 				FOnDemandIoBackendStats::Get()->OnHttpStarted(HttpRequest->GetHttpRequestType());
 				FOnDemandIoBackendStats::Get()->OnHttpCompleted(HttpRequest->GetHttpRequestType(), 0, 0, 0, 0, 0, bWasCanceled);
+				{
+					TUniqueLock InflightLock(InflightBatchesMutex);
+					InflightBatches.RemoveSingleSwap(HttpRequest, EAllowShrinking::No);
+				}
 				CompleteRequest(*HttpRequest, HttpRequest->Buffer, 0, false);
 
 				check(NextHttpRequest == nullptr);
@@ -2955,7 +3440,6 @@ bool FHttpDispatcher::ProcessHttpRequests()
 			}
 
 			Url.Reset();
-			HashString.Reset();
 
 			TArray<FAnsiString> Headers;
 			TArray<FIoOffsetAndLength> Ranges;
@@ -2970,11 +3454,7 @@ bool FHttpDispatcher::ProcessHttpRequests()
 			else
 			{
 				// I/O store chunk request 
-				HashString << HttpRequest->ChunkHash;
-				Url << *HttpRequest->RelativeUrl
-					<< "/" << HashString.ToView().Left(2)
-					<< "/" << HashString
-					<< UE::IoStore::Serialization::FOnDemandFileExt::Partition; 
+				AppendPartitionUrl(Url, HttpRequest->RelativeUrl, HttpRequest->ChunkHash);
 				Ranges = GetTotalRange(HttpRequest);
 			}
 
@@ -2997,9 +3477,28 @@ bool FHttpDispatcher::ProcessHttpRequests()
 				(FMultiEndpointHttpClientResponse&& HttpResponse) mutable
 				{
 					TRACE_REQUEST_COMPLETED(HttpRequest, HttpResponse, *HostGroup);
-					FlowController.OnRequestCompleted(*HttpRequest, HttpResponse);
 
-					CompleteCancellationToken(HttpRequest);
+					{
+						TUniqueLock InflightLock(InflightBatchesMutex);
+						InflightBatches.RemoveSingleSwap(HttpRequest, EAllowShrinking::No);
+
+						// Failures of a batch in flight when suspended are usually the network going away, not the hosts
+						const EHttpRequestFlags Flags	= HttpRequest->Flags.Get();
+						const bool bSuspendAborted		= EnumHasAnyFlags(Flags, EHttpRequestFlags::SuspendAborted);
+						const bool bInflightAtSuspend	= EnumHasAnyFlags(Flags, EHttpRequestFlags::InflightAtSuspend);
+						// A response cancelled after its headers arrived keeps their status code but has a partial body
+						const bool bCompleteBody		= HttpResponse.IsOk() && !HttpResponse.IsCanceled();
+						const bool bRequeue				= !bCompleteBody && (bSuspendAborted || (bInflightAtSuspend && !HttpResponse.IsCanceled()));
+						FlowController.OnRequestCompleted(*HttpRequest, HttpResponse, bRequeue);
+						CompleteCancellationToken(HttpRequest);
+
+						if (bRequeue)
+						{
+							RequeueSuspendedRequests(HttpRequest);
+							return;
+						}
+					}
+
 					UpdateHostGroup(*HostGroup, HttpResponse);
 
 					UE::Tasks::Launch(
@@ -3093,7 +3592,18 @@ FHttpRequest* FHttpDispatcher::DequeueHttpRequests()
 		return nullptr;
 	}
 
-	if (FHttpRequest* Requests = HttpQueue.Dequeue())
+	FHttpRequest* Requests = nullptr;
+	{
+		// Locked with the dequeue so that Suspend finds every batch taken from the queue before the suspension
+		TUniqueLock InflightLock(InflightBatchesMutex);
+		Requests = HttpQueue.Dequeue();
+		if (Requests != nullptr)
+		{
+			InflightBatches.Add(Requests);
+		}
+	}
+
+	if (Requests != nullptr)
 	{
 		InflightRequestCount.fetch_add(1, std::memory_order_relaxed);
 #if UE_IAX_DEBUG_EVENTS_ENABLED
@@ -3331,7 +3841,8 @@ void FHttpDispatcher::ApplyCancellationToken(FHttpRequest* RequestChain, FMultiE
 
 	while (RequestChain != nullptr)
 	{
-		if (!RequestChain->Flags.HasAny(EHttpRequestFlags::CancelRequested))
+		// Without a request keeping the token, it cancels the HTTP request when it goes out of scope
+		if (!RequestChain->Flags.HasAny(EHttpRequestFlags::CancelRequested | EHttpRequestFlags::SuspendAborted))
 		{
 			RequestChain->CancellationToken = Token;
 		}

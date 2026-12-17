@@ -313,6 +313,8 @@ class FOnDemandContentInstaller
 		// Should only be used to compare two requests for the same iochunk, otherwise RequestId is not unique
 		uint32									RequestId = 0;
 		bool									bChunkCanceled = false;
+		// Set once any request waiting for the chunk has EOnDemandInstallOptions::AllowBackgroundDownload
+		bool									bAllowBackgroundDownload = false;
 	};
 
 	static bool RequestSortPredicate(const FRequest& LHS, const FRequest& RHS)
