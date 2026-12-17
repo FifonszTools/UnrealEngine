@@ -7,11 +7,11 @@ using { /Verse.org/Tests/VerseTestScriptCmd }
 # Covers basic semantics, ordering, keys and values that own memory, key
 # expressions, nested maps, classes, struct fields, transactional rollback,
 # storage rebuilds, parametric types, live variables, and <native> and <predicts> map fields
-# (flat and nested, including <native>-only and <predicts>-only fields)
-# Also covers targets that removal rejects: arrays, <decides> calls, weak_maps,
-# property_changed_interface vars, and vars with custom accessors (the last three
-# also through nested maps, and accessors also at runtime when only the actual
-# object has them)
+# (flat and nested, including <native>-only and <predicts>-only fields), and vars with
+# custom accessors, which remove through their <remover> (flat, nested, struct fields,
+# and at runtime when only the actual object has the accessors)
+# Also covers targets that removal rejects: arrays, <decides> calls, weak_maps, and
+# property_changed_interface vars (the last two also through nested maps)
 # Replication of a removal to clients is tested in PredictsVars.versetest
 
 # --- Basic semantics ---
@@ -308,6 +308,19 @@ assert:
     M[1].Length = 1
     not M[1][2]
     M[1][5][6] = "y"
+
+# Removing through a missing outer key fails, since the path has to read M[9] first
+assert:
+    var M:[int][int]string = map{1=>map{10=>"x"}}
+    not (set M[9][10] : false)
+    M.Length = 1
+    M[1][10] = "x"
+
+# Nested removal is statically failable, so it needs a failure context (ex <decides> on F)
+assert_semantic_error(3512):
+    F()<transacts>:void =
+        var M:[int][int]string = map{1=>map{10=>"x"}}
+        set M[9][10] : false
 
 # Array of maps: the map is reached through an array subscript
 assert:
@@ -950,6 +963,196 @@ assert:
     N.Struct.MapMap[0][2] = 20
     N.Struct.MapMap[3][4] = 40
 
+# --- Custom accessors ---
+
+# These check whole maps rather than `not X.Data[K]`: on BPVM without AutoRTFM, a <decides>
+# getter that fails doesn't fail the read (a separate bug, not specific to removal)
+
+# A map field with custom accessors removes a key through its <remover>
+accessor_class := class:
+    var Data<getter(GetData)><setter(SetData)><remover(RemoveData)>:[int]int = external{}
+    var Storage:[int]int = map{1 => 10}
+    GetData(:accessor)<transacts>:[int]int = Storage
+    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
+    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
+    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
+    RemoveData(:accessor, K:int)<transacts>:void = { set Storage[K] : false }
+
+assert:
+    MyInstance := accessor_class{}
+    set MyInstance.Data[1] : false
+    MyInstance.Data = map{}
+    MyInstance.Storage = map{}
+
+# Removing a missing key through a <remover> does nothing and doesn't fail
+assert:
+    MyInstance := accessor_class{}
+    set MyInstance.Data[2] : false
+    MyInstance.Data[1] = 10
+
+# Removal calls the <remover> rather than removing the key itself: one that does
+# nothing leaves the key in place
+accessor_noop_remover_class := class:
+    var Data<getter(GetData)><setter(SetData)><remover(RemoveData)>:[int]int = external{}
+    var Storage:[int]int = map{1 => 10}
+    GetData(:accessor)<transacts>:[int]int = Storage
+    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
+    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
+    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
+    RemoveData(:accessor, K:int)<transacts>:void = {}
+
+assert:
+    MyInstance := accessor_noop_remover_class{}
+    set MyInstance.Data[1] : false
+    MyInstance.Data[1] = 10
+
+# A nested map field has a <remover> per map level. The inner one has to find the
+# inner map first, which fails if the outer key is missing, so it is <decides>
+accessor_nested_class := class:
+    var Data<getter(GetNestedData)><setter(SetNestedData)><remover(RemoveNestedData)>:[int][int]int = external{}
+    var Storage:[int][int]int = map{1 => map{2 => 3, 4 => 5}}
+    GetNestedData(:accessor)<transacts>:[int][int]int = Storage
+    SetNestedData(:accessor, N:[int][int]int)<transacts>:void = { set Storage = N }
+    GetNestedData(:accessor, K:int)<transacts><decides>:[int]int = Storage[K]
+    SetNestedData(:accessor, K:int, V:[int]int)<transacts><decides>:void = { set Storage[K] = V }
+    GetNestedData(:accessor, K:int, J:int)<transacts><decides>:int = Storage[K][J]
+    SetNestedData(:accessor, K:int, J:int, V:int)<transacts><decides>:void = { set Storage[K][J] = V }
+    RemoveNestedData(:accessor, K:int)<transacts>:void = { set Storage[K] : false }
+    RemoveNestedData(:accessor, K:int, J:int)<transacts><decides>:void = { set Storage[K][J] : false }
+
+assert:
+    MyInstance := accessor_nested_class{}
+    set MyInstance.Data[1][2] : false
+    MyInstance.Data[1] = map{4 => 5}
+    MyInstance.Data[1][4] = 5
+    not (set MyInstance.Data[9][2] : false)
+    set MyInstance.Data[1] : false
+    MyInstance.Data = map{}
+
+# A map in a struct field is removed from through the <remover> of the struct member
+accessor_struct := struct<computes>:
+    Data:[int]int = map{}
+
+accessor_struct_class := class:
+    var S<getter(GetS)><setter(SetS)><remover(RemoveS)>:accessor_struct = external{}
+    var Storage:accessor_struct = accessor_struct{Data := map{1 => 10, 2 => 20}}
+    GetS(:accessor)<transacts>:accessor_struct = Storage
+    SetS(:accessor, N:accessor_struct)<transacts>:void = { set Storage = N }
+    GetS(:accessor, Field:[]char)<transacts>:[int]int = Storage.Data
+    GetS(:accessor, Field:[]char, K:int)<transacts><decides>:int = Storage.Data[K]
+    SetS(:accessor, Field:[]char, N:[int]int)<transacts>:void = { set Storage.Data = N }
+    SetS(:accessor, Field:[]char, K:int, V:int)<transacts>:void = { if (set Storage.Data[K] = V) {} }
+    RemoveS(:accessor, Field:[]char, K:int)<transacts>:void = { set Storage.Data[K] : false }
+
+assert:
+    MyInstance := accessor_struct_class{}
+    set MyInstance.S.Data[1] : false
+    MyInstance.S.Data = map{2 => 20}
+
+# When the accessors only come from the actual object (an interface implementation or
+# a subclass overriding the field), the compiler can't see them, so the <remover> is
+# found at runtime
+accessor_iface := interface:
+    var Data:[int]int = map{1 => 10, 2 => 20}
+
+accessor_iface_impl := class(accessor_iface):
+    var Storage<private>:[int]int = map{1 => 10, 2 => 20}
+    var Data<override><getter(GetData)><setter(SetData)><remover(RemoveData)>:[int]int = external{}
+    GetData(:accessor)<transacts>:[int]int = Storage
+    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
+    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
+    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
+    RemoveData(:accessor, K:int)<transacts>:void = { set Storage[K] : false }
+
+assert:
+    I:accessor_iface = accessor_iface_impl{}
+    set I.Data[1] : false
+    I.Data = map{2 => 20}
+
+accessor_base := class:
+    var Data:[int]int = map{1 => 10, 2 => 20}
+
+accessor_sub := class(accessor_base):
+    var Storage<private>:[int]int = map{1 => 10, 2 => 20}
+    var Data<override><getter(GetData)><setter(SetData)><remover(RemoveData)>:[int]int = external{}
+    GetData(:accessor)<transacts>:[int]int = Storage
+    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
+    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
+    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
+    RemoveData(:accessor, K:int)<transacts>:void = { set Storage[K] : false }
+
+assert:
+    B:accessor_base = accessor_sub{}
+    set B.Data[1] : false
+    B.Data = map{2 => 20}
+
+# Removal through the same base type still works when the object doesn't override it
+assert:
+    B:accessor_base = accessor_base{}
+    set B.Data[1] : false
+    B.Data = map{2 => 20}
+
+# A struct whose maps have different key types widens its levels to `any`, but those
+# levels still index into maps, so the field still needs a <remover>
+accessor_mixed_struct := struct<computes>:
+    A:[int]int = map{}
+    B:[string]int = map{}
+
+accessor_mixed_class := class:
+    var S<getter(GetS)><setter(SetS)><remover(RemoveS)>:accessor_mixed_struct = external{}
+    var Storage:accessor_mixed_struct = accessor_mixed_struct{A := map{1 => 10}}
+    var RemoveCount:int = 0
+    GetS(:accessor)<transacts>:accessor_mixed_struct = Storage
+    GetS(:accessor, Field:[]char)<transacts>:any = Storage.A
+    GetS(:accessor, Field:[]char, K:any)<transacts><decides>:int = Storage.A[1]
+    SetS(:accessor, N:accessor_mixed_struct)<transacts>:void = { set Storage = N }
+    SetS(:accessor, Field:[]char, N:any)<transacts>:void = {}
+    SetS(:accessor, Field:[]char, K:any, V:any)<transacts>:void = {}
+    RemoveS(:accessor, Field:[]char, K:any)<transacts>:void = { set RemoveCount += 1 }
+
+assert:
+    MyInstance := accessor_mixed_class{}
+    set MyInstance.S.A[1] : false
+    MyInstance.RemoveCount = 1
+
+assert_semantic_error<depends_on_library>(3553, 3558):
+    accessor_mixed_struct_no_remover := struct<computes>:
+        A:[int]int = map{}
+        B:[string]int = map{}
+    accessor_mixed_no_remover_class := class:
+        var S<getter(GetS)><setter(SetS)>:accessor_mixed_struct_no_remover = external{}
+        GetS(:accessor)<transacts>:accessor_mixed_struct_no_remover = accessor_mixed_struct_no_remover{}
+        GetS(:accessor, Field:[]char)<transacts>:any = false
+        GetS(:accessor, Field:[]char, K:any)<transacts><decides>:int = 0
+        SetS(:accessor, N:accessor_mixed_struct_no_remover)<transacts>:void = {}
+        SetS(:accessor, Field:[]char, N:any)<transacts>:void = {}
+        SetS(:accessor, Field:[]char, K:any, V:any)<transacts>:void = {}
+
+# A remover may only have <decides> when reaching its level can already fail. Removing
+# from a flat map can't fail, so a failing remover would escape its non-failable removal.
+assert_semantic_error<depends_on_library>(3671, 3558):
+    accessor_decides_remover_class := class:
+        var Data<getter(GetData)><setter(SetData)><remover(RemoveData)>:[int]int = external{}
+        GetData(:accessor)<transacts>:[int]int = map{}
+        GetData(:accessor, K:int)<transacts><decides>:int = 0
+        SetData(:accessor, N:[int]int)<transacts>:void = {}
+        SetData(:accessor, K:int, V:int)<transacts>:void = {}
+        RemoveData(:accessor, K:int)<transacts><decides>:void = {}
+
+# The same holds behind a struct member, since stepping into a struct member can't fail
+assert_semantic_error<depends_on_library>(3671, 3558):
+    accessor_decides_struct := struct<computes>:
+        Data:[int]int = map{}
+    accessor_decides_struct_class := class:
+        var S<getter(GetS)><setter(SetS)><remover(RemoveS)>:accessor_decides_struct = external{}
+        GetS(:accessor)<transacts>:accessor_decides_struct = accessor_decides_struct{}
+        GetS(:accessor, Field:[]char)<transacts>:[int]int = map{}
+        GetS(:accessor, Field:[]char, K:int)<transacts><decides>:int = 0
+        SetS(:accessor, N:accessor_decides_struct)<transacts>:void = {}
+        SetS(:accessor, Field:[]char, N:[int]int)<transacts>:void = {}
+        SetS(:accessor, Field:[]char, K:int, V:int)<transacts>:void = {}
+        RemoveS(:accessor, Field:[]char, K:int)<transacts><decides>:void = {}
+
 # --- Rejected targets ---
 
 # Arrays remove elements a different way, so the ': false' syntax is
@@ -1054,94 +1257,6 @@ assert_semantic_error(3552):
     FChangedField()<transacts>:void =
         C := changed_field_class{}
         set C.S.Data[1] : false
-
-# A var with custom accessors is read and written through its <getter> and
-# <setter>, which can't remove a key yet, so removal from it is rejected
-assert_semantic_error<depends_on_library>(3552) {
-    accessor_class := class:
-        var Data<getter(GetData)><setter(SetData)>:[int]int = external{}
-        var Storage:[int]int = map{1 => 10}
-        GetData(:accessor)<transacts>:[int]int = Storage
-        SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
-        GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
-        SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
-    FAccessor()<transacts>:void =
-        C := accessor_class{}
-        set C.Data[1] : false
-}
-
-# Removal from a map nested inside a var with custom accessors is rejected too
-assert_semantic_error<depends_on_library>(3552) {
-    accessor_nested_class := class:
-        var Data<getter(GetNestedData)><setter(SetNestedData)>:[int][int]int = external{}
-        var Storage:[int][int]int = map{1 => map{2 => 3}}
-        GetNestedData(:accessor)<transacts>:[int][int]int = Storage
-        SetNestedData(:accessor, N:[int][int]int)<transacts>:void = { set Storage = N }
-        GetNestedData(:accessor, K:int)<transacts><decides>:[int]int = Storage[K]
-        SetNestedData(:accessor, K:int, V:[int]int)<transacts><decides>:void = { set Storage[K] = V }
-        GetNestedData(:accessor, K:int, J:int)<transacts><decides>:int = Storage[K][J]
-        SetNestedData(:accessor, K:int, J:int, V:int)<transacts><decides>:void = { set Storage[K][J] = V }
-    FAccessorNested()<transacts><decides>:void =
-        C := accessor_nested_class{}
-        set C.Data[1][2] : false
-}
-
-# And from a map in a struct field of a var with custom accessors
-assert_semantic_error<depends_on_library>(3552) {
-    accessor_struct := struct<computes>:
-        Data:[int]int = map{}
-    accessor_struct_class := class:
-        var S<getter(GetS)><setter(SetS)>:accessor_struct = external{}
-        var Storage:accessor_struct = accessor_struct{}
-        GetS(:accessor)<transacts>:accessor_struct = Storage
-        SetS(:accessor, N:accessor_struct)<transacts>:void = { set Storage = N }
-        GetS(:accessor, Field:[]char)<transacts>:[int]int = Storage.Data
-        GetS(:accessor, Field:[]char, K:int)<transacts><decides>:int = Storage.Data[K]
-        SetS(:accessor, Field:[]char, N:[int]int)<transacts>:void = { set Storage.Data = N }
-        SetS(:accessor, Field:[]char, K:int, V:int)<transacts>:void = { if (set Storage.Data[K] = V) {} }
-    FAccessorStruct()<transacts>:void =
-        C := accessor_struct_class{}
-        set C.S.Data[1] : false
-}
-
-# When the accessors only come from the actual object (an interface implementation or
-# a subclass overriding the field), the compiler can't see them, so removal raises a
-# runtime error instead
-accessor_iface := interface:
-    var Data:[int]int = map{1 => 10, 2 => 20}
-
-accessor_iface_impl := class(accessor_iface):
-    var Storage<private>:[int]int = map{1 => 10, 2 => 20}
-    var Data<override><getter(GetData)><setter(SetData)>:[int]int = external{}
-    GetData(:accessor)<transacts>:[int]int = Storage
-    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
-    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
-    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
-
-assert_runtime_error("NativeInternal"):
-    I:accessor_iface = accessor_iface_impl{}
-    set I.Data[1] : false
-
-accessor_base := class:
-    var Data:[int]int = map{1 => 10, 2 => 20}
-
-accessor_sub := class(accessor_base):
-    var Storage<private>:[int]int = map{1 => 10, 2 => 20}
-    var Data<override><getter(GetData)><setter(SetData)>:[int]int = external{}
-    GetData(:accessor)<transacts>:[int]int = Storage
-    SetData(:accessor, N:[int]int)<transacts>:void = { set Storage = N }
-    GetData(:accessor, K:int)<transacts><decides>:int = Storage[K]
-    SetData(:accessor, K:int, V:int)<transacts><decides>:void = { set Storage[K] = V }
-
-assert_runtime_error("NativeInternal"):
-    B:accessor_base = accessor_sub{}
-    set B.Data[1] : false
-
-# Removal through the same base type still works when the object doesn't override it
-assert:
-    B:accessor_base = accessor_base{}
-    set B.Data[1] : false
-    B.Data = map{2 => 20}
 
 # Returning from a helper inside an enclosing failing transaction prunes local-frame
 # map removal undo entries (including nested maps and boxed parametric locals) while

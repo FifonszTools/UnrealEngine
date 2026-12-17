@@ -16,6 +16,14 @@ class UFunction;
 
 #if WITH_VERSE_BPVM
 
+// Which accessors a class var proxy invokes (passed to RefClassField)
+enum class EClassVarAccessorKind : int32
+{
+	Getter,
+	Setter,
+	Remover,
+};
+
 UCLASS()
 class USolarisUtilLibrary : public UObject
 {
@@ -83,10 +91,10 @@ public:
 
 	// Returns a reference to the field `Field` of `Object`, which keeps the object alive (see `FReferencePropertyValue`). A
 	// field whose `Name` is given may have accessors, looked up by that name in the object's class: with none, the reference
-	// is into the object, and otherwise to a proxy invoking them (its setters if `bSetter`), made now or, with
-	// `bDeferAccessors`, when the reference is dereferenced. With `bPredictsVar`, the field is a predicts var, which is
-	// marked dirty for replication through the reference (see `FReferencePropertyValue`).
-	UFUNCTION(CustomThunk) static int64 RefClassField(int64 Object, FName Name, int64 Field, int32 bSetter, int32 bDeferAccessors, int32 bPredictsVar);
+	// is into the object, and otherwise to a proxy invoking those of `AccessorKind` (an `EClassVarAccessorKind`), made now
+	// or, with `bDeferAccessors` (never given for removers), when the reference is dereferenced. With `bPredictsVar`, the
+	// field is a predicts var, which is marked dirty for replication through the reference (see `FReferencePropertyValue`).
+	UFUNCTION(CustomThunk) static int64 RefClassField(int64 Object, FName Name, int64 Field, int32 AccessorKind, int32 bDeferAccessors, int32 bPredictsVar);
 
 	// Returns a reference to `Member` of the struct that `Reference` refers to, derived through the same containers (see `FReferencePropertyValue`).
 	UFUNCTION(CustomThunk) static int64 RefStructField(int64 Reference, FName MemberName, int64 Member);

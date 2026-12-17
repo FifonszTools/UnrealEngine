@@ -35,7 +35,7 @@ void CVerseClassVarProxy::AppendArg(FProperty* Type, void* Value)
 	Args.Add(Arg);
 }
 
-bool CVerseClassVarProxy::Invoke()
+bool CVerseClassVarProxy::Invoke(bool bWantsResult)
 {
 	ULANG_ASSERT(State == EInvocation::NotCalledYet);
 
@@ -157,7 +157,7 @@ bool CVerseClassVarProxy::Invoke()
 			}
 		}
 
-		if (SetterRHS.Type || State == EInvocation::Failed)
+		if (SetterRHS.Type || !bWantsResult || State == EInvocation::Failed)
 		{
 			return true;
 		}

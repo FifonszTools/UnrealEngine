@@ -38,7 +38,8 @@ public:
 
 	UObject* GetObj() { return Obj.Get(); }
 
-	UE_API bool Invoke(); // returns `false` if encountered a Verse runtime error
+	// Returns `false` if encountered a Verse runtime error. `bWantsResult` false (removers) skips copying the result.
+	UE_API bool Invoke(bool bWantsResult = true);
 
 	bool IsInvoked() const { return State != EInvocation::NotCalledYet; }
 	bool DidInvocationSucceed() { return State == EInvocation::Succeeded; }

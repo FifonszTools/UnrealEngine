@@ -10836,12 +10836,12 @@ private:
 
     bool IsAccessorFunctionAttributeClass(const CClass* X)
     {
-        return X == _Program->_getterClass || X == _Program->_setterClass;
+        return X == _Program->_getterClass || X == _Program->_setterClass || X == _Program->_removerClass;
     }
     
     bool FindAccessorFunctions(const TSPtr<CExprDataDefinition> Expr, const TArray<SAttribute>& Attributes, SClassVarAccessorFunctions& Result)
     {
-        int NumGetterAttrs{}, NumSetterAttrs{};
+        int NumGetterAttrs{}, NumSetterAttrs{}, NumRemoverAttrs{};
         for (const SAttribute& Attr : Attributes)
         {
             auto Invocation = AsNullable<CExprInvocation>(Attr._Expression);
@@ -10856,9 +10856,16 @@ private:
                 continue;
             }
 
-            // also checks that getter/setter attributes are not passed contexts/qualifiers
+            // also checks that getter/setter/remover attributes are not passed contexts/qualifiers
             auto&& SaveAccessor = [Invocation, &Attr, this](TMap<int, const CFunction*>& Accessors, CSymbol& OutName)
             {
+                // accessors take the 'EAccessor' enum as their first parameter
+                CEnumeration* AccessorEnumDef = _Program->FindDefinitionByVersePath<CEnumeration>("/Verse.org/Verse/accessor");
+                auto&& IsAccessorFunction = [AccessorEnumDef](const CFunction& Function) -> bool
+                {
+                    return Function._Signature.NumParams() > 0 && Function._Signature.GetParamType(0) == AccessorEnumDef;
+                };
+
                 if (auto Func = AsNullable<CExprIdentifierFunction>(Invocation->GetArgument()))
                 {
                     if (Func->Context().IsValid() || Func->Qualifier().IsValid())
@@ -10866,6 +10873,13 @@ private:
                         AppendGlitch(*Func,
                             EDiagnostic::ErrSemantic_CustomClassVarAccessorNonBareIdentifier,
                             CUTF8String("Accessors must contain bare function identifiers. Contexts or qualifiers are not allowed (ie 'Getter<A.func>' or 'Getter<(A:)func>')."));
+                        return false;
+                    }
+                    if (!IsAccessorFunction(Func->_Function))
+                    {
+                        AppendGlitch(*Func,
+                            EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                            CUTF8String("The first parameter of accessor `%s` must be `:accessor`.", Func->_Function.GetName().AsCString()));
                         return false;
                     }
                     Accessors.Insert(Func->_Function._Signature.NumParams(), &Func->_Function);
@@ -10881,14 +10895,29 @@ private:
                             CUTF8String("Accessors must contain bare function identifiers. Contexts or qualifiers are not allowed (ie 'Getter<A.func>' or 'Getter<(A:)func>')."));
                         return false;
                     }
+                    bool bHasSameArityOverloads = false;
                     for (const auto& Overload : OverloadedFunc->_FunctionOverloads)
                     {
-                        // ignore any overloads which don't start with the 'EAccessor' enum, including those without parameters
-                        CEnumeration* AccessorEnumDef = _Program->FindDefinitionByVersePath<CEnumeration>("/Verse.org/Verse/accessor");
-                        if (Overload->_Signature.NumParams() > 0 && Overload->_Signature.GetParamType(0) == AccessorEnumDef)
+                        // ignore any overloads which don't start with the 'EAccessor' enum
+                        if (IsAccessorFunction(*Overload))
                         {
-                            Accessors.Insert(Overload->_Signature.NumParams(), Overload);
+                            // accessors are found by parameter count, so a second overload with the same count could never be called
+                            const int NumParams = Overload->_Signature.NumParams();
+                            if (Accessors.Find(NumParams))
+                            {
+                                AppendGlitch(*Overload->GetAstNode(),
+                                    EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                                    CUTF8String("Accessor `%s` has more than one overload for the same level (%d parameters); each level can only have one accessor overload.",
+                                                Overload->GetName().AsCString(), NumParams));
+                                bHasSameArityOverloads = true;
+                                continue;
+                            }
+                            Accessors.Insert(NumParams, Overload);
                         }
+                    }
+                    if (bHasSameArityOverloads)
+                    {
+                        return false;
                     }
                     OutName = OverloadedFunc->_FunctionOverloads[0]->GetName();
                     return true;
@@ -10914,6 +10943,15 @@ private:
                     return false;
                 }
             }
+
+            if (AttrClass == _Program->_removerClass)
+            {
+                ++NumRemoverAttrs;
+                if (!SaveAccessor(Result.Removers, Result.RemoverName))
+                {
+                    return false;
+                }
+            }
         }
 
         if (!((NumGetterAttrs == 0 || NumGetterAttrs == 1) && NumGetterAttrs == NumSetterAttrs))
@@ -10921,6 +10959,22 @@ private:
             AppendGlitch(*Expr,
                          EDiagnostic::ErrSemantic_InvalidAttribute,
                          "<getter(...)> and <setter(...)> may appear at most once.");
+            return false;
+        }
+
+        if (NumRemoverAttrs > 1)
+        {
+            AppendGlitch(*Expr,
+                         EDiagnostic::ErrSemantic_InvalidAttribute,
+                         "<remover(...)> may appear at most once.");
+            return false;
+        }
+
+        if (NumRemoverAttrs == 1 && NumGetterAttrs == 0)
+        {
+            AppendGlitch(*Expr,
+                         EDiagnostic::ErrSemantic_InvalidAttribute,
+                         "<remover(...)> requires <getter(...)> and <setter(...)>, and is only allowed on fields whose type is (or contains) a map.");
             return false;
         }
 
@@ -11000,7 +11054,7 @@ private:
             return {};
         }
 
-        // check that no getters/setters are defined somewhere other than a class/interface
+        // check that no getters/setters/removers are defined somewhere other than a class/interface
         bool bError = false;
         for (const auto& [NumParams, Getter] : Accessors.Getters)
         {
@@ -11015,6 +11069,14 @@ private:
             if (!Setter->IsInstanceMember())
             {
                 AppendGlitch(*Setter->GetAstNode(), EDiagnostic::ErrSemantic_CustomClassVarAccessorNonInstanceAccessor, CUTF8String("Accessor functions must be defined on a class or interface"));
+                bError = true;
+            }
+        }
+        for (const auto& [NumParams, Remover] : Accessors.Removers)
+        {
+            if (!Remover->IsInstanceMember())
+            {
+                AppendGlitch(*Remover->GetAstNode(), EDiagnostic::ErrSemantic_CustomClassVarAccessorNonInstanceAccessor, CUTF8String("Accessor functions must be defined on a class or interface"));
                 bError = true;
             }
         }
@@ -11038,6 +11100,9 @@ private:
         // by keeping track of accessor inputs/outputs and using `any` whenever these
         // are heterogeneous:
         TArray<FFieldNode*> RequiredAccessor;
+        // Depths reached by indexing into a map, from the real field types. Widening a level
+        // to `any` (below) would hide its map parent, so the remover checks must not rely on it.
+        TSet<int> MapParentDepths;
         {
             FFieldNode* InnermostAccess{};
             TMap<int, TSet<const CTypeBase*>> LevelInputs, LevelOutputs;
@@ -11080,6 +11145,7 @@ private:
                 }
                 else if (const auto* Map = Node->OutputType.Positive->GetNormalType().AsNullable<CMapType>())
                 {
+                    MapParentDepths.Insert(NewDepth);
                     MakeNode(Node, NewDepth, Map->GetKeyType(), STypePair{Map->GetValueType(), Map->GetValueType()});
                 }
                 else if (const auto* Class = Node->OutputType.Positive->GetNormalType().AsNullable<CClass>();
@@ -11113,15 +11179,15 @@ private:
             }
         }
 
+        enum class EAccessorKind { Getter, Setter, Remover };
         struct FAccessorErrorKey {
             int RequiredPos;
-            bool bSetter;
+            EAccessorKind Kind;
             operator const void*() const
             {
                 // this conversion exists to allow TMap to look up keys of this type
-                // Each (position, setter) pair needs a distinct, non-null value: `(Pos + 1) * (bSetter + 1)` mapped
-                // getter position 1 and setter position 0 both to 2.
-                return reinterpret_cast<const void*>(((uintptr_t(RequiredPos) << 1) | uintptr_t(bSetter)) + 1);
+                // 3 = number of EAccessorKind values; +1 keeps the key non-null
+                return reinterpret_cast<const void*>(uintptr_t(RequiredPos) * 3 + static_cast<uintptr_t>(Kind) + 1);
             }
         };
 
@@ -11129,31 +11195,80 @@ private:
         struct FAccessorError { EAccessorErrorType Type; int Arity; TArray<CUTF8String> Messages; };
         TMap<FAccessorErrorKey, FAccessorError> AccessorErrors;
 
-        auto&& RequiresDecides = [&RequiredAccessor](int Idx, bool bSetter) -> bool
+        auto&& RequiresDecides = [&RequiredAccessor](int Idx, EAccessorKind Kind) -> bool
         {
             if (Idx == 0)
             {
                 return false;
             }
+            // A missing map key only fails a getter: a setter inserts and a remover does nothing
             const CTypeBase* Parent = RequiredAccessor[Idx]->Parent->OutputType.Positive;
             return Parent->GetNormalType().AsNullable<CArrayType>() != nullptr
-                || (!bSetter && Parent->GetNormalType().AsNullable<CMapType>() != nullptr);
+                || (Kind == EAccessorKind::Getter && Parent->GetNormalType().AsNullable<CMapType>() != nullptr);
+        };
+        
+        // True if any access path at this level indexes into a map
+        auto&& HasMapParent = [&MapParentDepths](int Idx) -> bool
+        {
+            return MapParentDepths.Contains(Idx);
         };
 
-        auto&& CheckAccessors =
-            [this, &RequiredAccessor, &RequiresDecides](TMap<int, const CFunction*>& Accessors, const bool bSetters, auto& Errors)
+        // A remover may only fail if reaching its level can already fail (an earlier array or
+        // map lookup). Otherwise `set X.F[K] : false` is statically non-failable, and a failing
+        // remover would escape outside a failure context.
+        auto&& AllowsRemoverDecides = [&RequiresDecides](int Idx) -> bool
         {
+            for (int J = 1; J < Idx; ++J)
+            {
+                if (RequiresDecides(J, EAccessorKind::Getter))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Report a missing <remover(...)> without returning early, so the getter/setter errors
+        // for this field are still reported alongside it
+        const bool bMissingRemoverAttribute = Accessors.Removers.Num() == 0 && MapParentDepths.Num() > 0;
+        if (bMissingRemoverAttribute)
+        {
+            AppendGlitch(*DataDefAst,
+                 EDiagnostic::ErrSemantic_InvalidAttribute,
+                 CUTF8String("`%s` contains a map, so it needs a <remover(...)> attribute alongside <getter(...)> and <setter(...)>.",
+                             VarName.AsCString()));
+        }
+
+        auto&& CheckAccessors =
+            [this, &RequiredAccessor, &RequiresDecides, &HasMapParent, &AllowsRemoverDecides](TMap<int, const CFunction*>& Accessors, const EAccessorKind Kind, auto& Errors)
+        {
+            // both setters and removers write
+            const bool bWrites = Kind != EAccessorKind::Getter;
+            const bool bSetters = Kind == EAccessorKind::Setter;
+
             for (int I = 0; I < RequiredAccessor.Num(); ++I)
             {
                 const int Arity = I + 1 + bSetters;
-
-                auto&& AddError = [&Errors, I, Arity, bSetters](EAccessorErrorType Type, const CUTF8String& Msg)
+                
+                auto&& AddError = [&Errors, I, Arity, Kind](EAccessorErrorType Type, const CUTF8String& Msg)
                 {
-                    auto& Error = Errors.FindOrInsert(FAccessorErrorKey{I, bSetters})._Value;
+                    auto& Error = Errors.FindOrInsert(FAccessorErrorKey{I, Kind})._Value;
                     Error.Type = Type;
                     Error.Arity = Arity;
                     Error.Messages.Add(Msg);
                 };
+                
+                // A level needs a remover only if its parent is a map
+                // Level 0 (the whole value) has no parent, so it never does
+                if (Kind == EAccessorKind::Remover && !HasMapParent(I))
+                {
+                    if (Accessors.Find(Arity))
+                    {
+                        AddError(EAccessorErrorType::Wrong, "removers are only allowed at levels that index into a map");
+                    }
+                    
+                    continue;
+                }
 
                 const CFunction** Accessor = Accessors.Find(Arity);
                 if (!Accessor)
@@ -11170,13 +11285,17 @@ private:
                 {
                     AddError(EAccessorErrorType::Wrong, "needs the <transacts> effect");
                 }
-                if (bSetters && !Effects.HasAll(EffectSets::Dictates))
+                if (bWrites && !Effects.HasAll(EffectSets::Dictates))
                 {
                     AddError(EAccessorErrorType::Wrong, "must not have the <predicts> effect");
                 }
-                if (RequiresDecides(I, bSetters) && !Effects.HasAll(EffectSets::Decides))
+                if (RequiresDecides(I, Kind) && !Effects.HasAll(EffectSets::Decides))
                 {
                     AddError(EAccessorErrorType::Wrong, "needs the <decides> effect");
+                }
+                if (Kind == EAccessorKind::Remover && !AllowsRemoverDecides(I) && Effects.HasAny(EEffect::decides))
+                {
+                    AddError(EAccessorErrorType::Wrong, "must not have the <decides> effect, since removing at this level cannot fail");
                 }
 
                 if (Signature.GetFunctionType()->GetEffects().HasAny(EEffect::suspends))
@@ -11184,7 +11303,7 @@ private:
                     AddError(EAccessorErrorType::Wrong, "must not have the <suspends> effect");
                 }
 
-                const bool ReturnTypeOk = bSetters
+                const bool ReturnTypeOk = bWrites
                     ? Constrain(Signature.GetReturnType(), &_Program->_voidType)
                     : Constrain(Signature.GetReturnType(), RequiredAccessor[I]->OutputType.Negative);
                 if (!ReturnTypeOk)
@@ -11192,7 +11311,7 @@ private:
                     AddError(EAccessorErrorType::Wrong,
                              CUTF8String("incorrect return type `%s`; expected `%s`",
                                          Signature.GetReturnType()->AsCode().AsCString(),
-                                         bSetters ? "void" : RequiredAccessor[I]->OutputType.Positive->AsCode().AsCString()));
+                                         bWrites ? "void" : RequiredAccessor[I]->OutputType.Positive->AsCode().AsCString()));
                 }
 
                 for (int J = 1; J < Signature.NumParams() - bSetters; ++J)
@@ -11225,7 +11344,7 @@ private:
             }
         };
 
-        auto&& RequiredAccessorAsString = [&RequiredAccessor, &RequiresDecides](const int N, const CSymbol& Name, const bool bSetter)
+        auto&& RequiredAccessorAsString = [&RequiredAccessor, &RequiresDecides](const int N, const CSymbol& Name, const EAccessorKind Kind)
         {
             CUTF8StringBuilder Result;
 
@@ -11241,10 +11360,14 @@ private:
                     Result.Append(":accessor");
                 }
             }
-            const char* EffectsStr = RequiresDecides(N, bSetter) ? "<transacts><decides>" : "<transacts>";
-            if (bSetter)
+            const char* EffectsStr = RequiresDecides(N, Kind) ? "<transacts><decides>" : "<transacts>";
+            if (Kind == EAccessorKind::Setter)
             {
                 Result.AppendFormat(",:%s)%s:void", RequiredAccessor[N]->OutputType.Positive->AsCode().AsCString(), EffectsStr);
+            }
+            else if (Kind == EAccessorKind::Remover)
+            {
+                Result.AppendFormat(")%s:void", EffectsStr);
             }
             else
             {
@@ -11263,19 +11386,51 @@ private:
             return Result.MoveToString();
         };
 
-        CheckAccessors(Accessors.Getters, false, AccessorErrors);
-        CheckAccessors(Accessors.Setters, true, AccessorErrors);
+        CheckAccessors(Accessors.Getters, EAccessorKind::Getter, AccessorErrors);
+        CheckAccessors(Accessors.Setters, EAccessorKind::Setter, AccessorErrors);
+        if (!bMissingRemoverAttribute)
+        {
+            CheckAccessors(Accessors.Removers, EAccessorKind::Remover, AccessorErrors);
+        }
+
+        // The VM finds an accessor by its parameter count, so an accessor whose count matches no level
+        // of this field would be stored outside the VM's accessor table
+        bool bHasUnmatchedArity = false;
+        auto&& CheckArities = [this, &RequiredAccessor, &VarName, &bHasUnmatchedArity](const TMap<int, const CFunction*>& UserAccessors, const EAccessorKind Kind)
+        {
+            // Level I takes I+1 parameters (getters, removers) or I+2 (setters, for the new value)
+            const int MinArity = Kind == EAccessorKind::Setter ? 2 : 1;
+            const int MaxArity = MinArity + RequiredAccessor.Num() - 1;
+            for (const auto& [NumParams, Accessor] : UserAccessors)
+            {
+                if (NumParams < MinArity || NumParams > MaxArity)
+                {
+                    AppendGlitch(*Accessor->GetAstNode(),
+                                 EDiagnostic::ErrSemantic_CustomClassVarAccessorTypeMismatch,
+                                 CUTF8String("Accessor `%s` has %d parameter(s), which doesn't match any level of `%s` (expected %d to %d).",
+                                             Accessor->GetName().AsCString(), NumParams, VarName.AsCString(), MinArity, MaxArity));
+                    bHasUnmatchedArity = true;
+                }
+            }
+        };
+        CheckArities(Accessors.Getters, EAccessorKind::Getter);
+        CheckArities(Accessors.Setters, EAccessorKind::Setter);
+        CheckArities(Accessors.Removers, EAccessorKind::Remover);
+
         if (!AccessorErrors.Num())
         {
-                return true;
+                return !bMissingRemoverAttribute && !bHasUnmatchedArity;
         }
 
         CUTF8StringBuilder MissingDefinitions, WrongDefinitions;
         for (const auto& [Key, Error] : AccessorErrors)
         {
-            const auto& AccessorName = Key.bSetter ? Accessors.SetterName : Accessors.GetterName;
-            auto& UserAccessors = Key.bSetter ? Accessors.Setters : Accessors.Getters;
-
+            const auto& AccessorName = Key.Kind == EAccessorKind::Getter ? Accessors.GetterName
+                                     : Key.Kind == EAccessorKind::Setter ? Accessors.SetterName 
+                                     : Accessors.RemoverName;   
+            auto& UserAccessors = Key.Kind == EAccessorKind::Getter ? Accessors.Getters
+                                     : Key.Kind == EAccessorKind::Setter ? Accessors.Setters 
+                                     : Accessors.Removers;
             switch (Error.Type)
             {
             case EAccessorErrorType::Missing:
@@ -11283,7 +11438,7 @@ private:
                 {
                     MissingDefinitions.Append("Missing definitions:\n");
                 }
-                MissingDefinitions.AppendFormat("\t%s\n", RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.bSetter).AsCString());
+                MissingDefinitions.AppendFormat("\t%s\n", RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.Kind).AsCString());
                 break;
 
             case EAccessorErrorType::Wrong:
@@ -11297,7 +11452,7 @@ private:
                     WrongDefinitions.AppendFormat("\t\t- %s\n", ErrorMsg.AsCString());
                 }
                 WrongDefinitions.AppendFormat("\t\t- the signature of this accessor should be: %s\n",
-                                              RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.bSetter).AsCString());
+                                              RequiredAccessorAsString(Key.RequiredPos, AccessorName, Key.Kind).AsCString());
                 break;
 
             default:
@@ -11398,14 +11553,16 @@ private:
                     // This attribute is inside a class - hide the class scope from it
                     AttributeScope = InstanceScope->GetParentScope();
 
-                    // Make a special exception for the getter and setter attributes though
+                    // Make a special exception for the getter, setter and remover attributes though
                     if (AttributeExprRef->GetNodeType() == EAstNodeType::Invoke_Invocation)
                     {
                         const CExpressionBase* Callee = static_cast<const CExprInvocation*>(AttributeExprRef.Get())->GetCallee();
                         if (Callee->GetNodeType() == EAstNodeType::Identifier_Unresolved)
                         {
                             const CSymbol CalleeName = static_cast<const CExprIdentifierUnresolved*>(Callee)->_Symbol;
-                            if (CalleeName == _Program->_Getter->GetName() || CalleeName == _Program->_Setter->GetName())
+                            if (CalleeName == _Program->_Getter->GetName() ||
+                                CalleeName == _Program->_Setter->GetName() ||
+                                CalleeName == _Program->_Remover->GetName())
                             {
                                 AttributeScope = _Context._Scope;
                             }
@@ -17076,23 +17233,6 @@ private:
                             "Removing a key from `%s` is not supported yet, because its class implements `property_changed_interface`.",
                             ChangedVar->_DataDefinition.AsNameCString()));
                     return ReplaceNodeWithError(Invocation);
-                }
-                // A var with custom accessors reads and writes through its <getter> and <setter>,
-                // which have no way to remove a key yet. Checking the root var found above rejects a
-                // map nested in such a var too (e.g. `set C.Data[1][2] : false` or `set C.S.F[1] : false`)
-                if (const CExprPointerToReference* RemovalDeref = AsNullable<CExprPointerToReference>(RemovalRoot))
-                {
-                    const CExprIdentifierData* AccessorVar = AsNullable<CExprIdentifierData>(RemovalDeref->Operand().Get());
-                    if (AccessorVar && AccessorVar->_DataDefinition._OptionalAccessors)
-                    {
-                        AppendGlitch(
-                            *Invocation,
-                            EDiagnostic::ErrSemantic_Unsupported,
-                            CUTF8String(
-                                "Removing a key from `%s` is not supported yet, because it has custom `<getter(...)>` and `<setter(...)>` accessors.",
-                                AccessorVar->_DataDefinition.AsNameCString()));
-                        return ReplaceNodeWithError(Invocation);
-                    }
                 }
 
                 SInstantiatedFunction InstRemoveKey = Instantiate(*_Program->_MapRemoveKey);

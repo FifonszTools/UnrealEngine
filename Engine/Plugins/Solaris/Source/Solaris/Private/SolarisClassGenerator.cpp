@@ -1812,6 +1812,11 @@ void FSolClassGenerator::ProcessOptionalAccessors(FSolarisScopeBindingData* Scop
 		UFunction* Func = FindUFunction(*Setter);
 		Accessors.Setters.Add(NumParams - 1, { Func, Setter->IsInstanceMember(), IsFallible(*Setter) });
 	}
+	for (const auto& [NumParams, Remover] : DataMember->_OptionalAccessors.Removers)
+	{
+		UFunction* Func = FindUFunction(*Remover);
+		Accessors.Removers.Add(NumParams - 1, { Func, Remover->IsInstanceMember(), IsFallible(*Remover) });
+	}
 
 	UVerseClass* Class = CastChecked<UVerseClass>(ScopeBindingData->UEObject);
 	FName PropName = Verse::Names::VersePropToUEFName(DataMember->AsNameStringView(), GetCrcNameString(DataMember->GetBaseOverriddenDefinition()));

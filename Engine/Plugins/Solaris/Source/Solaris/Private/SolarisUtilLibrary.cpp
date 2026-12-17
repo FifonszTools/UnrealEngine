@@ -325,9 +325,9 @@ static FProperty* ResolveClassVarProperty(UVerseClass* Class, FProperty* VarProp
 	return VarProp;
 }
 
-// A proxy invoking `Accessors` (its setters if `bSetter`) for `Obj`'s var of type `VarProp`, deleted if the transaction
-// rolls back.
-static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter, bool bMapResult = true);
+// A proxy invoking those of `Accessors` of `Kind` for `Obj`'s var of type `VarProp`, deleted if the transaction rolls
+// back.
+static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, EClassVarAccessorKind Kind, bool bMapResult = true);
 
 // Makes `Reference` a reference to the result of `Proxy`, of type `Property`, which finds the proxy by the reference's
 // address. It keeps `Object`, if any, alive for the proxy, which refers to it weakly.
@@ -489,7 +489,7 @@ static bool ResolveDeferredClassVarAccessors(FReferencePropertyValue& Reference)
 	}
 	// The proxy is given the struct members the reference goes through, as RefStructField gives an earlier one.
 	FProperty* VarProp = Reference.Property;
-	CVerseClassVarProxy* NewProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, Reference.bClassVarSetter).Pin().Get();
+	CVerseClassVarProxy* NewProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, Reference.bClassVarSetter ? EClassVarAccessorKind::Setter : EClassVarAccessorKind::Getter).Pin().Get();
 	if (!Reference.MemberPath.IsNone())
 	{
 		TArray<FString> MemberNames;
@@ -1345,9 +1345,21 @@ static FORCEINLINE bool ShouldValidateClassVarRead(const FClassVar& ClassVar)
 
 // The accessor branches of the class var thunks stay out of line so the storage branch, which is what runs when the var
 // has no accessors, is the whole thunk body.
-static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter, bool bMapResult)
+static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, EClassVarAccessorKind Kind, bool bMapResult)
 {
-	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = CVerseClassVarProxy::New(Obj, VarProp, bSetter ? &Accessors->Setters : &Accessors->Getters);
+	const CVerseClassVarProxy::TAccessors* KindAccessors = &Accessors->Getters;
+	switch (Kind)
+	{
+	case EClassVarAccessorKind::Getter:
+		break;
+	case EClassVarAccessorKind::Setter:
+		KindAccessors = &Accessors->Setters;
+		break;
+	case EClassVarAccessorKind::Remover:
+		KindAccessors = &Accessors->Removers;
+		break;
+	}
+	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = CVerseClassVarProxy::New(Obj, VarProp, KindAccessors);
 	if (bMapResult)
 	{
 		CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
@@ -1385,7 +1397,7 @@ static FORCENOINLINE void ReadClassVarViaAccessors(FFrame& Stack, void* const Re
 
 static FORCENOINLINE void SetClassVarViaAccessors(FFrame& Stack, UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, FProperty* RHSType)
 {
-	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, true);
+	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, EClassVarAccessorKind::Setter);
 	CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
 
 	void* RHSData = Proxy->SetSetterRHS(RHSType);
@@ -1404,7 +1416,7 @@ static FORCENOINLINE void SetClassVarViaAccessors(FFrame& Stack, UObject* Obj, F
 static FORCENOINLINE void WriteClassVarViaAccessors(FFrame& Stack, UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors)
 {
 	// call the level-1 setter
-	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, true, /*bMapResult*/ false);
+	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, EClassVarAccessorKind::Setter, /*bMapResult*/ false);
 	CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
 
 	void* RHSData = Proxy->SetSetterRHS(VarProp);
@@ -1462,7 +1474,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	Stack.Step(Stack.Object, &VarName);
 	FProperty* VarProp = nullptr;
 	Stack.Step(Stack.Object, &VarProp);
-	P_GET_PROPERTY(FIntProperty, bSetter);
+	P_GET_PROPERTY(FIntProperty, AccessorKind);
 	P_GET_PROPERTY(FIntProperty, bDeferAccessors);
 	P_GET_PROPERTY(FIntProperty, bPredictsVar);
 	P_FINISH;
@@ -1505,6 +1517,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	VarProp = ClassVar.Property;
 
 	const FVerseClassVarAccessors* Accessors = ClassVar.Accessors;
+	const EClassVarAccessorKind Kind = static_cast<EClassVarAccessorKind>(AccessorKind);
 	if (!Accessors)
 	{
 		Result->InitField(Obj, VarProp);
@@ -1512,11 +1525,13 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	}
 	else if (bDeferAccessors)
 	{
-		Result->InitField(Obj, VarProp, VarName, bSetter != 0);
+		// Removers are never deferred
+		ULANG_ASSERT(Kind != EClassVarAccessorKind::Remover);
+		Result->InitField(Obj, VarProp, VarName, Kind == EClassVarAccessorKind::Setter);
 	}
 	else
 	{
-		SetReferenceToProxy(*Result, *MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0).Pin().Get(), VarProp, Obj);
+		SetReferenceToProxy(*Result, *MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, Kind).Pin().Get(), VarProp, Obj);
 	}
 }
 
@@ -1558,7 +1573,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execMakeClassVarProxy)
 	VarProp = ClassVar.Property;
 	const FVerseClassVarAccessors* Accessors = ClassVar.Accessors;
 
-	CVerseClassVarProxy* Proxy = Accessors ? MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0).Pin().Get() : nullptr;
+	CVerseClassVarProxy* Proxy = Accessors ? MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter ? EClassVarAccessorKind::Setter : EClassVarAccessorKind::Getter).Pin().Get() : nullptr;
 
 	Stack.MostRecentProperty = VarProp;
 	Stack.MostRecentPropertyAddress = Proxy ? Proxy->GetResultAddress() : VarProp->ContainerPtrToValuePtr<uint8>(Obj);

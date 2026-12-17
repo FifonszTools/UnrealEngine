@@ -416,6 +416,7 @@ public:
     CClass* _vmNoEffectToken{nullptr};   // @vm_no_effect_token - this native function can run without a concrete effect token
     CClass* _getterClass{nullptr};
     CClass* _setterClass{nullptr};
+    CClass* _removerClass{nullptr};
     CClass* _predictsClass{nullptr};      // <predicts> - data definition that should be accessible from <predicts> contexts
     CClass* _predictsExternClass{nullptr};  // @predicts_extern - marks a <predicts> field whose value is replicated by another system
     CClass* _predictsCompatibleClass{nullptr}; // @predicts_compatible - <native> class whose native implementation supports being replicated by <predicts>
@@ -615,6 +616,7 @@ public:
 
     CFunction* _Getter{nullptr};
     CFunction* _Setter{nullptr};
+    CFunction* _Remover{nullptr};
     CFunction* _UnsafeCast{nullptr};
     CFunction* _InitializerSelf{nullptr};
 

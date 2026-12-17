@@ -2715,10 +2715,10 @@ class AUTORTFM_DISABLE FInterpreter
 		REQUIRE_CONCRETE(Container);
 		REQUIRE_CONCRETE(Key);
 
-		if (Container.IsCellOfType<VAccessorRef>())
+		if (VAccessorRef* AccessorRef = Container.DynamicCast<VAccessorRef>())
 		{
-			RAISE_RUNTIME_ERROR_FORMAT(Context, ERuntimeDiagnostic::ErrRuntime_NativeInternal, TEXT("Removing a key from a `var` with custom `<getter>` and `<setter>` accessors is not supported yet."));
-			return {FOpResult::Error};
+			VAccessorRef& NewAccessorRef = VAccessorRef::New(Context, *AccessorRef, Key);
+			return CallRemover(Op, NewAccessorRef, NextPC, IncomingEffectToken);
 		}
 		if (VNativeRef* NativeRef = Container.DynamicCast<VNativeRef>())
 		{
@@ -3090,6 +3090,23 @@ class AUTORTFM_DISABLE FInterpreter
 		Arguments.Emplace(Context, FrozenValue.Value);
 		VAccessor& Accessor = Field.Member.Get().StaticCast<VAccessor>();
 		VUniqueString& FieldName = *Accessor.FindSetter(Arguments.Num());
+		return CallAccessor(Op, Dest, Field.Base.Follow(), FieldName, Arguments, NextPC, IncomingEffectToken);
+	}
+
+	// Caution: This function may return with a different frame, so register to
+	// value lookups must be performed before calling.
+	template <typename OpType>
+	FOpResult CallRemover(
+		OpType& Op,
+		VAccessorRef& AccessorRef,
+		FOp*& NextPC,
+		VValue& IncomingEffectToken)
+	{
+		VRestValue* Dest = nullptr;
+		TArray<TWriteBarrier<VValue>> Arguments;
+		VAccessorRef& Field = AccessorRef.Flatten(Context, Arguments, 0);
+		VAccessor& Accessor = Field.Member.Get().StaticCast<VAccessor>();
+		VUniqueString& FieldName = *Accessor.FindRemover(Arguments.Num());
 		return CallAccessor(Op, Dest, Field.Base.Follow(), FieldName, Arguments, NextPC, IncomingEffectToken);
 	}
 

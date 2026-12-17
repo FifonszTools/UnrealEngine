@@ -78,9 +78,6 @@ rigid_body<native><epic_internal> := class<final>:
     # LocalMassRotation
     GetLocalMassRotation<private><native>(:accessor)<transacts>:rotation
     SetLocalMassRotation<private><native>(:accessor, :rotation)<transacts>:void
-    GetLocalMassRotation<private>(Accessor:accessor, MemberName:[]char)<transacts>:rotation =
-        GetLocalMassRotation(Accessor)
-    SetLocalMassRotation<private>(Accessor:accessor, MemberName:[]char, Value:float)<transacts>:void = { <# Rotation has no verse-exposed members #> }
 
     # GlobalMassTranslation
     GetGlobalMassTranslation<private><native>(:accessor)<transacts>:vector3
@@ -103,9 +100,6 @@ rigid_body<native><epic_internal> := class<final>:
     # GlobalRotation
     GetGlobalRotation<private><native>(:accessor)<transacts>:rotation
     SetGlobalRotation<private><native>(:accessor, :rotation)<transacts>:void
-    GetGlobalRotation<private>(Accessor:accessor, MemberName:[]char)<transacts>:rotation =
-        GetGlobalRotation(Accessor)
-    SetGlobalRotation<private>(Accessor:accessor, MemberName:[]char, Value:float)<transacts>:void = { <# Rotation has no verse-exposed members #> }
 
     # GlobalTranslation
     GetGlobalTranslation<private><native>(:accessor)<transacts>:vector3

@@ -104,6 +104,9 @@ struct FVerseClassVarAccessors
 
 	UPROPERTY()
 	TMap<int, FVerseClassVarAccessor> Setters;
+
+	UPROPERTY()
+	TMap<int, FVerseClassVarAccessor> Removers;
 };
 
 USTRUCT()

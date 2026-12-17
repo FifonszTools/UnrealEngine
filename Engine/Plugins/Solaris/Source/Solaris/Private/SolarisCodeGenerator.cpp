@@ -3634,6 +3634,8 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsic(
 		EmitClassVarProxyCallBegin(EClassVarProxyCall::Getter);
 	}
 
+	// Set when the removal goes through a var's remover
+	FProperty* RemoverReferenceProperty = nullptr;
 	{
 		ScriptWriter << EX_CallMath;
 		ScriptWriter << FunctionToCall;
@@ -3690,7 +3692,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsic(
 				return EEmitResult::HasError;
 			}
 		}
-		else if (EmitInvocationIntrinsicArguments(Expr, CountIntrinsicInputParameters(FunctionToCall) - (ContextExpr ? 1 : 0)) == EEmitResult::HasError)
+		else if (EmitInvocationIntrinsicArguments(Expr, CountIntrinsicInputParameters(FunctionToCall) - (ContextExpr ? 1 : 0), &RemoverReferenceProperty) == EEmitResult::HasError)
 		{
 			return EEmitResult::HasError;
 		}
@@ -3701,6 +3703,14 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsic(
 	{
 		EmitClassVarProxyCallEnd();
 		EmitClassVarProxyDestroyEnd();
+	}
+	if (RemoverReferenceProperty)
+	{
+		// The remover already ran (USolarisMapLibrary::Remove): fail if a <decides> remover failed, then destroy its proxy
+		EmitClassVarProxyConditionalFail(Expr, RemoverReferenceProperty);
+		EmitClassVarProxyDestroy(EClassVarProxyDestroy::IgnoreResult, [this, RemoverReferenceProperty] {
+			EmitLocal(RemoverReferenceProperty);
+		});
 	}
 
 	// Tell caller if there must be an initialized destination property
@@ -3975,7 +3985,13 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitClassFieldLValueReference(FPrope
 		? Verse::Names::VersePropToUEFName(Field._DataDefinition.AsNameStringView(), uLang::GetCrcNameString(Field._DataDefinition))
 		: FName();
 
-	// Evaluate `ReferenceProperty := RefClassField(Object, Name, Field, bSetter, bDeferAccessors, bPredictsVar)`.
+	EClassVarAccessorKind AccessorKind = EClassVarAccessorKind::Getter;
+	if (ProxyInfo && ProxyInfo->bIsWrite)
+	{
+		AccessorKind = ProxyInfo->bIsRemove ? EClassVarAccessorKind::Remover : EClassVarAccessorKind::Setter;
+	}
+
+	// Evaluate `ReferenceProperty := RefClassField(Object, Name, Field, AccessorKind, bDeferAccessors, bPredictsVar)`.
 	ScriptWriter.MarkInsertLocation();
 	EmitLetLocal(ReferenceProperty);
 	ScriptWriter << EX_CallMath;
@@ -4004,7 +4020,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitClassFieldLValueReference(FPrope
 		ScriptWriter << FindOrAddFPropertyForRuntimeType(Field.GetResultType(*Program), &Field);
 	}
 	ScriptWriter << EX_IntConst;
-	ScriptWriter << int32{ProxyInfo && ProxyInfo->bIsWrite};
+	ScriptWriter << static_cast<int32>(AccessorKind);
 	ScriptWriter << EX_IntConst;
 	ScriptWriter << int32{bDeferAccessors};
 	ScriptWriter << EX_IntConst;
@@ -4630,6 +4646,14 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationFunctionSure(
 
 		if (CalleeFunction.HasAttributeClass(Program->_intrinsicClass, *Program))
 		{
+			// Statements after a removal finish its remover (EmitInvocationIntrinsic), so emit it as its own statement
+			FScopedScriptLayer TempLayer;
+			if (&CalleeFunction == Program->_MapRemoveKey && ResultDestination == (FProperty*)EResultDestination::Stack)
+			{
+				ResultDestination = CreateLocalTemp(VarNameExprResultStack, Expr->GetResultType(*Program), Expr);
+				EmitLocal(ResultDestination);
+				TempLayer = FScopedScriptLayer(ScriptWriter);
+			}
 			if (!ResultDestination && &CalleeFunction == Program->_UnsafeCast)
 			{
 				ResultDestination = CreateLocalTemp(VarNameInvokeResultDummy, &Program->_anyType, Expr);
@@ -5624,7 +5648,7 @@ AUTORTFM_DISABLE static bool IsEmptyTupleType(const uLang::CTypeBase* Type)
 	return TupleType && TupleType->Num() == 0;
 }
 
-FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(const uLang::CExprInvocation* Expr, int32 NumInputParameters)
+FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(const uLang::CExprInvocation* Expr, int32 NumInputParameters, FProperty** OutRemoverReferenceProperty)
 {
 	using namespace uLang;
 	const CExprIdentifierFunction* CalleeIdentifier = AsNullable<CExprIdentifierFunction>(Expr->GetCallee());
@@ -5664,7 +5688,13 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(con
 			}
 			else if (bIsMapRemoveKey && ArgIndex == 0)
 			{
-				Result = EmitSetOperand(ArgumentExpr, /*bDeferAccessors*/ false, (FProperty*)EResultDestination::Stack);
+				FProperty* MapReferenceProperty = nullptr;
+				Result = EmitSetOperand(ArgumentExpr, /*bDeferAccessors*/ false, (FProperty*)EResultDestination::Stack, &MapReferenceProperty);
+				const FClassVarAccessExpressions::FAccess* CallInfo = ClassVarAccessExpressions.CallProxy.Find(ArgumentExpr);
+				if (OutRemoverReferenceProperty && MapReferenceProperty && CallInfo && CallInfo->bIsWrite)
+				{
+					*OutRemoverReferenceProperty = MapReferenceProperty;
+				}
 				bAfterSet = IsLValueInContainer(*ArgumentExpr);
 			}
 			else
@@ -6651,7 +6681,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitPointerToReference(const uLang::
 	return EmitExpression_Internal(Expr->Operand(), ResultDestination);
 }
 
-FCodeGenerator::EEmitResult FCodeGenerator::EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination)
+FCodeGenerator::EEmitResult FCodeGenerator::EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination, FProperty** OutReferenceProperty)
 {
 	// What the location needs before the intrinsic's other operands (EmitLValueReference) is evaluated in statements
 	// preceding the intrinsic's own, where code hoisted out of the other operands follows it. A local needs nothing: it
@@ -6665,6 +6695,10 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitSetOperand(const uLang::CExpress
 		{
 			return EEmitResult::HasError;
 		}
+	}
+	if (OutReferenceProperty)
+	{
+		*OutReferenceProperty = ReferenceProperty;
 	}
 	if (!ResultDestination)
 	{
@@ -10891,6 +10925,8 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 
 	TSet<const uLang::CExpressionBase*> CoveredNodes;
 	TSet<const uLang::CExpressionBase*> ExprSetOperands;
+	// The ExprSetOperands written by a removal
+	TSet<const uLang::CExpressionBase*> ExprRemoveOperands;
 
 	RootNode->VisitChildrenLambda([&](uLang::SAstVisitor& Visitor, const uLang::CAstNode& Node)
 	{
@@ -10925,6 +10961,7 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 						if (const CExprIdentifierData* Field = AsFieldAccess(RemoveSubscripts(MapExpr, *Program)))
 						{
 							ExprSetOperands.Add(Field);
+							ExprRemoveOperands.Add(Field);
 						}
 					}
 				}
@@ -10949,6 +10986,7 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 			const CExpressionBase* ContextOuter = Field->Context();
 			const CExpressionBase* Context = RemoveReference(RemoveSubscripts(ContextOuter, *Program));
 			const bool bIsWrite = ExprSetOperands.Contains(Field);
+			const bool bIsRemove = ExprRemoveOperands.Contains(Field);
 
 			bool bMadeProxy{};
 			if (IsStruct(Context))
@@ -10959,6 +10997,10 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 					// propagate write to Context, in case the whole thing is a CExprSet operand
 					ExprSetOperands.Add(Context);
 				}
+				if (bIsRemove)
+				{
+					ExprRemoveOperands.Add(Context);
+				}
 			}
 			// An interface's field may have accessors in the implementing class, unless it is a predicts var. A write to
 			// one goes through a reference into the object, which marks the var dirty.
@@ -10966,7 +11008,7 @@ bool FCodeGenerator::FindClassVarAccessExpressions(
 				&& !(bIsWrite && Field->_DataDefinition.HasPredictsAttribute())
 				&& (CanHaveCustomAccessors(Field) || Field->_DataDefinition._EnclosingScope.AsClass(uLang::EClassKind::Interface)))
 			{
-				ExprAccesses.MakeProxy.Add(Field, {bIsWrite});
+				ExprAccesses.MakeProxy.Add(Field, {bIsWrite, bIsRemove});
 				bMadeProxy = true;
 			}
 

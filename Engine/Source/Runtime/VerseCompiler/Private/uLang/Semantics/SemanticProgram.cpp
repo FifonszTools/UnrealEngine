@@ -1262,6 +1262,12 @@ void CSemanticProgram::PopulateCoreAPI()
         _setterClass->AddAttributeClass(_attributeScopeName);
         _setterClass->AddAttributeClass(_attributeScopeSpecifier);
     }
+    _removerClass = CreateAttributeClass(VerseModuleBuiltInPart, "remover_attribute", _attributeClass, SAccessLevel::EKind::EpicInternal);
+    {
+        _removerClass->AddAttributeClass(_attributeScopeData);
+        _removerClass->AddAttributeClass(_attributeScopeName);
+        _removerClass->AddAttributeClass(_attributeScopeSpecifier);
+    }
 
     {
         _predictsClass->AddAttributeClass(_attributeScopeData);
@@ -2030,7 +2036,7 @@ void CSemanticProgram::PopulateCoreAPI()
     AddAvailableAttribute(*this, _ToChar32FromInt,       _IntrinsicSymbols._MinUploadedAtFNVersion, CharConversionAvailableVersion);
 
     //
-    // getter/setter (for use in attributes)
+    // getter/setter and remover (for use in attributes)
     //
     {
         _Getter = CreateFunction(
@@ -2042,6 +2048,11 @@ void CSemanticProgram::PopulateCoreAPI()
           _Symbols->AddChecked("setter"), {{_Symbols->AddChecked("_"), &_anyType}}, *_setterClass, ComputesEffectSet
         );
         _Setter->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+
+        _Remover = CreateFunction(
+          _Symbols->AddChecked("remover"), {{_Symbols->AddChecked("_"), &_anyType}}, *_removerClass, ComputesEffectSet
+        );
+        _Remover->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
     }
 
 {

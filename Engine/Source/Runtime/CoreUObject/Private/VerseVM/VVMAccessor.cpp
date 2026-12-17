@@ -19,6 +19,7 @@ void VAccessor::VisitReferencesImpl(TVisitor& Visitor)
 {
 	Visitor.Visit(GetGettersBegin(), GetGettersEnd(), TEXT("Getters"));
 	Visitor.Visit(GetSettersBegin(), GetSettersEnd(), TEXT("Setters"));
+	Visitor.Visit(GetRemoversBegin(), GetRemoversEnd(), TEXT("Removers"));
 }
 
 void VAccessor::SerializeLayout(FAllocationContext Context, VAccessor*& This, FStructuredArchiveVisitor& Visitor)
@@ -39,6 +40,7 @@ void VAccessor::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisi
 {
 	Visitor.Visit(GetGettersBegin(), GetGettersEnd(), TEXT("Getters"));
 	Visitor.Visit(GetSettersBegin(), GetSettersEnd(), TEXT("Setters"));
+	Visitor.Visit(GetRemoversBegin(), GetRemoversEnd(), TEXT("Removers"));
 }
 
 DEFINE_DERIVED_VCPPCLASSINFO(VAccessorRef);

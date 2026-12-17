@@ -391,11 +391,13 @@ DEFINE_FUNCTION(USolarisMapLibrary::execRemove)
 #if WITH_VERSE_BPVM
 	if (CVerseClassVarProxy* Proxy = CVerseClassVarProxy::FindProxyOf(MapAddress))
 	{
-		// A var overridden with custom accessors (e.g. by a subclass or an interface
-		// implementation) is read through a proxy that calls them, and they can't remove a
-		// key yet. Nothing else will use the proxy now, so release it before erroring
-		CVerseClassVarProxy::Delete(Proxy);
-		RAISE_VERSE_RUNTIME_ERROR(Verse::ERuntimeDiagnostic::ErrRuntime_NativeInternal, "Removing a key from a `var` with custom `<getter>` and `<setter>` accessors is not supported yet.");
+		// A var with accessors is reached through a proxy for its removers: add the key and call the remover.
+		// The code generator checks a <decides> failure and destroys the proxy afterwards
+		Proxy->AppendArg(MapProperty->KeyProp, KeyAddress);
+		if (!Proxy->Invoke(/*bWantsResult*/ false))
+		{
+			CVerseClassVarProxy::Delete(Proxy);
+		}
 	}
 	else
 #endif

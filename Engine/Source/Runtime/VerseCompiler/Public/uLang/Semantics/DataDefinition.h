@@ -28,9 +28,11 @@ struct SClassVarAccessorFunctions
 {
     TMap<int, const CFunction*> Getters;
     TMap<int, const CFunction*> Setters;
+    TMap<int, const CFunction*> Removers;
 
     CSymbol GetterName;
     CSymbol SetterName;
+    CSymbol RemoverName;
 
     explicit operator bool() const
     {

@@ -967,7 +967,7 @@ private:
 	EEmitResult EmitFallibleInvokeType(const uLang::CExprInvokeType* Expr, FProperty* ResultDestination);
 	EEmitResult EmitInvokeType(const uLang::CExprInvokeType* Expr, FProperty* ResultDestination);
 	EEmitResult EmitPointerToReference(const uLang::CExprPointerToReference* Expr, FProperty* ResultDestination);
-	EEmitResult EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination);
+	EEmitResult EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination, FProperty** OutReferenceProperty = nullptr);
 	EEmitResult EmitSet(const uLang::CExprSet*, FProperty*);
 	EEmitResult EmitNewPointer(const uLang::CExprNewPointer* Expr, FProperty* ResultDestination);
 	EEmitResult EmitReferenceToValue(const uLang::CExprReferenceToValue* Expr, FProperty* ResultDestination);
@@ -1351,7 +1351,7 @@ private:
 	bool CanEmitMessageLiteral(const uLang::CExprInvocation* Expr);
 	/** Emits a MakeMessageLiteral invocation with literal arguments as a direct EX_FinalFunction call with an in-place argument tuple. The result destination must already have been emitted. */
 	void EmitMessageLiteral(const uLang::CExprInvocation* Expr);
-	EEmitResult EmitInvocationIntrinsicArguments(const uLang::CExprInvocation*, int32 NumInputParameters);
+	EEmitResult EmitInvocationIntrinsicArguments(const uLang::CExprInvocation*, int32 NumInputParameters, FProperty** OutRemoverReferenceProperty = nullptr);
 	EEmitResult EmitInvocationIntrinsicSingleArgumentTuple(const uLang::CExpressionBase*, const uLang::CTupleType*, int32 NumInputParameters);
 	/** Emits the context for a function call or reference. */
 	EEmitResult EmitFunctionContext(FContextEmitter& ContextEmitter, const uLang::CExpressionBase* ContextExpr, const uLang::CFunction* Function, UFunction* UEFunction);
@@ -1566,6 +1566,8 @@ private:
 		struct FAccess
 		{
 			bool bIsWrite;
+			// `set Map[Key] : false` writes through the removers, not the setters
+			bool bIsRemove = false;
 		};
 
 		TMap<TNode, FAccess> MakeProxy;

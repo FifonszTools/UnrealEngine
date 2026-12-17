@@ -2083,9 +2083,9 @@ private:
             // NOTE: (yiliang.siew) Filter out attributes that are inaccessible from the filter scope.
             return;
         }
-        else if (AttributeClass == _Program._getterClass || AttributeClass == _Program._setterClass)
+        else if (AttributeClass == _Program._getterClass || AttributeClass == _Program._setterClass || AttributeClass == _Program._removerClass)
         {
-            // getters/setters are special; we don't want them to appear in any digests, regardless
+            // getters/setters/removers are special; we don't want them to appear in any digests, regardless
             // of access level
             return;
         }

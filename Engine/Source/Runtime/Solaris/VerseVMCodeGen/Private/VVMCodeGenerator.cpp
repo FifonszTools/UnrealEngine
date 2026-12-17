@@ -5966,6 +5966,10 @@ public:
 			{
 				Accessor.AddSetter(Config.Context, NumParams, ToUniqueString(Config.Context, Setter->GetBaseOverriddenDefinition().GetPrototypeDefinition()->GetDecoratedName()));
 			}
+			for (const auto& [NumParams, Remover] : DataMember->_OptionalAccessors.Removers)
+			{
+				Accessor.AddRemover(Config.Context, NumParams, ToUniqueString(Config.Context, Remover->GetBaseOverriddenDefinition().GetPrototypeDefinition()->GetDecoratedName()));
+			}
 			NewEntry = &OutEntries.Emplace_GetRef(VArchetype::VEntry::Constant(Config.Context, Name, Type, Accessor));
 		}
 		else if (uLang::CExpressionBase* DefaultValue = DataExpr.Value())

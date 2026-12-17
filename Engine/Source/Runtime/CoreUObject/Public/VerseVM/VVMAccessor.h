@@ -31,7 +31,7 @@ struct AUTORTFM_DISABLE VAccessor : VCell
 	static void SerializeLayout(FAllocationContext Context, VAccessor*& This, FStructuredArchiveVisitor& Visitor);
 	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
-	// `NumParams` -1 and -2 for getters and setters respectively to align them to trailing array positions
+	// `NumParams` -1 and -2 for getters, setters and removers respectively to align them to trailing array positions
 	TWriteBarrier<VUniqueString>& FindGetter(uint32 NumParams)
 	{
 		return GetGettersBegin()[NumParams - 1];
@@ -39,6 +39,10 @@ struct AUTORTFM_DISABLE VAccessor : VCell
 	TWriteBarrier<VUniqueString>& FindSetter(uint32 NumParams)
 	{
 		return GetSettersBegin()[NumParams - 2];
+	}
+	TWriteBarrier<VUniqueString>& FindRemover(uint32 NumParams)
+	{
+		return GetRemoversBegin()[NumParams - 1];
 	}
 	void AddGetter(FAllocationContext Context, uint32 NumParams, VUniqueString& Name)
 	{
@@ -48,6 +52,10 @@ struct AUTORTFM_DISABLE VAccessor : VCell
 	{
 		FindSetter(NumParams).Set(Context, Name);
 	}
+	void AddRemover(FAllocationContext Context, uint32 NumParams, VUniqueString& Name)
+	{
+		FindRemover(NumParams).Set(Context, Name);
+	}
 
 private:
 	TWriteBarrier<VUniqueString>* GetGettersBegin() { return BitCast<TWriteBarrier<VUniqueString>*>(BitCast<std::byte*>(this) + GetLayout().GettersOffset); }
@@ -56,6 +64,9 @@ private:
 	TWriteBarrier<VUniqueString>* GetSettersBegin() { return BitCast<TWriteBarrier<VUniqueString>*>(BitCast<std::byte*>(this) + GetLayout().SettersOffset); }
 	TWriteBarrier<VUniqueString>* GetSettersEnd() { return GetSettersBegin() + NumAccessors; }
 
+	TWriteBarrier<VUniqueString>* GetRemoversBegin() { return BitCast<TWriteBarrier<VUniqueString>*>(BitCast<std::byte*>(this) + GetLayout().RemoversOffset); }
+	TWriteBarrier<VUniqueString>* GetRemoversEnd() { return GetRemoversBegin() + NumAccessors; }
+
 	uint32 NumAccessors;
 	TWriteBarrier<VCell> Trailing[];
 
@@ -63,6 +74,7 @@ private:
 	{
 		int32 GettersOffset;
 		int32 SettersOffset;
+		int32 RemoversOffset;
 		int32 TotalSize;
 	};
 
@@ -74,6 +86,7 @@ private:
 		FLayout Layout;
 		Layout.GettersOffset = StructBuilder.AddMember(sizeof(TWriteBarrier<VUniqueString>) * NumAccessors, alignof(TWriteBarrier<VUniqueString>));
 		Layout.SettersOffset = StructBuilder.AddMember(sizeof(TWriteBarrier<VUniqueString>) * NumAccessors, alignof(TWriteBarrier<VUniqueString>));
+		Layout.RemoversOffset = StructBuilder.AddMember(sizeof(TWriteBarrier<VUniqueString>) * NumAccessors, alignof(TWriteBarrier<VUniqueString>));
 		Layout.TotalSize = StructBuilder.GetSize();
 		return Layout;
 	}
@@ -94,6 +107,10 @@ private:
 		for (TWriteBarrier<VUniqueString>* Setter = GetSettersBegin(); Setter != GetSettersEnd(); ++Setter)
 		{
 			new (Setter) TWriteBarrier<VUniqueString>{};
+		}
+		for (TWriteBarrier<VUniqueString>* Remover = GetRemoversBegin(); Remover != GetRemoversEnd(); ++Remover)
+		{
+			new (Remover) TWriteBarrier<VUniqueString>{};
 		}
 	}
 };
