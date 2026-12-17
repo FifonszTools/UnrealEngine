@@ -6,11 +6,14 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Async/ParallelFor.h"
+#include "Containers/Set.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTLS.h"
 #include "Logging/LogVerbosity.h"
 #include "MaterialExpressionIO.h"
+#include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
@@ -26,16 +29,22 @@
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionBuildData.h"
+#include "Materials/MaterialInsights.h"
 #include "Materials/MaterialSourceTemplate.h"
 #include "Materials/StringTemplate.h"
+#include "Materials/Translation/MaterialTranslateParams.h"
+#include "MIR/MIRModule.h"
+#include "Misc/Guid.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeRWLock.h"
 #include "RHIGlobals.h"
 #include "RHIShaderPlatform.h"
 #include "RHIStrings.h"
 #include "ShaderPlatformCachedIniValue.h"
+#include "StaticParameterSet.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
@@ -162,6 +171,47 @@ namespace UE::MaterialTranslationSharedStateTests
 			}
 		}
 		return SP_NumPlatforms;
+	}
+
+	/** Translates the material for the given target with the MIR translator, and returns the errors the translation reported. */
+	static TArray<FString> TranslateForTarget(UMaterial& InMaterial, EShaderPlatform InShaderPlatform, EMaterialQualityLevel::Type InQualityLevel)
+	{
+		FMaterialResource Resource;
+		Resource.SetMaterial(&InMaterial, nullptr, InShaderPlatform, InQualityLevel);
+		FStaticParameterSet StaticParameters;
+		Resource.GetStaticParameterSet(StaticParameters);
+
+		// The textual dump of the module is made from the insights.
+		FMaterialInsights Insights;
+		TArray<FString> Errors;
+		FTranslateMaterialParams Params;
+		Params.Material = &Resource;
+		Params.FeatureLevel = Resource.GetFeatureLevel();
+		Params.QualityLevel = InQualityLevel;
+		Params.StaticParameters = &StaticParameters;
+		Params.TargetInsights = &Insights;
+		Params.OutCompileErrors = &Errors;
+		Params.bForceDisableTranslationDDC = true;
+
+		MIR::FModule Module;
+		FMaterialCompilationOutput CompilationOutput;
+		MaterialTranslation::TranslateMaterialToMIR(Params, Module, CompilationOutput);
+		return Errors;
+	}
+
+	/** Returns the files of a directory, none if it does not exist. */
+	static TSet<FString> FindFilesInDirectory(const FString& InDirectory)
+	{
+		TSet<FString> Files;
+		IFileManager::Get().IterateDirectory(*InDirectory, [&Files](const TCHAR* FilenameOrDirectory, bool bIsDirectory)
+		{
+			if (!bIsDirectory)
+			{
+				Files.Add(FilenameOrDirectory);
+			}
+			return true;
+		});
+		return Files;
 	}
 }
 
@@ -466,6 +516,90 @@ bool FMaterialSourceTemplateReloadTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("The reloaded template has text"), TemplateAfter->GetTemplateString().IsEmpty());
 	TestTrue(TEXT("A reload leaves the text of the resolver's template in place"), *Resolver.GetTemplate().GetTemplateString() == TextBefore);
 	TestFalse(TEXT("The resolver still resolves its template"), Resolver.Finalize().IsEmpty());
+
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationDebugDumpFilesTest,
+	"System.Engine.Materials.TranslationSharedState.DebugDumpFiles",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationDebugDumpFilesTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MaterialTranslationSharedStateTests;
+
+	IConsoleVariable* DumpGraphVariable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Material.Translator.EnableDumpIRGraph"));
+	IConsoleVariable* DumpTextVariable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Material.Translator.DebugDump"));
+	if (!TestNotNull(TEXT("r.Material.Translator.EnableDumpIRGraph exists"), DumpGraphVariable)
+		|| !TestNotNull(TEXT("r.Material.Translator.DebugDump exists"), DumpTextVariable))
+	{
+		return false;
+	}
+	const TGuardConsoleVariable<bool> DumpGraph(DumpGraphVariable, true);
+	const TGuardConsoleVariable<int32> DumpText(DumpTextVariable, 1);
+
+	// The translator writes its debug dumps here. A file that appears during the test is one of its own, and is deleted at the end.
+	const FString DumpDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Materials"));
+	TSet<FString> KnownFiles = FindFilesInDirectory(DumpDirectory);
+	TArray<FString> WrittenFiles;
+	ON_SCOPE_EXIT
+	{
+		for (const FString& File : WrittenFiles)
+		{
+			IFileManager::Get().Delete(*File);
+		}
+	};
+
+	// Translates, and returns how many files the translation added to the dump directory.
+	const auto TranslateAndCountNewFiles = [this, &DumpDirectory, &KnownFiles, &WrittenFiles](const TCHAR* What, UMaterial& Material, EShaderPlatform ShaderPlatform, EMaterialQualityLevel::Type QualityLevel)
+	{
+		const TArray<FString> Errors = TranslateForTarget(Material, ShaderPlatform, QualityLevel);
+		if (!Errors.IsEmpty())
+		{
+			AddError(FString::Printf(TEXT("The translation of %s failed: %s"), What, *FString::Join(Errors, TEXT(" | "))));
+		}
+
+		int32 NumNewFiles = 0;
+		for (const FString& File : FindFilesInDirectory(DumpDirectory))
+		{
+			bool bIsKnown = false;
+			KnownFiles.Add(File, &bIsKnown);
+			if (!bIsKnown)
+			{
+				WrittenFiles.Add(File);
+				++NumNewFiles;
+			}
+		}
+		return NumNewFiles;
+	};
+
+	// The packages are named for this run, so that a file an earlier run left behind does not have one of this run's names.
+	const FString RunName = FGuid::NewGuid().ToString();
+	const auto NewMaterialInOwnPackage = [&RunName](const TCHAR* PackageSuffix, const FString& MaterialName)
+	{
+		UPackage* Package = NewObject<UPackage>(nullptr, *FString::Printf(TEXT("/Temp/MaterialTranslationDebugDumpFiles_%s_%s"), *RunName, PackageSuffix), RF_Transient);
+		TStrongObjectPtr<UMaterial> Material(NewObject<UMaterial>(Package, *MaterialName, RF_Transient));
+		Material->UpdateCachedExpressionData();
+		return Material;
+	};
+	const TStrongObjectPtr<UMaterial> Material = NewMaterialInOwnPackage(TEXT("A"), TEXT("M_DebugDumpFiles"));
+	const TStrongObjectPtr<UMaterial> SameNameMaterial = NewMaterialInOwnPackage(TEXT("B"), TEXT("M_DebugDumpFiles"));
+	// A name longer than a file name can be.
+	const TStrongObjectPtr<UMaterial> LongNameMaterial = NewMaterialInOwnPackage(TEXT("C"), FString::ChrN(300, TEXT('M')));
+
+	const EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform;
+	const EShaderPlatform OtherShaderPlatform = ShaderPlatform == SP_PCD3D_SM6 ? SP_PCD3D_SM5 : SP_PCD3D_SM6;
+
+	// Two translations that can run at the same time must not write the same file, so each of these adds as many files as the first.
+	const int32 NumFilesPerTranslation = TranslateAndCountNewFiles(TEXT("a material"), *Material, ShaderPlatform, EMaterialQualityLevel::High);
+	TestTrue(TEXT("A translation writes debug dump files"), NumFilesPerTranslation > 0);
+	TestEqual(TEXT("Files added by a material of the same name in another package"),
+		TranslateAndCountNewFiles(TEXT("a material of the same name in another package"), *SameNameMaterial, ShaderPlatform, EMaterialQualityLevel::High), NumFilesPerTranslation);
+	TestEqual(TEXT("Files added by a translation for another quality level"),
+		TranslateAndCountNewFiles(TEXT("a material for another quality level"), *Material, ShaderPlatform, EMaterialQualityLevel::Low), NumFilesPerTranslation);
+	TestEqual(TEXT("Files added by a translation for another shader platform"),
+		TranslateAndCountNewFiles(TEXT("a material for another shader platform"), *Material, OtherShaderPlatform, EMaterialQualityLevel::High), NumFilesPerTranslation);
+	TestEqual(TEXT("Files added by a material with a long name"),
+		TranslateAndCountNewFiles(TEXT("a material with a long name"), *LongNameMaterial, ShaderPlatform, EMaterialQualityLevel::High), NumFilesPerTranslation);
 
 	return !HasAnyErrors();
 }
