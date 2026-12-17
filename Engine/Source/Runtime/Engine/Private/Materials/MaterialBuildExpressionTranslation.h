@@ -280,6 +280,70 @@ struct FMaterialExpressionCeilTranslation : public FMaterialExpressionTranslatio
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionCameraPositionWS)
+struct FMaterialExpressionCameraPositionWSTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionReflectionVectorWS)
+struct FMaterialExpressionReflectionVectorWSTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionScreenPosition)
+struct FMaterialExpressionScreenPositionTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionPixelDepth)
+struct FMaterialExpressionPixelDepthTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionLocalPosition)
+struct FMaterialExpressionLocalPositionTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionWorldPosition)
+struct FMaterialExpressionWorldPositionTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionObjectPositionWS)
+struct FMaterialExpressionObjectPositionWSTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionActorPositionWS)
+struct FMaterialExpressionActorPositionWSTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionRound)
 struct FMaterialExpressionRoundTranslation : public FMaterialExpressionTranslation
 {

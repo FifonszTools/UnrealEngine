@@ -1707,11 +1707,6 @@ void UMaterialExpressionSceneTexelSize::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.ViewProperty(MEVP_ViewSize, true));
 }
 
-void UMaterialExpressionCameraPositionWS::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ViewProperty(MEVP_WorldSpaceCameraPosition));
-}
-
 static constexpr MIR::EOperator MaterialExpressionOperatorToMIR(EMaterialExpressionOperatorKind Operator)
 {
 	return static_cast<MIR::EOperator>(static_cast<uint32>(Operator) + 1);
@@ -1755,34 +1750,6 @@ void UMaterialExpressionOperator::Build(FMaterialEmitter& Em)
 
 		Em.Output(0, Em.Operator(OpMIR, AValue, BValue, CValue));
 	}
-}
-
-void UMaterialExpressionActorPositionWS::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ActorOrObjectPosition(FMaterialEmitter::EActorOrObjectPosition::Actor, OriginType));
-}
-
-void UMaterialExpressionObjectPositionWS::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ActorOrObjectPosition(FMaterialEmitter::EActorOrObjectPosition::Object, OriginType));
-}
-
-void UMaterialExpressionWorldPosition::Build(FMaterialEmitter& Em)
-{
-	FValueRef WorldPosition = Em.WorldPosition(WorldPositionShaderOffset);
-
-	Em.Output(0, WorldPosition);
-	Em.Output(1, Em.Swizzle(WorldPosition, MIR::FSwizzleMask::XY()));
-	Em.Output(2, Em.Subscript(WorldPosition, 2));
-}
-
-void UMaterialExpressionLocalPosition::Build(FMaterialEmitter& Em)
-{
-	FValueRef LocalPosition = Em.LocalPosition(LocalOrigin, IncludedOffsets);
-
-	Em.Output(0, LocalPosition);
-	Em.Output(1, Em.Swizzle(LocalPosition, MIR::FSwizzleMask::XY()));
-	Em.Output(2, Em.Subscript(LocalPosition, 2));
 }
 
 // Returns the MaterialAttributes aggregate attribute index of the given attribute, INDEX_NONE for attributes without one (deprecated).
@@ -2320,40 +2287,6 @@ void UMaterialExpressionDistanceFieldGradient::Build(FMaterialEmitter& Em)
 void UMaterialExpressionDistanceToNearestSurface::Build(FMaterialEmitter& Em)
 {
 	EmitDistanceFieldExpression(Em, Position, WorldPositionOriginType, &MaterialTranslation::EmitDistanceToNearestSurface);
-}
-
-void UMaterialExpressionReflectionVectorWS::Build(FMaterialEmitter& Em)
-{
-	FValueRef NormalValue = Em.TryInput(&CustomWorldNormal);
-
-	// Lightmass reflects about a fixed direction whatever the normal, see FMaterialEmitter::TryEmitBakeReplacement.
-	const bool bLightmassExport = Em.IsLightmassExport();
-
-	// Compatibility mode: a connected normal with no value gives no value, like legacy INDEX_NONE.
-	if (!bLightmassExport && Em.IsValueMissing(&CustomWorldNormal, NormalValue))
-	{
-		return;
-	}
-
-	if (NormalValue && !bLightmassExport)
-	{
-		NormalValue = Em.Cast(NormalValue, MIR::FType::MakeFloatVector(3));
-
-		// Ported from HLSL utility function ReflectionAboutCustomWorldNormal
-		if (bNormalizeCustomWorldNormal)
-		{
-			NormalValue = Em.Multiply(NormalValue, Em.Rsqrt(Em.Dot(NormalValue, NormalValue)));
-		}
-
-		// Normal * dot(Normal, CameraVector) * 2.0 - CameraVector;
-		FValueRef CameraVector = Em.Builtin(MaterialBuiltins::CameraVector);
-		Em.Output(0, Em.Subtract(Em.Multiply(NormalValue, Em.Multiply(Em.Dot(NormalValue, CameraVector), Em.ConstantFloat(2.0f))), CameraVector));
-	}
-	else
-	{
-		static FName NAME_ReflectionVector("ReflectionVector");
-		Em.Output(0, Em.Builtin(MaterialBuiltins::ReflectionVector));
-	}
 }
 
 void UMaterialExpressionSkyAtmosphereAerialPerspective::Build(FMaterialEmitter& Em)

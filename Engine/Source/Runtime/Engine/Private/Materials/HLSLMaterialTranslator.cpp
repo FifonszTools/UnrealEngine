@@ -44,11 +44,11 @@
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
 #endif
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "Materials/MaterialExpressionViewProperty.h"
-#include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/SubstrateMaterial.h"
 #if WITH_EDITOR
 #include "Materials/MaterialCachedDataAnalysis.h"

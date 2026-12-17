@@ -12,7 +12,7 @@
 #include "MaterialExpressionLocalPosition.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionLocalPosition : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -25,7 +25,6 @@ class UMaterialExpressionLocalPosition : public UMaterialExpression
 	
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("position preskinned local instance primitive"));}

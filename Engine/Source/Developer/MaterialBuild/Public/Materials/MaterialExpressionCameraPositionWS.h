@@ -8,25 +8,20 @@
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-#endif // WITH_EDITOR
-#include "MaterialExpressionObjectPositionWS.generated.h"
+#endif
+#include "MaterialExpressionCameraPositionWS.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionObjectPositionWS : public UMaterialExpression
+UCLASS(MinimalAPI, collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionCameraPositionWS : public UMaterialExpression
 {
 	GENERATED_BODY()
 
 public:
 
-	UPROPERTY(EditAnywhere, Category=UMaterialExpressionObjectPositionWS, meta=(DisplayName = "Origin", ShowAsInputPin = "Advanced"))
-	EPositionOrigin OriginType;
-
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Em) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-    virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

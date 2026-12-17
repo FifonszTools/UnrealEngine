@@ -7,21 +7,19 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
-#include "Materials/MaterialExpression.h"
-#endif
-#include "MaterialExpressionCameraPositionWS.generated.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
+#include "MaterialExpressionTwoSidedSign.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
-class UMaterialExpressionCameraPositionWS : public UMaterialExpression
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionTwoSidedSign : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

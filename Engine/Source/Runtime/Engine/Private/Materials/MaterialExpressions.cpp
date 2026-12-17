@@ -80,6 +80,7 @@
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialExpressionAbs.h"
+#include "Materials/MaterialExpressionActorPositionWS.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAntialiasedTextureMask.h"
 #include "Materials/MaterialExpressionAppendVector.h"
@@ -94,6 +95,7 @@
 #include "Materials/MaterialExpressionBlend.h"
 #include "Materials/MaterialExpressionBlendMaterialAttributes.h"
 #include "Materials/MaterialExpressionBreakMaterialAttributes.h"
+#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionCeil.h"
 #include "Materials/MaterialExpressionClamp.h"
@@ -130,6 +132,7 @@
 #include "Materials/MaterialExpressionLength.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionLogarithm.h"
 #include "Materials/MaterialExpressionLogarithm10.h"
 #include "Materials/MaterialExpressionLogarithm2.h"
@@ -144,17 +147,21 @@
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNormalize.h"
+#include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
+#include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
 #include "Materials/MaterialExpressionRound.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureReplace.h"
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSign.h"
 #include "Materials/MaterialExpressionSine.h"
@@ -183,15 +190,14 @@
 #include "Materials/MaterialExpressionTruncateLWC.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/Utility.h"
 #include "Shader/ShaderValueCodegen.h"
 #endif
 
-#include "Materials/MaterialExpressionActorPositionWS.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
-#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionCollectionTransform.h"
@@ -206,7 +212,6 @@
 #include "Materials/MaterialExpressionDecalMipmapLevel.h"
 #include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDepthOfFieldFunction.h"
-#include "Materials/MaterialExpressionDeterminantSign.h"
 #include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
@@ -227,14 +232,12 @@
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionLightVector.h"
-#include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
 #include "Materials/MaterialExpressionObjectBounds.h"
 #include "Materials/MaterialExpressionObjectLocalBounds.h"
 #include "Materials/MaterialExpressionObjectOrientation.h"
-#include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionObjectRadius.h"
 #include "Materials/MaterialExpressionBounds.h"
 #include "Materials/MaterialExpressionPinBase.h"
@@ -255,11 +258,9 @@
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
-#include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionPreSkinnedPosition.h"
-#include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureCustomData.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
@@ -268,7 +269,6 @@
 #include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
 #include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
-#include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSobol.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
 #include "Materials/MaterialExpressionSphericalParticleOpacity.h"
@@ -282,7 +282,6 @@
 #include "Materials/MaterialExpressionTextureSampleParameterCubeArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
 #include "Materials/MaterialExpressionDeltaTime.h"
-#include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
@@ -291,7 +290,6 @@
 #include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
-#include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionDistanceToNearestSurface.h"
 #include "Materials/MaterialExpressionDistanceFieldGradient.h"
 #include "Materials/MaterialExpressionDistanceFieldApproxAO.h"
@@ -2515,36 +2513,27 @@ int32 FMaterialExpressionCameraVectorWSTranslation::Compile(class FMaterialCompi
 	return Compiler->CameraVector();
 }
 
-int32 UMaterialExpressionCameraPositionWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionCameraPositionWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ViewProperty(MEVP_WorldSpaceCameraPosition);
-}
-
-void UMaterialExpressionCameraPositionWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Camera Position"));
 }
 
 //
 //	UMaterialExpressionReflectionVectorWS
 //
-int32 UMaterialExpressionReflectionVectorWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionReflectionVectorWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	int32 Result = CustomWorldNormal.Compile(Compiler);
-	if (CustomWorldNormal.Expression) 
+	UMaterialExpressionReflectionVectorWS& ReflectionVector = GetOwner();
+	int32 Result = ReflectionVector.CustomWorldNormal.Compile(Compiler);
+	if (ReflectionVector.CustomWorldNormal.Expression)
 	{
 		// Don't do anything special here in regards to if the Expression is a Reroute node, the compiler will handle properly internally and return INDEX_NONE if rerouted to nowhere.
-		return Compiler->ReflectionAboutCustomWorldNormal(Result, bNormalizeCustomWorldNormal); 
+		return Compiler->ReflectionAboutCustomWorldNormal(Result, ReflectionVector.bNormalizeCustomWorldNormal);
 	}
 	else
 	{
 		return Compiler->ReflectionVector();
 	}
-}
-
-void UMaterialExpressionReflectionVectorWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Reflection Vector"));
 }
 
 //
@@ -6230,28 +6219,13 @@ void UMaterialExpressionPrimitiveData::GetCaption(TArray<FString>& OutCaptions) 
 	OutCaptions.Add(SelectedPrimitiveProperty.IsNone() ? TEXT("Primitive Data") : SelectedPrimitiveProperty.ToString());
 }
 
-UMaterialExpressionScreenPosition::UMaterialExpressionScreenPosition(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("ViewportUV")));
-	Outputs.Add(FExpressionOutput(TEXT("PixelPosition")));
-}
-
-int32 UMaterialExpressionScreenPosition::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionScreenPositionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (OutputIndex == 1)
 	{
 		return Compiler->GetPixelPosition();
 	}
 	return Compiler->GetViewportUV();
-}
-
-void UMaterialExpressionScreenPosition::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("ScreenPosition"));
 }
 
 UMaterialExpressionViewProperty::UMaterialExpressionViewProperty(const FObjectInitializer& ObjectInitializer)
@@ -6379,26 +6353,12 @@ int32 FMaterialExpressionSRGBColorToWorkingColorSpaceTranslation::Compile(FMater
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionPixelDepth
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionPixelDepth::UMaterialExpressionPixelDepth(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-#if WITH_EDITORONLY_DATA
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-#endif
-}
-
-int32 UMaterialExpressionPixelDepth::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPixelDepthTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	// resulting index to compiled code chunk
-	// add the code chunk for the pixel's depth     
+	// add the code chunk for the pixel's depth
 	int32 Result = Compiler->PixelDepth();
 	return Result;
-}
-
-void UMaterialExpressionPixelDepth::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("PixelDepth"));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -7652,114 +7612,19 @@ void UMaterialExpressionFontSampleParameter::SetEditableName(const FString& NewN
 // UMaterialExpressionLocalPosition
 ///////////////////////////////////////////////////////////////////////////////
 
-UMaterialExpressionLocalPosition::UMaterialExpressionLocalPosition(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionLocalPositionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("XYZ"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("XY"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Z"), 1, 0, 0, 1, 0));
-
-	bShowOutputNameOnPin = true;
-}
-
-int32 UMaterialExpressionLocalPosition::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	return Compiler->LocalPosition(IncludedOffsets, LocalOrigin);
-}
-
-void UMaterialExpressionLocalPosition::GetCaption(TArray<FString>& OutCaptions) const
-{
-	if (LocalOrigin == ELocalPositionOrigin::InstancePreSkinning)
-	{
-		OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "LocalPositionPreSkinnedText", "Pre-Skinned Local Position").ToString());
-	}
-	else if (IncludedOffsets == EPositionIncludedOffsets::IncludeOffsets && LocalOrigin == ELocalPositionOrigin::Instance)
-	{
-		OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "LocalPositionInstanceIncludingOffsetsText", "Local Position").ToString());
-	}
-	else if (IncludedOffsets == EPositionIncludedOffsets::ExcludeOffsets && LocalOrigin == ELocalPositionOrigin::Instance)
-	{
-		OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "LocalPositionInstanceExcludingOffsetsText", "Local Position (Excluding Material Offsets)").ToString());
-	}
-	else if (IncludedOffsets == EPositionIncludedOffsets::IncludeOffsets && LocalOrigin == ELocalPositionOrigin::Primitive)
-	{
-		OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "LocalPositionComponentIncludingOffsetsText", "Component Local Position").ToString());
-	}
-	else if (IncludedOffsets == EPositionIncludedOffsets::ExcludeOffsets && LocalOrigin == ELocalPositionOrigin::Primitive)
-	{
-		OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "LocalPositionComponentExcludingOffsetsText", "Component Local Position (Excluding Material Offsets)").ToString());
-	}
-	else
-	{
-		checkNoEntry();
-	}
-}
-
-void UMaterialExpressionLocalPosition::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Gets the local position of the mesh, based on the selected Local Origin"), 40, OutToolTip);
+	UMaterialExpressionLocalPosition& LocalPosition = GetOwner();
+	return Compiler->LocalPosition(LocalPosition.IncludedOffsets, LocalPosition.LocalOrigin);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionWorldPosition
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionWorldPosition::UMaterialExpressionWorldPosition(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("XYZ"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("XY"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Z"), 1, 0, 0, 1, 0));
-
-	bShowOutputNameOnPin = true;
-}
-
-int32 UMaterialExpressionWorldPosition::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionWorldPositionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	// TODO: should use a separate check box for Including/Excluding Material Shader Offsets
-	return Compiler->WorldPosition(WorldPositionShaderOffset);
-}
-
-void UMaterialExpressionWorldPosition::GetCaption(TArray<FString>& OutCaptions) const
-{
-	switch (WorldPositionShaderOffset)
-	{
-	case WPT_Default:
-		{
-			OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "WorldPositionText", "Absolute World Position").ToString());
-			break;
-		}
-
-	case WPT_ExcludeAllShaderOffsets:
-		{
-			OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "WorldPositionExcludingOffsetsText", "Absolute World Position (Excluding Material Offsets)").ToString());
-			break;
-		}
-
-	case WPT_CameraRelative:
-		{
-			OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "CamRelativeWorldPositionText", "Camera Relative World Position").ToString());
-			break;
-		}
-
-	case WPT_CameraRelativeNoOffsets:
-		{
-			OutCaptions.Add(NSLOCTEXT("MaterialExpressions", "CamRelativeWorldPositionExcludingOffsetsText", "Camera Relative World Position (Excluding Material Offsets)").ToString());
-			break;
-		}
-
-	default:
-		{
-			UE_LOGF(LogMaterial, Fatal, "Unknown world position shader offset type");
-			break;
-		}
-	}
-}
-
-void UMaterialExpressionWorldPosition::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Analysis.GetData().bHasWorldPosition = true;
+	return Compiler->WorldPosition(GetOwner().WorldPositionShaderOffset);
 }
 #endif // WITH_EDITOR
 
@@ -7767,64 +7632,9 @@ void UMaterialExpressionWorldPosition::AnalyzeCachedData(IMaterialCachedExpressi
 // UMaterialExpressionObjectPositionWS
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionObjectPositionWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionObjectPositionWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	return Compiler->ObjectWorldPosition(OriginType);
-}
-
-void UMaterialExpressionObjectPositionWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	FString ObjectType = Material && Material->MaterialDomain == MD_LightFunction ? "Light" : "Object";
-	switch (OriginType)
-	{
-		case EPositionOrigin::Absolute:
-		{
-			OutCaptions.Add(FString::Printf(TEXT("%s Position  (Absolute)"), *ObjectType));
-			break;
-		}
-
-		case EPositionOrigin::CameraRelative:
-		{
-			OutCaptions.Add(FString::Printf(TEXT("%s Position  (Camera Relative)"), *ObjectType));
-			break;
-		}
-
-		default:
-		{
-			UE_LOGF(LogMaterial, Fatal, "Unknown position origin type");
-			break;
-		}
-	}
-}
-
-void UMaterialExpressionObjectPositionWS::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	if (!Material)
-	{
-		return;
-	}
-	FString ToolTipText;
-	switch (Material->MaterialDomain)
-	{
-		case MD_LightFunction:
-		{
-			ToolTipText += "Gets the local position of the light, based on the selected Local Origin.\n";
-			ToolTipText += "Note: Light Atlas cannot resolve positional data, so will always return 0.0f";
-			break;
-		}
-		case MD_PostProcess:
-		{
-			ToolTipText += "PostProcess materials cannot resolve positional data, so will always return 0.0f";
-			break;
-		}
-		default:
-		{
-			ToolTipText += "Gets the local position of the mesh, based on the selected Local Origin.\n";
-			ToolTipText += "Note: Returns 0 if primitive data is not available to the material.";
-			break;
-		}
-	}
-	ConvertToMultilineToolTip(*ToolTipText, 40, OutToolTip);
+	return Compiler->ObjectWorldPosition(GetOwner().OriginType);
 }
 #endif // WITH_EDITOR
 
@@ -8099,43 +7909,15 @@ void UMaterialExpressionDistanceFieldsRenderingSwitch::GetCaption(TArray<FString
 // UMaterialExpressionActorPositionWS
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionActorPositionWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionActorPositionWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (Material != nullptr && (Material->MaterialDomain != MD_Surface) && (Material->MaterialDomain != MD_DeferredDecal) && (Material->MaterialDomain != MD_Volume))
+	UMaterialExpressionActorPositionWS& ActorPosition = GetOwner();
+	if (ActorPosition.Material != nullptr && (ActorPosition.Material->MaterialDomain != MD_Surface) && (ActorPosition.Material->MaterialDomain != MD_DeferredDecal) && (ActorPosition.Material->MaterialDomain != MD_Volume))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Expression only available in the Surface and Deferred Decal material domains."));
+		return UE::Materials::CompilerError(ActorPosition, Compiler, TEXT("Expression only available in the Surface and Deferred Decal material domains."));
 	}
 
-	return Compiler->ActorWorldPosition(OriginType);
-}
-
-void UMaterialExpressionActorPositionWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	switch (OriginType)
-	{
-		case EPositionOrigin::Absolute:
-		{
-			OutCaptions.Add(TEXT("Actor Position (Absolute)"));
-			break;
-		}
-
-		case EPositionOrigin::CameraRelative:
-		{
-			OutCaptions.Add(TEXT("Actor Position (Camera Relative)"));
-			break;
-		}
-
-		default:
-		{
-			UE_LOGF(LogMaterial, Fatal, "Unknown position origin type");
-			break;
-		}
-	}
-}
-
-void UMaterialExpressionActorPositionWS::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Analysis.GetData().bHasWorldPosition = true;
+	return Compiler->ActorWorldPosition(ActorPosition.OriginType);
 }
 #endif // WITH_EDITOR
 
@@ -12135,30 +11917,6 @@ int32 FMaterialExpressionDistanceTranslation::Compile(class FMaterialCompiler* C
 		int32 Arg2 = Distance.B.Compile(Compiler);
 		return CompileHelperLength(Compiler, Arg1, Arg2);
 	}
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-void UMaterialExpressionTwoSidedSign::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("TwoSidedSign"));
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-void UMaterialExpressionDeterminantSign::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("DeterminantSign"));
-}
-
-void UMaterialExpressionDeterminantSign::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(GetCreationDescription().ToString(), 40, OutToolTip);
-}
-
-FText UMaterialExpressionDeterminantSign::GetCreationDescription() const
-{
-	return LOCTEXT("DeterminantSignCreationDesc", "Returns -1 if the primitive's transform is mirrored (negatively scaled on an odd number of axes), +1 otherwise.");
 }
 #endif // WITH_EDITOR
 

@@ -16,7 +16,7 @@
  * Based on the primitive (component) transform only; per-instance transforms of instanced meshes are not taken into account.
  */
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionDeterminantSign : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
