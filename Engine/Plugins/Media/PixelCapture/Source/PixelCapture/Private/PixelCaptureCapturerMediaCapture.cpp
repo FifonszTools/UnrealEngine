@@ -211,7 +211,14 @@ ETextureCreateFlags UPixelCaptureMediaCapture::GetOutputTextureFlags() const
 #if PLATFORM_APPLE
 	Flags |= TexCreate_CPUReadback;
 #else
-	Flags |= TexCreate_RenderTargetable | TexCreate_UAV;
+	Flags |= TexCreate_RenderTargetable;
+
+	// sRGB formats cannot have UAVs. On D3D11 a shared texture also gets a typed sRGB format, so the render target pool's
+	// UAV creation fails with E_INVALIDARG. OnCustomCapture_RenderingThread only draws into the output, so it needs no UAV.
+	if (!bIsSRGB)
+	{
+		Flags |= TexCreate_UAV;
+	}
 
 	if (RHIGetInterfaceType() == ERHIInterfaceType::Vulkan)
 	{

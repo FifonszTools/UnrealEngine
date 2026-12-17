@@ -348,6 +348,9 @@ bool LoadCudaDriverFunctions(void* library, CUDA_DRIVER_API_FUNCTION_LIST* funcL
 	funcList->cuGraphicsUnmapResources = (PFNCUGRAPHICSUNMAPRESOURCES)(FPlatformProcess::GetDllExport(library, TEXT("cuGraphicsUnmapResources")));
 	funcList->cuGetExportTable = (PFNCUGETEXPORTTABLE)(FPlatformProcess::GetDllExport(library, TEXT("cuGetExportTable")));
 	funcList->cuFuncGetModule = (PFNCUFUNCGETMODULE)(FPlatformProcess::GetDllExport(library, TEXT("cuFuncGetModule")));
+#if PLATFORM_WINDOWS
+	funcList->cuGraphicsD3D11RegisterResource = (PFNCUGRAPHICSD3D11REGISTERRESOURCE)(FPlatformProcess::GetDllExport(library, TEXT("cuGraphicsD3D11RegisterResource")));
+#endif
 	
 	return true;
 }

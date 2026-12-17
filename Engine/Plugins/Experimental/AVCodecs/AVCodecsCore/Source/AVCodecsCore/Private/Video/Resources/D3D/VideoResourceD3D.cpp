@@ -25,6 +25,9 @@ static TAVResult<EVideoFormat> ConvertFormat(DXGI_FORMAT Format)
 	case DXGI_FORMAT::DXGI_FORMAT_R8_UNORM:
 	case DXGI_FORMAT::DXGI_FORMAT_R8_UINT:
 		return EVideoFormat::R8;
+	case DXGI_FORMAT::DXGI_FORMAT_R16_UNORM:
+	case DXGI_FORMAT::DXGI_FORMAT_R16_UINT:
+		return EVideoFormat::G16;
 	default:
 		return FAVResult(EAVResult::ErrorUnsupported, FString::Printf(TEXT("D3D format %d is not supported"), Format), TEXT("D3D"));
 	}

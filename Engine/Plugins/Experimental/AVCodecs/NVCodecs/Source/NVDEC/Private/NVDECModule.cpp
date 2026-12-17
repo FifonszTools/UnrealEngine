@@ -50,7 +50,6 @@ public:
 			::With<
 				FVideoResourceCUDA,
 #if PLATFORM_WINDOWS
-				FVideoResourceD3D11, 
 				FVideoResourceD3D12, 
 #endif
 				FVideoResourceVulkan>
@@ -62,12 +61,24 @@ public:
 					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && bSupportsCodec;
 				});
 
+#if AVCODECS_USE_D3D
+		FVideoDecoder
+			::RegisterPermutationsOf<FVideoDecoderNVDECD3D11>
+			::With<FVideoResourceD3D11>
+			::And<FVideoDecoderConfigNVDEC, FVideoDecoderConfigH264>(
+				[CheckCodecSupport](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+				{
+					static bool bSupportsCodec = CheckCodecSupport(NewDevice, cudaVideoCodec_H264);
+
+					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && NewDevice->HasContext<FVideoContextD3D11>() && bSupportsCodec;
+				});
+#endif
+
 		FVideoDecoder
 			::RegisterPermutationsOf<FVideoDecoderNVDEC>
 			::With<
 				FVideoResourceCUDA,
 #if PLATFORM_WINDOWS
-				FVideoResourceD3D11, 
 				FVideoResourceD3D12, 
 #endif
 				FVideoResourceVulkan>
@@ -79,12 +90,24 @@ public:
 					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && bSupportsCodec;
 				});
 
+#if AVCODECS_USE_D3D
+		FVideoDecoder
+			::RegisterPermutationsOf<FVideoDecoderNVDECD3D11>
+			::With<FVideoResourceD3D11>
+			::And<FVideoDecoderConfigNVDEC, FVideoDecoderConfigH265>(
+				[CheckCodecSupport](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+				{
+					static bool bSupportsCodec = CheckCodecSupport(NewDevice, cudaVideoCodec_HEVC);
+
+					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && NewDevice->HasContext<FVideoContextD3D11>() && bSupportsCodec;
+				});
+#endif
+
 		FVideoDecoder
 			::RegisterPermutationsOf<FVideoDecoderNVDEC>
 			::With<
 				FVideoResourceCUDA,
 #if PLATFORM_WINDOWS
-				FVideoResourceD3D11, 
 				FVideoResourceD3D12, 
 #endif
 				FVideoResourceVulkan>
@@ -96,12 +119,24 @@ public:
 					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && bSupportsCodec;
 				});
 
+#if AVCODECS_USE_D3D
+		FVideoDecoder
+			::RegisterPermutationsOf<FVideoDecoderNVDECD3D11>
+			::With<FVideoResourceD3D11>
+			::And<FVideoDecoderConfigNVDEC, FVideoDecoderConfigAV1>(
+				[CheckCodecSupport](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+				{
+					static bool bSupportsCodec = CheckCodecSupport(NewDevice, cudaVideoCodec_AV1);
+
+					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && NewDevice->HasContext<FVideoContextD3D11>() && bSupportsCodec;
+				});
+#endif
+
 		FVideoDecoder
 			::RegisterPermutationsOf<FVideoDecoderNVDEC>
 			::With<
 				FVideoResourceCUDA,
 #if PLATFORM_WINDOWS
-				FVideoResourceD3D11, 
 				FVideoResourceD3D12, 
 #endif
 				FVideoResourceVulkan>
@@ -113,12 +148,24 @@ public:
 					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && bSupportsCodec;
 				});
 
+#if AVCODECS_USE_D3D
+		FVideoDecoder
+			::RegisterPermutationsOf<FVideoDecoderNVDECD3D11>
+			::With<FVideoResourceD3D11>
+			::And<FVideoDecoderConfigNVDEC, FVideoDecoderConfigVP8>(
+				[CheckCodecSupport](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+				{
+					static bool bSupportsCodec = CheckCodecSupport(NewDevice, cudaVideoCodec_VP8);
+
+					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && NewDevice->HasContext<FVideoContextD3D11>() && bSupportsCodec;
+				});
+#endif
+
 		FVideoDecoder
 			::RegisterPermutationsOf<FVideoDecoderNVDEC>
 			::With<
 				FVideoResourceCUDA,
 #if PLATFORM_WINDOWS
-				FVideoResourceD3D11, 
 				FVideoResourceD3D12, 
 #endif
 				FVideoResourceVulkan>
@@ -129,6 +176,19 @@ public:
 
 					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && bSupportsCodec;
 				});
+
+#if AVCODECS_USE_D3D
+		FVideoDecoder
+			::RegisterPermutationsOf<FVideoDecoderNVDECD3D11>
+			::With<FVideoResourceD3D11>
+			::And<FVideoDecoderConfigNVDEC, FVideoDecoderConfigVP9>(
+				[CheckCodecSupport](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+				{
+					static bool bSupportsCodec = CheckCodecSupport(NewDevice, cudaVideoCodec_VP9);
+
+					return FAPI::Get<FNVDEC>().IsValid() && NewDevice->HasContext<FVideoContextCUDA>() && NewDevice->HasContext<FVideoContextD3D11>() && bSupportsCodec;
+				});
+#endif
 	}
 
 	virtual void ShutdownModule() override

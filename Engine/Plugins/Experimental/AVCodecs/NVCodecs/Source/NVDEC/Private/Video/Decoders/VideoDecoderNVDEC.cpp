@@ -15,45 +15,57 @@ namespace Internal
 {
 	int HandleVideoSequenceCallback(void* UserData, CUVIDEOFORMAT* VideoFormat)
 	{
-		return static_cast<FVideoDecoderNVDEC*>(UserData)->HandleVideoSequence(VideoFormat);
+		return static_cast<FDecoderNVDEC*>(UserData)->HandleVideoSequence(VideoFormat);
 	}
 
 	int HandlePictureDCodecallback(void *UserData, CUVIDPICPARAMS *PicParams)
 	{
-		return static_cast<FVideoDecoderNVDEC*>(UserData)->HandlePictureDecode(PicParams);
+		return static_cast<FDecoderNVDEC*>(UserData)->HandlePictureDecode(PicParams);
 	}
 
 	int HandlePictureDisplayCallback(void *UserData, CUVIDPARSERDISPINFO *DispInfo)
 	{
-		return static_cast<FVideoDecoderNVDEC*>(UserData)->HandlePictureDisplay(DispInfo);
+		return static_cast<FDecoderNVDEC*>(UserData)->HandlePictureDisplay(DispInfo);
 	}
 }
 
-FVideoDecoderNVDEC::~FVideoDecoderNVDEC()
+bool FDecoderNVDEC::IsInitialized() const
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
-	Close();
+	return IsOpen() && Decoder != nullptr;
 }
 
-bool FVideoDecoderNVDEC::IsOpen() const
-{
-	return bIsOpen;
-}
-
-FAVResult FVideoDecoderNVDEC::Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+bool FDecoderNVDEC::GetCapability(CUVIDDECODECAPS& CapsToQuery) const
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
-	Close();
+	if (IsOpen())
+	{
+		FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
 
-	TVideoDecoder::Open(NewDevice, NewInstance);
+		CUresult const Result = FAPI::Get<FNVDEC>().cuvidGetDecoderCaps(&CapsToQuery);
+		if (Result != CUDA_SUCCESS)
+		{
+			FAVResult::Log(EAVResult::Warning, TEXT("Failed to query for NVDEC capability"), TEXT("NVDEC"), Result);
+
+			return false;
+		}
+
+		return CapsToQuery.bIsSupported > 0;
+	}
+
+	return FAVResult(EAVResult::ErrorInvalidState, TEXT("Decoder not open"), TEXT("NVDEC"));
+}
+
+FAVResult FDecoderNVDEC::OpenParser(cudaVideoCodec CodecType)
+{
+	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
 	bIsOpen = true;
 
 	CUVIDPARSERPARAMS VideoParserParameters = {};
-	FVideoDecoderConfigNVDEC const& PendingConfig = GetPendingConfig();
-	VideoParserParameters.CodecType = PendingConfig.CodecType;
+	VideoParserParameters.CodecType = CodecType;
 	VideoParserParameters.ulMaxNumDecodeSurfaces = 1;
 	// TODO (william.belcher): bLowLatency ? 0 : 1;
 	VideoParserParameters.ulMaxDisplayDelay = 0;
@@ -75,7 +87,7 @@ FAVResult FVideoDecoderNVDEC::Open(TSharedRef<FAVDevice> const& NewDevice, TShar
 	return EAVResult::Success;
 }
 
-void FVideoDecoderNVDEC::Close()
+void FDecoderNVDEC::CloseDecoder()
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
@@ -119,110 +131,76 @@ void FVideoDecoderNVDEC::Close()
 	bIsOpen = false;
 }
 
-bool FVideoDecoderNVDEC::IsInitialized() const
-{
-	LLM_SCOPE_BYTAG(DecoderNVDEC);
-
-	return IsOpen() && Decoder != nullptr;
-}
-
-// ApplyConfig is different from ApplyConfig from other decoder classes in that it does not call Close on an error.
+// ApplyDecoderConfig does not call Close on an error, unlike ApplyConfig in other decoder classes.
 // This is because ApplyConfig is called from a function chain originating from cuvidParseVideoData.
 // Because cuvidParseVideoData depends on the Parser object, ApplyConfig cannot call Close which destroys the Parser.
 // Destroying Parser while in use will crash from within Nvidia dll.
-FAVResult FVideoDecoderNVDEC::ApplyConfig()
+FAVResult FDecoderNVDEC::ApplyDecoderConfig(FVideoDecoderConfigNVDEC const& PendingConfig)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
-	if (IsOpen())
+	FVideoDecoderConfigNVDEC const& AppliedConfig = GetAppliedConfig();
+	if (AppliedConfig != PendingConfig)
 	{
-		FVideoDecoderConfigNVDEC const& PendingConfig = GetPendingConfig();
-		if (AppliedConfig != PendingConfig)
+		if (IsInitialized())
 		{
-			if (IsInitialized())
+			// If any of these change, we need to re-initialization the decoder
+			if (AppliedConfig.OutputFormat == PendingConfig.OutputFormat 
+				&& AppliedConfig.ChromaFormat == PendingConfig.ChromaFormat)
 			{
-				// If any of these change, we need to re-initialization the decoder
-				if (AppliedConfig.OutputFormat == PendingConfig.OutputFormat 
-					&& AppliedConfig.ChromaFormat == PendingConfig.ChromaFormat)
+				bool bResChange = AppliedConfig.ulWidth != PendingConfig.ulWidth || AppliedConfig.ulHeight != PendingConfig.ulHeight;
+
+				if(bResChange)
 				{
-					bool bResChange = AppliedConfig.ulWidth != PendingConfig.ulWidth || AppliedConfig.ulHeight != PendingConfig.ulHeight;
+					CUVIDRECONFIGUREDECODERINFO ReconfigParams = { 0 };
 
-					if(bResChange)
-					{
-						CUVIDRECONFIGUREDECODERINFO ReconfigParams = { 0 };
+					ReconfigParams.ulWidth = PendingConfig.ulWidth;
+					ReconfigParams.ulHeight = PendingConfig.ulHeight;
 
-						ReconfigParams.ulWidth = PendingConfig.ulWidth;
-						ReconfigParams.ulHeight = PendingConfig.ulHeight;
+					ReconfigParams.display_area.bottom = PendingConfig.display_area.bottom;
+					ReconfigParams.display_area.top = PendingConfig.display_area.top;
+					ReconfigParams.display_area.left = PendingConfig.display_area.left;
+					ReconfigParams.display_area.right = PendingConfig.display_area.right;
+					ReconfigParams.ulTargetWidth = PendingConfig.ulWidth;
+					ReconfigParams.ulTargetHeight = PendingConfig.ulHeight;
+					ReconfigParams.ulNumDecodeSurfaces = PendingConfig.ulNumDecodeSurfaces;
 
-						ReconfigParams.display_area.bottom = PendingConfig.display_area.bottom;
-						ReconfigParams.display_area.top = PendingConfig.display_area.top;
-						ReconfigParams.display_area.left = PendingConfig.display_area.left;
-						ReconfigParams.display_area.right = PendingConfig.display_area.right;
-						ReconfigParams.ulTargetWidth = PendingConfig.ulWidth;
-						ReconfigParams.ulTargetHeight = PendingConfig.ulHeight;
-						ReconfigParams.ulNumDecodeSurfaces = PendingConfig.ulNumDecodeSurfaces;
-
-						FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
-						CUresult const Result = FAPI::Get<FNVDEC>().cuvidReconfigureDecoder(Decoder, &ReconfigParams);
-						if (Result != CUDA_SUCCESS)
-						{
-							return FAVResult(EAVResult::Error, TEXT("Failed to reconfigure decoder"), TEXT("NVDEC"), Result);
-						}
-					}
-				}
-				else
-				{
 					FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
-					CUresult const Result = FAPI::Get<FNVDEC>().cuvidDestroyDecoder(Decoder);
+					CUresult const Result = FAPI::Get<FNVDEC>().cuvidReconfigureDecoder(Decoder, &ReconfigParams);
 					if (Result != CUDA_SUCCESS)
 					{
-						return FAVResult(EAVResult::ErrorDestroying, TEXT("Failed to destroy NVDEC decoder"), TEXT("NVDEC"), Result);
+						return FAVResult(EAVResult::Error, TEXT("Failed to reconfigure decoder"), TEXT("NVDEC"), Result);
 					}
-
-					Decoder = nullptr;
 				}
 			}
-
-			if (!IsInitialized())
+			else
 			{
 				FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
-				CUresult const Result = FAPI::Get<FNVDEC>().cuvidCreateDecoder(&Decoder, &const_cast<FVideoDecoderConfigNVDEC&>(PendingConfig));
+				CUresult const Result = FAPI::Get<FNVDEC>().cuvidDestroyDecoder(Decoder);
 				if (Result != CUDA_SUCCESS)
 				{
-					return FAVResult(EAVResult::ErrorCreating, TEXT("Failed to create decoder"), TEXT("NVDEC"), Result);
+					return FAVResult(EAVResult::ErrorDestroying, TEXT("Failed to destroy NVDEC decoder"), TEXT("NVDEC"), Result);
 				}
+
+				Decoder = nullptr;
 			}
 		}
 
-		return TVideoDecoder::ApplyConfig();
-	}
-
-	return FAVResult(EAVResult::ErrorInvalidState, TEXT("Decoder not open"), TEXT("NVDEC"));
-}
-
-bool FVideoDecoderNVDEC::GetCapability(CUVIDDECODECAPS& CapsToQuery) const
-{
-	LLM_SCOPE_BYTAG(DecoderNVDEC);
-
-	if (IsOpen())
-	{
-		FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
-
-		CUresult const Result = FAPI::Get<FNVDEC>().cuvidGetDecoderCaps(&CapsToQuery);
-		if (Result != CUDA_SUCCESS)
+		if (!IsInitialized())
 		{
-			FAVResult::Log(EAVResult::Warning, TEXT("Failed to query for NVDEC capability"), TEXT("NVDEC"), Result);
-
-			return false;
+			FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
+			CUresult const Result = FAPI::Get<FNVDEC>().cuvidCreateDecoder(&Decoder, &const_cast<FVideoDecoderConfigNVDEC&>(PendingConfig));
+			if (Result != CUDA_SUCCESS)
+			{
+				return FAVResult(EAVResult::ErrorCreating, TEXT("Failed to create decoder"), TEXT("NVDEC"), Result);
+			}
 		}
-
-		return CapsToQuery.bIsSupported > 0;
 	}
 
-	return FAVResult(EAVResult::ErrorInvalidState, TEXT("Decoder not open"), TEXT("NVDEC"));
+	return EAVResult::Success;
 }
 
-FAVResult FVideoDecoderNVDEC::SendPacket(FVideoPacket const& Packet)
+FAVResult FDecoderNVDEC::ParsePacket(FVideoPacket const& Packet)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
@@ -253,7 +231,7 @@ FAVResult FVideoDecoderNVDEC::SendPacket(FVideoPacket const& Packet)
 	return EAVResult::Success;
 }
 
-FAVResult FVideoDecoderNVDEC::ReceiveFrame(TResolvableVideoResource<FVideoResourceCUDA>& InOutResource)
+FAVResult FDecoderNVDEC::ReceiveMappedFrame(TFunctionRef<FAVResult(FVideoDescriptor const& Descriptor, CUdeviceptr Surface, uint32 Pitch)> CopyFrame)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
@@ -305,16 +283,6 @@ FAVResult FVideoDecoderNVDEC::ReceiveFrame(TResolvableVideoResource<FVideoResour
 				--FramesCount;
 			}
 
-			// Map the decoder output buffer
-			CUdeviceptr MapSurface = 0;
-			uint32 MapPitch = 0;
-
-			Result = FAPI::Get<FNVDEC>().cuvidMapVideoFrame(Decoder, Frame.SurfaceIndex, &MapSurface, &MapPitch, &Frame.MapParams);
-			if (Result != CUDA_SUCCESS)
-			{
-				return FAVResult(EAVResult::ErrorMapping, TEXT("Failed to map decoded frame"), TEXT("NVDEC"), Result);
-			}
-
 			FVideoDescriptor ResourceDescriptor = {};
 			switch (Frame.SurfaceFormat)
 			{
@@ -334,23 +302,29 @@ FAVResult FVideoDecoderNVDEC::ReceiveFrame(TResolvableVideoResource<FVideoResour
 					return FAVResult(EAVResult::ErrorUnsupported, FString::Printf(TEXT("Currently do not support the recieved OutputFormat (%d)"), Frame.SurfaceFormat));
 			}
 
-			if (!InOutResource.Resolve(GetDevice(), ResourceDescriptor))
+			// Map the decoder output buffer
+			CUdeviceptr MapSurface = 0;
+			uint32 MapPitch = 0;
+
+			Result = FAPI::Get<FNVDEC>().cuvidMapVideoFrame(Decoder, Frame.SurfaceIndex, &MapSurface, &MapPitch, &Frame.MapParams);
+			if (Result != CUDA_SUCCESS)
 			{
-				return FAVResult(EAVResult::ErrorResolving, TEXT("Failed to resolve frame resource"), TEXT("NVDEC"));
+				return FAVResult(EAVResult::ErrorMapping, TEXT("Failed to map decoded frame"), TEXT("NVDEC"), Result);
 			}
 
-			// Do copy into the VideoResource
-			InOutResource->CopyFrom(MapSurface, MapPitch);
+			FAVResult const CopyResult = CopyFrame(ResourceDescriptor, MapSurface, MapPitch);
 
+			// Unmap even when the copy failed. Only ulNumOutputSurfaces frames can be mapped at once, so a frame left mapped
+			// makes every later map fail with CUDA_ERROR_MAP_FAILED.
 			// TODO (aidan.possemiers) this is messy as we may unmap the texture before the copy is done
 			// from what I can see there is no way to easily unmap this one the copy is done
 			Result = FAPI::Get<FNVDEC>().cuvidUnmapVideoFrame(Decoder, MapSurface);
 			if (Result != CUDA_SUCCESS)
 			{
 				return FAVResult(EAVResult::ErrorUnmapping, TEXT("Failed to unmap decoded frame"), TEXT("NVDEC"), Result);
-			}	
+			}
 
-			return EAVResult::Success;
+			return CopyResult;
 		}
 
 		return EAVResult::PendingInput;
@@ -359,7 +333,7 @@ FAVResult FVideoDecoderNVDEC::ReceiveFrame(TResolvableVideoResource<FVideoResour
 	return FAVResult(EAVResult::ErrorInvalidState, TEXT("Decoder not open"), TEXT("NVDEC"));
 }
 
-int FVideoDecoderNVDEC::HandleVideoSequence(CUVIDEOFORMAT *VideoFormat)
+int FDecoderNVDEC::HandleVideoSequence(CUVIDEOFORMAT *VideoFormat)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
@@ -447,7 +421,7 @@ int FVideoDecoderNVDEC::HandleVideoSequence(CUVIDEOFORMAT *VideoFormat)
 	return NumDecodeSurfaces;
 }
 
-int FVideoDecoderNVDEC::HandlePictureDecode(CUVIDPICPARAMS *PicParams)
+int FDecoderNVDEC::HandlePictureDecode(CUVIDPICPARAMS *PicParams)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 
@@ -460,7 +434,7 @@ int FVideoDecoderNVDEC::HandlePictureDecode(CUVIDPICPARAMS *PicParams)
 	return 1;
 }
 
-int FVideoDecoderNVDEC::HandlePictureDisplay(CUVIDPARSERDISPINFO *DispInfo)
+int FDecoderNVDEC::HandlePictureDisplay(CUVIDPARSERDISPINFO *DispInfo)
 {
 	LLM_SCOPE_BYTAG(DecoderNVDEC);
 	
@@ -471,8 +445,84 @@ int FVideoDecoderNVDEC::HandlePictureDisplay(CUVIDPARSERDISPINFO *DispInfo)
 	VideoProcessingParameters.unpaired_field = DispInfo->repeat_first_field < 0;
 	VideoProcessingParameters.output_stream = 0;
 
-	Frames.Enqueue({ DispInfo->picture_index, AppliedConfig.ulTargetWidth, AppliedConfig.ulTargetHeight, GetAppliedConfig().OutputFormat, VideoProcessingParameters });
+	Frames.Enqueue({ DispInfo->picture_index, GetAppliedConfig().ulTargetWidth, GetAppliedConfig().ulTargetHeight, GetAppliedConfig().OutputFormat, VideoProcessingParameters });
 	++FramesCount;
 
 	return 0;
+}
+
+FVideoDecoderNVDEC::~FVideoDecoderNVDEC()
+{
+	LLM_SCOPE_BYTAG(DecoderNVDEC);
+
+	Close();
+}
+
+bool FVideoDecoderNVDEC::IsOpen() const
+{
+	return bIsOpen;
+}
+
+FAVResult FVideoDecoderNVDEC::Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
+{
+	LLM_SCOPE_BYTAG(DecoderNVDEC);
+
+	Close();
+
+	TVideoDecoder::Open(NewDevice, NewInstance);
+
+	return OpenParser(GetPendingConfig().CodecType);
+}
+
+void FVideoDecoderNVDEC::Close()
+{
+	CloseDecoder();
+}
+
+FAVResult FVideoDecoderNVDEC::ApplyConfig()
+{
+	if (!IsOpen())
+	{
+		return FAVResult(EAVResult::ErrorInvalidState, TEXT("Decoder not open"), TEXT("NVDEC"));
+	}
+
+	FAVResult const Result = ApplyDecoderConfig(GetPendingConfig());
+	if (Result.IsNotSuccess())
+	{
+		return Result;
+	}
+
+	return TVideoDecoder::ApplyConfig();
+}
+
+FAVResult FVideoDecoderNVDEC::SendPacket(FVideoPacket const& Packet)
+{
+	return ParsePacket(Packet);
+}
+
+FAVResult FVideoDecoderNVDEC::ReceiveFrame(TResolvableVideoResource<FVideoResourceCUDA>& InOutResource)
+{
+	return ReceiveMappedFrame([this, &InOutResource](FVideoDescriptor const& Descriptor, CUdeviceptr Surface, uint32 Pitch) {
+		if (!InOutResource.Resolve(GetDevice(), Descriptor))
+		{
+			return FAVResult(EAVResult::ErrorResolving, TEXT("Failed to resolve frame resource"), TEXT("NVDEC"));
+		}
+
+		return InOutResource->CopyFrom(Surface, Pitch);
+	});
+}
+
+TSharedPtr<FAVDevice> const& FVideoDecoderNVDEC::GetDevice() const
+{
+	return TVideoDecoder::GetDevice();
+}
+
+FVideoDecoderConfigNVDEC const& FVideoDecoderNVDEC::GetAppliedConfig() const
+{
+	return TVideoDecoder::GetAppliedConfig();
+}
+
+FVideoDecoderConfigNVDEC& FVideoDecoderNVDEC::EditPendingConfig() const
+{
+	return TVideoDecoder::EditPendingConfig();
 }

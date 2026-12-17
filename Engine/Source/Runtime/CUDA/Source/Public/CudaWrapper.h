@@ -5,6 +5,7 @@
 #ifndef _CUDA_WRAPPER_H
 #define _CUDA_WRAPPER_H
 
+#include "HAL/Platform.h"
 #include "cuda.h"
 
 #ifdef __cplusplus
@@ -658,6 +659,12 @@ typedef CUresult (CUDAAPI *PFNCUGRAPHICSUNMAPRESOURCES) (unsigned int count, CUg
 typedef CUresult (CUDAAPI *PFNCUGETEXPORTTABLE) (const void **ppExportTable, const CUuuid *pExportTableId);
 typedef CUresult (CUDAAPI *PFNCUFUNCGETMODULE) (CUmodule *hmod, CUfunction hfunc);
 
+// Not generated: cudaD3D11.h declares this, not cuda.h.
+#if PLATFORM_WINDOWS
+struct ID3D11Resource;
+typedef CUresult (CUDAAPI *PFNCUGRAPHICSD3D11REGISTERRESOURCE) (CUgraphicsResource *pCudaResource, struct ID3D11Resource *pD3DResource, unsigned int Flags);
+#endif
+
 // Function pointer list for CUDA Driver API functions
 struct CUDA_DRIVER_API_FUNCTION_LIST
 {
@@ -989,6 +996,9 @@ struct CUDA_DRIVER_API_FUNCTION_LIST
 	PFNCUGRAPHICSUNMAPRESOURCES cuGraphicsUnmapResources;
 	PFNCUGETEXPORTTABLE cuGetExportTable;
 	PFNCUFUNCGETMODULE cuFuncGetModule;
+#if PLATFORM_WINDOWS
+	PFNCUGRAPHICSD3D11REGISTERRESOURCE cuGraphicsD3D11RegisterResource;
+#endif
 };
 
 // Attempts to load the shared library for the CUDA Driver API
