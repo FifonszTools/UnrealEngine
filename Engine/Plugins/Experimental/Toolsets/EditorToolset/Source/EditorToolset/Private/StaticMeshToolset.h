@@ -51,7 +51,7 @@ struct FStaticMeshImportOptions
 	/**
 	 * Uniform scale applied to the geometry as it is imported, so a file exported in the wrong
 	 * units is corrected by the one import build rather than by a second build afterwards. Must be
-	 * greater than zero.
+	 * positive, and not too small.
 	 */
 	UPROPERTY(meta = (PythonReadWrite))
 	TOptional<float> ImportUniformScale;

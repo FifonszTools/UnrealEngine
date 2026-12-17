@@ -378,10 +378,10 @@ void FStaticMeshToolsetSpec::Define()
 				});
 		});
 
-		It(TEXT("rejects an ImportUniformScale that is not above zero"), [this]()
+		It(TEXT("rejects an ImportUniformScale that is zero, negative or too small for the import to honor"), [this]()
 		{
 			const FString Path = WriteObjFile();
-			for (const float BadScale : {0.0f, -1.0f})
+			for (const float BadScale : {0.0f, -1.0f, UE_SMALL_NUMBER / 10.0f})
 			{
 				FStaticMeshImportOptions BadOptions = FStaticMeshAssetSandbox::BaseOptions();
 				BadOptions.ImportUniformScale = BadScale;
@@ -1230,6 +1230,22 @@ void FStaticMeshToolsetSpec::Define()
 				TestEqual(TEXT("High value"), *HighValue, 0);
 			}
 			TestNull(TEXT("Medium absent"), Result.Find(EPerQualityLevels::Medium));
+		});
+
+		It(TEXT("tells listeners the mesh changed after each edit, so warnings refresh without a restart"), [this]()
+		{
+			UStaticMesh* Mesh = Sandbox->CreateMeshCopy();
+			if (!TestNotNull(TEXT("Mesh copy created"), Mesh))
+			{
+				return;
+			}
+			int32 Broadcasts = 0;
+			const FDelegateHandle Handle = Mesh->GetOnMeshChanged().AddLambda([&Broadcasts]() { ++Broadcasts; });
+			UStaticMeshToolset::SetQualityLevelMinLod(Mesh, {{EPerQualityLevels::Low, 2}});
+			TestEqual(TEXT("SetQualityLevelMinLod broadcast"), Broadcasts, 1);
+			UStaticMeshToolset::SetQualityLevelMinLodDefault(Mesh, 1);
+			TestEqual(TEXT("SetQualityLevelMinLodDefault broadcast"), Broadcasts, 2);
+			Mesh->GetOnMeshChanged().Remove(Handle);
 		});
 
 		It(TEXT("leaves the fallback Min LOD unchanged"), [this]()

@@ -357,9 +357,9 @@ void FSkeletalMeshToolsetSpec::Define()
 				});
 		});
 
-		It(TEXT("rejects an ImportUniformScale that is not above zero"), [this]()
+		It(TEXT("rejects an ImportUniformScale that is zero, negative or too small for the import to honor"), [this]()
 		{
-			for (const float BadScale : {0.0f, -1.0f})
+			for (const float BadScale : {0.0f, -1.0f, UE_SMALL_NUMBER / 10.0f})
 			{
 				FSkeletalMeshImportOptions BadOptions = BaseOptions();
 				BadOptions.ImportUniformScale = BadScale;

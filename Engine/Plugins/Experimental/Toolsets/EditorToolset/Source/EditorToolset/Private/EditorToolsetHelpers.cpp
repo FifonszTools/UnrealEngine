@@ -497,6 +497,17 @@ namespace UE::EditorToolset
 		return NewComponent;
 	}
 
+	FString GetImportUniformScaleError(const TOptional<float>& Scale)
+	{
+		// The floor is the one UInterchangeGenericAssetsPipeline applies to ImportOffsetUniformScale.
+		if (Scale.IsSet() && (!FMath::IsFinite(Scale.GetValue()) || Scale.GetValue() < UE_SMALL_NUMBER))
+		{
+			return FString::Printf(
+				TEXT("ImportUniformScale must be a finite number of at least %g, not %g."), UE_SMALL_NUMBER, Scale.GetValue());
+		}
+		return FString();
+	}
+
 	UAsyncImportResult* ImportMeshFile(
 		const FString& FolderPath, const FString& AssetName, const FString& SourceFile,
 		TOptional<bool> bImportMaterials, TOptional<bool> bImportTextures, bool bReplaceExisting, bool bSave, UClass* MeshClass,

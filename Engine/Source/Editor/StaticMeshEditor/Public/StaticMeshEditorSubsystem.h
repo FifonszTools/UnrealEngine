@@ -229,6 +229,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Static Mesh Utilities")
 	STATICMESHEDITOR_API void SetNaniteSettings(UStaticMesh* StaticMesh, FMeshNaniteSettings NaniteSettings, bool bApplyChanges=true);
 
+	/**
+	 * Sets the lowest LOD a mesh may use at each quality level.
+	 *
+	 * This does not record an undo step, so that a caller dragging a value does not record one per tick. To make the
+	 * edit undoable, wrap the call in a transaction.
+	 *
+	 * @param StaticMesh	Mesh to update.
+	 * @param MinLod		The new default and per-quality-level values. They are not checked here.
+	 */
+	STATICMESHEDITOR_API void SetQualityLevelMinLod(UStaticMesh* StaticMesh, FPerQualityLevelInt MinLod);
+
 
 	
 public:

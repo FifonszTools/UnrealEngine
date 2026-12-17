@@ -14,6 +14,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Materials/MaterialInterface.h"
 #include "Rendering/NaniteResources.h"
+#include "ScopedTransaction.h"
 #include "StaticMeshEditorSubsystem.h"
 #include "StaticMeshEditorSubsystemHelpers.h"
 #include "ToolsetRegistry/AssetHelpers.h"
@@ -22,6 +23,17 @@ namespace
 {
 	// Sentinel accepted by SetQualityLevelMinLod to clear a quality level's override.
 	constexpr int32 GClearQualityLevelMinLod = -1;
+
+	// Writes Mesh's quality level Min LODs as one undo step, with the notifications the Static Mesh Editor sends.
+	void ApplyQualityLevelMinLod(UStaticMeshEditorSubsystem& Smes, UStaticMesh* Mesh,
+		const TMap<EPerQualityLevels, int32>& Overrides, int32 Default)
+	{
+		FPerQualityLevelInt MinLod = Mesh->GetQualityLevelMinLOD();
+		MinLod.PerQuality = QualityLevelProperty::ConvertQualityLevelData(Overrides);
+		MinLod.Default = Default;
+		const FScopedTransaction Transaction(NSLOCTEXT("StaticMeshToolset", "SetQualityLevelMinLod", "Set Static Mesh Quality Level Min LOD"));
+		Smes.SetQualityLevelMinLod(Mesh, MoveTemp(MinLod));
+	}
 }
 
 UAsyncImportResult* UStaticMeshToolset::ImportFile(
@@ -30,11 +42,10 @@ UAsyncImportResult* UStaticMeshToolset::ImportFile(
 {
 	using namespace UE::AsyncFunctionResult;
 
-	if (Options.ImportUniformScale.IsSet()
-		&& (!FMath::IsFinite(Options.ImportUniformScale.GetValue()) || Options.ImportUniformScale.GetValue() <= 0.0f))
+	const FString ScaleError = UE::EditorToolset::GetImportUniformScaleError(Options.ImportUniformScale);
+	if (!ScaleError.IsEmpty())
 	{
-		return MakeErrorResult<UAsyncImportResult>(FString::Printf(
-			TEXT("ImportUniformScale must be a finite number greater than zero, not %g."), Options.ImportUniformScale.GetValue()));
+		return MakeErrorResult<UAsyncImportResult>(ScaleError);
 	}
 
 	return UE::EditorToolset::ImportMeshFile(FolderPath, AssetName, SourceFile, Options.bImportMaterials, Options.bImportTextures,
@@ -452,8 +463,10 @@ void UStaticMeshToolset::SetQualityLevelMinLod(UStaticMesh* Mesh, const TMap<EPe
 	{
 		return;
 	}
-	Mesh->Modify();
-	Mesh->SetMinLODForQualityLevels(Current, Default);
+	if (UStaticMeshEditorSubsystem* Smes = GetSmes())
+	{
+		ApplyQualityLevelMinLod(*Smes, Mesh, Current, Default);
+	}
 }
 
 void UStaticMeshToolset::SetQualityLevelMinLodDefault(UStaticMesh* Mesh, int32 Default)
@@ -474,8 +487,10 @@ void UStaticMeshToolset::SetQualityLevelMinLodDefault(UStaticMesh* Mesh, int32 D
 	{
 		return;
 	}
-	Mesh->Modify();
-	Mesh->SetMinLODForQualityLevels(Overrides, Default);
+	if (UStaticMeshEditorSubsystem* Smes = GetSmes())
+	{
+		ApplyQualityLevelMinLod(*Smes, Mesh, Overrides, Default);
+	}
 }
 
 bool UStaticMeshToolset::IsNaniteMesh(UStaticMesh* Mesh)

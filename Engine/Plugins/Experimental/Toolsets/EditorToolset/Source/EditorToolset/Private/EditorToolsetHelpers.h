@@ -90,6 +90,15 @@ namespace UE::EditorToolset
 		const FSubobjectDataHandle& BaseHandle, UClass* ComponentType, const FString& Name, UBlueprint* Blueprint);
 
 	/**
+	 * Returns a message saying why Scale cannot be used as the scale of a mesh import, or an empty string if it is
+	 * unset or fine. Zero, negative and non-finite scales are refused, and so are scales too small for the import to
+	 * honor, which it would silently replace with 1.
+	 *
+	 * Check this before importing, so that a call that fails does not leave an asset behind at the wrong size.
+	 */
+	FString GetImportUniformScaleError(const TOptional<float>& Scale);
+
+	/**
 	 * Imports a mesh file through Interchange with the pipelines an editor import of it uses (the
 	 * project's default pipeline stack for its format), so the import differs from an editor
 	 * import only in the options applied here.

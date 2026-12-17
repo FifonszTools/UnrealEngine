@@ -41,11 +41,10 @@ UAsyncImportResult* USkeletalMeshToolset::ImportFile(
 {
 	using namespace UE::AsyncFunctionResult;
 
-	if (Options.ImportUniformScale.IsSet()
-		&& (!FMath::IsFinite(Options.ImportUniformScale.GetValue()) || Options.ImportUniformScale.GetValue() <= 0.0f))
+	const FString ScaleError = UE::EditorToolset::GetImportUniformScaleError(Options.ImportUniformScale);
+	if (!ScaleError.IsEmpty())
 	{
-		return MakeErrorResult<UAsyncImportResult>(FString::Printf(
-			TEXT("ImportUniformScale must be a finite number greater than zero, not %g."), Options.ImportUniformScale.GetValue()));
+		return MakeErrorResult<UAsyncImportResult>(ScaleError);
 	}
 
 	return UE::EditorToolset::ImportMeshFile(FolderPath, AssetName, SourceFile, Options.bImportMaterials, Options.bImportTextures,

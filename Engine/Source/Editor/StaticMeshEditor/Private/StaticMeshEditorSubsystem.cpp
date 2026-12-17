@@ -1331,6 +1331,22 @@ void UStaticMeshEditorSubsystem::SetNaniteSettings(UStaticMesh* StaticMesh, FMes
 	}
 }
 
+void UStaticMeshEditorSubsystem::SetQualityLevelMinLod(UStaticMesh* StaticMesh, FPerQualityLevelInt MinLod)
+{
+	if (!StaticMesh)
+	{
+		FFrame::KismetExecutionMessage(TEXT("Cannot call SetQualityLevelMinLod without a static mesh"), ELogVerbosity::Error);
+		return;
+	}
+
+	// Recreates the components' render state when it goes out of scope, once the new values are in place.
+	FStaticMeshComponentRecreateRenderStateContext ReregisterContext(StaticMesh, false);
+	// Before the write, so an open transaction records the previous values.
+	StaticMesh->Modify();
+	StaticMesh->SetQualityLevelMinLOD(MoveTemp(MinLod));
+	StaticMesh->GetOnMeshChanged().Broadcast();
+}
+
 int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMesh* StaticMesh, const EScriptCollisionShapeType ShapeType, bool bApplyChanges)
 {
 	UE::FUnattendedScriptScope UnattendedScriptGuard;

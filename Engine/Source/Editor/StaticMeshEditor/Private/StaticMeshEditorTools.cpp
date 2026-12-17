@@ -25,6 +25,7 @@
 #include "RawMesh.h"
 #include "MeshUtilities.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEditorSubsystem.h"
 #include "StaticMeshEditor.h"
 #include "StaticMeshLODGroup.h"
 #include "PropertyCustomizationHelpers.h"
@@ -4803,27 +4804,22 @@ void FLevelOfDetailSettingsLayout::OnMinQualityLevelLODChanged(int32 NewValue, F
 	UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
 	check(StaticMesh);
 
+	NewValue = FMath::Clamp<int32>(NewValue, 0, MAX_STATIC_MESH_LODS - 1);
+	FPerQualityLevelInt MinLOD = StaticMesh->GetQualityLevelMinLOD();
+	int32 QLKey = QualityLevelProperty::FNameToQualityLevel(QualityLevel);
+	if (QualityLevel == NAME_None || QLKey == INDEX_NONE)
 	{
-		FStaticMeshComponentRecreateRenderStateContext ReregisterContext(StaticMesh, false);
-		NewValue = FMath::Clamp<int32>(NewValue, 0, MAX_STATIC_MESH_LODS - 1);
-		FPerQualityLevelInt MinLOD = StaticMesh->GetQualityLevelMinLOD();
-		int32 QLKey = QualityLevelProperty::FNameToQualityLevel(QualityLevel);
-		if (QualityLevel == NAME_None || QLKey == INDEX_NONE)
-		{
-			MinLOD.Default = NewValue;
-		}
-		else
-		{
-			int32* ValuePtr = MinLOD.PerQuality.Find(QLKey);
-			if (ValuePtr != nullptr)
-			{
-				*ValuePtr = NewValue;
-			}
-		}
-		StaticMesh->SetQualityLevelMinLOD(MoveTemp(MinLOD));
-		StaticMesh->Modify();
-		StaticMesh->GetOnMeshChanged().Broadcast();
+		MinLOD.Default = NewValue;
 	}
+	else
+	{
+		int32* ValuePtr = MinLOD.PerQuality.Find(QLKey);
+		if (ValuePtr != nullptr)
+		{
+			*ValuePtr = NewValue;
+		}
+	}
+	GEditor->GetEditorSubsystem<UStaticMeshEditorSubsystem>()->SetQualityLevelMinLod(StaticMesh, MoveTemp(MinLOD));
 	StaticMeshEditor.RefreshViewport();
 }
 
