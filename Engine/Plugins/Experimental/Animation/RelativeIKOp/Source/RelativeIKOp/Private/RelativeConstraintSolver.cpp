@@ -823,7 +823,7 @@ void SolveConstraints(
 			const double AttachScale = BaseAttachScale + NodeDeltaData.AccumDeltaScale;
 			
 			const double RowDelta = ComputeFinalScaleDelta(ScaleIdx);
-			const double ScaleDeltaMax = SolveParams.AttachScaleLearningRate * AttachScale;
+			const double ScaleDeltaMax = SolveParams.AttachScaleLearningRate * AttachScale * SolveParams.DampingStepScale;
 			const double ScaleDelta = FMath::Clamp(RowDelta, -ScaleDeltaMax,ScaleDeltaMax);
 			const double ScaleLimit = SolveParams.AttachScaleMaxRange * BaseAttachScale;
 			const double ClampedScale = FMath::Clamp(AttachScale + ScaleDelta, BaseAttachScale-ScaleLimit, BaseAttachScale+ScaleLimit);
@@ -857,15 +857,13 @@ void SolveConstraints(
 			const FVector& PropVel = Velocity[NodeIdx];
 			
 			const FNodeTargetDeltaData& NodeDeltaData = SolverContext.DeltaData[NodeIdx];
-			const double DampingLimit = SolveParams.AttachDampingRange * (1.0 + NodeDeltaData.AccumDeltaPos.Length());
+			const double DampingLimit = SolveParams.AttachDampingRange * (1.0 + NodeDeltaData.AccumDeltaPos.Length()) * SolveParams.DampingStepScale;
 			for (int32 Dim = 0; Dim < 3; ++Dim)
 			{
 				const int32 AttachIdx = Dim*NumTargets + TargetIdx;
-				// Attempt to make old range constant work with frame-rate agnostic velocity
-				// const double VRef = 30.0f;
-				// TODO: Think about better fps-agnostic params
 				const double RowDelta = ComputeFinalRowDelta(AttachIdx);
-				const double DampedDeltaMax = SolveParams.AttachDampingMotionRate * (0.01+FMath::Abs(PropVel[Dim]));
+				// PropVel is the source bone's displacement this frame (already frame-length scaled); the 0.01 floor is per 30 fps frame
+				const double DampedDeltaMax = SolveParams.AttachDampingMotionRate * (0.01 * SolveParams.DampingStepScale + FMath::Abs(PropVel[Dim]));
 				const double DampedDelta = FMath::Clamp(RowDelta, -DampedDeltaMax, DampedDeltaMax);
 				const double TotalDampedDelta = FMath::Clamp(DampedDelta, -DampingLimit, DampingLimit);
 				
@@ -1142,13 +1140,33 @@ void ApplyConstraintDeltas(
 	}
 }
 
+// Frame rate the per-frame gains and step sizes are tuned at
+static constexpr double ReferenceFPS = 30.0;
+
+double TimeStepGain(const double RefFPSGain, const double DeltaTime)
+{
+	return 1.0 - FMath::Pow(1.0 - FMath::Clamp(RefFPSGain, 0.0, 1.0), FMath::Max(DeltaTime, 0.0) * ReferenceFPS);
+}
+
+double TimeStepScale(const double DeltaTime)
+{
+	return DeltaTime * ReferenceFPS;
+}
+
+double DampedPushOutGain(const double PropDampingWithPushOut, const double DeltaTime)
+{
+	// IntersectDelta is only 0.25 added into damping posit for smoothness
+	return (PropDampingWithPushOut > 0.0) ? TimeStepGain(0.25 * PropDampingWithPushOut, DeltaTime) : 0.0;
+}
+
 void UpdateConstraintNodeDeltas(
 	FRelativeConstraintsContext& SolverContext,
 	const TArray<FRelativeConstraintSolveResult>& SolveDeltas,
 	const TArray<FVector>& IntersectDeltas,
 	const TArray<FNodeFloorResult>& NodeFloorResults,
 	const double InvSourceScale,
-	const double SolveWithPushOutDamping)
+	const double SolveWithPushOutDamping,
+	const double DeltaTime)
 {
 	TArray<FNodeTargetDeltaData>& OutDeltaData = SolverContext.DeltaData;
 	
@@ -1194,6 +1212,8 @@ void UpdateConstraintNodeDeltas(
 		OutDeltaData[NodeIdx].AnchorLocation = FMath::Lerp(TargetBoneLoc, AnchorExrapPos, Alpha);
 	}
 	
+	const double PushOutGain = DampedPushOutGain(SolveWithPushOutDamping, DeltaTime);
+	
 	// Update target accumulators/intersect delta
 	for (int32 TargetIdx = 0; TargetIdx < NumTargets; ++TargetIdx)
 	{
@@ -1212,8 +1232,7 @@ void UpdateConstraintNodeDeltas(
 			const FVector AccumWeight = (NodeFrameData[TargetNodeIdx].bIsDamped) ? FVector::OneVector : BlendWeight;
 			if (SolveWithPushOutDamping>0.0 && NodeFrameData[TargetNodeIdx].bIsDamped)
 			{
-				// IntersectDelta is only 0.25 added into damping posit for smoothness
-				OutDeltaData[TargetNodeIdx].AccumDeltaPos += AccumWeight * (PosDelta+0.25*SolveWithPushOutDamping*OutDeltaData[TargetNodeIdx].PrevIntersectDelta);
+				OutDeltaData[TargetNodeIdx].AccumDeltaPos += AccumWeight * (PosDelta + PushOutGain * OutDeltaData[TargetNodeIdx].PrevIntersectDelta);
 			}
 			else
 			{

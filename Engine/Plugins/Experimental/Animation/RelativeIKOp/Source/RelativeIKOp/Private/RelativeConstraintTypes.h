@@ -122,7 +122,7 @@ struct FRelativeConstraintSolverParams
 	double AttachRegularization = 0.001;
 	
 	// Attach scale solve parameters:
-	// Per-frame scale change limit ratio (LearningRate * Scale) 
+	// Per-frame scale change limit ratio (LearningRate * Scale), per 30 fps frame (scaled by DampingStepScale)
 	double AttachScaleLearningRate = 0.001;
 	// Max (total) distance +/- from base pin-bone scale factor [BaseAttachScale - BaseAttachScale * AttachScaleMaxRange, BaseAttachScale + BaseAttachScale * AttachScaleMaxRange]
 	double AttachScaleMaxRange = 0.25;
@@ -134,6 +134,8 @@ struct FRelativeConstraintSolverParams
 	double AttachDampingMotionRate = 0.1;
 	// Per-frame attach bone base+adaptive limit from accumulated delta: DampingRange * (1 + AccumDelta)
 	double AttachDampingRange = 0.25;
+	// The per-frame limits above are tuned at 30 fps: scale for this frame's length (DeltaTime * 30) so they limit motion per second
+	double DampingStepScale = 1.0;
 };
 
 // Solver/Constraint builder context (ref graph/frame data needed for most computations)
@@ -309,6 +311,8 @@ struct FNodeTargetDeltaData
 	// TODO: It would be more convenient if we returned/used deltas for intersect pushout
 	// Intersect delta use for intersection push smoothing/dead-blending
 	FVector PrevIntersectDelta = FVector::ZeroVector;
+	// Push-out carried by non-prop bodies glued to a damped prop (PropDampingWithPushOut); added to the target before the solve
+	FVector PushOutGoalOffset = FVector::ZeroVector;
 
 	// Integrated delta over position (for maintaining global deltas and damping)
 	FVector AccumDeltaPos = FVector::ZeroVector;

@@ -298,7 +298,7 @@ struct FIKRetargetRelativeIKOpSettings : public FIKRetargetOpSettingsBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intersection", meta=(ClampMin = "0", ClampMax = "1"))
 	float BodyFloorIntersectOffsetBlend = 1;
 	
-	// Exponential dead-blend smoothing against prediction
+	// Exponential dead-blend smoothing against prediction (share blended per 30 fps frame)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intersection", meta=(ClampMin = "0.05", ClampMax = "1"))
 	double IntersectBlendRate = 0.25;
 	
@@ -530,7 +530,7 @@ private:
 	void UpdateNodeChainInfo(const FPoseOverlay& TargetPose, int32 NodeIdx, FName TargetBoneName);
 
 	// Apply single/multibody pushout (pose overlay in/out)
-	void IntersectPushOut(const FRelativeBodyGraphData& GraphData, const TArray<FNodeFloorResult>& FloorResults, FPoseOverlay& OutPoseOverlay,FIKRetargetProcessor& Processor, const TArray<FTransform>& InSourceGlobalPose);
+	void IntersectPushOut(const FRelativeBodyGraphData& GraphData, const TArray<FNodeFloorResult>& FloorResults, FPoseOverlay& OutPoseOverlay,FIKRetargetProcessor& Processor, const TArray<FTransform>& InSourceGlobalPose, double DeltaTime);
 
 	// Post-solve: rotate chains about their root->end axis to push pole bodies out of the intersect bodies
 	void PoleVectorPushOut(const FIKRetargetProcessor& Processor, TArray<FTransform>& OutTargetGlobalPose);

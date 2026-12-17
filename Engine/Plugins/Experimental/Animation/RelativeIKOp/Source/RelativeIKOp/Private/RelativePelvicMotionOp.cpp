@@ -338,11 +338,14 @@ void FIKRetargetRelativePelvicMotionOp::Run(
 			
 			const FVector BoneLoc = InSourceGlobalPose[SourceBoneIdx].GetLocation();
 			const FVector BoneDelta = BoneLoc - NodeDeltaData[NodeIdx].PrevSourceLocation;
-			Velocity[NodeIdx] = (!FMath::IsNearlyZero(InDeltaTime*Settings.DistanceThreshold)) ? 10*BoneDelta/(InDeltaTime*Settings.DistanceThreshold) : FVector::ZeroVector;
+			// Per-frame displacement relative to DistanceThreshold (x30 keeps the 30 fps magnitude), compared against the per-frame step
+			// limits scaled by DampingStepScale
+			Velocity[NodeIdx] = (!FMath::IsNearlyZero(Settings.DistanceThreshold)) ? 10*30*BoneDelta/Settings.DistanceThreshold : FVector::ZeroVector;
 			// Velocity[NodeIdx] = BoneDelta;
 		}
 		
 		// Pull solver params from op settings
+		const double DampStepScale = TimeStepScale(InDeltaTime);
 		FRelativeConstraintSolverParams SolverParams{
 			Settings.ContributionSumWeight,
 			Settings.MultiBoneRegularization,
@@ -352,6 +355,7 @@ void FIKRetargetRelativePelvicMotionOp::Run(
 			0.0,
 			Settings.PelvisDampingLearningRate,
 			Settings.PelvisDampingRange,
+			DampStepScale,
 		};
 		
 		// Apply prop damping if enabled and have already done initial solve (otherwise do normal solve)
@@ -381,7 +385,7 @@ void FIKRetargetRelativePelvicMotionOp::Run(
 		}
 		
 		// Update delta accumulators for next frame
-		UpdateConstraintNodeDeltas(SolverContext, SolveDeltas, {}, FloorResults, 1.0, true);
+		UpdateConstraintNodeDeltas(SolverContext, SolveDeltas, {}, FloorResults, 1.0, 1.0, InDeltaTime);
 	}
 
 #if WITH_EDITOR
@@ -1031,6 +1035,7 @@ void FIKRetargetRelativePelvicMotionOp::SetupNodeDeltaData(const FRelativeBodyGr
 			NodeDeltaData[NodeIdx].AnchorLocation = FVector::ZeroVector;
 			// NOTE: unused but should still probably initialize
 			NodeDeltaData[NodeIdx].AccumDeltaPos = FVector::ZeroVector;
+			NodeDeltaData[NodeIdx].PushOutGoalOffset = FVector::ZeroVector;
 			NodeDeltaData[NodeIdx].AccumDeltaScale = 0.0;
 		}
 		

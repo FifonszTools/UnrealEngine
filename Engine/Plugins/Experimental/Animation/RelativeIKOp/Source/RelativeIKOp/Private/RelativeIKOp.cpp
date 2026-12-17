@@ -260,6 +260,7 @@ void FIKRetargetRelativeIKOp::Run(
 	for (int32 NodeIdx=0; NodeIdx < NodeFrameData.Num(); ++NodeIdx)
 	{
 		NodeDeltaData[NodeIdx].AccumDeltaPos = SourceRootDelta.RotateVector(NodeDeltaData[NodeIdx].AccumDeltaPos);
+		NodeDeltaData[NodeIdx].PushOutGoalOffset = SourceRootDelta.RotateVector(NodeDeltaData[NodeIdx].PushOutGoalOffset);
 		NodeDeltaData[NodeIdx].PrevIntersectDelta = SourceRootDelta.RotateVector(NodeDeltaData[NodeIdx].PrevIntersectDelta);
 	}
 	
@@ -274,6 +275,19 @@ void FIKRetargetRelativeIKOp::Run(
 
 	// Setup pinned prop bones in target using pin bone settings
 	PreupdatePins(TargetPoseOverlay, InProcessor, InSourceGlobalPose, SourceRootRefDelta);
+	
+	// Push-out carried by bodies glued to damped props (see IntersectPushOut)
+	if (!Settings.bDryRun)
+	{
+		for (int32 TargetIdx = 0; TargetIdx < NodeTargetContainer.NumTargets(); ++TargetIdx)
+		{
+			const int32 NodeIdx = NodeTargetContainer.GetNodeIndex(TargetIdx);
+			if (!NodeDeltaData[NodeIdx].PushOutGoalOffset.IsZero())
+			{
+				TargetPoseOverlay.OverlayTransform(NodeFrameData[NodeIdx].TargetSkelIndex).AddToTranslation(NodeDeltaData[NodeIdx].PushOutGoalOffset);
+			}
+		}
+	}
 	
 	// TODO: Potentially enable/re-write this to solve from prev goal positions
 	// PreupdateTargetOverlayTransforms(TargetPoseOverlay, IKGoals);
@@ -370,6 +384,7 @@ void FIKRetargetRelativeIKOp::Run(
 	}
 	
 	// Pull solver params from op settings
+	const double DampStepScale = TimeStepScale(InDeltaTime);
 	FRelativeConstraintSolverParams SolverParams{
 		Settings.ContributionSumWeight,
 		Settings.MultiBoneRegularization,
@@ -379,6 +394,7 @@ void FIKRetargetRelativeIKOp::Run(
 		Settings.PropScalarDamping,
 		Settings.PropDampingLearningRate,
 		Settings.PropDampingRange,
+		DampStepScale,
 	};
 	
 	// Update bone goals to relative IK positions
@@ -408,6 +424,7 @@ void FIKRetargetRelativeIKOp::Run(
 	ApplyConstraintDeltas(SolverContext, SolveDeltas, TargetLocs);
 	
 	TArray<FVector> IntersectDeltas;
+	bool bRanIntersectPushOut = false;
 	if (Settings.bEnableIntersectPushOut)
 	{
 		// Setup dead-blend for the intersection
@@ -425,13 +442,14 @@ void FIKRetargetRelativeIKOp::Run(
 		if (!FMath::IsNearlyZero(Settings.IntersectOffsetScale))
 		{
 			// Apply pushout (stores in pose overlay)
-			IntersectPushOut(GraphData, FloorResults, TargetPoseOverlay, InProcessor, InSourceGlobalPose);
+			IntersectPushOut(GraphData, FloorResults, TargetPoseOverlay, InProcessor, InSourceGlobalPose, InDeltaTime);
+			bRanIntersectPushOut = true;
 		}
 		
 		if (!Settings.bDryRun || !Settings.bDebugDraw)
 		{
-			const double RefRate = 30.0;
-			const double BlendAlpha = FMath::Clamp(InDeltaTime * RefRate * Settings.IntersectBlendRate, 0.0, 1.0);
+			// IntersectBlendRate is the share blended per 30 fps frame
+			const double BlendAlpha = TimeStepGain(Settings.IntersectBlendRate, InDeltaTime);
 			// Set up intersect deltas and dead-blend
 			IntersectDeltas.Reset(NodeTargetContainer.NumTargets());
 			for (int32 TargetIdx=0; TargetIdx < NodeTargetContainer.NumTargets(); ++TargetIdx)
@@ -453,6 +471,16 @@ void FIKRetargetRelativeIKOp::Run(
 			
 				IntersectDeltas.Add(BlendTarget - SolvePos);
 			}
+		}
+	}
+	
+	// IntersectPushOut updates the carried push-out; without push-out it decays
+	if (!bRanIntersectPushOut)
+	{
+		const double PushOutDecay = 1.0 - TimeStepGain(Settings.IntersectBlendRate, InDeltaTime);
+		for (FNodeTargetDeltaData& DeltaData : NodeDeltaData)
+		{
+			DeltaData.PushOutGoalOffset *= PushOutDecay;
 		}
 	}
 	
@@ -478,7 +506,7 @@ void FIKRetargetRelativeIKOp::Run(
 		// Update delta accumulators for next frame
 		// TODO: Handle invsourcescell better since it's used in so many places now
 		const double InvSourceScale = (Settings.bIgnoreSourceScale) ? 1.0 / SourceScale : 1.0;
-		UpdateConstraintNodeDeltas(SolverContext, SolveDeltas, IntersectDeltas, FloorResults, InvSourceScale, Settings.PropDampingWithPushOut);
+		UpdateConstraintNodeDeltas(SolverContext, SolveDeltas, IntersectDeltas, FloorResults, InvSourceScale, Settings.PropDampingWithPushOut, InDeltaTime);
 		
 		// Mark damping initialized after first solve/apply
 		if (Settings.bSolveWithPropDamping && !bPropDampingInitialized)
@@ -1543,6 +1571,7 @@ void FIKRetargetRelativeIKOp::SetupNodeDeltaData(const FRelativeBodyGraphData& G
 			NodeDeltaData[NodeIdx].PrevIntersectDelta = FVector::ZeroVector;
 
 			NodeDeltaData[NodeIdx].AccumDeltaPos = FVector::ZeroVector;
+			NodeDeltaData[NodeIdx].PushOutGoalOffset = FVector::ZeroVector;
 			NodeDeltaData[NodeIdx].AccumDeltaScale = 0.0;
 		}
 		
@@ -1672,7 +1701,7 @@ void FIKRetargetRelativeIKOp::UpdateNodeChainInfo(const FPoseOverlay& OutPoseOve
 }
 
 // Apply single/multibody pushout (pose overlay in/out)
-void FIKRetargetRelativeIKOp::IntersectPushOut(const FRelativeBodyGraphData& GraphData, const TArray<FNodeFloorResult>& FloorResults, FPoseOverlay& OutPoseOverlay,FIKRetargetProcessor& Processor, const TArray<FTransform>& InSourceGlobalPose)
+void FIKRetargetRelativeIKOp::IntersectPushOut(const FRelativeBodyGraphData& GraphData, const TArray<FNodeFloorResult>& FloorResults, FPoseOverlay& OutPoseOverlay,FIKRetargetProcessor& Processor, const TArray<FTransform>& InSourceGlobalPose, const double DeltaTime)
 {
 	const FRetargetSkeleton& TargetSkel = Processor.GetSkeleton(ERetargetSourceOrTarget::Target);
 	const UPhysicsAsset* TargetIntersectAsset = (Settings.IntersectPhysicsAssetOverride) ? Settings.IntersectPhysicsAssetOverride : TargetPhysicsAsset;
@@ -2151,12 +2180,37 @@ void FIKRetargetRelativeIKOp::IntersectPushOut(const FRelativeBodyGraphData& Gra
 	PendingBodyFloorPushoutMag = AdjustBodyFloorDelta.Length();
 	
 	bool bSetGoals = !Settings.bDebugDraw || !Settings.bDryRun;
+	// Non-prop bodies glued to a damped prop add glue alpha times the push-out the prop's accumulator takes this frame, so they keep up
+	// with the push-out the prop stores
+	TBitArray<> GluedToDampedProp(false, NodeDeltaData.Num());
+	const bool bFollowPropPushOut = bSetGoals && Settings.PropDampingWithPushOut > 0.0;
+	const double PushOutGain = DampedPushOutGain(Settings.PropDampingWithPushOut, DeltaTime);
+	const double IntersectBlendAlpha = TimeStepGain(Settings.IntersectBlendRate, DeltaTime);
 	if (bSetGoals)
 	{
 		for (int32 GlueBodyIdx=0; GlueBodyIdx<GluedBodies.Num(); ++GlueBodyIdx)
 		{
 			const TArray<int32>& GluedTargets = GluedBodies[GlueBodyIdx];
 			const FVector& GlueDelta = GluedBodyDelta[GlueBodyIdx];
+			
+			// The prop's accumulator takes its dead-blended intersect delta (see Run): only this push-out moves the prop after the solve
+			FVector PropPushOut = FVector::ZeroVector;
+			bool bGluedToDampedProp = false;
+			if (bFollowPropPushOut)
+			{
+				for (int32 TargetIdx : GluedTargets)
+				{
+					const int32 NodeIdx = NodeTargetContainer.GetNodeIndex(TargetIdx);
+					if (NodeFrameData[NodeIdx].bIsDamped && NodeFrameData[NodeIdx].bAccumulateDelta)
+					{
+						const FVector PropUpdateDelta = FMath::Lerp(TargetBodyDeltas[TargetIdx], GlueDelta, TargetAlphas[TargetIdx]) * Settings.IntersectOffsetScale;
+						PropPushOut = PushOutGain * FMath::Lerp(NodeDeltaData[NodeIdx].PrevIntersectDelta, PropUpdateDelta, IntersectBlendAlpha);
+						bGluedToDampedProp = true;
+						break;
+					}
+				}
+			}
+			
 			for (int32 TargetIdx : GluedTargets)
 			{
 				const double GlueAlpha = TargetAlphas[TargetIdx];
@@ -2167,7 +2221,23 @@ void FIKRetargetRelativeIKOp::IntersectPushOut(const FRelativeBodyGraphData& Gra
 				int32 TargetSkelIdx = NodeFrameData[NodeIdx].TargetSkelIndex;
 				
 				OutPoseOverlay.OverlayTransform(TargetSkelIdx).AddToTranslation(UpdateDelta);
+				
+				if (bGluedToDampedProp && !NodeFrameData[NodeIdx].bAccumulateDelta)
+				{
+					NodeDeltaData[NodeIdx].PushOutGoalOffset += GlueAlpha * PropPushOut;
+					GluedToDampedProp[NodeIdx] = true;
+				}
 			}
+		}
+	}
+
+	// Reduce pushout offset every frame (for body goals)
+	const double PushOutDecay = 1.0 - TimeStepGain(Settings.IntersectBlendRate, DeltaTime);
+	for (int32 NodeIdx = 0; NodeIdx < NodeDeltaData.Num(); ++NodeIdx)
+	{
+		if (!GluedToDampedProp[NodeIdx])
+		{
+			NodeDeltaData[NodeIdx].PushOutGoalOffset *= PushOutDecay;
 		}
 	}
 }
