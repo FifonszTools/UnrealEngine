@@ -4017,6 +4017,278 @@ void USkeletalMesh::PostLoadVerifyAndFixBadTangent()
 	}
 }
 
+static void SanitizeRecoveredLODModelSections(const USkeletalMesh& SkeletalMesh, FSkeletalMeshLODModel& LODModel, const int32 LODIndex)
+{
+	const int32 SectionNum = LODModel.Sections.Num();
+	if (SectionNum == 0)
+	{
+		return;
+	}
+
+	const TArray<FSkeletalMaterial>& Materials = SkeletalMesh.GetMaterials();
+	auto ResolveEffectiveMaterialIndex = [&Materials, LODIndex](const int32 RawMaterialIndex) -> int32
+	{
+		if (LODIndex == 0 && Materials.IsValidIndex(RawMaterialIndex))
+		{
+			const FName SlotName = Materials[RawMaterialIndex].ImportedMaterialSlotName;
+			const int32 FirstMatchingIndex = Materials.IndexOfByPredicate([SlotName](const FSkeletalMaterial& Material)
+			{
+				return Material.ImportedMaterialSlotName == SlotName;
+			});
+			if (FirstMatchingIndex != INDEX_NONE)
+			{
+				return FirstMatchingIndex;
+			}
+		}
+		return RawMaterialIndex;
+	};
+
+	TArray<int32> SectionEffectiveMaterialIndices;
+	SectionEffectiveMaterialIndices.Reserve(SectionNum);
+
+	TArray<int32> SortedMaterialIndices;
+	SortedMaterialIndices.Reserve(SectionNum);
+
+	for (const FSkelMeshSection& Section : LODModel.Sections)
+	{
+		const int32 EffectiveMaterialIndex = ResolveEffectiveMaterialIndex(Section.MaterialIndex);
+		SectionEffectiveMaterialIndices.Add(EffectiveMaterialIndex);
+		if (Section.NumTriangles > 0)
+		{
+			SortedMaterialIndices.AddUnique(EffectiveMaterialIndex);
+		}
+	}
+
+	if (SortedMaterialIndices.IsEmpty())
+	{
+		return;
+	}
+	SortedMaterialIndices.Sort();
+
+	TMap<int32, int32> MaterialToNewOriginalIndex;
+	MaterialToNewOriginalIndex.Reserve(SortedMaterialIndices.Num());
+	for (int32 NewOriginalIndex = 0; NewOriginalIndex < SortedMaterialIndices.Num(); ++NewOriginalIndex)
+	{
+		MaterialToNewOriginalIndex.Add(SortedMaterialIndices[NewOriginalIndex], NewOriginalIndex);
+	}
+
+	// Only sanitize when the serialized LODModel has uninitialized/invalid OriginalDataSectionIndex or UserSectionsData
+	// entries, dangling cloth references to missing clothing assets, or multiple parent sections that collapse into the
+	// same polygon group when recovered to FMeshDescription (e.g., legacy 75-bone-chunked cloth sections promoted to
+	// parent sections by UpdateChunkedSectionInfo).
+	bool bNeedsSanitize = false;
+	for (const TPair<int32, FSkelMeshSourceSectionUserData>& Pair : LODModel.UserSectionsData)
+	{
+		if (Pair.Key < 0
+			|| (Pair.Value.ClothingData.AssetGuid.IsValid() && SkeletalMesh.GetClothingAsset(Pair.Value.ClothingData.AssetGuid) == nullptr))
+		{
+			bNeedsSanitize = true;
+			break;
+		}
+	}
+
+	if (!bNeedsSanitize)
+	{
+		TSet<int32> SeenParentNewIndices;
+		SeenParentNewIndices.Reserve(SortedMaterialIndices.Num());
+		for (int32 SectionIndex = 0; SectionIndex < SectionNum; ++SectionIndex)
+		{
+			const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+			if (Section.OriginalDataSectionIndex < 0)
+			{
+				bNeedsSanitize = true;
+				break;
+			}
+			if (Section.ChunkedParentSectionIndex != INDEX_NONE)
+			{
+				if (!LODModel.Sections.IsValidIndex(Section.ChunkedParentSectionIndex)
+					|| Section.HasClothingData())
+				{
+					bNeedsSanitize = true;
+					break;
+				}
+				continue;
+			}
+			if (!LODModel.UserSectionsData.Contains(Section.OriginalDataSectionIndex))
+			{
+				bNeedsSanitize = true;
+				break;
+			}
+			if (Section.NumTriangles > 0)
+			{
+				const int32* NewOriginalIndexPtr = MaterialToNewOriginalIndex.Find(SectionEffectiveMaterialIndices[SectionIndex]);
+				if (NewOriginalIndexPtr)
+				{
+					bool bAlreadySeen = false;
+					SeenParentNewIndices.Add(*NewOriginalIndexPtr, &bAlreadySeen);
+					if (bAlreadySeen)
+					{
+						bNeedsSanitize = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if (!bNeedsSanitize)
+	{
+		return;
+	}
+
+	const int32 NumNewSections = SortedMaterialIndices.Num();
+	TArray<int32> RepSectionIndices;
+	RepSectionIndices.Init(INDEX_NONE, NumNewSections);
+
+	// Choose the lowest-index parent section (falling back to lowest-index section) for each merged material
+	// so ChunkedParentSectionIndex < SectionIndex holds for collapsed duplicates.
+	for (int32 SectionIndex = 0; SectionIndex < SectionNum; ++SectionIndex)
+	{
+		const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+		if (Section.NumTriangles == 0)
+		{
+			continue;
+		}
+		if (const int32* NewOriginalIndexPtr = MaterialToNewOriginalIndex.Find(SectionEffectiveMaterialIndices[SectionIndex]))
+		{
+			const int32 NewOriginalIndex = *NewOriginalIndexPtr;
+			if (RepSectionIndices[NewOriginalIndex] == INDEX_NONE
+				|| (Section.ChunkedParentSectionIndex == INDEX_NONE && LODModel.Sections[RepSectionIndices[NewOriginalIndex]].ChunkedParentSectionIndex != INDEX_NONE))
+			{
+				RepSectionIndices[NewOriginalIndex] = SectionIndex;
+			}
+		}
+	}
+
+	auto HasValidClothingAsset = [&SkeletalMesh](const FClothingSectionData& ClothingData) -> bool
+	{
+		return ClothingData.AssetGuid.IsValid() && SkeletalMesh.GetClothingAsset(ClothingData.AssetGuid) != nullptr;
+	};
+
+	// Build UserSectionsData in ascending 0..NumNewSections-1 order to match BuildSkeletalMesh / SyncronizeUserSectionsDataArray.
+	TMap<int32, FSkelMeshSourceSectionUserData> NewUserSectionsData;
+	NewUserSectionsData.Reserve(NumNewSections);
+	for (int32 NewOriginalIndex = 0; NewOriginalIndex < NumNewSections; ++NewOriginalIndex)
+	{
+		const int32 RepSectionIndex = RepSectionIndices[NewOriginalIndex];
+		if (!ensure(LODModel.Sections.IsValidIndex(RepSectionIndex)))
+		{
+			continue;
+		}
+
+		FSkelMeshSection& RepSection = LODModel.Sections[RepSectionIndex];
+		FSkelMeshSourceSectionUserData& NewData = NewUserSectionsData.Add(NewOriginalIndex);
+		const FSkelMeshSourceSectionUserData* ExistingData = (RepSection.OriginalDataSectionIndex >= 0)
+			? LODModel.UserSectionsData.Find(RepSection.OriginalDataSectionIndex)
+			: nullptr;
+		if (ExistingData)
+		{
+			NewData = *ExistingData;
+		}
+		else
+		{
+			NewData.bDisabled = RepSection.bDisabled;
+			NewData.bCastShadow = RepSection.bCastShadow;
+			NewData.bVisibleInRayTracing = RepSection.bVisibleInRayTracing;
+			NewData.bRecomputeTangent = RepSection.bRecomputeTangent;
+			NewData.RecomputeTangentsVertexMaskChannel = RepSection.RecomputeTangentsVertexMaskChannel;
+			NewData.GenerateUpToLodIndex = RepSection.GenerateUpToLodIndex;
+			NewData.CorrespondClothAssetIndex = RepSection.CorrespondClothAssetIndex;
+			NewData.ClothingData = RepSection.ClothingData;
+		}
+
+		if (NewData.CorrespondClothAssetIndex < -1)
+		{
+			NewData.CorrespondClothAssetIndex = INDEX_NONE;
+		}
+
+		// Discard any dangling cloth reference whose clothing asset no longer exists on the mesh before falling back to
+		// section-level or collapsed-section cloth bindings, so stale GUIDs never mask a valid binding and
+		// UnbindClothingAndBackup / RestoreClothingFromBackup do not mutate the DDC key after the build.
+		if (!HasValidClothingAsset(NewData.ClothingData))
+		{
+			NewData.ClothingData.AssetGuid = FGuid();
+			NewData.ClothingData.AssetLodIndex = INDEX_NONE;
+			NewData.CorrespondClothAssetIndex = INDEX_NONE;
+		}
+		if (RepSection.HasClothingData() && !HasValidClothingAsset(RepSection.ClothingData))
+		{
+			RepSection.ClothMappingDataLODs.Empty();
+		}
+		if (!HasValidClothingAsset(NewData.ClothingData) && HasValidClothingAsset(RepSection.ClothingData))
+		{
+			NewData.ClothingData = RepSection.ClothingData;
+			NewData.CorrespondClothAssetIndex = (RepSection.CorrespondClothAssetIndex < -1) ? INDEX_NONE : RepSection.CorrespondClothAssetIndex;
+		}
+
+		// If the representative section has no valid cloth binding/mapping, promote the first collapsed section
+		// sharing this material that references an existing clothing asset so UnbindClothingAndBackup /
+		// RestoreClothingFromBackup preserves the binding.
+		if (!RepSection.HasClothingData() || !HasValidClothingAsset(NewData.ClothingData))
+		{
+			for (int32 SectionIndex = 0; SectionIndex < SectionNum; ++SectionIndex)
+			{
+				if (SectionIndex == RepSectionIndex)
+				{
+					continue;
+				}
+				FSkelMeshSection& CandidateSection = LODModel.Sections[SectionIndex];
+				if (CandidateSection.NumTriangles == 0 || !HasValidClothingAsset(CandidateSection.ClothingData))
+				{
+					continue;
+				}
+				const int32* CandidateNewIndexPtr = MaterialToNewOriginalIndex.Find(SectionEffectiveMaterialIndices[SectionIndex]);
+				if (!CandidateNewIndexPtr || *CandidateNewIndexPtr != NewOriginalIndex)
+				{
+					continue;
+				}
+				if (!HasValidClothingAsset(NewData.ClothingData))
+				{
+					NewData.ClothingData = CandidateSection.ClothingData;
+					NewData.CorrespondClothAssetIndex = (CandidateSection.CorrespondClothAssetIndex < -1) ? INDEX_NONE : CandidateSection.CorrespondClothAssetIndex;
+				}
+				if (!RepSection.HasClothingData() && CandidateSection.HasClothingData()
+					&& CandidateSection.ClothingData.AssetGuid == NewData.ClothingData.AssetGuid)
+				{
+					RepSection.ClothMappingDataLODs = MoveTemp(CandidateSection.ClothMappingDataLODs);
+					break;
+				}
+			}
+		}
+	}
+
+	// Representative sections become parents with 0..NumNewSections-1; collapsed duplicates and chunked children point to
+	// their representative parent with cleared cloth data so GetAllLodMeshClothingAssetBindings and
+	// AppendClothingRenderDataToDDCKey see exactly one binding per merged section.
+	for (int32 SectionIndex = 0; SectionIndex < SectionNum; ++SectionIndex)
+	{
+		FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+		const int32* NewOriginalIndexPtr = (Section.NumTriangles > 0)
+			? MaterialToNewOriginalIndex.Find(SectionEffectiveMaterialIndices[SectionIndex])
+			: nullptr;
+		const int32 NewOriginalIndex = NewOriginalIndexPtr ? *NewOriginalIndexPtr : 0;
+		const int32 RepSectionIndex = RepSectionIndices[NewOriginalIndex];
+
+		if (SectionIndex == RepSectionIndex)
+		{
+			Section.ChunkedParentSectionIndex = INDEX_NONE;
+			Section.OriginalDataSectionIndex = NewOriginalIndex;
+		}
+		else
+		{
+			Section.ChunkedParentSectionIndex = RepSectionIndex;
+			Section.OriginalDataSectionIndex = NewOriginalIndex;
+			Section.ClothMappingDataLODs.Empty();
+			Section.ClothingData.AssetGuid = FGuid();
+			Section.ClothingData.AssetLodIndex = INDEX_NONE;
+			Section.CorrespondClothAssetIndex = INDEX_NONE;
+		}
+	}
+
+	LODModel.UserSectionsData = MoveTemp(NewUserSectionsData);
+	LODModel.SyncronizeUserSectionsDataArray(/*bResetNonUsedSection=*/ false);
+}
+
 void USkeletalMesh::PostLoadRecoverConvertLODModelsToMeshDescription()
 {
 	// Make sure we have enough space in the FMeshDescription storage for all the recovered LOD models.
@@ -4035,12 +4307,12 @@ void USkeletalMesh::PostLoadRecoverConvertLODModelsToMeshDescription()
 
 		// If the mesh was not pulled out of the reduction data, we need to reset the LOD settings
 		// so that the mesh doesn't get reduced again if it gets regenerated.
-		FSkeletalMeshLODInfo* MeshLODInfo = GetLODInfo(LODIndex); 
+		FSkeletalMeshLODInfo* MeshLODInfo = GetLODInfo(LODIndex);
 		const bool bReductionActive = IsReductionActive(LODIndex);
 		const bool bInlineReduction = (MeshLODInfo->ReductionSettings.BaseLOD == LODIndex);
 		if (!bReductionActive || bInlineReduction)
 		{
-			const FSkeletalMeshLODModel& LODModel = GetImportedModel()->LODModels[LODIndex];
+			FSkeletalMeshLODModel& LODModel = GetImportedModel()->LODModels[LODIndex];
 			FMeshDescription MeshDescription;
 			LODModel.GetMeshDescription(this, LODIndex, MeshDescription);
 			if (CreateMeshDescription(LODIndex, MoveTemp(MeshDescription)) == nullptr)
@@ -4049,6 +4321,8 @@ void USkeletalMesh::PostLoadRecoverConvertLODModelsToMeshDescription()
 				continue;
 			}
 			CommitMeshDescription(LODIndex);
+
+			SanitizeRecoveredLODModelSections(*this, LODModel, LODIndex);
 			
 			// Ensure normals aren't automatically computed when we rebuild.
 			FSkeletalMeshBuildSettings& BuildSettings = MeshLODInfo->BuildSettings;
@@ -6398,13 +6672,50 @@ namespace InternalSkeletalMeshHelper
 			}
 			const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
 			TArray<int16>& BackupSections = BackupSectionsPerLOD.FindOrAdd(LODIndex);
-			int32 SectionCount = LODModel.Sections.Num();
+			const int32 SectionCount = LODModel.Sections.Num();
 			BackupSections.Reserve(SectionCount);
+
+			bool bHasIndexedParentSection = false;
 			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 			{
-				if (LODModel.Sections[SectionIndex].ChunkedParentSectionIndex == INDEX_NONE)
+				const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+				if (Section.ChunkedParentSectionIndex == INDEX_NONE && Section.OriginalDataSectionIndex >= 0)
 				{
-					BackupSections.Add(LODInfoEntry->LODMaterialMap.IsValidIndex(SectionIndex) ? LODInfoEntry->LODMaterialMap[SectionIndex] : INDEX_NONE);
+					bHasIndexedParentSection = true;
+					break;
+				}
+			}
+
+			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
+			{
+				const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+				if (Section.ChunkedParentSectionIndex == INDEX_NONE)
+				{
+					const int16 MaterialMapValue = LODInfoEntry->LODMaterialMap.IsValidIndex(SectionIndex)
+						? static_cast<int16>(LODInfoEntry->LODMaterialMap[SectionIndex])
+						: static_cast<int16>(INDEX_NONE);
+					if (bHasIndexedParentSection)
+					{
+						if (Section.OriginalDataSectionIndex >= 0)
+						{
+							// Index BackupSections by OriginalDataSectionIndex so RestoreLodMaterialMapBackup matches
+							// each section's override even when physical parent-section order differs from OriginalDataSectionIndex.
+							if (BackupSections.Num() <= Section.OriginalDataSectionIndex)
+							{
+								const int32 OldNum = BackupSections.Num();
+								BackupSections.SetNum(Section.OriginalDataSectionIndex + 1);
+								for (int32 FillIndex = OldNum; FillIndex < BackupSections.Num(); ++FillIndex)
+								{
+									BackupSections[FillIndex] = INDEX_NONE;
+								}
+							}
+							BackupSections[Section.OriginalDataSectionIndex] = MaterialMapValue;
+						}
+					}
+					else
+					{
+						BackupSections.Add(MaterialMapValue);
+					}
 				}
 			}
 		}

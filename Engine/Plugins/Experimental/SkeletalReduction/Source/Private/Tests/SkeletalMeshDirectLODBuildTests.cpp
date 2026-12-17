@@ -3,6 +3,7 @@
 
 #include "Animation/MorphTarget.h"
 #include "BoneContainer.h"
+#include "ClothingAsset.h"
 #include "Containers/Array.h"
 #include "Containers/Set.h"
 #include "CoreTypes.h"
@@ -1575,6 +1576,273 @@ bool FSkeletalMeshMorphNormalsDegenerateTopologyTest::RunTest(const FString& Par
 		{
 			TestTrue(TEXT("Built morph target has non-empty vertex deltas"), !MorphLODModel->Vertices.IsEmpty());
 		}
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkeletalMeshPostLoadRecoverSectionSanitizationTest, "System.SkeletalMeshReduction.PostLoadRecoverSectionSanitization", SkeletalSimplifier::Tests::DirectLODBuildTestFlags)
+bool FSkeletalMeshPostLoadRecoverSectionSanitizationTest::RunTest(const FString& Parameters)
+{
+	using namespace SkeletalSimplifier::Tests;
+
+	USkeletalMesh* SourceMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP.TutorialTPP"));
+	if (!TestNotNull(TEXT("The source mesh loads"), SourceMesh))
+	{
+		return false;
+	}
+	{
+		USkinnedAsset* SourceAssets[] = { SourceMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SourceAssets);
+	}
+
+	const ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+	if (!TestNotNull(TEXT("Running target platform is available"), RunningPlatform))
+	{
+		return false;
+	}
+
+	auto ClearLOD0SourceData = [this](USkeletalMesh* Mesh) -> bool
+	{
+		const int32 NumLODs = Mesh->GetImportedModel()->LODModels.Num();
+		Mesh->SetNumSourceModels(0);
+		Mesh->SetNumSourceModels(NumLODs);
+		return TestFalse(TEXT("LOD 0 has no MeshDescription before PostLoad recovery"), Mesh->HasMeshDescription(0));
+	};
+
+	// Case 1: Legacy recovered LOD with uninitialized OriginalDataSectionIndex == INDEX_NONE and UserSectionsData = { -1 }.
+	{
+		USkeletalMesh* TestMesh = DuplicateObject<USkeletalMesh>(SourceMesh, GetTransientPackage());
+		if (!ClearLOD0SourceData(TestMesh))
+		{
+			return false;
+		}
+
+		FSkeletalMeshLODModel& LODModel = TestMesh->GetImportedModel()->LODModels[0];
+		LODModel.UserSectionsData.Empty();
+		LODModel.UserSectionsData.Add(INDEX_NONE, FSkelMeshSourceSectionUserData());
+		for (FSkelMeshSection& Section : LODModel.Sections)
+		{
+			Section.OriginalDataSectionIndex = INDEX_NONE;
+			Section.ChunkedParentSectionIndex = INDEX_NONE;
+		}
+
+		TestMesh->PostLoad();
+		USkinnedAsset* SkinnedAssets[] = { TestMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FString PreBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		{
+			FScopedSkeletalMeshPostEditChange ScopedPostEditChange(TestMesh);
+		}
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FSkeletalMeshLODModel& BuiltLODModel = TestMesh->GetImportedModel()->LODModels[0];
+		TestFalse(TEXT("Case 1: stale INDEX_NONE key removed from UserSectionsData"), BuiltLODModel.UserSectionsData.Contains(INDEX_NONE));
+		TestEqual(TEXT("Case 1: UserSectionsData count matches built sections"), BuiltLODModel.UserSectionsData.Num(), BuiltLODModel.Sections.Num());
+		for (int32 SectionIdx = 0; SectionIdx < BuiltLODModel.Sections.Num(); ++SectionIdx)
+		{
+			TestEqual(TEXT("Case 1: section OriginalDataSectionIndex is contiguous"), BuiltLODModel.Sections[SectionIdx].OriginalDataSectionIndex, SectionIdx);
+		}
+		const FString PostBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		TestEqual(TEXT("Case 1: pre-build DerivedDataKey matches post-build BuildDerivedDataKey"), PreBuildKey, PostBuildKey);
+		TestEqual(TEXT("Case 1: cached DerivedDataKey matches post-build BuildDerivedDataKey"), TestMesh->GetDerivedDataKey(), PostBuildKey);
+	}
+
+	// Case 2: Legacy 75-bone-chunked cloth sections promoted to separate parent sections on a non-trailing material,
+	// followed by another material with custom UserSectionsData (bCastShadow = false).
+	{
+		USkeletalMesh* TestMesh = DuplicateObject<USkeletalMesh>(SourceMesh, GetTransientPackage());
+		{
+			USkinnedAsset* InitAssets[] = { TestMesh };
+			FSkinnedAssetCompilingManager::Get().FinishCompilation(InitAssets);
+		}
+
+		const int32 Mat1Index = TestMesh->GetMaterials().Add(
+			FSkeletalMaterial(nullptr, true, false, FName("SanitizeTestMat1"), FName("SanitizeTestMat1")));
+		const int32 Mat2Index = TestMesh->GetMaterials().Add(
+			FSkeletalMaterial(nullptr, true, false, FName("SanitizeTestMat2"), FName("SanitizeTestMat2")));
+
+		// Build a valid 3-section LODModel (Mat 0, Mat 1, Mat 2) so SoftVertices / BaseVertexIndex / IndexBuffer are consistent.
+		FMeshDescription* SourceMD = TestMesh->GetMeshDescription(0);
+		if (!TestNotNull(TEXT("Case 2: LOD 0 has a mesh description to split"), SourceMD))
+		{
+			return false;
+		}
+		FSkeletalMeshAttributes MeshAttrs(*SourceMD);
+		TPolygonGroupAttributesRef<FName> SlotNames = MeshAttrs.GetPolygonGroupMaterialSlotNames();
+		while (SourceMD->PolygonGroups().Num() <= Mat2Index)
+		{
+			const FPolygonGroupID NewPG = SourceMD->CreatePolygonGroup();
+			const int32 PGIdx = NewPG.GetValue();
+			if (TestMesh->GetMaterials().IsValidIndex(PGIdx))
+			{
+				SlotNames[NewPG] = TestMesh->GetMaterials()[PGIdx].ImportedMaterialSlotName;
+			}
+		}
+
+		TArray<FPolygonID> AllPolygons;
+		AllPolygons.Reserve(SourceMD->Polygons().Num());
+		for (const FPolygonID PolyID : SourceMD->Polygons().GetElementIDs())
+		{
+			AllPolygons.Add(PolyID);
+		}
+		const int32 ThirdPolys = AllPolygons.Num() / 3;
+		for (int32 PolyIdx = ThirdPolys; PolyIdx < ThirdPolys * 2; ++PolyIdx)
+		{
+			SourceMD->SetPolygonPolygonGroup(AllPolygons[PolyIdx], FPolygonGroupID(Mat1Index));
+		}
+		for (int32 PolyIdx = ThirdPolys * 2; PolyIdx < AllPolygons.Num(); ++PolyIdx)
+		{
+			SourceMD->SetPolygonPolygonGroup(AllPolygons[PolyIdx], FPolygonGroupID(Mat2Index));
+		}
+		TestMesh->CommitMeshDescription(0);
+		RebuildAndWait(*TestMesh);
+
+		FSkeletalMeshLODModel& LODModel = TestMesh->GetImportedModel()->LODModels[0];
+		if (!TestEqual(TEXT("Case 2: built 3 disjoint sections before simulating legacy chunking"), LODModel.Sections.Num(), 3))
+		{
+			return false;
+		}
+
+		// Create a minimal valid clothing asset and bind it to section 0.
+		UClothingAssetCommon* ClothAsset = NewObject<UClothingAssetCommon>(TestMesh);
+		if (FStructProperty* AssetGuidProp = FindFProperty<FStructProperty>(ClothAsset->GetClass(), TEXT("AssetGuid")))
+		{
+			*AssetGuidProp->ContainerPtrToValuePtr<FGuid>(ClothAsset) = FGuid::NewGuid();
+		}
+		if (!TestTrue(TEXT("Case 2: synthetic cloth asset has valid AssetGuid"), ClothAsset->GetAssetGuid().IsValid()))
+		{
+			return false;
+		}
+		ClothAsset->UsedBoneNames.Add(TestMesh->GetRefSkeleton().GetBoneName(0));
+		ClothAsset->UsedBoneIndices.Add(0);
+		ClothAsset->ReferenceBoneIndex = 0;
+
+		FClothLODDataCommon& ClothLOD = ClothAsset->LodData.AddDefaulted_GetRef();
+		ClothLOD.PhysicalMeshData.Vertices = {
+			FVector3f(0.0f, 0.0f, 0.0f),
+			FVector3f(10.0f, 0.0f, 0.0f),
+			FVector3f(0.0f, 10.0f, 0.0f)
+		};
+		ClothLOD.PhysicalMeshData.Normals = {
+			FVector3f(0.0f, 0.0f, 1.0f),
+			FVector3f(0.0f, 0.0f, 1.0f),
+			FVector3f(0.0f, 0.0f, 1.0f)
+		};
+		ClothLOD.PhysicalMeshData.Indices = { 0, 1, 2 };
+		ClothLOD.PhysicalMeshData.MaxBoneWeights = 1;
+		ClothLOD.PhysicalMeshData.NumFixedVerts = 1;
+		ClothLOD.PhysicalMeshData.BoneData.SetNum(3);
+		for (FClothVertBoneData& BoneData : ClothLOD.PhysicalMeshData.BoneData)
+		{
+			BoneData.NumInfluences = 1;
+			BoneData.BoneIndices[0] = 0;
+			BoneData.BoneWeights[0] = 1.0f;
+		}
+		ClothLOD.PhysicalMeshData.AddWeightMap(0);
+		ClothLOD.PhysicalMeshData.FindWeightMap(0)->Values = { 0.0f, 10.0f, 10.0f };
+
+		bool bBoundCloth = false;
+		{
+			FScopedSkeletalMeshPostEditChange ScopedBind(TestMesh);
+			LODModel.Sections[2].bCastShadow = false;
+			LODModel.UserSectionsData.FindOrAdd(2).bCastShadow = false;
+			TestMesh->GetMeshClothingAssets().Add(ClothAsset);
+			bBoundCloth = ClothAsset->BindToSkeletalMesh(TestMesh, 0, 0, 0);
+			if (bBoundCloth)
+			{
+				LODModel.UserSectionsData.FindOrAdd(0).ClothingData = LODModel.Sections[0].ClothingData;
+				LODModel.UserSectionsData.FindOrAdd(0).CorrespondClothAssetIndex = LODModel.Sections[0].CorrespondClothAssetIndex;
+			}
+		}
+		if (!TestTrue(TEXT("Case 2: synthetic cloth asset binds to section 0"), bBoundCloth))
+		{
+			return false;
+		}
+		{
+			USkinnedAsset* BindAssets[] = { TestMesh };
+			FSkinnedAssetCompilingManager::Get().FinishCompilation(BindAssets);
+		}
+
+		// Simulate legacy 75-bone-chunked cloth promoted to parent sections: sections 0 and 1 both use MaterialIndex 0
+		// with cloth bound, followed by section 2 (Mat2Index) with bCastShadow = false.
+		LODModel.Sections[1].MaterialIndex = 0;
+		LODModel.Sections[1].ChunkedParentSectionIndex = INDEX_NONE;
+		LODModel.Sections[1].OriginalDataSectionIndex = 1;
+		LODModel.Sections[1].ClothingData = LODModel.Sections[0].ClothingData;
+		LODModel.Sections[1].CorrespondClothAssetIndex = LODModel.Sections[0].CorrespondClothAssetIndex;
+		LODModel.Sections[1].ClothMappingDataLODs = LODModel.Sections[0].ClothMappingDataLODs;
+
+		LODModel.UserSectionsData.FindOrAdd(0).ClothingData = LODModel.Sections[0].ClothingData;
+		LODModel.UserSectionsData.FindOrAdd(0).CorrespondClothAssetIndex = LODModel.Sections[0].CorrespondClothAssetIndex;
+		LODModel.UserSectionsData.FindOrAdd(1).ClothingData = LODModel.Sections[0].ClothingData;
+		LODModel.UserSectionsData.FindOrAdd(1).CorrespondClothAssetIndex = LODModel.Sections[0].CorrespondClothAssetIndex;
+
+		// Clear MeshDescription so PostLoad runs recovery + SanitizeRecoveredLODModelSections with ClothAsset still owned by TestMesh.
+		if (!ClearLOD0SourceData(TestMesh))
+		{
+			return false;
+		}
+
+		TestMesh->PostLoad();
+		USkinnedAsset* SkinnedAssets[] = { TestMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FString PreBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		{
+			FScopedSkeletalMeshPostEditChange ScopedPostEditChange(TestMesh);
+		}
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FSkeletalMeshLODModel& BuiltLODModel = TestMesh->GetImportedModel()->LODModels[0];
+		if (TestEqual(TEXT("Case 2: collapsed sections merged down to 2 unique materials"), BuiltLODModel.Sections.Num(), 2))
+		{
+			TestEqual(TEXT("Case 2: UserSectionsData pruned to merged section count"), BuiltLODModel.UserSectionsData.Num(), 2);
+			TestEqual(TEXT("Case 2: merged section 0 preserves cloth AssetGuid"),
+				BuiltLODModel.Sections[0].ClothingData.AssetGuid,
+				ClothAsset->GetAssetGuid());
+			TestTrue(TEXT("Case 2: merged section 0 has populated cloth mapping data"), BuiltLODModel.Sections[0].HasClothingData());
+			TestFalse(TEXT("Case 2: shifted section 1 does not inherit cloth binding"),
+				BuiltLODModel.Sections[1].ClothingData.AssetGuid.IsValid());
+			TestFalse(TEXT("Case 2: shifted section 1 preserves original bCastShadow=false"),
+				BuiltLODModel.Sections[1].bCastShadow);
+		}
+		const FString PostBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		TestEqual(TEXT("Case 2: pre-build DerivedDataKey matches post-build BuildDerivedDataKey"), PreBuildKey, PostBuildKey);
+		TestEqual(TEXT("Case 2: cached DerivedDataKey matches post-build BuildDerivedDataKey"), TestMesh->GetDerivedDataKey(), PostBuildKey);
+	}
+
+	// Case 3: Healthy recovered LOD is left untouched with stable DDC key.
+	{
+		USkeletalMesh* TestMesh = DuplicateObject<USkeletalMesh>(SourceMesh, GetTransientPackage());
+		if (!ClearLOD0SourceData(TestMesh))
+		{
+			return false;
+		}
+
+		FSkeletalMeshLODModel& LODModel = TestMesh->GetImportedModel()->LODModels[0];
+		const int32 ExpectedSectionCount = LODModel.Sections.Num();
+		LODModel.Sections[0].bCastShadow = false;
+		LODModel.UserSectionsData.FindOrAdd(0).bCastShadow = false;
+
+		TestMesh->PostLoad();
+		USkinnedAsset* SkinnedAssets[] = { TestMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FString PreBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		{
+			FScopedSkeletalMeshPostEditChange ScopedPostEditChange(TestMesh);
+		}
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		const FSkeletalMeshLODModel& BuiltLODModel = TestMesh->GetImportedModel()->LODModels[0];
+		TestEqual(TEXT("Case 3: healthy section count preserved"), BuiltLODModel.Sections.Num(), ExpectedSectionCount);
+		TestEqual(TEXT("Case 3: healthy UserSectionsData count preserved"), BuiltLODModel.UserSectionsData.Num(), ExpectedSectionCount);
+		TestFalse(TEXT("Case 3: healthy UserSectionsData[0].bCastShadow preserved"), BuiltLODModel.Sections[0].bCastShadow);
+		const FString PostBuildKey = TestMesh->BuildDerivedDataKey(RunningPlatform);
+		TestEqual(TEXT("Case 3: pre-build DerivedDataKey matches post-build BuildDerivedDataKey"), PreBuildKey, PostBuildKey);
+		TestEqual(TEXT("Case 3: cached DerivedDataKey matches post-build BuildDerivedDataKey"), TestMesh->GetDerivedDataKey(), PostBuildKey);
 	}
 
 	return true;
