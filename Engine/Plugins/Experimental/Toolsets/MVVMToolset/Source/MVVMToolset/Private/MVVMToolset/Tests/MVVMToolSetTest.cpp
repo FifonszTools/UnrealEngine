@@ -4088,6 +4088,59 @@ void FMVVMTest_SetterDestination::Define()
 		TestCompiles(TEXT("with the binding"));
 	});
 
+	It("ListBindingConversionOptions lists and CreateViewBinding applies a named conversion function from a getter source to a property destination", [this]()
+	{
+		UBlueprint* CaptionViewModel = UMVVMToolset::CreateViewModel(FTestAssetSandbox::UniqueName(TEXT("VM_SetterDestinationCaption")), Sandbox->Folder(), nullptr);
+		if (!IsValid(WidgetBlueprint) || !TestNotNull(TEXT("Caption ViewModel created"), CaptionViewModel))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		UMVVMToolset::AddViewModelProperty(CaptionViewModel, TEXT("Caption"), TEXT("text"), TEXT(""));
+		FKismetEditorUtilities::CompileBlueprint(CaptionViewModel, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+		UClass* CaptionViewModelClass = CaptionViewModel->GeneratedClass.Get();
+		UMVVMToolset::AddViewModelToWidget(WidgetBlueprint, CaptionViewModelClass);
+		UMVVMToolset::AddViewModelToWidget(WidgetBlueprint, UMVVMTestConversionSourcesViewModel::StaticClass());
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+
+		// GetPreviewImage is a UTexture2D getter, which Conv_ObjectToText's UObject input takes.
+		FMVVMBindingConversionResult Options;
+		TestEqual(TEXT("Listing raised no error"), CallTool([this, CaptionViewModelClass, &Options]()
+		{
+			Options = UMVVMToolset::ListBindingConversionOptions(WidgetBlueprint, TEXT("GetPreviewImage"), TEXT("Caption"), UMVVMTestConversionSourcesViewModel::StaticClass(), CaptionViewModelClass);
+		}), FString());
+		TestEqual(TEXT("No error message for a getter source"), Options.ErrorMessage, FString());
+		TestFalse(TEXT("A texture doesn't bind directly to text"), Options.bDirectlyCompatible);
+		const FMVVMConversionOptionDescription* ObjectToText = Options.ConversionOptions.FindByPredicate([](const FMVVMConversionOptionDescription& Option)
+		{
+			return Option.Name == TEXT("Conv_ObjectToText");
+		});
+		if (TestNotNull(TEXT("Conv_ObjectToText is listed for a getter source"), ObjectToText))
+		{
+			TestEqual(TEXT("The getter's value binds to InObj"), ObjectToText->ExpectedArgumentName, FString(TEXT("InObj")));
+		}
+
+		FGuid BindingId;
+		const FString Exception = CallTool([this, CaptionViewModelClass, &BindingId]()
+		{
+			BindingId = UMVVMToolset::CreateViewBinding(WidgetBlueprint, TEXT("GetPreviewImage"), TEXT("Caption"), UMVVMTestConversionSourcesViewModel::StaticClass(), CaptionViewModelClass, TEXT("Conv_ObjectToText"));
+		});
+		TestEqual(TEXT("Create raised no error"), Exception, FString());
+		if (!TestTrue(TEXT("Binding created"), BindingId.IsValid()))
+		{
+			return;
+		}
+
+		const TOptional<FMVVMViewBindingDescription> FoundBinding = FindBinding(BindingId);
+		if (TestTrue(TEXT("ListWidgetViewBindings reports the binding"), FoundBinding.IsSet()))
+		{
+			TestEqual(TEXT("Conversion function"), FoundBinding->SourceToDestinationConversion.FunctionName, FString(TEXT("Conv_ObjectToText")));
+			TestTrue(FString::Printf(TEXT("Destination '%s' is Caption"), *FoundBinding->DestinationPath), FoundBinding->DestinationPath.Contains(TEXT("Caption")));
+		}
+		TestConversionInput(BindingId, TEXT("InObj"), TEXT("PreviewImage"));
+		TestCompiles(TEXT("with the binding"));
+	});
+
 	It("CreateViewBinding refuses a named conversion node whose input or result fits only the element type of an array, and adds no binding", [this]()
 	{
 		UWidgetBlueprint* ImageWidgetBlueprint = MVVMToolSetTest::CreateTestWidgetBlueprintWithMVVM(Sandbox->Folder(), FTestAssetSandbox::UniqueName(TEXT("WWidgetBlueprint_SetterDestinationImage")));

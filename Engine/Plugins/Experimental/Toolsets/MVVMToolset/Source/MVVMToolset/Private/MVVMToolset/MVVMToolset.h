@@ -428,9 +428,9 @@ struct FMVVMBindingConversionResult
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	TArray<FMVVMConversionOptionDescription> ConversionOptions;
 
-	/* Why the two fields couldn't be compared, or why a function-backed field that doesn't bind directly can't be
-	   converted either. Empty when two property-backed fields simply can't be bridged (bDirectlyCompatible false and no
-	   ConversionOptions). */
+	/* Why the two fields couldn't be compared, or why a setter destination that doesn't bind directly can't be
+	   converted either. Empty when a source and a property destination simply can't be bridged (bDirectlyCompatible false
+	   and no ConversionOptions). */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString ErrorMessage;
 };
@@ -812,6 +812,8 @@ public:
 
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param SourcePropertyPath - Property to read data from. Contains a dot '.' separated path to the reflected property (path.SubField). Not case-sensitive.
+		The field can be a getter function (e.g. a ViewModel's FieldNotify getter); its return type is then the source type, and
+		ConversionName can convert it. Without ConversionName, a conversion is only inferred from a property source.
 	@param DestinationPropertyPath - Property to write data to. Contains a dot '.' separated path to the field (path.subfield). The
 		field can be a setter function with one argument (e.g. a Blueprint function on the widget blueprint, or a widget's SetText);
 		its argument's type is then the destination type.
@@ -850,9 +852,9 @@ public:
 	Reports whether SourcePropertyPath and DestinationPropertyPath bind directly, and/or which conversion
 	functions bridge them. Parameters mirror CreateViewBinding's Source-/Destination-prefixed parameters.
 	A function-backed field is compared by the type it binds: a setter's argument (e.g. bool for CheckBox.SetIsChecked) or
-	a getter's return value. CreateViewBinding can only apply a conversion function between two property-backed fields, so
-	no ConversionOptions are listed when either field is function-backed; if such a pair doesn't bind directly,
-	ErrorMessage says which field and the type it needs.
+	a getter's return value. A getter source lists the ConversionOptions a property of its return type would, since
+	CreateViewBinding's ConversionName converts that value. No ConversionOptions are listed for a setter destination; if
+	such a pair doesn't bind directly, ErrorMessage says so and names the type the setter takes.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param SourcePropertyPath - Property path to the candidate source field.

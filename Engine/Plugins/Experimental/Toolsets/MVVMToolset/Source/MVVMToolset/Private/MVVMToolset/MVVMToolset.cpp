@@ -719,32 +719,43 @@ namespace
 		return {};
 	}
 
-	// True if CreateViewBinding would find a conversion function for these property paths: with ConversionName, a conversion of
-	// that name that returns the destination's type and has an input FindSourceArgumentPin finds for the source (the rules of
-	// TryApplyNamedConversion); otherwise, the rules of UMVVMEditorSubsystem::TryAutoConvertBinding, a function with exactly one
-	// input without a default that takes the source, or a node with exactly one input that takes it. Makes that choice without
-	// needing a binding, so CreateViewBinding can reject a binding before it modifies the Widget Blueprint.
+	// True if CreateViewBinding would find a conversion function for these property paths to a property destination: with
+	// ConversionName, a conversion of that name that returns the destination's type and has an input FindSourceArgumentPin finds
+	// for the source, which can be a getter (the rules of TryApplyNamedConversion); otherwise, the rules of
+	// UMVVMEditorSubsystem::TryAutoConvertBinding, a function with exactly one input without a default that takes the source, or
+	// a node with exactly one input that takes it. Makes that choice without needing a binding, so CreateViewBinding can reject a
+	// binding before it modifies the Widget Blueprint.
 	bool CanAutoConvertBinding(const UMVVMEditorSubsystem& MVVMEditorSubsystem, UWidgetBlueprint* WidgetBlueprint,
 		const FMVVMBlueprintPropertyPath& SourcePath, const FMVVMBlueprintPropertyPath& DestinationPath, FName ConversionName)
 	{
-		// TryAutoConvertBinding only converts between property-backed fields.
 		const TArray<UE::MVVM::FMVVMConstFieldVariant> SourceFields = SourcePath.GetCompleteFields(WidgetBlueprint);
 		const TArray<UE::MVVM::FMVVMConstFieldVariant> DestinationFields = DestinationPath.GetCompleteFields(WidgetBlueprint);
-		if (SourceFields.IsEmpty() || !SourceFields.Last().IsProperty() || DestinationFields.IsEmpty() || !DestinationFields.Last().IsProperty())
+		if (SourceFields.IsEmpty() || DestinationFields.IsEmpty() || !DestinationFields.Last().IsProperty())
 		{
 			return false;
 		}
-		const FProperty* SourceProperty = SourceFields.Last().GetProperty();
+		const UE::MVVM::FMVVMConstFieldVariant& SourceField = SourceFields.Last();
 		const FProperty* DestinationProperty = DestinationFields.Last().GetProperty();
 
 		if (!ConversionName.IsNone())
 		{
-			return MVVMEditorSubsystem.GetConversionFunctions(WidgetBlueprint, nullptr, DestinationProperty).ContainsByPredicate(
+			// TryApplyNamedConversion binds a getter source's return value.
+			const FProperty* SourceProperty = SourceField.IsProperty()
+				? SourceField.GetProperty()
+				: (SourceField.IsFunction() ? UE::MVVM::BindingHelper::GetReturnProperty(SourceField.GetFunction()) : nullptr);
+			return SourceProperty != nullptr && MVVMEditorSubsystem.GetConversionFunctions(WidgetBlueprint, nullptr, DestinationProperty).ContainsByPredicate(
 				[&MVVMEditorSubsystem, WidgetBlueprint, SourceProperty, ConversionName](const UE::MVVM::FConversionFunctionValue& ConversionFunction)
 				{
 					return ConversionFunction.GetFName() == ConversionName && FindSourceArgumentPin(MVVMEditorSubsystem, WidgetBlueprint, ConversionFunction, SourceProperty).IsSet();
 				});
 		}
+
+		// TryAutoConvertBinding only converts between property-backed fields.
+		if (!SourceField.IsProperty())
+		{
+			return false;
+		}
+		const FProperty* SourceProperty = SourceField.GetProperty();
 
 		for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : MVVMEditorSubsystem.GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty))
 		{
@@ -2482,24 +2493,14 @@ FMVVMBindingConversionResult UMVVMToolset::ListBindingConversionOptions(UWidgetB
 	// matches the source (e.g. CheckBox.SetIsChecked from a bool) is directly compatible.
 	Result.bDirectlyCompatible = UE::MVVM::BindingHelper::ArePropertiesCompatible(SourceProperty, DestinationProperty);
 
-	// CreateViewBinding applies conversion functions through TryAutoConvertBinding, which only converts between two
-	// property-backed fields. Listing options for a function-backed field would point at bindings it can't create.
-	if (SourceField.bIsFunction || DestinationField.bIsFunction)
+	// The options below are for a property destination. A getter source is listed like a property of its return type, which
+	// is what a named conversion reads from it (TryApplyNamedConversion).
+	if (DestinationField.bIsFunction)
 	{
 		if (!Result.bDirectlyCompatible)
 		{
-			TArray<FString> Reasons;
-			if (SourceField.bIsFunction)
-			{
-				Reasons.Add(FString::Printf(TEXT("SourcePropertyPath '%s' is a function-backed field returning %s; CreateViewBinding can't apply a conversion function to it, so the destination must take a compatible type."),
-					*SourcePropertyPath, *GetFullCPPTypeName(SourceProperty)));
-			}
-			if (DestinationField.bIsFunction)
-			{
-				Reasons.Add(FString::Printf(TEXT("DestinationPropertyPath '%s' is a function-backed field taking %s; CreateViewBinding can't apply a conversion function to it, so the source must have a compatible type."),
-					*DestinationPropertyPath, *GetFullCPPTypeName(DestinationProperty)));
-			}
-			Result.ErrorMessage = FString::Join(Reasons, TEXT(" "));
+			Result.ErrorMessage = FString::Printf(TEXT("DestinationPropertyPath '%s' is a function-backed field taking %s; CreateViewBinding can't apply a conversion function to it, so the source must have a compatible type."),
+				*DestinationPropertyPath, *GetFullCPPTypeName(DestinationProperty));
 		}
 		return Result;
 	}

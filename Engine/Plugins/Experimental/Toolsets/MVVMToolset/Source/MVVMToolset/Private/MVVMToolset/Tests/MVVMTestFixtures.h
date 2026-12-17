@@ -3,11 +3,10 @@
 
 #pragma once
 
+#include "Engine/Texture2D.h"
 #include "MVVMViewModelBase.h"
 #include "UObject/SoftObjectPtr.h"
 #include "MVVMTestFixtures.generated.h"
-
-class UTexture2D;
 
 UENUM()
 enum class EMVVMTestConversionMode : uint8
@@ -120,4 +119,16 @@ public:
 	/** An enum class, which no one-input conversion function takes but K2Node_GenericToText converts to text. */
 	UPROPERTY(BlueprintReadWrite, FieldNotify, Category = "Test")
 	EMVVMTestConversionMode Mode = EMVVMTestConversionMode::First;
+
+	/** A getter-only source of a texture, like an item's GetPreviewImage. */
+	UFUNCTION(BlueprintPure, FieldNotify, Category = "Test")
+	UTexture2D* GetPreviewImage() const
+	{
+		return PreviewImageTexture;
+	}
+
+private:
+	/** Not Blueprint-visible and never written, so GetPreviewImage's value can't change without a notification. */
+	UPROPERTY()
+	TObjectPtr<UTexture2D> PreviewImageTexture;
 };
