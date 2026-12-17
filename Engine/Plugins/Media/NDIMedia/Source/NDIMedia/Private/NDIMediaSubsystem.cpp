@@ -4,9 +4,11 @@
 #include "NDIMediaSubsystem.h"
 
 #include "IMediaPlayer.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "MediaPlayer.h"
 #include "MediaPlayerFacade.h"
 #include "Misc/App.h"
+#include "NDIMediaAPI.h"
 #include "NDIMediaCapture.h"
 #include "NDIMediaModule.h"
 #include "NDIMediaOutput.h"
@@ -158,6 +160,78 @@ int32 UNDIMediaSubsystem::GetNumberOfConnections(UNDIMediaOutput* MediaOutput) c
 			NumConnections += InCapture.GetNumConnections();
 		});
 	return NumConnections;
+}
+
+FString UNDIMediaSubsystem::GetFrameMetadata(const UNDIMediaOutput* MediaOutput) const
+{
+	const FString* Metadata = FindFrameMetadata(MediaOutput);
+	return Metadata != nullptr ? *Metadata : FString();
+}
+
+TArray<UNDIMediaOutput*> UNDIMediaSubsystem::ListActiveOutputs() const
+{
+	TArray<UNDIMediaOutput*> Outputs;
+	ForEachCapture(nullptr, [&Outputs](UNDIMediaCapture& InCapture)
+		{
+			// A capture is still listed while it broadcasts that it stopped or failed.
+			UNDIMediaOutput* Output = InCapture.GetCapturedMediaOutput();
+			if (Output != nullptr && InCapture.GetState() == EMediaCaptureState::Capturing)
+			{
+				Outputs.AddUnique(Output);
+			}
+		});
+	return Outputs;
+}
+
+FNDIMediaReceiverStats UNDIMediaSubsystem::GetReceiverStats(const UMediaPlayer* MediaPlayer) const
+{
+	FNDIMediaReceiverStats Stats;
+	const TSharedPtr<FNDIStreamReceiver> Receiver = UE::NDIMediaSubsystem::Private::FindReceiver(MediaPlayer);
+	if (!Receiver)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The media player is not open on an NDI source."));
+		return Stats;
+	}
+
+	const FNDIMediaReceiverPerformanceData PerformanceData = Receiver->GetPerformanceData();
+	Stats.bIsConnected = Receiver->GetIsCurrentlyConnected();
+	Stats.NumVideoFrames = PerformanceData.VideoFrames;
+	Stats.NumDroppedVideoFrames = PerformanceData.DroppedVideoFrames;
+	Stats.NumAudioFrames = PerformanceData.AudioFrames;
+	Stats.NumDroppedAudioFrames = PerformanceData.DroppedAudioFrames;
+	Stats.NumMetadataFrames = PerformanceData.MetadataFrames;
+	Stats.NumDroppedMetadataFrames = PerformanceData.DroppedMetadataFrames;
+	return Stats;
+}
+
+FNDIMediaRuntimeLibraryStatus UNDIMediaSubsystem::GetRuntimeLibraryStatus() const
+{
+	FNDIMediaRuntimeLibraryStatus Status;
+	const TSharedPtr<FNDIMediaRuntimeLibrary> Library = FNDIMediaModule::GetNDIRuntimeLibrary();
+	if (!Library)
+	{
+		Status.FailureReason = TEXT("No NDI runtime library was looked for.");
+		return Status;
+	}
+
+	Status.bIsLoaded = Library->IsLoaded();
+	Status.LibraryPath = Library->LibraryPath;
+	Status.FailureReason = Library->LoadFailureReason;
+	if (Library->IsLoaded() && Library->Lib->version != nullptr)
+	{
+		Status.Version = UTF8_TO_TCHAR(Library->Lib->version());
+	}
+	return Status;
+}
+
+void UNDIMediaSubsystem::ReloadRuntimeLibrary()
+{
+	FString FailureReason(TEXT("The NDI Media module is not loaded."));
+	FNDIMediaModule* Module = FNDIMediaModule::Get();
+	if (Module == nullptr || !Module->ReloadRuntimeLibrary(FailureReason))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The NDI runtime library is not loaded. %s"), *FailureReason));
+	}
 }
 
 const FString* UNDIMediaSubsystem::FindFrameMetadata(const UNDIMediaOutput* MediaOutput) const

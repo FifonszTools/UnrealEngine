@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Blueprint/ScriptExceptionCapture.h"
 #include "Containers/StringConv.h"
 #include "Engine/Engine.h"
 #include "MediaPlayer.h"
@@ -12,6 +13,8 @@
 #include "Misc/Guid.h"
 #include "NDIMediaAPI.h"
 #include "NDIMediaModule.h"
+#include "NDIMediaOutput.h"
+#include "NDIMediaSettings.h"
 #include "NDIMediaSubsystem.h"
 #include "NDITimecode.h"
 #include "Player/NDIMetadataFrame.h"
@@ -100,6 +103,76 @@ bool FNDIMediaSubsystemNoReceiverTest::RunTest(const FString& Parameters)
 
 	TestFalse(TEXT("A closed player has no sender"), Subsystem->SendMetadataToSender(MediaPlayer.Get(), TEXT("<tally/>")));
 	TestFalse(TEXT("A closed player has no sender (at timecode)"), Subsystem->SendMetadataToSenderAtTimecode(MediaPlayer.Get(), TEXT("<tally/>"), GivenTimecode, GivenFrameRate));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNDIMediaSubsystemScriptQueriesTest, "System.Plugins.NDIMedia.Subsystem.ScriptQueries", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FNDIMediaSubsystemScriptQueriesTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::NDIMedia::Subsystem::Tests;
+
+	UNDIMediaSubsystem* Subsystem = GetSubsystem();
+	if (Subsystem == nullptr)
+	{
+		AddError(TEXT("The NDI media subsystem does not exist."));
+		return false;
+	}
+
+	// The status is the module's, whether the library is loaded or not.
+	const FNDIMediaRuntimeLibraryStatus Status = Subsystem->GetRuntimeLibraryStatus();
+	const TSharedPtr<FNDIMediaRuntimeLibrary> Library = FNDIMediaModule::GetNDIRuntimeLibrary();
+	TestEqual(TEXT("Library status: loaded as the module says"), Status.bIsLoaded, Library.IsValid() && Library->IsLoaded());
+	if (Status.bIsLoaded)
+	{
+		TestFalse(TEXT("A loaded library has a path"), Status.LibraryPath.IsEmpty());
+		TestFalse(TEXT("A loaded library has a version"), Status.Version.IsEmpty());
+		TestTrue(TEXT("A loaded library has no failure reason"), Status.FailureReason.IsEmpty());
+
+		// With another library configured, the loaded one can be the bundled fallback, and a reload tries the configured one again.
+		if (GetDefault<UNDIMediaSettings>()->bUseBundledLibrary)
+		{
+			FScopedScriptExceptionCapture Capture;
+			FScopedScriptExceptionCapture::CallWithinScriptContext([Subsystem]()
+			{
+				Subsystem->ReloadRuntimeLibrary();
+			});
+			TestTrue(TEXT("Reloading a loaded library raises nothing"), Capture.GetCapturedMessage().IsEmpty());
+			TestTrue(TEXT("Reloading a loaded library keeps it"), FNDIMediaModule::GetNDIRuntimeLibrary() == Library);
+		}
+	}
+	else
+	{
+		TestFalse(TEXT("A library that is not loaded says why"), Status.FailureReason.IsEmpty());
+		TestTrue(TEXT("A library that is not loaded has no version"), Status.Version.IsEmpty());
+	}
+
+	const TStrongObjectPtr<UNDIMediaOutput> Output(NewObject<UNDIMediaOutput>(GetTransientPackage()));
+	TestTrue(TEXT("An output has no frame metadata until it is set"), Subsystem->GetFrameMetadata(Output.Get()).IsEmpty());
+	Subsystem->SetFrameMetadata(Output.Get(), TEXT("<take number=\"3\"/>"));
+	TestEqual(TEXT("The frame metadata set is the one read"), Subsystem->GetFrameMetadata(Output.Get()), FString(TEXT("<take number=\"3\"/>")));
+	Subsystem->ClearFrameMetadata(Output.Get());
+	TestTrue(TEXT("Cleared frame metadata reads empty"), Subsystem->GetFrameMetadata(Output.Get()).IsEmpty());
+	TestTrue(TEXT("No output has frame metadata for a null output"), Subsystem->GetFrameMetadata(nullptr).IsEmpty());
+
+	TestFalse(TEXT("An output that is not captured is not active"), Subsystem->ListActiveOutputs().Contains(Output.Get()));
+
+	// A raised script error is also logged: once for the null player and once for the closed one.
+	const TCHAR* const NotAnNDIPlayer = TEXT("The media player is not open on an NDI source.");
+	AddExpectedErrorPlain(NotAnNDIPlayer, EAutomationExpectedErrorFlags::Contains, 2);
+	const TStrongObjectPtr<UMediaPlayer> MediaPlayer(NewObject<UMediaPlayer>(GetTransientPackage()));
+	for (const UMediaPlayer* Player : { static_cast<const UMediaPlayer*>(nullptr), static_cast<const UMediaPlayer*>(MediaPlayer.Get()) })
+	{
+		FNDIMediaReceiverStats Stats;
+		FScopedScriptExceptionCapture Capture;
+		FScopedScriptExceptionCapture::CallWithinScriptContext([Subsystem, Player, &Stats]()
+		{
+			Stats = Subsystem->GetReceiverStats(Player);
+		});
+		TestTrue(TEXT("Receiver statistics of a player without an NDI source raise"), Capture.GetCapturedMessage().Contains(NotAnNDIPlayer));
+		TestTrue(TEXT("and are empty"), !Stats.bIsConnected && Stats.NumVideoFrames == 0);
+	}
 
 	return true;
 }

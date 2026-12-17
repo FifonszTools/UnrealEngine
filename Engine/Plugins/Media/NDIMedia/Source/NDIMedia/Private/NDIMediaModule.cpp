@@ -78,6 +78,7 @@ FNDIMediaRuntimeLibrary::FNDIMediaRuntimeLibrary(const FString& InLibraryPath)
 	if (LibraryPath.IsEmpty())
 	{
 		UE_LOGF(LogNDIMedia, Warning, "Unable to load NDI runtime library: Specified Path is empty.");
+		LoadFailureReason = TEXT("The path of the NDI runtime library is empty.");
 		return;
 	}
 
@@ -104,16 +105,19 @@ FNDIMediaRuntimeLibrary::FNDIMediaRuntimeLibrary(const FString& InLibraryPath)
 				{
 					Lib = nullptr;
 					UE_LOGF(LogNDIMedia, Warning, "Unable to initialize NDI library from \"%ls\".", *LibraryPath);
+					LoadFailureReason = FString::Printf(TEXT("The NDI library from \"%s\" could not be initialized."), *LibraryPath);
 				}
 			}
 			else
 			{
 				UE_LOGF(LogNDIMedia, Warning, "Unable to load NDI runtime library interface via \"NDIlib_v5_load\" from \"%ls\".", *LibraryPath);
+				LoadFailureReason = FString::Printf(TEXT("\"%s\" did not give its interface through NDIlib_v5_load."), *LibraryPath);
 			}
 		}
 		else
 		{
 			UE_LOGF(LogNDIMedia, Warning, "Unable to load NDI runtime library entry point: \"NDIlib_v5_load\" from \"%ls\".", *LibraryPath);
+			LoadFailureReason = FString::Printf(TEXT("\"%s\" has no NDIlib_v5_load entry point."), *LibraryPath);
 		}
 	}
 	else if (FailureReason.IsEmpty())
@@ -121,10 +125,12 @@ FNDIMediaRuntimeLibrary::FNDIMediaRuntimeLibrary(const FString& InLibraryPath)
 		// Below Warning because the library simply not being present is expected wherever the NDI SDK was never
 		// installed. Everything above this point is a warning, since the library was found but is unusable.
 		UE_LOGF(LogNDIMedia, Log, "Unable to load NDI runtime library: \"%ls\".", *LibraryPath);
+		LoadFailureReason = FString::Printf(TEXT("\"%s\" could not be loaded. The log may have the cause."), *LibraryPath);
 	}
 	else
 	{
 		UE_LOGF(LogNDIMedia, Log, "Unable to load NDI runtime library: \"%ls\". %ls", *LibraryPath, *FailureReason);
+		LoadFailureReason = FString::Printf(TEXT("\"%s\" could not be loaded. %s"), *LibraryPath, *FailureReason);
 	}
 
 	if (Lib == nullptr && LibHandle != nullptr)
@@ -400,6 +406,39 @@ bool FNDIMediaModule::LoadModuleDependencies()
 	UpdateLibraryFullPath(Settings, NDILib);
 
 	return bIsLoaded;
+}
+
+bool FNDIMediaModule::ReloadRuntimeLibrary(FString& OutFailureReason)
+{
+	using namespace UE::NDIMedia::Private;
+
+	UNDIMediaSettings* Settings = GetMutableDefault<UNDIMediaSettings>();
+	const FString LibraryPath = GetRuntimeLibraryFullPath(Settings->bUseBundledLibrary, Settings->LibraryDirectoryOverride);
+	// The same file under another spelling must not be loaded again: both wrappers would share one handle.
+	if (NDILib && NDILib->IsLoaded() && FPaths::IsSamePath(NDILib->LibraryPath, LibraryPath))
+	{
+		return true;
+	}
+
+	const TSharedPtr<FNDIMediaRuntimeLibrary> NewNDILib = MakeShared<FNDIMediaRuntimeLibrary>(LibraryPath);
+	if (!NewNDILib->IsLoaded())
+	{
+		OutFailureReason = NewNDILib->LoadFailureReason;
+		if (!NDILib || !NDILib->IsLoaded())
+		{
+			// No library is in use, so this one is kept for the reason of the most recent attempt.
+			NDILib = NewNDILib;
+			UpdateLibraryFullPath(Settings, NDILib);
+		}
+		return false;
+	}
+
+	NDILib = NewNDILib;
+	UpdateLibraryFullPath(Settings, NDILib);
+
+	// The library can become available after startup, and nothing is listed without the provider.
+	RegisterDeviceProvider();
+	return true;
 }
 
 #if UE_EDITOR

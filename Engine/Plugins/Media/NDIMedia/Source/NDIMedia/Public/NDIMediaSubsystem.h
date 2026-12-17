@@ -21,6 +21,61 @@ class UMediaPlayer;
 class UNDIMediaCapture;
 class UNDIMediaOutput;
 
+/** State of the NDI runtime library. */
+USTRUCT(meta = (PythonType))
+struct FNDIMediaRuntimeLibraryStatus
+{
+	GENERATED_BODY()
+
+	/** Whether the library is loaded. Without it nothing can be sent, received or listed. */
+	UPROPERTY(meta = (PythonReadOnly))
+	bool bIsLoaded = false;
+
+	/** File the library was loaded from, or that could not be loaded. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FString LibraryPath;
+
+	/** Version the library reports. Empty when it is not loaded. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FString Version;
+
+	/** Why the library is not loaded. Empty when it is. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FString FailureReason;
+};
+
+/**
+ * Frames the NDI receiver of a media player has received and dropped since it connected. The counts are read from NDI when
+ * the receiver fetches video, so they stay at zero for a player that does not capture video.
+ */
+USTRUCT(meta = (PythonType))
+struct FNDIMediaReceiverStats
+{
+	GENERATED_BODY()
+
+	/** Whether the receiver is connected to its sender now. */
+	UPROPERTY(meta = (PythonReadOnly))
+	bool bIsConnected = false;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumVideoFrames = 0;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumDroppedVideoFrames = 0;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumAudioFrames = 0;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumDroppedAudioFrames = 0;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumMetadataFrames = 0;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumDroppedMetadataFrames = 0;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnNDIMetadataFromReceivers, UNDIMediaOutput*, MediaOutput, const FString&, Data, const FTimecode&, Timecode);
 
 /**
@@ -89,6 +144,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "NDI Media|Metadata", meta = (DisplayName = "Set Frame Metadata"))
 	NDIMEDIA_API void SetFrameMetadata(UNDIMediaOutput* MediaOutput, const FString& Data);
 
+	/**
+	 * Gets the metadata SetFrameMetadata attached to the video frames of an NDI Media Output.
+	 *
+	 * @return The metadata, or an empty string if none is set.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "NDI Media|Metadata")
+	NDIMEDIA_API FString GetFrameMetadata(const UNDIMediaOutput* MediaOutput) const;
+
 	/** Stops attaching metadata to the video frames an NDI Media Output sends. */
 	UFUNCTION(BlueprintCallable, Category = "NDI Media|Metadata", meta = (DisplayName = "Clear Frame Metadata"))
 	NDIMEDIA_API void ClearFrameMetadata(UNDIMediaOutput* MediaOutput);
@@ -103,6 +166,32 @@ public:
 	/** Returns the number of receivers connected to an NDI Media Output, updated once per frame. */
 	UFUNCTION(BlueprintPure, Category = "NDI Media|Metadata", meta = (DisplayName = "Get NDI Number Of Connections"))
 	NDIMEDIA_API int32 GetNumberOfConnections(UNDIMediaOutput* MediaOutput) const;
+
+	/** Gets the NDI Media Outputs that are being sent now, whoever started their capture. */
+	UFUNCTION(meta = (PythonCallable), Category = "NDI Media")
+	NDIMEDIA_API TArray<UNDIMediaOutput*> ListActiveOutputs() const;
+
+	/**
+	 * Gets the frames the NDI receiver of a media player has received and dropped, and whether it is connected to its sender.
+	 * A script error is raised when the player is not open on an NDI source.
+	 *
+	 * @param MediaPlayer Player opened on an NDI source.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "NDI Media")
+	NDIMEDIA_API FNDIMediaReceiverStats GetReceiverStats(const UMediaPlayer* MediaPlayer) const;
+
+	/** Gets whether the NDI runtime library is loaded, from which file, its version, and why a load failed. */
+	UFUNCTION(meta = (PythonCallable), Category = "NDI Media")
+	NDIMEDIA_API FNDIMediaRuntimeLibraryStatus GetRuntimeLibraryStatus() const;
+
+	/**
+	 * Loads the NDI runtime library from the path the NDI settings give, for example once the NDI runtime has been installed.
+	 * Does nothing when it is already loaded from there. A script error is raised with the reason when it cannot be loaded;
+	 * a library that was loaded stays in use then. Players, captures and timecode providers started before the library was
+	 * loaded keep the state they had, and have to be started again.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "NDI Media")
+	NDIMEDIA_API void ReloadRuntimeLibrary();
 
 	/**
 	 * Broadcast on the game thread for each metadata frame a receiver sends to an NDI Media Output.

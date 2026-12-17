@@ -39,6 +39,9 @@ public:
 	/** Path the library was loaded from. */
 	FString LibraryPath;
 
+	/** Why the library is not loaded. Empty when it is. */
+	FString LoadFailureReason;
+
 	/** Keep track of senders being created to detect source collisions and provide better error messages. */
 	TSet<FString> Senders;	// Format: GroupName_SourceName
 };
@@ -97,6 +100,15 @@ public:
 	//~ End IMediaPlayerFactory
 
 	static const FGuid PlayerPluginGUID;
+
+	/**
+	 * Loads the runtime library from the path the settings give, unless it is already loaded from there. A loaded library is
+	 * kept when the one at that path cannot be loaded.
+	 *
+	 * @param OutFailureReason Why the library at that path could not be loaded.
+	 * @return Whether the library at the path the settings give is loaded.
+	 */
+	bool ReloadRuntimeLibrary(FString& OutFailureReason);
 
 private:
 	bool LoadModuleDependencies();
