@@ -29,3 +29,6 @@ public:
 	virtual void ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher) = 0;
 	virtual void ReleaseBuffersForStreaming(FRHIResourceReplaceBatcher& Batcher) = 0;
 };
+
+// The ExtraIOLatencyMs that ray tracing streaming passes to IssueRequest outside shipping builds. Set by the streaming stress test, 0 otherwise.
+extern RENDERCORE_API int32 GRayTracingStreamingExtraIOLatencyMs;

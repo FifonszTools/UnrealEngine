@@ -120,7 +120,6 @@ struct FRenderAssetStreamingSettings
 	int32 VRAMPercentageClamp;
 
 	bool bStressTest;
-	static int32 ExtraIOLatencyRayTracing;
 
 	// Cached values of 
 	bool HighPriorityLoad_Texture[TEXTUREGROUP_MAX];

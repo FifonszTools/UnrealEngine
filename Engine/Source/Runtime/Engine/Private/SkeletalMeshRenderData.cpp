@@ -11,7 +11,7 @@
 #include "EngineLogs.h"
 #include "UObject/Package.h"
 #include "Rendering/RenderCommandPipes.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracingGeometryManagerInterface.h"
 #include "Algo/Unique.h"
 #include "SkeletalMeshAttributes.h"
 #include "SkeletalMeshOperations.h"

@@ -7,6 +7,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
 #include "RayTracingGeometryManagerInterface.h"
+#include "Rendering/RayTracingStreamableAsset.h"
 #include "RenderUtils.h"
 #include "RHIResourceReplace.h"
 #include "RHITextureReference.h"
@@ -15,7 +16,34 @@
 
 IRayTracingGeometryManager* GRayTracingGeometryManager = nullptr;
 
+TAutoConsoleVariable<int32> CVarRayTracingEnable(
+	TEXT("r.RayTracing.Enable"),
+	1,
+	TEXT("Whether ray tracing is enabled at runtime.\n")
+	TEXT("Ray tracing can be toggled on/off at runtime when ray tracing is enabled for the project (requires r.RayTracing=1)."),
+	ECVF_Preview | ECVF_RenderThreadSafe
+);
+
+TAutoConsoleVariable<bool> CVarRayTracingUseReferenceBasedResidency(
+	TEXT("r.RayTracing.UseReferenceBasedResidency"),
+	true,
+	TEXT("Whether raytracing geometries should be resident or evicted based on whether they're referenced in TLAS."),
+	ECVF_RenderThreadSafe
+);
+
+void IRayTracingGeometryManager::SetBuildRequestHandle(FRayTracingGeometry& Geometry, RayTracing::FBuildRequestHandle Handle)
+{
+	Geometry.RayTracingBuildRequestIndex = Handle;
+}
+
+void IRayTracingGeometryManager::SetBuildRequestHandle(RayTracing::FOpacityMicromapArray& MicromapArray, RayTracing::FOpacityMicromapBuildRequestHandle Handle)
+{
+	MicromapArray.BuildRequestHandle = Handle;
+}
+
 #endif
+
+int32 GRayTracingStreamingExtraIOLatencyMs = 0;
 
 static TAutoConsoleVariable<int32> CVarDebugForceRuntimeBLAS(
 	TEXT("r.Raytracing.Debug.ForceRuntimeBLAS"),

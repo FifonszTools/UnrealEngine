@@ -45,7 +45,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "ScenePrivateBase.h"
 #include "SceneCore.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "Rendering/MotionVectorSimulation.h"
 #include "PrimitiveSceneInfo.h"
 #include "LogRenderer.h"

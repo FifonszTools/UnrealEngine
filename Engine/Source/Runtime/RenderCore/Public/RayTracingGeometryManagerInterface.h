@@ -5,6 +5,7 @@
 #include "RayTracingGeometryManagerTypes.h"
 #include "RHI.h"
 #include "Containers/ArrayView.h"
+#include "HAL/IConsoleManager.h"
 
 #if RHI_RAYTRACING
 
@@ -111,8 +112,16 @@ protected:
 	{
 		return RayTracing::FGeometryManagerHandle::GetNextVersion(Version);
 	}
+
+	// Records the pending build request on its owner, or clears it with {}
+	RENDERCORE_API static void SetBuildRequestHandle(FRayTracingGeometry& Geometry, RayTracing::FBuildRequestHandle Handle);
+	RENDERCORE_API static void SetBuildRequestHandle(RayTracing::FOpacityMicromapArray& MicromapArray, RayTracing::FOpacityMicromapBuildRequestHandle Handle);
 };
 
 extern RENDERCORE_API IRayTracingGeometryManager* GRayTracingGeometryManager;
+
+// r.RayTracing.Enable and r.RayTracing.UseReferenceBasedResidency. Exported so that a module above this one can bind a change handler to them.
+extern RENDERCORE_API TAutoConsoleVariable<int32> CVarRayTracingEnable;
+extern RENDERCORE_API TAutoConsoleVariable<bool> CVarRayTracingUseReferenceBasedResidency;
 
 #endif // RHI_RAYTRACING

@@ -18,7 +18,7 @@
 #include "SceneUniformBuffer.h"
 #include "SceneRendering.h"
 #include "RayTracingInstanceCulling.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "Nanite/NaniteRayTracing.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"

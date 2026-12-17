@@ -14,6 +14,7 @@
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
 #include "PackedNormal.h"
 #include "PipelineStateCache.h"
+#include "RayTracingGeometryManagerInterface.h"
 #include "RenderResource.h"
 #include "RenderingThread.h"
 #include "RHI.h"
@@ -2431,9 +2432,11 @@ ERayTracingMode GetRayTracingMode()
 
 bool IsRayTracingUsingReferenceBasedResidency()
 {
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.RayTracing.UseReferenceBasedResidency"));
-
-	return CVar && CVar->GetValueOnAnyThread();
+#if RHI_RAYTRACING
+	return CVarRayTracingUseReferenceBasedResidency.GetValueOnAnyThread();
+#else
+	return false;
+#endif
 }
 
 bool UseSplineMeshSceneResources(const FStaticShaderPlatform Platform)

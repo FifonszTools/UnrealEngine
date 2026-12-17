@@ -7,6 +7,7 @@ TextureStreamingHelpers.cpp: Definitions of classes used for texture streaming.
 
 #include "Streaming/TextureStreamingHelpers.h"
 #include "RenderAssetUpdate.h"
+#include "Rendering/RayTracingStreamableAsset.h"
 #include "Rendering/StreamableTextureResource.h"
 #include "Stats/StatsTrace.h"
 #include "UnrealEngine.h"
@@ -75,8 +76,6 @@ DECLARE_MEMORY_STAT_POOL(TEXT("Mesh LOD Bytes Evicted"), STAT_StreamingOverview1
 
 DEFINE_STAT(STAT_RenderAssetStreaming_GameThreadUpdateTime);
 
-
-int32 FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing = 0;
 
 TAutoConsoleVariable<float> CVarStreamingBoost(
 	TEXT("r.Streaming.Boost"),
@@ -384,7 +383,7 @@ void FRenderAssetStreamingSettings::Update()
 		DropMips = 2; 
 		// Increase chances of canceling IO while they are not yet completed.
 		GRenderAssetStreamingExtraIOLatency = CVarStreamingStressTestExtraIOLatency.GetValueOnAnyThread();
-		ExtraIOLatencyRayTracing = CVarStreamingStressTestRayTracingExtraIOLatency.GetValueOnAnyThread();
+		GRayTracingStreamingExtraIOLatencyMs = CVarStreamingStressTestRayTracingExtraIOLatency.GetValueOnAnyThread();
 	}
     else
 #endif
@@ -393,7 +392,7 @@ void FRenderAssetStreamingSettings::Update()
 		FramesForFullUpdate = FMath::Max<int32>(CVarFramesForFullUpdate.GetValueOnAnyThread(), 0);
 		DropMips = CVarStreamingDropMips.GetValueOnAnyThread();
 		GRenderAssetStreamingExtraIOLatency = 0;
-		ExtraIOLatencyRayTracing = 0;
+		GRayTracingStreamingExtraIOLatencyMs = 0;
     }
 }
 

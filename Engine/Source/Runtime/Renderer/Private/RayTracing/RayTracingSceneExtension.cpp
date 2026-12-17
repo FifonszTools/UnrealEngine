@@ -36,7 +36,7 @@
 #include "RayTracing/RayTracingShadows.h"
 #include "RayTracing/RaytracingOptions.h"
 #include "RayTracingDynamicGeometryUpdateManager.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "RenderUtils.h"
 
 IMPLEMENT_SCENE_EXTENSION(FRayTracingSceneExtension);
@@ -391,7 +391,7 @@ private:
 		if (!PrimitiveRayTracingData.RayTracingGeometryGroupHandle.IsNull())
 		{
 			// TODO: investigate registering proxy when data is actually cached (for example, in FPrimitiveSceneInfo::CacheRayTracingPrimitives(...))	
-			((FRayTracingGeometryManager*)GRayTracingGeometryManager)->RegisterProxyWithCachedRayTracingState(SceneProxy, PrimitiveRayTracingData.RayTracingGeometryGroupHandle);
+			FRayTracingGeometryManager::Get().RegisterProxyWithCachedRayTracingState(SceneProxy, PrimitiveRayTracingData.RayTracingGeometryGroupHandle);
 		}
 
 		if (Nanite::UsesNaniteRayTracing(*SceneProxy))
@@ -414,7 +414,7 @@ private:
 
 		if (!PrimitiveRayTracingData.RayTracingGeometryGroupHandle.IsNull())
 		{
-			((FRayTracingGeometryManager*)GRayTracingGeometryManager)->UnregisterProxyWithCachedRayTracingState(SceneProxy, PrimitiveRayTracingData.RayTracingGeometryGroupHandle);
+			FRayTracingGeometryManager::Get().UnregisterProxyWithCachedRayTracingState(SceneProxy, PrimitiveRayTracingData.RayTracingGeometryGroupHandle);
 		}
 
 		if (SceneProxy->IsNaniteMesh())

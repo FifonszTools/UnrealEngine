@@ -42,7 +42,7 @@
 #include "StaticMeshDescription.h"
 #include "StaticMeshOperations.h"
 #include "Rendering/NaniteResources.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracingGeometryManagerInterface.h"
 #include "NaniteVertexFactory.h"
 #include "SpeedTreeWind.h"
 #include "DistanceFieldAtlas.h"
@@ -320,7 +320,7 @@ void UStaticMesh::RequestUpdateCachedRenderState() const
 	{
 		if (GetRenderData()->RayTracingProxy->bUsingRenderingLODs)
 		{
-			((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), GetRenderData()->RayTracingGeometryGroupHandle, GetRenderData()->CurrentFirstLODIdx);
+			GRayTracingGeometryManager->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), GetRenderData()->RayTracingGeometryGroupHandle, GetRenderData()->CurrentFirstLODIdx);
 		}
 
 		// TODO: this could be skipped in some cases

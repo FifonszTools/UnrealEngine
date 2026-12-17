@@ -24,56 +24,63 @@ class FRayTracingGeometryManager : public IRayTracingGeometryManager
 {
 public:
 
-	ENGINE_API FRayTracingGeometryManager();
-	ENGINE_API virtual ~FRayTracingGeometryManager();
+	// The Renderer module creates the manager at startup and destroys it at shutdown. GRayTracingGeometryManager points at it in between.
+	static void Create();
+	static void Destroy();
 
-	ENGINE_API virtual RayTracing::FBuildRequestHandle RequestBuildAccelerationStructure(FRayTracingGeometry* InGeometry, ERTAccelerationStructureBuildPriority InPriority, EAccelerationStructureBuildMode InBuildMode) override;
-	ENGINE_API virtual RayTracing::FOpacityMicromapBuildRequestHandle RequestBuildAccelerationStructure(const FOpacityMicromapBuildParams& OpacityMicromapBuildParams) override;
+	// The manager the Renderer created. Valid between Create and Destroy.
+	static FRayTracingGeometryManager& Get();
 
-	ENGINE_API virtual void RemoveBuildRequest(RayTracing::FBuildRequestHandle RequestHandle) override;
-	ENGINE_API virtual void RemoveBuildRequest(RayTracing::FOpacityMicromapBuildRequestHandle RequestHandle) override;
-	ENGINE_API virtual void BoostPriority(RayTracing::FBuildRequestHandle RequestHandle, float InBoostValue) override;
-	ENGINE_API virtual void BoostPriority(RayTracing::FOpacityMicromapBuildRequestHandle RequestHandle, float InBoostValue) override;
-	ENGINE_API virtual void ForceBuildIfPending(FRHIComputeCommandList& InCmdList, const TArrayView<const FRayTracingGeometry*> InGeometries) override;
-	ENGINE_API virtual void ProcessBuildRequests(FRHIComputeCommandList& InCmdList, bool bInBuildAll = false) override;
+	FRayTracingGeometryManager();
+	virtual ~FRayTracingGeometryManager();
 
-	ENGINE_API virtual RayTracing::FGeometryHandle RegisterRayTracingGeometry(FRayTracingGeometry* InGeometry) override;
-	ENGINE_API virtual void ReleaseRayTracingGeometryHandle(RayTracing::FGeometryHandle Handle) override;
+	virtual RayTracing::FBuildRequestHandle RequestBuildAccelerationStructure(FRayTracingGeometry* InGeometry, ERTAccelerationStructureBuildPriority InPriority, EAccelerationStructureBuildMode InBuildMode) override;
+	virtual RayTracing::FOpacityMicromapBuildRequestHandle RequestBuildAccelerationStructure(const FOpacityMicromapBuildParams& OpacityMicromapBuildParams) override;
 
-	ENGINE_API virtual RayTracing::FGeometryGroupHandle RegisterRayTracingGeometryGroup(uint32 NumLODs, uint32 CurrentFirstLODIdx = 0) override;
-	ENGINE_API virtual void ReleaseRayTracingGeometryGroup(RayTracing::FGeometryGroupHandle Handle) override;
+	virtual void RemoveBuildRequest(RayTracing::FBuildRequestHandle RequestHandle) override;
+	virtual void RemoveBuildRequest(RayTracing::FOpacityMicromapBuildRequestHandle RequestHandle) override;
+	virtual void BoostPriority(RayTracing::FBuildRequestHandle RequestHandle, float InBoostValue) override;
+	virtual void BoostPriority(RayTracing::FOpacityMicromapBuildRequestHandle RequestHandle, float InBoostValue) override;
+	virtual void ForceBuildIfPending(FRHIComputeCommandList& InCmdList, const TArrayView<const FRayTracingGeometry*> InGeometries) override;
+	virtual void ProcessBuildRequests(FRHIComputeCommandList& InCmdList, bool bInBuildAll = false) override;
 
-	ENGINE_API virtual void RefreshRegisteredGeometry(RayTracing::FGeometryHandle Handle) override;
+	virtual RayTracing::FGeometryHandle RegisterRayTracingGeometry(FRayTracingGeometry* InGeometry) override;
+	virtual void ReleaseRayTracingGeometryHandle(RayTracing::FGeometryHandle Handle) override;
 
-	ENGINE_API virtual void SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset) override;
-	ENGINE_API virtual void SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 CurrentFirstLODIdx) override;
+	virtual RayTracing::FGeometryGroupHandle RegisterRayTracingGeometryGroup(uint32 NumLODs, uint32 CurrentFirstLODIdx = 0) override;
+	virtual void ReleaseRayTracingGeometryGroup(RayTracing::FGeometryGroupHandle Handle) override;
 
-	ENGINE_API virtual void PreRender() override;
-	ENGINE_API virtual void Update(FRHICommandList& RHICmdList) override;
-	ENGINE_API virtual void Tick(FRHICommandList& RHICmdList) override;
+	virtual void RefreshRegisteredGeometry(RayTracing::FGeometryHandle Handle) override;
 
-	ENGINE_API void RegisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle);
-	ENGINE_API void UnregisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle);
+	virtual void SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset) override;
+	virtual void SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 CurrentFirstLODIdx) override;
 
-	ENGINE_API virtual void RequestUpdateCachedRenderState(RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle) override;
+	virtual void PreRender() override;
+	virtual void Update(FRHICommandList& RHICmdList) override;
+	virtual void Tick(FRHICommandList& RHICmdList) override;
 
-	ENGINE_API void AddReferencedGeometry(const FRayTracingGeometry* Geometry);
-	ENGINE_API void AddReferencedGeometries(const TSet<RayTracing::FGeometryHandle>& Geometries);
-	ENGINE_API void AddReferencedGeometryGroups(const RayTracing::FGeometryGroupReferenceMask& GeometryGroups);
-	ENGINE_API void AddReferencedGeometryGroupsForDynamicUpdate(const RayTracing::FGeometryGroupReferenceMask& GeometryGroups);
+	void RegisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle);
+	void UnregisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle);
+
+	virtual void RequestUpdateCachedRenderState(RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle) override;
+
+	void AddReferencedGeometry(const FRayTracingGeometry* Geometry);
+	void AddReferencedGeometries(const TSet<RayTracing::FGeometryHandle>& Geometries);
+	void AddReferencedGeometryGroups(const RayTracing::FGeometryGroupReferenceMask& GeometryGroups);
+	void AddReferencedGeometryGroupsForDynamicUpdate(const RayTracing::FGeometryGroupReferenceMask& GeometryGroups);
 
 #if DO_CHECK
-	ENGINE_API bool IsGeometryReferenced(const FRayTracingGeometry* Geometry) const;
-	ENGINE_API bool IsGeometryGroupReferenced(RayTracing::FGeometryGroupHandle GeometryGroup) const;
+	bool IsGeometryReferenced(const FRayTracingGeometry* Geometry) const;
+	bool IsGeometryGroupReferenced(RayTracing::FGeometryGroupHandle GeometryGroup) const;
 #endif
 
-	ENGINE_API static bool IsCompactionEnabled();
+	static bool IsCompactionEnabled();
 
 #if WITH_DEV_AUTOMATION_TESTS || WITH_EDITOR
-	ENGINE_API bool IsGeometryCompacted(RayTracing::FGeometryHandle Handle, uint32* OutRegisteredSize = nullptr);
+	bool IsGeometryCompacted(RayTracing::FGeometryHandle Handle, uint32* OutRegisteredSize = nullptr);
 
 	// Waits for all pending compacted size readbacks and runs compaction. Render thread only, outside of Tick().
-	ENGINE_API void FlushCompactionForTest(FRHICommandListImmediate& RHICmdList);
+	void FlushCompactionForTest(FRHICommandListImmediate& RHICmdList);
 #endif
 
 private:

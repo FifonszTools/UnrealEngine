@@ -8,7 +8,7 @@
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "GeometryCollection/ManagedArray.h"
 
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracingGeometryManagerInterface.h"
 
 #if WITH_EDITOR
 #include "NaniteBuilder.h"

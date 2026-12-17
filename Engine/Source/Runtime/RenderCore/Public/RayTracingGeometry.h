@@ -12,7 +12,6 @@
 class FRHICommandListBase;
 class FRHIComputeCommandList;
 struct FRayTracingGeometryBuildParams;
-class FRayTracingGeometryManager;
 
 namespace RayTracing
 {
@@ -71,6 +70,11 @@ namespace RayTracing
 			return SizeInfo;
 		}
 
+#if RHI_RAYTRACING
+		// The pending build request, or null
+		RayTracing::FOpacityMicromapBuildRequestHandle GetBuildRequestHandle() const { return BuildRequestHandle; }
+#endif // RHI_RAYTRACING
+
 		// FRenderResource interface
 
 		virtual FString GetFriendlyName() const override { return TEXT("RayTracing::OpacityMicromapArray"); }
@@ -93,9 +97,10 @@ namespace RayTracing
 
 #if RHI_RAYTRACING
 		RayTracing::FOpacityMicromapBuildRequestHandle BuildRequestHandle;
-#endif // RHI_RAYTRACING
 
-		friend class ::FRayTracingGeometryManager;
+		// Sets BuildRequestHandle when the build is queued or done
+		friend class ::IRayTracingGeometryManager;
+#endif // RHI_RAYTRACING
 	};
 }
 
@@ -288,6 +293,9 @@ public:
 
 	RayTracing::FGeometryHandle GetGeometryHandle() const { return RayTracingGeometryHandle; }
 
+	// The pending acceleration structure build request, or null
+	RayTracing::FBuildRequestHandle GetBuildRequestHandle() const { return RayTracingBuildRequestIndex; }
+
 protected:
 	RENDERCORE_API void RemoveBuildRequest();
 
@@ -300,7 +308,8 @@ protected:
 	RayTracing::FBuildRequestHandle RayTracingBuildRequestIndex;
 	RayTracing::FGeometryHandle RayTracingGeometryHandle; // Only valid when ray tracing is dynamic
 
-	friend class FRayTracingGeometryManager;
+	// Sets RayTracingBuildRequestIndex when the build is queued or done
+	friend class IRayTracingGeometryManager;
 #endif
 };
 

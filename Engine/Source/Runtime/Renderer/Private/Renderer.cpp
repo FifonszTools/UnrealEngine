@@ -54,7 +54,7 @@
 #include "MeshDrawCommandStats.h"
 #include "LocalFogVolumeRendering.h"
 #include "AmbientLightingVolumeRendering.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "PathTracing.h"
 #include "LightFunctionAtlas.h"
 #include "SceneRenderBuilder.h"
@@ -119,7 +119,7 @@ void FRendererModule::StartupModule()
 	FMaterialCacheVirtualTextureAllocator::Initialize();
 
 #if RHI_RAYTRACING
-	GRayTracingGeometryManager = new FRayTracingGeometryManager();
+	FRayTracingGeometryManager::Create();
 
 	Nanite::GRayTracingManager.Initialize();
 #endif
@@ -179,8 +179,7 @@ void FRendererModule::ShutdownModule()
 #if RHI_RAYTRACING
 	Nanite::GRayTracingManager.Shutdown();
 
-	delete GRayTracingGeometryManager;
-	GRayTracingGeometryManager = nullptr;
+	FRayTracingGeometryManager::Destroy();
 #endif
 
 	FVirtualTextureSystem::Shutdown();

@@ -8,7 +8,7 @@
 #include "Misc/AutomationTest.h"
 #include "Math/DoubleFloat.h"
 #include "RenderUtils.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 
 #if WITH_DEV_AUTOMATION_TESTS || WITH_EDITOR
 
@@ -1749,7 +1749,7 @@ namespace UE::RayTracingTestbed
 		check(IsInRenderingThread());
 
 		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-		FRayTracingGeometryManager& Manager = *static_cast<FRayTracingGeometryManager*>(GRayTracingGeometryManager);
+		FRayTracingGeometryManager& Manager = FRayTracingGeometryManager::Get();
 
 		const FResources Resources = CreateResources(RHICmdList);
 

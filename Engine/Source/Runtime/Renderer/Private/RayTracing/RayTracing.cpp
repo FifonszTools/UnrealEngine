@@ -63,7 +63,7 @@
 #include "RenderGraphBuilder.h"
 #include "Rendering/NaniteInterface.h"
 #include "NaniteSceneProxy.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "RenderingThread.h"
 #include "RHI.h"
 #include "RHICommandList.h"
@@ -2522,7 +2522,7 @@ namespace RayTracing
 				FTaskTagScope TaskTagScope(ETaskTag::EParallelRenderingThread);
 				TRACE_CPUPROFILER_EVENT_SCOPE(RayTracing_ApplyGeometryReferences);
 
-				FRayTracingGeometryManager& GeometryManager = *(FRayTracingGeometryManager*)GRayTracingGeometryManager;
+				FRayTracingGeometryManager& GeometryManager = FRayTracingGeometryManager::Get();
 
 				for (const FGatherInstancesViewTaskData& ViewTaskData : TaskData.ViewTaskDatas)
 				{
@@ -2579,7 +2579,7 @@ namespace RayTracing
 					{
 						for (RayTracing::FGeometryGroupHandle GeometryGroupHandle : GeometryGroupHandles)
 						{
-							ensure(((FRayTracingGeometryManager*)GRayTracingGeometryManager)->IsGeometryGroupReferenced(GeometryGroupHandle));
+							ensure(FRayTracingGeometryManager::Get().IsGeometryGroupReferenced(GeometryGroupHandle));
 						}
 					}
 				}

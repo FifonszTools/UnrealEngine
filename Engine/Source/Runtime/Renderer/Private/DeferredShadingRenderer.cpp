@@ -153,7 +153,7 @@
 #include "Rendering/CustomRenderPass.h"
 #include "Rendering/NaniteResources.h"
 #include "Rendering/NaniteStreamingManager.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "RenderUtils.h"
 #include "RendererPrivateUtils.h"
 #include "RHI.h"

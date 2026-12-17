@@ -11,7 +11,7 @@
 #include "RenderGraphBuilder.h"
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheValidation.h"
-#include "Rendering/RayTracingGeometryManager.h"
+#include "RayTracing/RayTracingGeometryManager.h"
 #include "RayTracing/RaytracingOptions.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Algo/StableSort.h"
@@ -375,7 +375,6 @@ void FRayTracingDynamicGeometryPSOCollector::CollectPSOInitializers(
 IPSOCollector* CreateRayTracingDynamicGeometryPSOCollector(ERHIFeatureLevel::Type FeatureLevel)
 {
 	// check if raytracing is runtime enabled
-	static IConsoleVariable* CVarRayTracingEnable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Enable"));
 	return (CVarRayTracingEnable->GetInt() != 0) ? new FRayTracingDynamicGeometryPSOCollector(FeatureLevel) : nullptr;
 }
 FRegisterPSOCollectorCreateFunction RegisterRayTracingDynamicGeometryPSOCollector(&CreateRayTracingDynamicGeometryPSOCollector, EShadingPath::Deferred, RayTracingDynamicGeometryPSOCollectorName);
