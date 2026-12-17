@@ -76,6 +76,12 @@ struct FVerseAccessPreviewColumn final : public FEditorDataStorageColumn
 		return PreviewVerseRow != FTedsRowHandle{};
 	}
 
+	/** Whether content the previewed path can't see is hidden, rather than labeled */
+	bool HidesInaccessibleContent() const
+	{
+		return IsPreviewActive() && Visualization == EVerseAccessPreviewVisualization::Preview;
+	}
+
 	bool operator==(const FVerseAccessPreviewColumn& Other) const
 	{
 		return Mode == Other.Mode && ScopedVerseRow == Other.ScopedVerseRow && Visualization == Other.Visualization

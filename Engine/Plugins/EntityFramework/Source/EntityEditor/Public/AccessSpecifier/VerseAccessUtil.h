@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "DataStorage/Handles.h"
 #include "DataStorage/Scope/EditorDataScope.h"
 #include "Elements/Framework/TypedElementQueryFunctions.h"
@@ -10,6 +11,7 @@
 
 class FProperty;
 class UClass;
+struct FVerseAccessPreviewColumn;
 
 namespace UE::Editor::DataStorage
 {
@@ -94,23 +96,14 @@ namespace UE::EntityEditor::AccessSpecifier
 		FTedsRowHandle ScopeVersePathRowOverride = FTedsRowHandle{});
 
 	/**
-	 * The class a view shows a value as: the editing scope's visible class, or the preview's when it's a superclass of that. ValueClass stands in
-	 * for a decision with no class. ActivePreviewDecision is null while no preview is active. Null when EditingScopeDecision is denied.
+	 * The most derived class the editing scope can read that every one of EntityOrComponentRows can be shown as, narrowed to what the access
+	 * preview can read while it hides content. Null when EntityOrComponentRows is empty or the editing scope can't read one of them.
 	 */
-	UE_INTERNAL ENTITYEDITOR_API const UClass* GetVisibleClass(
-		const UE::Editor::DataStorage::FVerseAccessDecision& EditingScopeDecision,
-		const UE::Editor::DataStorage::FVerseAccessDecision* ActivePreviewDecision,
-		const UClass* ValueClass);
-
-	/**
-	 * Class, or its nearest superclass, that the editing scope and PreviewVerseRow when set can both read. For the common base of several
-	 * visible classes, which may not be readable itself. Null when none is.
-	 */
-	UE_INTERNAL ENTITYEDITOR_API const UClass* FindNearestReadableClass(
+	UE_INTERNAL const UClass* FindCommonReadableClass(
 		UE::Editor::DataStorage::ICoreProvider& Storage,
-		const UClass* Class,
-		FTedsRowHandle EditingScopeVerseRow,
-		FTedsRowHandle PreviewVerseRow);
+		FTedsRowHandle EditingContextRow,
+		TConstArrayView<FTedsRowHandle> EntityOrComponentRows,
+		const FVerseAccessPreviewColumn& AccessPreview);
 
 	/**
 	 * A row filter for views that list entities and components, such as outliners, keeping the rows the view's editing scope can read as their

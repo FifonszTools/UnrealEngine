@@ -16,6 +16,7 @@
 #include "HAL/IConsoleManager.h"
 #include "ISolarisEditorModule.h"
 #include "MetaDataOutliner/EntityMetaDataOutlinerIntegration.h"
+#include "Misc/Optional.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "SceneGraphEditorUtil.h"
 #include "TedsVersePathRegistry.h"
@@ -401,45 +402,104 @@ UE::Editor::DataStorage::FVerseAccessDecision UE::EntityEditor::AccessSpecifier:
 	return ValueDecision;
 }
 
-const UClass* UE::EntityEditor::AccessSpecifier::GetVisibleClass(
-	const UE::Editor::DataStorage::FVerseAccessDecision& EditingScopeDecision,
-	const UE::Editor::DataStorage::FVerseAccessDecision* ActivePreviewDecision,
-	const UClass* ValueClass)
+namespace UE::EntityEditor::AccessSpecifier::Private
 {
-	if (!EditingScopeDecision.bAllowed)
+	// The class the editing scope can read the value as, or the preview's when it's a superclass of that. ValueClass stands in for a decision with no class.
+	// Null when EditingScopeDecision is denied.
+	static const UClass* GetReadableClass(
+		const UE::Editor::DataStorage::FVerseAccessDecision& EditingScopeDecision,
+		const UE::Editor::DataStorage::FVerseAccessDecision* NarrowingPreviewDecision,
+		const UClass* ValueClass)
 	{
-		return nullptr;
+		if (!EditingScopeDecision.bAllowed)
+		{
+			return nullptr;
+		}
+
+		const UClass* EditingScopeClass = EditingScopeDecision.VisibleClass ? EditingScopeDecision.VisibleClass : ValueClass;
+		if (NarrowingPreviewDecision == nullptr || !NarrowingPreviewDecision->bAllowed)
+		{
+			return EditingScopeClass;
+		}
+
+		// A preview can show less than the editing scope can read, but never more
+		const UClass* PreviewClass = NarrowingPreviewDecision->VisibleClass ? NarrowingPreviewDecision->VisibleClass : ValueClass;
+		return EditingScopeClass && PreviewClass && EditingScopeClass->IsChildOf(PreviewClass) ? PreviewClass : EditingScopeClass;
 	}
 
-	const UClass* EditingScopeClass = EditingScopeDecision.VisibleClass ? EditingScopeDecision.VisibleClass : ValueClass;
-	if (ActivePreviewDecision == nullptr || !ActivePreviewDecision->bAllowed)
+	// Class, or its nearest superclass, that the editing scope and PreviewVerseRow when set can both read. Null when none is.
+	static const UClass* FindNearestReadableClass(
+		UE::Editor::DataStorage::ICoreProvider& Storage,
+		const UClass* Class,
+		FTedsRowHandle EditingScopeVerseRow,
+		FTedsRowHandle PreviewVerseRow)
 	{
-		return EditingScopeClass;
-	}
+		const bool bIsPreviewActive = PreviewVerseRow != FTedsRowHandle{};
+		auto IsReadable = [&Storage, EditingScopeVerseRow, PreviewVerseRow, bIsPreviewActive](const UClass* CandidateClass) -> bool
+		{
+			return CanReadClassFromScope(Storage, EditingScopeVerseRow, CandidateClass).bAllowed
+				&& (!bIsPreviewActive || CanReadClassFromScope(Storage, PreviewVerseRow, CandidateClass).bAllowed);
+		};
 
-	// A preview can show less than the editing scope can read, but never more
-	const UClass* PreviewClass = ActivePreviewDecision->VisibleClass ? ActivePreviewDecision->VisibleClass : ValueClass;
-	return EditingScopeClass && PreviewClass && EditingScopeClass->IsChildOf(PreviewClass) ? PreviewClass : EditingScopeClass;
+		while (Class && !IsReadable(Class))
+		{
+			Class = Class->GetSuperClass();
+		}
+		return Class;
+	}
 }
 
-const UClass* UE::EntityEditor::AccessSpecifier::FindNearestReadableClass(
+const UClass* UE::EntityEditor::AccessSpecifier::FindCommonReadableClass(
 	UE::Editor::DataStorage::ICoreProvider& Storage,
-	const UClass* Class,
-	FTedsRowHandle EditingScopeVerseRow,
-	FTedsRowHandle PreviewVerseRow)
+	FTedsRowHandle EditingContextRow,
+	TConstArrayView<FTedsRowHandle> EntityOrComponentRows,
+	const FVerseAccessPreviewColumn& AccessPreview)
 {
-	const bool bIsPreviewActive = PreviewVerseRow != FTedsRowHandle{};
-	auto IsReadable = [&Storage, EditingScopeVerseRow, PreviewVerseRow, bIsPreviewActive](const UClass* CandidateClass) -> bool
-	{
-		return CanReadClassFromScope(Storage, EditingScopeVerseRow, CandidateClass).bAllowed
-			&& (!bIsPreviewActive || CanReadClassFromScope(Storage, PreviewVerseRow, CandidateClass).bAllowed);
-	};
+	using namespace UE::Editor::DataStorage;
 
-	while (Class && !IsReadable(Class))
+	const UClass* CommonReadableClass = nullptr;
+	// Set when the common base is neither of the classes it came from.
+	bool bCommonBaseMayBeUnreadable = false;
+	bool bAnyVisibleToPreview = false;
+	FTedsRowHandle EditingScopeVerseRow;
+	for (FTedsRowHandle EntityOrComponentRow : EntityOrComponentRows)
 	{
-		Class = Class->GetSuperClass();
+		EditingScopeVerseRow = UE::SceneGraphEditorUtil::ResolveEditingScopeVerseRow(Storage, EditingContextRow, EntityOrComponentRow);
+		const FVerseAccessDecision EditingScopeDecision = CanReadValueFieldFromScope(Storage, EditingScopeVerseRow, EntityOrComponentRow, EVisibleAs::Supertype);
+		TOptional<FVerseAccessDecision> NarrowingPreviewDecision;
+		if (AccessPreview.HidesInaccessibleContent())
+		{
+			NarrowingPreviewDecision = GetAccessPreviewDecision(Storage, EditingContextRow, EntityOrComponentRow, AccessPreview);
+			bAnyVisibleToPreview = bAnyVisibleToPreview || NarrowingPreviewDecision->bAllowed;
+		}
+
+		const UClass* ReadableClass = Private::GetReadableClass(EditingScopeDecision, NarrowingPreviewDecision.GetPtrOrNull(),
+			Private::GetValueClass(Storage, EntityOrComponentRow));
+		if (ReadableClass == nullptr)
+		{
+			return nullptr;
+		}
+		if (CommonReadableClass)
+		{
+			// FindCommonBase takes non-const classes but doesn't change them.
+			const UClass* CommonBase = UClass::FindCommonBase(const_cast<UClass*>(CommonReadableClass), const_cast<UClass*>(ReadableClass));
+			bCommonBaseMayBeUnreadable = bCommonBaseMayBeUnreadable || (CommonBase != CommonReadableClass && CommonBase != ReadableClass);
+			CommonReadableClass = CommonBase;
+		}
+		else
+		{
+			CommonReadableClass = ReadableClass;
+		}
 	}
-	return Class;
+
+	if (bCommonBaseMayBeUnreadable)
+	{
+		// Any row's Verse path will do, since the rows share an editing scope. A preview that can see none of them is ignored, as
+		// GetReadableClass does for one.
+		CommonReadableClass = Private::FindNearestReadableClass(Storage, CommonReadableClass, EditingScopeVerseRow,
+			bAnyVisibleToPreview ? AccessPreview.PreviewVerseRow : FTedsRowHandle{});
+	}
+	return CommonReadableClass;
 }
 
 UE::Editor::DataStorage::Queries::TConstQueryFunction<bool> UE::EntityEditor::AccessSpecifier::MakeHierarchyAccessFilter(

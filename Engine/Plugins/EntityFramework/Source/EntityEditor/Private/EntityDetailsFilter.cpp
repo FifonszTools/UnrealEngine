@@ -79,80 +79,43 @@ TArray<FDetailsViewObjectRoot> FEntityDetailsViewObjectFilter::FilterObjects(con
 			Root.Objects[Index] = SourceObjects[Index];
 		}
 
-		// Narrow the displayed class to the nearest ancestor the editing scope, and any active preview, can see.
 		using namespace UE::Editor::DataStorage;
 		using namespace UE::EntityEditor::AccessSpecifier;
 		ICoreProvider* CoreProvider = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		const RowHandle EditingScopeRow = Scope::GetCurrentScope();
+		const FVerseAccessPreviewColumn AccessPreview = CoreProvider
+			? GetAccessPreview(*CoreProvider, EditingScopeRow).GetValueOr(FVerseAccessPreviewColumn())
+			: FVerseAccessPreviewColumn();
+
+		// Show entities and components as the nearest class that can be read, so only that class's fields are listed.
 		if (CoreProvider && AreAccessSpecifiersEnforced(*CoreProvider, EditingScopeRow))
 		{
-			const TValueOrError<FVerseAccessPreviewColumn, UE::UnifiedError::FError> PublishedAccessPreview = GetAccessPreview(*CoreProvider, EditingScopeRow);
-			const FVerseAccessPreviewColumn AccessPreview = PublishedAccessPreview.HasValue() ? PublishedAccessPreview.GetValue() : FVerseAccessPreviewColumn();
-
-			const UClass* CommonVisibleClass = nullptr;
-			bool bAllResolved = true;
-			bool bAnyAsSupertype = false;
-			// Set when the common base is neither of the classes it came from.
-			bool bCommonBaseMayBeUnreadable = false;
-			bool bAnyVisibleToPreview = false;
-			// The selected objects share an editing scope, so any of them gives its Verse path.
-			RowHandle EditingScopeVerseRow = InvalidRowHandle;
-
+			TArray<FTedsRowHandle, TInlineAllocator<8>> EntityOrComponentRows;
+			EntityOrComponentRows.Reserve(Root.Objects.Num());
+			UClass* CommonOwnClass = nullptr;
+			bool bAllEntitiesOrComponents = true;
 			for (UObject* Object : Root.Objects)
 			{
-				if (Object == nullptr)
+				UObject* EntityOrComponent = ResolveEntity(Object);
+				if (EntityOrComponent == nullptr)
 				{
-					bAllResolved = false;
+					EntityOrComponent = Cast<verse::component>(Object);
+				}
+				if (EntityOrComponent == nullptr)
+				{
+					bAllEntitiesOrComponents = false;
 					break;
 				}
-
-				verse::entity* const ResolvedEntity = ResolveEntity(Object);
-				if (ResolvedEntity == nullptr && !Object->IsA<verse::component>())
-				{
-					bAllResolved = false;
-					break;
-				}
-				UObject* const KeyObject = ResolvedEntity ? static_cast<UObject*>(ResolvedEntity) : Object;
-
-				const RowHandle ValueRow = CoreProvider->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKey(KeyObject));
-				EditingScopeVerseRow = UE::SceneGraphEditorUtil::ResolveEditingScopeVerseRow(*CoreProvider, EditingScopeRow, ValueRow);
-				const FVerseAccessDecision EditingScopeDecision = CanReadValueFieldFromScope(*CoreProvider, EditingScopeVerseRow, ValueRow, EVisibleAs::Supertype);
-				const FVerseAccessDecision PreviewDecision = AccessPreview.IsPreviewActive()
-					? GetAccessPreviewDecision(*CoreProvider, EditingScopeRow, ValueRow, AccessPreview)
-					: FVerseAccessDecision{};
-				bAnyVisibleToPreview = bAnyVisibleToPreview || (AccessPreview.IsPreviewActive() && PreviewDecision.bAllowed);
-
-				const UClass* ObjectVisibleClass = GetVisibleClass(EditingScopeDecision,
-					AccessPreview.IsPreviewActive() ? &PreviewDecision : nullptr, KeyObject->GetClass());
-				if (ObjectVisibleClass == nullptr)
-				{
-					bAllResolved = false;
-					break;
-				}
-				bAnyAsSupertype |= ObjectVisibleClass != KeyObject->GetClass();
-				if (CommonVisibleClass)
-				{
-					// FindCommonBase takes non-const classes but doesn't change them.
-					const UClass* CommonBase = UClass::FindCommonBase(const_cast<UClass*>(CommonVisibleClass), const_cast<UClass*>(ObjectVisibleClass));
-					bCommonBaseMayBeUnreadable = bCommonBaseMayBeUnreadable || (CommonBase != CommonVisibleClass && CommonBase != ObjectVisibleClass);
-					CommonVisibleClass = CommonBase;
-				}
-				else
-				{
-					CommonVisibleClass = ObjectVisibleClass;
-				}
+				EntityOrComponentRows.Add(CoreProvider->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKey(EntityOrComponent)));
+				CommonOwnClass = CommonOwnClass ? UClass::FindCommonBase(CommonOwnClass, EntityOrComponent->GetClass()) : EntityOrComponent->GetClass();
 			}
 
-			if (bAllResolved && bCommonBaseMayBeUnreadable)
+			const UClass* CommonReadableClass = bAllEntitiesOrComponents
+				? FindCommonReadableClass(*CoreProvider, EditingScopeRow, EntityOrComponentRows, AccessPreview)
+				: nullptr;
+			if (CommonReadableClass != nullptr && CommonReadableClass != CommonOwnClass)
 			{
-				// Like GetVisibleClass, ignore a preview that can't see any of them.
-				CommonVisibleClass = FindNearestReadableClass(*CoreProvider, CommonVisibleClass, EditingScopeVerseRow,
-					bAnyVisibleToPreview ? AccessPreview.PreviewVerseRow : FTedsRowHandle{});
-			}
-
-			if (bAllResolved && (bAnyAsSupertype || bCommonBaseMayBeUnreadable) && CommonVisibleClass != nullptr)
-			{
-				Root.DisplayClassOverride = CommonVisibleClass;
+				Root.DisplayClassOverride = CommonReadableClass;
 			}
 		}
 
@@ -167,7 +130,7 @@ TArray<FDetailsViewObjectRoot> FEntityDetailsViewObjectFilter::FilterObjects(con
 				EntityDisplayManager->ClearDisplayedComponents();
 
 				FForEachEntityComponentHelper::ForEachComponent(Entity,
-					[EntityDisplayManager = EntityDisplayManager, &GlobalClassFilter, &ClassFilterFuncs, CoreProvider, EditingScopeRow](TNotNull<verse::component*> Component)
+					[EntityDisplayManager = EntityDisplayManager, &GlobalClassFilter, &ClassFilterFuncs, CoreProvider, EditingScopeRow, &AccessPreview](TNotNull<verse::component*> Component)
 					{
 						const UClass* ComponentClass = Component->GetClass();
 						const bool bIsHidden = ComponentClass->HasAnyClassFlags(CLASS_Hidden);
@@ -184,6 +147,13 @@ TArray<FDetailsViewObjectRoot> FEntityDetailsViewObjectFilter::FilterObjects(con
 							const UE::Editor::DataStorage::RowHandle ScopeVerseRow = UE::SceneGraphEditorUtil::ResolveEditingScopeVerseRow(*CoreProvider, EditingScopeRow, ComponentRow);
 							bIsVerseAccessible = UE::EntityEditor::AccessSpecifier::CanReadValueFieldFromScope(
 								*CoreProvider, ScopeVerseRow, ComponentRow, UE::EntityEditor::AccessSpecifier::EVisibleAs::Supertype).bAllowed;
+
+							// A labeling preview keeps the component, and its customization labels the properties.
+							if (bIsVerseAccessible && AccessPreview.HidesInaccessibleContent())
+							{
+								bIsVerseAccessible = UE::EntityEditor::AccessSpecifier::GetAccessPreviewDecision(
+									*CoreProvider, EditingScopeRow, ComponentRow, AccessPreview).bAllowed;
+							}
 						}
 
 						if (!bIsHidden && bPassesClassViewerFilter && bIsVerseAccessible)
