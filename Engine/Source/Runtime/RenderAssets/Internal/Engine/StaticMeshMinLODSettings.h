@@ -29,10 +29,24 @@ public:
 	/** Called by the engine with the same property when it is destroyed: unsets the setting if it is still that property. */
 	static UE_API void ClearPerQualityLevelSetting(const bool* InSetting);
 
+	/** r.StaticMesh.MinLodQualityLevel: the quality level whose MinLOD a per-quality-level mesh uses, -1 until the scalability settings set it. */
+	static UE_API int32 GetMinLodQualityLevel();
+
+	/** The name of the console variable GetMinLodQualityLevel reads. The engine binds its change callback, which recreates the components' render state. */
+	static constexpr const TCHAR* MinLodQualityLevelCVarName = TEXT("r.StaticMesh.MinLodQualityLevel");
+
+	/** The scalability section that sets MinLodQualityLevelCVarName, which the cook reads for the target platform. */
+	static constexpr const TCHAR* MinLodQualityLevelScalabilitySection = TEXT("ViewDistanceQuality");
+
 private:
 	static const bool* PerQualityLevelSetting;
 };
 
 } // namespace UE::StaticMesh
+
+#if PLATFORM_DESKTOP
+/** r.Streaming.UseMobileLODBiasOnDesktopES31: whether meshes use the mobile MinLOD on desktop platforms running in ES3.1. The engine binds its change callback, which recreates the components' render state. */
+extern UE_API int32 GUseMobileLODBiasOnDesktopES31;
+#endif
 
 #undef UE_API

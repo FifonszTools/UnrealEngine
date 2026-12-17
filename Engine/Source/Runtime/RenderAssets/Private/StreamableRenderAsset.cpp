@@ -49,6 +49,14 @@ bool UStreamableRenderAsset::IsSimpleStreamableAssetManagerEnabled()
 	return GRenderAssetStreamingHost && GRenderAssetStreamingHost->IsSimpleStreamableAssetManagerEnabled();
 }
 
+void UStreamableRenderAsset::FlushAsyncStreamingWork()
+{
+	if (GRenderAssetStreamingHost)
+	{
+		GRenderAssetStreamingHost->FlushAsyncWork();
+	}
+}
+
 void UStreamableRenderAsset::FastForceFullyResident()
 {
 	if (GRenderAssetStreamingHost)

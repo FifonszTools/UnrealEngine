@@ -14,6 +14,7 @@
 #include "AI/NavigationSystemBase.h"
 #include "AI/Navigation/NavCollisionBase.h"
 #include "Engine/MapBuildDataRegistry.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "MaterialShared.h"
@@ -816,7 +817,6 @@ FHierarchicalStaticMeshSceneProxy::FHierarchicalStaticMeshSceneProxy(UHierarchic
 	SetupOcclusion(InComponent);
 
 #if PLATFORM_DESKTOP
-	extern ENGINE_API int32 GUseMobileLODBiasOnDesktopES31;
 	const UStaticMesh* StaticMeshLocal = InComponent->GetStaticMesh();
 	if (GUseMobileLODBiasOnDesktopES31 != 0 && InFeatureLevel == ERHIFeatureLevel::ES3_1)
 	{

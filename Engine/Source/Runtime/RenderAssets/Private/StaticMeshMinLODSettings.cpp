@@ -3,8 +3,17 @@
 
 #include "Engine/StaticMeshMinLODSettings.h"
 
+#include "HAL/IConsoleManager.h"
+
 namespace UE::StaticMesh
 {
+
+static int32 GMinLodQualityLevel = -1;
+static FAutoConsoleVariableRef CVarStaticMeshMinLodQualityLevel(
+	FStaticMeshMinLODSettings::MinLodQualityLevelCVarName,
+	GMinLodQualityLevel,
+	TEXT("The quality level for the Min stripping LOD. \n"),
+	ECVF_Scalability);
 
 const bool* FStaticMeshMinLODSettings::PerQualityLevelSetting = nullptr;
 
@@ -26,4 +35,17 @@ void FStaticMeshMinLODSettings::ClearPerQualityLevelSetting(const bool* InSettin
 	}
 }
 
+int32 FStaticMeshMinLODSettings::GetMinLodQualityLevel()
+{
+	return GMinLodQualityLevel;
+}
+
 } // namespace UE::StaticMesh
+
+#if PLATFORM_DESKTOP
+RENDERASSETS_API int32 GUseMobileLODBiasOnDesktopES31 = 1;
+static FAutoConsoleVariableRef CVarUseMobileLODBiasOnDesktopES31(
+	TEXT("r.Streaming.UseMobileLODBiasOnDesktopES31"),
+	GUseMobileLODBiasOnDesktopES31,
+	TEXT("If set apply mobile Min LOD bias on desktop platforms when running in ES31 mode"));
+#endif

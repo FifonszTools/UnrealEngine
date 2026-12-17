@@ -7210,7 +7210,7 @@ void UEditorEngine::SetPreviewPlatform(const FPreviewPlatformInfo& NewPreviewPla
 			OnEffectivePreviewShaderPlatformChange();
 		}
 
-		UStaticMesh::OnLodStrippingQualityLevelChanged(nullptr);
+		UStaticMeshComponent::OnLodStrippingQualityLevelChanged(nullptr);
 
 		PreviewPlatformChangePost();
 

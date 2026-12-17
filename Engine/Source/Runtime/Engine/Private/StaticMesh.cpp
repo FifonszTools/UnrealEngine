@@ -140,16 +140,6 @@ DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_SerializeParent"), STAT_StaticM
 DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_RenderDataLoad"), STAT_StaticMesh_RenderData, STATGROUP_LoadTime);
 DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_RenderDataFixup"), STAT_StaticMesh_RenderDataFixup, STATGROUP_LoadTime);
 
-const TCHAR* GMinLodQualityLevelCVarName = TEXT("r.StaticMesh.MinLodQualityLevel");
-const TCHAR* GMinLodQualityLevelScalabilitySection = TEXT("ViewDistanceQuality");
-int32 GMinLodQualityLevel = -1;
-static FAutoConsoleVariableRef CVarStaticMeshMinLodQualityLevel(
-	GMinLodQualityLevelCVarName,
-	GMinLodQualityLevel,
-	TEXT("The quality level for the Min stripping LOD. \n"),
-	FConsoleVariableDelegate::CreateStatic(&UStaticMesh::OnLodStrippingQualityLevelChanged),
-	ECVF_Scalability);
-
 static TAutoConsoleVariable<int32> CVarForceEnableNaniteMeshes(
 	TEXT("r.Nanite.ForceEnableMeshes"),
 	0,
@@ -393,7 +383,7 @@ UStaticMesh::UStaticMesh(const FObjectInitializer& ObjectInitializer)
 	BuildCacheAutomationTestGuid.Invalidate();
 #endif
 	SetQualityLevelMinLOD(0);
-	MinQualityLevelLOD.SetQualityLevelCVarForCooking(GMinLodQualityLevelCVarName, GMinLodQualityLevelScalabilitySection);
+	MinQualityLevelLOD.SetQualityLevelCVarForCooking(UE::StaticMesh::FStaticMeshMinLODSettings::MinLodQualityLevelCVarName, UE::StaticMesh::FStaticMeshMinLODSettings::MinLodQualityLevelScalabilitySection);
 }
 
 // We don't care if the default implementation of the destructor is cleaning up 
@@ -3792,9 +3782,8 @@ ENGINE_API int32 UStaticMesh::GetMinLODIdx(bool bForceLowestLODIdx) const
 {
 	if (IsMinLodQualityLevelEnable())
 	{
-		int32 CurrentMinLodQualityLevel = GMinLodQualityLevel;
+		int32 CurrentMinLodQualityLevel = UE::StaticMesh::FStaticMeshMinLODSettings::GetMinLodQualityLevel();
 #if PLATFORM_DESKTOP
-		extern ENGINE_API int32 GUseMobileLODBiasOnDesktopES31;
 		if (GUseMobileLODBiasOnDesktopES31 != 0 && GetRuntimeSwitchedFeatureLevel() == ERHIFeatureLevel::ES3_1)
 		{
 			CurrentMinLodQualityLevel = (int32)EPerQualityLevels::Low;
@@ -3835,7 +3824,7 @@ void UStaticMesh::SetQualityLevelMinLOD(FPerQualityLevelInt InMinLOD)
 		if (IsStreamable())
 		{
 			// The overlapped streaming update reads the cached state off the game thread.
-			static_cast<FRenderAssetStreamingManager&>(IStreamingManager::Get().GetRenderAssetStreamingManager()).FlushAsyncStreamingWork();
+			FlushAsyncStreamingWork();
 		}
 		UpdateStreamingLODBiasModifier();
 	}
@@ -3855,58 +3844,6 @@ void UStaticMesh::UpdateStreamingLODBiasModifier()
 		}
 #endif
 	}
-}
-
-void UStaticMesh::OnMobileLODBiasOnDesktopChanged()
-{
-#if PLATFORM_DESKTOP
-	TArray<UStaticMesh*> StaticMeshes;
-	for (TObjectIterator<UStaticMesh> It; It; ++It)
-	{
-		UStaticMesh* StaticMesh = *It;
-		if (!StaticMesh || StaticMesh->IsCompiling())
-		{
-			continue;
-		}
-
-		// While the setting is enabled, scene proxies select and cap at the Low-quality minimum and apply the render data LOD bias.
-		const FStaticMeshRenderData* RenderDataLocal = StaticMesh->GetRenderData();
-		const FPerQualityLevelInt& QualityLevelMinLOD = StaticMesh->GetQualityLevelMinLOD();
-		const bool bDependsOnQualityLevelMinLOD = StaticMesh->IsMinLodQualityLevelEnable()
-			&& (!QualityLevelMinLOD.PerQuality.IsEmpty() || QualityLevelMinLOD.GetValue(static_cast<int32>(EPerQualityLevels::Low)) > 0);
-		if (RenderDataLocal && (RenderDataLocal->LODBiasModifier > 0 || bDependsOnQualityLevelMinLOD))
-		{
-			StaticMeshes.Add(StaticMesh);
-		}
-	}
-
-	if (!StaticMeshes.IsEmpty())
-	{
-		FStaticMeshComponentRecreateRenderStateContext Context(StaticMeshes, false);
-	}
-#endif
-}
-
-void UStaticMesh::OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable){
-#if WITH_EDITOR || PLATFORM_DESKTOP
-	if (UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel())
-	{
-		TArray<UStaticMesh*> StaticMeshes;
-		for (TObjectIterator<UStaticMesh> It; It; ++It)
-		{
-			UStaticMesh* StaticMesh = *It;
-			if (StaticMesh && StaticMesh->GetQualityLevelMinLOD().PerQuality.Num() > 0)
-			{
-				StaticMeshes.Add(StaticMesh);
-			}
-		}
-
-		if (StaticMeshes.Num() > 0)
-		{
-			FStaticMeshComponentRecreateRenderStateContext Context(StaticMeshes, false);
-		}
-	}
-#endif
 }
 
 #if WITH_EDITORONLY_DATA

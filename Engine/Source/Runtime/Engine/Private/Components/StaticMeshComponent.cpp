@@ -89,7 +89,10 @@ namespace StaticMeshComponentCookHelpers
 #include "PhysicsEngine/BodySetup.h"
 #include "UObject/LinkerLoad.h"
 #include "ComponentRecreateRenderStateContext.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshMinLODSettings.h"
+#include "HAL/IConsoleManager.h"
 #include "MaterialDomain.h"
 #include "Rendering/NaniteResources.h"
 #include "NaniteVertexFactory.h"
@@ -371,6 +374,112 @@ void UStaticMeshComponent::AddReferencedObjects(UObject* InThis, FReferenceColle
 			LodInfo.OverrideMapBuildData->AddReferencedObjects(Collector);
 		}
 	}
+}
+
+void UStaticMeshComponent::OnMobileLODBiasOnDesktopChanged()
+{
+#if PLATFORM_DESKTOP
+	TArray<UStaticMesh*> StaticMeshes;
+	for (TObjectIterator<UStaticMesh> It; It; ++It)
+	{
+		UStaticMesh* StaticMesh = *It;
+		if (!StaticMesh || StaticMesh->IsCompiling())
+		{
+			continue;
+		}
+
+		// While the setting is enabled, scene proxies select and cap at the Low-quality minimum and apply the render data LOD bias.
+		const FStaticMeshRenderData* RenderDataLocal = StaticMesh->GetRenderData();
+		const FPerQualityLevelInt& QualityLevelMinLOD = StaticMesh->GetQualityLevelMinLOD();
+		const bool bDependsOnQualityLevelMinLOD = UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel()
+			&& (!QualityLevelMinLOD.PerQuality.IsEmpty() || QualityLevelMinLOD.GetValue(static_cast<int32>(EPerQualityLevels::Low)) > 0);
+		if (RenderDataLocal && (RenderDataLocal->LODBiasModifier > 0 || bDependsOnQualityLevelMinLOD))
+		{
+			StaticMeshes.Add(StaticMesh);
+		}
+	}
+
+	if (!StaticMeshes.IsEmpty())
+	{
+		FStaticMeshComponentRecreateRenderStateContext Context(StaticMeshes, false);
+	}
+#endif
+}
+
+void UStaticMeshComponent::OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable)
+{
+#if WITH_EDITOR || PLATFORM_DESKTOP
+	if (UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel())
+	{
+		TArray<UStaticMesh*> StaticMeshes;
+		for (TObjectIterator<UStaticMesh> It; It; ++It)
+		{
+			UStaticMesh* StaticMesh = *It;
+			if (StaticMesh && StaticMesh->GetQualityLevelMinLOD().PerQuality.Num() > 0)
+			{
+				StaticMeshes.Add(StaticMesh);
+			}
+		}
+
+		if (StaticMeshes.Num() > 0)
+		{
+			FStaticMeshComponentRecreateRenderStateContext Context(StaticMeshes, false);
+		}
+	}
+#endif
+}
+
+// The handles of the bindings InitStaticMeshQualityLevelCVarBindings adds. ShutdownStaticMeshQualityLevelCVarBindings removes them, and
+// the engine's automation test checks them, since other listeners can also bind these console variables.
+FDelegateHandle GStaticMeshMinLodQualityLevelBinding;
+FDelegateHandle GStaticMeshUseMobileLODBiasBinding;
+
+// The min-LOD console variables live in RenderAssets, which can't recreate components: the engine binds what their change does at
+// module start-up, before any mesh or component exists. The variables outlive the Engine module, so ShutdownStaticMeshQualityLevelCVarBindings
+// unbinds them.
+void InitStaticMeshQualityLevelCVarBindings()
+{
+	IConsoleManager& ConsoleManager = IConsoleManager::Get();
+	IConsoleVariable* MinLodQualityLevel = ConsoleManager.FindConsoleVariable(UE::StaticMesh::FStaticMeshMinLODSettings::MinLodQualityLevelCVarName);
+	if (!GStaticMeshMinLodQualityLevelBinding.IsValid()
+		&& ensureMsgf(MinLodQualityLevel, TEXT("%s not found, its changes won't recreate the static mesh components"), UE::StaticMesh::FStaticMeshMinLODSettings::MinLodQualityLevelCVarName))
+	{
+		GStaticMeshMinLodQualityLevelBinding = MinLodQualityLevel->OnChangedDelegate().AddStatic(&UStaticMeshComponent::OnLodStrippingQualityLevelChanged);
+	}
+
+#if PLATFORM_DESKTOP
+	IConsoleVariable* UseMobileLODBias = ConsoleManager.FindConsoleVariable(TEXT("r.Streaming.UseMobileLODBiasOnDesktopES31"));
+	if (!GStaticMeshUseMobileLODBiasBinding.IsValid()
+		&& ensureMsgf(UseMobileLODBias, TEXT("r.Streaming.UseMobileLODBiasOnDesktopES31 not found, its changes won't recreate the mesh components")))
+	{
+		GStaticMeshUseMobileLODBiasBinding = UseMobileLODBias->OnChangedDelegate().AddLambda([](IConsoleVariable* Variable)
+		{
+			if (GetRuntimeSwitchedFeatureLevel() == ERHIFeatureLevel::ES3_1)
+			{
+				UStaticMeshComponent::OnMobileLODBiasOnDesktopChanged();
+				USkeletalMesh::OnLodStrippingQualityLevelChanged(Variable);
+			}
+		});
+	}
+#endif
+}
+
+void ShutdownStaticMeshQualityLevelCVarBindings()
+{
+	IConsoleManager& ConsoleManager = IConsoleManager::Get();
+	if (IConsoleVariable* MinLodQualityLevel = ConsoleManager.FindConsoleVariable(UE::StaticMesh::FStaticMeshMinLODSettings::MinLodQualityLevelCVarName))
+	{
+		MinLodQualityLevel->OnChangedDelegate().Remove(GStaticMeshMinLodQualityLevelBinding);
+	}
+	GStaticMeshMinLodQualityLevelBinding.Reset();
+
+#if PLATFORM_DESKTOP
+	if (IConsoleVariable* UseMobileLODBias = ConsoleManager.FindConsoleVariable(TEXT("r.Streaming.UseMobileLODBiasOnDesktopES31")))
+	{
+		UseMobileLODBias->OnChangedDelegate().Remove(GStaticMeshUseMobileLODBiasBinding);
+	}
+	GStaticMeshUseMobileLODBiasBinding.Reset();
+#endif
 }
 
 

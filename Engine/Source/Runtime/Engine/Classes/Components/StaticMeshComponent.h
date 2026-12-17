@@ -24,12 +24,15 @@
 #include "MeshComponentDebugRenderingDefines.h"
 #include "StaticMeshComponent.generated.h"
 
+#define UE_API ENGINE_API
+
 class FColorVertexBuffer;
 class FLightingBuildOptions;
 class FMeshMapBuildData;
 class FPrimitiveSceneProxy;
 class FStaticMeshStaticLightingMesh;
 class FVertexFactoryType;
+class IConsoleVariable;
 class ULightComponent;
 class UStaticMesh;
 class UStaticMeshSocket;
@@ -136,20 +139,20 @@ private:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=StaticMesh, ReplicatedUsing=OnRep_StaticMesh, meta=(AllowPrivateAccess="true"))
 	TObjectPtr<UStaticMesh> StaticMesh;
 
-	ENGINE_API void SetStaticMeshInternal(UStaticMesh* StaticMesh);
+	UE_API void SetStaticMeshInternal(UStaticMesh* StaticMesh);
 
 #if WITH_EDITOR
 	/** Used to track down when StaticMesh has been modified for notification purpose */
 	UStaticMesh* KnownStaticMesh = nullptr;
 #endif
-	ENGINE_API void NotifyIfStaticMeshChanged();
+	UE_API void NotifyIfStaticMeshChanged();
 
 public:
 	/** Helper function to get the FName of the private static mesh member */
 	static const FName GetMemberNameChecked_StaticMesh() { return GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, StaticMesh); }
 
 	UFUNCTION()
-	ENGINE_API void OnRep_StaticMesh(UStaticMesh *OldStaticMesh);
+	UE_API void OnRep_StaticMesh(UStaticMesh *OldStaticMesh);
 
 	/**
 	* Distance at which to disable World Position Offset for an entire instance (0 = Never disable WPO).
@@ -457,11 +460,11 @@ public:
 	UPROPERTY(EditAnywhere, Category=Lighting)
 	struct FLightmassPrimitiveSettings LightmassSettings;
 
-	ENGINE_API virtual ~UStaticMeshComponent();
+	UE_API virtual ~UStaticMeshComponent();
 
 	/** Change the StaticMesh used by this instance. */
 	UFUNCTION(BlueprintCallable, Category="Components|StaticMesh")
-	ENGINE_API virtual bool SetStaticMesh(UStaticMesh* NewMesh);
+	UE_API virtual bool SetStaticMesh(UStaticMesh* NewMesh);
 
 	/** Get the StaticMesh used by this instance. */
 	TObjectPtr<UStaticMesh> GetStaticMesh() const 
@@ -476,31 +479,31 @@ public:
 		return StaticMesh; 
 	}
 
-	ENGINE_API virtual const Nanite::FResources* GetNaniteResources() const;
+	UE_API virtual const Nanite::FResources* GetNaniteResources() const;
 
 	/**
 	 * Returns true if the component has valid Nanite render data.
 	 */
-	ENGINE_API virtual bool HasValidNaniteData() const;
+	UE_API virtual bool HasValidNaniteData() const;
 
 	/** Determines if we use the nanite overrides from any materials */
-	ENGINE_API virtual bool UseNaniteOverrideMaterials() const override;
+	UE_API virtual bool UseNaniteOverrideMaterials() const override;
 
 	UFUNCTION(BlueprintCallable, Category="Rendering|LOD")
-	ENGINE_API void SetForcedLodModel(int32 NewForcedLodModel);
+	UE_API void SetForcedLodModel(int32 NewForcedLodModel);
 
 	/** Sets the component's DistanceFieldSelfShadowBias.  bOverrideDistanceFieldSelfShadowBias must be enabled for this to have an effect. */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Lighting")
-	ENGINE_API void SetDistanceFieldSelfShadowBias(float NewValue);
+	UE_API void SetDistanceFieldSelfShadowBias(float NewValue);
 
 	UFUNCTION(BlueprintCallable, Category=RayTracing)
-	ENGINE_API void SetEvaluateWorldPositionOffsetInRayTracing(bool NewValue);
+	UE_API void SetEvaluateWorldPositionOffsetInRayTracing(bool NewValue);
 
 	UFUNCTION(BlueprintCallable, Category = "Rendering|LOD")
-	ENGINE_API void SetEvaluateWorldPositionOffset(bool NewValue);
+	UE_API void SetEvaluateWorldPositionOffset(bool NewValue);
 
 	UFUNCTION(BlueprintCallable, Category = "Rendering|LOD")
-	ENGINE_API void SetWorldPositionOffsetDisableDistance(int32 NewValue);
+	UE_API void SetWorldPositionOffsetDisableDistance(int32 NewValue);
 
 	int32 GetWorldPositionOffsetDisableDistance() const
 	{
@@ -526,66 +529,72 @@ public:
 	 * Get Local bounds
 	 */
 	UFUNCTION(BlueprintCallable, Category="Components|StaticMesh")
-	ENGINE_API void GetLocalBounds(FVector& Min, FVector& Max) const;
+	UE_API void GetLocalBounds(FVector& Min, FVector& Max) const;
 
 	/** 
 	 * Set forced reverse culling
 	 */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Lighting")
-	ENGINE_API void SetReverseCulling(bool ReverseCulling);
+	UE_API void SetReverseCulling(bool ReverseCulling);
 
 	/** Force disabling of Nanite rendering. When true, Will swap to the the fallback mesh instead. */
 	UFUNCTION(BlueprintCallable, Category="Rendering")
-	ENGINE_API void SetForceDisableNanite(bool bInForceDisableNanite);
+	UE_API void SetForceDisableNanite(bool bInForceDisableNanite);
 
-	ENGINE_API virtual void SetCollisionProfileName(FName InCollisionProfileName, bool bUpdateOverlaps=true) override;
+	UE_API virtual void SetCollisionProfileName(FName InCollisionProfileName, bool bUpdateOverlaps=true) override;
 
 public:
 
 	//~ Begin UObject Interface.
-	ENGINE_API virtual void BeginDestroy() override;
-	ENGINE_API virtual void ExportCustomProperties(FOutputDevice& Out, uint32 Indent) override;
-	ENGINE_API virtual void ImportCustomProperties(const TCHAR* SourceText, FFeedbackContext* Warn) override;	
-	ENGINE_API virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual void ExportCustomProperties(FOutputDevice& Out, uint32 Indent) override;
+	UE_API virtual void ImportCustomProperties(const TCHAR* SourceText, FFeedbackContext* Warn) override;	
+	UE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
 	UE_INTERNAL_OVERRIDE
-	ENGINE_API virtual void PostSerializeDefaultObject(FArchive& Ar) override;
+	UE_API virtual void PostSerializeDefaultObject(FArchive& Ar) override;
 #endif
-	ENGINE_API virtual void PostInitProperties() override;
-	ENGINE_API virtual void PostReinitProperties() override;
-	ENGINE_API virtual void PostApplyToComponent() override;
+	UE_API virtual void PostInitProperties() override;
+	UE_API virtual void PostReinitProperties() override;
+	UE_API virtual void PostApplyToComponent() override;
 #if WITH_EDITOR
-	ENGINE_API virtual void PostEditUndo() override;
-	ENGINE_API virtual void PreEditUndo() override;
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
-	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
-	ENGINE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	ENGINE_API virtual void PostEditImport() override;
-	ENGINE_API virtual void InitializeComponent() override;
-	ENGINE_API virtual void UpdateBounds() override;
+	UE_API virtual void PostEditUndo() override;
+	UE_API virtual void PreEditUndo() override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+	UE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
+	UE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
+	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	UE_API virtual void PostEditImport() override;
+	UE_API virtual void InitializeComponent() override;
+	UE_API virtual void UpdateBounds() override;
 #endif // WITH_EDITOR
 #if WITH_EDITORONLY_DATA
-	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	UE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 #endif // WITH_EDITORONLY_DATA
-	ENGINE_API virtual void PostLoad() override;
-	ENGINE_API virtual bool IsPostLoadThreadSafe() const override;
-	ENGINE_API virtual bool AreNativePropertiesIdenticalTo( UObject* Other ) const override;
-	ENGINE_API virtual FString GetDetailedInfoInternal() const override;
-	static ENGINE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	UE_API virtual void PostLoad() override;
+	UE_API virtual bool IsPostLoadThreadSafe() const override;
+	UE_API virtual bool AreNativePropertiesIdenticalTo( UObject* Other ) const override;
+	UE_API virtual FString GetDetailedInfoInternal() const override;
+	static UE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	//~ End UObject Interface.
+
+	/** Recreates the render state of the components whose static mesh has per-quality-level MinLODs, for a change of r.StaticMesh.MinLodQualityLevel. */
+	static UE_API void OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable);
+
+	/** Recreates the render state of the components whose static mesh's scene proxy minimum LOD depends on the mobile LOD bias on desktop ES3.1. */
+	static UE_API void OnMobileLODBiasOnDesktopChanged();
 
 	//~ Begin USceneComponent Interface
 #if WITH_EDITOR
-	ENGINE_API virtual bool GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutOwner, FString& OutPropertyPath, FProperty*& OutProperty) override;
+	UE_API virtual bool GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutOwner, FString& OutPropertyPath, FProperty*& OutProperty) override;
 #endif // WITH_EDITOR
-	ENGINE_API virtual FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
-	ENGINE_API virtual bool HasAnySockets() const override;
-	ENGINE_API virtual void QuerySupportedSockets(TArray<FComponentSocketDescription>& OutSockets) const override;
-	ENGINE_API virtual FTransform GetSocketTransform(FName InSocketName, ERelativeTransformSpace TransformSpace = RTS_World) const override;
-	ENGINE_API virtual bool DoesSocketExist(FName InSocketName) const override;
+	UE_API virtual FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
+	UE_API virtual bool HasAnySockets() const override;
+	UE_API virtual void QuerySupportedSockets(TArray<FComponentSocketDescription>& OutSockets) const override;
+	UE_API virtual FTransform GetSocketTransform(FName InSocketName, ERelativeTransformSpace TransformSpace = RTS_World) const override;
+	UE_API virtual bool DoesSocketExist(FName InSocketName) const override;
 	virtual bool ShouldCollideWhenPlacing() const override
 	{
 		// Current Method of collision does not work with non-capsule shapes, enable when it works with static meshes
@@ -593,27 +602,27 @@ public:
 		return false;
 	}
 #if WITH_EDITOR
-	ENGINE_API virtual bool ShouldRenderSelected() const override;
+	UE_API virtual bool ShouldRenderSelected() const override;
 #endif
 	//~ End USceneComponent Interface
 
 	//~ Begin UActorComponent Interface.
 protected: 
-	ENGINE_API virtual void OnRegister() override;
-	ENGINE_API virtual void OnUnregister() override;
-	ENGINE_API virtual void BeginPlay() override;
-	ENGINE_API virtual bool RequiresGameThreadEndOfFrameRecreate() const override;
-	ENGINE_API virtual bool SupportsDeferredPSOPrecache() const override;
-	ENGINE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
-	ENGINE_API virtual void OnCreatePhysicsState() override;
-	ENGINE_API virtual void OnDestroyPhysicsState() override;
-	ENGINE_API virtual void OnAsyncDestroyPhysicsStateEnd_GameThread() override;
-	ENGINE_API virtual bool ShouldCreatePhysicsState() const override;
-	ENGINE_API virtual bool ShouldCreateRenderState() const override;
+	UE_API virtual void OnRegister() override;
+	UE_API virtual void OnUnregister() override;
+	UE_API virtual void BeginPlay() override;
+	UE_API virtual bool RequiresGameThreadEndOfFrameRecreate() const override;
+	UE_API virtual bool SupportsDeferredPSOPrecache() const override;
+	UE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
+	UE_API virtual void OnCreatePhysicsState() override;
+	UE_API virtual void OnDestroyPhysicsState() override;
+	UE_API virtual void OnAsyncDestroyPhysicsStateEnd_GameThread() override;
+	UE_API virtual bool ShouldCreatePhysicsState() const override;
+	UE_API virtual bool ShouldCreateRenderState() const override;
 #if WITH_EDITOR
-	ENGINE_API virtual bool CanFollowSceneRecreateWithRenderStateOnly() const override;
+	UE_API virtual bool CanFollowSceneRecreateWithRenderStateOnly() const override;
 #endif
-	ENGINE_API virtual bool ShouldIncrementalPreRegister(UWorld* WorldContext) const override;
+	UE_API virtual bool ShouldIncrementalPreRegister(UWorld* WorldContext) const override;
 
 	
 	/**
@@ -622,7 +631,7 @@ protected:
 	 * The implementer must add all LOD sections and set them to null if there is no value.
 	 * We need all sections in case they are all active we wont add the global mesh MaterialOverlay in GetUseMaterials or GetMaterialRelevance.
 	 */
-	ENGINE_API virtual void GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const override;
+	UE_API virtual void GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const override;
 
 private:
 	/** Rebinds the OnResourceUpdated subscription below to whatever GetMeshPaintTexture() currently resolves to. */
@@ -633,116 +642,116 @@ private:
 
 public:
 
-	ENGINE_API virtual bool AllowsAsyncPhysicsStateCreation() const override;
-	ENGINE_API virtual bool AllowsAsyncPhysicsStateDestruction() const override;
-	ENGINE_API virtual void PrecachePSOs() override;
-	ENGINE_API virtual void InvalidateLightingCacheDetailed(bool bInvalidateBuildEnqueuedLighting, bool bTranslationOnly) override;
-	ENGINE_API virtual UObject const* AdditionalStatObject() const override;
+	UE_API virtual bool AllowsAsyncPhysicsStateCreation() const override;
+	UE_API virtual bool AllowsAsyncPhysicsStateDestruction() const override;
+	UE_API virtual void PrecachePSOs() override;
+	UE_API virtual void InvalidateLightingCacheDetailed(bool bInvalidateBuildEnqueuedLighting, bool bTranslationOnly) override;
+	UE_API virtual UObject const* AdditionalStatObject() const override;
 #if WITH_EDITOR
-	ENGINE_API virtual void CheckForErrors() override;
-	ENGINE_API virtual bool IsCompiling() const override;
+	UE_API virtual void CheckForErrors() override;
+	UE_API virtual bool IsCompiling() const override;
 #endif
-	ENGINE_API virtual TStructOnScope<FActorComponentInstanceData> GetComponentInstanceData() const override;
-	ENGINE_API virtual bool IsHLODRelevant() const override;
+	UE_API virtual TStructOnScope<FActorComponentInstanceData> GetComponentInstanceData() const override;
+	UE_API virtual bool IsHLODRelevant() const override;
 #if WITH_EDITOR
-	ENGINE_API virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const override;
-	ENGINE_API virtual FBox GetStreamingBounds() const override;
+	UE_API virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const override;
+	UE_API virtual FBox GetStreamingBounds() const override;
 #endif
 	//~ End UActorComponent Interface.
 
 	//~ Begin UPrimitiveComponent Interface.
-	ENGINE_API virtual int32 GetNumMaterials() const override;
+	UE_API virtual int32 GetNumMaterials() const override;
 #if WITH_EDITOR
-	ENGINE_API virtual void GetStaticLightingInfo(FStaticLightingPrimitiveInfo& OutPrimitiveInfo,const TArray<ULightComponent*>& InRelevantLights,const FLightingBuildOptions& Options) override;
-	ENGINE_API virtual void AddMapBuildDataGUIDs(TSet<FGuid>& InGUIDs) const override;
+	UE_API virtual void GetStaticLightingInfo(FStaticLightingPrimitiveInfo& OutPrimitiveInfo,const TArray<ULightComponent*>& InRelevantLights,const FLightingBuildOptions& Options) override;
+	UE_API virtual void AddMapBuildDataGUIDs(TSet<FGuid>& InGUIDs) const override;
 #endif
-	ENGINE_API virtual float GetEmissiveBoost(int32 ElementIndex) const override;
-	ENGINE_API virtual float GetDiffuseBoost(int32 ElementIndex) const override;
+	UE_API virtual float GetEmissiveBoost(int32 ElementIndex) const override;
+	UE_API virtual float GetDiffuseBoost(int32 ElementIndex) const override;
 	virtual bool GetShadowIndirectOnly() const override
 	{
 		return LightmassSettings.bShadowIndirectOnly;
 	}
-	ENGINE_API virtual ELightMapInteractionType GetStaticLightingType() const override;
-	ENGINE_API virtual bool IsPrecomputedLightingValid() const override;
+	UE_API virtual ELightMapInteractionType GetStaticLightingType() const override;
+	UE_API virtual bool IsPrecomputedLightingValid() const override;
 
 	/** Get the scale comming form the component, when computing StreamingTexture data. Used to support instanced meshes. */
-	ENGINE_API virtual float GetTextureStreamingTransformScale() const;
+	UE_API virtual float GetTextureStreamingTransformScale() const;
 	/** Get material, UV density and bounds for a given material index. */
-	ENGINE_API virtual bool GetMaterialStreamingData(int32 MaterialIndex, FPrimitiveMaterialInfo& MaterialData) const override;
+	UE_API virtual bool GetMaterialStreamingData(int32 MaterialIndex, FPrimitiveMaterialInfo& MaterialData) const override;
 	/** Build the data to compute accuracte StreaminTexture data. */
-	ENGINE_API virtual bool BuildTextureStreamingDataImpl(ETextureStreamingBuildType BuildType, EMaterialQualityLevel::Type QualityLevel, ERHIFeatureLevel::Type FeatureLevel, TSet<FGuid>& DependentResources, bool& bOutSupportsBuildTextureStreamingData) override;
-	ENGINE_API virtual UStreamableRenderAsset* GetStreamableNaniteAsset() const override;
+	UE_API virtual bool BuildTextureStreamingDataImpl(ETextureStreamingBuildType BuildType, EMaterialQualityLevel::Type QualityLevel, ERHIFeatureLevel::Type FeatureLevel, TSet<FGuid>& DependentResources, bool& bOutSupportsBuildTextureStreamingData) override;
+	UE_API virtual UStreamableRenderAsset* GetStreamableNaniteAsset() const override;
 	/** Get the StreaminTexture data. */
-	ENGINE_API virtual void GetStreamingRenderAssetInfo(FStreamingTextureLevelContext& LevelContext, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamingRenderAssets) const override;
-	ENGINE_API virtual void GetUsedTextures(TArray<UTexture*>& OutTextures, EMaterialQualityLevel::Type QualityLevel) override;
+	UE_API virtual void GetStreamingRenderAssetInfo(FStreamingTextureLevelContext& LevelContext, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamingRenderAssets) const override;
+	UE_API virtual void GetUsedTextures(TArray<UTexture*>& OutTextures, EMaterialQualityLevel::Type QualityLevel) override;
 #if WITH_EDITOR
-	ENGINE_API virtual bool RemapActorTextureStreamingBuiltDataToLevel(const class UActorTextureStreamingBuildDataComponent* InActorTextureBuildData) override;
-	ENGINE_API virtual uint32 ComputeHashTextureStreamingBuiltData() const override;
+	UE_API virtual bool RemapActorTextureStreamingBuiltDataToLevel(const class UActorTextureStreamingBuildDataComponent* InActorTextureBuildData) override;
+	UE_API virtual uint32 ComputeHashTextureStreamingBuiltData() const override;
 #endif 
 
-	ENGINE_API virtual class UBodySetup* GetBodySetup() override;
-	ENGINE_API virtual bool CanEditSimulatePhysics() override;
-	ENGINE_API virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
-	ENGINE_API virtual bool ShouldRecreateProxyOnUpdateTransform() const override;
-	ENGINE_API virtual bool UsesOnlyUnlitMaterials() const override;
-	ENGINE_API virtual bool GetLightMapResolution( int32& Width, int32& Height ) const override;
-	ENGINE_API virtual int32 GetStaticLightMapResolution() const override;
+	UE_API virtual class UBodySetup* GetBodySetup() override;
+	UE_API virtual bool CanEditSimulatePhysics() override;
+	UE_API virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
+	UE_API virtual bool ShouldRecreateProxyOnUpdateTransform() const override;
+	UE_API virtual bool UsesOnlyUnlitMaterials() const override;
+	UE_API virtual bool GetLightMapResolution( int32& Width, int32& Height ) const override;
+	UE_API virtual int32 GetStaticLightMapResolution() const override;
 	/** Returns true if the component is static AND has the right static mesh setup to support lightmaps. */
-	ENGINE_API virtual bool HasValidSettingsForStaticLighting(bool bOverlookInvalidComponents) const override;
+	UE_API virtual bool HasValidSettingsForStaticLighting(bool bOverlookInvalidComponents) const override;
 
-	ENGINE_API virtual void GetLightAndShadowMapMemoryUsage( int32& LightMapMemoryUsage, int32& ShadowMapMemoryUsage ) const override;
-	ENGINE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const final;
-	ENGINE_API virtual UMaterialInterface* GetMaterial(int32 MaterialIndex) const final;
+	UE_API virtual void GetLightAndShadowMapMemoryUsage( int32& LightMapMemoryUsage, int32& ShadowMapMemoryUsage ) const override;
+	UE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const final;
+	UE_API virtual UMaterialInterface* GetMaterial(int32 MaterialIndex) const final;
 	/** The FStaticMeshSceneProxyDesc constructor copies RuntimeOverrideMaterialObjects into its OverrideMaterials, and static, instanced and spline mesh scene proxies are built from that desc. */
 	virtual bool RendersRuntimeOverrideMaterials() const override { return true; }
 #if WITH_EDITOR
-	ENGINE_API virtual UMaterialInterface* GetEditorMaterial(int32 MaterialIndex) const override;
+	UE_API virtual UMaterialInterface* GetEditorMaterial(int32 MaterialIndex) const override;
 #endif
-	ENGINE_API virtual int32 GetMaterialIndex(FName MaterialSlotName) const override;
-	ENGINE_API virtual UMaterialInterface* GetMaterialFromCollisionFaceIndex(int32 FaceIndex, int32& SectionIndex) const override;
-	ENGINE_API virtual TArray<FName> GetMaterialSlotNames() const override;
-	ENGINE_API virtual bool IsMaterialSlotNameValid(FName MaterialSlotName) const override;
+	UE_API virtual int32 GetMaterialIndex(FName MaterialSlotName) const override;
+	UE_API virtual UMaterialInterface* GetMaterialFromCollisionFaceIndex(int32 FaceIndex, int32& SectionIndex) const override;
+	UE_API virtual TArray<FName> GetMaterialSlotNames() const override;
+	UE_API virtual bool IsMaterialSlotNameValid(FName MaterialSlotName) const override;
 
 #if WITH_EDITOR
-	ENGINE_API virtual void GetActorDescProperties(FPropertyPairsMap& PropertyPairsMap) const override;
+	UE_API virtual void GetActorDescProperties(FPropertyPairsMap& PropertyPairsMap) const override;
 #endif // WITH_EDITOR	
-	ENGINE_API virtual bool DoCustomNavigableGeometryExport(FNavigableGeometryExport& GeomExport) const override;
+	UE_API virtual bool DoCustomNavigableGeometryExport(FNavigableGeometryExport& GeomExport) const override;
 
-	ENGINE_API virtual bool IsShown(const FEngineShowFlags& ShowFlags) const override;
+	UE_API virtual bool IsShown(const FEngineShowFlags& ShowFlags) const override;
 #if WITH_EDITOR
-	ENGINE_API void OnMeshRebuild(bool bRenderDataChanged);
-	ENGINE_API virtual void PreStaticMeshCompilation();
-	ENGINE_API virtual void PostStaticMeshCompilation();
-	ENGINE_API virtual bool ComponentIsTouchingSelectionBox(const FBox& InSelBBox, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const override;
-	ENGINE_API virtual bool ComponentIsTouchingSelectionFrustum(const FConvexVolume& InSelBBox, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const override;
+	UE_API void OnMeshRebuild(bool bRenderDataChanged);
+	UE_API virtual void PreStaticMeshCompilation();
+	UE_API virtual void PostStaticMeshCompilation();
+	UE_API virtual bool ComponentIsTouchingSelectionBox(const FBox& InSelBBox, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const override;
+	UE_API virtual bool ComponentIsTouchingSelectionFrustum(const FConvexVolume& InSelBBox, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const override;
 #endif
 	virtual float GetStreamingScale() const override { return GetComponentTransform().GetMaximumAxisScale(); }
 	virtual bool SupportsWorldPositionOffsetVelocity() const override { return bWorldPositionOffsetWritesVelocity; }
-	ENGINE_API virtual void GetPrimitiveStats(FPrimitiveStats& PrimitiveStats) const override;	
+	UE_API virtual void GetPrimitiveStats(FPrimitiveStats& PrimitiveStats) const override;	
 #if WITH_EDITOR
-	ENGINE_API virtual HHitProxy* CreateMeshHitProxy(int32 SectionIndex, int32 MaterialIndex) const override;	
+	UE_API virtual HHitProxy* CreateMeshHitProxy(int32 SectionIndex, int32 MaterialIndex) const override;	
 #endif
 //~ End UPrimitiveComponent Interface.
 
 	//~ Begin UMeshComponent Interface
-	ENGINE_API virtual void RegisterLODStreamingCallback(FLODStreamingCallback&& Callback, int32 LODIdx, float TimeoutSecs, bool bOnStreamIn) override;
-	ENGINE_API virtual void RegisterLODStreamingCallback(FLODStreamingCallback&& CallbackStreamingStart, FLODStreamingCallback&& CallbackStreamingDone, float TimeoutStartSecs, float TimeoutDoneSecs) override;
-	ENGINE_API virtual bool PrestreamMeshLODs(float Seconds) override;
-	ENGINE_API virtual UTexture* GetMeshPaintTexture() const override;
-	ENGINE_API virtual void SetMeshPaintTexture(UTexture* Texture) override;
+	UE_API virtual void RegisterLODStreamingCallback(FLODStreamingCallback&& Callback, int32 LODIdx, float TimeoutSecs, bool bOnStreamIn) override;
+	UE_API virtual void RegisterLODStreamingCallback(FLODStreamingCallback&& CallbackStreamingStart, FLODStreamingCallback&& CallbackStreamingDone, float TimeoutStartSecs, float TimeoutDoneSecs) override;
+	UE_API virtual bool PrestreamMeshLODs(float Seconds) override;
+	UE_API virtual UTexture* GetMeshPaintTexture() const override;
+	UE_API virtual void SetMeshPaintTexture(UTexture* Texture) override;
 #if WITH_EDITORONLY_DATA
-	ENGINE_API void SetMeshPaintTextureAsset(UTexture* Asset);
+	UE_API void SetMeshPaintTextureAsset(UTexture* Asset);
 #endif
-	ENGINE_API virtual void SetMeshPaintTextureOverride(UTexture* OverrideTexture) override;
-	ENGINE_API virtual int32 GetMeshPaintTextureCoordinateIndex() const override;
+	UE_API virtual void SetMeshPaintTextureOverride(UTexture* OverrideTexture) override;
+	UE_API virtual int32 GetMeshPaintTextureCoordinateIndex() const override;
 	//~ End UMeshComponent Interface
 
 	//~ Begin INavRelevantInterface Interface.
-	ENGINE_API virtual bool IsNavigationRelevant() const override;
-	ENGINE_API virtual FBox GetNavigationBounds() const override;
-	ENGINE_API virtual void GetNavigationData(FNavigationRelevantData& Data) const override;
+	UE_API virtual bool IsNavigationRelevant() const override;
+	UE_API virtual FBox GetNavigationBounds() const override;
+	UE_API virtual void GetNavigationData(FNavigationRelevantData& Data) const override;
 	/** Subclasses whose DoCustomNavigableGeometryExport exports geometry for obstacles must return true. */
-	ENGINE_API virtual bool CanRequireGeometryRebuild() const override;
+	UE_API virtual bool CanRequireGeometryRebuild() const override;
 	//~ End INavRelevantInterface Interface.
 	/**
 	 *	Returns true if the component uses texture lightmaps
@@ -752,12 +761,12 @@ public:
 	 *
 	 *	@return	bool				true if texture lightmaps are used, false if not
 	 */
-	ENGINE_API virtual bool UsesTextureLightmaps(int32 InWidth, int32 InHeight) const;
+	UE_API virtual bool UsesTextureLightmaps(int32 InWidth, int32 InHeight) const;
 
 	/**
 	 *	Returns true if the static mesh the component uses has valid lightmap texture coordinates
 	 */
-	ENGINE_API virtual bool HasLightmapTextureCoordinates() const;
+	UE_API virtual bool HasLightmapTextureCoordinates() const;
 
 	/**
 	 *	Get the memory used for texture-based light and shadow maps of the given width and height
@@ -767,7 +776,7 @@ public:
 	 *	@param	OutLightMapMemoryUsage		The resulting lightmap memory used
 	 *	@param	OutShadowMapMemoryUsage		The resulting shadowmap memory used
 	 */
-	ENGINE_API virtual void GetTextureLightAndShadowMapMemoryUsage(int32 InWidth, int32 InHeight, int32& OutLightMapMemoryUsage, int32& OutShadowMapMemoryUsage) const;
+	UE_API virtual void GetTextureLightAndShadowMapMemoryUsage(int32 InWidth, int32 InHeight, int32& OutLightMapMemoryUsage, int32& OutShadowMapMemoryUsage) const;
 
 	/**
 	 *	Returns the lightmap resolution used for this primitive instance in the case of it supporting texture light/ shadow maps.
@@ -776,7 +785,7 @@ public:
 	 *	@param Width	[out]	Width of light/shadow map
 	 *	@param Height	[out]	Height of light/shadow map
 	 */
-	ENGINE_API virtual void GetEstimatedLightMapResolution(int32& Width, int32& Height) const;
+	UE_API virtual void GetEstimatedLightMapResolution(int32& Width, int32& Height) const;
 
 
 	/**
@@ -794,7 +803,7 @@ public:
 	 *
 	 *	@return			bool							true if the mesh has static lighting; false if not
 	 */
-	ENGINE_API virtual bool GetEstimatedLightAndShadowMapMemoryUsage(
+	UE_API virtual bool GetEstimatedLightAndShadowMapMemoryUsage(
 		int32& TextureLightMapMemoryUsage, int32& TextureShadowMapMemoryUsage,
 		int32& VertexLightMapMemoryUsage, int32& VertexShadowMapMemoryUsage,
 		int32& StaticLightingResolution, bool& bIsUsingTextureMapping, bool& bHasLightmapTexCoords) const;
@@ -805,23 +814,23 @@ public:
 	 *
 	 * @return	true if any LODs require override vertex color fixups
 	 */
-	ENGINE_API bool RequiresOverrideVertexColorsFixup();
+	UE_API bool RequiresOverrideVertexColorsFixup();
 
 	/**
 	 * Update the vertex override colors if necessary (i.e. vertices from source mesh have changed from override colors)
 	 * @param bRebuildingStaticMesh	true if we are rebuilding the static mesh used by this component
 	 * @returns true if any fixup was performed.
 	 */
-	ENGINE_API bool FixupOverrideColorsIfNecessary( bool bRebuildingStaticMesh = false );
+	UE_API bool FixupOverrideColorsIfNecessary( bool bRebuildingStaticMesh = false );
 
 	/** Save off the data painted on to this mesh per LOD if necessary */
-	ENGINE_API void CachePaintedDataIfNecessary();
+	UE_API void CachePaintedDataIfNecessary();
 
 	/**
 	 * Copies instance vertex colors from the SourceComponent into this component
 	 * @param SourceComponent The component to copy vertex colors from
 	 */
-	ENGINE_API void CopyInstanceVertexColorsIfCompatible( const UStaticMeshComponent* SourceComponent );
+	UE_API void CopyInstanceVertexColorsIfCompatible( const UStaticMeshComponent* SourceComponent );
 #endif
 
 	UE_DEPRECATED(5.6, "Use UPrimitiveComponent::IsFirstPersonRelevant() instead.")
@@ -831,13 +840,13 @@ public:
 	 * Removes instance vertex colors from the specified LOD
 	 * @param LODToRemoveColorsFrom Index of the LOD to remove instance colors from
 	 */
-	ENGINE_API void RemoveInstanceVertexColorsFromLOD( int32 LODToRemoveColorsFrom );
+	UE_API void RemoveInstanceVertexColorsFromLOD( int32 LODToRemoveColorsFrom );
 
 #if WITH_EDITORONLY_DATA
 	/**
 	 * Removes instance vertex colors from all LODs
 	 */
-	ENGINE_API void RemoveInstanceVertexColors();
+	UE_API void RemoveInstanceVertexColors();
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -845,35 +854,35 @@ public:
 	*	Sets the value of the SectionIndexPreview flag and reattaches the component as necessary.
 	*	@param	InSectionIndexPreview		New value of SectionIndexPreview.
 	*/
-	ENGINE_API void SetSectionPreview(int32 InSectionIndexPreview);
+	UE_API void SetSectionPreview(int32 InSectionIndexPreview);
 
 	/**
 	*	Sets the value of the MaterialIndexPreview flag and reattaches the component as necessary.
 	*	@param	InMaterialIndexPreview		New value of MaterialIndexPreview.
 	*/
-	ENGINE_API void SetMaterialPreview(int32 InMaterialIndexPreview);
+	UE_API void SetMaterialPreview(int32 InMaterialIndexPreview);
 #endif
 
 	/** Sets the BodyInstance to use the mesh's body setup for external collision information*/
-	ENGINE_API void UpdateCollisionFromStaticMesh();
+	UE_API void UpdateCollisionFromStaticMesh();
 
 	/** Whether or not the component supports default collision from its static mesh asset */
-	ENGINE_API virtual bool SupportsDefaultCollision();
+	UE_API virtual bool SupportsDefaultCollision();
 
 	UE_DEPRECATED(5.7, "Please use SupportsDitheredLODTransitions with EShaderPlatform argument and not ERHIFeatureLevel::Type")
-	ENGINE_API virtual bool SupportsDitheredLODTransitions(ERHIFeatureLevel::Type FeatureLevel);
+	UE_API virtual bool SupportsDitheredLODTransitions(ERHIFeatureLevel::Type FeatureLevel);
 
 	/** Whether we can support dithered LOD transitions (default behavior checks all materials). Used for HISMC LOD. */
-	ENGINE_API virtual bool SupportsDitheredLODTransitions(EShaderPlatform ShaderPlatform);
+	UE_API virtual bool SupportsDitheredLODTransitions(EShaderPlatform ShaderPlatform);
 
-	ENGINE_API UMaterialInterface* GetNaniteAuditMaterial(int32 MaterialIndex) const;
+	UE_API UMaterialInterface* GetNaniteAuditMaterial(int32 MaterialIndex) const;
 
 	/* Returns true if mesh vertex color painting is supported on this component. */
-	ENGINE_API bool CanMeshPaintVertexColors() const;
+	UE_API bool CanMeshPaintVertexColors() const;
 	/* Returns true if mesh texture color painting is supported on this component. */
-	ENGINE_API bool CanMeshPaintTextureColors() const;
+	UE_API bool CanMeshPaintTextureColors() const;
 	/** Returns the size to use when creating a mesh paint texture on this component. */
-	ENGINE_API int32 GetMeshPaintTextureResolution() const;
+	UE_API int32 GetMeshPaintTextureResolution() const;
 
 	inline bool IsReverseCulling() const { return bReverseCulling; }
 	inline bool IsDisallowNanite() const { return bDisallowNanite; }
@@ -888,35 +897,35 @@ public:
 	bool IsDisplayNaniteFallbackMesh() const { return bDisplayNaniteFallbackMesh; }
 #endif
 
-	ENGINE_API void UpdateMaterialCacheTextures();
-	ENGINE_API void ReleaseMaterialCacheTextures();
-	ENGINE_API UMaterialCacheVirtualTexture* GetMaterialCacheVirtualTexture(FGuid TagGuid) const;
+	UE_API void UpdateMaterialCacheTextures();
+	UE_API void ReleaseMaterialCacheTextures();
+	UE_API UMaterialCacheVirtualTexture* GetMaterialCacheVirtualTexture(FGuid TagGuid) const;
 
 private:
 	/** Initializes the resources used by the static mesh component. */
-	ENGINE_API void InitResources();
+	UE_API void InitResources();
 		
 #if WITH_EDITOR
 	/** Update the vertex override colors */
-	ENGINE_API void PrivateFixupOverrideColors();
+	UE_API void PrivateFixupOverrideColors();
 
 	/** Called when the StaticMesh property gets overwritten without us knowing about it */
-	ENGINE_API void OutdatedKnownStaticMeshDetected() const;
+	UE_API void OutdatedKnownStaticMeshDetected() const;
 
 	/** Clears texture streaming data. */
-	ENGINE_API void ClearStreamingTextureData();
+	UE_API void ClearStreamingTextureData();
 #endif
 
-	ENGINE_API bool UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const;
+	UE_API bool UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const;
 
-	ENGINE_API UMaterialInterface* GetMaterial(int32 MaterialIndex, bool bDoingNaniteMaterialAudit) const;
+	UE_API UMaterialInterface* GetMaterial(int32 MaterialIndex, bool bDoingNaniteMaterialAudit) const;
 
 protected:
 	/** Collect all the PSO precache data used by the static mesh component */
-	ENGINE_API virtual void CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams) override;
+	UE_API virtual void CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams) override;
 	/** Shared implementation for all StaticMesh derived components */
 	using GetPSOVertexElementsFn = TFunctionRef<void(const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)>;
-	ENGINE_API void CollectPSOPrecacheDataImpl(const FVertexFactoryType* VFType, const FPSOPrecacheParams& BasePrecachePSOParams, GetPSOVertexElementsFn GetVertexElements, FMaterialInterfacePSOPrecacheParamsList& OutParams) const;
+	UE_API void CollectPSOPrecacheDataImpl(const FVertexFactoryType* VFType, const FPSOPrecacheParams& BasePrecachePSOParams, GetPSOVertexElementsFn GetVertexElements, FMaterialInterfacePSOPrecacheParamsList& OutParams) const;
 		
 	/** Whether the component type supports static lighting. */
 	virtual bool SupportsStaticLighting() const override
@@ -924,28 +933,28 @@ protected:
 		return true;
 	}
 
-	ENGINE_API bool ShouldCreateNaniteProxy(Nanite::FMaterialAudit* OutNaniteMaterials = nullptr) const;
+	UE_API bool ShouldCreateNaniteProxy(Nanite::FMaterialAudit* OutNaniteMaterials = nullptr) const;
 
 	// Overload this in child implementations that wish to extend Static Mesh or Nanite scene proxy implementations
-	ENGINE_API virtual FPrimitiveSceneProxy* CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& NaniteMaterials, bool bCreateNanite);
+	UE_API virtual FPrimitiveSceneProxy* CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& NaniteMaterials, bool bCreateNanite);
 
-	ENGINE_API bool ShouldExportAsObstacle(const UNavCollisionBase& InNavCollision) const;
+	UE_API bool ShouldExportAsObstacle(const UNavCollisionBase& InNavCollision) const;
 
 	/** True when this component contributes its own NavAreaClass for surface-area rasterization. */
-	ENGINE_API bool HasOverrideNavAreaClass() const;
+	UE_API bool HasOverrideNavAreaClass() const;
 
 	/** Returns the per-component NavArea override (or null if not set). */
-	ENGINE_API TSubclassOf<UNavAreaBase> GetOverrideNavAreaClass() const;
+	UE_API TSubclassOf<UNavAreaBase> GetOverrideNavAreaClass() const;
 
 public:
 
-	ENGINE_API void ReleaseResources();
+	UE_API void ReleaseResources();
 
 	/** Allocates an implementation of FStaticLightingMesh that will handle static lighting for this component */
-	ENGINE_API virtual FStaticMeshStaticLightingMesh* AllocateStaticLightingMesh(int32 LODIndex, const TArray<ULightComponent*>& InRelevantLights);
+	UE_API virtual FStaticMeshStaticLightingMesh* AllocateStaticLightingMesh(int32 LODIndex, const TArray<ULightComponent*>& InRelevantLights);
 
 	/** Add or remove elements to have the size in the specified range. Reconstructs elements if MaxSize<MinSize. Returns true if an element was added or removed. */
-	ENGINE_API bool SetLODDataCount( const uint32 MinSize, const uint32 MaxSize );
+	UE_API bool SetLODDataCount( const uint32 MinSize, const uint32 MaxSize );
 
 	/**
 	 *	Switches the static mesh component to use either Texture or Vertex static lighting.
@@ -957,26 +966,26 @@ public:
 	 *	@return	bool				true if successfully set; false if not
 	 *								If false, set it to use vertex light mapping.
 	 */
-	ENGINE_API virtual bool SetStaticLightingMapping(bool bTextureMapping, int32 ResolutionToUse);
+	UE_API virtual bool SetStaticLightingMapping(bool bTextureMapping, int32 ResolutionToUse);
 
 	/**
 	 * Returns the named socket on the static mesh component.
 	 *
 	 * @return UStaticMeshSocket of named socket on the static mesh component. None if not found.
 	 */
-	ENGINE_API UStaticMeshSocket const* GetSocketByName( FName InSocketName ) const;
+	UE_API UStaticMeshSocket const* GetSocketByName( FName InSocketName ) const;
 
 	/** Returns the wireframe color to use for this component. */
-	ENGINE_API FColor GetWireframeColor() const;
+	UE_API FColor GetWireframeColor() const;
 
 	/** Get this components index in its parents blueprint created components array (used for matching instance data) */
-	ENGINE_API int32 GetBlueprintCreatedComponentIndex() const;
+	UE_API int32 GetBlueprintCreatedComponentIndex() const;
 
-	ENGINE_API void ApplyComponentInstanceData(struct FStaticMeshComponentInstanceData* ComponentInstanceData);
+	UE_API void ApplyComponentInstanceData(struct FStaticMeshComponentInstanceData* ComponentInstanceData);
 
-	ENGINE_API virtual void PropagateLightingScenarioChange() override;
+	UE_API virtual void PropagateLightingScenarioChange() override;
 
-	ENGINE_API const FMeshMapBuildData* GetMeshMapBuildData(const FStaticMeshComponentLODInfo& LODInfo, bool bCheckForResourceCluster = true) const;
+	UE_API const FMeshMapBuildData* GetMeshMapBuildData(const FStaticMeshComponentLODInfo& LODInfo, bool bCheckForResourceCluster = true) const;
 
 	void UpdateMapBuildDataId();
 	void UpdateStaticLightingData();
@@ -1073,4 +1082,4 @@ public:
 #endif
 };
 
-
+#undef UE_API

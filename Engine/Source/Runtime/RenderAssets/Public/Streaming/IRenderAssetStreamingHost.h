@@ -29,6 +29,8 @@ public:
 	virtual bool IsSimpleStreamableAssetManagerEnabled() = 0;
 	/** Streams Asset in fully at once, skipping the streamer's usual update budget. */
 	virtual void FastForceFullyResident(UStreamableRenderAsset* Asset) = 0;
+	/** Waits for the streamer's async update work, which reads the assets' cached streaming state off the game thread. */
+	virtual void FlushAsyncWork() = 0;
 
 protected:
 	~IRenderAssetStreamingHost() = default;

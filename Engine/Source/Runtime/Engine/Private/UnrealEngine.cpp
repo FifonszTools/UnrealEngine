@@ -321,6 +321,8 @@ FLocalPlayerIterator::FLocalPlayerIterator(UEngine* InEngine, class UWorld* InWo
 
 void InitScreenPercentage();
 void InitCustomDepth();
+void InitStaticMeshQualityLevelCVarBindings();
+void ShutdownStaticMeshQualityLevelCVarBindings();
 
 namespace UE::Transaction
 {
@@ -365,6 +367,7 @@ void FEngineModule::StartupModule()
 
 	InitScreenPercentage();
 	InitCustomDepth();
+	InitStaticMeshQualityLevelCVarBindings();
 	FSkeletalMeshUpdater::InitDynamicDataPoolEmptyMode();
 	InitPSOShaderPreloadCVarBindings();
 
@@ -476,6 +479,7 @@ void FEngineModule::ShutdownModule()
 
 	FSkeletalMeshUpdater::ShutdownDynamicDataPoolEmptyMode();
 	ShutdownPSOShaderPreloadCVarBindings();
+	ShutdownStaticMeshQualityLevelCVarBindings();
 
 	IPrimitiveComponent::RemoveImplementer(UPrimitiveComponent::StaticClass());
 	IStaticMeshComponent::RemoveImplementer(UStaticMeshComponent::StaticClass());

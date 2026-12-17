@@ -6,6 +6,7 @@
 #include "Engine/StreamableRenderAsset.h"
 #include "RenderAssetUpdate.h"
 #include "Streaming/SimpleStreamableAssetManager.h"
+#include "Streaming/StreamingManagerTexture.h"
 
 extern bool TrackRenderAssetEvent(struct FStreamingRenderAsset* StreamingRenderAsset, UStreamableRenderAsset* RenderAsset, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager);
 
@@ -78,5 +79,10 @@ static struct FEngineRenderAssetStreamingHost final : IRenderAssetStreamingHost
 	virtual void FastForceFullyResident(UStreamableRenderAsset* Asset) override
 	{
 		IStreamingManager::Get().GetRenderAssetStreamingManager().FastForceFullyResident(Asset);
+	}
+
+	virtual void FlushAsyncWork() override
+	{
+		static_cast<FRenderAssetStreamingManager&>(IStreamingManager::Get().GetRenderAssetStreamingManager()).FlushAsyncStreamingWork();
 	}
 } GEngineRenderAssetStreamingHost;

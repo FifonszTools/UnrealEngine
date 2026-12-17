@@ -29,6 +29,7 @@
 #include "MaterialShared.h"
 #include "Engine/MaterialOverlayHelper.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "ComponentReregisterContext.h"
 #include "EngineUtils.h"
 #include "SceneView.h"
@@ -355,7 +356,6 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 #endif
 
 #if PLATFORM_DESKTOP
-	extern ENGINE_API int32 GUseMobileLODBiasOnDesktopES31;
 	if (GUseMobileLODBiasOnDesktopES31 != 0 && FeatureLevel == ERHIFeatureLevel::ES3_1)
 	{
 		// Keep forced LODs and component overrides within the Low-quality cap.

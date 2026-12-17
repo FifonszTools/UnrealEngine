@@ -16,6 +16,7 @@
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/SkeletalMeshLODSettings.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialRenderProxy.h"
@@ -7964,7 +7965,6 @@ int32 USkeletalMesh::GetMinLodIdx(bool bForceLowestLODIdx) const
 	{
 		int32 CurrentMinLodQualityLevel = GSkeletalMeshMinLodQualityLevel;
 #if PLATFORM_DESKTOP
-		extern ENGINE_API int32 GUseMobileLODBiasOnDesktopES31;
 		if (GUseMobileLODBiasOnDesktopES31 != 0 && GetRuntimeSwitchedFeatureLevel() == ERHIFeatureLevel::ES3_1)
 		{
 			// Per-quality meshes store no mobile LOD bias; use Low to match static meshes.
