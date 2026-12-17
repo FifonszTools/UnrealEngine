@@ -63,27 +63,32 @@ struct TOffsetArrayBinding : IItemRangeBinding
 template <typename T>
 struct TOffsetPtrBinding : IItemRangeBinding
 {
-	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
 	inline static constexpr std::string_view RangeBindName = "OffsetPtr";
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	static const void*	GetItem(const void* Range)
 	{
-		TOffsetPtr<T>& Pointer = Ctx.Request.template GetRange<TOffsetPtr<T>>();
-		if (Ctx.Request.NumTotal() == 0)
-		{
-			Pointer.Reset();
-			return;
-		}
-
-		Ctx.Items.Set(&Pointer.Emplace(), 1);
+		const TOffsetPtr<T>& Pointer = *static_cast<const TOffsetPtr<T>*>(Range);
+		return Pointer ? Pointer.Get() : nullptr;
 	}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	// Loading retains the target, which a packed pointer doesn't own
+	static void*		GetItem(void* Range)
 	{
-		const TOffsetPtr<T>& Pointer = Ctx.Request.template GetRange<TOffsetPtr<T>>();
-		Ctx.Items.SetAll(Pointer.Get(), Pointer ? 1 : 0);
+		TOffsetPtr<T>& Pointer = *static_cast<TOffsetPtr<T>*>(Range);
+		check(!Pointer.IsPacked());
+		return Pointer.Get();
+	}
+
+	static void			ResetItem(void* Range)
+	{
+		static_cast<TOffsetPtr<T>*>(Range)->Reset();
+	}
+
+	static void*		RecreateItem(void* Range, bool&)
+	{
+		return &static_cast<TOffsetPtr<T>*>(Range)->Emplace();
 	}
 };
 
@@ -92,27 +97,31 @@ struct TOffsetPtrBinding : IItemRangeBinding
 template <typename T>
 struct TOffsetRefBinding : IItemRangeBinding
 {
-	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
 	inline static constexpr std::string_view RangeBindName = "OffsetRef";
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	static const void*	GetItem(const void* Range)
 	{
-		checkf(Ctx.Request.NumTotal() == 0, TEXT("A TOffsetRef cannot be loaded with Ness."));
-		Ctx.Request.template GetRange<TOffsetRef<T>>() = TOffsetRef<T>();
+		checkf(!*static_cast<const TOffsetRef<T>*>(Range), TEXT("A TOffsetRef cannot be saved with Ness. Its struct, or the one a handle holds it in, has to be packed."));
+		return nullptr;
 	}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	static void			ResetItem(void* Range)
 	{
-		checkf(!Ctx.Request.template GetRange<TOffsetRef<T>>(), TEXT("A TOffsetRef cannot be saved with Ness. Its struct, or the one a handle holds it in, has to be packed."));
-		Ctx.Items.SetAll(static_cast<const T*>(nullptr), 0);
+		*static_cast<TOffsetRef<T>*>(Range) = TOffsetRef<T>();
+	}
+
+	static void*		RecreateItem(void*, bool&)
+	{
+		checkf(false, TEXT("A TOffsetRef cannot be loaded with Ness."));
+		return nullptr;
 	}
 };
 
 template <typename T> struct TRangeBind<TOffsetArray<T>> { using Type = TOffsetArrayBinding<T>; };
-template <typename T> struct TRangeBind<TOffsetPtr<T>> { using Type = TOffsetPtrBinding<T>; };
-template <typename T> struct TRangeBind<TOffsetRef<T>> { using Type = TOffsetRefBinding<T>; };
+template <typename T> struct TRangeBind<TOffsetPtr<T>> { using Type = TUniRangeBinding<TOffsetPtrBinding<T>>; };
+template <typename T> struct TRangeBind<TOffsetRef<T>> { using Type = TUniRangeBinding<TOffsetRefBinding<T>>; };
 } // namespace Ness
 
 template <typename TItem>

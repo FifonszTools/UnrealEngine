@@ -243,7 +243,7 @@ void LoadSchemaMembers(void* Struct, FMemberLoader& Src, FNamedMemberVisitor& It
 			case EMemberKind::Range:
 			{
 				const FRangeMemberBinding Member = It.GrabRange();
-				LoadRange(Dst + Member.Offset, Src.GrabRange(), MakeArrayView(Member.RangeBindings, Member.NumRanges));
+				LoadRange(Dst + Member.Offset, Src.GrabRange(), MakeArrayView(Member.RangeBindings, Member.NumRanges), EUniItem::Retain);
 				break;
 			}
 			case EMemberKind::Struct:

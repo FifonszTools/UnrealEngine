@@ -56,6 +56,7 @@ private:
 [[nodiscard]] UE_API FBuiltStruct*	SaveStructDelta(const void* Struct, FBaseline Base, FBindId BindId, const FSaveContext& Context);
 [[nodiscard]] UE_API FBuiltStruct*	SaveStructDeltaIfDiff(const void* Struct, FBaseline Base, FBindId BindId, const FSaveContext& Context);
 [[nodiscard]] UE_API FBuiltRange*	SaveRange(const void* Range, FRangeMemberBinding Member, const FSaveContext& Ctx);
+[[nodiscard]] UE_API FBuiltRange*	SaveRangeDelta(const void* Range, const void* BaseRange, FRangeMemberBinding Member, const FSaveContext& Ctx);
 [[nodiscard]] UE_API FBuiltRange*	SaveLeafRange(const void* Range, const ILeafRangeBinding& Binding, FUnpackedLeafType Leaf, const FSaveContext& Ctx);
 
 UE_API void							SaveSuper(FMemberBuilder& Out, const void* Super, FBindId SuperId, const FSaveContext& Ctx);

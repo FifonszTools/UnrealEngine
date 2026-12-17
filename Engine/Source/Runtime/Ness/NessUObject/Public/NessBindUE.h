@@ -106,7 +106,7 @@ using TDefaultRange = TMemberSpec<T, DefaultRangeMax>;
 //
 // Optional hooks, each followed by its function body
 //
-// UE_NESS_PREPARE_SAVE(const S& Src, const FSaveContext&)	Called before any member is diffed or saved, may return the SaveState
+// UE_NESS_PREPARE_SAVE(const S& Src, const FSaveContext&)	Called before saving, may return SaveState
 // UE_NESS_FINISH_SAVE(FSaveScope& Op)						Called after all members are saved
 // UE_NESS_PREPARE_LOAD(S& Dst)								Called before any member is loaded, may return the LoadState
 // UE_NESS_FINISH_LOAD(FLoadScope& Op)						Called after all saved members are loaded

@@ -267,27 +267,28 @@ struct TStringBinding : ILeafRangeBinding
 template <typename T>
 struct TUniquePtrBinding : IItemRangeBinding
 {
-	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
 	inline static constexpr std::string_view RangeBindName = "UEUniquePtr";
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	static const void*	GetItem(const void* Range)
 	{
-		TUniquePtr<T>& Ptr = Ctx.Request.GetRange<TUniquePtr<T>>();
-		
-		if (Ctx.Request.NumTotal() == 0)
-		{
-			Ptr.Reset();
-			return;
-		}
-		
+		return static_cast<const TUniquePtr<T>*>(Range)->Get();
+	}
+
+	static void			ResetItem(void* Range)
+	{
+		static_cast<TUniquePtr<T>*>(Range)->Reset();
+	}
+
+	static void*		RecreateItem(void* Range, bool& bOutUnconstructed)
+	{
 		// Items are allocated with FMemory::Malloc, recreated in place and freed with delete
 		static_assert(!requires { T::operator new(sizeof(T)); }, "Class-specific operator new support not implemented");
 		static_assert(!requires (void* P) { T::operator delete(P); }, "Class-specific operator delete support not implemented");
 		static_assert(!requires (void* P) { T::operator delete(P, sizeof(T)); }, "Class-specific operator delete support not implemented");
 
-		// Recreate preexisting items, since struct items may omit members that equal their default
+		TUniquePtr<T>& Ptr = *static_cast<TUniquePtr<T>*>(Range);
 		if (Ptr)
 		{
 			Ptr.Get()->~T();
@@ -299,22 +300,13 @@ struct TUniquePtrBinding : IItemRangeBinding
 		
 		if constexpr (std::is_default_constructible_v<T>)
 		{
-			// Zero first like the storage of the default instance, a user-provided constructor might not initialize all members
-			FMemory::Memzero(Ptr.Get(), sizeof(T));
 			new (Ptr.Get()) T();
 		}
 		else
 		{
-			Ctx.Items.SetUnconstructed();
+			bOutUnconstructed = true;
 		}
-		
-		Ctx.Items.Set(Ptr.Get(), 1);
-	}
-
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
-	{
-		const TUniquePtr<T>& Ptr = Ctx.Request.GetRange<TUniquePtr<T>>();
-		Ctx.Items.SetAll(Ptr.Get(), Ptr ? 1 : 0);
+		return Ptr.Get();
 	}
 };
 
@@ -323,45 +315,42 @@ struct TUniquePtrBinding : IItemRangeBinding
 template <typename T>
 struct TOptionalBinding : IItemRangeBinding
 {
-	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
 	inline static constexpr std::string_view RangeBindName = "UEOptional";
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	static const void*	GetItem(const void* Range)
 	{
-		TOptional<T>& Opt = Ctx.Request.GetRange<TOptional<T>>();
+		const TOptional<T>& Opt = *static_cast<const TOptional<T>*>(Range);
+		check(!Opt || reinterpret_cast<const T*>(&Opt) == &Opt.GetValue());
+		return Opt ? Range : nullptr;
+	}
 
-		if (Ctx.Request.NumTotal() == 0)
-		{
-			Opt.Reset();
-			return;
-		}
-		
-		Ctx.Items.Set(reinterpret_cast<T*>(&Opt), 1);
+	static void			ResetItem(void* Range)
+	{
+		static_cast<TOptional<T>*>(Range)->Reset();
+	}
 
+	static void*		RecreateItem(void* Range, bool& bOutUnconstructed)
+	{
+		TOptional<T>& Opt = *static_cast<TOptional<T>*>(Range);
 		if constexpr (std::is_default_constructible_v<T>)
 		{
 			Opt.Emplace();
 		}
 		else
 		{
+			// Assumes Reset() + constructing T equals Emplace() for intrusive optionals, i.e. that the unset state needs no destruction
 			Opt.Reset();
-			Ctx.Items.SetUnconstructed();
+			bOutUnconstructed = true;
 			// Intrusive optionals are marked set when T is constructed
 			MarkSetIfNonIntrusive(Opt);
 		}
+		return Range;
 	}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
-	{
-		const TOptional<T>& Opt = Ctx.Request.GetRange<TOptional<T>>();
-		check(!Opt || reinterpret_cast<const T*>(&Opt) == &Opt.GetValue());
-		Ctx.Items.SetAll(reinterpret_cast<const T*>(Opt ? &Opt : nullptr), Opt ? 1 : 0);
-	}
-
-	static void MarkSetIfNonIntrusive(TOptional<T>& Opt) requires (HasIntrusiveUnsetOptionalState<T>()) {}
-	static void MarkSetIfNonIntrusive(TOptional<T>& Opt)
+	static void			MarkSetIfNonIntrusive(TOptional<T>& Opt) requires (HasIntrusiveUnsetOptionalState<T>()) {}
+	static void			MarkSetIfNonIntrusive(TOptional<T>& Opt)
 	{
 		// Matches FOptionalPropertyLayout::GetIsSetPointer
 		*reinterpret_cast<bool*>(reinterpret_cast<T*>(&Opt) + 1) = true;
@@ -369,6 +358,21 @@ struct TOptionalBinding : IItemRangeBinding
 };
 
 //////////////////////////////////////////////////////////////////////////
+
+template<typename T>
+void TryConstruct(FConstructedItems& Items) requires (std::is_default_constructible_v<T>)
+{
+	for (T& Item : Items.Get<T>())
+	{
+		::new (&Item) T();
+	}
+}
+
+template<typename T>
+void TryConstruct(FConstructedItems& Items)
+{
+	Items.SetUnconstructed();
+}
 
 template <typename T, typename KeyFuncs, typename SetAllocator>
 struct TSetBinding : IItemRangeBinding
@@ -384,6 +388,7 @@ struct TSetBinding : IItemRangeBinding
 		SetType& Set = Ctx.Request.GetRange<SetType>();
 		SizeType Num = static_cast<SizeType>(Ctx.Request.NumTotal());
 
+		static_assert(alignof(T) <= alignof(FLoadRangeContext), "The scratch memory and the allocation below are too weakly aligned for the item type");
 		static constexpr bool bAllocate = sizeof(T) > sizeof(FLoadRangeContext::Scratch);
 		static constexpr uint64 MaxItems = bAllocate ? 1 : sizeof(FLoadRangeContext::Scratch) / SIZE_T(sizeof(T));
 		
@@ -399,18 +404,7 @@ struct TSetBinding : IItemRangeBinding
 				uint64 NumTmp = FMath::Min(MaxItems, NumRequested);
 				void* Tmp = bAllocate ? FMemory::Malloc(sizeof(T)) : Ctx.Scratch;
 				Ctx.Items.Set(Tmp, NumTmp, sizeof(T));
-				if constexpr (std::is_default_constructible_v<T>)
-				{
-					for (T* It = static_cast<T*>(Tmp), *End = It + NumTmp; It != End; ++It)
-					{
-						::new (It) T;
-					}
-				}
-				else
-				{
-					Ctx.Items.SetUnconstructed();
-				}
-
+				TryConstruct<T>(Ctx.Items);
 				Ctx.Items.RequestFinalCall();
 			}
 		}
@@ -421,16 +415,11 @@ struct TSetBinding : IItemRangeBinding
 			for (T& Item : Tmp)
 			{
 				Set.Emplace(MoveTemp(Item));
+				Item.~T();
 			}
 
 			if (Ctx.Request.IsFinalCall())
 			{
-				// Destroy and free temporaries
-				uint64 NumTmp = FMath::Min(MaxItems, Ctx.Request.NumTotal());
-				for (T& Item : MakeArrayView(Tmp.GetData(), IntCastChecked<typename decltype(Tmp)::SizeType>(NumTmp)))
-				{
-					Item.~T();
-				}
 				if constexpr (bAllocate)
 				{
 					FMemory::Free(Tmp.GetData());
@@ -438,8 +427,9 @@ struct TSetBinding : IItemRangeBinding
 			}
 			else
 			{
-				check(Ctx.Items.Get<T>().Num());
+				check(Tmp.Num());
 				Ctx.Items.UpdateNum(FMath::Min(static_cast<uint64>(Tmp.Num()), Ctx.Request.NumMore()));
+				TryConstruct<T>(Ctx.Items); // Recreate temporaries, since struct items may omit members that equal their default
 			}
 		}
 	}
@@ -1394,7 +1384,7 @@ template<> struct TRangeBind<FVerseString> { using Type = Ness::UE::TStringBindi
 template<typename T>
 struct TRangeBind<TUniquePtr<T>>
 {
-	using Type = Ness::UE::TUniquePtrBinding<T>;
+	using Type = TUniRangeBinding<Ness::UE::TUniquePtrBinding<T>>;
 };
 
 template <typename T, typename KeyFuncs, typename SetAllocator>
@@ -1418,7 +1408,7 @@ using TMapRangeSerializer = TRangeSerializer<TMap<K,V,A,F>, Ness::UE::TMapBindin
 template<typename T>
 struct TRangeBind<TOptional<T>>
 {
-	using Type = Ness::UE::TOptionalBinding<T>;
+	using Type = TUniRangeBinding<Ness::UE::TOptionalBinding<T>>;
 };
 
 template<> struct TOccupancyOf<FQuat> : FRequireAll {};

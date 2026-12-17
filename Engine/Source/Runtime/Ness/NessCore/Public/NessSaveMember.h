@@ -487,6 +487,13 @@ UE_API void							SaveMember(FMemberBuilder& Out, const void* Struct, FMemberId 
 
 //////////////////////////////////////////////////////////////////////////
 
+[[nodiscard]] UE_API bool			IsUniStructRange(FRangeMemberBinding Member);
+[[nodiscard]] UE_API const uint8*	ReadUniItem(const void* Range, FRangeBinding Binding);
+[[nodiscard]] UE_API FBuiltRange*	BuildUniRange(FScratchAllocator& Scratch, FBuiltStruct* Item);
+[[nodiscard]] UE_API FBuiltRange*	BuildUniRange(FScratchAllocator& Scratch, FBuiltRange* Item);
+
+//////////////////////////////////////////////////////////////////////////
+
 [[nodiscard]] UE_API FDeepMemberType	ToDeepType(FScratchAllocator& Scratch, FRangeMemberBinding Member);
 
 //////////////////////////////////////////////////////////////////////////

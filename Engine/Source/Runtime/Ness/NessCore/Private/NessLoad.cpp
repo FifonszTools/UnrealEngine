@@ -1085,13 +1085,19 @@ inline void SetBit(uint8& Out, uint8 Idx, bool bValue)
 struct FLoadRangePlan
 {
 	ESizeType MaxSize;
+	bool bRetainUniItem = false;
 	FOptionalStructSchemaId InnermostStruct;
 	TConstArrayView<FMemberBindType> InnerTypes;
 	const FRangeBinding* Bindings = nullptr;
 
+	bool ShouldRetainItem() const
+	{
+		return bRetainUniItem && Bindings[0].GetSizeType() == ESizeType::Uni;
+	}
+
 	FLoadRangePlan Tail() const
 	{
-		return { InnerTypes[0].AsRange().MaxSize, InnermostStruct, InnerTypes.RightChop(1), Bindings + 1 };
+		return { InnerTypes[0].AsRange().MaxSize, ShouldRetainItem(), InnermostStruct, InnerTypes.RightChop(1), Bindings + 1 };
 	}
 };
 
@@ -1112,7 +1118,7 @@ static void ConstructMemberlessStruct(void* Dst, FStructSchemaId LoadId, const F
 class FRangeLoader
 {
 public:
-	static void LoadView(uint8* Member, FRangeLoadView Src, TConstArrayView<FRangeBinding> Bindings)
+	static void LoadView(uint8* Member, FRangeLoadView Src, TConstArrayView<FRangeBinding> Bindings, bool bRetainUniItem)
 	{
 		TArray<FMemberBindType, TFixedAllocator<16>> InnerTypes;
 		InnerTypes.Add(ToBindType(Src.Schema.ItemType));
@@ -1127,7 +1133,7 @@ public:
 			
 		FOptionalStructSchemaId InnermostStruct = InnerTypes.Last().IsStruct() ? static_cast<FOptionalStructSchemaId>(Src.Schema.InnermostId) : NoId;
 		ESizeType Unused = ESizeType::Uni;
-		FLoadRangePlan Plan = { Unused, InnermostStruct, InnerTypes, Bindings.GetData() };
+		FLoadRangePlan Plan = { Unused, bRetainUniItem, InnermostStruct, InnerTypes, Bindings.GetData() };
 		
 		LoadRangePlan(Member, Src.NumItems, Src.Values, Src.Schema.Batch, Plan);
 	}
@@ -1146,16 +1152,17 @@ public:
 		else if (Num)
 		{
 			const IItemRangeBinding& ItemBinding = Binding.AsItemBinding();
+			const bool bRetain = Range.ShouldRetainItem();
 			switch (InnerType.GetKind())
 			{
-				case EMemberKind::Leaf:		LoadRangeValues(Member, Num, ItemBinding, ByteItOrValues, Batch, UnpackNonBitfield(InnerType.AsLeaf())); break;
-				case EMemberKind::Range:	LoadRangeValues(Member, Num, ItemBinding, ByteItOrValues, Batch, Range.Tail()); break;
-				case EMemberKind::Struct:	LoadRangeValues(Member, Num, ItemBinding, ByteItOrValues, Batch, Range.InnermostStruct.Get()); break;
+				case EMemberKind::Leaf:		LoadRangeValues(Member, Num, bRetain, ItemBinding, ByteItOrValues, Batch, UnpackNonBitfield(InnerType.AsLeaf())); break;
+				case EMemberKind::Range:	LoadRangeValues(Member, Num, bRetain, ItemBinding, ByteItOrValues, Batch, Range.Tail()); break;
+				case EMemberKind::Struct:	LoadRangeValues(Member, Num, bRetain, ItemBinding, ByteItOrValues, Batch, Range.InnermostStruct.Get()); break;
 			}
 		}
 		else
 		{
-			FLoadRangeContext NoItemsCtx{.Request = {Member, 0}};
+			FLoadRangeContext NoItemsCtx(FConstructionRequest(Member, 0));
 			(Binding.AsItemBinding().MakeItems)(NoItemsCtx);
 		}
 	}	
@@ -1172,17 +1179,17 @@ public:
 	}
 
 	template<class SchemaType>
-	static void LoadRangeValues(uint8* Member, uint64 Num, const IItemRangeBinding& Binding, FByteReader& ByteIt, const FLoadBatch& Batch, SchemaType&& Schema)
+	static void LoadRangeValues(uint8* Member, uint64 Num, bool bRetain, const IItemRangeBinding& Binding, FByteReader& ByteIt, const FLoadBatch& Batch, SchemaType&& Schema)
 	{
-		LoadRangeValues(Member, Num, Binding, GrabRangeValues(ByteIt, Num, Schema), Batch, Forward<SchemaType>(Schema));
+		LoadRangeValues(Member, Num, bRetain, Binding, GrabRangeValues(ByteIt, Num, Schema), Batch, Forward<SchemaType>(Schema));
 	}
 
 	template<class SchemaType>
-	static void LoadRangeValues(uint8* Member, uint64 Num, const IItemRangeBinding& Binding, FMemoryView Values, const FLoadBatch& Batch, SchemaType&& Schema)
+	static void LoadRangeValues(uint8* Member, uint64 Num, bool bRetain, const IItemRangeBinding& Binding, FMemoryView Values, const FLoadBatch& Batch, SchemaType&& Schema)
 	{
 		FByteReader ValueIt(Values);
 		FBitCacheReader BitIt; // Only used by ranges of ESizeType::Uni ranges
-		FLoadRangeContext Ctx{.Request = {Member, Num}};
+		FLoadRangeContext Ctx(FConstructionRequest(Member, Num, bRetain));
 		
 		while (Ctx.Request.Index < Num)
 		{
@@ -1363,7 +1370,7 @@ private:
 		const FRangeBinding* Bindings = RangeBindings + InnerRangeIdx;
 		TConstArrayView<FMemberBindType> InnerTypes = GrabInnerRangeTypes(InnerRangeTypes, /* in-out */ InnerRangeIdx);	
 		FOptionalStructSchemaId InnermostStruct = InnerTypes.Last().IsStruct() ? ToOptional(GrabInnerStruct(InnerTypes.Last().AsStruct())) : NoId;
-		return { Type.MaxSize, InnermostStruct, InnerTypes, Bindings };
+		return { Type.MaxSize, /* bRetainUniItem */ true, InnermostStruct, InnerTypes, Bindings };
 	}
 	
 	void LoadMemberLeaf(uint8* Member, FLeafBindType Leaf)
@@ -1567,9 +1574,9 @@ FStructLoadView FMemberLoader::GrabStruct()
 
 ////////////////////////////////////////////////////////////////////////////
 
-void LoadRange(void* Dst, FRangeLoadView Src, TConstArrayView<FRangeBinding> Bindings)
+void LoadRange(void* Dst, FRangeLoadView Src, TConstArrayView<FRangeBinding> Bindings, EUniItem Lifetime)
 {
-	FRangeLoader::LoadView(static_cast<uint8*>(Dst), Src, Bindings);
+	FRangeLoader::LoadView(static_cast<uint8*>(Dst), Src, Bindings, Lifetime == EUniItem::Retain);
 }
 
 void LoadRange(void* Dst, FByteReader& SrcBytes, FBitCacheReader& SrcBits, ESizeType MaxSize, FRangeLoadSchema Schema, TConstArrayView<FRangeBinding> Bindings)

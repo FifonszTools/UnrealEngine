@@ -117,12 +117,8 @@ struct FOutMemberBase
 
 	explicit FOutMemberBase(FOutMember& InRef) : Ref(InRef) {}
 
-	// Save all members of a Ref.Id struct
 	[[nodiscard]] UE_API FBuiltStruct* SaveStructFull(const void* Struct) const;
-
 	[[nodiscard]] UE_API FBuiltStruct* SaveStructDelta(const void* Struct, FBaseline Base) const;
-
-	// Full if Base is null, never looks up the context default of Ref.Id
 	[[nodiscard]] inline FBuiltStruct* SaveStructDeltaOrFull(const void* Struct, FBaseline Base) const
 	{
 		return Base.Get() ? SaveStructDelta(Struct, Base) : SaveStructFull(Struct);
@@ -1205,7 +1201,8 @@ struct TMemberwiseBinding : TMemberwiseBase<Serializer>, ICustomBinding
 		else if constexpr (Spec::NumRanges > 0)
 		{
 			const MemberType& Range = CastMember<MemberType>(Src.*M::Pointer_);
-			Out.Assign({.Range = SaveRange(&Range, MakeRangeBinding(Member, Idx), Out.Ctx)});
+			const void* BaseRange = Op.Base ? &CastMember<MemberType>(Op.Base->*M::Pointer_) : nullptr;
+			Out.Assign({.Range = SaveRangeDelta(&Range, BaseRange, MakeRangeBinding(Member, Idx), Out.Ctx)});
 		}
 		else
 		{
@@ -1338,7 +1335,7 @@ struct TMemberwiseBinding : TMemberwiseBase<Serializer>, ICustomBinding
 		else if constexpr (Spec::NumRanges > 0)
 		{
 			MemberType& Range = CastMember<MemberType>(Op.Dst.*M::Pointer_);
-			LoadRange(&Range, Src.GrabRange(), MakeArrayView(MakeRangeBinding(Member, Idx).RangeBindings, Spec::NumRanges));
+			LoadRange(&Range, Src.GrabRange(), MakeArrayView(MakeRangeBinding(Member, Idx).RangeBindings, Spec::NumRanges), EUniItem::Retain);
 		}
 		else
 		{

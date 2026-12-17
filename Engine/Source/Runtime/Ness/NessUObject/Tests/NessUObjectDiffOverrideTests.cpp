@@ -19,6 +19,7 @@
 #include "UObject/OverridableManager.h"
 #include "UObject/OverriddenPropertySet.h"
 #include "UObject/Package.h"
+#include "UObject/PropertyOptional.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -34,6 +35,8 @@ struct FDiffOverrideTestClass
 	FProperty* Inner = nullptr;
 	FProperty* InnerX = nullptr;
 	FProperty* InnerY = nullptr;
+	FProperty* Optional = nullptr;
+	FProperty* OptionalValue = nullptr;
 
 	FDiffOverrideTestClass()
 	{
@@ -55,6 +58,11 @@ struct FDiffOverrideTestClass
 		Deprecated = AddProperty<FIntProperty>(Class, TEXT("Deprecated"), CPF_Deprecated);
 		Inner = AddStructProperty(Class, TEXT("Inner"), InnerStruct);
 		AddStructProperty(Class, TEXT("NeverSaved"), NeverSavedStruct);
+
+		// Like UHT, name the value property after the optional
+		FOptionalProperty* OptionalProperty = AddProperty<FOptionalProperty>(Class, TEXT("Optional"));
+		OptionalValue = AddStructProperty(OptionalProperty, TEXT("Optional"), InnerStruct);
+		Optional = OptionalProperty;
 		Class->Bind();
 		Class->StaticLink(/*bRelinkExistingProperties*/ true);
 		Class->AssembleReferenceTokenStream();
@@ -74,7 +82,8 @@ struct FDiffOverrideTestClass
 		return Property;
 	}
 
-	static FStructProperty* AddStructProperty(UStruct* Owner, const TCHAR* Name, UScriptStruct* Struct)
+	template<typename OwnerType>
+	static FStructProperty* AddStructProperty(OwnerType* Owner, const TCHAR* Name, UScriptStruct* Struct)
 	{
 		FStructProperty* Property = new FStructProperty(Owner, Name);
 		Property->Struct = Struct;
@@ -106,12 +115,15 @@ struct FDiffOverrideTestAsset
 		Package->RemoveFromRoot();
 	}
 
-	void Replace(FProperty* Property, FProperty* Owner = nullptr)
+	void Replace(FProperty* Property, FProperty* Owner = nullptr, FProperty* OuterOwner = nullptr)
 	{
 		FArchiveSerializedPropertyChain Chain;
-		if (Owner)
+		for (FProperty* ChainProperty : { OuterOwner, Owner })
 		{
-			Chain.PushProperty(Owner, /*bIsEditorOnlyProperty*/ false);
+			if (ChainProperty)
+			{
+				Chain.PushProperty(ChainProperty, /*bIsEditorOnlyProperty*/ false);
+			}
 		}
 		Overrides->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &Chain, Property);
 	}
@@ -157,10 +169,18 @@ TEST_CASE_NAMED(FNessUObjectDiffOverrideTest, "System::Core::Serialization::Ness
 		Asset.Replace(Types.InnerX, Types.Inner);
 		Asset.Replace(Types.InnerY, Types.Inner);
 	};
+	auto ReplaceOptional = [&Types](FAsset& Asset) { Asset.Replace(Types.Optional); };
+	auto ReplaceValueX = [&Types](FAsset& Asset) { Asset.Replace(Types.InnerX, Types.OptionalValue, Types.Optional); };
+	auto ReplaceValueMembers = [&Types](FAsset& Asset)
+	{
+		Asset.Replace(Types.InnerX, Types.OptionalValue, Types.Optional);
+		Asset.Replace(Types.InnerY, Types.OptionalValue, Types.Optional);
+	};
 	auto ReplaceAllMembers = [&Types, &ReplaceInnerMembers](FAsset& Asset)
 	{
 		Asset.Replace(Types.Int);
 		ReplaceInnerMembers(Asset);
+		Asset.Replace(Types.Optional);
 	};
 
 	SECTION("Identical overrides")
@@ -177,9 +197,16 @@ TEST_CASE_NAMED(FNessUObjectDiffOverrideTest, "System::Core::Serialization::Ness
 		auto ReplaceRoot = [](FAsset& Asset) { Asset.ReplaceRoot(); };
 
 		CHECK(!HasOverrideDiff(Types, ReplaceRoot, ReplaceAllMembers));
-		CHECK(HasOverrideDiff(Types, ReplaceRoot, ReplaceInnerMembers));
-		CHECK(HasOverrideDiff(Types, ReplaceRoot, [&Types](FAsset& Asset) { Asset.Replace(Types.Int); Asset.Replace(Types.InnerX, Types.Inner); }));
-		CHECK(HasOverrideDiff(Types, ReplaceRoot, ReplaceInt));
+		// Each lacks a single operation
+		CHECK(HasOverrideDiff(Types, ReplaceRoot, [&](FAsset& Asset) { ReplaceInnerMembers(Asset); ReplaceOptional(Asset); }));
+		CHECK(HasOverrideDiff(Types, ReplaceRoot, [&](FAsset& Asset) { Asset.Replace(Types.Int); Asset.Replace(Types.InnerX, Types.Inner); ReplaceOptional(Asset); }));
+		CHECK(HasOverrideDiff(Types, ReplaceRoot, [&](FAsset& Asset) { Asset.Replace(Types.Int); ReplaceOptional(Asset); }));
+
+		// A set optional is restored as modified down to the members of its value
+		auto ReplaceAllButOptional = [&Types, &ReplaceInnerMembers](FAsset& Asset) { Asset.Replace(Types.Int); ReplaceInnerMembers(Asset); };
+		CHECK(HasOverrideDiff(Types, ReplaceRoot, ReplaceAllButOptional));
+		CHECK(!HasOverrideDiff(Types, ReplaceRoot, [&](FAsset& Asset) { ReplaceAllButOptional(Asset); ReplaceValueMembers(Asset); }));
+		CHECK(HasOverrideDiff(Types, ReplaceRoot, [&](FAsset& Asset) { ReplaceAllButOptional(Asset); ReplaceValueX(Asset); }));
 	}
 
 	// The same for a struct that restores its overrides per member
@@ -189,6 +216,19 @@ TEST_CASE_NAMED(FNessUObjectDiffOverrideTest, "System::Core::Serialization::Ness
 
 		CHECK(!HasOverrideDiff(Types, ReplaceInner, ReplaceInnerMembers));
 		CHECK(HasOverrideDiff(Types, ReplaceInner, ReplaceInnerX));
+	}
+
+	// The same for an optional that holds such a struct. The value is its own node under the optional.
+	SECTION("Replaced optional")
+	{
+		auto ReplaceValue = [&Types](FAsset& Asset) { Asset.Replace(Types.OptionalValue, Types.Optional); };
+
+		CHECK(!HasOverrideDiff(Types, ReplaceOptional, ReplaceOptional));
+		CHECK(!HasOverrideDiff(Types, ReplaceOptional, ReplaceValueMembers));
+		CHECK(HasOverrideDiff(Types, ReplaceOptional, ReplaceValueX));
+		CHECK(!HasOverrideDiff(Types, ReplaceValue, ReplaceValueMembers));
+		CHECK(HasOverrideDiff(Types, ReplaceValue, ReplaceValueX));
+		CHECK(!HasOverrideDiff(Types, ReplaceValueX, ReplaceValueX));
 	}
 
 	// Ness saves no operation for a property it doesn't bind

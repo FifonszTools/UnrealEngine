@@ -20,6 +20,7 @@
 #include "UObject/OverridableManager.h"
 #include "UObject/OverriddenPropertySet.h"
 #include "UObject/Package.h"
+#include "UObject/PropertyOptional.h"
 #include "UObject/SparseDelegate.h"
 #include "UObject/UnrealType.h"
 
@@ -1024,10 +1025,23 @@ struct FDiffNodeContext
 	FPropertyVisitorPath VisitorPathB;
 };
 
+static const FProperty* GetTopProperty(const FPropertyVisitorPath& VisitorPath)
+{
+	return VisitorPath.Num() > 0 ? VisitorPath.Top().Property : nullptr;
+}
+
 static void PushOverrideNodeProperty(const FOverriddenPropertyNode& SubNode, UStruct* Struct, FPropertyVisitorPath& OutVisitorPath, UStruct*& OutStruct)
 {
 	FName PropertyName = GetOverrideIdPropertyName(SubNode.GetNodeID());
 	FProperty* Prop = Struct->FindPropertyByName(PropertyName);
+
+	// The node under an optional is its value property, which isn't a member of the struct that holds the optional
+	if (const FOptionalProperty* Optional = CastField<FOptionalProperty>(GetTopProperty(OutVisitorPath)))
+	{
+		FProperty* Value = Optional->GetValueProperty();
+		Prop = Value->GetFName() == PropertyName ? Value : nullptr;
+	}
+
 	if (Prop)
 	{
 		FPropertyVisitorInfo PropInfo(Prop, Struct);
@@ -1072,8 +1086,15 @@ static bool IsRootOrStructNode(const FOverriddenPropertyNode& Node, const FPrope
 		return true;
 	}
 
-	const FProperty* Prop = VisitorPath.Num() > 0 ? VisitorPath.Top().Property : nullptr;
+	const FProperty* Prop = GetTopProperty(VisitorPath);
 	return Prop && Prop->IsA<FStructProperty>() && Prop->GetFName() == GetOverrideIdPropertyName(Node.GetNodeID());
+}
+
+// The optional property of a node, or null if the node isn't an optional
+static const FOptionalProperty* FindOptionalProperty(const FOverriddenPropertyNode& Node, const FPropertyVisitorPath& VisitorPath)
+{
+	const FOptionalProperty* Optional = CastField<FOptionalProperty>(GetTopProperty(VisitorPath));
+	return Optional && Optional->GetFName() == GetOverrideIdPropertyName(Node.GetNodeID()) ? Optional : nullptr;
 }
 
 // Ness saves no operation for a property it doesn't bind (e.g., deprecated), so the operation isn't restored
@@ -1120,6 +1141,36 @@ static bool RestoresOverrideOperation(const FProperty* Property)
 	return false;
 }
 
+static const FOverriddenPropertyNode* FindPropertySubNode(const FOverriddenPropertyNode& Node, FName Name)
+{
+	return Node.GetSubPropertyNodes().FindByPredicate(
+		[Name](const FOverriddenPropertyNode& Test)
+		{
+			return !GetOverrideIdObject(Test.GetNodeID()) && GetOverrideIdPropertyName(Test.GetNodeID()) == Name;
+		});
+}
+
+static bool HasAllMembersOverridden(const FOverriddenPropertyNode& Node, const UStruct* Struct);
+
+// Whether a replaced optional was restored as modified down to a struct value with every saved member overridden
+static bool HasAllValueMembersOverridden(const FOverriddenPropertyNode& Node, const FOptionalProperty* Optional)
+{
+	const FProperty* Value = Optional->GetValueProperty();
+	const FOverriddenPropertyNode* ValueNode = FindPropertySubNode(Node, Value->GetFName());
+	if (!ValueNode || ValueNode->GetOperation() != EOverriddenPropertyOperation::Modified)
+	{
+		return false;
+	}
+
+	if (const FOptionalProperty* InnerOptional = CastField<FOptionalProperty>(Value))
+	{
+		return HasAllValueMembersOverridden(*ValueNode, InnerOptional);
+	}
+
+	const FStructProperty* StructValue = CastField<FStructProperty>(Value);
+	return StructValue && HasAllMembersOverridden(*ValueNode, StructValue->Struct);
+}
+
 // Whether every member that Ness saves for a replaced root or struct was restored with an operation
 static bool HasAllMembersOverridden(const FOverriddenPropertyNode& Node, const UStruct* Struct)
 {
@@ -1130,12 +1181,7 @@ static bool HasAllMembersOverridden(const FOverriddenPropertyNode& Node, const U
 			continue;
 		}
 
-		const FOverriddenPropertyNode* SubNode = Node.GetSubPropertyNodes().FindByPredicate(
-			[Name = It->GetFName()](const FOverriddenPropertyNode& Test)
-			{
-				return !GetOverrideIdObject(Test.GetNodeID()) && GetOverrideIdPropertyName(Test.GetNodeID()) == Name;
-			});
-
+		const FOverriddenPropertyNode* SubNode = FindPropertySubNode(Node, It->GetFName());
 		if (!SubNode || SubNode->GetOperation() == EOverriddenPropertyOperation::None)
 		{
 			return false;
@@ -1146,6 +1192,14 @@ static bool HasAllMembersOverridden(const FOverriddenPropertyNode& Node, const U
 		if (StructProperty && SubNode->GetOperation() == EOverriddenPropertyOperation::Modified &&
 			It->ArrayDim == 1 && !StructProperty->Struct->UseNativeSerialization() &&
 			!HasAllMembersOverridden(*SubNode, StructProperty->Struct))
+		{
+			return false;
+		}
+
+		// So was a member optional that holds such a struct
+		const FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(*It);
+		if (OptionalProperty && SubNode->GetOperation() == EOverriddenPropertyOperation::Modified &&
+			It->ArrayDim == 1 && !HasAllValueMembersOverridden(*SubNode, OptionalProperty))
 		{
 			return false;
 		}
@@ -1214,11 +1268,14 @@ static bool DiffOverrideNodes(const FOverriddenPropertyNode& A, const FOverridde
 			}
 		}
 		// Ness doesn't save whether a struct or an object was replaced as a whole and restores it
-		// as modified with every member replaced
+		// as modified with every member replaced. The same goes for the struct held by an optional.
 		else if (OpA == EOverriddenPropertyOperation::Replace &&
 			OpB == EOverriddenPropertyOperation::Modified)
 		{
-			if (!IsRootOrStructNode(B, Ctx.VisitorPathB) || !HasAllMembersOverridden(B, Ctx.CurrentStructB))
+			const FOptionalProperty* Optional = FindOptionalProperty(B, Ctx.VisitorPathB);
+			const bool bAllOverridden = Optional	? HasAllValueMembersOverridden(B, Optional)
+													: IsRootOrStructNode(B, Ctx.VisitorPathB) && HasAllMembersOverridden(B, Ctx.CurrentStructB);
+			if (!bAllOverridden)
 			{
 				return true;
 			}

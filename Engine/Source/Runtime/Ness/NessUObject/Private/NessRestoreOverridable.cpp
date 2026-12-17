@@ -9,6 +9,7 @@
 #include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "UObject/Class.h"
 #include "UObject/OverriddenPropertySet.h"
+#include "UObject/PropertyOptional.h"
 #include "UObject/UnrealType.h"
 
 namespace Ness::UE
@@ -62,6 +63,61 @@ static bool HasMemberOverrides(const FProperty* Property, FStructView Serialized
 
 static void RestoreStruct(const UStruct* Struct, FStructView StructView, FOverriddenPropertySet& Overrides, FArchiveSerializedPropertyChain& PropertyChain, const FRestoreContext& Ctx);
 
+// Whether an optional holds a struct that restores its overrides per member, directly or inside nested optionals
+static bool HasValueMemberOverrides(const FOptionalProperty* Optional, FRangeView Range, const FRestoreContext& Ctx)
+{
+	if (Range.IsEmpty())
+	{
+		return false;
+	}
+
+	const FProperty* Value = Optional->GetValueProperty();
+	if (const FOptionalProperty* InnerOptional = CastField<FOptionalProperty>(Value))
+	{
+		return Range.IsNestedRange() && Range.GetItemType().AsRange().MaxSize == ESizeType::Uni &&
+			HasValueMemberOverrides(InnerOptional, *Range.AsRanges().begin(), Ctx);
+	}
+	if (!Range.IsStructRange())
+	{
+		return false;
+	}
+
+	// A struct without members has no member that could restore an override
+	const FStructView Struct = *Range.AsStructs().begin();
+	return !FStructView::IsMemberless(Struct.Values) && HasMemberOverrides(Value, Struct, Ctx);
+}
+
+// Restores an optional as modified if its value restores overrides per member, else as replaced
+static void RestoreOptional(FOptionalProperty* Optional, FRangeView Range, FArchiveSerializedPropertyChain& PropertyChain, 
+							FOverriddenPropertySet& Overrides, const FRestoreContext& Ctx)
+{
+	if (!HasValueMemberOverrides(Optional, Range, Ctx))
+	{
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &PropertyChain, Optional);
+		return;
+	}
+
+	Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &PropertyChain, Optional);
+
+	// Like the archive property chain, the value property is its own segment under the optional
+	FProperty* Value = Optional->GetValueProperty();
+	PropertyChain.PushProperty(Optional, Optional->IsEditorOnlyProperty());
+	if (FOptionalProperty* InnerOptional = CastField<FOptionalProperty>(Value))
+	{
+		RestoreOptional(InnerOptional, *Range.AsRanges().begin(), PropertyChain, Overrides, Ctx);
+	}
+	else
+	{
+		// Like a struct member, the members of the value can't be relied on to restore its operation
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &PropertyChain, Value);
+
+		PropertyChain.PushProperty(Value, Value->IsEditorOnlyProperty());
+		RestoreStruct(CastFieldChecked<FStructProperty>(Value)->Struct, *Range.AsStructs().begin(), Overrides, PropertyChain, Ctx);
+		PropertyChain.PopProperty(Value, Value->IsEditorOnlyProperty());
+	}
+	PropertyChain.PopProperty(Optional, Optional->IsEditorOnlyProperty());
+}
+
 static void RestoreProperty(FProperty* Property, 
 							FMemberType Type, 
 							FArchiveSerializedPropertyChain& PropertyChain,
@@ -92,8 +148,15 @@ static void RestoreProperty(FProperty* Property,
 			break;
 
 		case EMemberKind::Range:
-			Reader.GrabRange();
+		{
+			FRangeView Range = Reader.GrabRange();
+			if (FOptionalProperty* Optional = CastField<FOptionalProperty>(Property))
+			{
+				RestoreOptional(Optional, Range, PropertyChain, Overrides, Ctx);
+				return;
+			}
 			break;
+		}
 	}
 
 	if (bSkipOverride)

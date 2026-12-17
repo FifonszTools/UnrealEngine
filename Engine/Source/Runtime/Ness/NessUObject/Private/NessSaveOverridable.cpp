@@ -69,12 +69,148 @@ inline void SaveNamedMembers(FMemberBuilder& Out, const void* Struct, FMemberVis
 	checkSlow(!It.HasMore());
 }
 
-static void SaveRangeMember(FMemberBuilder& Out, const void* Struct, FMemberId Name, const FSaveContext& Ctx, FRangeMemberBinding Member)
+static const FOverriddenPropertyNode& GetReplaceOverride()
 {
-	Out.AddRange(Name, { ToDeepType(Ctx.Scratch, Member), SaveRange(At(Struct, Member.Offset), Member, Ctx) });
+	static FOverriddenPropertyNode ReplaceOverride = []() 
+	{ 
+		FOverriddenPropertyNode Node; 
+		ResetOverriddenPropertyNode(Node, EOverriddenPropertyOperation::Replace, {});
+		return Node;
+	}();
+	return ReplaceOverride;
 }
 
 static const FStructDeclaration& SaveStructOverrides(FMemberBuilder& Out, const void* Struct, const FOverriddenPropertyNode& Override, FBaseline Base, FBindId Id, const FSaveContext& Ctx, bool bIsRoot);
+
+static const FStructDeclaration* FindDeclaration(FBindId Id, const FSaveContext& Ctx)
+{
+	const FStructDeclaration* Out = nullptr;
+	Ctx.FindStruct(Id, /* out */ Out);
+	return Out;
+}
+
+// Whether the innermost struct of a range, or one of its super structs, declares a member with this name
+static bool DeclaresInnermostMember(FRangeMemberBinding Member, FName Name, const FSaveContext& Ctx)
+{
+	if (Member.InnerTypes[Member.NumRanges - 1].GetKind() != EMemberKind::Struct)
+	{
+		return false;
+	}
+
+	const FStructDeclaration* Declaration = FindDeclaration(Member.InnermostId.Get().AsStructBindId(), Ctx);
+	while (Declaration)
+	{
+		for (FMemberId MemberId : Declaration->GetMemberOrder())
+		{
+			if (GIds.Indexer.ResolveName(MemberId.Id).ToName() == Name)
+			{
+				return true;
+			}
+		}
+		Declaration = Declaration->Super ? FindDeclaration(UpCast(Declaration->Super.Get()), Ctx) : nullptr;
+	}
+	return false;
+}
+
+// The override node of an optional's value is the only sub-node of the optional's node
+static const FOverriddenPropertyNode& FindValueOverride(const FOverriddenPropertyNode& Override, FRangeMemberBinding Member, 
+														 FName OptionalName, const FSaveContext& Ctx)
+{
+	// UHT names the value property after the optional, other value properties can have any name
+	TConstArrayView<FOverriddenPropertyNode> SubNodes = Override.GetSubPropertyNodes();
+	if (SubNodes.Num() == 1)
+	{
+		const FName Name = GetOverrideIdPropertyName(SubNodes[0].GetNodeID());
+		if (Name == OptionalName || !DeclaresInnermostMember(Member, Name, Ctx))
+		{
+			return SubNodes[0];
+		}
+	}
+
+	// The override path skipped the value property, so the sub-nodes are members of the struct value
+	return Override;
+}
+
+static bool SaveUniStructRangeOverrides(FBuiltRange*& Out, const void* Range, const void* BaseRange, const FOverriddenPropertyNode& Override, 
+								  FRangeMemberBinding Member, FName Name, const FSaveContext& Ctx);
+
+// @param BaseItem value of the baseline optional or null to save the value in full
+static bool SaveUniItemOverrides(FBuiltRange*& Out, const void* Item, const void* BaseItem, const FOverriddenPropertyNode& ItemOverride, 
+								 FRangeMemberBinding Member, FName Name, const FSaveContext& Ctx)
+{
+	if (Member.InnerTypes[0].GetKind() == EMemberKind::Struct)
+	{
+		FMemberBuilder Builder;
+		FBindId Id = Member.InnermostId.Get().AsStructBindId();
+		const FStructDeclaration& Declaration = SaveStructOverrides(Builder, Item, ItemOverride, FBaseline(BaseItem), Id, Ctx, false);
+		if (BaseItem && Builder.IsEmpty())
+		{
+			return false;
+		}
+
+		// A retained item that was saved without members is left as it is, so a null value must be saved explicitly
+		checkf(!Builder.IsEmpty() || Declaration.NumMembers == 0 || !Ctx.GetStruct(Id).IsCustom(),
+			TEXT("The custom binding of '%s' saved no members of an optional value that is saved in full"), *Ctx.GetDebug().Print(Id));
+		Out = BuildUniRange(Ctx.Scratch, Builder.BuildAndReset(Ctx.Scratch, Declaration, Ctx.GetDebug()));
+		return true;
+	}
+
+	FBuiltRange* BuiltItem = nullptr;
+	if (!SaveUniStructRangeOverrides(/* out */ BuiltItem, Item, BaseItem, ItemOverride, GetInnerRange(Member), Name, Ctx))
+	{
+		return false;
+	}
+	Out = BuildUniRange(Ctx.Scratch, BuiltItem);
+	return true;
+}
+
+// Saves the overridden members of an optional's struct value, or the whole value if the optional is replaced or the baseline's is unset
+// @return false if no member of the value is overridden
+static bool SaveUniStructRangeOverrides(FBuiltRange*& Out, const void* Range, const void* BaseRange, const FOverriddenPropertyNode& Override, 
+								  FRangeMemberBinding Member, FName Name, const FSaveContext& Ctx)
+{
+	FRangeBinding Binding = Member.RangeBindings[0];
+	const void* Item = ReadUniItem(Range, Binding);
+	if (!Item)
+	{
+		Out = nullptr;
+		return true;
+	}
+
+	// Like other ranges, the whole optional is saved unless its node holds overrides of the value
+	const void* BaseItem = BaseRange ? ReadUniItem(BaseRange, Binding) : nullptr;
+	const bool bReplace = !BaseItem || Override.GetOperation() != EOverriddenPropertyOperation::Modified;
+	const FOverriddenPropertyNode& ItemOverride = bReplace ? GetReplaceOverride() : FindValueOverride(Override, Member, Name, Ctx);
+	if (ItemOverride.GetOperation() != EOverriddenPropertyOperation::Replace)
+	{
+		return SaveUniItemOverrides(Out, Item, BaseItem, ItemOverride, Member, Name, Ctx);
+	}
+
+	// Custom bindings and nested structs must not omit what equals a default instance either
+	return SaveUniItemOverrides(Out, Item, nullptr, ItemOverride, Member, Name, Ctx.WithoutDefaults());
+}
+
+// @param Default baseline struct or null if the member is replaced or there's no baseline
+static void SaveRangeMember(FMemberBuilder& Out, const void* Struct, const FOverriddenPropertyNode& Override, 
+							const void* Default, FMemberId Name, const FSaveContext& Ctx, FRangeMemberBinding Member)
+{
+	const void* Range = At(Struct, Member.Offset);
+	FBuiltRange* Values = nullptr;
+	if (IsUniStructRange(Member))
+	{
+		const void* BaseRange = Default ? At(Default, Member.Offset) : nullptr;
+		FName MemberFName = GIds.Indexer.ResolveName(Name.Id).ToName();
+		if (!SaveUniStructRangeOverrides(/* out */ Values, Range, BaseRange, Override, Member, MemberFName, Ctx))
+		{
+			return;
+		}
+	}
+	else
+	{
+		Values = SaveRange(Range, Member, Ctx);
+	}
+	Out.AddRange(Name, { ToDeepType(Ctx.Scratch, Member), Values });
+}
 
 static void SaveStructMember(FMemberBuilder& Out, const void* Struct, const FOverriddenPropertyNode& Override, 
 							 const void* Default, FMemberId Name, const FSaveContext& Ctx, FStructMemberBinding Member)
@@ -102,13 +238,6 @@ static void SaveSchemaBoundStructOverrides(FMemberBuilder& Out, const void* Stru
 											FBaseline Base, const FSchemaBinding& Schema, FBindId StructId, const FStructDeclaration& Declaration, 
 											const FSaveContext& Ctx, bool bIsRoot)
 {
-	static FOverriddenPropertyNode DummyReplaceOverride = []() 
-	{ 
-		FOverriddenPropertyNode Node; 
-		ResetOverriddenPropertyNode(Node, EOverriddenPropertyOperation::Replace, {});
-		return Node;
-	}();
-
 	FMemberVisitor It(Schema);
 	if (Declaration.Super)
 	{
@@ -138,7 +267,7 @@ static void SaveSchemaBoundStructOverrides(FMemberBuilder& Out, const void* Stru
 				const FOverriddenPropertyNode* SubOverride = nullptr;
 				if (EnumHasAnyFlags(Flags, EMemberFlags::AlwaysOverriden))
 				{
-					SubOverride = &DummyReplaceOverride;
+					SubOverride = &GetReplaceOverride();
 				}
 				else if (Override.GetOperation() == EOverriddenPropertyOperation::Replace)
 				{
@@ -153,7 +282,7 @@ static void SaveSchemaBoundStructOverrides(FMemberBuilder& Out, const void* Stru
 
 				if (SubOverride)
 				{
-					// The default is only used for custom bindings and specifically overridable container bindings.
+					// The default is only used for optionals and for custom bindings, specifically overridable container bindings.
 					// When the property operation is 'Replace' we pass no default so that the bindings for overridable
 					// containers do not consider individual items but instead a single 'Assign' operation.
 					const void* Default = (SubOverride->GetOperation() == EOverriddenPropertyOperation::Replace)
@@ -162,7 +291,7 @@ static void SaveSchemaBoundStructOverrides(FMemberBuilder& Out, const void* Stru
 					switch (It.PeekKind())
 					{
 					case EMemberKind::Leaf:		SaveMember(Out, Struct, Name, Ctx, It.GrabLeaf());	break;
-					case EMemberKind::Range:	SaveRangeMember(Out, Struct, Name, Ctx, It.GrabRange());	break;
+					case EMemberKind::Range:	SaveRangeMember(Out, Struct, *SubOverride, Default, Name, Ctx, It.GrabRange());	break;
 					case EMemberKind::Struct:	SaveStructMember(Out, Struct, *SubOverride, Default, Name, Ctx, It.GrabStruct()); break;
 					}
 				}

@@ -13,42 +13,14 @@ namespace Ness::UE
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-inline void ReadBoolOptionalItem(FSaveRangeContext& Ctx, uint32 ItemSize)
-{
-	checkf((&Ctx.Request.GetRange<uint8>())[ItemSize] <= uint8(true),
-		TEXT("Non-intrusive TOptional::bIsSet should be true or false, but byte at offset %d was %d"), ItemSize, (&Ctx.Request.GetRange<uint8>())[ItemSize]);
-	bool bSet = (&Ctx.Request.GetRange<bool>())[ItemSize];
-	Ctx.Items.SetAll(bSet ? Ctx.Request.Range : nullptr, uint64(bSet), ItemSize);
-}
-
-inline void MakeBoolOptionalItem(FLoadRangeContext& Ctx, uint32 ItemSize)
-{
-	check((&Ctx.Request.GetRange<uint8>())[ItemSize] <= 1);
-	bool& bSet = (&Ctx.Request.GetRange<bool>())[ItemSize];
-	bSet = Ctx.Request.NumTotal() > 0;
-	Ctx.Items.Set(&Ctx.Request.GetRange<uint8>(), uint64(bSet), ItemSize);
-}
-
 static constexpr std::string_view TrivialOptionalName = "UETrivialOptional";
 template<uint32 ItemSize>
 TTrivialOptionalBinding<ItemSize>::TTrivialOptionalBinding()
 : IItemRangeBinding(GIds.Indexer.IndexRangeBindName(ToAnsiView(Concat<TrivialOptionalName, HexString<ItemSize>>)))
 {}
 
-template<uint32 ItemSize>
-void TTrivialOptionalBinding<ItemSize>::ReadItems(FSaveRangeContext& Ctx) const
-{
-	ReadBoolOptionalItem(Ctx, ItemSize);
-}
-
-template<uint32 ItemSize>
-void TTrivialOptionalBinding<ItemSize>::MakeItems(FLoadRangeContext& Ctx) const
-{
-	MakeBoolOptionalItem(Ctx, ItemSize);
-}
-
 // FOptionalBindings (NessBindOptional.h) constructs these as members, from other translation
-// units, so their out-of-line methods must be explicitly instantiated here where they're defined.
+// units, so their out-of-line constructor must be explicitly instantiated here where it's defined.
 template struct TTrivialOptionalBinding<1>;
 template struct TTrivialOptionalBinding<2>;
 template struct TTrivialOptionalBinding<4>;
@@ -63,8 +35,10 @@ struct FTrivialOptionalBinding : FRefCountedItemRangeBinding
 	const uint32 ItemSize;
 	explicit FTrivialOptionalBinding(uint32 Size) : FRefCountedItemRangeBinding(GIds.Ranges.TrivialOptional), ItemSize(Size) {}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override { ReadBoolOptionalItem(Ctx, ItemSize); }
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override { MakeBoolOptionalItem(Ctx, ItemSize); }
+	uint32		GetItemSize() const						{ return ItemSize; }
+	const void*	GetItem(const void* Range) const		{ return GetBoolOptionalItem(Range, ItemSize); }
+	void		ResetItem(void* Range) const			{ SetBoolOptional(Range, ItemSize, false); }
+	void*		RecreateItem(void* Range, bool&) const	{ return RecreateBoolOptionalItem(Range, ItemSize); }
 };
 
 struct FOptionalBindingBase : FRefCountedItemRangeBinding
@@ -82,6 +56,8 @@ struct FOptionalBindingBase : FRefCountedItemRangeBinding
 	, bDestructor(HasDestructor(In))
 	{}
 
+	uint32 GetItemSize() const { return ItemSize; }
+
 	void InitItem(void* Value) const
 	{
 		if (bConstructor)
@@ -95,32 +71,31 @@ struct FOptionalBindingBase : FRefCountedItemRangeBinding
 	}
 };
 
+// Optional of a value with its own unset state, e.g. a non-nullable object pointer that uses null
 struct FIntrusiveOptionalBinding : FOptionalBindingBase
 {
 	explicit FIntrusiveOptionalBinding(const FProperty* In)
 	: FOptionalBindingBase(In, GIds.Ranges.IntrusiveOptional)
 	{}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	const void*	GetItem(const void* Range) const
 	{
-		bool bSet = Inner->IsIntrusiveOptionalValueSet(Ctx.Request.Range);
-		Ctx.Items.SetAll(bSet ? Ctx.Request.Range : nullptr, uint64(bSet), ItemSize);
+		return Inner->IsIntrusiveOptionalValueSet(Range) ? Range : nullptr;
 	}
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	void ResetItem(void* Range) const
 	{
-		uint8* Value = &Ctx.Request.GetRange<uint8>();
-		Inner->ClearIntrusiveOptionalValue(Value);
+		Inner->ClearIntrusiveOptionalValue(Range);
+	}
 
-		if (Ctx.Request.NumTotal() > 0)
+	void* RecreateItem(void* Range, bool&) const
+	{
+		if (bDestructor)
 		{
-			InitItem(Value);
-			Ctx.Items.Set(Value, 1, ItemSize);
+			DestroyValue(Inner.Get(), Range);
 		}
-		else
-		{
-			Ctx.Items.Set(nullptr, 0, ItemSize);
-		}
+		InitItem(Range);
+		return Range;
 	}
 };
 
@@ -130,30 +105,26 @@ struct FNonIntrusiveOptionalBinding : FOptionalBindingBase
 	: FOptionalBindingBase(In, GIds.Ranges.NonIntrusiveOptional)
 	{}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	const void*	GetItem(const void* Range) const
 	{
-		ReadBoolOptionalItem(Ctx, ItemSize);
+		return GetBoolOptionalItem(Range, ItemSize);
 	}
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	void		ResetItem(void* Range) const
 	{
-		uint8* Value = &Ctx.Request.GetRange<uint8>();
-		bool& bSet = reinterpret_cast<bool&>(Value[ItemSize]);
-		if (bDestructor && bSet)
+		if (bDestructor && GetBoolOptionalItem(Range, ItemSize))
 		{
-			DestroyValue(Inner.Get(), Value);
+			DestroyValue(Inner.Get(), Range);
 		}
+		SetBoolOptional(Range, ItemSize, false);
+	}
 
-		bSet = Ctx.Request.NumTotal() > 0;
-		if (bSet)
-		{
-			InitItem(Value);
-			Ctx.Items.Set(Value, 1, ItemSize);
-		}
-		else
-		{
-			Ctx.Items.Set(nullptr, 0, ItemSize);
-		}
+	void*		RecreateItem(void* Range, bool&) const
+	{
+		ResetItem(Range);
+		InitItem(Range);
+		SetBoolOptional(Range, ItemSize, true);
+		return Range;
 	}
 };
 
@@ -164,11 +135,11 @@ IItemRangeBinding* FOptionalBindings::BindNew(FProperty* Inner, bool& bOutAlloca
 	bOutAllocated = true;
 	if (Inner->HasIntrusiveUnsetOptionalState())
 	{
-		return new FIntrusiveOptionalBinding(Inner);
+		return new TUniRangeBinding<FIntrusiveOptionalBinding>(Inner);
 	}
 	if (HasConstructor(Inner) || HasDestructor(Inner))
 	{
-		return new FNonIntrusiveOptionalBinding(Inner);
+		return new TUniRangeBinding<FNonIntrusiveOptionalBinding>(Inner);
 	}
 
 	bOutAllocated = false;
@@ -184,15 +155,21 @@ IItemRangeBinding* FOptionalBindings::BindNew(FProperty* Inner, bool& bOutAlloca
 		case 32:	return &Trivial32;
 		default:
 			bOutAllocated = true;
-			return new FTrivialOptionalBinding(Inner->GetElementSize());
+			return new TUniRangeBinding<FTrivialOptionalBinding>(Inner->GetElementSize());
 	}
+}
+
+FOptionalBindings::FBindingMap& FOptionalBindings::GetBindings(const FProperty* Inner)
+{
+	return Inner->HasIntrusiveUnsetOptionalState() ? IntrusiveBindings : Bindings;
 }
 
 FRangeBinding FOptionalBindings::Bind(FProperty* Inner, FMemberBinding Key)
 {
 	check(Key.Offset == 0);
 
-	if (TUniquePtr<FRefCountedItemRangeBinding>* Cached = Bindings.Find(FParameterBinding(Key)))
+	FBindingMap& Cache = GetBindings(Inner);
+	if (TUniquePtr<FRefCountedItemRangeBinding>* Cached = Cache.Find(FParameterBinding(Key)))
 	{
 		++(*Cached)->RefCount;
 		return FRangeBinding(**Cached, ESizeType::Uni);
@@ -207,7 +184,7 @@ FRangeBinding FOptionalBindings::Bind(FProperty* Inner, FMemberBinding Key)
 	// if allocated track it in the bindings list
 	if (bAllocated)
 	{
-		Bindings.Emplace(Key, TUniquePtr<FRefCountedItemRangeBinding>(static_cast<FRefCountedItemRangeBinding*>(Out)));
+		Cache.Emplace(Key, TUniquePtr<FRefCountedItemRangeBinding>(static_cast<FRefCountedItemRangeBinding*>(Out)));
 	}
 	return FRangeBinding(*Out, ESizeType::Uni);
 }
@@ -221,11 +198,12 @@ void FOptionalBindings::Unbind(FRangeMemberBinding Member, FProperty* Inner)
 	Key.InnermostId = Member.InnermostId;
 	Key.RangeBindings = MakeArrayView(Member.RangeBindings + 1, Member.NumRanges - 1);
 
-	TUniquePtr<FRefCountedItemRangeBinding>* Cached = Bindings.Find(FParameterBinding(Key));
+	FBindingMap& Cache = GetBindings(Inner);
+	TUniquePtr<FRefCountedItemRangeBinding>* Cached = Cache.Find(FParameterBinding(Key));
 	if (Cached && --(*Cached)->RefCount == 0)
 	{
 		GUE.Factories->ExpiredBindings.Push(MoveTemp(*Cached));
-		Bindings.Remove(FParameterBinding(Key));
+		Cache.Remove(FParameterBinding(Key));
 	}
 }
 

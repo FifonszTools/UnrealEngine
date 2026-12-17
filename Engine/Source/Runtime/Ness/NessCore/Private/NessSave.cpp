@@ -145,7 +145,14 @@ struct FDefaultStruct
 	const void*		Struct;
 };
 
+struct FDefaultStructRange
+{
+	FRangeMemberBinding		Binding;
+	const void*				Struct;
+};
+
 using FInternalNestedRangeSaver = TNonLeafRangeSaver<FBuiltRange*, FRangeMemberBinding>;
+using FInternalNestedRangeDeltaSaver = TNonLeafRangeSaver<FBuiltRange*, FDefaultStructRange>;
 using FInternalStructRangeSaver = TNonLeafRangeSaver<FBuiltStruct*, FBindId>;
 using FInternalStructRangeDeltaSaver = TNonLeafRangeSaver<FBuiltStruct*, FDefaultStruct>;
 
@@ -282,20 +289,30 @@ void SaveLeafMember(FMemberBuilder& Out, const void* Struct, BaselineType Base, 
 
 static bool DiffItem(const uint8* A, const uint8* B, const FSaveContext& Ctx, FRangeMemberBinding Member);
 
+template<typename ContextType>
+[[nodiscard]] FBuiltRange* SaveUniStructRange(const uint8* Range, const uint8* BaseRange, FRangeMemberBinding Member, const ContextType& Ctx);
+
+template<typename ContextType>
+[[nodiscard]] FBuiltRange* SaveRangeDelta(const uint8* Range, const uint8* BaseRange, FRangeMemberBinding Member, const ContextType& Ctx)
+{
+	return IsUniStructRange(Member) ? SaveUniStructRange(Range, BaseRange, Member, Ctx) : SaveRange(Range, Member, Ctx);
+}
+
 template<EMemberPresence Occupancy, typename BaselineType, typename ContextType>
 void SaveRangeMember(FMemberBuilder& Out, const void* Struct, BaselineType Base, const void* Default, FMemberId Name, const ContextType& Ctx, FRangeMemberBinding Member)
 {
-	if constexpr (BaselineType::bValid && Occupancy == EMemberPresence::AllowSparse)
+	const uint8* Range = At(Struct, Member.Offset);
+	if constexpr (BaselineType::bValid)
 	{
-		const uint8* Range = At(Struct, Member.Offset);
-		if (DiffItem(Range, At(Default, Member.Offset), static_cast<const FSaveContext&>(Ctx), Member))
+		const uint8* BaseRange = At(Default, Member.Offset);
+		if (Occupancy == EMemberPresence::RequireAll || DiffItem(Range, BaseRange, static_cast<const FSaveContext&>(Ctx), Member))
 		{
-			Out.AddRange(Name, {ToDeepType(Ctx.Scratch, Member), SaveRange(Range, Member, Ctx)});
+			Out.AddRange(Name, {ToDeepType(Ctx.Scratch, Member), SaveRangeDelta(Range, BaseRange, Member, Ctx)});
 		}
 	}
 	else
 	{
-		Out.AddRange(Name, { ToDeepType(Ctx.Scratch, Member), SaveRange(At(Struct, Member.Offset), Member, Ctx) });
+		Out.AddRange(Name, {ToDeepType(Ctx.Scratch, Member), SaveRange(Range, Member, Ctx)});
 	}
 }
 
@@ -515,7 +532,7 @@ template<class SaverType, typename InnerContextType>
 template<class SaverType, typename InnerContextType>
 [[nodiscard]] FBuiltRange* SaveNonLeafRange(const void* Range, const IItemRangeBinding& Binding, const FSaveContext& OuterCtx, InnerContextType InnerCtx)
 {
-	FSaveRangeContext ReadCtx = { { Range } };
+	FSaveRangeContext ReadCtx(Range);
 	Binding.ReadItems(ReadCtx);
 
 	if (ReadCtx.Items.NumTotal)
@@ -529,7 +546,7 @@ template<class SaverType, typename InnerContextType>
 [[nodiscard]] static FBuiltRange* SaveLeafRange(const void* Range, const IItemRangeBinding& Binding, const FSaveContext& OuterCtx, ELeafWidth Width)
 {
 	SIZE_T LeafSize = SizeOf(Width);
-	FSaveRangeContext ReadCtx = { { Range } };
+	FSaveRangeContext ReadCtx(Range);
 	Binding.ReadItems(ReadCtx);
 
 	if (const uint64 NumTotal = ReadCtx.Items.NumTotal)
@@ -572,6 +589,25 @@ FBuiltRange* SaveLeafRange(const void* Range, const ILeafRangeBinding& Binding, 
 	return SaveNonLeafRange<FInternalStructRangeSaver>(Range, ItemBinding, Ctx, Id);
 }
 
+[[nodiscard]] static FBuiltRange* SaveNestedRange(const void* Range, const IItemRangeBinding& ItemBinding, const FNoDefaultsContext& Ctx, FRangeMemberBinding Inner)
+{
+	return SaveNonLeafRange<FInternalNestedRangeSaver>(Range, ItemBinding, Ctx, Inner);
+}
+
+// Looks up the default instance of the innermost struct once, not once per inner range
+[[nodiscard]] static FBuiltRange* SaveNestedRange(const void* Range, const IItemRangeBinding& ItemBinding, const FValidDefaultsContext& Ctx, FRangeMemberBinding Inner)
+{
+	if (Inner.InnerTypes[Inner.NumRanges - 1].GetKind() == EMemberKind::Struct)
+	{
+		if (const void* Struct = Ctx.Defaults->Find(Inner.InnermostId.Get().AsStructBindId()))
+		{
+			FDefaultStructRange Default = { Inner, Struct };
+			return SaveNonLeafRange<FInternalNestedRangeDeltaSaver>(Range, ItemBinding, Ctx, Default);
+		}
+	}
+	return SaveNonLeafRange<FInternalNestedRangeSaver>(Range, ItemBinding, Ctx, Inner);
+}
+
 template<typename ContextType>
 [[nodiscard]] FBuiltRange* SaveRange(const void* Range, FRangeMemberBinding Member, const ContextType& Ctx)
 {
@@ -587,12 +623,66 @@ template<typename ContextType>
 	switch (InnerType.GetKind())
 	{
 	case EMemberKind::Leaf:		return SaveLeafRange(Range, ItemBinding, Ctx, GetItemWidth(InnerType.AsLeaf()));
-	case EMemberKind::Range:	return SaveNonLeafRange<FInternalNestedRangeSaver>(Range, ItemBinding, Ctx, GetInnerRange(Member));
+	case EMemberKind::Range:	return SaveNestedRange(Range, ItemBinding, Ctx, GetInnerRange(Member));
 	case EMemberKind::Struct:	return SaveStructRange(Range, ItemBinding, Ctx, Member.InnermostId.Get().AsStructBindId());
 	}
 
 	check(false);
 	return nullptr;
+}
+
+//////////////////////////////////////////////////////////////////////////
+
+// A struct in a uni range member, e.g. TOptional, is saved against the baseline's struct if any, which loading retains
+template<typename ContextType>
+[[nodiscard]] FBuiltRange* SaveUniStructRange(const uint8* Range, const uint8* BaseRange, FRangeMemberBinding Member, const ContextType& Ctx)
+{
+	const FRangeBinding Binding = Member.RangeBindings[0];
+	const uint8* Item = ReadUniItem(Range, Binding);
+	const uint8* BaseItem = Item && BaseRange ? ReadUniItem(BaseRange, Binding) : nullptr;
+	if (!BaseItem)
+	{
+		return SaveRange(Range, Member, Ctx);
+	}
+
+	if (Member.InnerTypes[0].GetKind() == EMemberKind::Struct)
+	{
+		FBindId Id = Member.InnermostId.Get().AsStructBindId();
+		return BuildUniRange(Ctx.Scratch, SaveStructDelta(Item, FValidBaseline(BaseItem), Id, Ctx));
+	}
+
+	return BuildUniRange(Ctx.Scratch, SaveUniStructRange(Item, BaseItem, GetInnerRange(Member), Ctx));
+}
+
+bool IsUniStructRange(FRangeMemberBinding Member)
+{
+	for (FRangeBinding Binding : MakeArrayView(Member.RangeBindings, Member.NumRanges))
+	{
+		if (Binding.GetSizeType() != ESizeType::Uni)
+		{
+			return false;
+		}
+	}
+	return Member.InnerTypes[Member.NumRanges - 1].GetKind() == EMemberKind::Struct;
+}
+
+const uint8* ReadUniItem(const void* Range, FRangeBinding Binding)
+{
+	FSaveRangeContext ReadCtx(Range);
+	Binding.AsItemBinding().ReadItems(ReadCtx);
+	check(ReadCtx.Items.NumTotal <= 1);
+	return ReadCtx.Items.NumTotal ? static_cast<const uint8*>(ReadCtx.Items.Slice.Data) : nullptr;
+}
+
+FBuiltRange* BuildUniRange(FScratchAllocator& Scratch, FBuiltStruct* Item)
+{
+	check(Item);
+	return FBuiltRange::Create(Scratch, 1, sizeof(Item), &Item);
+}
+
+FBuiltRange* BuildUniRange(FScratchAllocator& Scratch, FBuiltRange* Item)
+{
+	return FBuiltRange::Create(Scratch, 1, sizeof(Item), &Item);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -610,6 +700,19 @@ template<typename ContextType>
 [[nodiscard]] static FBuiltStruct* SaveRangeItem(const uint8* Struct, FDefaultStruct Default, const FSaveContext& Ctx)
 {
 	return SaveStructDelta(Struct, FValidBaseline(Default.Struct), Default.Id, static_cast<const FValidDefaultsContext&>(Ctx));
+}
+
+[[nodiscard]] static FBuiltRange* SaveRangeItem(const uint8* Range, FDefaultStructRange Default, const FSaveContext& Ctx)
+{
+	const IItemRangeBinding& ItemBinding = Default.Binding.RangeBindings[0].AsItemBinding();
+	if (Default.Binding.NumRanges > 1)
+	{
+		FDefaultStructRange Inner = { GetInnerRange(Default.Binding), Default.Struct };
+		return SaveNonLeafRange<FInternalNestedRangeDeltaSaver>(Range, ItemBinding, Ctx, Inner);
+	}
+
+	FDefaultStruct Item = { Default.Binding.InnermostId.Get().AsStructBindId(), Default.Struct };
+	return SaveNonLeafRange<FInternalStructRangeDeltaSaver>(Range, ItemBinding, Ctx, Item);
 }
 
 [[nodiscard]] static FMemberType* CreateInnerRangeTypes(FScratchAllocator& Scratch, uint32 NumInnerTypes, const FMemberBindType* InnerTypes)
@@ -695,6 +798,14 @@ void SaveMember(FMemberBuilder& Out, const void* Struct, FMemberId Name, const F
 void SaveMember(FMemberBuilder& Out, const void* Struct, FMemberId Name, const FSaveContext& Ctx, FRangeMemberBinding Member)
 {
 	Out.AddRange(Name, { ToDeepType(Ctx.Scratch, Member), SaveRange(At(Struct, Member.Offset), Member, Ctx) });
+}
+
+FBuiltRange* SaveRangeDelta(const void* Range, const void* BaseRange, FRangeMemberBinding Member, const FSaveContext& Ctx)
+{
+	const uint8* In = static_cast<const uint8*>(Range);
+	const uint8* Base = static_cast<const uint8*>(BaseRange);
+	return Ctx.Defaults	? SaveRangeDelta(In, Base, Member, static_cast<const FValidDefaultsContext&>(Ctx))
+						: SaveRangeDelta(In, Base, Member, static_cast<const FNoDefaultsContext&>(Ctx));
 }
 
 void SaveMember(FMemberBuilder& Out, const void* Struct, FMemberId Name, const FSaveContext& Ctx, FStructMemberBinding Member)

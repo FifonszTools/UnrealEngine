@@ -97,7 +97,14 @@ private:
 	FMemoryView						Values;
 };
 
-UE_API void	LoadRange(void* Dst, FRangeLoadView Src, TConstArrayView<FRangeBinding> InnerBindings);
+// Whether loading keeps the item that an ESizeType::Uni range already holds
+enum class EUniItem : uint8
+{
+	Recreate,	// Load on a new item, pairs with SaveRange()
+	Retain,		// Load on top of the held item, pairs with SaveRangeDelta()
+};
+
+UE_API void	LoadRange(void* Dst, FRangeLoadView Src, TConstArrayView<FRangeBinding> InnerBindings, EUniItem Lifetime = EUniItem::Recreate);
 // Experimental low-level API bypassing FMemberLoader, internal use only
 UE_API void	LoadRange(void* Dst, FByteReader& SrcBytes, FBitCacheReader& SrcBits, ESizeType MaxSize, FRangeLoadSchema Schema, TConstArrayView<FRangeBinding> InnerBindings);
 

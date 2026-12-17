@@ -86,7 +86,7 @@ inline ELeafWidth GetItemWidth(FLeafBindType Leaf)
 struct FItemRangeReader
 {
 	explicit FItemRangeReader(const void* Range, const IItemRangeBinding& Binding)
-	: Ctx{{Range}}
+	: Ctx(Range)
 	{
 		ReadItems(Binding);
 	}

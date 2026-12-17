@@ -963,6 +963,31 @@ struct FOpts
 };
 NESS_REFLECT_STRUCT(Ness::Test, FOpts, void, Bit, NDC, NDCI);
 
+struct FUniPoint
+{
+	int32 X = 1;
+	int32 Y = 2;
+	friend bool operator==(const FUniPoint&, const FUniPoint&) = default;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FUniPoint, void, X, Y);
+
+// Struct items of uni range members and of uni ranges inside another range
+struct FUniOpts
+{
+	TOptional<FUniPoint>			Opt;
+	TOptional<TOptional<FUniPoint>>	Nested;
+	TArray<TOptional<FUniPoint>>	Opts;
+
+	friend bool operator==(const FUniOpts&, const FUniOpts&) = default;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FUniOpts, void, Opt, Nested, Opts);
+
+struct FUniPtr
+{
+	TUniquePtr<FUniPoint>			Ptr;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FUniPtr, void, Ptr);
+
 //////////////////////////////////////////////////////////////////////////
 
 struct FDelta
@@ -1229,6 +1254,73 @@ TEST_CASE_NAMED(FNessUeCoreTest, "System::Core::Serialization::Ness::Core", "[Co
 				CHECK(Batch.Load<FOpts>() == FOpts{});
 				CHECK(Batch.Load<FOpts>() == FOpts{{true}, {FNDC{2}}, {FNDCIntrusive{3}}});
 				CHECK(Batch.Load(FOpts{{false}, {FNDC{0}}, {FNDCIntrusive{1}}}) == FOpts{{true}, {FNDC{2}}, {FNDCIntrusive{3}}});
+			});
+	}
+
+	// Uni range members are saved against the baseline's item and loaded on top of the item that the member holds, like struct members
+	SECTION("UniRangeDelta")
+	{
+		TScopedDefaultStructBinding<FUniPoint> Point;
+		TScopedDefaultStructBinding<FUniOpts> Opts;
+		TScopedDefaultStructBinding<FUniPtr> Ptr;
+		static const FUniPoint DefaultPoint;
+		FDefaultRuntime::EditDefaults()->BindStatic(Point.BindId, &DefaultPoint);
+		ON_SCOPE_EXIT { FDefaultRuntime::EditDefaults()->Drop(Point.BindId); };
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+
+				const FUniPoint A{10, 20};
+				const TOptional<FUniPoint> Unset;
+				const FUniOpts Base{.Opt = A, .Nested = TOptional<FUniPoint>(A)};
+				REQUIRE(!Batch.SaveDelta(Base, Base));
+
+				// Both hold an item, only X is saved
+				REQUIRE(Batch.SaveDelta(FUniOpts{.Opt = FUniPoint{44, 20}, .Nested = TOptional<FUniPoint>(FUniPoint{44, 20})}, Base));
+				// Baseline lacks an item, the item is saved against the default instance of its type and only X is saved
+				REQUIRE(Batch.SaveDelta(FUniOpts{.Opt = FUniPoint{5, 2}, .Nested = TOptional<FUniPoint>(FUniPoint{5, 2})}, FUniOpts{}));
+				// Baseline lacks an inner item
+				REQUIRE(Batch.SaveDelta(FUniOpts{.Nested = TOptional<FUniPoint>(FUniPoint{5, 2})}, FUniOpts{.Nested = Unset}));
+				// Lacks an item that the baseline holds
+				REQUIRE(Batch.SaveDelta(FUniOpts{}, Base));
+				// Lacks an inner item that the baseline holds
+				REQUIRE(Batch.SaveDelta(FUniOpts{.Opt = A, .Nested = Unset}, Base));
+				// No baseline, only X is saved
+				Batch.Save(FUniOpts{.Opt = FUniPoint{5, 2}});
+				// Range items are saved against the default instance, only X is saved
+				REQUIRE(Batch.SaveDelta(FUniOpts{.Opts = {FUniPoint{44, 2}}}, FUniOpts{.Opts = {A}}));
+
+				// TUniquePtr with and without baseline item
+				REQUIRE(Batch.SaveDelta(FUniPtr{MakeUnique<FUniPoint>(FUniPoint{44, 20})}, FUniPtr{MakeUnique<FUniPoint>(A)}));
+				REQUIRE(Batch.SaveDelta(FUniPtr{MakeUnique<FUniPoint>(FUniPoint{5, 2})}, FUniPtr{}));
+			},
+			[](FBatchLoader& Batch)
+			{
+				const TOptional<FUniPoint> Unset;
+				// The baseline changed Y after saving, members that weren't saved follow it
+				const FUniOpts Drifted{.Opt = FUniPoint{10, 50}, .Nested = TOptional<FUniPoint>(FUniPoint{10, 50})};
+				const FUniOpts Other{.Opt = FUniPoint{70, 80}, .Nested = TOptional<FUniPoint>(FUniPoint{70, 80}), .Opts = {FUniPoint{70, 80}}};
+
+				CHECK(Batch.Load(Drifted) == FUniOpts{.Opt = FUniPoint{44, 50}, .Nested = TOptional<FUniPoint>(FUniPoint{44, 50})});
+				// Y wasn't saved without a baseline item either, it follows the item that Other has gained, like a member of a nested struct
+				CHECK(Batch.Load(Other) == FUniOpts{.Opt = FUniPoint{5, 80}, .Nested = TOptional<FUniPoint>(FUniPoint{5, 80}), .Opts = Other.Opts});
+				CHECK(Batch.Load(Other) == FUniOpts{.Opt = Other.Opt, .Nested = TOptional<FUniPoint>(FUniPoint{5, 80}), .Opts = Other.Opts});
+				CHECK(Batch.Load(Other) == FUniOpts{.Opts = Other.Opts});
+				CHECK(Batch.Load(Other) == FUniOpts{.Opt = Other.Opt, .Nested = Unset, .Opts = Other.Opts});
+				CHECK(Batch.Load(Other) == FUniOpts{.Opt = FUniPoint{5, 80}});
+				CHECK(Batch.Load(Other) == FUniOpts{.Opt = Other.Opt, .Nested = Other.Nested, .Opts = {FUniPoint{44, 2}}});
+
+				FUniPtr DriftedPtr{MakeUnique<FUniPoint>(FUniPoint{10, 50})};
+				const FUniPoint* Retained = DriftedPtr.Ptr.Get();
+				Batch.LoadInto(DriftedPtr);
+				REQUIRE(DriftedPtr.Ptr.Get() == Retained);
+				CHECK(*DriftedPtr.Ptr == FUniPoint{44, 50});
+
+				FUniPtr OtherPtr{MakeUnique<FUniPoint>(FUniPoint{70, 80})};
+				Batch.LoadInto(OtherPtr);
+				REQUIRE(OtherPtr.Ptr.IsValid());
+				CHECK(*OtherPtr.Ptr == FUniPoint{5, 80});
 			});
 	}
 
@@ -2248,6 +2340,23 @@ NESS_TEST_END_MEMBERS()
 	static void FinishLoad(FLoadScope&) { ++NumLoaded; }
 };
 
+// Uni range members of a memberwise binding are saved and loaded like those of schema-bound structs
+struct FUniHolder
+{
+	TOptional<FUniPoint>			Opt;
+	TOptional<TOptional<FUniPoint>>	Nested;
+	bool operator==(const FUniHolder&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FUniHolder);
+
+struct FUniHolderSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FUniHolder, FNoState, FNoState)
+	NESS_TEST_MEMBER(Opt)
+	NESS_TEST_MEMBER(Nested)
+NESS_TEST_END_MEMBERS()
+};
+
 // Lacks a default constructor, new instances are made by FNoDefaultCtorSerializer::ConstructDefault()
 struct FNoDefaultCtor
 {
@@ -2302,6 +2411,23 @@ struct FDenseOuterSerializer
 {
 NESS_TEST_BEGIN_MEMBERS(FDenseOuter, FNoState, FNoState)
 	NESS_TEST_MEMBER(Holder)
+	NESS_TEST_MEMBER(Int)
+NESS_TEST_END_MEMBERS()
+};
+
+// Dense struct with a uni range of sparse custom-bound structs, whose item is saved without members when it equals the baseline's
+struct FDenseOptHolder
+{
+	TOptional<FPointHolder>	Opt;
+	int32					Int = 0;
+	bool operator==(const FDenseOptHolder&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FDenseOptHolder);
+
+struct FDenseOptHolderSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FDenseOptHolder, FNoState, FNoState)
+	NESS_TEST_MEMBER(Opt)
 	NESS_TEST_MEMBER(Int)
 NESS_TEST_END_MEMBERS()
 };
@@ -2755,6 +2881,36 @@ TEST_CASE_NAMED(FNessMemberwiseTest, "System::Core::Serialization::Ness::Memberw
 			});
 	}
 
+	// The item of a uni range that equals the baseline's item is saved without members and the retained item isn't loaded
+	SECTION("MemberwiseMemberlessUniItem")
+	{
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDensePointSerializer>> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FPointHolderSerializer>> Holder;
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDenseOptHolderSerializer>> OptHolder;
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+
+				// A dense struct saves the optional even though its item equals the baseline's
+				const FDenseOptHolder Base{FPointHolder{{1, 2}, 3}, 4};
+				REQUIRE(Batch.SaveDelta(FDenseOptHolder{Base.Opt, 5}, Base));
+				// Only Int of the item differs
+				REQUIRE(Batch.SaveDelta(FDenseOptHolder{FPointHolder{{1, 2}, 30}, 4}, Base));
+			},
+			[](FBatchLoader& Batch)
+			{
+				// The baseline changed the item after saving, an item that wasn't saved follows it
+				const FDenseOptHolder Drifted{FPointHolder{{6, 7}, 8}, 9};
+				const int32 NumHoldersBefore = FPointHolderSerializer::NumLoaded;
+				CHECK(Batch.Load(Drifted) == FDenseOptHolder{Drifted.Opt, 5});
+				CHECK(FPointHolderSerializer::NumLoaded == NumHoldersBefore);
+
+				CHECK(Batch.Load(Drifted) == FDenseOptHolder{FPointHolder{{6, 7}, 30}, 4});
+				CHECK(FPointHolderSerializer::NumLoaded == NumHoldersBefore + 1);
+			});
+	}
+
 	// A pair that lacks a default constructor constructs its elements when loaded.
 	// A default-constructible element that was saved without members is constructed and isn't loaded.
 	SECTION("MemberwiseMemberlessPairElements")
@@ -2878,6 +3034,46 @@ TEST_CASE_NAMED(FNessMemberwiseTest, "System::Core::Serialization::Ness::Memberw
 				CHECK(Batch.Load(FSparseKeyMap{{{FSparseKey{5}, FPointHolder{}}}}).Map.OrderIndependentCompareEqual(FMap{{FSparseKey{}, FPointHolder{}}, {FSparseKey{5}, FPointHolder{}}}));
 				CHECK(FSparseKeySerializer::NumLoaded - NumKeysBefore == 3);
 				CHECK(FPointHolderSerializer::NumLoaded - NumValuesBefore == 1);
+			});
+	}
+
+	// Mirrors the schema-bound UniRangeDelta test
+	SECTION("MemberwiseUniRangeDelta")
+	{
+		TScopedDefaultStructBinding<FUniPoint> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FUniHolderSerializer>> Holder;
+		static const FUniPoint DefaultPoint;
+		FDefaultRuntime::EditDefaults()->BindStatic(Point.BindId, &DefaultPoint);
+		ON_SCOPE_EXIT { FDefaultRuntime::EditDefaults()->Drop(Point.BindId); };
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+
+				const FUniPoint A{10, 20};
+				const FUniHolder Base{.Opt = A, .Nested = TOptional<FUniPoint>(A)};
+				REQUIRE(!Batch.SaveDelta(Base, Base));
+
+				// Both hold an item, only X is saved
+				REQUIRE(Batch.SaveDelta(FUniHolder{.Opt = FUniPoint{44, 20}, .Nested = TOptional<FUniPoint>(FUniPoint{44, 20})}, Base));
+				// Baseline lacks an item, the item is saved against the default instance of its type and only X is saved
+				REQUIRE(Batch.SaveDelta(FUniHolder{.Opt = FUniPoint{5, 2}, .Nested = TOptional<FUniPoint>(FUniPoint{5, 2})}, FUniHolder{}));
+				// Lacks an item that the baseline holds
+				REQUIRE(Batch.SaveDelta(FUniHolder{}, Base));
+				// No baseline, saved against the default instance of the holder which lacks items
+				Batch.Save(FUniHolder{.Opt = FUniPoint{5, 2}});
+			},
+			[](FBatchLoader& Batch)
+			{
+				// The baseline changed Y after saving, members that weren't saved follow it
+				const FUniHolder Drifted{.Opt = FUniPoint{10, 50}, .Nested = TOptional<FUniPoint>(FUniPoint{10, 50})};
+				const FUniHolder Other{.Opt = FUniPoint{70, 80}, .Nested = TOptional<FUniPoint>(FUniPoint{70, 80})};
+
+				CHECK(Batch.Load(Drifted) == FUniHolder{.Opt = FUniPoint{44, 50}, .Nested = TOptional<FUniPoint>(FUniPoint{44, 50})});
+				// Y wasn't saved without a baseline item either, it follows the item that Other has gained, like a member of a nested struct
+				CHECK(Batch.Load(Other) == FUniHolder{.Opt = FUniPoint{5, 80}, .Nested = TOptional<FUniPoint>(FUniPoint{5, 80})});
+				CHECK(Batch.Load(Other) == FUniHolder{});
+				CHECK(Batch.Load(Other) == FUniHolder{.Opt = FUniPoint{5, 80}, .Nested = Other.Nested});
 			});
 	}
 

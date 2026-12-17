@@ -298,9 +298,15 @@ struct TInnermostType<RangeBinding, 1>
 	using Type = typename RangeBinding::ItemType;
 };
 
+template<class RangeBinding>	inline constexpr bool bIsUniRangeBinding = false;
+template<class UniBinding>		inline constexpr bool bIsUniRangeBinding<TUniRangeBinding<UniBinding>> = true;
+
 template<typename RangeBinding, typename Ids, uint32 N>
 TConstArrayView<FRangeBinding> GetRangeBindings() requires (N > 0)
 {
+	static_assert(RangeSizeOf(typename RangeBinding::SizeType{}) != ESizeType::Uni || bIsUniRangeBinding<RangeBinding>,
+		"Uni ranges must be bound via TUniRangeBinding, loading relies on it to retain their item");
+
 #pragma pack(push, 8)
 	struct FOnce
 	{

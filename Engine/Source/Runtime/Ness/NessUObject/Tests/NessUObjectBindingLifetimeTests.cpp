@@ -440,7 +440,7 @@ TEST_CASE_NAMED(FNessUObjectOptionalLifetimeTest, "System::Core::Serialization::
 
 	SECTION("ObjectValueBinding")
 	{
-		// TOptional<TObjectPtr> exercises the intrusive unset state path
+		// TOptional<TObjectPtr> has a trailing bool, null is a set value
 		auto MakeObjectValue = [](FOptionalProperty* Optional) -> FProperty*
 		{
 			FObjectProperty* Value = new FObjectProperty(Optional, TEXT("Value"));
@@ -456,6 +456,45 @@ TEST_CASE_NAMED(FNessUObjectOptionalLifetimeTest, "System::Core::Serialization::
 		CHECK(GUE.Schemas.FindStruct(Id) == nullptr);
 		FBindId Id2 = BindStruct(Struct);
 		DropStruct(Struct);
+	}
+
+	SECTION("NonNullableObjectValueBinding")
+	{
+		// Nullable object pointers have the same value shape as non-nullable ones, but must not share their intrusive binding
+		auto MakeNonNullableValue = [](FOptionalProperty* Optional) -> FProperty*
+		{
+			FObjectProperty* Value = new FObjectProperty(Optional, TEXT("Value"));
+			Value->SetPropertyClass(UObject::StaticClass());
+			Value->SetPropertyFlags(CPF_NonNullable);
+			return Value;
+		};
+		auto MakeNullableValue = [](FOptionalProperty* Optional) -> FProperty*
+		{
+			FObjectProperty* Value = new FObjectProperty(Optional, TEXT("Value"));
+			Value->SetPropertyClass(UObject::StaticClass());
+			return Value;
+		};
+		UScriptStruct* NonNullable = MakeOptionalOwner(TEXT("OptNonNullableObjOwner"), MakeNonNullableValue);
+		UScriptStruct* Nullable = MakeOptionalOwner(TEXT("OptNullableObjOwner"), MakeNullableValue);
+		CHECK(NonNullable->GetStructureSize() == sizeof(UObject*));
+		CHECK(Nullable->GetStructureSize() == sizeof(TOptional<UObject*>));
+
+		FBindId NonNullableId = BindStruct(NonNullable);
+		FBindId NullableId = BindStruct(Nullable);
+		const IItemRangeBinding* Intrusive = GetFirstRangeBindingInstance(NonNullableId);
+		CHECK(Intrusive->BindName == GIds.Ranges.IntrusiveOptional);
+		CHECK(GetFirstRangeBindingInstance(NullableId) != Intrusive);
+		CHECK(GetFirstRangeBindingInstance(NullableId)->BindName != GIds.Ranges.IntrusiveOptional);
+
+		// An unset nullable optional keeps its stale pointer, which the intrusive binding would read as set
+		TOptional<UObject*> Unset(NonNullable);
+		Unset.Reset();
+		FSaveRangeContext ReadCtx(&Unset);
+		GetFirstRangeBindingInstance(NullableId)->ReadItems(ReadCtx);
+		CHECK(ReadCtx.Items.NumTotal == 0);
+
+		DropStruct(Nullable);
+		DropStruct(NonNullable);
 	}
 }
 
@@ -1524,6 +1563,64 @@ TEST_CASE_NAMED(FNessUObjectOverrideDeltaTest, "System::Core::Serialization::Nes
 
 		CHECK(ClassInstanced->ContainerPtrToValuePtr<FInstancedStruct>(Dst)->IsValid()); // Value() makes a missing instance
 		CHECK(Value(Dst) == 0);
+	}
+
+	SECTION("OptionalValueMemberNamedAfterOptional")
+	{
+		// A class with an optional struct, which has a member that is named like the optional and its value property
+		UScriptStruct* Inner = NewObject<UScriptStruct>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideInner")));
+		FIntProperty* Members[] = {new FIntProperty(Inner, TEXT("Opt")), new FIntProperty(Inner, TEXT("X")), new FIntProperty(Inner, TEXT("Y"))};
+		for (FIntProperty* Member : Members)
+		{
+			Inner->AddCppProperty(Member);
+		}
+		Inner->StaticLink(/*bRelinkExistingProperties*/ true);
+
+		UClass* Class = NewObject<UClass>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideOptionalClass")), RF_Transient);
+		Class->SetSuperStruct(UObject::StaticClass());
+		FOptionalProperty* Optional = new FOptionalProperty(Class, TEXT("Opt"));
+		FStructProperty* OptionalValue = new FStructProperty(Optional, TEXT("Opt"));
+		OptionalValue->Struct = Inner;
+		Optional->SetValueProperty(OptionalValue);
+		Class->AddCppProperty(Optional);
+		Class->Bind();
+		Class->StaticLink(/*bRelinkExistingProperties*/ true);
+		Class->AssembleReferenceTokenStream();
+
+		auto NewObjectWith = [=](int32 Opt, int32 X, int32 Y)
+		{
+			UObject* Object = NewObject<UObject>(GetTransientPackage(), Class);
+			void* Value = Optional->MarkSetAndGetInitializedValuePointerToReplace(Optional->ContainerPtrToValuePtr<void>(Object));
+			const int32 Values[] = {Opt, X, Y};
+			for (int32 Idx = 0; Idx < 3; ++Idx)
+			{
+				*Members[Idx]->ContainerPtrToValuePtr<int32>(Value) = Values[Idx];
+			}
+			return Object;
+		};
+
+		// The archetype changed Y after the instance was saved
+		UObject* Arch = NewObjectWith(1, 2, 3);
+		UObject* Src = NewObjectWith(10, 20, 3);
+		UObject* Dst = NewObjectWith(1, 2, 30);
+
+		// The override path skips the value property, so the overridden members are nodes of the optional
+		FOverriddenPropertySet Overrides(Src);
+		FArchiveSerializedPropertyChain Chain;
+		Chain.PushProperty(Optional, /*bIsEditorOnlyProperty*/ false);
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &Chain, Members[0]);
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &Chain, Members[1]);
+
+		FBindId Id = BindStruct(Class);
+		Roundtrip(Id, Dst, [&](const FSaveContext& Ctx) { return SaveStructOverrides(Overrides, FBaseline(Arch), Id, Ctx); });
+		DropStruct(Class);
+		DropStruct(Inner);
+
+		const void* Value = Optional->GetValuePointerForReadIfSet(Optional->ContainerPtrToValuePtr<void>(Dst));
+		REQUIRE(Value);
+		CHECK(*Members[0]->ContainerPtrToValuePtr<int32>(Value) == 10);
+		CHECK(*Members[1]->ContainerPtrToValuePtr<int32>(Value) == 20);
+		CHECK(*Members[2]->ContainerPtrToValuePtr<int32>(Value) == 30);
 	}
 }
 

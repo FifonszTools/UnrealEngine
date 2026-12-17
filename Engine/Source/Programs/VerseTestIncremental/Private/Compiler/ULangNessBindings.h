@@ -54,33 +54,31 @@ struct TULangArrayBinding : IItemRangeBinding
 template <typename T>
 struct TULangOptionalBinding : IItemRangeBinding
 {
-	using SizeType = bool;
 	using ItemType = T;
 	using IItemRangeBinding::IItemRangeBinding;
 	inline static constexpr std::string_view RangeBindName = "ULangOptional";
 
-	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	static const void*	GetItem(const void* Range)
 	{
-		uLang::TOptional<T>& Optional = Ctx.Request.template GetRange<uLang::TOptional<T>>();
-		if (Ctx.Request.NumTotal() == 0)
-		{
-			Optional.Reset();
-			return;
-		}
-
-		Optional.Emplace();
-		Ctx.Items.Set(&Optional.GetValue(), 1);
+		const uLang::TOptional<T>& Optional = *static_cast<const uLang::TOptional<T>*>(Range);
+		return Optional.IsSet() ? &Optional.GetValue() : nullptr;
 	}
 
-	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	static void			ResetItem(void* Range)
 	{
-		const uLang::TOptional<T>& Optional = Ctx.Request.template GetRange<uLang::TOptional<T>>();
-		Ctx.Items.SetAll(Optional.IsSet() ? &Optional.GetValue() : nullptr, Optional.IsSet() ? 1 : 0);
+		static_cast<uLang::TOptional<T>*>(Range)->Reset();
+	}
+
+	static void*		RecreateItem(void* Range, bool&)
+	{
+		uLang::TOptional<T>& Optional = *static_cast<uLang::TOptional<T>*>(Range);
+		Optional.Emplace();
+		return &Optional.GetValue();
 	}
 };
 
 template <typename T> struct TRangeBind<uLang::TArray<T>> { using Type = TULangArrayBinding<T>; };
-template <typename T> struct TRangeBind<uLang::TOptional<T>> { using Type = TULangOptionalBinding<T>; };
+template <typename T> struct TRangeBind<uLang::TOptional<T>> { using Type = TUniRangeBinding<TULangOptionalBinding<T>>; };
 } // namespace Ness
 
 template <typename TElement>

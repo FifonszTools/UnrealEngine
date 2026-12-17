@@ -372,8 +372,9 @@ class FConstructionRequest
 	void* const		Range = nullptr;
 	const uint64	Num = 0;
 	uint64			Index = 0;
+	const bool		bRetainUniItem = false;
 
-	FConstructionRequest(void* InRange, uint64 InNum) : Range(InRange), Num(InNum) {}
+	FConstructionRequest(void* InRange, uint64 InNum, bool bInRetainUniItem = false) : Range(InRange), Num(InNum), bRetainUniItem(bInRetainUniItem) {}
 
 public:
 	template<typename T>
@@ -383,6 +384,7 @@ public:
 	uint64			GetIndex() const		{ return Index; }
 	bool			IsFirstCall() const		{ return Index == 0;}
 	bool			IsFinalCall() const		{ return Index == Num;}
+	bool			ShouldRetainItem() const	{ return bRetainUniItem; }
 };
 
 // Response from IItemRangeBinding with contiguous items ready to be loaded
@@ -440,9 +442,11 @@ private:
 
 struct FLoadRangeContext
 {
+	explicit FLoadRangeContext(FConstructionRequest InRequest) : Request(InRequest) {} //-V730
+
 	FConstructionRequest	Request;		// Request to construct items to be loaded
 	FConstructedItems		Items;			// Response from IItemRangeBinding
-	uint64					Scratch[64];	// Scratch memory for IItemRangeBinding
+	alignas(16) uint64		Scratch[64];	// Scratch memory for IItemRangeBinding, not zero-initialized
 };
 
 // todo: switch to class
@@ -493,9 +497,11 @@ struct FExistingItems
 
 struct FSaveRangeContext
 {
+	explicit FSaveRangeContext(const void* Range) : Request{Range} {} //-V730
+
 	FGetItemsRequest		Request;		// Request to get items to be saved
 	FExistingItems			Items;			// Response from IRangeBinding
-	uint64					Scratch[8]; 	// Scratch memory for IRangeBinding
+	uint64					Scratch[8]; 	// Scratch memory for IRangeBinding, not zero-initialized
 };
 
 struct alignas(16) IItemRangeBinding
@@ -506,6 +512,51 @@ struct alignas(16) IItemRangeBinding
 	// Try living without virtual destructor and trivially destructible members
 	explicit IItemRangeBinding(FConcreteTypenameId RangeBindName) : BindName(RangeBindName) {}
 	const FConcreteTypenameId BindName;
+};
+
+// Adapts a hand-written ESizeType::Uni range binding with the below API to IItemRangeBinding
+//   const void*	GetItem(const void* Range) const;							// Get the item that the range holds or null
+//   void*			RecreateItem(void* Range, bool& bOutUnconstructed) const;	// Destroy the item that the range may hold and make a default item.
+//   void			ResetItem(void* Range) const;								// Destroy the item that the range may hold
+//   uint32			GetItemSize() const;										// Optional - needed if Bindning::ItemType is missing
+template<class UniBinding>
+struct TUniRangeBinding final : UniBinding
+{
+	using UniBinding::UniBinding;
+	using SizeType = bool;
+
+	virtual void ReadItems(FSaveRangeContext& Ctx) const override
+	{
+		const void* Item = UniBinding::GetItem(Ctx.Request.Range);
+		Ctx.Items.SetAll(Item, Item ? 1 : 0, SizeOfItem());
+	}
+
+	virtual void MakeItems(FLoadRangeContext& Ctx) const override
+	{
+		void* Range = &Ctx.Request.template GetRange<uint8>();
+		if (Ctx.Request.NumTotal() == 0)
+		{
+			UniBinding::ResetItem(Range);
+			return;
+		}
+
+		// Recreate unless told to retain, since struct items may omit members that equal their default
+		void* Item = Ctx.Request.ShouldRetainItem() ? const_cast<void*>(UniBinding::GetItem(Range)) : nullptr;
+		if (!Item)
+		{
+			bool bUnconstructed = false;
+			Item = UniBinding::RecreateItem(Range, /* out */ bUnconstructed);
+			if (bUnconstructed)
+			{
+				Ctx.Items.SetUnconstructed();
+			}
+		}
+		Ctx.Items.Set(Item, 1, SizeOfItem());
+	}
+
+private:
+	uint32 SizeOfItem() const requires requires { &UniBinding::GetItemSize; }	{ return UniBinding::GetItemSize(); }
+	uint32 SizeOfItem() const													{ return sizeof(typename UniBinding::ItemType); }
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
