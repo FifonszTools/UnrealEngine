@@ -22,7 +22,7 @@ class UProxyMediaSource;
 /**
  * Settings for the media profile.
  */
-UCLASS(MinimalAPI, config=Game, defaultconfig)
+UCLASS(MinimalAPI, config=Game, defaultconfig, meta = (PythonType))
 class UMediaProfileSettings
 	: public UObject
 {
@@ -108,7 +108,7 @@ public:
  * Settings for the media profile in the editor or standalone.
  * @note Cooked games don't use this media profile setting.
  */
-UCLASS(MinimalAPI, config=EditorPerProjectUserSettings)
+UCLASS(MinimalAPI, config=EditorPerProjectUserSettings, meta = (PythonType))
 class UMediaProfileEditorSettings
 	: public UObject
 {

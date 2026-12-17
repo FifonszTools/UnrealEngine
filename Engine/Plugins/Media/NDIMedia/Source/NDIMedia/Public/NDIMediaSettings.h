@@ -7,7 +7,7 @@
 
 #include "NDIMediaSettings.generated.h"
 
-UCLASS(config=Engine, defaultconfig, meta = (DisplayName = "NDI Media"))
+UCLASS(config=Engine, defaultconfig, meta = (DisplayName = "NDI Media", PythonType))
 class NDIMEDIA_API UNDIMediaSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
