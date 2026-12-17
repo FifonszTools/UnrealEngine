@@ -109,8 +109,8 @@ bool FScriptPackageLiveCodingTest::RunTest(const FString& Parameters)
 	ILiveCodingModule* LiveCoding = FModuleManager::LoadModulePtr<ILiveCodingModule>(LIVE_CODING_MODULE_NAME);
 	if (!LiveCoding || !LiveCoding->IsEnabledForSession())
 	{
-		AddError(TEXT("Live Coding isn't enabled for this session; run with -LiveCoding"));
-		return false;
+		AddInfo(TEXT("Skipped: Live Coding isn't enabled for this session; run with -LiveCoding to run this test"));
+		return true;
 	}
 
 	TSharedRef<FCompile> Compile = MakeShared<FCompile>();
