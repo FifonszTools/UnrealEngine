@@ -140,7 +140,8 @@ public:
 	 * Objects are matched on their replication id alone, so an object that never replicated gains no counterpart.
 	 * A match is taken only for a copy of the same class, in another played world, alive at the time scrubbed to.
 	 * The server copy wins wherever there is a choice, and one counterpart is added per selected object.
-	 * Matching is scoped to actors; components reach the tree as children of their owner's track.
+	 * Matching is scoped to actors and SceneGraph entities.
+	 * Components reach the tree as children of their owner's track.
 	 */
 	UPROPERTY(EditAnywhere, Config, Category = "Target selection", meta = (DisplayName = "Show Cross-World Counterparts"))
 	bool bShowCrossWorldCounterparts = true;

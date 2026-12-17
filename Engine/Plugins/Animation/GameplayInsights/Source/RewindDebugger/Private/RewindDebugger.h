@@ -136,7 +136,7 @@ public:
 	void GetTargetObjectIds(TArray<RewindDebugger::FObjectId>& OutTargetObjectIds) const;
 
 	/**
-	 * Adds, for each actor id already in the list, at most one id for the same actor as recorded in another world of the session.
+	 * Adds, for each actor or SceneGraph entity id in the list, at most one id for the same object in another world of the session.
 	 * Matching runs in either direction, is by replication id alone, and prefers the authority copy; see UE::RewindDebugger::AppendCounterpartsFromProvider.
 	 * Takes the provider read lock itself: do not call from inside a read scope.
 	 * Does nothing when URewindDebuggerSettings::bShowCrossWorldCounterparts is off.

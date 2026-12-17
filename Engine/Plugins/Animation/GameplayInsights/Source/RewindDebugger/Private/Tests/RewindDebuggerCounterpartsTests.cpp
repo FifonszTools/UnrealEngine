@@ -30,7 +30,7 @@ public:
 		World.NetMode = NetMode;
 	}
 
-	/** Registers an object alive for the whole recording - usually an actor, but the component case registers non-actor classes through it too. */
+	/** Registers an object alive for the whole recording - actors, SceneGraph entities, and components all register through it. */
 	void AddActor(const uint64 ObjectId, const uint64 WorldId, const uint64 ClassId, const TCHAR* Name, const TCHAR* PathName)
 	{
 		Objects.Add(ObjectId, {::RewindDebugger::FObjectId(ObjectId), ::RewindDebugger::FObjectId(WorldId), ClassId, Name, PathName, EObjectInfoFlags::None});
@@ -38,10 +38,29 @@ public:
 		DeathTimes.Add(ObjectId, TNumericLimits<double>::Max());
 	}
 
-	/** Marks a class as not deriving from AActor, so IsSubClassOf reports it the way the real provider would. */
+	/** Marks a class as neither an actor nor a SceneGraph entity, so IsSubClassOf rejects it for both base classes. */
 	void AddNonActorClass(const uint64 ClassId)
 	{
 		NonActorClassIds.Add(ClassId);
+	}
+
+	/** Marks a class as deriving from /Script/Entity.BaseEntity (and not AActor), and exposes the BaseEntity class row in the recording. */
+	void AddEntityClass(const uint64 ClassId)
+	{
+		EntityClassIds.Add(ClassId);
+		bHasBaseEntityClass = true;
+	}
+
+	/** Controls whether the recording contains a traced /Script/Engine.Actor class row. */
+	void SetHasActorClass(const bool bInHasActorClass)
+	{
+		bHasActorClass = bInHasActorClass;
+	}
+
+	/** Controls whether the recording contains a traced /Script/Entity.BaseEntity class row. */
+	void SetHasBaseEntityClass(const bool bInHasBaseEntityClass)
+	{
+		bHasBaseEntityClass = bInHasBaseEntityClass;
 	}
 
 	/** Ends an actor's life, so an enumeration of any later point no longer yields it while one of an earlier point still does. */
@@ -70,19 +89,37 @@ public:
 	//~ Begin the queries the matcher actually issues.
 	virtual const FClassInfo* FindClassInfo(const TCHAR* InClassPath) const override
 	{
-		// The matcher looks up AActor only; a second distinct path asserts, since the single backing string would dangle the first FClassInfo.
-		// The path is copied because FClassInfo holds a bare pointer that outlives the call.
-		check(ActorClassPath.IsEmpty() || ActorClassPath == InClassPath);
-		ActorClass.Id = ActorClassId;
-		ActorClassPath = InClassPath;
-		ActorClass.PathName = *ActorClassPath;
-		return &ActorClass;
+		if (FCString::Strcmp(InClassPath, ActorClass.PathName) == 0)
+		{
+			return bHasActorClass ? &ActorClass : nullptr;
+		}
+		if (FCString::Strcmp(InClassPath, BaseEntityClass.PathName) == 0)
+		{
+			return bHasBaseEntityClass ? &BaseEntityClass : nullptr;
+		}
+
+		// Assert on any unexpected path so new provider lookups do not go unnoticed.
+		checkf(false, TEXT("Unexpected FindClassInfo path '%s'"), InClassPath);
+		return nullptr;
 	}
 
 	virtual bool IsSubClassOf(uint64 InSubClassId, uint64 InParentClassId) const override
 	{
-		// Models only the one query the matcher issues - is this class an actor - not general super-chain walking.
-		return InParentClassId == ActorClassId && !NonActorClassIds.Contains(InSubClassId);
+		// Models the matcher's two base-class checks with strict disjointness between actors, SceneGraph entities, and other classes.
+		if (InParentClassId == ActorClassId)
+		{
+			return InSubClassId == ActorClassId
+				|| (!NonActorClassIds.Contains(InSubClassId)
+					&& InSubClassId != BaseEntityClassId
+					&& !EntityClassIds.Contains(InSubClassId));
+		}
+		if (InParentClassId == BaseEntityClassId)
+		{
+			return InSubClassId == BaseEntityClassId || EntityClassIds.Contains(InSubClassId);
+		}
+
+		checkf(false, TEXT("Unexpected IsSubClassOf parent class id %llu"), InParentClassId);
+		return false;
 	}
 
 	virtual const FObjectInfo* FindObjectInfo(const ::RewindDebugger::FObjectId& InObjectId) const override
@@ -188,18 +225,22 @@ public:
 	virtual FSlateIcon FindIconForClass(uint64) const override { check(false); return FSlateIcon(); }
 
 	static constexpr uint64 ActorClassId = 1000;
+	static constexpr uint64 BaseEntityClassId = 1001;
 
 private:
 	// Named by GetObjectInfo for an id the fixture never registered, so the reference it returns still refers to something.
 	static inline const FObjectInfo UnknownObject{::RewindDebugger::FObjectId(), ::RewindDebugger::FObjectId(), 0, nullptr, nullptr, EObjectInfoFlags::None};
 
-	mutable FClassInfo ActorClass;
-	mutable FString ActorClassPath;
+	FClassInfo ActorClass{ActorClassId, 0, TEXT("Actor"), TEXT("/Script/Engine.Actor"), TEXT("Actor")};
+	FClassInfo BaseEntityClass{BaseEntityClassId, 0, TEXT("BaseEntity"), TEXT("/Script/Entity.BaseEntity"), TEXT("BaseEntity")};
+	bool bHasActorClass = true;
+	bool bHasBaseEntityClass = false;
 	TMap<uint64, FObjectInfo> Objects;
 	TMap<uint64, uint64> ObjectWorlds;
 	TMap<uint64, FWorldInfo> Worlds;
 	TMap<uint64, double> DeathTimes;
 	TSet<uint64> NonActorClassIds;
+	TSet<uint64> EntityClassIds;
 	TMap<uint64, uint64> ObjectNetIds;
 	TMultiMap<uint64, uint64> NetIdObjects;
 	FOnObjectEndPlay ObjectEndPlay;
@@ -213,6 +254,7 @@ static constexpr uint64 EditorWorldId = 4;
 static constexpr uint64 PawnClassId = 2000;
 static constexpr uint64 OtherClassId = 2001;
 static constexpr uint64 ComponentClassId = 2002;
+static constexpr uint64 EntityClassId = 2003;
 static constexpr double ScrubTime = 10.0;
 
 /** Runs the matcher over one selected id and returns just the counterparts it appended. */
@@ -550,6 +592,146 @@ bool FRewindDebuggerCounterpartRefusalTest::RunTest(const FString& Parameters)
 
 		const TArray<uint64> Counterparts = RunMatcher(Provider, 101);
 		TestEqual(TEXT("a component selection produces no counterpart"), Counterparts.Num(), 0);
+	}
+
+	return true;
+}
+
+// Covers SceneGraph entities (/Script/Entity.BaseEntity), which derive from UObject rather than AActor.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRewindDebuggerCounterpartSceneGraphEntityTest, "System.RewindDebugger.Counterparts.SceneGraphEntities",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRewindDebuggerCounterpartSceneGraphEntityTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::RewindDebugger::Tests;
+
+	// A client-selected SceneGraph entity pairs with its server copy on its Iris replication id, preferring authority over a second client.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddWorld(SecondClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddEntityClass(EntityClassId);
+		Provider.AddActor(200, ServerWorldId, EntityClassId, TEXT("ServerEntity"), nullptr);
+		Provider.AddActor(201, ClientWorldId, EntityClassId, TEXT("Client1Entity"), nullptr);
+		Provider.AddActor(202, SecondClientWorldId, EntityClassId, TEXT("Client2Entity"), nullptr);
+
+		const uint64 IrisNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5100);
+		Provider.SetNetId(200, IrisNetId);
+		Provider.SetNetId(201, IrisNetId);
+		Provider.SetNetId(202, IrisNetId);
+
+		const TArray<uint64> Counterparts = RunMatcher(Provider, 201);
+		if (TestEqual(TEXT("client SceneGraph entity resolves to one counterpart"), Counterparts.Num(), 1))
+		{
+			TestEqual(TEXT("authority copy is preferred over the other client"), Counterparts[0], static_cast<uint64>(200));
+		}
+	}
+
+	// A recording where only /Script/Entity.BaseEntity was traced (no AActor class row) still matches SceneGraph entities.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.SetHasActorClass(false);
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddEntityClass(EntityClassId);
+		Provider.AddActor(210, ServerWorldId, EntityClassId, TEXT("ServerEntity"), nullptr);
+		Provider.AddActor(211, ClientWorldId, EntityClassId, TEXT("ClientEntity"), nullptr);
+
+		const uint64 IrisNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5200);
+		Provider.SetNetId(210, IrisNetId);
+		Provider.SetNetId(211, IrisNetId);
+
+		const TArray<uint64> Counterparts = RunMatcher(Provider, 211);
+		if (TestEqual(TEXT("entity-only recording without AActor resolves to one counterpart"), Counterparts.Num(), 1))
+		{
+			TestEqual(TEXT("counterpart is the server entity"), Counterparts[0], static_cast<uint64>(210));
+		}
+	}
+
+	// A mixed selection holding an actor and a SceneGraph entity resolves counterparts for both, preserving selection order.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddEntityClass(EntityClassId);
+		Provider.AddActor(220, ServerWorldId, PawnClassId, TEXT("ServerPawn"), nullptr);
+		Provider.AddActor(221, ClientWorldId, PawnClassId, TEXT("ClientPawn"), nullptr);
+		Provider.AddActor(222, ServerWorldId, EntityClassId, TEXT("ServerEntity"), nullptr);
+		Provider.AddActor(223, ClientWorldId, EntityClassId, TEXT("ClientEntity"), nullptr);
+
+		// Share one net id across both classes so both enter Candidates and exercise the in-callback class guard.
+		const uint64 SharedNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5300);
+		Provider.SetNetId(220, SharedNetId);
+		Provider.SetNetId(221, SharedNetId);
+		Provider.SetNetId(222, SharedNetId);
+		Provider.SetNetId(223, SharedNetId);
+
+		TArray<::RewindDebugger::FObjectId> ObjectIds;
+		ObjectIds.Add(::RewindDebugger::FObjectId(221));
+		ObjectIds.Add(::RewindDebugger::FObjectId(223));
+		UE::RewindDebugger::AppendCounterpartsFromProvider(Provider, ScrubTime, ObjectIds);
+
+		if (TestEqual(TEXT("mixed actor and entity selection yields two counterparts"), ObjectIds.Num(), 4))
+		{
+			TestEqual(TEXT("first selected id stays first"), ObjectIds[0].GetMainId(), static_cast<uint64>(221));
+			TestEqual(TEXT("second selected id stays second"), ObjectIds[1].GetMainId(), static_cast<uint64>(223));
+			TestEqual(TEXT("actor pairs only with the server actor"), ObjectIds[2].GetMainId(), static_cast<uint64>(220));
+			TestEqual(TEXT("entity pairs only with the server entity"), ObjectIds[3].GetMainId(), static_cast<uint64>(222));
+		}
+	}
+
+	// A replicated component is refused even when /Script/Entity.BaseEntity is traced.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.SetHasBaseEntityClass(true);
+		Provider.AddNonActorClass(ComponentClassId);
+		Provider.AddActor(230, ServerWorldId, ComponentClassId, TEXT("ServerEntityComponent"), nullptr);
+		Provider.AddActor(231, ClientWorldId, ComponentClassId, TEXT("ClientEntityComponent"), nullptr);
+
+		const uint64 IrisNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5400);
+		Provider.SetNetId(230, IrisNetId);
+		Provider.SetNetId(231, IrisNetId);
+
+		const TArray<uint64> Counterparts = RunMatcher(Provider, 231);
+		TestEqual(TEXT("replicated component is skipped even when BaseEntity is traced"), Counterparts.Num(), 0);
+	}
+
+	// When /Script/Entity.BaseEntity was never traced, a non-actor entity class is not admitted through the AActor filter.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddEntityClass(EntityClassId);
+		Provider.SetHasBaseEntityClass(false);
+		Provider.AddActor(240, ServerWorldId, EntityClassId, TEXT("ServerEntity"), nullptr);
+		Provider.AddActor(241, ClientWorldId, EntityClassId, TEXT("ClientEntity"), nullptr);
+
+		const uint64 IrisNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5500);
+		Provider.SetNetId(240, IrisNetId);
+		Provider.SetNetId(241, IrisNetId);
+
+		const TArray<uint64> Counterparts = RunMatcher(Provider, 241);
+		TestEqual(TEXT("entity is skipped when BaseEntity class row is absent"), Counterparts.Num(), 0);
+	}
+
+	// When neither AActor nor /Script/Entity.BaseEntity was traced, the matcher early-outs cleanly with no counterparts.
+	{
+		FFakeGameplayProvider Provider;
+		Provider.SetHasActorClass(false);
+		Provider.SetHasBaseEntityClass(false);
+		Provider.AddWorld(ServerWorldId, FWorldInfo::ENetMode::DedicatedServer);
+		Provider.AddWorld(ClientWorldId, FWorldInfo::ENetMode::Client);
+		Provider.AddActor(250, ServerWorldId, PawnClassId, TEXT("ServerPawn"), nullptr);
+		Provider.AddActor(251, ClientWorldId, PawnClassId, TEXT("ClientPawn"), nullptr);
+
+		const uint64 IrisNetId = UE::ObjectTrace::MakeObjectNetId(UE::ObjectTrace::ENetIdSpace::IrisHandle, 5600);
+		Provider.SetNetId(250, IrisNetId);
+		Provider.SetNetId(251, IrisNetId);
+
+		const TArray<uint64> Counterparts = RunMatcher(Provider, 251);
+		TestEqual(TEXT("recording with neither AActor nor BaseEntity traced yields no counterpart"), Counterparts.Num(), 0);
 	}
 
 	return true;

@@ -44,28 +44,50 @@ void AppendCounterpartsFromProvider(const IGameplayProvider& GameplayProvider, c
 		return;
 	}
 
-	const FString ActorClassPathName = AActor::StaticClass()->GetPathName();
+	// Match SceneGraph entities by class path to avoid an EntityFramework module dependency.
+	static constexpr const TCHAR* SceneGraphBaseEntityClassPath = TEXT("/Script/Entity.BaseEntity");
 
-	const FClassInfo* ActorClassInfo = GameplayProvider.FindClassInfo(*ActorClassPathName);
-	if (ActorClassInfo == nullptr)
+	TArray<uint64, TInlineAllocator<2>> EligibleBaseClassIds;
+	if (const FClassInfo* ActorClassInfo = GameplayProvider.FindClassInfo(*AActor::StaticClass()->GetPathName()))
+	{
+		EligibleBaseClassIds.Add(ActorClassInfo->Id);
+	}
+	if (const FClassInfo* BaseEntityClassInfo = GameplayProvider.FindClassInfo(SceneGraphBaseEntityClassPath))
+	{
+		EligibleBaseClassIds.Add(BaseEntityClassInfo->Id);
+	}
+
+	if (EligibleBaseClassIds.IsEmpty())
 	{
 		return;
 	}
 
-	// Actors only: components arrive as children of their owner's counterpart track.
-	TSet<uint64> SelectedActorClassIds;
+	auto IsEligibleClass = [&GameplayProvider, &EligibleBaseClassIds](const uint64 ClassId)
+	{
+		for (const uint64 BaseClassId : EligibleBaseClassIds)
+		{
+			if (GameplayProvider.IsSubClassOf(ClassId, BaseClassId))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// Actors and SceneGraph entities only: components arrive as children of their owner's counterpart track.
+	TSet<uint64> SelectedClassIds;
 	for (const FObjectId& ObjectId : InOutObjectIds)
 	{
 		if (const FObjectInfo* Info = GameplayProvider.FindObjectInfo(ObjectId.GetMainId()))
 		{
-			if (GameplayProvider.IsSubClassOf(Info->ClassId, ActorClassInfo->Id))
+			if (IsEligibleClass(Info->ClassId))
 			{
-				SelectedActorClassIds.Add(Info->ClassId);
+				SelectedClassIds.Add(Info->ClassId);
 			}
 		}
 	}
 
-	if (SelectedActorClassIds.IsEmpty())
+	if (SelectedClassIds.IsEmpty())
 	{
 		return;
 	}
@@ -78,9 +100,9 @@ void AppendCounterpartsFromProvider(const IGameplayProvider& GameplayProvider, c
 
 	// Time-scoped for correctness rather than cost: the unscoped overload also returns long-destroyed instances.
 	TSet<uint64> Candidates;
-	GameplayProvider.EnumerateObjects(Time, Time, [&Candidates, &SelectedActorClassIds](const FObjectInfo& CandidateInfo)
+	GameplayProvider.EnumerateObjects(Time, Time, [&Candidates, &SelectedClassIds](const FObjectInfo& CandidateInfo)
 		{
-			if (SelectedActorClassIds.Contains(CandidateInfo.ClassId))
+			if (SelectedClassIds.Contains(CandidateInfo.ClassId))
 			{
 				Candidates.Add(CandidateInfo.GetUObjectId());
 			}
@@ -95,7 +117,7 @@ void AppendCounterpartsFromProvider(const IGameplayProvider& GameplayProvider, c
 			continue;
 		}
 
-		if (!SelectedActorClassIds.Contains(SelectedInfo->ClassId))
+		if (!SelectedClassIds.Contains(SelectedInfo->ClassId))
 		{
 			continue;
 		}

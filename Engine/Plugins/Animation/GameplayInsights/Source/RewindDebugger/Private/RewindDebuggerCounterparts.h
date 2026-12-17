@@ -22,8 +22,9 @@ namespace UE::RewindDebugger
  * The authority copy is preferred where there is a choice; at most one counterpart is added per id.
  * An id whose identity does not resolve gets no counterpart, including everything that never replicated.
  *
- * Actors only: non-actor ids are skipped, components reach the tree as children of their owner's counterpart track, and SceneGraph entities are skipped too.
- * No-op for a recording holding fewer than two played worlds, or one where the AActor class row was never traced.
+ * Actors and SceneGraph entities (/Script/Entity.BaseEntity) only: other ids are skipped.
+ * Components reach the tree as children of their owner's counterpart track.
+ * No-op for fewer than two played worlds, or when neither AActor nor /Script/Entity.BaseEntity was traced.
  *
  * The caller must already hold the provider read lock.
  * Split out of FRewindDebugger::AppendCrossWorldCounterparts to be testable.
