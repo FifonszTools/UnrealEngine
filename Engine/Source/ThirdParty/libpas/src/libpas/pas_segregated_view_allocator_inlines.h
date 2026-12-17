@@ -220,7 +220,7 @@ pas_segregated_view_will_start_allocating(pas_segregated_view view,
             }
 
             pas_lock_lock_conditionally(&exclusive->ownership_lock, heap_lock_hold_mode);
-            exclusive->is_owned = true;
+            PAS_TSAN_RELAXED_STORE(&exclusive->is_owned, true);
             if (verbose) {
                 pas_log("view %p has is owned = true due to exclusive will_start_allocating\n",
                         exclusive);

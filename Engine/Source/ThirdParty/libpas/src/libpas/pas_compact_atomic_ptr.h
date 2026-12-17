@@ -55,17 +55,17 @@ typedef uint64_t pas_compact_atomic_ptr_impl;
     \
     static inline void name ## _store(name* ptr, type* value) \
     { \
-        ptr->payload = (pas_compact_atomic_ptr_impl)name ## _index_for_ptr(value); \
+        PAS_TSAN_RELEASE_STORE(&ptr->payload, (pas_compact_atomic_ptr_impl)name ## _index_for_ptr(value)); \
     } \
     \
     static inline type* name ## _load(name* ptr) \
     { \
-        return name ## _ptr_for_index(ptr->payload); \
+        return name ## _ptr_for_index(PAS_TSAN_ACQUIRE_LOAD(&ptr->payload)); \
     } \
     \
     static inline type* name ## _load_non_null(name* ptr) \
     { \
-        return name ## _ptr_for_index_non_null(ptr->payload); \
+        return name ## _ptr_for_index_non_null(PAS_TSAN_ACQUIRE_LOAD(&ptr->payload)); \
     } \
     \
     static inline bool name ## _weak_cas(name* ptr, type* old_value, type* new_value) \
@@ -87,7 +87,7 @@ typedef uint64_t pas_compact_atomic_ptr_impl;
     \
     static inline bool name ## _is_null(name* ptr) \
     { \
-        return !ptr->payload; \
+        return !PAS_TSAN_RELAXED_LOAD(&ptr->payload); \
     } \
     \
     static inline type* name ## _load_remote(pas_enumerator* enumerator, name* ptr) \

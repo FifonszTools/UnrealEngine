@@ -53,7 +53,7 @@ PAS_NEVER_INLINE void pas_lock_lock_slow(pas_lock* lock)
             }
         }
 
-        lock->is_spinning = false;
+        PAS_TSAN_RELAXED_STORE(&lock->is_spinning, false);
 
         if (did_acquire)
             return;

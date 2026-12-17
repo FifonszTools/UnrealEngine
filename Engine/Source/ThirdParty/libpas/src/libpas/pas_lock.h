@@ -105,12 +105,12 @@ static inline void pas_lock_unlock(pas_lock* lock)
 
 static inline void pas_lock_assert_held(pas_lock* lock)
 {
-    PAS_ASSERT(lock->lock);
+    PAS_ASSERT(PAS_TSAN_RELAXED_LOAD(&lock->lock));
 }
 
 static inline void pas_lock_testing_assert_held(pas_lock* lock)
 {
-    PAS_TESTING_ASSERT(lock->lock);
+    PAS_TESTING_ASSERT(PAS_TSAN_RELAXED_LOAD(&lock->lock));
 }
 
 PAS_END_EXTERN_C;

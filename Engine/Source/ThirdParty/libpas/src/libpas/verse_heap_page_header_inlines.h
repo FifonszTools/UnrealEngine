@@ -38,7 +38,7 @@ static PAS_ALWAYS_INLINE bool verse_heap_page_header_could_need_iteration(verse_
 {
     uint64_t version;
 
-    version = verse_heap_current_iteration_state.version;
+    version = PAS_TSAN_RELAXED_LOAD(&verse_heap_current_iteration_state.version);
     if (!version)
         return false;
     if (version != header->version) {
@@ -65,7 +65,7 @@ static PAS_ALWAYS_INLINE bool verse_heap_page_header_handle_iteration(verse_heap
 static PAS_ALWAYS_INLINE verse_heap_black_allocation_mode
 verse_heap_page_header_black_allocation_mode(verse_heap_page_header* header)
 {
-    uint64_t version = verse_heap_allocating_black_version;
+    uint64_t version = PAS_TSAN_RELAXED_LOAD(&verse_heap_allocating_black_version);
     if (version < VERSE_HEAP_FIRST_VERSION)
         return (verse_heap_black_allocation_mode)version;
     if (header->version != version) {

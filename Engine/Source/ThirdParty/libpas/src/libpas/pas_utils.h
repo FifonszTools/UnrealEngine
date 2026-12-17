@@ -69,6 +69,29 @@
 
 PAS_BEGIN_EXTERN_C;
 
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define PAS_TSAN_ENABLED 1
+#endif
+#endif
+#ifndef PAS_TSAN_ENABLED
+#define PAS_TSAN_ENABLED 0
+#endif
+
+/* These helpers express atomic ordering only under TSan. Other builds use
+   plain accesses and rely on the surrounding synchronization. */
+#if PAS_TSAN_ENABLED
+#define PAS_TSAN_RELAXED_LOAD(ptr) __atomic_load_n((ptr), __ATOMIC_RELAXED)
+#define PAS_TSAN_RELAXED_STORE(ptr, val) __atomic_store_n((ptr), (val), __ATOMIC_RELAXED)
+#define PAS_TSAN_ACQUIRE_LOAD(ptr) __atomic_load_n((ptr), __ATOMIC_ACQUIRE)
+#define PAS_TSAN_RELEASE_STORE(ptr, val) __atomic_store_n((ptr), (val), __ATOMIC_RELEASE)
+#else
+#define PAS_TSAN_RELAXED_LOAD(ptr) (*(ptr))
+#define PAS_TSAN_RELAXED_STORE(ptr, val) ((void)(*(ptr) = (val)))
+#define PAS_TSAN_ACQUIRE_LOAD(ptr) (*(ptr))
+#define PAS_TSAN_RELEASE_STORE(ptr, val) ((void)(*(ptr) = (val)))
+#endif
+
 #if !defined(__GNUC__)
 #define PAS_PRETTY_FUNCTION __FUNCSIG__
 #else

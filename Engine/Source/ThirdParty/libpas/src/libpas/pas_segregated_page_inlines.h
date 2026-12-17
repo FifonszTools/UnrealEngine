@@ -143,7 +143,7 @@ static PAS_ALWAYS_INLINE bool pas_segregated_page_lock_with_unbias_not_utility(
     *held_lock = lock_ptr;
     
     if (PAS_LIKELY(pas_lock_try_lock(lock_ptr)))
-        return lock_ptr == page->lock_ptr;
+        return lock_ptr == PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
 
     return pas_segregated_page_lock_with_unbias_impl(page, held_lock, lock_ptr);
 }
@@ -181,7 +181,7 @@ static PAS_ALWAYS_INLINE void pas_segregated_page_lock(
         pas_lock* lock_ptr;
         pas_lock* held_lock_ignored;
         
-        lock_ptr = page->lock_ptr;
+        lock_ptr = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
 
         if (pas_segregated_page_lock_with_unbias(page, &held_lock_ignored, lock_ptr, page_config))
             return;
@@ -219,7 +219,7 @@ static PAS_ALWAYS_INLINE void pas_segregated_page_switch_lock_impl(
     pas_lock* page_lock;
     
     held_lock_value = *held_lock;
-    page_lock = page->lock_ptr;
+    page_lock = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
 
     PAS_TESTING_ASSERT(page_lock);
     
@@ -249,7 +249,7 @@ static PAS_ALWAYS_INLINE bool pas_segregated_page_switch_lock_with_mode(
     case pas_lock_lock_mode_try_lock: {
         pas_lock* page_lock;
         pas_compiler_fence();
-        page_lock = page->lock_ptr;
+        page_lock = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
         PAS_TESTING_ASSERT(page_lock);
         if (*held_lock == page_lock) {
             pas_compiler_fence();
@@ -266,7 +266,7 @@ static PAS_ALWAYS_INLINE bool pas_segregated_page_switch_lock_with_mode(
                 pas_compiler_fence();
                 return false;
             }
-            new_page_lock = page->lock_ptr;
+            new_page_lock = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
             if (page_lock == new_page_lock) {
                 *held_lock = page_lock;
                 pas_compiler_fence();

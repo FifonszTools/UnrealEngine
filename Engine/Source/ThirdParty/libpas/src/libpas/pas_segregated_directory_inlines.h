@@ -82,7 +82,8 @@ pas_segregated_directory_iterate_iterate_callback(
 
     config = (pas_segregated_directory_iterate_config*)arg;
 
-    segment = *segment_ptr;
+    segment.eligible_bits = PAS_TSAN_RELAXED_LOAD(&segment_ptr->eligible_bits);
+    segment.empty_bits = PAS_TSAN_RELAXED_LOAD(&segment_ptr->empty_bits);
 
     base_index = PAS_BITVECTOR_BIT_INDEX(word_index);
 

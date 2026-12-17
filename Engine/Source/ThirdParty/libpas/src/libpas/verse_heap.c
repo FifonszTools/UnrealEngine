@@ -474,7 +474,7 @@ void verse_heap_start_allocating_black_before_handshake(void)
 {
     PAS_ASSERT(verse_heap_allocating_black_version == (uint64_t)verse_heap_do_not_allocate_black);
 	PAS_ASSERT(verse_heap_mark_bits_page_commit_controller_is_locked);
-    verse_heap_allocating_black_version = (uint64_t)verse_heap_allocate_black;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_allocating_black_version, (uint64_t)verse_heap_allocate_black);
 }
 
 void verse_heap_start_sweep_before_handshake(void)
@@ -525,11 +525,11 @@ void verse_heap_start_sweep_before_handshake(void)
        the allocating black version is still set to unconditionally allocate black). */
     uint64_t new_version = verse_heap_latest_version + 1;
     PAS_ASSERT(new_version);
-    verse_heap_allocating_black_version = new_version;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_allocating_black_version, new_version);
     pas_store_store_fence();
-    verse_heap_latest_version = new_version;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_latest_version, new_version);
     verse_heap_is_sweeping = true;
-	verse_heap_swept_bytes = 0;
+	PAS_TSAN_RELAXED_STORE(&verse_heap_swept_bytes, 0);
     PAS_ASSERT(verse_heap_allocating_black_version >= VERSE_HEAP_FIRST_VERSION);
 
     if (verbose)
@@ -552,7 +552,7 @@ void verse_heap_end_sweep(void)
     PAS_ASSERT(verse_heap_is_sweeping);
     PAS_ASSERT(!verse_heap_current_iteration_state.version);
 	PAS_ASSERT(verse_heap_mark_bits_page_commit_controller_is_locked);
-    verse_heap_allocating_black_version = (uint64_t)verse_heap_do_not_allocate_black;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_allocating_black_version, (uint64_t)verse_heap_do_not_allocate_black);
     verse_heap_is_sweeping = false;
 	pas_scavenger_notify_eligibility_if_needed();
 }
@@ -576,7 +576,7 @@ static PAS_ALWAYS_INLINE bool sweep_handle_header(verse_heap_page_header* header
 {
     uint64_t black_version;
     uint64_t header_version;
-    black_version = verse_heap_allocating_black_version;
+    black_version = PAS_TSAN_RELAXED_LOAD(&verse_heap_allocating_black_version);
     header_version = header->version;
     PAS_TESTING_ASSERT(black_version >= VERSE_HEAP_FIRST_VERSION);
     if (header_version == black_version)
@@ -817,7 +817,7 @@ static PAS_ALWAYS_INLINE bool sweep_view_callback(pas_compact_atomic_segregated_
         return false;
 
     view = pas_compact_atomic_segregated_exclusive_view_ptr_load_non_null(entry);
-    if (!view->is_owned)
+    if (!PAS_TSAN_RELAXED_LOAD(&view->is_owned))
         return true;
     
     pas_lock_lock(&view->ownership_lock);

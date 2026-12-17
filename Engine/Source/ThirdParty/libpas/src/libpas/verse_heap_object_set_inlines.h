@@ -345,7 +345,7 @@ static PAS_ALWAYS_INLINE bool verse_heap_object_set_iterate_views_callback(
 
     view = pas_compact_atomic_segregated_exclusive_view_ptr_load_non_null(entry);
 
-    if (!view->is_owned)
+    if (!PAS_TSAN_RELAXED_LOAD(&view->is_owned))
         return true;
     
     pas_lock_lock(&view->ownership_lock);

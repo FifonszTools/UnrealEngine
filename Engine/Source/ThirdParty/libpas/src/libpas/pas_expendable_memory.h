@@ -171,7 +171,7 @@ static PAS_ALWAYS_INLINE void pas_expendable_memory_note_use_impl(
         pas_expendable_memory_state old_state;
         pas_expendable_memory_state_kind old_kind;
 
-        old_state = *state;
+        old_state = PAS_TSAN_RELAXED_LOAD(state);
         old_kind = pas_expendable_memory_state_get_kind(old_state);
         
         if (PAS_LIKELY(old_kind == PAS_EXPENDABLE_MEMORY_STATE_KIND_JUST_USED))

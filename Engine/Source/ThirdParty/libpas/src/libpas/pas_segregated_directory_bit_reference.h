@@ -104,8 +104,8 @@ static inline bool pas_segregated_directory_bit_reference_is_out_of_line(
         PAS_TESTING_ASSERT(!pas_segregated_directory_bit_reference_is_null(reference)); \
         \
         if (pas_segregated_directory_bit_reference_is_inline(reference)) \
-            return !!(directory->bits & PAS_SEGREGATED_DIRECTORY_BITS_##bit_name##_MASK); \
-        return !!(reference.segment_ptr->bit_name##_bits & reference.mask); \
+            return !!(PAS_TSAN_RELAXED_LOAD(&directory->bits) & PAS_SEGREGATED_DIRECTORY_BITS_##bit_name##_MASK); \
+        return !!(PAS_TSAN_RELAXED_LOAD(&reference.segment_ptr->bit_name##_bits) & reference.mask); \
     } \
     static inline bool pas_segregated_directory_bit_reference_set_ ## bit_name( \
         pas_segregated_directory* directory, \
@@ -119,7 +119,7 @@ static inline bool pas_segregated_directory_bit_reference_is_out_of_line(
                 unsigned old_bits; \
                 unsigned new_bits; \
                 \
-                old_bits = directory->bits; \
+                old_bits = PAS_TSAN_RELAXED_LOAD(&directory->bits); \
                 if (value) \
                     new_bits = old_bits | PAS_SEGREGATED_DIRECTORY_BITS_##bit_name##_MASK; \
                 else \
@@ -137,7 +137,7 @@ static inline bool pas_segregated_directory_bit_reference_is_out_of_line(
             unsigned old_bits; \
             unsigned new_bits; \
             \
-            old_bits = reference.segment_ptr->bit_name##_bits; \
+            old_bits = PAS_TSAN_RELAXED_LOAD(&reference.segment_ptr->bit_name##_bits); \
             if (value) \
                 new_bits = old_bits | reference.mask; \
             else \

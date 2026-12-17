@@ -104,9 +104,11 @@ void verse_heap_object_set_start_iterate_before_handshake(verse_heap_object_set*
 	PAS_ASSERT(verse_heap_num_large_entries_for_iteration == SIZE_MAX);
 	verse_heap_num_large_entries_for_iteration = set->num_large_entries;
 	
-    verse_heap_current_iteration_state.set_being_iterated = set;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_current_iteration_state.set_being_iterated, set);
     pas_store_store_fence();
-    verse_heap_current_iteration_state.version = ++verse_heap_latest_version;
+    uint64_t new_version = PAS_TSAN_RELAXED_LOAD(&verse_heap_latest_version) + 1;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_latest_version, new_version);
+    PAS_TSAN_RELAXED_STORE(&verse_heap_current_iteration_state.version, new_version);
 
     if (verbose)
         pas_log("Iterating with version %" PRIu64 "\n", verse_heap_current_iteration_state.version);
@@ -136,9 +138,9 @@ void verse_heap_object_set_end_iterate(verse_heap_object_set* set)
     PAS_ASSERT(verse_heap_current_iteration_state.version == verse_heap_latest_version);
     PAS_ASSERT(!verse_heap_is_sweeping);
 	PAS_ASSERT(verse_heap_mark_bits_page_commit_controller_is_locked);
-    verse_heap_current_iteration_state.version = 0;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_current_iteration_state.version, 0);
     pas_store_store_fence();
-    verse_heap_current_iteration_state.set_being_iterated = NULL;
+    PAS_TSAN_RELAXED_STORE(&verse_heap_current_iteration_state.set_being_iterated, NULL);
 
 	PAS_ASSERT(verse_heap_num_large_entries_for_iteration <= set->num_large_entries);
 	verse_heap_num_large_entries_for_iteration = SIZE_MAX;

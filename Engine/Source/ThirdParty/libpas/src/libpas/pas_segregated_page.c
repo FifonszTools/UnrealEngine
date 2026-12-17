@@ -59,7 +59,7 @@ PAS_API bool pas_segregated_page_lock_with_unbias_impl(
 {
     pas_lock_lock(lock_ptr);
     
-    if (lock_ptr == page->lock_ptr) {
+    if (lock_ptr == PAS_TSAN_RELAXED_LOAD(&page->lock_ptr)) {
         pas_segregated_view owner;
 
         owner = page->owner;
@@ -75,7 +75,7 @@ PAS_API bool pas_segregated_page_lock_with_unbias_impl(
             
             if (lock_ptr != fallback_lock) {
                 pas_lock_lock(fallback_lock);
-                page->lock_ptr = fallback_lock;
+                PAS_TSAN_RELAXED_STORE(&page->lock_ptr, fallback_lock);
                 pas_lock_unlock(lock_ptr);
                 *held_lock = fallback_lock;
             }
@@ -108,7 +108,7 @@ pas_lock* pas_segregated_page_switch_lock_slow(
         if (pas_segregated_page_lock_with_unbias_not_utility(page, &held_lock, page_lock))
             return held_lock;
 
-        page_lock = page->lock_ptr;
+        page_lock = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
     }
     PAS_ASSERT(!"Should not be reached");
 }
@@ -125,7 +125,7 @@ void pas_segregated_page_switch_lock_and_rebias_while_ineligible_impl(
         bool did_lock_quickly;
         bool got_right_lock;
     
-        page_lock = page->lock_ptr;
+        page_lock = PAS_TSAN_RELAXED_LOAD(&page->lock_ptr);
         PAS_TESTING_ASSERT(page_lock);
 
         if (*held_lock == page_lock && *held_lock == &cache_node->page_lock) {
@@ -137,7 +137,7 @@ void pas_segregated_page_switch_lock_and_rebias_while_ineligible_impl(
 
         if (!pas_segregated_view_is_some_exclusive(owner) || !cache_node) {
             pas_lock_switch(held_lock, page_lock);
-            if (page->lock_ptr != page_lock)
+            if (PAS_TSAN_RELAXED_LOAD(&page->lock_ptr) != page_lock)
                 continue;
             return;
         }
@@ -153,7 +153,7 @@ void pas_segregated_page_switch_lock_and_rebias_while_ineligible_impl(
             if (&cache_node->page_lock == page_lock) {
                 pas_lock_lock(page_lock);
                 *held_lock = page_lock;
-                if (page->lock_ptr != page_lock)
+                if (PAS_TSAN_RELAXED_LOAD(&page->lock_ptr) != page_lock)
                     continue;
                 return;
             }
@@ -177,9 +177,9 @@ void pas_segregated_page_switch_lock_and_rebias_while_ineligible_impl(
 
         PAS_ASSERT(page_lock != &cache_node->page_lock);
 
-        got_right_lock = (page->lock_ptr == page_lock);
+        got_right_lock = (PAS_TSAN_RELAXED_LOAD(&page->lock_ptr) == page_lock);
         if (got_right_lock)
-            page->lock_ptr = &cache_node->page_lock;
+            PAS_TSAN_RELAXED_STORE(&page->lock_ptr, &cache_node->page_lock);
         
         pas_lock_unlock(page_lock);
         *held_lock = &cache_node->page_lock;

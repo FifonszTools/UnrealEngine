@@ -240,14 +240,14 @@ static PAS_ALWAYS_INLINE void pas_local_allocator_scan_bits_to_set_up_free_bits_
 
         if (need_fast_black && free) {
             if (free == full) {
-                mark_bits_base[index] = free;
+                PAS_TSAN_RELAXED_STORE(&mark_bits_base[index], free);
                 pas_store_store_fence();
             } else {
                 for (;;) {
                     unsigned old_mark_bits;
                     unsigned new_mark_bits;
 
-                    old_mark_bits = mark_bits_base[index];
+                    old_mark_bits = PAS_TSAN_RELAXED_LOAD(&mark_bits_base[index]);
                     new_mark_bits = old_mark_bits | free;
 
                     if (pas_compare_and_swap_uint32_weak(mark_bits_base + index, old_mark_bits, new_mark_bits))
@@ -688,7 +688,7 @@ pas_local_allocator_prepare_to_allocate(
             uint64_t iteration_version;
             verse_heap_chunk_map_entry* entry_ptr;
 
-			iteration_version = verse_heap_current_iteration_state.version;
+			iteration_version = PAS_TSAN_RELAXED_LOAD(&verse_heap_current_iteration_state.version);
             if (iteration_version) {
 				verse_heap_page_header_handle_iteration(verse_heap_page_header_for_segregated_page(page),
                                                         iteration_version);

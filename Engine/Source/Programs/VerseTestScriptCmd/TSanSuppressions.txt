@@ -1,4 +1,0 @@
-# TSan suppressions for Verse and AutoRTFM test runs.
-# libpas (the Verse GC heap) uses intentional benign races and lock-free algorithms that TSan does not model.
-# race_top only drops reports whose top frame is in libpas, so races in callers of libpas are still reported.
-race_top:libpas/src/libpas/

@@ -75,7 +75,7 @@ static inline bool pas_bitvector_set_atomic_in_word(unsigned* word_ptr, size_t i
         unsigned old_value;
         unsigned new_value;
         
-        old_value = *word_ptr;
+        old_value = PAS_TSAN_RELAXED_LOAD(word_ptr);
 
         new_value = old_value;
         pas_bitvector_set_in_word(&new_value, index, value);

@@ -311,7 +311,7 @@ static PAS_ALWAYS_INLINE bool scavenge_impl(pas_expendable_memory* header,
         pas_expendable_memory_state_kind kind;
         size_t other_index;
 
-        state = header->states[index];
+        state = PAS_TSAN_RELAXED_LOAD(&header->states[index]);
         kind = pas_expendable_memory_state_get_kind(state);
 
         if (kind <= PAS_EXPENDABLE_MEMORY_STATE_KIND_INTERIOR) {
@@ -325,7 +325,7 @@ static PAS_ALWAYS_INLINE bool scavenge_impl(pas_expendable_memory* header,
 
         if (scavenge_kind == pas_expendable_memory_scavenge_periodic) {
             if (PAS_LIKELY(kind < PAS_EXPENDABLE_MEMORY_STATE_KIND_MAX_JUST_USED)) {
-                header->states[index] = pas_expendable_memory_state_with_kind(state, kind + 1);
+                PAS_TSAN_RELAXED_STORE(&header->states[index], pas_expendable_memory_state_with_kind(state, kind + 1));
                 result = true;
                 continue;
             }
@@ -339,7 +339,7 @@ static PAS_ALWAYS_INLINE bool scavenge_impl(pas_expendable_memory* header,
         for (other_index = index;
              other_index < index_end;
              ++other_index) {
-            state = header->states[other_index];
+            state = PAS_TSAN_RELAXED_LOAD(&header->states[other_index]);
             kind = pas_expendable_memory_state_get_kind(state);
             if (kind == PAS_EXPENDABLE_MEMORY_STATE_KIND_INTERIOR)
                 continue;
@@ -355,9 +355,9 @@ static PAS_ALWAYS_INLINE bool scavenge_impl(pas_expendable_memory* header,
                     break;
                 PAS_TESTING_ASSERT(kind <= PAS_EXPENDABLE_MEMORY_STATE_KIND_MAX_JUST_USED);
             }
-            header->states[other_index] = pas_expendable_memory_state_create(
+            PAS_TSAN_RELAXED_STORE(&header->states[other_index], pas_expendable_memory_state_create(
                 PAS_EXPENDABLE_MEMORY_STATE_KIND_DECOMMITTED,
-                decommit_version);
+                decommit_version));
         }
 
         /* Make sure that by the time we decommit, nobody can lie about using the stuff we are decommitting.

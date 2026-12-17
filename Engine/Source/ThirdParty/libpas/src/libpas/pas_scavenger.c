@@ -282,23 +282,23 @@ static pas_thread_return_type scavenger_thread_main(void* arg)
 
             /* This field is accessed a lot by other threads, so don't write to it if we don't
                have to. */
-            if (pas_scavenger_current_state != pas_scavenger_state_polling)
-                pas_scavenger_current_state = pas_scavenger_state_polling;
+            if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) != pas_scavenger_state_polling)
+                PAS_TSAN_RELAXED_STORE(&pas_scavenger_current_state, pas_scavenger_state_polling);
         } else {
             double absolute_timeout_in_milliseconds_for_deep_pre_sleep;
             
-            if (pas_scavenger_current_state == pas_scavenger_state_polling) {
+            if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_polling) {
                 if (pas_scavenger_verbose)
                     pas_log("Will consider deep sleep.\n");
                 
                 /* do one more round of polling but this time indicating that it's the last
                    chance. */
-                pas_scavenger_current_state = pas_scavenger_state_deep_sleep;
+                PAS_TSAN_RELAXED_STORE(&pas_scavenger_current_state, pas_scavenger_state_deep_sleep);
             } else {
                 if (pas_scavenger_verbose)
                     pas_log("Considering deep sleep.\n");
                 
-                PAS_ASSERT(pas_scavenger_current_state == pas_scavenger_state_deep_sleep);
+                PAS_ASSERT(PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_deep_sleep);
                 
                 absolute_timeout_in_milliseconds_for_deep_pre_sleep =
                     time_in_milliseconds + pas_scavenger_deep_sleep_timeout_in_milliseconds;
@@ -306,13 +306,13 @@ static pas_thread_return_type scavenger_thread_main(void* arg)
                 /* need to deep sleep and then shut down. */
                 while (pas_get_time_in_milliseconds_for_system_condition() < absolute_timeout_in_milliseconds_for_deep_pre_sleep
                        && !pas_scavenger_should_suspend_count
-                       && pas_scavenger_current_state == pas_scavenger_state_deep_sleep) {
+                       && PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_deep_sleep) {
                     pas_system_condition_timed_wait(
                         &data->cond, &data->lock,
                         absolute_timeout_in_milliseconds_for_deep_pre_sleep);
                 }
                 
-                if (pas_scavenger_current_state == pas_scavenger_state_deep_sleep)
+                if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_deep_sleep)
                     should_shut_down = true;
             }
         }
@@ -327,7 +327,7 @@ static pas_thread_return_type scavenger_thread_main(void* arg)
 		should_shut_down |= !!pas_scavenger_should_suspend_count;
 		
 		if (should_shut_down) {
-			pas_scavenger_current_state = pas_scavenger_state_no_thread;
+			PAS_TSAN_RELAXED_STORE(&pas_scavenger_current_state, pas_scavenger_state_no_thread);
 			pas_system_condition_broadcast(&data->cond);
 		}
 
@@ -352,7 +352,7 @@ static pas_thread_return_type scavenger_thread_main(void* arg)
 
 bool pas_scavenger_did_create_eligible(void)
 {
-    if (pas_scavenger_current_state == pas_scavenger_state_polling)
+    if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_polling)
         return false;
     
     if (!pas_scavenger_is_enabled)
@@ -389,7 +389,7 @@ void pas_scavenger_notify_eligibility_if_needed(void)
     
     pas_fence();
     
-    if (pas_scavenger_current_state == pas_scavenger_state_polling)
+    if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_polling)
         return;
     
     if (pas_scavenger_verbose)
@@ -401,13 +401,13 @@ void pas_scavenger_notify_eligibility_if_needed(void)
     if (pas_scavenger_should_suspend_count)
         goto done;
     
-    if (pas_scavenger_current_state == pas_scavenger_state_no_thread) {
-        pas_scavenger_current_state = pas_scavenger_state_polling;
+    if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_no_thread) {
+        PAS_TSAN_RELAXED_STORE(&pas_scavenger_current_state, pas_scavenger_state_polling);
         pas_create_detached_thread(scavenger_thread_main, NULL);
     }
     
-    if (pas_scavenger_current_state == pas_scavenger_state_deep_sleep) {
-        pas_scavenger_current_state = pas_scavenger_state_polling;
+    if (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) == pas_scavenger_state_deep_sleep) {
+        PAS_TSAN_RELAXED_STORE(&pas_scavenger_current_state, pas_scavenger_state_polling);
         pas_system_condition_broadcast(&data->cond);
     }
     
@@ -426,7 +426,7 @@ void pas_scavenger_suspend(void)
     pas_scavenger_should_suspend_count++;
     PAS_ASSERT(pas_scavenger_should_suspend_count);
     
-    while (pas_scavenger_current_state != pas_scavenger_state_no_thread)
+    while (PAS_TSAN_RELAXED_LOAD(&pas_scavenger_current_state) != pas_scavenger_state_no_thread)
         pas_system_condition_wait(&data->cond, &data->lock);
     
     pas_system_mutex_unlock(&data->lock);

@@ -170,14 +170,14 @@ static inline size_t pas_segregated_directory_size(pas_segregated_directory* dir
         return 0;
     data = pas_segregated_directory_data_ptr_load(&directory->data);
     if (data)
-        return data->views.size + 1;
+        return PAS_TSAN_ACQUIRE_LOAD(&data->views.size) + 1;
     return 1;
 }
 
 static inline bool pas_segregated_directory_bits_get_by_mask(
     pas_segregated_directory* directory, unsigned mask)
 {
-    return !!(directory->bits & mask);
+    return !!(PAS_TSAN_RELAXED_LOAD(&directory->bits) & mask);
 }
 
 static inline bool pas_segregated_directory_bits_set_by_mask(
@@ -189,7 +189,7 @@ static inline bool pas_segregated_directory_bits_set_by_mask(
         unsigned old_bits;
         unsigned new_bits;
 
-        old_bits = directory->bits;
+        old_bits = PAS_TSAN_RELAXED_LOAD(&directory->bits);
         
         if (value)
             new_bits = old_bits | mask;
@@ -236,7 +236,7 @@ pas_segregated_directory_spoof_inline_segment(pas_segregated_directory* director
     pas_segregated_directory_bitvector_segment segment;
     unsigned bits;
     
-    bits = directory->bits;
+    bits = PAS_TSAN_RELAXED_LOAD(&directory->bits);
     
     segment.eligible_bits = (bits >> PAS_SEGREGATED_DIRECTORY_BITS_ELIGIBLE_SHIFT) & 1u;
     segment.empty_bits = (bits >> PAS_SEGREGATED_DIRECTORY_BITS_EMPTY_SHIFT) & 1u;
@@ -261,7 +261,7 @@ pas_segregated_directory_spoof_inline_segment(pas_segregated_directory* director
         word_ptr = &pas_segregated_directory_segmented_bitvectors_get_ptr( \
             &pas_segregated_directory_data_ptr_load_non_null(&directory->data)->bitvectors, \
             PAS_BITVECTOR_WORD_INDEX(index))->bit_name##_bits; \
-        return pas_bitvector_get_from_word(*word_ptr, index); \
+        return pas_bitvector_get_from_word(PAS_TSAN_RELAXED_LOAD(word_ptr), index); \
     } \
     static inline bool pas_segregated_directory_set_ ## bit_name(pas_segregated_directory* directory, \
                                                                  size_t index, \

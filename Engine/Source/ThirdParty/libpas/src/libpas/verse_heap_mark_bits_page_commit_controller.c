@@ -46,7 +46,7 @@ verse_heap_mark_bits_page_commit_controller_vector verse_heap_mark_bits_page_com
 
 static void construct(verse_heap_mark_bits_page_commit_controller* controller, uintptr_t chunk_base)
 {
-	verse_heap_mark_bits_page_commit_controller_clean_count = 0;
+	PAS_TSAN_RELAXED_STORE(&verse_heap_mark_bits_page_commit_controller_clean_count, 0);
 	pas_scavenger_did_create_eligible();
 	controller->chunk_base = chunk_base;
 	controller->is_committed = pas_committed;
@@ -153,7 +153,7 @@ void verse_heap_mark_bits_page_commit_controller_unlock(void)
 	pas_lock_lock(&verse_heap_mark_bits_page_commit_controller_commit_lock);
 	PAS_ASSERT(verse_heap_mark_bits_page_commit_controller_is_locked);
 	verse_heap_mark_bits_page_commit_controller_is_locked = false;
-	verse_heap_mark_bits_page_commit_controller_clean_count = 0;
+	PAS_TSAN_RELAXED_STORE(&verse_heap_mark_bits_page_commit_controller_clean_count, 0);
 	PAS_ASSERT(!verse_heap_mark_bits_page_commit_controller_num_decommitted);
 	pas_lock_unlock(&verse_heap_mark_bits_page_commit_controller_commit_lock);
 	pas_scavenger_did_create_eligible();
@@ -193,7 +193,7 @@ static bool try_decommit(void)
 	pas_lock_assert_held(&verse_heap_mark_bits_page_commit_controller_commit_lock);
 	if (verse_heap_mark_bits_page_commit_controller_is_locked)
 		return false;
-	if (verse_heap_mark_bits_page_commit_controller_num_committed)
+	if (PAS_TSAN_RELAXED_LOAD(&verse_heap_mark_bits_page_commit_controller_num_committed))
 		for_each_mark_bits_page_commit_controller(decommit_callback);
 	return true;
 }
@@ -218,13 +218,14 @@ static bool scavenge_periodic_impl(void)
 {
 	if (verse_heap_mark_bits_page_commit_controller_is_locked)
 		return false;
-	if (!verse_heap_mark_bits_page_commit_controller_num_committed)
+	if (!PAS_TSAN_RELAXED_LOAD(&verse_heap_mark_bits_page_commit_controller_num_committed))
 		return false;
-	if (verse_heap_mark_bits_page_commit_controller_clean_count >= VERSE_HEAP_MARK_BITS_PAGE_COMMIT_CONTROLLER_MAX_CLEAN_COUNT) {
+	if (PAS_TSAN_RELAXED_LOAD(&verse_heap_mark_bits_page_commit_controller_clean_count) >= VERSE_HEAP_MARK_BITS_PAGE_COMMIT_CONTROLLER_MAX_CLEAN_COUNT) {
         verse_heap_mark_bits_page_decommit();
-		return !!verse_heap_mark_bits_page_commit_controller_num_committed;
+		return !!PAS_TSAN_RELAXED_LOAD(&verse_heap_mark_bits_page_commit_controller_num_committed);
 	}
-	verse_heap_mark_bits_page_commit_controller_clean_count++;
+	PAS_TSAN_RELAXED_STORE(&verse_heap_mark_bits_page_commit_controller_clean_count,
+		PAS_TSAN_RELAXED_LOAD(&verse_heap_mark_bits_page_commit_controller_clean_count) + 1);
 	return true;
 }
 

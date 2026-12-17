@@ -82,7 +82,7 @@ static PAS_ALWAYS_INLINE verse_heap_chunk_map_entry_header
 verse_heap_chunk_map_entry_load_header(verse_heap_chunk_map_entry* entry)
 {
     verse_heap_chunk_map_entry_header result;
-    result.encoded_value = entry->encoded_value[0];
+    result.encoded_value = PAS_TSAN_RELAXED_LOAD(&entry->encoded_value[0]);
     return result;
 }
 

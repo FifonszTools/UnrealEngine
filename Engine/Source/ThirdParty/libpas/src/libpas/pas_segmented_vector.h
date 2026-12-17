@@ -63,6 +63,7 @@ PAS_BEGIN_EXTERN_C;
         size_t spine_index; \
         size_t segment_index; \
         size_t used_spine_size; \
+        unsigned new_size; \
         type* ptr; \
         name##_chunk_ptr* spine; \
         \
@@ -120,8 +121,9 @@ PAS_BEGIN_EXTERN_C;
         ptr = name##_chunk_ptr_load(spine + spine_index) + segment_index; \
         *ptr = value; \
         pas_fence(); \
-        vector->size++; \
-        PAS_ASSERT(vector->size); \
+        new_size = vector->size + 1; \
+        PAS_TSAN_RELEASE_STORE(&vector->size, new_size); \
+        PAS_ASSERT(new_size); \
         return ptr; \
     } \
     \
@@ -130,7 +132,7 @@ PAS_BEGIN_EXTERN_C;
         size_t spine_index; \
         size_t segment_index; \
         \
-        PAS_TESTING_ASSERT(index < vector->size); \
+        PAS_TESTING_ASSERT(index < PAS_TSAN_ACQUIRE_LOAD(&vector->size)); \
         \
         spine_index = index / (segment_size); \
         segment_index = index % (segment_size); \
@@ -141,7 +143,7 @@ PAS_BEGIN_EXTERN_C;
     \
     PAS_UNUSED static inline type* name##_get_ptr_checked(name* vector, size_t index) \
     { \
-        PAS_ASSERT(index < vector->size); \
+        PAS_ASSERT(index < PAS_TSAN_ACQUIRE_LOAD(&vector->size)); \
         \
         return name##_get_ptr(vector, index); \
     } \
@@ -162,7 +164,7 @@ PAS_BEGIN_EXTERN_C;
         spine_index = start_index / (segment_size); \
         segment_index = start_index % (segment_size); \
         \
-        size = vector->size; \
+        size = PAS_TSAN_ACQUIRE_LOAD(&vector->size); \
         spine = name##_spine_ptr_load(&vector[pas_depend(size)].spine); \
         \
         for (; spine_index * segment_size < size; spine_index++) { \
@@ -244,7 +246,7 @@ PAS_BEGIN_EXTERN_C;
         size_t size; \
         name##_chunk_ptr* spine; \
         \
-        size = vector->size; \
+        size = PAS_TSAN_ACQUIRE_LOAD(&vector->size); \
         \
         /* Bail without asserting anything if size is zero. It so happens that it's inconvenient */\
         /* for the caller to pass any thing smart for start_index if the size is zero. So we */\

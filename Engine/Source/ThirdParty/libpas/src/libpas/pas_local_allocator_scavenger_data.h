@@ -86,8 +86,8 @@ static inline void pas_local_allocator_scavenger_data_construct(pas_local_alloca
 static inline void pas_local_allocator_scavenger_data_did_use_for_allocation(
     pas_local_allocator_scavenger_data* data)
 {
-    data->dirty = true;
-    data->should_stop_count = 0;
+    PAS_TSAN_RELAXED_STORE(&data->dirty, true);
+    PAS_TSAN_RELAXED_STORE(&data->should_stop_count, 0);
 }
 
 PAS_API bool pas_local_allocator_scavenger_data_is_stopped(pas_local_allocator_scavenger_data* data);

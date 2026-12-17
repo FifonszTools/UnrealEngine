@@ -44,6 +44,26 @@ LLM_DEFINE_TAG(Libpas);
 
 namespace Verse
 {
+namespace
+{
+FORCEINLINE size_t LoadVerseHeapSize(const size_t& Value)
+{
+#if USING_THREAD_SANITISER
+	return __atomic_load_n(&Value, __ATOMIC_RELAXED);
+#else
+	return Value;
+#endif
+}
+
+FORCEINLINE void StoreVerseHeapSize(size_t& Target, size_t Value)
+{
+#if USING_THREAD_SANITISER
+	__atomic_store_n(&Target, Value, __ATOMIC_RELAXED);
+#else
+	Target = Value;
+#endif
+}
+} // namespace
 
 FSubspace* FHeap::FastSpace;
 FSubspace* FHeap::AuxSpace;
@@ -140,7 +160,7 @@ void FHeap::Initialize()
 		CensusIterationSet->Add(DestructorAndCensusSpace);
 		EmergentTypeBase = EmergentSpace->GetBase();
 
-		verse_heap_live_bytes_trigger_threshold = static_cast<size_t>(CVarHeapMinimumTrigger.GetValueOnAnyThread());
+		StoreVerseHeapSize(verse_heap_live_bytes_trigger_threshold, static_cast<size_t>(CVarHeapMinimumTrigger.GetValueOnAnyThread()));
 		verse_heap_live_bytes_trigger_callback = LiveBytesTriggerCallback;
 
 		LiveNativeBytes = 0;
@@ -407,7 +427,7 @@ void FHeap::BeginCollection(FIOContext Context)
 	// Safe to read unlocked: the handshake above stopped all allocators, making accounting up to
 	// that point visible to this thread, and anything allocated from here on is black and won't be
 	// swept this cycle, so this cycle's swept bytes can never exceed this starting value.
-	LiveCellBytesAtStart = verse_heap_live_bytes;
+	LiveCellBytesAtStart = LoadVerseHeapSize(verse_heap_live_bytes);
 	MarkedNativeBytes = 0;
 
 	size_t CurrentLiveNativeBytes = LiveNativeBytes;
@@ -801,7 +821,7 @@ void FHeap::EndCollection(FIOContext Context)
 
 	TUniqueLock Lock(Mutex);
 	V_DIE_UNLESS(RequestedCycleVersion > CompletedCycleVersion);
-	V_DIE_UNLESS(verse_heap_live_bytes_trigger_threshold == SIZE_MAX);
+	V_DIE_UNLESS(LoadVerseHeapSize(verse_heap_live_bytes_trigger_threshold) == SIZE_MAX);
 	CompletedCycleVersion++;
 
 	// NOTE: It's super tempting to try to debug MarkedNativeBytes by adding some kind of assertion here. But it's not possible to assert
@@ -812,10 +832,10 @@ void FHeap::EndCollection(FIOContext Context)
 	//
 	// Native data structures can also shrink, so that rules out a bunch of other assertions you might think of.
 
-	size_t SweptBytes = verse_heap_swept_bytes;
+	size_t SweptBytes = LoadVerseHeapSize(verse_heap_swept_bytes);
 	size_t SurvivingCellBytes = LiveCellBytesAtStart - SweptBytes;
 	size_t SurvivingBytes = SurvivingCellBytes + MarkedNativeBytes;
-	size_t LiveCellBytes = verse_heap_live_bytes;
+	size_t LiveCellBytes = LoadVerseHeapSize(verse_heap_live_bytes);
 	size_t CurrentLiveNativeBytes = LiveNativeBytes.load();
 	size_t LiveBytes = LiveCellBytes + CurrentLiveNativeBytes;
 
@@ -838,11 +858,11 @@ void FHeap::EndCollection(FIOContext Context)
 		else
 		{
 			LiveBytesAtLastQuiescence = LiveBytes;
-			verse_heap_live_bytes_trigger_threshold = NewTrigger;
+			StoreVerseHeapSize(verse_heap_live_bytes_trigger_threshold, NewTrigger);
 			UE_LOGF(
 				LogVerseGC, Log,
 				"Swept bytes %zu, kept native %zu, survived %zu, new live %zu (cells %zu, native %zu), new trigger %zu",
-				SweptBytes, MarkedNativeBytes.load(), SurvivingBytes, LiveBytes, LiveCellBytes, CurrentLiveNativeBytes, verse_heap_live_bytes_trigger_threshold);
+				SweptBytes, MarkedNativeBytes.load(), SurvivingBytes, LiveBytes, LiveCellBytes, CurrentLiveNativeBytes, NewTrigger);
 		}
 	}
 	else
@@ -868,17 +888,18 @@ void FHeap::CheckCycleTriggerInvariants()
 	{
 		// This needs to be set to SIZE_MAX anytime we start the GC, because otherwise, libpas would be firing the
 		// LiveBytesTriggerCallback during a GC, which would be pointless.
-		V_DIE_UNLESS(verse_heap_live_bytes_trigger_threshold == SIZE_MAX);
+		V_DIE_UNLESS(LoadVerseHeapSize(verse_heap_live_bytes_trigger_threshold) == SIZE_MAX);
 	}
 	else
 	{
 		// If we're not currently collecting, then we better have a trigger set so we collect if we use more
 		// memory.
-		V_DIE_UNLESS(verse_heap_live_bytes_trigger_threshold < SIZE_MAX);
+		const size_t CurrentTrigger = LoadVerseHeapSize(verse_heap_live_bytes_trigger_threshold);
+		V_DIE_UNLESS(CurrentTrigger < SIZE_MAX);
 		// The GC only quiesces when the live bytes it observed are below the trigger it publishes, and the
 		// pair is written together, so a quiesced GC must always satisfy that decision. Before the first
 		// cycle completes, the trigger is just the configured minimum and no pair has been recorded.
-		V_DIE_UNLESS(CompletedCycleVersion == 0 || LiveBytesAtLastQuiescence < verse_heap_live_bytes_trigger_threshold);
+		V_DIE_UNLESS(CompletedCycleVersion == 0 || LiveBytesAtLastQuiescence < CurrentTrigger);
 	}
 }
 
@@ -900,7 +921,7 @@ FCollectionCycleRequest FHeap::RequestCollectionCycle(uint64 DesiredRequestCompl
 	if (RequestedCycleVersion < CompletedCycleVersion + DesiredRequestCompleteDelta)
 	{
 		RequestedCycleVersion++;
-		verse_heap_live_bytes_trigger_threshold = SIZE_MAX;
+		StoreVerseHeapSize(verse_heap_live_bytes_trigger_threshold, SIZE_MAX);
 		ConditionVariable.NotifyAll();
 	}
 	CheckCycleTriggerInvariants();
@@ -914,7 +935,7 @@ FHeap::FSnapshot FHeap::GetSnapshot()
 	CheckCycleTriggerInvariants();
 	FSnapshot Snapshot;
 	Snapshot.LiveBytesAtLastQuiescence = LiveBytesAtLastQuiescence;
-	Snapshot.LiveBytesTriggerThreshold = verse_heap_live_bytes_trigger_threshold;
+	Snapshot.LiveBytesTriggerThreshold = LoadVerseHeapSize(verse_heap_live_bytes_trigger_threshold);
 	Snapshot.RequestedCycleVersion = RequestedCycleVersion;
 	Snapshot.CompletedCycleVersion = CompletedCycleVersion;
 	return Snapshot;
@@ -923,8 +944,8 @@ FHeap::FSnapshot FHeap::GetSnapshot()
 void FHeap::LiveBytesTriggerCallback()
 {
 	UE_LOGF(LogVerseGC, Verbose, "Trigger callback called with live bytes %zu, trigger %zu",
-		verse_heap_live_bytes,
-		verse_heap_live_bytes_trigger_threshold);
+		LoadVerseHeapSize(verse_heap_live_bytes),
+		LoadVerseHeapSize(verse_heap_live_bytes_trigger_threshold));
 	StartCollectingIfNotCollecting();
 }
 
@@ -1049,7 +1070,7 @@ void FHeap::ExternallySynchronouslyStartGC(FIOContext Context)
 		{
 			UE_LOGF(LogVerseGC, Verbose, "RequestedCycleVersion = %llu, CompletedMarkingCycleVersion = %llu, CompletedCycleVersion = %llu, incrementing RequestedCycleVersion", RequestedCycleVersion, CompletedMarkingCycleVersion, CompletedCycleVersion);
 			RequestedCycleVersion++;
-			verse_heap_live_bytes_trigger_threshold = SIZE_MAX;
+			StoreVerseHeapSize(verse_heap_live_bytes_trigger_threshold, SIZE_MAX);
 		}
 		else
 		{

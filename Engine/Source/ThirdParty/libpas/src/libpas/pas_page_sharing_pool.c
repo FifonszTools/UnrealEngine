@@ -114,7 +114,7 @@ static void verify_participants(pas_page_sharing_pool* pool)
         
         /* This verifies that if there is no delta bit set for this participant then the
            participant has no deltas. */
-        if (payload->delta_has_been_noted) {
+        if (PAS_TSAN_RELAXED_LOAD(&payload->delta_has_been_noted)) {
             unsigned* word_ptr;
             word_ptr = pas_page_sharing_pool_segmented_delta_bitvector_get_ptr(
                 &pool->delta, PAS_BITVECTOR_WORD_INDEX(index));
@@ -295,7 +295,7 @@ get_current_participant(pas_page_sharing_pool* pool,
     
     participant = NULL;
     
-    if (pool->first_delta.value == pool->participants.size) {
+    if (pool->first_delta.value == PAS_TSAN_RELAXED_LOAD(&pool->participants.size)) {
         participant = pool->current_participant;
         if (verbose) {
             pas_log("In %p: Got current participant = %p\n",
@@ -442,7 +442,7 @@ get_current_participant(pas_page_sharing_pool* pool,
             
                So, I think that the only potential problems are due to relaxed memory issues,
                which may yet cause a delta to get lost. Big deal. */
-            payload->delta_has_been_noted = false;
+            PAS_TSAN_RELAXED_STORE(&payload->delta_has_been_noted, false);
             if (verbose)
                 pas_log("Acknowledged delta on %p\n", participant);
             
@@ -534,7 +534,7 @@ take_from(
 
     switch (result) {
     case pas_page_sharing_pool_take_none_available:
-        pas_page_sharing_participant_get_payload(participant)->delta_has_been_noted = false;
+        PAS_TSAN_RELAXED_STORE(&pas_page_sharing_participant_get_payload(participant)->delta_has_been_noted, false);
         pas_page_sharing_pool_did_create_delta(pool, participant);
         break;
         
@@ -892,7 +892,7 @@ void pas_page_sharing_pool_did_create_delta(pas_page_sharing_pool* pool,
     PAS_ASSERT(*pas_page_sharing_pool_segmented_participant_vector_get_ptr(
                    &pool->participants, payload->index_in_sharing_pool) == participant);
     
-    if (!payload->delta_has_been_noted) {
+    if (!PAS_TSAN_RELAXED_LOAD(&payload->delta_has_been_noted)) {
         if (verbose) {
             pas_log("%p: Noting delta on %p, %s\n",
                     pool,
@@ -900,7 +900,7 @@ void pas_page_sharing_pool_did_create_delta(pas_page_sharing_pool* pool,
                     pas_page_sharing_participant_kind_get_string(
                         pas_page_sharing_participant_get_kind(participant)));
         }
-        payload->delta_has_been_noted = true;
+        PAS_TSAN_RELAXED_STORE(&payload->delta_has_been_noted, true);
         
         pas_fence();
         

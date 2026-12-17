@@ -659,7 +659,7 @@ void pas_thread_local_cache_stop_local_allocators_if_necessary(
 {
 	stop_local_allocators_if_necessary_data data;
 
-	if (!thread_local_cache->should_stop_some)
+	if (!PAS_TSAN_RELAXED_LOAD(&thread_local_cache->should_stop_some))
 		return;
 
 	pas_lock_lock(&thread_local_cache->node->scavenger_lock);
@@ -677,7 +677,7 @@ void pas_thread_local_cache_stop_local_allocators_if_necessary(
 		&data);
 
 	if (!data.skipped_some)
-		thread_local_cache->should_stop_some = false;
+		PAS_TSAN_RELAXED_STORE(&thread_local_cache->should_stop_some, false);
 
 	pas_lock_unlock(&thread_local_cache->node->scavenger_lock);
 }
@@ -749,13 +749,13 @@ static PAS_ALWAYS_INLINE void flush_deallocation_log_without_resetting(
 
     pas_lock_testing_assert_held(&thread_local_cache->node->scavenger_lock);
     
-    index = thread_local_cache->deallocation_log_index;
+    index = PAS_TSAN_RELAXED_LOAD(&thread_local_cache->deallocation_log_index);
     held_lock = NULL;
 
     while (index) {
         uintptr_t encoded_begin;
 
-        encoded_begin = thread_local_cache->deallocation_log[--index];
+        encoded_begin = PAS_TSAN_RELAXED_LOAD(&thread_local_cache->deallocation_log[--index]);
 
         switch ((pas_segregated_page_config_kind_and_role)
                 (encoded_begin & PAS_SEGREGATED_PAGE_CONFIG_KIND_AND_ROLE_MASK)) {
@@ -1014,10 +1014,10 @@ static void stop_allocator(pas_thread_local_cache* cache,
         if (verbose)
             pas_log("Doing the request thingy.\n");
                     
-        if (scavenger_data->dirty) {
+        if (PAS_TSAN_RELAXED_LOAD(&scavenger_data->dirty)) {
             if (verbose)
                 pas_log("It was dirty.\n");
-            scavenger_data->dirty = false;
+            PAS_TSAN_RELAXED_STORE(&scavenger_data->dirty, false);
             *result = true;
             return;
         }
@@ -1029,15 +1029,15 @@ static void stop_allocator(pas_thread_local_cache* cache,
             return;
         }
 
-        should_stop_count = scavenger_data->should_stop_count;
+        should_stop_count = PAS_TSAN_RELAXED_LOAD(&scavenger_data->should_stop_count);
         if (should_stop_count < pas_local_allocator_should_stop_count_for_suspend) {
-            scavenger_data->should_stop_count = ++should_stop_count;
+            PAS_TSAN_RELAXED_STORE(&scavenger_data->should_stop_count, ++should_stop_count);
                         
             PAS_ASSERT(should_stop_count
                        <= pas_local_allocator_should_stop_count_for_suspend);
                         
             pas_bitvector_set(cache->should_stop_bitvector, allocator_index, true);
-            cache->should_stop_some = true;
+            PAS_TSAN_RELAXED_STORE(&cache->should_stop_some, true);
                         
             *result = true;
                         

@@ -420,14 +420,14 @@ static PAS_ALWAYS_INLINE void pas_thread_local_cache_append_deallocation(
 {
     unsigned index;
 
-    index = thread_local_cache->deallocation_log_index;
+    index = PAS_TSAN_RELAXED_LOAD(&thread_local_cache->deallocation_log_index);
     if (PAS_UNLIKELY(index >= PAS_DEALLOCATION_LOG_SIZE - 1)) {
         pas_thread_local_cache_append_deallocation_slow(thread_local_cache, begin, kind_and_role);
         return;
     }
     
-    thread_local_cache->deallocation_log[index++] = pas_thread_local_cache_encode_object(begin, kind_and_role);
-    thread_local_cache->deallocation_log_index = index;
+    PAS_TSAN_RELAXED_STORE(&thread_local_cache->deallocation_log[index++], pas_thread_local_cache_encode_object(begin, kind_and_role));
+    PAS_TSAN_RELAXED_STORE(&thread_local_cache->deallocation_log_index, index);
 }
 
 static PAS_ALWAYS_INLINE bool pas_thread_local_cache_can_append_deallocation_fast(pas_thread_local_cache* thread_local_cache)

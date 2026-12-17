@@ -37,7 +37,7 @@ void verse_heap_page_header_construct(verse_heap_page_header* header)
     static const bool verbose = false;
     if (verbose)
         pas_log("Allocating verse header %p with latest version %" PRIu64 "\n", header, verse_heap_latest_version);
-    header->version = verse_heap_latest_version;
+    header->version = PAS_TSAN_RELAXED_LOAD(&verse_heap_latest_version);
 	header->is_stashing_alloc_bits = false;
     header->may_have_set_mark_bits_for_dead_objects = false;
 	header->stashed_alloc_bits = NULL;

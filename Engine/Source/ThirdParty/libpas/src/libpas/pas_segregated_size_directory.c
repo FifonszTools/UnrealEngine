@@ -753,7 +753,7 @@ take_last_empty_size_consider_view(pas_segregated_directory_iterate_config* conf
         
         pas_heap_lock_assert_held();
 
-        view->is_owned = false;
+        PAS_TSAN_RELAXED_STORE(&view->is_owned, false);
         if (verbose) {
             pas_log("view %p has is_owned = false due to utility decommit in take_last_empty\n",
                     view);
@@ -804,7 +804,7 @@ take_last_empty_size_consider_view(pas_segregated_directory_iterate_config* conf
         }
     } else {
         pas_lock_switch(&held_lock, &view->ownership_lock);
-        view->is_owned = false;
+        PAS_TSAN_RELAXED_STORE(&view->is_owned, false);
         if (verbose) {
             pas_log("view %p has is_owned = false due to normal decommit in take_last_empty\n",
                     view);
@@ -816,7 +816,7 @@ take_last_empty_size_consider_view(pas_segregated_directory_iterate_config* conf
             PAS_ASSERT(!pas_segregated_page_config_kind_is_utility(directory->page_config_kind));
             
             pas_lock_switch(&held_lock, &view->ownership_lock);
-            view->is_owned = true;
+            PAS_TSAN_RELAXED_STORE(&view->is_owned, true);
             if (verbose) {
                 pas_log("view %p has is_owned = true due to undo of decommit in take_last_empty\n",
                         view);

@@ -58,6 +58,7 @@ PAS_BEGIN_EXTERN_C;
         static const bool verbose = false; \
         \
         type* array; \
+        unsigned new_size; \
         \
         if (verbose) \
             pas_log("doing append, vector = %p.\n", vector); \
@@ -93,8 +94,9 @@ PAS_BEGIN_EXTERN_C;
         \
         array[vector->size] = value; \
         pas_fence(); \
-        vector->size++; \
-        PAS_ASSERT(vector->size); \
+        new_size = vector->size + 1; \
+        PAS_TSAN_RELEASE_STORE(&vector->size, new_size); \
+        PAS_ASSERT(new_size); \
     } \
     \
     PAS_UNUSED static inline type* name##_get_ptr(name* vector, size_t index) \

@@ -137,17 +137,17 @@ static PAS_ALWAYS_INLINE verse_heap_iteration_state verse_heap_get_iteration_sta
     verse_heap_iteration_state* state;
     verse_heap_iteration_state result;
 	uint64_t new_version;
-    version = verse_heap_current_iteration_state.version;
+    version = PAS_TSAN_RELAXED_LOAD(&verse_heap_current_iteration_state.version);
     if (!version) {
         pas_zero_memory(&result, sizeof(result));
         return result;
     }
     state = &verse_heap_current_iteration_state + pas_depend(version);
     result.version = version;
-    result.set_being_iterated = state->set_being_iterated;
+    result.set_being_iterated = PAS_TSAN_RELAXED_LOAD(&state->set_being_iterated);
     state = &verse_heap_current_iteration_state
         + pas_depend((uintptr_t)result.set_being_iterated);
-	new_version = state->version;
+	new_version = PAS_TSAN_RELAXED_LOAD(&state->version);
     if (new_version != version) {
 		/* We only admit two possibilities here:
 
@@ -174,7 +174,7 @@ static PAS_ALWAYS_INLINE void verse_heap_notify_allocation(uintptr_t bytes_alloc
     for (;;) {
         uintptr_t old_live_bytes;
 
-        old_live_bytes = verse_heap_live_bytes;
+        old_live_bytes = PAS_TSAN_RELAXED_LOAD(&verse_heap_live_bytes);
         new_live_bytes = old_live_bytes + bytes_allocated;
         PAS_ASSERT(new_live_bytes > old_live_bytes);
 
@@ -182,7 +182,7 @@ static PAS_ALWAYS_INLINE void verse_heap_notify_allocation(uintptr_t bytes_alloc
             break;
     }
 
-    if (new_live_bytes >= verse_heap_live_bytes_trigger_threshold)
+    if (new_live_bytes >= PAS_TSAN_RELAXED_LOAD(&verse_heap_live_bytes_trigger_threshold))
         verse_heap_live_bytes_trigger_callback();
 }
 
@@ -197,7 +197,7 @@ static PAS_ALWAYS_INLINE void verse_heap_notify_deallocation(uintptr_t bytes_dea
         uintptr_t old_live_bytes;
 		uintptr_t new_live_bytes;
         
-        old_live_bytes = verse_heap_live_bytes;
+        old_live_bytes = PAS_TSAN_RELAXED_LOAD(&verse_heap_live_bytes);
         new_live_bytes = old_live_bytes - bytes_deallocated;
         PAS_ASSERT(new_live_bytes < old_live_bytes);
 
@@ -219,7 +219,7 @@ static PAS_ALWAYS_INLINE void verse_heap_notify_sweep(uintptr_t bytes_swept)
         uintptr_t old_swept_bytes;
 		uintptr_t new_swept_bytes;
         
-        old_swept_bytes = verse_heap_swept_bytes;
+        old_swept_bytes = PAS_TSAN_RELAXED_LOAD(&verse_heap_swept_bytes);
         new_swept_bytes = old_swept_bytes + bytes_swept;
         PAS_ASSERT(new_swept_bytes > old_swept_bytes);
 
