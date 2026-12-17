@@ -271,8 +271,18 @@ bool RunCookByTheBook(ICookHost& Host, const FString& Params, TConstArrayView<IT
 	const bool bSkipEditorContent = Switches.Contains(TEXT("SKIPEDITORCONTENT"));
 	const bool bErrorOnEngineContentUse = Switches.Contains(TEXT("ERRORONENGINECONTENTUSE"));
 	// cooksinglepackage is a legacy name: it keeps the hard references that cooksinglepackagenorefs skips.
-	const bool bKeepSinglePackageRefs = Switches.Contains(TEXT("cooksinglepackage"));
-	const bool bCookSinglePackage = bKeepSinglePackageRefs || Switches.Contains(TEXT("cooksinglepackagenorefs"));
+	// Both can be given as -<switch> or as -<switch>=<name of package>.
+	auto HasSwitchWithOptionalValue = [&Switches](FStringView SwitchKey) -> bool
+	{
+		return Switches.ContainsByPredicate([SwitchKey](const FString& Switch) -> bool
+			{
+				return Switch.StartsWith(SwitchKey)
+					&& (Switch.Len() == SwitchKey.Len() || Switch[SwitchKey.Len()] == TEXT('='));
+			});
+	};
+	const bool bKeepSinglePackageRefs = HasSwitchWithOptionalValue(TEXTVIEW("cooksinglepackage"));
+	const bool bCookSinglePackage = bKeepSinglePackageRefs
+		|| HasSwitchWithOptionalValue(TEXTVIEW("cooksinglepackagenorefs"));
 	const bool bVerboseCookerWarnings = Switches.Contains(TEXT("verbosecookerwarnings"));
 	const bool bPartialGC = Switches.Contains(TEXT("Partialgc"));
 	const bool bShowProgress = !Switches.Contains(TEXT("DIFFONLY"));
@@ -336,6 +346,10 @@ bool RunCookByTheBook(ICookHost& Host, const FString& Params, TConstArrayView<IT
 		// Check for -MAP=<name of map> entries
 		CmdLineMapEntries += GetSwitchValueElements(TEXT("MAP"));
 		CmdLineMapEntries += GetSwitchValueElements(TEXT("PACKAGE"));
+		// -COOKSINGLEPACKAGE=<name of package> and -COOKSINGLEPACKAGENOREFS=<name of package> also name
+		// the package to cook
+		CmdLineMapEntries += GetSwitchValueElements(TEXT("COOKSINGLEPACKAGE"));
+		CmdLineMapEntries += GetSwitchValueElements(TEXT("COOKSINGLEPACKAGENOREFS"));
 
 		// Check for -COOKDIR=<path to directory> entries
 		const FString CookDirPrefix = TEXT("COOKDIR=");

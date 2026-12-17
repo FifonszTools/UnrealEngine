@@ -117,17 +117,21 @@ struct FBreakAtOffsetSettings
 		OffsetToBreakOn = -1;
 		PackageToBreakOn.Empty();
 
-		if (!FParse::Param(FCommandLine::Get(), TEXT("cooksinglepackage")) &&
-			!FParse::Param(FCommandLine::Get(), TEXT("cooksinglepackagenorefs")))
-		{
-			return;
-		}
-
 		FString Package;
-		if (!FParse::Value(FCommandLine::Get(), TEXT("map="), Package) &&
-			!FParse::Value(FCommandLine::Get(), TEXT("package="), Package))
+		if (!FParse::Value(FCommandLine::Get(), TEXT("cooksinglepackage="), Package) &&
+			!FParse::Value(FCommandLine::Get(), TEXT("cooksinglepackagenorefs="), Package))
 		{
-			return;
+			if (!FParse::Param(FCommandLine::Get(), TEXT("cooksinglepackage")) &&
+				!FParse::Param(FCommandLine::Get(), TEXT("cooksinglepackagenorefs")))
+			{
+				return;
+			}
+
+			if (!FParse::Value(FCommandLine::Get(), TEXT("map="), Package) &&
+				!FParse::Value(FCommandLine::Get(), TEXT("package="), Package))
+			{
+				return;
+			}
 		}
 
 		int64 Offset;

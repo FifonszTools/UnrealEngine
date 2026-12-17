@@ -175,8 +175,17 @@ int32 UCookCommandlet::Main(const FString& CmdLineParams)
 	bGenerateStreamingInstallManifests = Switches.Contains(TEXT("MANIFESTS"));   // Generate manifests for building streaming install packages
 	bSkipEditorContent = Switches.Contains(TEXT("SKIPEDITORCONTENT")); // This won't save out any packages in Engine/Content/Editor*
 	bErrorOnEngineContentUse = Switches.Contains(TEXT("ERRORONENGINECONTENTUSE"));
-	bCookSinglePackage = Switches.Contains(TEXT("cooksinglepackagenorefs"));
-	bKeepSinglePackageRefs = Switches.Contains(TEXT("cooksinglepackage")); // This is a legacy parameter; it's a minor misnomer since singlepackage implies norefs, but we want to avoiding changing the behavior
+	// Both can be given as -<switch> or as -<switch>=<name of package>.
+	auto HasSwitchWithOptionalValue = [this](FStringView SwitchKey) -> bool
+	{
+		return Switches.ContainsByPredicate([SwitchKey](const FString& Switch) -> bool
+			{
+				return Switch.StartsWith(SwitchKey)
+					&& (Switch.Len() == SwitchKey.Len() || Switch[SwitchKey.Len()] == TEXT('='));
+			});
+	};
+	bCookSinglePackage = HasSwitchWithOptionalValue(TEXTVIEW("cooksinglepackagenorefs"));
+	bKeepSinglePackageRefs = HasSwitchWithOptionalValue(TEXTVIEW("cooksinglepackage")); // This is a legacy parameter; it's a minor misnomer since singlepackage implies norefs, but we want to avoiding changing the behavior
 	bCookSinglePackage = bCookSinglePackage || bKeepSinglePackageRefs;
 	bVerboseCookerWarnings = Switches.Contains(TEXT("verbosecookerwarnings"));
 	bPartialGC = Switches.Contains(TEXT("Partialgc"));
