@@ -44,13 +44,13 @@ public:
 
 		// The value as Type, null if the handle is empty
 		void* Object = nullptr;
+
+		// Zero if the handle is empty
+		FQueryHash ContentHash;
 	};
 
 	// The value of each handle of OpenedHandles, at the same index, while the query runs
 	TArray<FOpenedValue> OpenedValues;
-
-	// Types the query read handles as, each once
-	TArray<const FDataItemType*> OpenedTypes;
 
 	// Handle the query suspended on, not valid if none
 	FHandleIndex WaitingOnHandle;

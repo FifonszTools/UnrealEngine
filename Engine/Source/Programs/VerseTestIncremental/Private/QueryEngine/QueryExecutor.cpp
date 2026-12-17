@@ -117,7 +117,6 @@ FQueryRunOutcome FQueryExecutor::RunNextQuery()
 
 		Outcome.CreatedHandles = MoveTemp(Context.CreatedHandles);
 		Outcome.OpenedHandles = MoveTemp(Context.OpenedHandles);
-		Outcome.OpenedTypes = MoveTemp(Context.OpenedTypes);
 
 		// The last one takes its place
 		const int32 ExecutionIndex = Executing.ExecutionIndex;

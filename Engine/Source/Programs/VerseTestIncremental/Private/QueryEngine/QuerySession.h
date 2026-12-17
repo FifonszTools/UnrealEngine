@@ -7,6 +7,7 @@
 #include "QueryEngine/QueryHandle.h"
 #include "QueryEngine/QueryHandleIndex.h"
 #include "QueryEngine/QueryIndex.h"
+#include "QueryEngine/QueryOpenedIndex.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -71,17 +72,11 @@ struct FQueryRequest
 
 struct FOpenedHandle
 {
-	FHandleIndex Handle;
-	FQueryHash ContentHash;
-	bool bDependsOnEmptiness = false; // The query asked whether ContentHash is zero
-	bool bDependsOnContent = false; // The query read the value, or ContentHash itself
-};
+	// Flags of Handle
+	static constexpr uint32 DependsOnEmptiness = 1 << 0; // The query asked whether the handle has a value
+	static constexpr uint32 DependsOnContent = 1 << 1; // The query read the value, or its content hash
 
-// A type the query read a handle as, and its layout at the time
-struct FOpenedSchema
-{
-	FString TypeName; // Ness name
-	FQueryHash Hash; // See HashNessSchema
+	FHandleIndexAndFlags Handle;
 };
 
 struct FQueryResult
@@ -90,22 +85,9 @@ struct FQueryResult
 	TArray<FHandleIndex> HandleForwards; // Handle each was forwarded to. Not valid if it was finalized.
 	TArray<FQueryHash> MetadataContentHashes; // As HandleContentHashes, of the metadata of each handle. Zero for none.
 	TArray<FHandleIndex> MetadataForwards; // As HandleForwards, of the metadata of each handle
-	TArray<FOpenedHandle> OpenedHandles;
-	TArray<FOpenedSchema> OpenedSchemas;
+	FOpenedIndex FirstOpened; // The first of the handles the query opened, in the FOpenedHandleTable of the session. The others follow it.
+	uint32 NumOpened = 0;
 	FQueryHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
-};
-
-struct FExecutionRecord;
-
-// Of a query that has a result, one for each handle it opened: where it is among the queries that opened that handle
-struct FOpenerLink
-{
-	FExecutionRecord* Opener = nullptr;
-
-	FOpenerLink* Next = nullptr;
-
-	// Null of the first, which the handle points to
-	FOpenerLink* Previous = nullptr;
 };
 
 struct FExecutionRecord
@@ -114,6 +96,9 @@ struct FExecutionRecord
 	FQueryIndex Index;
 
 	EQueryExecutionState State = EQueryExecutionState::Requested;
+
+	// Revision of the session in which the query last ran, or was last found to have opened nothing that changed
+	uint32 VerifiedAt = 0;
 
 	// Of the query's function
 	FQueryRegistration* Registration = nullptr;
@@ -129,9 +114,6 @@ struct FExecutionRecord
 
 	// Handles the last run made, its output first. Kept when the result is not.
 	TArray<FHandleIndex> CreatedHandles;
-
-	// One for each of Result.OpenedHandles, in order. Not resized while linked: the links point into it.
-	TArray<FOpenerLink> OpenerLinks;
 
 	// Where the session goes on from when it next looks at the query: those before it need no more looking at.
 	// Of a queued query, the index of the first of its inputs that may not be finalized.

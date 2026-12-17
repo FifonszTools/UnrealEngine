@@ -42,25 +42,18 @@ void FQueryContext::NotifyHandleOpened(const FQueryHash& Identity, FHandleIndex 
 	const int32* Index = OpenedHandleIndices.Find(Identity);
 	if (Index == nullptr)
 	{
-		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{Handle, ContentHash}));
-		OpenedValues.AddDefaulted();
+		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{FHandleIndexAndFlags(Handle)}));
+		OpenedValues.AddDefaulted_GetRef().ContentHash = ContentHash;
 	}
 	FOpenedHandle* Opened = &OpenedHandles[*Index];
 
 	if (ReaderType != nullptr)
 	{
-		OpenedTypes.AddUnique(ReaderType);
-		OpenedValues[*Index] = FOpenedValue{ReaderType, Object};
+		OpenedValues[*Index].Type = ReaderType;
+		OpenedValues[*Index].Object = Object;
 	}
 
-	if (bReadsContent)
-	{
-		Opened->bDependsOnContent = true;
-	}
-	else
-	{
-		Opened->bDependsOnEmptiness = true;
-	}
+	Opened->Handle.SetFlag(bReadsContent ? FOpenedHandle::DependsOnContent : FOpenedHandle::DependsOnEmptiness);
 }
 
 bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead)
@@ -74,15 +67,15 @@ bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItem
 	// Only the same read again: that one recorded the handle's forwards with it, and checked the type.
 	const FOpenedHandle& Opened = OpenedHandles[*Index];
 	const FOpenedValue& Value = OpenedValues[*Index];
-	const bool bSameDependency = bReadsContent ? Opened.bDependsOnContent : Opened.bDependsOnEmptiness;
+	const bool bSameDependency = Opened.Handle.HasFlag(bReadsContent ? FOpenedHandle::DependsOnContent : FOpenedHandle::DependsOnEmptiness);
 	if (!bSameDependency || (ReaderType != nullptr && ReaderType != Value.Type))
 	{
 		return false;
 	}
 
 	OutRead.State = EDataItemState::Finalized;
-	OutRead.Handle = Opened.Handle;
-	OutRead.ContentHash = Opened.ContentHash;
+	OutRead.Handle = Opened.Handle.GetIndex();
+	OutRead.ContentHash = Value.ContentHash;
 	OutRead.Object = ReaderType != nullptr ? Value.Object : nullptr;
 	return true;
 }

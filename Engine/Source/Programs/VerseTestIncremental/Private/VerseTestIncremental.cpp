@@ -721,10 +721,10 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  Memory: %.0f MB used by the process, %.0f MB at its peak", Process.UsedPhysical / Megabyte, Process.PeakUsedPhysical / Megabyte);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu contents", Stats.ContentBytes / Megabyte, Stats.NumContents);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu handle entries", Stats.HandleBytes / Megabyte, Stats.NumHandles);
+		UE_LOGF(LogVerseTestIncremental, Display, "                   %llu of them metadata: %llu with a value, %llu forwarded", Stats.NumMetadataEntries, Stats.NumMetadataWithValue, Stats.NumMetadataForwarded);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB  %llu execution records, without their lists", Stats.RecordBytes / Megabyte, Stats.NumRecords);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    their arguments", Stats.RecordArgumentBytes / Megabyte);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the handles they opened", Stats.RecordOpenedBytes / Megabyte);
-		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the types they read handles as", Stats.RecordSchemaBytes / Megabyte);
 		UE_LOGF(LogVerseTestIncremental, Display, "    %8.0f MB    the handles they made", Stats.RecordCreatedBytes / Megabyte);
 		UE_LOGF(LogVerseTestIncremental, Display, "    not counted: %llu values loaded from their content", Stats.NumLiveObjects);
 	}

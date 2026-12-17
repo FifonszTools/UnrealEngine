@@ -12,24 +12,27 @@
 
 IQuerySession* GCurrentQuerySession = nullptr;
 
+// Of the first byte of an identity: set if it is that of metadata
+static constexpr uint8 GMetadataIdentityBit = 1;
+
 FQueryHash MakeHandleIdentity(const FQueryHash& QueryIdentity, uint32 Index)
 {
 	FQueryHashBuilder Builder;
 	Builder.Update(QueryIdentity);
 	Builder.Update(&Index, sizeof(Index));
-	return Builder.Finalize();
+	return GetHandleIdentity(Builder.Finalize());
 }
 
 FQueryHash MakeKeyedHandleIdentity(const FQueryHash& QueryIdentity, const FQueryHash& Key)
 {
-	// With the tag it is longer than what MakeHandleIdentity hashes, and differs from what MakeMetadataIdentity does.
+	// With the tag it is longer than what MakeHandleIdentity hashes.
 	static const ANSICHAR Tag[] = "Keyed";
 
 	FQueryHashBuilder Builder;
 	Builder.Update(QueryIdentity);
 	Builder.Update(Tag, sizeof(Tag));
 	Builder.Update(Key);
-	return Builder.Finalize();
+	return GetHandleIdentity(Builder.Finalize());
 }
 
 void FHandleKeyHasher::Add(FUtf8StringView Text)
@@ -81,13 +84,23 @@ void FHandleKeyHasher::AddValue(const void* Data, uint64 Size)
 
 FQueryHash MakeMetadataIdentity(const FQueryHash& HandleIdentity)
 {
-	// Longer than what MakeHandleIdentity hashes, so the two never give the same identity.
-	static const ANSICHAR Tag[] = "Metadata";
+	check(!IsMetadataIdentity(HandleIdentity));
 
-	FQueryHashBuilder Builder;
-	Builder.Update(HandleIdentity);
-	Builder.Update(Tag, sizeof(Tag));
-	return Builder.Finalize();
+	FQueryHash Identity = HandleIdentity;
+	Identity.GetBytes()[0] |= GMetadataIdentityBit;
+	return Identity;
+}
+
+bool IsMetadataIdentity(const FQueryHash& Identity)
+{
+	return (Identity.GetBytes()[0] & GMetadataIdentityBit) != 0;
+}
+
+FQueryHash GetHandleIdentity(const FQueryHash& Identity)
+{
+	FQueryHash HandleIdentity = Identity;
+	HandleIdentity.GetBytes()[0] &= static_cast<uint8>(~GMetadataIdentityBit);
+	return HandleIdentity;
 }
 
 // Suspends the calling query until the handle is finalized, through any forwards. Returns the read of the finalized handle.
@@ -189,28 +202,30 @@ void FOutputHandleUntyped::FinalizeBytes(TArray64<uint8>&& Bytes) const
 {
 	check(!Identity.IsZero());
 	check(GCurrentQueryContext != nullptr);
-	GCurrentQueryContext->FinalizeHandleBytes(Identity, MoveTemp(Bytes));
 	FinalizeMetadataEmpty();
+	GCurrentQueryContext->FinalizeHandleBytes(Identity, MoveTemp(Bytes));
 }
 
 void FOutputHandleUntyped::FinalizeEmpty() const
 {
 	check(!Identity.IsZero());
 	check(GCurrentQueryContext != nullptr);
-	GCurrentQueryContext->FinalizeHandleEmpty(Identity);
 	FinalizeMetadataEmpty();
+	GCurrentQueryContext->FinalizeHandleEmpty(Identity);
 }
 
 void FOutputHandleUntyped::FinalizeForward(const TQueryHandleUntyped& Target) const
 {
-	FinalizeForwardUntyped(Target);
 	FinalizeMetadataEmpty();
+	FinalizeForwardUntyped(Target);
 }
 
 void FOutputHandleUntyped::FinalizeForwardWithMetadata(const TQueryHandleUntyped& Target) const
 {
-	FinalizeForwardUntyped(Target);
+	check(!Identity.IsZero() && !Target.Identity.IsZero());
+	check(GCurrentQueryContext != nullptr);
 	GCurrentQueryContext->FinalizeHandleForward(MakeMetadataIdentity(Identity), MakeMetadataIdentity(Target.Identity));
+	FinalizeForwardUntyped(Target);
 }
 
 void FOutputHandleUntyped::FinalizeForwardUntyped(const TQueryHandleUntyped& Target) const

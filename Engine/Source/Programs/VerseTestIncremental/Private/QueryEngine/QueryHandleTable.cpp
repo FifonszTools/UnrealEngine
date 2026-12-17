@@ -15,8 +15,12 @@ FHandleTable::FHandleTable()
 
 FHandleIndex FHandleTable::Find(const FQueryHash& Identity) const
 {
-	const FHandleIndex* Index = Indices.Find(Identity);
-	return Index != nullptr ? *Index : FHandleIndex();
+	const FHandleIndex* Index = Indices.Find(GetHandleIdentity(Identity));
+	if (Index == nullptr)
+	{
+		return FHandleIndex();
+	}
+	return IsMetadataIdentity(Identity) ? Index->GetMetadata() : *Index;
 }
 
 FHandleIndex FHandleTable::FindChecked(const FQueryHash& Identity) const
@@ -33,16 +37,61 @@ uint64 FHandleTable::GetAllocatedSize() const
 
 FHandleIndex FHandleTable::Add(const FQueryHash& Identity, FQueryIndex ProducingQuery)
 {
-	check(!Identity.IsZero() && !Indices.Contains(Identity));
+	check(!Identity.IsZero() && !IsMetadataIdentity(Identity) && !Indices.Contains(Identity));
 
-	const FHandleIndex Index{static_cast<uint32>(Entries.Add(2))};
-	const TPair<FHandleIndex, FQueryHash> Slots[] = {{Index, Identity}, {GetMetadataIndex(Index), MakeMetadataIdentity(Identity)}};
-	for (const TPair<FHandleIndex, FQueryHash>& Slot : Slots)
-	{
-		FHandleEntry& Entry = (*this)[Slot.Key];
-		Entry.Identity = Slot.Value;
-		Entry.ProducingQuery = ProducingQuery;
-		Indices.Add(Slot.Value, Slot.Key);
-	}
+	const FHandleIndex Index{static_cast<uint32>(Entries.Add())};
+	check(Index.Value < FHandleIndex::MetadataBit);
+
+	FHandleEntry& Entry = Entries[static_cast<int32>(Index.Value)];
+	Entry.Identity = Identity;
+	Entry.ProducingQuery = ProducingQuery;
+	Indices.Add(Identity, Index);
 	return Index;
+}
+
+FHandleEntry& FHandleTable::AddMetadataEntry(FHandleIndex MetadataIndex)
+{
+	check(MetadataIndex.IsMetadata());
+	FHandleEntry& Handle = Entries[static_cast<int32>(MetadataIndex.GetHandle().Value)];
+	check(!Handle.bHasMetadataEntry);
+
+	const FHandleIndex Slot{static_cast<uint32>(Entries.Add())};
+	check(Slot.Value < FHandleIndex::MetadataBit);
+
+	FHandleEntry& Entry = Entries[static_cast<int32>(Slot.Value)];
+	Entry.Identity = MakeMetadataIdentity(Handle.Identity);
+	Entry.ProducingQuery = Handle.ProducingQuery;
+	Entry.State = Handle.State;
+	Entry.bDemanded = Handle.bMetadataDemanded;
+	Indices.Add(Entry.Identity, Slot);
+
+	Handle.bHasMetadataEntry = true;
+	Handle.bMetadataDemanded = false;
+	return Entry;
+}
+
+FHandleEntry* FHandleTable::FindEntry(FHandleIndex Index)
+{
+	return const_cast<FHandleEntry*>(static_cast<const FHandleTable*>(this)->FindEntry(Index));
+}
+
+const FHandleEntry* FHandleTable::FindEntry(FHandleIndex Index) const
+{
+	if (!Index.IsMetadata())
+	{
+		return &Entries[static_cast<int32>(Index.Value)];
+	}
+	return Entries[static_cast<int32>(Index.GetHandle().Value)].bHasMetadataEntry ? &GetMetadataEntry(Index) : nullptr;
+}
+
+FHandleEntry& FHandleTable::GetMetadataEntry(FHandleIndex MetadataIndex)
+{
+	return const_cast<FHandleEntry&>(static_cast<const FHandleTable*>(this)->GetMetadataEntry(MetadataIndex));
+}
+
+const FHandleEntry& FHandleTable::GetMetadataEntry(FHandleIndex MetadataIndex) const
+{
+	const FHandleEntry& Handle = Entries[static_cast<int32>(MetadataIndex.GetHandle().Value)];
+	checkf(Handle.bHasMetadataEntry, TEXT("The metadata of handle %s has no entry."), *LexToString(Handle.Identity));
+	return Entries[static_cast<int32>(Indices.FindChecked(MakeMetadataIdentity(Handle.Identity)).Value)];
 }

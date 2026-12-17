@@ -13,26 +13,23 @@
 struct FDataItemType;
 struct FExecutionRecord;
 class FHandleTable;
+class FOpenedHandleTable;
 class FQueryRecordTable;
 
-// Links the query among the openers of each handle its result says it opened. It must not be linked.
-void LinkOpenedHandles(FExecutionRecord& Record, FHandleTable& Handles);
-
-// Unlinks the query from the openers of the handles it opened, and empties its result
-void DropQueryResult(FExecutionRecord& Record, FHandleTable& Handles);
+// Removes the handles the query opened from OpenedHandles, and empties its result
+void DropQueryResult(FExecutionRecord& Record, FHandleTable& Handles, FOpenedHandleTable& OpenedHandles);
 
 /**
  * The stale check, run at the start of a build. Runs no query.
  * Every completed query in ChangedExternalQueries becomes stale and loses its result.
  * So does every query whose result was stamped with a ReuseResult that its registration does not have.
- * So does every completed query that opened a handle as a type whose schema hash is not the one it recorded, or
- * that is not in SchemaTypes, which is keyed by Ness type name.
- * So does every completed query that produced a typed value saved with a schema hash its type no longer has.
+ * So does every completed query that produced a typed value saved with a schema hash its type no longer has, and
+ * every query that opened the handle of that value.
  * Every completed query that opened a handle of a stale or suspect query becomes suspect, and keeps its result.
- * The handles of both are set back to pending with no content hash.
+ * The handles of both are set back to pending.
  *
  * Only the queries in ChangedExternalQueries and those that opened a handle of an invalidated query are looked at,
  * unless bCheckEveryQuery: pass it when a ReuseResult or a schema hash may not be what a result was made with.
  * With VerseIncremental.PedanticInvalidation, asserts that the states are those a check of every query gives.
  */
-void InvalidateQueries(FQueryRecordTable& ExecutionRecords, FHandleTable& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, TConstArrayView<FQueryHash> ChangedExternalQueries, bool bCheckEveryQuery);
+void InvalidateQueries(FQueryRecordTable& ExecutionRecords, FHandleTable& Handles, FOpenedHandleTable& OpenedHandles, TConstArrayView<FQueryHash> ChangedExternalQueries, bool bCheckEveryQuery);

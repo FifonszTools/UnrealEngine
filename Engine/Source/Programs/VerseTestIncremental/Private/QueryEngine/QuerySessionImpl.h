@@ -7,6 +7,7 @@
 #include "QueryEngine/QueryHandleIdentity.h"
 #include "QueryEngine/QueryHandleTable.h"
 #include "QueryEngine/QueryList.h"
+#include "QueryEngine/QueryOpenedTable.h"
 #include "QueryEngine/QueryRecordTable.h"
 #include "QueryEngine/QuerySession.h"
 
@@ -96,9 +97,10 @@ private:
 
 	void DestroyLiveObjects();
 
-	FHandleEntry& GetHandleEntry(const FQueryHash& Identity);
+	// The entry of the handle. Metadata that has none gets one, with those that opened it.
+	FHandleEntry& FindOrAddHandleEntry(FHandleIndex Index);
 
-	// Asserts that the handle is pending
+	// As FindOrAddHandleEntry, and asserts that the handle is pending
 	FHandleEntry& GetPendingHandleEntry(FHandleIndex Index);
 
 	// Pending to orphaned, for each of OldHandles that is not in NewHandles, and its metadata.
@@ -107,21 +109,30 @@ private:
 
 	// The entry at the end of the forwarding chain. Asserts that none on the way is orphaned.
 	// bOutForwarded: the handle is not that entry
-	FHandleEntry& GetForwardedHandleEntry(const FQueryHash& Identity, bool* bOutForwarded = nullptr);
 	FHandleEntry& GetForwardedHandleEntry(FHandleEntry& First, bool* bOutForwarded = nullptr);
+
+	// As GetForwardedHandleEntry, with the state of that entry.
+	// Null for metadata that has no entry: OutState is then the state of its handle, and the metadata is empty.
+	FHandleEntry* FindForwardedHandleEntry(FHandleIndex Index, EDataItemState& OutState, bool* bOutForwarded = nullptr);
+
+	// Record goes no further until Index is bound. Resolved is what FindForwardedHandleEntry gave for it.
+	void WaitForHandle(FExecutionRecord& Record, FHandleIndex Index, FHandleEntry* Resolved);
 
 	// The value of a finalized entry that has one, loaded if it is not live. That of a packed type is its content.
 	// Identity is for the messages.
 	void* GetLiveObject(FHandleEntry& Handle, const FQueryHash& Identity, const FDataItemType* ReaderType);
 
-	// As GetForwardedHandleEntry, and asserts that it is finalized
-	FHandleEntry& GetFinalizedHandleEntry(const FQueryHash& Identity);
+	// As FindForwardedHandleEntry, and asserts that it is finalized
+	FHandleEntry* FindFinalizedHandleEntry(const FQueryHash& Identity);
 
 	// With CVarPedanticContentHash, logs an error unless the content of the typed entry saves again to the same bytes
 	void CheckContentResaves(const FHandleEntry& Handle, const FQueryHash& Identity);
 
 	// Pending to finalized. Bytes go to Contents unless their hash is already there.
 	void FinalizeWithContent(FHandleEntry& Handle, TArray64<uint8>&& Bytes);
+
+	// Finalizes a pending handle, and stamps it with the revision if it is not bound to what it was before
+	void BindHandle(FHandleEntry& Handle, const FQueryHash& ContentHash, FHandleIndex ForwardedTo);
 
 	IQueryFileSystem& FileSystem;
 
@@ -139,12 +150,13 @@ private:
 	// Each query that completed a run while it was registered as external, in the order they first did
 	TArray<FExecutionRecord*> ExternalRecords;
 	FHandleTable Handles;
+	FOpenedHandleTable OpenedHandles;
 	TMap<FQueryHash, TArray64<uint8>> Contents;
 
-	// By Ness type name: each type a query opened a handle as
-	TMap<FString, const FDataItemType*> SchemaTypes;
+	// Counts the calls of BeginSession
+	uint32 Revision = 0;
 
-	// Each type a query opened a handle as or finalized one with, and its schema hash at the time
+	// Each type a handle was finalized with, and its schema hash at the time
 	TMap<const FDataItemType*, FQueryHash> SchemaHashes;
 
 	FQueryExecutor Executor;

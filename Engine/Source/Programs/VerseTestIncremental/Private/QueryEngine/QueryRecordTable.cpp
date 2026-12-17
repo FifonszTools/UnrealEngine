@@ -36,13 +36,6 @@ void FQueryRecordTable::AddMemoryStats(FQueryMemoryStats& Stats) const
 		const FQueryResult& Result = Record.Result;
 
 		Stats.RecordArgumentBytes += Record.Request.Arguments.GetAllocatedSize() + Record.Request.InputHandleDependencies.GetAllocatedSize() + Record.InputHandles.GetAllocatedSize();
-		Stats.RecordOpenedBytes += Result.OpenedHandles.GetAllocatedSize() + Record.OpenerLinks.GetAllocatedSize();
-
-		Stats.RecordSchemaBytes += Result.OpenedSchemas.GetAllocatedSize();
-		for (const FOpenedSchema& Opened : Result.OpenedSchemas)
-		{
-			Stats.RecordSchemaBytes += Opened.TypeName.GetAllocatedSize();
-		}
 
 		Stats.RecordCreatedBytes += Record.CreatedHandles.GetAllocatedSize();
 		Stats.RecordCreatedBytes += Result.HandleContentHashes.GetAllocatedSize() + Result.HandleForwards.GetAllocatedSize();

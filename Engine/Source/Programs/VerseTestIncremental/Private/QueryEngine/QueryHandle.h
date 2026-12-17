@@ -97,7 +97,7 @@ struct FDataItemType
 	// Ness name of the type
 	FString (*GetTypeName)();
 
-	// See HashNessSchema, and HashPackedSchema if the type is packed
+	// See HashNessSchema, and HashPackedSchema if the type is packed. Hashed with that of the declared base, if there is one.
 	FQueryHash (*GetSchemaHash)();
 
 	// Type of the struct's declared base, null if it declares none. A value may be read as its declared bases.
@@ -166,16 +166,31 @@ inline const FDataItemType TDataItemType = {
 	[]() { return GetNessTypeName<T>(); },
 	[]()
 	{
-		if constexpr (CUsesPackedSerializer<T>)
+		static const FQueryHash Hash = []()
 		{
-			static const FQueryHash Hash = HashPackedSchema<T>();
-			return Hash;
-		}
-		else
-		{
-			static const FQueryHash Hash = HashNessSchema<T>();
-			return Hash;
-		}
+			FQueryHash Own;
+			if constexpr (CUsesPackedSerializer<T>)
+			{
+				Own = HashPackedSchema<T>();
+			}
+			else
+			{
+				Own = HashNessSchema<T>();
+			}
+
+			if constexpr (CDeclaresDataItemBase<T>)
+			{
+				FQueryHashBuilder Builder;
+				Builder.Update(Own);
+				Builder.Update(TDataItemType<typename T::Super>.GetSchemaHash());
+				return Builder.Finalize();
+			}
+			else
+			{
+				return Own;
+			}
+		}();
+		return Hash;
 	},
 	[]() -> const FDataItemType*
 	{
@@ -215,6 +230,7 @@ public:
 protected:
 	// Each of these fills in one of the handle's two slots. A public function fills in both.
 	// Saved is a value as Type saves it.
+	// The metadata of a handle is finalized before the handle is.
 	void FinalizeUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
 	void FinalizeForwardUntyped(const TQueryHandleUntyped& Target) const;
 	void FinalizeMetadataUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
@@ -353,21 +369,21 @@ template <typename T>
 template <typename TMetadata>
 void TOutputHandle<T>::FinalizeForwardWithMetadata(const TQueryHandle<T>& Target, const TMetadata& Metadata) const
 {
-	FinalizeForwardUntyped(Target);
 	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
+	FinalizeForwardUntyped(Target);
 }
 
 template <typename T>
 void TOutputHandle<T>::Finalize(const T& Value) const
 {
-	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
 	FinalizeMetadataEmpty();
+	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
 }
 
 template <typename T>
 template <typename TMetadata>
 void TOutputHandle<T>::FinalizeWithMetadata(const T& Value, const TMetadata& Metadata) const
 {
-	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
 	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
+	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
 }

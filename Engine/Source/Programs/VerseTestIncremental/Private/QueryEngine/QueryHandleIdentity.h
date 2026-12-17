@@ -18,5 +18,11 @@ FQueryHash MakeKeyedHandleIdentity(const FQueryHash& QueryIdentity, const FQuery
 /**
  * Identity of the metadata of a handle: a second slot, which the handle's query fills in when it finalizes the handle.
  * It has its own content hash, so a query that reads only one of the two does not depend on the other.
+ * It is the identity of the handle with one bit set, which no identity of a handle has.
  */
 FQueryHash MakeMetadataIdentity(const FQueryHash& HandleIdentity);
+
+bool IsMetadataIdentity(const FQueryHash& Identity);
+
+/** Identity of the handle that Identity is, or is the metadata of. */
+FQueryHash GetHandleIdentity(const FQueryHash& Identity);

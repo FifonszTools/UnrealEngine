@@ -31,12 +31,14 @@ struct FQueryMemoryStats
 
 	uint64 NumHandles = 0;
 	uint64 HandleBytes = 0; // The handle entries, and the table that finds them
+	uint64 NumMetadataEntries = 0; // Of the handle entries: those of metadata
+	uint64 NumMetadataWithValue = 0;
+	uint64 NumMetadataForwarded = 0;
 
 	uint64 NumRecords = 0;
 	uint64 RecordBytes = 0; // The execution records without their lists, and the table that finds them
 	uint64 RecordArgumentBytes = 0; // The packed arguments of each record, and the handles among them
-	uint64 RecordOpenedBytes = 0; // The handles each record's query opened, and their links
-	uint64 RecordSchemaBytes = 0; // The types each record's query read handles as
+	uint64 RecordOpenedBytes = 0; // The handles each record's query opened, linked by handle
 	uint64 RecordCreatedBytes = 0; // The handles each record's query made, with their content hashes and forwards
 
 	uint64 NumLiveObjects = 0; // Values loaded from their content. Their size is not counted.

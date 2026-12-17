@@ -31,9 +31,6 @@ struct FQueryRunOutcome
 
 	// Of a query that finished: the handles it read, each once, in the order it first read them
 	TArray<FOpenedHandle> OpenedHandles;
-
-	// Of a query that finished: the types it read handles as, each once
-	TArray<const FDataItemType*> OpenedTypes;
 };
 
 /**
