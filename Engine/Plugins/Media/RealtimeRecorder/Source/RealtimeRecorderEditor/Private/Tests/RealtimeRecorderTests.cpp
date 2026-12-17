@@ -9,6 +9,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/GameModeBase.h"
+#include "HAL/Event.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
@@ -590,7 +591,7 @@ void FRealtimeRecorderSpec::Define()
 		});
 
 		using UE::RealtimeRecorder::EVideoCodec;
-		enum class EBurst { Stalled, Realtime, StopWhilePaced, SlowDrain };
+		enum class EBurst { Stalled, Realtime, StopWhilePaced, SlowDrain, BlockedTeardown, RecoverPartial, LateFlushError, BlockedFlush };
 		auto TestPushBurst = [this](EVideoCodec Codec, EBurst Burst, const FDoneDelegate& Done)
 		{
 			if (Codec == EVideoCodec::H264 && !UE::RealtimeRecorder::HasHardwareH264Encoder())
@@ -621,6 +622,42 @@ void FRealtimeRecorderSpec::Define()
 			Sinks.Add(UE::RealtimeRecorder::MakeMp4Sink(Path));
 
 			Settings.TestEncodeDelayMs = MakeShared<std::atomic<int32>>(StallMs);
+			const bool bFlushTimeout = Burst == EBurst::LateFlushError || Burst == EBurst::BlockedFlush;
+			TSharedPtr<FEventRef> ReleaseFlush;
+			if (bFlushTimeout)
+			{
+				ReleaseFlush = MakeShared<FEventRef>();
+				Settings.TestFlushOverride = [Burst, ReleaseFlush](FString& Error)
+				{
+					(*ReleaseFlush)->Wait(FTimespan::FromSeconds(20));
+					if (Burst == EBurst::LateFlushError)
+					{
+						Error = TEXT("injected late flush failure");
+						return false;
+					}
+					return true;
+				};
+				if (Burst == EBurst::LateFlushError)
+				{
+					const TSharedRef<FEventRef> FlushReturned = MakeShared<FEventRef>();
+					Settings.TestBeforeEncoderTeardown = [FlushReturned]() { (*FlushReturned)->Trigger(); };
+					Settings.TestAfterSinksClosed = [ReleaseFlush, FlushReturned]()
+					{
+						(*ReleaseFlush)->Trigger();
+						(*FlushReturned)->Wait(FTimespan::FromSeconds(5));
+					};
+				}
+			}
+			TSharedPtr<FEventRef> ReleaseTeardown;
+			if (Burst == EBurst::BlockedTeardown)
+			{
+				ReleaseTeardown = MakeShared<FEventRef>();
+				Settings.TestBeforeEncoderTeardown = [ReleaseTeardown]()
+				{
+					// Only the test can release the simulated driver call. Bound it even if the test fails.
+					(*ReleaseTeardown)->Wait(FTimespan::FromSeconds(15));
+				};
+			}
 			if (Burst == EBurst::SlowDrain)
 			{
 				Settings.TestEncodeJoinWaitSeconds = MakeShared<std::atomic<double>>(0.0);
@@ -680,9 +717,44 @@ void FRealtimeRecorderSpec::Define()
 			{
 				FlushRenderingCommands();
 			}
+			if (bFlushTimeout)
+			{
+				AddExpectedMessage(TEXT("The encoder did not return"), ELogVerbosity::Warning);
+				if (Burst == EBurst::LateFlushError)
+				{
+					AddExpectedMessage(TEXT("Video encoder flush failed: injected late flush failure"), ELogVerbosity::Warning);
+				}
+			}
+			if (ReleaseTeardown)
+			{
+				AddExpectedMessage(TEXT("The encoder session did not close"), ELogVerbosity::Warning);
+				Recording->Stop(UE::RealtimeRecorder::EStopReason::Shutdown);
+			}
 			const UE::RealtimeRecorder::FRecordingResult Result = Recording->StopAndWait(UE::RealtimeRecorder::EStopReason::Requested);
-			TestEqual(TEXT("state"), Result.State, UE::RealtimeRecorder::ERecordingState::Finalized);
-			TestTrue(FString::Printf(TEXT("no error (%s)"), *Result.Error), Result.Error.IsEmpty());
+			if (ReleaseTeardown)
+			{
+				TestEqual(TEXT("shutdown owns the stop"), Result.StopReason, UE::RealtimeRecorder::EStopReason::Shutdown);
+				TestTrue(TEXT("session close timed out after flushing"), Result.Warnings.ContainsByPredicate([](const FString& Warning)
+				{
+					return Warning.Contains(TEXT("encoder session did not close"));
+				}));
+				TestFalse(TEXT("no unfinished output"), IFileManager::Get().FileExists(*(Path + TEXT(".partial"))));
+			}
+			if (bFlushTimeout)
+			{
+				if (Burst == EBurst::BlockedFlush)
+				{
+					(*ReleaseFlush)->Trigger();
+				}
+				TestEqual(TEXT("interrupted flush fails the recording"), Result.State, UE::RealtimeRecorder::ERecordingState::Failed);
+				const TCHAR* Expected = Burst == EBurst::LateFlushError ? TEXT("injected late flush failure") : TEXT("flush timed out");
+				TestTrue(FString::Printf(TEXT("flush diagnostic (%s)"), *Result.Error), Result.Error.Contains(Expected));
+			}
+			else
+			{
+				TestEqual(TEXT("state"), Result.State, UE::RealtimeRecorder::ERecordingState::Finalized);
+				TestTrue(FString::Printf(TEXT("no error (%s)"), *Result.Error), Result.Error.IsEmpty());
+			}
 			TestEqual(TEXT("all pushes accepted"), State->AcceptedCount, NumFrames);
 			if (Burst == EBurst::SlowDrain)
 			{
@@ -716,7 +788,33 @@ void FRealtimeRecorderSpec::Define()
 			}
 			TestTrue(TEXT("mp4 exists"), IFileManager::Get().FileExists(*Path));
 			TestTrue(TEXT("mp4 is non-empty"), IFileManager::Get().FileSize(*Path) > 0);
+			if (Burst == EBurst::RecoverPartial)
+			{
+				// Simulate interruption in the next moof after a real, complete VP9 fragment.
+				const FString Partial = Path + TEXT(".partial");
+				const int64 CompleteSize = IFileManager::Get().FileSize(*Path);
+				TestTrue(TEXT("stage partial"), IFileManager::Get().Move(*Partial, *Path));
+				const TArray<uint8> IncompleteMoof = { 0, 0, 0, 32, 'm', 'o', 'o', 'f' };
+				TestTrue(TEXT("append truncated fragment"), FFileHelper::SaveArrayToFile(IncompleteMoof, *Partial, &IFileManager::Get(), FILEWRITE_Append));
+				UE::RealtimeRecorder::FMp4RecoveryResult Recovery;
+				const bool bRecovered = UE::RealtimeRecorder::RecoverPartialMp4(Partial, Recovery, Error);
+				TestTrue(FString::Printf(TEXT("recovered (%s)"), *Error), bRecovered);
+				TestTrue(TEXT("complete fragment kept"), Recovery.CompleteFragments > 0);
+				TestEqual(TEXT("only incomplete fragment trimmed"), Recovery.BytesTrimmed, static_cast<int64>(IncompleteMoof.Num()));
+				TestEqual(TEXT("original size restored"), IFileManager::Get().FileSize(*Path), CompleteSize);
+				TestFalse(TEXT("partial renamed"), IFileManager::Get().FileExists(*Partial));
+			}
 			IFileManager::Get().Delete(*Path, false, true, true);
+			if (ReleaseTeardown)
+			{
+				TWeakPtr<UE::RealtimeRecorder::FRealtimeRecording> WeakRecording = Recording;
+				WaitUntil([WeakRecording]() { return !WeakRecording.IsValid(); }, 5.0, [this, ReleaseTeardown](bool bTimedOut)
+				{
+					TestFalse(TEXT("recording released while session teardown is still blocked"), bTimedOut);
+					(*ReleaseTeardown)->Trigger();
+				}, Done);
+				return;
+			}
 			Done.Execute();
 		};
 
@@ -733,6 +831,26 @@ void FRealtimeRecorderSpec::Define()
 		LatentIt(TEXT("keeps paced VP9 frames when a slow drain makes progress"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
 		{
 			TestPushBurst(EVideoCodec::VP9, EBurst::SlowDrain, Done);
+		});
+
+		LatentIt(TEXT("reports a flush error returned after the join deadline"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::LateFlushError, Done);
+		});
+
+		LatentIt(TEXT("retains written frames but fails when flush is still blocked at publication"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::BlockedFlush, Done);
+		});
+
+		LatentIt(TEXT("recovers complete VP9 fragments after an interrupted write"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::RecoverPartial, Done);
+		});
+
+		LatentIt(TEXT("finalizes on shutdown while encoder teardown is blocked"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::BlockedTeardown, Done);
 		});
 
 		LatentIt(TEXT("accepts three realtime VP9 frames back to back and drains on stop"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
@@ -919,6 +1037,68 @@ void FRealtimeRecorderSpec::Define()
 
 	Describe(TEXT("Regressions"), [this]()
 	{
+		LatentIt(TEXT("delivers the final result after a shutdown wait times out"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
+		{
+			using namespace UE::RealtimeRecorder;
+			const FString Path = Recorder->GetFileDirectory() / TestDirectory / TEXT("shutdown.mp4");
+			const TSharedRef<FEventRef> Release = MakeShared<FEventRef>();
+			FRecordingSettings Settings;
+			Settings.VideoCodec = EVideoCodec::VP9;
+			Settings.TestStopWaitSeconds = 0.05;
+			Settings.TestBeforeEncoderTeardown = [Release]() { (*Release)->Wait(FTimespan::FromSeconds(15)); };
+			FString Error;
+			const TSharedPtr<FRealtimeRecording> Recording = FRealtimeRecording::Create(
+				MakeRenderTargetProducer(*RenderTarget), { MakeMp4Sink(Path) }, Settings, Error);
+			if (!TestTrue(FString::Printf(TEXT("started (%s)"), *Error), Recording.IsValid()))
+			{
+				Done.Execute();
+				return;
+			}
+
+			WaitUntil([Recording]() { return Recording->GetProgress().Counters.FramesWritten >= 3; }, 5.0,
+				[this, Recording, Release, Path, Done](bool bTimedOut)
+			{
+				TestFalse(TEXT("frames delivered before shutdown"), bTimedOut);
+				AddExpectedError(TEXT("waiting for finalization. Output is still in use."), EAutomationExpectedErrorFlags::Contains, 1);
+				const FRecordingResult Pending = Recording->StopAndWait(EStopReason::Shutdown);
+				TestEqual(TEXT("timeout is nonterminal"), Pending.State, ERecordingState::Finalizing);
+				TestFalse(TEXT("caller received timeout detail"), Pending.Error.IsEmpty());
+				FMp4RecoveryResult Recovery;
+				FString RecoveryError;
+				TestFalse(TEXT("pending output remains reserved"), RecoverPartialMp4(Path + TEXT(".partial"), Recovery, RecoveryError));
+				TestTrue(TEXT("recovery rejected by reservation"), RecoveryError.Contains(TEXT("already active")));
+
+				// A late notification must never touch the fixture or its output directory after cleanup.
+				struct FNotification
+				{
+					FRecordingResult Result;
+					bool bGameThread = false;
+					std::atomic<bool> bReceived{ false };
+				};
+				const TSharedRef<FNotification> Notification = MakeShared<FNotification>();
+				Recording->AddOnFinalized([Notification](const FRecordingResult& Result)
+				{
+					Notification->Result = Result;
+					Notification->bGameThread = IsInGameThread();
+					Notification->bReceived.store(true);
+				});
+				(*Release)->Trigger();
+				WaitUntil([Notification]() { return Notification->bReceived.load(); }, RecordingTimeoutSeconds,
+					[this, Path, Notification](bool bMissing)
+				{
+					if (TestFalse(TEXT("final notification received"), bMissing))
+					{
+						const FRecordingResult& Result = Notification->Result;
+						TestTrue(TEXT("game thread callback"), Notification->bGameThread);
+						TestEqual(TEXT("finalized after timeout"), Result.State, ERecordingState::Finalized);
+						TestEqual(TEXT("shutdown reason preserved"), Result.StopReason, EStopReason::Shutdown);
+						TestTrue(TEXT("timeout did not poison final result"), Result.Error.IsEmpty());
+						TestTrue(TEXT("finished file published"), IFileManager::Get().FileSize(*Path) > 0);
+					}
+				}, Done);
+			}, FDoneDelegate::CreateLambda([]() {}));
+		});
+
 		LatentIt(TEXT("excludes source warmup from the requested duration"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
 		{
 			FRealtimeRecordingRequest Request = MakeRenderTargetRequest(TEXT("warmup.mp4"));

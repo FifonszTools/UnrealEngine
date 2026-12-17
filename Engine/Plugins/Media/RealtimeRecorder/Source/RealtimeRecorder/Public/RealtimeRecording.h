@@ -11,6 +11,7 @@
 #include "HAL/Runnable.h"
 #include "Math/IntPoint.h"
 #include "Math/IntRect.h"
+#include "Misc/Optional.h"
 #include "RealtimeRecorderTypes.h"
 #include "RecorderAudioProducer.h"
 #include "RecorderSink.h"
@@ -18,6 +19,7 @@
 #include "RecorderVideoProducer.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/UniquePtr.h"
 
 #include <atomic>
 
@@ -26,7 +28,6 @@
 class FRHIGPUTextureReadback;
 class FEvent;
 class FPixelCaptureOutputFrameRHI;
-class FRunnableThread;
 class IPixelCaptureOutputFrame;
 
 namespace UE::RealtimeRecorder
@@ -67,6 +68,13 @@ namespace UE::RealtimeRecorder
 		TSharedPtr<std::atomic<int32>> TestEncodeDelayMs;
 		/** Elapsed join time at the last decision to keep waiting for the encoder. */
 		TSharedPtr<std::atomic<double>> TestEncodeJoinWaitSeconds;
+		/** Simulates a driver blocking while closing the video session. */
+		TFunction<void()> TestBeforeEncoderTeardown;
+		/** Shorten the caller's wait without changing the background finalizer's deadlines. */
+		TOptional<double> TestStopWaitSeconds;
+		/** Coordinate a late driver response with sink closure without relying on sleep timing. */
+		TFunction<bool(FString&)> TestFlushOverride;
+		TFunction<void()> TestAfterSinksClosed;
 #endif
 	};
 
@@ -147,6 +155,7 @@ namespace UE::RealtimeRecorder
 
 	private:
 		class FFrameReceiver;
+		class FEncodeWorker;
 
 		struct FRhiCopySlot
 		{
@@ -175,7 +184,7 @@ namespace UE::RealtimeRecorder
 		bool IsFrameDue_RenderThread(double NowSeconds);
 		void PumpCpuReadbacks_RenderThread();
 		EPushFrameResult ReserveCpuReadback_RenderThread(double* OutWaitedSeconds);
-		void DeliverVideoPackets();
+		void DeliverVideoPacketsLocked();
 		void ProcessFrame(FQueuedFrame& Frame);
 		bool Tick(float DeltaTime);
 		void BeginStop(EStopReason Reason, bool bKeepOutput, FOnFinished OnFinished);
@@ -183,10 +192,7 @@ namespace UE::RealtimeRecorder
 		FRecordingResult WaitForResult();
 		void DrainAndFinish_RenderThread(double Deadline);
 		void FinishOnBackgroundThread();
-		/** Stops the encode thread and waits for it up to a timeout; false (thread left running) when it does not return. */
-		bool JoinEncodeThread();
-		/** Frees an abandoned recording, on a task, once its encode thread has returned; called by that thread alone. */
-		void ReleaseAbandoned();
+		void StopEncodeWorker();
 		void AddWarning(const FString& Warning);
 
 		TSharedRef<IVideoProducer, ESPMode::ThreadSafe> Producer;
@@ -240,37 +246,20 @@ namespace UE::RealtimeRecorder
 		int32 RhiSlotsAllocated = 0;
 		FEvent* WorkAvailable = nullptr;
 		FEvent* QueueSpaceAvailable = nullptr;
-		FRunnableThread* EncodeThread = nullptr;
+		TUniquePtr<FEncodeWorker> EncodeWorker;
 		std::atomic<bool> bStopRequested{ false };
 		std::atomic<bool> bKeepOutputOnFinish{ true };
-		/**
-		 * Who owns the encoder once the encode thread is done: Run moves Running to Exited as it returns (the stop then joins it and
-		 * tears the encoder down); a stop that gives up moves Running to Abandoned (Run then tears it down and frees the recording).
-		 */
-		enum class EEncodeThreadHandOff : int32
-		{
-			Running,
-			Exited,
-			Abandoned,
-		};
-		std::atomic<int32> EncodeThreadHandOff{ static_cast<int32>(EEncodeThreadHandOff::Running) };
 		/** Held around every sink write on the encode thread and pixel-sink record queries; once bSinksClosed is set, a late encode thread writes nothing. */
 		mutable FCriticalSection SinkLock;
 		bool bSinksClosed = false;
-		/**
-		 * Set when the encode thread did not return in time (a driver call that never completes): the thread, the encoder
-		 * and this recording are then left alive rather than freed under it.
-		 */
-		TSharedPtr<FRealtimeRecording, ESPMode::ThreadSafe> AbandonedSelf;
-		FRunnableThread* AbandonedThread = nullptr;
-
+		bool bFlushPending = false;
 		// Encode thread, then the finishing thread.
 		TArray<FEncodedVideoPacket> PacketScratch;
 		int64 LastWrittenPresentationTime = -1;
 		int32 ConsecutiveEncoderErrors = 0;
-		FString EncoderFlushError;
 
 		mutable FCriticalSection StateLock;
+		FString EncoderFlushError;
 		ERecordingState State = ERecordingState::Opening;
 		EStopReason StopReason = EStopReason::None;
 		FRecordingCounters Counters;

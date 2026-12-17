@@ -214,6 +214,61 @@ namespace UE::RealtimeRecorder
 		return Recording;
 	}
 
+	// The runnable must outlive the recording if session destruction stalls in the driver.
+	class FRealtimeRecording::FEncodeWorker final : public FRunnable
+	{
+	public:
+		explicit FEncodeWorker(FRealtimeRecording& InOwner)
+			: Owner(&InOwner)
+		{
+		}
+
+		~FEncodeWorker() override
+		{
+			if (Thread)
+			{
+				Thread->WaitForCompletion();
+			}
+		}
+
+		bool Start()
+		{
+			Thread.Reset(FRunnableThread::Create(this, TEXT("RealtimeRecorderEncode"), 0, TPri_AboveNormal));
+			return Thread.IsValid();
+		}
+
+		uint32 Run() override
+		{
+			Owner->Run();
+			// Run observes bStopRequested before it returns. The stop publishes KeepAlive
+			// before that flag, except on startup rollback where the caller joins synchronously.
+			TSharedPtr<IVideoEncoder> Session = MoveTemp(Owner->Encoder);
+#if WITH_DEV_AUTOMATION_TESTS
+			TFunction<void()> BeforeTeardown = Owner->Settings.TestBeforeEncoderTeardown;
+#endif
+			Owner = nullptr;
+			KeepAlive.Reset();
+			Drained->Trigger();
+#if WITH_DEV_AUTOMATION_TESTS
+			if (BeforeTeardown)
+			{
+				BeforeTeardown();
+			}
+#endif
+			Session.Reset();
+			Closed->Trigger();
+			return 0;
+		}
+
+		TSharedPtr<FRealtimeRecording> KeepAlive;
+		FEventRef Drained{ EEventMode::ManualReset };
+		FEventRef Closed;
+
+	private:
+		FRealtimeRecording* Owner;
+		TUniquePtr<FRunnableThread> Thread;
+	};
+
 	FRealtimeRecording::FRealtimeRecording(const TSharedRef<IVideoProducer, ESPMode::ThreadSafe>& InProducer,
 		TArray<TSharedRef<ISink, ESPMode::ThreadSafe>>&& InSinks, const FRecordingSettings& InSettings)
 		: Producer(InProducer)
@@ -243,16 +298,10 @@ namespace UE::RealtimeRecorder
 		{
 			AudioPipeline->StopAndFlush();
 		}
-		if (EncodeThread != nullptr)
+		if (EncodeWorker)
 		{
-			EncodeThread->Kill(true);
-			delete EncodeThread;
-		}
-		if (AbandonedThread != nullptr)
-		{
-			// Only reached once its Run has returned (ReleaseAbandoned), so this waits for the thread's last instructions.
-			AbandonedThread->Kill(true);
-			delete AbandonedThread;
+			Stop();
+			EncodeWorker.Reset();
 		}
 		if (WorkAvailable != nullptr)
 		{
@@ -343,8 +392,8 @@ namespace UE::RealtimeRecorder
 
 		WorkAvailable = FPlatformProcess::GetSynchEventFromPool(false);
 		QueueSpaceAvailable = FPlatformProcess::GetSynchEventFromPool(false);
-		EncodeThread = FRunnableThread::Create(this, TEXT("RealtimeRecorderEncode"), 0, TPri_AboveNormal);
-		if (EncodeThread == nullptr)
+		EncodeWorker = MakeUnique<FEncodeWorker>(*this);
+		if (!EncodeWorker->Start())
 		{
 			OutError = TEXT("[Unavailable] could not start the encode thread");
 			return false;
@@ -378,9 +427,8 @@ namespace UE::RealtimeRecorder
 			if (!bAudioStarted)
 			{
 				OutError = TEXT("[Unavailable] could not start the audio thread");
-				EncodeThread->Kill(true);
-				delete EncodeThread;
-				EncodeThread = nullptr;
+				Stop();
+				EncodeWorker.Reset();
 				return false;
 			}
 			FString AudioProducerError;
@@ -403,9 +451,8 @@ namespace UE::RealtimeRecorder
 				AudioProducer.Reset();
 				AudioPipeline->StopAndFlush();
 			}
-			EncodeThread->Kill(true);
-			delete EncodeThread;
-			EncodeThread = nullptr;
+			Stop();
+			EncodeWorker.Reset();
 			return false;
 		}
 
@@ -1050,29 +1097,34 @@ namespace UE::RealtimeRecorder
 			{
 				FScopeLock SinkGuard(&SinkLock);
 				bClosedBeforeFlush = bSinksClosed;
+				bFlushPending = !bClosedBeforeFlush;
 			}
 			if (!bClosedBeforeFlush)
 			{
 				// Flush without holding SinkLock so a stalled flush cannot block FinishOnBackgroundThread from closing sinks.
 				PacketScratch.Reset();
 				FString FlushError;
-				if (!Encoder->Flush(PacketScratch, FlushError))
+				const bool bFlushed =
+#if WITH_DEV_AUTOMATION_TESTS
+					Settings.TestFlushOverride ? Settings.TestFlushOverride(FlushError) :
+#endif
+					Encoder->Flush(PacketScratch, FlushError);
+				if (!bFlushed)
 				{
-					EncoderFlushError = FlushError.IsEmpty() ? TEXT("video encoder flush failed") : FlushError;
-					UE_LOGF(LogRealtimeRecorder, Warning, "Video encoder flush failed: %ls", *EncoderFlushError);
+					if (FlushError.IsEmpty())
+					{
+						FlushError = TEXT("no error details");
+					}
+					{
+						FScopeLock Lock(&StateLock);
+						EncoderFlushError = FlushError;
+					}
+					UE_LOGF(LogRealtimeRecorder, Warning, "Video encoder flush failed: %ls", *FlushError);
 				}
-				DeliverVideoPackets();
+				FScopeLock SinkGuard(&SinkLock);
+				DeliverVideoPacketsLocked();
+				bFlushPending = false;
 			}
-		}
-		// One exchange decides who owns the encoder from here: the stop, if this thread got here first, or this thread, if the
-		// stop had already given up on it.
-		int32 Expected = static_cast<int32>(EEncodeThreadHandOff::Running);
-		if (!EncodeThreadHandOff.compare_exchange_strong(Expected, static_cast<int32>(EEncodeThreadHandOff::Exited)))
-		{
-			// Abandoned: tearing the encoder down here keeps that teardown, which may be what hangs, off whichever thread drops
-			// the last reference to this recording.
-			Encoder.Reset();
-			ReleaseAbandoned();
 		}
 		return 0;
 	}
@@ -1135,12 +1187,12 @@ namespace UE::RealtimeRecorder
 			return;
 		}
 		ConsecutiveEncoderErrors = 0;
-		DeliverVideoPackets();
+		FScopeLock SinkGuard(&SinkLock);
+		DeliverVideoPacketsLocked();
 	}
 
-	void FRealtimeRecording::DeliverVideoPackets()
+	void FRealtimeRecording::DeliverVideoPacketsLocked()
 	{
-		FScopeLock SinkGuard(&SinkLock);
 		if (bSinksClosed)
 		{
 			return;
@@ -1222,8 +1274,11 @@ namespace UE::RealtimeRecorder
 	FRecordingResult FRealtimeRecording::WaitForResult()
 	{
 		// A stop already underway finishes on a background task; this waits for it instead of returning a stale result.
-		// Nothing that task waits on runs on the game thread, and each of its own waits is bounded, so this is too.
 		// Counted from when the stop began, so stops started together (Deinitialize) share one window rather than adding up.
+		double WaitSeconds = Private::StopWaitTimeoutSeconds;
+#if WITH_DEV_AUTOMATION_TESTS
+		WaitSeconds = Settings.TestStopWaitSeconds.Get(WaitSeconds);
+#endif
 		double WaitStart = FPlatformTime::Seconds();
 		{
 			FScopeLock Lock(&StateLock);
@@ -1240,10 +1295,10 @@ namespace UE::RealtimeRecorder
 				{
 					return Result;
 				}
-				if (FPlatformTime::Seconds() - WaitStart > Private::StopWaitTimeoutSeconds)
+				if (FPlatformTime::Seconds() - WaitStart > WaitSeconds)
 				{
 					FRecordingResult Unfinished = SnapshotResultLocked();
-					Unfinished.Error = FString::Printf(TEXT("Timed out after %.0f s waiting for finalization. Output is still in use."), Private::StopWaitTimeoutSeconds);
+					Unfinished.Error = FString::Printf(TEXT("Timed out after %g s waiting for finalization. Output is still in use."), WaitSeconds);
 					Lock.Unlock();
 					UE_LOGF(LogRealtimeRecorder, Error, "%ls: %ls", *Unfinished.FilePath, *Unfinished.Error);
 					return Unfinished;
@@ -1253,14 +1308,12 @@ namespace UE::RealtimeRecorder
 		}
 	}
 
-	bool FRealtimeRecording::JoinEncodeThread()
+	void FRealtimeRecording::StopEncodeWorker()
 	{
-		if (EncodeThread == nullptr)
-		{
-			return true;
-		}
-		// FRunnableThread::Kill(true) has no timeout, and an encoder call that never returns (a GPU fault in the driver)
-		// would hold this stop, and a shutdown waiting on it, forever.
+		// Hand off the recording only until the last packet. The worker is now independently
+		// owned, so dropping the recording on its encode thread can never join that thread.
+		TUniquePtr<FEncodeWorker> Worker = MoveTemp(EncodeWorker);
+		Worker->KeepAlive = AsShared();
 		const bool bPacedCpu = !bUseRhiCopyPool && Settings.PushWaitTimeoutSeconds > 0.0;
 		const auto GetFramesWritten = [this]()
 		{
@@ -1271,7 +1324,7 @@ namespace UE::RealtimeRecorder
 		Stop();
 		const double JoinStart = FPlatformTime::Seconds();
 		double LastProgress = JoinStart;
-		while (EncodeThreadHandOff.load() != static_cast<int32>(EEncodeThreadHandOff::Exited))
+		while (!Worker->Drained->Wait(1))
 		{
 			const bool bAllowExtension = bPacedCpu && bKeepOutputOnFinish.load();
 			const int64 Written = bAllowExtension ? GetFramesWritten() : 0;
@@ -1293,36 +1346,34 @@ namespace UE::RealtimeRecorder
 				Settings.TestEncodeJoinWaitSeconds->store(Now - JoinStart);
 			}
 #endif
-			FPlatformProcess::SleepNoStats(0.001f);
 		}
-		// The thread still runs in this object and its encoder if the exchange below wins; set up before it, so the thread sees
-		// them when it returns.
-		AbandonedThread = EncodeThread;
-		AbandonedSelf = AsShared();
-		int32 Expected = static_cast<int32>(EEncodeThreadHandOff::Running);
-		if (!EncodeThreadHandOff.compare_exchange_strong(Expected, static_cast<int32>(EEncodeThreadHandOff::Abandoned)))
+		if (Worker->Drained->Wait(0))
 		{
-			// It returned (even if only just now): joined, and the encoder is this stop's.
-			AbandonedThread = nullptr;
-			AbandonedSelf.Reset();
-			EncodeThread->Kill(true);
-			delete EncodeThread;
-			EncodeThread = nullptr;
-			return true;
+			if (Worker->Closed->Wait(FTimespan::FromSeconds(Private::EncoderTeardownWaitSeconds)))
+			{
+				return;
+			}
+			AddWarning(FString::Printf(TEXT("The encoder session did not close within %.0f s; the recording is final, and the session is released when its teardown returns."),
+				Private::EncoderTeardownWaitSeconds));
 		}
-		EncodeThread = nullptr;
-		AddWarning(FString::Printf(TEXT("The encoder did not return within %.0f s; the recording finalizes with the frames encoded so far, and the encode thread is left to return on its own."),
-			FPlatformTime::Seconds() - JoinStart));
-		return false;
-	}
+		else
+		{
+			AddWarning(FString::Printf(TEXT("The encoder did not return within %.0f s; the recording finalizes with the frames encoded so far, and the encode thread is left to return on its own."),
+				FPlatformTime::Seconds() - JoinStart));
+		}
 
-	void FRealtimeRecording::ReleaseAbandoned()
-	{
-		// On a task: tearing down the encoder session may be what does not return, and nothing should wait on it.
-		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = MoveTemp(AbandonedSelf)]() mutable
-		{
-			Self.Reset();
-		});
+		// Reap a late worker only after driver teardown finishes. Never join from an inline
+		// task or from ticker destruction: if ticking stops at exit the OS reclaims it.
+		FTSTicker::GetCoreTicker().AddTicker(TEXT("RealtimeRecorder.JoinLateEncoder"), 0.1f,
+			[Pending = Worker.Release()](float)
+			{
+				if (!Pending->Closed->Wait(0))
+				{
+					return true;
+				}
+				delete Pending;
+				return false;
+			});
 	}
 
 	void FRealtimeRecording::AddOnFinalized(FOnFinished Callback)
@@ -1482,34 +1533,22 @@ namespace UE::RealtimeRecorder
 			// Its last packets reach the encode thread's queue before that thread drains and stops.
 			AudioPipeline->StopAndFlush();
 		}
-		const bool bEncodeThreadJoined = JoinEncodeThread();
-		if (bEncodeThreadJoined && Encoder.IsValid())
-		{
-			// The encoder is done once its thread is joined; torn down now, before the muxer finishes and the result goes out, so
-			// a recording started meanwhile (on RHIs with one session at a time) gets the session; on a task with a bounded wait,
-			// since that teardown is what hung on Linux after a CUDA fault.
-			const TSharedRef<std::atomic<bool>> bTornDown = MakeShared<std::atomic<bool>>(false);
-			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Released = MoveTemp(Encoder), bTornDown]() mutable
-			{
-				Released.Reset();
-				bTornDown->store(true);
-			});
-			const double TeardownStart = FPlatformTime::Seconds();
-			while (!bTornDown->load() && FPlatformTime::Seconds() - TeardownStart < Private::EncoderTeardownWaitSeconds)
-			{
-				FPlatformProcess::SleepNoStats(0.001f);
-			}
-			if (!bTornDown->load())
-			{
-				AddWarning(FString::Printf(TEXT("The encoder session did not close within %.0f s; the recording is final, and the session is released when its teardown returns."),
-					Private::EncoderTeardownWaitSeconds));
-			}
-		}
+		StopEncodeWorker();
 
+		// Closure and delivery of the last packets are mutually exclusive. A late flush
+		// cannot complete the file once this point has been reached.
+		bool bFlushInterrupted;
 		{
 			FScopeLock SinkGuard(&SinkLock);
 			bSinksClosed = true;
+			bFlushInterrupted = bFlushPending;
 		}
+#if WITH_DEV_AUTOMATION_TESTS
+		if (Settings.TestAfterSinksClosed)
+		{
+			Settings.TestAfterSinksClosed();
+		}
+#endif
 
 		bool bKeepOutput = bKeepOutputOnFinish.load();
 		TArray<FString> SinkErrors;
@@ -1540,10 +1579,6 @@ namespace UE::RealtimeRecorder
 			{
 				SinkErrors.Add(FString::Printf(TEXT("audio encoder failed on %lld chunk(s)"), AudioEncodeErrors));
 			}
-		}
-		if (bEncodeThreadJoined && bKeepOutput && !EncoderFlushError.IsEmpty())
-		{
-			SinkErrors.Add(FString::Printf(TEXT("video encoder flush failed: %s"), *EncoderFlushError));
 		}
 		TArray<TSharedRef<FRecordedFile>> CreatedFiles;
 		for (const TSharedRef<ISink, ESPMode::ThreadSafe>& Sink : Sinks)
@@ -1591,6 +1626,15 @@ namespace UE::RealtimeRecorder
 						FrameRecords.Last().Duration = LastFrameDuration;
 					}
 					DurationSeconds = static_cast<double>(LastPresentationTime + LastFrameDuration) / MediaTimescale;
+					// Take the latest driver error under the same lock that publishes the terminal result.
+					if (bKeepOutput && !EncoderFlushError.IsEmpty())
+					{
+						SinkErrors.Add(FString::Printf(TEXT("video encoder flush failed: %s"), *EncoderFlushError));
+					}
+					else if (bKeepOutput && bFlushInterrupted)
+					{
+						SinkErrors.Add(TEXT("video encoder flush timed out before sink closure; output may be incomplete"));
+					}
 					State = !SinkErrors.IsEmpty() ? ERecordingState::Failed : bKeepOutput ? ERecordingState::Finalized : ERecordingState::Discarded;
 					Error = FString::Join(SinkErrors, TEXT("; "));
 					Result = SnapshotResultLocked();
