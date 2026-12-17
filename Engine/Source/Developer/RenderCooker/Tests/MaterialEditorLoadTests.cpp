@@ -3,8 +3,9 @@
 
 // The editor steps of a material's load, which MaterialBuild runs in the cooker process without Engine: a saved material
 // loading back through each step and its engine host fixups in order, the move of legacy data into the editor-only data,
-// the cleanup and fixups before and after the material proxy update, the fixups that old archive versions record, and the
-// build of the cached expression data. Also the sampler type fixup of a material function from an old archive.
+// the cleanup and fixups before and after the material proxy update, the conversions of removed inputs, domain and decal
+// blend modes, the fixups that old archive versions record, and the build of the cached expression data. Also the sampler
+// type fixup of a material function from an old archive.
 //
 // Not run here:
 // - The refraction conversion, the relaxed runtime virtual texture checks and the half precision revert: they read the
@@ -22,12 +23,22 @@
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialBuildLoadFixups.h"
 #include "Materials/MaterialEditorBuildData.h"
+#include "Materials/MaterialEditorEvents.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialFunctionInterfaceEditorEvents.h"
@@ -113,11 +124,6 @@ public:
 	{
 		Steps.Add(TEXT("ReorderMaterialAttributeInputs"));
 		Inner.ReorderMaterialAttributeInputs(Material);
-	}
-	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) override
-	{
-		Steps.Add(bNeedsDecalFix ? TEXT("ApplyLegacyPostLoadFixups(Decal)") : TEXT("ApplyLegacyPostLoadFixups"));
-		Inner.ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
 	}
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
 	{
@@ -226,9 +232,9 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		UMaterial* Loaded = Fixture.SaveAndReload<UMaterial>(*Package, TEXT("M_EditorLoad"));
 		REQUIRE(Loaded);
 
-		// Before the proxy update: the attribute inputs, then the legacy fixups; after it, the cached expression data build,
-		// then the fixups that need it. An archive of this engine calls for none of the version fixups.
-		TArray<FString> ExpectedSteps = { TEXT("ReorderMaterialAttributeInputs"), TEXT("ApplyLegacyPostLoadFixups") };
+		// Before the proxy update: the attribute inputs; after it, the cached expression data build, then the fixups that
+		// need it. An archive of this engine calls for none of the version fixups.
+		TArray<FString> ExpectedSteps = { TEXT("ReorderMaterialAttributeInputs") };
 		ExpectedSteps.Append(SubstrateStep);
 		ExpectedSteps.Add(TEXT("ApplyPostPropagateFixups"));
 		CHECK(Host.Steps == ExpectedSteps);
@@ -361,7 +367,7 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		Events.PostLoadEditorPrePropagate();
 		CHECK(Material->StateId == StateId);
 		CHECK(!Material->GetPartial<FMaterialBuildData>().bCanMaskedBeAssumedOpaqueWasSet);
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(Host.Steps.IsEmpty());
 
 		// In the editor, dropping expressions converts the state with a fixed guid, the same in every session.
 		const FGuid RemovedNullExpressionsGuid(0x7E03AE12, 0x94C64B51, 0xB3F29DA7, 0x5C18D064);
@@ -392,35 +398,56 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		// The first UE5 main stream version predates the decal blend mode removal and the SM6 feature level node fix. A
 		// material of another domain needs no decal fix.
 		const FGuid StateId = Material->StateId;
+		Material->DecalBlendMode = DBM_Stain;
+		Material->BlendMode = BLEND_Opaque;
 		SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION, true);
 		Host.Steps.Reset();
 		Events.PostLoadEditorPrePropagate();
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(Host.Steps.IsEmpty());
+		CHECK(Material->BlendMode == BLEND_Opaque);
+		CHECK(Material->StateId == StateId);
+
+		// A stain decal becomes a modulate one. Its unconnected inputs get the values decals of that mode used: 0 for base
+		// color and metallic, 0.5 for roughness and specular. The state is converted with the decal conversion's guid.
 		Material->MaterialDomain = MD_DeferredDecal;
 		SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION, true);
-		Host.Steps.Reset();
 		Events.PostLoadEditorPrePropagate();
+		CHECK(Material->BlendMode == BLEND_Modulate);
+		const UMaterialExpressionConstant* Zero = Cast<UMaterialExpressionConstant>(EditorOnly->BaseColor.Expression);
+		const UMaterialExpressionConstant* Half = Cast<UMaterialExpressionConstant>(EditorOnly->Roughness.Expression);
+		REQUIRE(Zero);
+		REQUIRE(Half);
+		CHECK(Zero->R == 0.0f);
+		CHECK(EditorOnly->Metallic.Expression == Zero);
+		CHECK(Half->R == 0.5f);
+		CHECK(EditorOnly->Specular.Expression == Half);
+		const FGuid DecalStateId = Mutated(StateId, FGuid(TEXT("352069F8-1B8C-406A-9B88-6946BCDF2C10")));
+		CHECK(Material->StateId == DecalStateId);
+
+		// The decal fix is recorded for one load only.
+		Material->BlendMode = BLEND_Opaque;
 		Events.PostLoadEditorPrePropagate();
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups(Decal)"), TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(Material->BlendMode == BLEND_Opaque);
+		CHECK(Material->StateId == DecalStateId);
 
 		// A node fix that changes nothing keeps the state; one that changes nodes converts it.
 		Host.Steps.Reset();
 		Events.PostLoadEditorPostCollections();
 		CHECK(Host.Steps == TArray<FString>{ TEXT("FixFeatureLevelNodesForSM6") });
-		CHECK(Material->StateId == StateId);
+		CHECK(Material->StateId == DecalStateId);
 		Material->MaterialDomain = MD_Surface;
 		SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION, true);
 		Host.bFixedFeatureLevelNodes = true;
 		Events.PostLoadEditorPostCollections();
 		Events.PostLoadEditorPostCollections();
-		CHECK(Material->StateId == Mutated(StateId, FGuid(TEXT("FC75DED7-2FB3-463B-B56C-8295871A340C"))));
+		CHECK(Material->StateId == Mutated(DecalStateId, FGuid(TEXT("FC75DED7-2FB3-463B-B56C-8295871A340C"))));
 
 		// An archive of the current versions records neither.
 		SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION);
 		Host.Steps.Reset();
 		Events.PostLoadEditorPrePropagate();
 		Events.PostLoadEditorPostCollections();
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(Host.Steps.IsEmpty());
 	}
 
 	SECTION("An archive from before the linear color sampler types fixes the sampler types of texture samples, once")
@@ -456,7 +483,7 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		SerializeEditorFrom(Events, VER_UE4_ADD_LINEAR_COLOR_SAMPLER - 1);
 		Host.Steps.Reset();
 		Events.PostLoadEditorPrePropagate();
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(Host.Steps.IsEmpty());
 		CHECK(NormalSample->SamplerType == SAMPLERTYPE_Normal);
 		CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Grayscale);
 		CHECK(EmptySample->SamplerType == SAMPLERTYPE_External);
@@ -466,6 +493,280 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		Events.PostLoadEditorPrePropagate();
 		CHECK(NormalSample->SamplerType == SAMPLERTYPE_Color);
 		CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Color);
+	}
+
+	SECTION("Before the proxy update, diffuse and specular inputs become base color, metallic and specular through ConvertFromDiffSpec")
+	{
+		// The function at the path the conversion loads, with its two inputs and three outputs. Made here, the load finds it in
+		// memory, so the test needs no content. This test process mounts no /Engine content and nothing else in it loads this
+		// path, so the stub, which the conversion roots for the rest of the process, stands in for no real asset.
+		UPackage* FunctionPackage = CreatePackage(TEXT("/Engine/Functions/Engine_MaterialFunctions01/Shading/ConvertFromDiffSpec"));
+		UMaterialFunction* ConvertFromDiffSpec = FindObject<UMaterialFunction>(FunctionPackage, TEXT("ConvertFromDiffSpec"));
+		if (!ConvertFromDiffSpec)
+		{
+			ConvertFromDiffSpec = NewObject<UMaterialFunction>(FunctionPackage, TEXT("ConvertFromDiffSpec"), RF_Public | RF_Standalone);
+			TArray<TObjectPtr<UMaterialExpression>>& FunctionExpressions = ConvertFromDiffSpec->GetEditorOnlyData()->ExpressionCollection.Expressions;
+			int32 SortPriority = 0;
+			for (const TCHAR* InputName : { TEXT("DiffuseColor"), TEXT("SpecularColor") })
+			{
+				UMaterialExpressionFunctionInput* Input = NewObject<UMaterialExpressionFunctionInput>(ConvertFromDiffSpec);
+				Input->InputName = InputName;
+				Input->SortPriority = SortPriority++;
+				Input->Id = FGuid::NewGuid();
+				FunctionExpressions.Add(Input);
+			}
+			SortPriority = 0;
+			for (const TCHAR* OutputName : { TEXT("BaseColor"), TEXT("Metallic"), TEXT("Specular") })
+			{
+				UMaterialExpressionFunctionOutput* Output = NewObject<UMaterialExpressionFunctionOutput>(ConvertFromDiffSpec);
+				Output->OutputName = OutputName;
+				Output->SortPriority = SortPriority++;
+				Output->Id = FGuid::NewGuid();
+				FunctionExpressions.Add(Output);
+			}
+		}
+
+		FMaterialLegacyBuildData& LegacyData = Material->GetPartial<FMaterialLegacyBuildData>();
+		UMaterialExpressionScalarParameter* Diffuse = NewScalarParameter(*Material, TEXT("Diffuse"), 0.25f);
+		UMaterialExpressionScalarParameter* Specular = NewScalarParameter(*Material, TEXT("Specular"), 0.75f);
+		EditorOnly->ExpressionCollection.Expressions = { Diffuse, Specular };
+		LegacyData.DiffuseColor_DEPRECATED.Connect(0, Diffuse);
+		LegacyData.SpecularColor_DEPRECATED.Connect(0, Specular);
+
+		// An unlit material has no lit inputs to convert to.
+		Material->SetShadingModel(MSM_Unlit);
+		Events.PostLoadEditorPrePropagate();
+		CHECK(!EditorOnly->BaseColor.IsConnected());
+		CHECK(EditorOnly->ExpressionCollection.Expressions.Num() == 2);
+
+		// A lit material that already uses base color keeps its inputs.
+		Material->SetShadingModel(MSM_DefaultLit);
+		EditorOnly->Metallic.Connect(0, Specular);
+		Events.PostLoadEditorPrePropagate();
+		CHECK(!EditorOnly->BaseColor.IsConnected());
+		CHECK(EditorOnly->Metallic.Expression == Specular);
+		CHECK(EditorOnly->ExpressionCollection.Expressions.Num() == 2);
+
+		// One with only the diffuse and specular inputs gets a call to the function between them and its lit inputs.
+		EditorOnly->Metallic.Expression = nullptr;
+		Events.PostLoadEditorPrePropagate();
+		const UMaterialExpressionMaterialFunctionCall* Call = Cast<UMaterialExpressionMaterialFunctionCall>(EditorOnly->BaseColor.Expression);
+		REQUIRE(Call);
+		CHECK(Call->MaterialFunction == ConvertFromDiffSpec);
+		CHECK(EditorOnly->ExpressionCollection.Expressions.Contains(Call));
+		CHECK(EditorOnly->BaseColor.OutputIndex == 0);
+		CHECK(EditorOnly->Metallic.Expression == Call);
+		CHECK(EditorOnly->Metallic.OutputIndex == 1);
+		CHECK(EditorOnly->Specular.Expression == Call);
+		CHECK(EditorOnly->Specular.OutputIndex == 2);
+		REQUIRE(Call->FunctionInputs.Num() == 2);
+		CHECK(Call->FunctionInputs[0].Input.Expression == Diffuse);
+		CHECK(Call->FunctionInputs[1].Input.Expression == Specular);
+	}
+
+	SECTION("Before the proxy update, a material of the removed runtime virtual texture domain becomes a surface material with a runtime virtual texture output")
+	{
+		UMaterialExpressionScalarParameter* Color = NewScalarParameter(*Material, TEXT("Color"), 0.5f);
+		UMaterialExpressionScalarParameter* Normal = NewScalarParameter(*Material, TEXT("Normal"), 1.0f);
+		UMaterialExpressionScalarParameter* Opacity = NewScalarParameter(*Material, TEXT("Opacity"), 0.25f);
+		EditorOnly->ExpressionCollection.Expressions = { Color, Normal, Opacity };
+		EditorOnly->BaseColor.Connect(0, Color);
+		EditorOnly->Normal.Connect(0, Normal);
+		EditorOnly->Opacity.Connect(0, Opacity);
+		Material->MaterialDomain = MD_RuntimeVirtualTexture;
+		Material->BlendMode = BLEND_Translucent;
+		Material->bTangentSpaceNormal = false;
+		Material->bCanMaskedBeAssumedOpaque = true;
+		const FGuid StateId = Material->StateId;
+
+		Events.PostLoadEditorPrePropagate();
+
+		CHECK(Material->MaterialDomain == MD_Surface);
+		const UMaterialExpressionRuntimeVirtualTextureOutput* Output = nullptr;
+		for (UMaterialExpression* Expression : EditorOnly->ExpressionCollection.Expressions)
+		{
+			if (const UMaterialExpressionRuntimeVirtualTextureOutput* AsOutput = Cast<UMaterialExpressionRuntimeVirtualTextureOutput>(Expression))
+			{
+				CHECK(!Output);
+				Output = AsOutput;
+			}
+		}
+		REQUIRE(Output);
+		CHECK(Output->GetInput(0)->Expression == Color);
+
+		// A world space normal goes through the tangent to world transform the material output applied.
+		const UMaterialExpressionTransform* Transform = Cast<UMaterialExpressionTransform>(Output->GetInput(3)->Expression);
+		REQUIRE(Transform);
+		CHECK(Transform->Input.Expression == Normal);
+		CHECK(Transform->TransformSourceType == TRANSFORMSOURCE_Tangent);
+		CHECK(Transform->TransformType == TRANSFORM_World);
+
+		// The translucent material becomes masked by its opacity, so it can't be assumed opaque.
+		CHECK(Output->GetInput(5)->Expression == Opacity);
+		CHECK(EditorOnly->OpacityMask.Expression == Opacity);
+		CHECK(!EditorOnly->Opacity.Expression);
+		CHECK(Material->BlendMode == BLEND_Masked);
+		CHECK(!Material->bCanMaskedBeAssumedOpaque);
+		CHECK(!Material->GetPartial<FMaterialBuildData>().bCanMaskedBeAssumedOpaqueWasSet);
+		const FGuid ConvertedStateId = Mutated(StateId, FGuid(TEXT("BABD7074-001F-4FC2-BDE5-3A0C436F4414")));
+		CHECK(Material->StateId == ConvertedStateId);
+
+		// The converted material is a surface material: a second load converts nothing.
+		const int32 NumExpressions = EditorOnly->ExpressionCollection.Expressions.Num();
+		Events.PostLoadEditorPrePropagate();
+		CHECK(EditorOnly->ExpressionCollection.Expressions.Num() == NumExpressions);
+		CHECK(Material->StateId == ConvertedStateId);
+
+		// A tangent space normal goes to the output as it is, and an opaque material keeps its blend mode and opacity.
+		EditorOnly->ExpressionCollection.Expressions = { Color, Normal, Opacity };
+		EditorOnly->OpacityMask.Expression = nullptr;
+		EditorOnly->Opacity.Connect(0, Opacity);
+		Material->MaterialDomain = MD_RuntimeVirtualTexture;
+		Material->BlendMode = BLEND_Opaque;
+		Material->bTangentSpaceNormal = true;
+		Material->bCanMaskedBeAssumedOpaque = true;
+		Events.PostLoadEditorPrePropagate();
+		CHECK(Material->MaterialDomain == MD_Surface);
+		REQUIRE(EditorOnly->ExpressionCollection.Expressions.Num() == 4);
+		const UMaterialExpressionRuntimeVirtualTextureOutput* TangentOutput = Cast<UMaterialExpressionRuntimeVirtualTextureOutput>(EditorOnly->ExpressionCollection.Expressions[3]);
+		REQUIRE(TangentOutput);
+		CHECK(TangentOutput->GetInput(3)->Expression == Normal);
+		CHECK(TangentOutput->GetInput(5)->Expression == Opacity);
+		CHECK(EditorOnly->Opacity.Expression == Opacity);
+		CHECK(!EditorOnly->OpacityMask.IsConnected());
+		CHECK(Material->BlendMode == BLEND_Opaque);
+		CHECK(Material->bCanMaskedBeAssumedOpaque);
+		CHECK(Material->StateId == Mutated(ConvertedStateId, FGuid(TEXT("BABD7074-001F-4FC2-BDE5-3A0C436F4414"))));
+
+		// A material that uses material attributes only changes domain.
+		EditorOnly->ExpressionCollection.Expressions = { Color, Normal, Opacity };
+		Material->MaterialDomain = MD_RuntimeVirtualTexture;
+		Material->bUseMaterialAttributes = true;
+		Events.PostLoadEditorPrePropagate();
+		CHECK(Material->MaterialDomain == MD_Surface);
+		CHECK(EditorOnly->ExpressionCollection.Expressions.Num() == 3);
+	}
+
+	SECTION("An old archive maps each removed decal blend mode onto a blend mode and the inputs that mode read")
+	{
+		// Every input connected, so only the disconnects of each mode show; no defaults are added for connected inputs.
+		struct FDecalCase
+		{
+			EDecalBlendMode DecalBlendMode;
+			EBlendMode BlendMode;
+			bool bBaseColor;
+			bool bNormal;
+			bool bRoughnessSpecularMetallic;
+		};
+		const FDecalCase Cases[] =
+		{
+			{ DBM_Translucent, BLEND_Translucent, true, true, true },
+			{ DBM_Stain, BLEND_Modulate, true, true, true },
+			{ DBM_AlphaComposite, BLEND_AlphaComposite, true, false, true },
+			{ DBM_DBuffer_ColorNormalRoughness, BLEND_Translucent, true, true, true },
+			{ DBM_DBuffer_Color, BLEND_Translucent, true, false, false },
+			{ DBM_DBuffer_ColorNormal, BLEND_Translucent, true, true, false },
+			{ DBM_DBuffer_ColorRoughness, BLEND_Translucent, true, false, true },
+			{ DBM_DBuffer_Normal, BLEND_Translucent, false, true, false },
+			{ DBM_DBuffer_NormalRoughness, BLEND_Translucent, false, true, true },
+			{ DBM_DBuffer_Roughness, BLEND_Translucent, false, false, true },
+		};
+		UMaterialExpressionScalarParameter* Input = NewScalarParameter(*Material, TEXT("Input"), 1.0f);
+		Material->MaterialDomain = MD_DeferredDecal;
+		for (const FDecalCase& Case : Cases)
+		{
+			INFO("Decal blend mode " << int32(Case.DecalBlendMode));
+			EditorOnly->ExpressionCollection.Expressions = { Input };
+			for (FExpressionInput* LitInput : { (FExpressionInput*)&EditorOnly->BaseColor, (FExpressionInput*)&EditorOnly->Normal,
+				(FExpressionInput*)&EditorOnly->Roughness, (FExpressionInput*)&EditorOnly->Specular, (FExpressionInput*)&EditorOnly->Metallic })
+			{
+				LitInput->Connect(0, Input);
+			}
+			Material->DecalBlendMode = Case.DecalBlendMode;
+			Material->BlendMode = BLEND_Opaque;
+			SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION, true);
+			Events.PostLoadEditorPrePropagate();
+			CHECK(Material->BlendMode == Case.BlendMode);
+			CHECK((EditorOnly->BaseColor.Expression == Input) == Case.bBaseColor);
+			CHECK((EditorOnly->Normal.Expression == Input) == Case.bNormal);
+			CHECK((EditorOnly->Roughness.Expression == Input) == Case.bRoughnessSpecularMetallic);
+			CHECK((EditorOnly->Specular.Expression == Input) == Case.bRoughnessSpecularMetallic);
+			CHECK((EditorOnly->Metallic.Expression == Input) == Case.bRoughnessSpecularMetallic);
+			CHECK(EditorOnly->ExpressionCollection.Expressions.Num() == 1);
+		}
+	}
+
+	SECTION("After the proxy update, a volume material saved before the cloud usage flag is used with volumetric clouds if it has cloud expressions")
+	{
+		const int32 OldVersion = FUE5MainStreamObjectVersion::MaterialHasIsUsedWithVolumetricCloudFlag - 1;
+		const FGuid CloudConversionGuid(TEXT("6F6336BF-D377-4FA5-9887-A7457BE6DE92"));
+		FMaterialEditorEvents& EditorEvents = Material->GetPartial<FMaterialEditorEvents>();
+		const auto UpdateFromMaterialAndFunctions = [Material, &EditorEvents](int32 UE5MainVer)
+		{
+			EditorEvents.UpdateUsedWithVolumetricCloud(UE5MainVer, [Material](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+			{
+				UE::MaterialBuild::ForEachExpressionInMaterialAndFunctionCalls(*Material, Predicate);
+			});
+		};
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		const auto UsedWithVolumetricCloud = [Material]() { return bool(Material->bUsedWithVolumetricCloud); };
+		const auto SetUsedWithVolumetricCloud = [Material](bool bUsed) { Material->bUsedWithVolumetricCloud = bUsed; };
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		// A cloud expression in a surface material changes nothing.
+		UMaterialExpressionVolumetricAdvancedMaterialOutput* AdvancedOutput = NewObject<UMaterialExpressionVolumetricAdvancedMaterialOutput>(Material);
+		EditorOnly->ExpressionCollection.Expressions = { AdvancedOutput };
+		const FGuid StateId = Material->StateId;
+		UpdateFromMaterialAndFunctions(OldVersion);
+		CHECK(!UsedWithVolumetricCloud());
+		CHECK(Material->StateId == StateId);
+
+		// A volume material with the advanced output gets the flag, and its state is converted with the cloud conversion's guid.
+		Material->MaterialDomain = MD_Volume;
+		UpdateFromMaterialAndFunctions(OldVersion);
+		CHECK(UsedWithVolumetricCloud());
+		const FGuid CloudStateId = Mutated(StateId, CloudConversionGuid);
+		CHECK(Material->StateId == CloudStateId);
+
+		// A material saved with the flag keeps it as saved. So does one made in memory, whose version the engine host reads
+		// as the current one.
+		SetUsedWithVolumetricCloud(false);
+		UpdateFromMaterialAndFunctions(FUE5MainStreamObjectVersion::MaterialHasIsUsedWithVolumetricCloudFlag);
+		Host.Steps.Reset();
+		UE::MaterialBuild::GetEngineHost().ApplyPostPropagateFixups(*Material);
+		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyPostPropagateFixups") });
+		CHECK(!UsedWithVolumetricCloud());
+		CHECK(Material->StateId == CloudStateId);
+
+		// The advanced input counts too.
+		EditorOnly->ExpressionCollection.Expressions = { NewObject<UMaterialExpressionVolumetricAdvancedMaterialInput>(Material) };
+		UpdateFromMaterialAndFunctions(OldVersion);
+		CHECK(UsedWithVolumetricCloud());
+
+		// So does a cloud sample attribute in a function the material calls.
+		UMaterialFunction* CloudFunction = NewObject<UMaterialFunction>(Package, TEXT("MF_Cloud"));
+		CloudFunction->GetEditorOnlyData()->ExpressionCollection.Expressions = { NewObject<UMaterialExpressionCloudSampleAttribute>(CloudFunction) };
+		UMaterialExpressionMaterialFunctionCall* CloudCall = NewObject<UMaterialExpressionMaterialFunctionCall>(Material);
+		CloudCall->MaterialFunction = CloudFunction;
+		SetUsedWithVolumetricCloud(false);
+		EditorOnly->ExpressionCollection.Expressions = { CloudCall };
+		UpdateFromMaterialAndFunctions(OldVersion);
+		CHECK(UsedWithVolumetricCloud());
+
+		// A volume material without cloud expressions loses the flag, and its state stays.
+		const FGuid StateBeforeClear = Material->StateId;
+		EditorOnly->ExpressionCollection.Expressions = { NewScalarParameter(*Material, TEXT("Density"), 1.0f) };
+		UpdateFromMaterialAndFunctions(OldVersion);
+		CHECK(!UsedWithVolumetricCloud());
+		CHECK(Material->StateId == StateBeforeClear);
+
+		// The walk decides: one that also visits expressions outside the material, as Engine's does for layers, finds those.
+		UMaterialExpressionCloudSampleAttribute* LayerExpression = NewObject<UMaterialExpressionCloudSampleAttribute>(Material);
+		EditorEvents.UpdateUsedWithVolumetricCloud(OldVersion, [LayerExpression](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+		{
+			Predicate(LayerExpression);
+		});
+		CHECK(UsedWithVolumetricCloud());
 	}
 
 	SECTION("An old archive flips the editor positions of expressions and comments")

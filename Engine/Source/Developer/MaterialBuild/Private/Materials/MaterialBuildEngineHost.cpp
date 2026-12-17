@@ -5,8 +5,10 @@
 
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildLoadFixups.h"
+#include "Materials/MaterialEditorEvents.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialUpdateScope.h"
+#include "UObject/UE5MainStreamObjectVersion.h"
 
 #if WITH_EDITOR
 #include "Engine/Texture2D.h"
@@ -105,8 +107,16 @@ public:
 	}
 
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override { UE::MaterialBuild::ReorderMaterialAttributeInputs(Material); }
-	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override {}
-	virtual void ApplyPostPropagateFixups(UMaterial&) override {}
+	// Without Engine there is no Substrate conversion, and the cloud expressions are found in the material and the functions
+	// it calls; layers need Engine.
+	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
+	{
+		Material.GetPartial<FMaterialEditorEvents>().UpdateUsedWithVolumetricCloud(Material.GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID),
+			[&Material](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+			{
+				UE::MaterialBuild::ForEachExpressionInMaterialAndFunctionCalls(Material, Predicate);
+			});
+	}
 	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override { return UE::MaterialBuild::FixFeatureLevelNodesForSM6(Expressions); }
 
 	// Without Engine, refraction comes from the refraction input or from Make Material Attributes nodes in the material and the

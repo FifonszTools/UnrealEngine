@@ -5,8 +5,11 @@
 
 #include "Materials/Material.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
+#include "Templates/Function.h"
 
 #include "MaterialEditorEvents.generated.h"
+
+#define UE_API MATERIALBUILD_API
 
 #if WITH_EDITOR
 /**
@@ -31,5 +34,24 @@ struct FMaterialEditorEvents : public FMaterialInterfaceEditorEvents
 	virtual void AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const override;
 	virtual uint64 GetForceRecompileTextureIdsHash() const override;
 	virtual void RemoveForcedDynamicStaticSwitches(FStaticParameterSet& InOutParameters, EShaderPlatform ShaderPlatform) const override;
+
+	/**
+	 * Sets bUsedWithVolumetricCloud on a volume material saved before UE5MainVer had the flag, from the cloud expressions that
+	 * ForEachExpression visits, and mutates the DDC key when the flag is set. Both engine hosts call it from their
+	 * post-propagate fixups with their own expression walk.
+	 */
+	UE_API void UpdateUsedWithVolumetricCloud(int32 UE5MainVer, TFunctionRef<void(TFunctionRef<bool(UMaterialExpression*)>)> ForEachExpression);
+
+private:
+	/** Rewires a material saved with diffuse and specular color inputs to base color, metallic and specular through the ConvertFromDiffSpec function. */
+	void BackwardsCompatibilityInputConversion();
+
+	/** Turns the removed runtime virtual texture domain into a surface material with a runtime virtual texture output. */
+	void BackwardsCompatibilityVirtualTextureOutputConversion();
+
+	/** Maps the removed decal blend modes onto a blend mode and the inputs it reads. Only for decals saved before RemoveDecalBlendMode. */
+	void BackwardsCompatibilityDecalConversion();
 };
 #endif // WITH_EDITOR
+
+#undef UE_API

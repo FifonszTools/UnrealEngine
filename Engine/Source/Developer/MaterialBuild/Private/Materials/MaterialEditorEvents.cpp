@@ -11,10 +11,18 @@
 #include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCloudLayer.h"
+#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
 #include "Materials/MaterialExpressionTextureBase.h"
+#include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
+#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "MaterialShared.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "RenderingThread.h"
@@ -41,6 +49,9 @@ static FUObjectAnnotationSparseBool GMaterialsThatNeedCoordinateCheck;
 static FUObjectAnnotationSparseBool GMaterialsThatNeedCommentFix;
 static FUObjectAnnotationSparseBool GMaterialsThatNeedDecalFix;
 static FUObjectAnnotationSparseBool GMaterialsThatNeedFeatureLevelSM6Fix;
+
+// The function that converts diffuse and specular color inputs, loaded and rooted by the first material that needs it.
+static UMaterialFunction* GConvertFromDiffSpecMaterialFunction = nullptr;
 
 namespace UE::MaterialBuild::Private
 {
@@ -286,6 +297,244 @@ void FMaterialEditorEvents::PostLoadEditorOnlyExpressions()
 	}
 }
 
+void FMaterialEditorEvents::BackwardsCompatibilityInputConversion()
+{
+	UMaterial& Material = GetOwner();
+	if( Material.ShadingModel != MSM_Unlit )
+	{
+		FMaterialLegacyBuildData& LegacyData = Material.GetPartial<FMaterialLegacyBuildData>();
+		UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
+		bool bIsDS = LegacyData.DiffuseColor_DEPRECATED.IsConnected() || LegacyData.SpecularColor_DEPRECATED.IsConnected();
+		bool bIsBMS = EditorOnly->BaseColor.IsConnected() || EditorOnly->Metallic.IsConnected() || EditorOnly->Specular.IsConnected();
+
+		if( bIsDS && !bIsBMS )
+		{
+			if (!GConvertFromDiffSpecMaterialFunction)
+			{
+				GConvertFromDiffSpecMaterialFunction = LoadObject< UMaterialFunction >(nullptr, TEXT("/Engine/Functions/Engine_MaterialFunctions01/Shading/ConvertFromDiffSpec.ConvertFromDiffSpec"), nullptr, LOAD_None, nullptr);
+				checkf(GConvertFromDiffSpecMaterialFunction, TEXT("Cannot load ConvertFromDiffSpec"));
+				GConvertFromDiffSpecMaterialFunction->AddToRoot();
+				check(!GConvertFromDiffSpecMaterialFunction->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad));
+			}
+
+			check( GConvertFromDiffSpecMaterialFunction );
+
+			UMaterialExpressionMaterialFunctionCall* FunctionExpression = NewObject<UMaterialExpressionMaterialFunctionCall>(&Material);
+			EditorOnly->ExpressionCollection.Expressions.Add( FunctionExpression );
+
+			FunctionExpression->MaterialExpressionEditorX += 200;
+
+			FunctionExpression->MaterialFunction = GConvertFromDiffSpecMaterialFunction;
+			FunctionExpression->UpdateFromFunctionResource();
+
+			if( LegacyData.DiffuseColor_DEPRECATED.IsConnected() )
+			{
+				FunctionExpression->GetInput(0)->Connect( LegacyData.DiffuseColor_DEPRECATED.OutputIndex, LegacyData.DiffuseColor_DEPRECATED.Expression );
+			}
+
+			if( LegacyData.SpecularColor_DEPRECATED.IsConnected() )
+			{
+				FunctionExpression->GetInput(1)->Connect( LegacyData.SpecularColor_DEPRECATED.OutputIndex, LegacyData.SpecularColor_DEPRECATED.Expression );
+			}
+
+			EditorOnly->BaseColor.Connect( 0, FunctionExpression );
+			EditorOnly->Metallic.Connect( 1, FunctionExpression );
+			EditorOnly->Specular.Connect( 2, FunctionExpression );
+		}
+	}
+}
+
+void FMaterialEditorEvents::BackwardsCompatibilityVirtualTextureOutputConversion()
+{
+	UMaterial& Material = GetOwner();
+
+	// Remove MD_RuntimeVirtualTexture support and replace with an explicit UMaterialExpressionRuntimeVirtualTextureOutput.
+	if (Material.MaterialDomain == MD_RuntimeVirtualTexture)
+	{
+		// Change this guid if you change the conversion code below
+		static constexpr FGuid BackwardsCompatibilityVirtualTextureOutputConversionGuid(TEXT("BABD7074-001F-4FC2-BDE5-3A0C436F4414"));
+
+		UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
+
+		Material.MaterialDomain = MD_Surface;
+
+		if (!Material.bUseMaterialAttributes)
+		{
+			const FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+			// Create a new UMaterialExpressionRuntimeVirtualTextureOutput node and route the old material attribute output to it.
+			UMaterialExpressionRuntimeVirtualTextureOutput* OutputExpression = NewObject<UMaterialExpressionRuntimeVirtualTextureOutput>(&Material);
+			EditorOnly->ExpressionCollection.Expressions.Add(OutputExpression);
+
+			OutputExpression->MaterialExpressionEditorX = BuildData.EditorX;
+			OutputExpression->MaterialExpressionEditorY = BuildData.EditorY - 300;
+
+			if (EditorOnly->BaseColor.IsConnected())
+			{
+				OutputExpression->GetInput(0)->Connect(EditorOnly->BaseColor.OutputIndex, EditorOnly->BaseColor.Expression);
+			}
+			if (EditorOnly->Specular.IsConnected())
+			{
+				OutputExpression->GetInput(1)->Connect(EditorOnly->Specular.OutputIndex, EditorOnly->Specular.Expression);
+			}
+			if (EditorOnly->Roughness.IsConnected())
+			{
+				OutputExpression->GetInput(2)->Connect(EditorOnly->Roughness.OutputIndex, EditorOnly->Roughness.Expression);
+			}
+			if (EditorOnly->Normal.IsConnected())
+			{
+				if (Material.bTangentSpaceNormal)
+				{
+					OutputExpression->GetInput(3)->Connect(EditorOnly->Normal.OutputIndex, EditorOnly->Normal.Expression);
+				}
+				else
+				{
+					// Apply the tangent space to world transform that would be applied in the material output.
+					UMaterialExpressionTransform* TransformExpression = NewObject<UMaterialExpressionTransform>(&Material);
+					EditorOnly->ExpressionCollection.Expressions.Add(TransformExpression);
+
+					TransformExpression->MaterialExpressionEditorX = BuildData.EditorX - 300;
+					TransformExpression->MaterialExpressionEditorY = BuildData.EditorY - 300;
+					TransformExpression->TransformSourceType = TRANSFORMSOURCE_Tangent;
+					TransformExpression->TransformType = TRANSFORM_World;
+					TransformExpression->Input.Connect(EditorOnly->Normal.OutputIndex, EditorOnly->Normal.Expression);
+
+					OutputExpression->GetInput(3)->Connect(0, TransformExpression);
+				}
+			}
+			if (EditorOnly->Opacity.IsConnected())
+			{
+				OutputExpression->GetInput(5)->Connect(EditorOnly->Opacity.OutputIndex, EditorOnly->Opacity.Expression);
+			}
+
+			if (!IsOpaqueBlendMode(Material.BlendMode))
+			{
+				// Full alpha blend modes were mostly/always used with MD_RuntimeVirtualTexture to allow pin connections.
+				// But we will assume the intention for any associated MD_Surface output is opaque or alpha mask and force convert here.
+				if (EditorOnly->Opacity.IsConnected())
+				{
+					EditorOnly->OpacityMask.Connect(EditorOnly->Opacity.OutputIndex, EditorOnly->Opacity.Expression);
+					EditorOnly->Opacity.Expression = nullptr;
+				}
+				Material.BlendMode = EditorOnly->OpacityMask.IsConnected() ? BLEND_Masked : BLEND_Opaque;
+				Material.bCanMaskedBeAssumedOpaque = !EditorOnly->OpacityMask.Expression && !(EditorOnly->OpacityMask.UseConstant && EditorOnly->OpacityMask.Constant < 0.999f);
+			}
+		}
+
+		// Recompile after changes with a guid representing the conversion applied here.
+		Material.ReleaseResourcesAndMutateDDCKey(BackwardsCompatibilityVirtualTextureOutputConversionGuid);
+	}
+}
+
+void FMaterialEditorEvents::BackwardsCompatibilityDecalConversion()
+{
+	UMaterial& Material = GetOwner();
+
+	// Change this guid if you change the conversion code below
+	static constexpr FGuid BackwardsCompatibilityDecalConversionGuid(TEXT("352069F8-1B8C-406A-9B88-6946BCDF2C10"));
+
+	UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
+
+	// Move stain and alpha composite setting into material blend mode.
+	if (Material.DecalBlendMode == DBM_AlphaComposite)
+	{
+		Material.BlendMode = BLEND_AlphaComposite;
+	}
+	else if (Material.DecalBlendMode == DBM_Stain)
+	{
+		Material.BlendMode = BLEND_Modulate;
+	}
+	else
+	{
+		Material.BlendMode = BLEND_Translucent;
+	}
+
+	// Disconnect outputs according to old DBuffer blend mode.
+	if (Material.DecalBlendMode == DBM_DBuffer_Normal || Material.DecalBlendMode == DBM_DBuffer_Roughness || Material.DecalBlendMode == DBM_DBuffer_NormalRoughness)
+	{
+		EditorOnly->BaseColor.Expression = nullptr;
+	}
+	if (Material.DecalBlendMode == DBM_DBuffer_Color || Material.DecalBlendMode == DBM_DBuffer_Roughness || Material.DecalBlendMode == DBM_DBuffer_ColorRoughness || Material.DecalBlendMode == DBM_AlphaComposite)
+	{
+		EditorOnly->Normal.Expression = nullptr;
+	}
+	if (Material.DecalBlendMode == DBM_DBuffer_Color || Material.DecalBlendMode == DBM_DBuffer_Normal || Material.DecalBlendMode == DBM_DBuffer_ColorNormal)
+	{
+		EditorOnly->Roughness.Expression = EditorOnly->Specular.Expression = EditorOnly->Metallic.Expression = nullptr;
+	}
+
+	// Previously translucent decals used default values in all unconnected attributes (except for normal).
+	// For backwards compatibility we connect those attributes with defaults.
+	if (Material.DecalBlendMode == DBM_Translucent || Material.DecalBlendMode == DBM_AlphaComposite || Material.DecalBlendMode == DBM_Stain)
+	{
+		const FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+		if (!EditorOnly->BaseColor.IsConnected() || !EditorOnly->Metallic.IsConnected())
+		{
+			UMaterialExpressionConstant* Expression = NewObject<UMaterialExpressionConstant>(&Material);
+			EditorOnly->ExpressionCollection.Expressions.Add(Expression);
+
+			Expression->MaterialExpressionEditorX = BuildData.EditorX - 100;
+			Expression->MaterialExpressionEditorY = BuildData.EditorY - 120;
+			Expression->R = 0.f;
+
+			if (!EditorOnly->BaseColor.IsConnected())
+			{
+				EditorOnly->BaseColor.Connect(0, Expression);
+			}
+			if (!EditorOnly->Metallic.IsConnected())
+			{
+				EditorOnly->Metallic.Connect(0, Expression);
+			}
+		}
+
+		if (!EditorOnly->Roughness.IsConnected() || !EditorOnly->Specular.IsConnected())
+		{
+			UMaterialExpressionConstant* Expression = NewObject<UMaterialExpressionConstant>(&Material);
+			EditorOnly->ExpressionCollection.Expressions.Add(Expression);
+
+			Expression->MaterialExpressionEditorX = BuildData.EditorX - 100;
+			Expression->MaterialExpressionEditorY = BuildData.EditorY - 60;
+			Expression->R = .5f;
+
+			if (!EditorOnly->Roughness.IsConnected())
+			{
+				EditorOnly->Roughness.Connect(0, Expression);
+			}
+			if (!EditorOnly->Specular.IsConnected())
+			{
+				EditorOnly->Specular.Connect(0, Expression);
+			}
+		}
+	}
+
+	// Recompile after changes with a guid representing the conversion applied here.
+	Material.ReleaseResourcesAndMutateDDCKey(BackwardsCompatibilityDecalConversionGuid);
+}
+
+void FMaterialEditorEvents::UpdateUsedWithVolumetricCloud(int32 UE5MainVer, TFunctionRef<void(TFunctionRef<bool(UMaterialExpression*)>)> ForEachExpression)
+{
+	UMaterial& Material = GetOwner();
+	if (Material.MaterialDomain == MD_Volume && UE5MainVer < FUE5MainStreamObjectVersion::MaterialHasIsUsedWithVolumetricCloudFlag)
+	{
+		bool bHasCloudExpression = false;
+		ForEachExpression([&bHasCloudExpression](UMaterialExpression* Expression)
+		{
+			bHasCloudExpression = Expression && (Expression->IsA<UMaterialExpressionCloudSampleAttribute>()
+				|| Expression->IsA<UMaterialExpressionVolumetricAdvancedMaterialOutput>()
+				|| Expression->IsA<UMaterialExpressionVolumetricAdvancedMaterialInput>());
+			return !bHasCloudExpression;
+		});
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		Material.bUsedWithVolumetricCloud = bHasCloudExpression;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		if (bHasCloudExpression)
+		{
+			static constexpr FGuid BackwardsCompatibilityUsedWithVolumetricCloudConversionGuid(TEXT("6F6336BF-D377-4FA5-9887-A7457BE6DE92"));
+			Material.ReleaseResourcesAndMutateDDCKey(BackwardsCompatibilityUsedWithVolumetricCloudConversionGuid);
+		}
+	}
+}
+
 void FMaterialEditorEvents::PostLoadEditorPrePropagate()
 {
 	UMaterial& Material = GetOwner();
@@ -318,7 +567,12 @@ void FMaterialEditorEvents::PostLoadEditorPrePropagate()
 	{
 		GMaterialsThatNeedDecalFix.Clear(&Material);
 	}
-	UE::MaterialBuild::GetEngineHost().ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
+	BackwardsCompatibilityInputConversion();
+	BackwardsCompatibilityVirtualTextureOutputConversion();
+	if (bNeedsDecalFix)
+	{
+		BackwardsCompatibilityDecalConversion();
+	}
 	if (GMaterialsThatNeedSamplerFixup.Get(&Material))
 	{
 		GMaterialsThatNeedSamplerFixup.Clear(&Material);

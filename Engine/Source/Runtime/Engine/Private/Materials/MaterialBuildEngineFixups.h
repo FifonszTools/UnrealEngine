@@ -23,18 +23,6 @@ namespace UE::Materials::Private
 struct FMaterialBuildEngineFixups
 {
 #if WITH_EDITOR
-	/** Sets bUsedWithVolumetricCloud on volume materials saved before the flag existed. */
-	static void UpdateUsedWithVolumetricCloud(UMaterial& Material);
-
-	/** Rewires materials authored with diffuse and specular color inputs to base color, metallic and specular. */
-	static void BackwardsCompatibilityInputConversion(UMaterial& Material);
-
-	/** Turns the removed runtime virtual texture domain into a surface material with a runtime virtual texture output. */
-	static void BackwardsCompatibilityVirtualTextureOutputConversion(UMaterial& Material);
-
-	/** Maps the removed decal blend modes onto blend mode and inputs. Only for decals saved before RemoveDecalBlendMode. */
-	static void BackwardsCompatibilityDecalConversion(UMaterial& Material);
-
 	/** Upgrades Substrate slab nodes saved before the subsurface type and glint density changes. */
 	static void ConvertLegacySubstrateSlabs(UMaterial& Material, int32 FortMainVer);
 
@@ -53,8 +41,7 @@ struct FMaterialBuildEngineFixups
 	static bool ShouldForcePlanePreview(UMaterialInterface& MaterialInterface);
 	static bool IsRefractionPinPluggedIn(UMaterial& Material, const UMaterialEditorOnlyData* EditorOnly);
 
-	/** The Engine load steps of IMaterialBuildEngineHost: legacy content fixups, and the post-propagate Substrate and volumetric cloud fixups. */
-	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix);
+	/** The Engine load step of IMaterialBuildEngineHost: the post-propagate Substrate and volumetric cloud fixups. */
 	static void ApplyPostPropagateFixups(UMaterial& Material);
 
 	/** Resolves every parameter override of the instance against the parameters of its base material. Returns whether any changed. */

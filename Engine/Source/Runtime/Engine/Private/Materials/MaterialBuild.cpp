@@ -70,6 +70,7 @@
 #include "MaterialCompiler.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
+#include "Materials/MaterialEditorEvents.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
@@ -1430,17 +1431,6 @@ struct FMaterialBuildAccess
 		return Resource.Material->GetPartial<FMaterialInterfaceBuildData>().CompilePropertyEx(Compiler, AttributeID);
 	}
 
-	// See IMaterialBuildEngineHost::ApplyLegacyPostLoadFixups.
-	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
-	{
-		FMaterialBuildEngineFixups::BackwardsCompatibilityInputConversion(Material);
-		FMaterialBuildEngineFixups::BackwardsCompatibilityVirtualTextureOutputConversion(Material);
-		if (bNeedsDecalFix)
-		{
-			FMaterialBuildEngineFixups::BackwardsCompatibilityDecalConversion(Material);
-		}
-	}
-
 	// See IMaterialBuildEngineHost::ApplyPostPropagateFixups.
 	static void ApplyPostPropagateFixups(UMaterial& Material)
 	{
@@ -1459,8 +1449,14 @@ struct FMaterialBuildAccess
 			}
 		}
 
-		// Reads the material's expressions, so it runs after they are cached and converted above.
-		FMaterialBuildEngineFixups::UpdateUsedWithVolumetricCloud(Material);
+		// Reads the material's expressions, so it runs after they are cached and converted above. The walk includes the layers
+		// and blends of material attribute layers nodes.
+		FMaterialBuildEngineData& BuildData = Material.GetPartial<FMaterialBuildEngineData>();
+		Material.GetPartial<FMaterialEditorEvents>().UpdateUsedWithVolumetricCloud(Material.GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID),
+			[&BuildData](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+			{
+				BuildData.ForEachExpressionInMaterialAndFunctions(Predicate);
+			});
 	}
 
 	static void PostEditChangePropertyInternal(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders EffectOnShaders)
@@ -1639,11 +1635,6 @@ struct FMaterialBuildAccess
 };
 
 #if WITH_EDITOR
-void FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
-{
-	FMaterialBuildAccess::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
-}
-
 void FMaterialBuildEngineFixups::ApplyPostPropagateFixups(UMaterial& Material)
 {
 	FMaterialBuildAccess::ApplyPostPropagateFixups(Material);

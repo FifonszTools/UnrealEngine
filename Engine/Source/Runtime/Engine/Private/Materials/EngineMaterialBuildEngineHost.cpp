@@ -323,11 +323,6 @@ public:
 		UE::MaterialBuild::ReorderMaterialAttributeInputs(Material);
 	}
 
-	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) override
-	{
-		FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
-	}
-
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
 	{
 		FMaterialBuildEngineFixups::ApplyPostPropagateFixups(Material);

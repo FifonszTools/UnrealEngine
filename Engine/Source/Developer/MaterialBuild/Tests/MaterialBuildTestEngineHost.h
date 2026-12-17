@@ -120,7 +120,6 @@ public:
 		return bLegacyTranslationSucceeds;
 	}
 	virtual void ReorderMaterialAttributeInputs(UMaterial&) override { LoadSteps.Add(TEXT("Reorder")); }
-	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override { LoadSteps.Add(TEXT("Legacy")); }
 	virtual void ApplyPostPropagateFixups(UMaterial&) override { LoadSteps.Add(TEXT("PostPropagate")); }
 	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { LoadSteps.Add(TEXT("SM6")); return false; }
 	virtual bool IsRefractionPinPluggedIn(UMaterial&) override { LoadSteps.Add(TEXT("Refraction")); return false; }

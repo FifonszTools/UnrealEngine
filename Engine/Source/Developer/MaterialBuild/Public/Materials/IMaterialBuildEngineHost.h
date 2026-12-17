@@ -163,18 +163,13 @@ public:
 
 	/**
 	 * Load fixups. Each runs at most once per material load, and only for content whose version or Substrate setting needs it.
-	 * The default host runs the reordering, the SM6 fix and the refraction check; the others need expression classes that
-	 * Engine has, and do nothing without it.
+	 * The default host runs the reordering, the SM6 fix, the refraction check and the volumetric cloud usage of the
+	 * post-propagate fixups; the Substrate conversion needs expression classes that Engine has, and does nothing without it.
+	 * FMaterialEditorEvents runs the load conversions that need only MaterialBuild classes itself.
 	 */
 
 	/** Applies the reordering of material attribute pins since the version Material was saved with to its legacy and current inputs. */
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) = 0;
-
-	/**
-	 * Applies the version fixups that come before the material proxy of Material is updated: the input and virtual texture
-	 * output conversions, and the decal conversion when bNeedsDecalFix.
-	 */
-	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) = 0;
 
 	/** Applies the fixups that come after the cached expression data of Material is built: the Substrate conversion and the volumetric cloud usage. */
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) = 0;
