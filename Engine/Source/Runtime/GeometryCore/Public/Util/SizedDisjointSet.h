@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Misc/AssertionMacros.h"
 
 namespace UE::Geometry
 {
@@ -23,10 +24,12 @@ struct FSizedDisjointSet
 	{
 		Parents.SetNumUninitialized(NumIDs);
 		Sizes.SetNumUninitialized(NumIDs);
+		int32* ParentData = Parents.GetData();
+		int32* SizeData = Sizes.GetData();
 		for (int32 Idx = 0; Idx < NumIDs; Idx++)
 		{
-			Parents[Idx] = Idx;
-			Sizes[Idx] = 1;
+			ParentData[Idx] = Idx;
+			SizeData[Idx] = 1;
 		}
 	}
 
@@ -36,17 +39,19 @@ struct FSizedDisjointSet
 	{
 		Parents.SetNumUninitialized(NumIDs);
 		Sizes.SetNumUninitialized(NumIDs);
+		int32* ParentData = Parents.GetData();
+		int32* SizeData = Sizes.GetData();
 		for (int32 Idx = 0; Idx < NumIDs; Idx++)
 		{
 			if (IsElement(Idx))
 			{
-				Parents[Idx] = Idx;
-				Sizes[Idx] = 1;
+				ParentData[Idx] = Idx;
+				SizeData[Idx] = 1;
 			}
 			else
 			{
-				Parents[Idx] = -1;
-				Sizes[Idx] = 0;
+				ParentData[Idx] = -1;
+				SizeData[Idx] = 0;
 			}
 		}
 	}
@@ -60,12 +65,13 @@ struct FSizedDisjointSet
 		{
 			return ParentB;
 		}
-		if (Sizes[ParentA] > Sizes[ParentB])
+		int32* SizeData = Sizes.GetData();
+		if (SizeData[ParentA] > SizeData[ParentB])
 		{
 			Swap(ParentA, ParentB);
 		}
-		Parents[ParentA] = ParentB;
-		Sizes[ParentB] += Sizes[ParentA];
+		Parents.GetData()[ParentA] = ParentB;
+		SizeData[ParentB] += SizeData[ParentA];
 		return ParentB;
 	}
 
@@ -74,12 +80,14 @@ struct FSizedDisjointSet
 	//  Use FindWithoutCollapse for a const version without this feature.
 	int32 Find(int32 Idx)
 	{
+		check(Parents.IsValidIndex(Idx) && Parents.GetData()[Idx] != INDEX_NONE);
+		int32* ParentData = Parents.GetData();
 		int32 Parent = Idx;
 
-		while (Parents[Parent] != Parent)
+		while (ParentData[Parent] != Parent)
 		{
-			Parents[Parent] = Parents[Parents[Parent]];
-			Parent = Parents[Parent];
+			ParentData[Parent] = ParentData[ParentData[Parent]];
+			Parent = ParentData[Parent];
 		}
 
 		return Parent;
@@ -90,11 +98,13 @@ struct FSizedDisjointSet
 	// but it is a const access, and easier to use in parallel
 	int32 FindWithoutCollapse(int32 Idx) const
 	{
+		check(Parents.IsValidIndex(Idx) && Parents.GetData()[Idx] != INDEX_NONE);
+		const int32* ParentData = Parents.GetData();
 		int32 Parent = Idx;
 
-		while (Parents[Parent] != Parent)
+		while (ParentData[Parent] != Parent)
 		{
-			Parent = Parents[Parent];
+			Parent = ParentData[Parent];
 		}
 
 		return Parent;
