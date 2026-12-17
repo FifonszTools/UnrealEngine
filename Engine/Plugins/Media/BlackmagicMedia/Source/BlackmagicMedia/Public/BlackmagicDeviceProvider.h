@@ -31,6 +31,7 @@ public:
 
 public:
 	virtual FName GetFName() override;
+	virtual FMediaIOProviderStatus GetProviderStatus() const override;
 
 	virtual TArray<FMediaIOConnection> GetConnections() const override;
 	virtual TArray<FMediaIOConfiguration> GetConfigurations() const override;

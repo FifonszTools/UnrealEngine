@@ -271,6 +271,22 @@ FName FAjaDeviceProvider::GetFName()
 	return GetProviderName();
 }
 
+FMediaIOProviderStatus FAjaDeviceProvider::GetProviderStatus() const
+{
+	FMediaIOProviderStatus Status;
+	if (!FAja::CanUseAJACard())
+	{
+		Status.bIsReady = false;
+		Status.Reason = LOCTEXT("CardsCannotBeUsed", "AJA cards cannot be used in this process, for example in a commandlet. Launching with -ForceAjaUsage overrides this.");
+	}
+	else if (!FAja::IsInitialized())
+	{
+		Status.bIsReady = false;
+		Status.Reason = LOCTEXT("LibraryNotInitialized", "The AJA library was not initialized.");
+	}
+	return Status;
+}
+
 bool FAjaDeviceProvider::CanDeviceDoAlpha(const FMediaIODevice& InDevice) const
 {
 	if (!FAja::IsInitialized() || !InDevice.IsValid() || !FAja::CanUseAJACard())

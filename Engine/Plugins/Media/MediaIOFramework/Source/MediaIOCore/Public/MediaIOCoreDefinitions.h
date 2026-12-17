@@ -295,7 +295,7 @@ public:
 
 public:
 	/** Configured as an input or output. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bIsInput;
 
 	/** The configuration's device and transport type. */

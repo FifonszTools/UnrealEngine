@@ -58,7 +58,7 @@ public:
 	double TimeDelay;
 
 	/** Whether to autodetect the input or not. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bAutoDetectInput = true;
 
 public:

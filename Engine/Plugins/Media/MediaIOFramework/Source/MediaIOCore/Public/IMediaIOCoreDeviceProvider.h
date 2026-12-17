@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "MediaIOCoreDefinitions.h"
+#include "MediaIOScriptTypes.h"
 
 #define UE_API MEDIAIOCORE_API
 
@@ -48,6 +49,9 @@ public:
 
 	/** Returns the device in InListedDevices that IsSameDevice says is InDevice, or nullptr if there is none. */
 	UE_API const FMediaIODevice* FindListedDevice(const FMediaIODevice& InDevice, TConstArrayView<FMediaIODevice> InListedDevices) const;
+
+	/** Whether this provider can be used now, and the library or driver it uses. By default a provider is ready. */
+	virtual FMediaIOProviderStatus GetProviderStatus() const { return FMediaIOProviderStatus(); }
 
 	/** Returns the smallest identifier, from 0, that none of InDevices has. */
 	static UE_API int32 GetUnusedDeviceIdentifier(TConstArrayView<FMediaIODevice> InDevices);

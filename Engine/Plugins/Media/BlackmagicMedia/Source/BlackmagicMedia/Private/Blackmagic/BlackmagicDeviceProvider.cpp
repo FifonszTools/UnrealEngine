@@ -80,6 +80,24 @@ FName FBlackmagicDeviceProvider::GetFName()
 	return GetProviderName();
 }
 
+FMediaIOProviderStatus FBlackmagicDeviceProvider::GetProviderStatus() const
+{
+	FMediaIOProviderStatus Status;
+	const IBlackmagicMediaModule& MediaModule = IBlackmagicMediaModule::Get();
+	// The library is only initialized in a process that can use the cards, so this comes first.
+	if (!MediaModule.CanBeUsed())
+	{
+		Status.bIsReady = false;
+		Status.Reason = LOCTEXT("CardsCannotBeUsed", "Blackmagic cards cannot be used in this process, for example in a commandlet. Launching with -ForceBlackmagicUsage overrides this.");
+	}
+	else if (!MediaModule.IsInitialized())
+	{
+		Status.bIsReady = false;
+		Status.Reason = LOCTEXT("LibraryNotInitialized", "The Blackmagic library was not initialized.");
+	}
+	return Status;
+}
+
 
 TArray<FMediaIOConnection> FBlackmagicDeviceProvider::GetConnections() const
 {
