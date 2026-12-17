@@ -17,3 +17,13 @@ Node types: call ListNodeTypes(bCommonOnly = true) of the DataflowAgent.Dataflow
 Each entry has typeName, displayName, category, the isDeprecated and isExperimental flags and, when it has one, a tooltip; bCommonOnly = true leaves out
 deprecated and experimental nodes. GetNodeTypeSchema(TypeName) returns a type's input and output pins and its editable properties.
 The set depends on the plugins loaded, so read it from the tool instead of from memory.
+
+Restricted editors (e.g. UEFN) do not offer the DataflowAgent.DataflowAgentToolset toolset. There, use the DataflowEditor.DataflowScriptingSubsystem
+toolset, which has the same operations under other names:
+  - ListNodeTypes(Dataflow, Filter)            : node types; takes an existing Dataflow graph, and an empty Filter lists all. Skip entries whose
+                                                 bIsDeprecated or bIsExperimental is true.
+  - GetNodeTypeInfo(NodeType)                  : a type's pins and editable properties
+  - ListDataflowAssetClasses()                 : asset classes that can host a Dataflow graph
+  - ListDataflowTemplates(...)                 : templates registered for an asset class
+  - CreateAssetWithDataflow(...)               : create an asset with an embedded Dataflow, optionally from a template
+  - SetDataflowFromTemplate(...)               : (re)assign a template to an existing asset
