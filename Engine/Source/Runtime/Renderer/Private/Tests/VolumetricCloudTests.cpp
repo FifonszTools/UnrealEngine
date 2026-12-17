@@ -1172,7 +1172,6 @@ bool FVolumetricCloudLowerIndexCreatedLaterTest::RunTest(const FString& Paramete
 	A1->UnregisterComponent();
 	A2->UnregisterComponent();
 	UTEST_EQUAL(TEXT("The kept cloud is drawn"), ReadDrawnCloud(World, Names), FString(TEXT("B")));
-	World.UpdateScene();
 
 	// X is created before the producer reclaims the released indices, Y and Z after it, and the renderer consumes the three together.
 	UVolumetricCloudComponent* X = SpawnCloud(*this, World, 4);
