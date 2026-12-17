@@ -64,6 +64,13 @@ namespace UE::SlateRHI
 		/** Where the batches' element space lands, one element pixel per texel, with its origin at the rect's top left. */
 		FIntRect TargetRect;
 
+		/**
+		 * The element-space pixels the batches' UI materials see as their view,
+		 * so screen-space nodes the pixel shader evaluates (ScreenPosition, PixelPosition, ViewSize) measure that rect instead of all of TargetRect.
+		 * It may reach past TargetRect, as when the rect holds only part of a widget. A rect with no area keeps TargetRect as their view.
+		 */
+		FIntRect MaterialViewRect;
+
 		/** Time the batches' materials see. */
 		FGameTime Time;
 	};

@@ -231,6 +231,7 @@ namespace UE::SlateRHI
 		{
 			FSlateDrawElementsPassInputs PassInputs = MakePassInputs(GraphBuilder, Target, Size, Chain.bAnyStencilClipped, Batches, Inputs.Time, TEXT("SlateFlatDrawStencil"));
 			PassInputs.ElementsMatrix = FMatrix44f(CreateSlateProjectionMatrix(Size.X, Size.Y));
+			PassInputs.MaterialViewRect = Inputs.MaterialViewRect;
 			// The target is kept across frames, so this waits for a material batch's shader code rather than drop the batch.
 			// A batch whose pipeline state is still compiling (bSkipSlateMaterialDrawOnPSOStillCompiling) is dropped until the widget paints again,
 			// as it is from a widget render target.

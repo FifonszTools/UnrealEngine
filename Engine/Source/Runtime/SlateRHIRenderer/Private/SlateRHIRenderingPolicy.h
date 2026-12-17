@@ -69,6 +69,8 @@ struct FSlateDrawElementsPassInputs
 	FMatrix44f ElementsMatrix;
 	FVector2f ElementsOffset = FVector2f::Zero();
 	FIntRect SceneViewRect;
+	/** The view materials see, in elements texture pixels, when it isn't SceneViewRect (flat draws); one with no area is ignored. Unlike SceneViewRect, custom drawers never see it. */
+	FIntRect MaterialViewRect;
 	FIntPoint CursorPosition = FIntPoint::ZeroValue;
 	FGameTime Time;
 	EDisplayColorGamut HDRDisplayColorGamut = EDisplayColorGamut::sRGB_D65;

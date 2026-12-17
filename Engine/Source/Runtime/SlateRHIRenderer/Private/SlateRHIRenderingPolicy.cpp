@@ -1842,7 +1842,7 @@ void AddSlateDrawElementsPass(
 	const FSlateSceneViewAllocateInputs SceneViewAllocateInputs =
 	{
 		  .TextureExtent        = ElementsTextureExtent
-		, .ViewRect             = Inputs.SceneViewRect
+		, .ViewRect             = Inputs.MaterialViewRect.Width() > 0 && Inputs.MaterialViewRect.Height() > 0 ? Inputs.MaterialViewRect : Inputs.SceneViewRect
 		, .ViewProjectionMatrix = Inputs.ElementsMatrix
 		, .CursorPosition       = Inputs.CursorPosition
 		, .Time                 = Inputs.Time
