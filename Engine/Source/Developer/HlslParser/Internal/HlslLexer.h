@@ -8,7 +8,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Containers/IndirectArray.h"
+#include "Templates/UniquePtr.h"
 #include "HlslUtils.h"
 
 class Error;
@@ -373,7 +373,7 @@ namespace CrossCompiler
 		virtual ~FHlslScanner();
 
 		// Processing
-		bool Lex(const FString& String, const FString& Filename);
+		bool Lex(FStringView String, FStringView Filename);
 		void Dump();
 
 		// Iterating after Processing
@@ -393,6 +393,9 @@ namespace CrossCompiler
 
 		void SourceError(const FString& Error);
 
+		// Transfers ownership of the filenames tokens point at, so they can outlive the scanner
+		void MoveSourceFilenames(TArray<TUniquePtr<FString>>& OutSourceFilenames);
+
 	private:
 		FCompilerMessages& CompilerMessages;
 
@@ -402,9 +405,9 @@ namespace CrossCompiler
 		uint32 CurrentToken;
 
 		// Tokens point their source filenames here
-		TIndirectArray<FString> SourceFilenames;
+		TArray<TUniquePtr<FString>> SourceFilenames;
 
-		void Clear(const FString& Filename);
+		void Clear(FStringView Filename);
 
 		friend struct FTokenizer;
 	};

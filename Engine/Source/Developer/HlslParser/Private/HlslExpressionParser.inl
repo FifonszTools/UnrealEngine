@@ -10,8 +10,8 @@
 #include "Misc/AssertionMacros.h"
 #include "Containers/UnrealString.h"
 #include "Containers/Set.h"
-#include "Developer/HlslParser/Private/HlslParser.h"
-#include "Developer/HlslParser/Private/HlslAST.h"
+#include "HlslParser.h"
+#include "HlslAST.h"
 #include "Hash/xxhash.h"
 
 class Error;

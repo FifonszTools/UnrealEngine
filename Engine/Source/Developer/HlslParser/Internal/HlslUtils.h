@@ -8,6 +8,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Templates/UniquePtr.h"
 
 #define USE_UNREAL_ALLOCATOR	0
 #define USE_PAGE_POOLING		0
@@ -42,8 +43,8 @@ namespace CrossCompiler
 				delete[] Begin;
 			}
 
-			static FPage* AllocatePage(SIZE_T PageSize);
-			static void FreePage(FPage* Page);
+			static HLSLPARSER_API FPage* AllocatePage(SIZE_T PageSize);
+			static HLSLPARSER_API void FreePage(FPage* Page);
 		};
 
 		enum
@@ -248,6 +249,9 @@ namespace CrossCompiler
 
 		FLinearAllocator Allocator;
 		TLinearArray<CrossCompiler::AST::FNode*> Nodes;
+
+		// Owns the strings the nodes' SourceInfo.Filename point at
+		TArray<TUniquePtr<FString>> SourceFilenames;
 	};
 
 	/*

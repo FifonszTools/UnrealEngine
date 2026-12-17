@@ -80,16 +80,23 @@ namespace CrossCompiler
 		}
 	}
 
-	static bool MatchSymbolToken(const TCHAR* InString, const TCHAR** OutString, EHlslToken& OutToken, TStringBuilderBase<TCHAR>* OutTokenString, bool bGreedy)
+	static bool MatchSymbolToken(FStringView InString, const TCHAR** OutString, EHlslToken& OutToken, TStringBuilderBase<TCHAR>* OutTokenString, bool bGreedy)
 	{
-		const TCHAR* OriginalString = InString;
-		FKeywordToken* Found = Keywords.Find(*InString);
+		const TCHAR* OriginalString = InString.GetData();
+		const TCHAR* End = OriginalString + InString.Len();
+		const TCHAR* Cur = OriginalString;
 
 		if (OutString)
 		{
 			*OutString = OriginalString;
 		}
 
+		if (Cur >= End)
+		{
+			return false;
+		}
+
+		FKeywordToken* Found = Keywords.Find(*Cur);
 		if (!Found)
 		{
 			return false;
@@ -97,28 +104,29 @@ namespace CrossCompiler
 
 		do
 		{
-			++InString;
+			++Cur;
+			const bool bHasChar = (Cur < End) && (*Cur != 0);
 			if (Found->Map)
 			{
 				auto* Map = (TCharKeywordTokenMap*)Found->Map;
-				FKeywordToken* NewFound = Map->Find(*InString);
+				FKeywordToken* NewFound = bHasChar ? Map->Find(*Cur) : nullptr;
 				if (!NewFound)
 				{
 					if (Found->Current != EHlslToken::Invalid)
 					{
 						// Don't early out on a partial match (e.g., Texture1DSample should not be 2 tokens)
-						if (!bGreedy || !*InString)
+						if (!bGreedy || !bHasChar)
 						{
 							OutToken = Found->Current;
 							if (OutTokenString)
 							{
 								OutTokenString->Reset();
-								OutTokenString->Append(OriginalString, InString - OriginalString);
+								OutTokenString->Append(OriginalString, Cur - OriginalString);
 							}
 
 							if (OutString)
 							{
-								*OutString = InString;
+								*OutString = Cur;
 							}
 							return true;
 						}
@@ -128,7 +136,7 @@ namespace CrossCompiler
 				}
 				Found = NewFound;
 			}
-			else if (bGreedy && *InString)
+			else if (bGreedy && bHasChar)
 			{
 				break;
 			}
@@ -138,17 +146,17 @@ namespace CrossCompiler
 				if (OutTokenString)
 				{
 					OutTokenString->Reset();
-					OutTokenString->Append(OriginalString, InString - OriginalString);
+					OutTokenString->Append(OriginalString, Cur - OriginalString);
 				}
 
 				if (OutString)
 				{
-					*OutString = InString;
+					*OutString = Cur;
 				}
 				return true;
 			}
 		}
-		while (*InString);
+		while (Cur < End && *Cur);
 
 		return false;
 	}
@@ -479,7 +487,7 @@ namespace CrossCompiler
 		const TCHAR* CurrentLineStart;
 		int32 Line;
 
-		FTokenizer(const FString& InString, const FString& InFilename = TEXT("")) :
+		FTokenizer(FStringView InString, FStringView InFilename = FStringView()) :
 			Filename(InFilename),
 			Current(nullptr),
 			End(nullptr),
@@ -488,8 +496,8 @@ namespace CrossCompiler
 		{
 			if (InString.Len() > 0)
 			{
-				Current = *InString;
-				End = *InString + InString.Len();
+				Current = InString.GetData();
+				End = Current + InString.Len();
 				Line = 1;
 				CurrentLineStart = Current;
 			}
@@ -585,7 +593,7 @@ namespace CrossCompiler
 		TCHAR Peek(int32 Delta) const
 		{
 			check(Delta > 0);
-			if (Current + Delta < End)
+			if (Delta < (End - Current))
 			{
 				return Current[Delta];
 			}
@@ -621,7 +629,7 @@ namespace CrossCompiler
 
 		bool MatchString(const TCHAR* Target, int32 TargetLen)
 		{
-			if (Current + TargetLen <= End)
+			if (TargetLen <= (End - Current))
 			{
 				if (FCString::Strncmp(Current, Target, TargetLen) == 0)
 				{
@@ -863,7 +871,7 @@ namespace CrossCompiler
 		{
 			if (HasCharsAvailable())
 			{
-				if (MatchSymbolToken(Current, &Current, OutToken, &OutTokenString, false))
+				if (MatchSymbolToken(FStringView(Current, static_cast<int32>(End - Current)), &Current, OutToken, &OutTokenString, false))
 				{
 					return true;
 				}
@@ -877,12 +885,11 @@ namespace CrossCompiler
 		void ReadToEndOfLine(TStringBuilderBase<TCHAR>& OutString, bool bSkipToNextLine = true)
 		{
 			const TCHAR* Start = Current;
-			const TCHAR* EndOfLine = Current;
 
 			while (HasCharsAvailable())
 			{
 				auto Char = Peek();
-				if (Char == '\r' && Peek() == '\n')
+				if (Char == '\r' && Peek(1) == '\n')
 				{
 					break;
 				}
@@ -892,18 +899,16 @@ namespace CrossCompiler
 				}
 				else
 				{
-					EndOfLine = Current;
 					++Current;
 				}
 			}
+
+			OutString.Append(Start, static_cast<int32>(Current - Start));
 
 			if (bSkipToNextLine)
 			{
 				SkipToNextLine();
 			}
-
-			int32 Count = (int32)(EndOfLine - Start) + 1;
-			OutString.Append(Start, Count);
 		}
 
 		bool RuleDecimalInteger(TStringBuilderBase<TCHAR>& OutValue)
@@ -1118,19 +1123,25 @@ namespace CrossCompiler
 	inline void FHlslScanner::EmplaceToken(FHlslToken&& Token, const FTokenizer& Tokenizer)
 	{
 		int32 TokenIndex = Tokens.Emplace(MoveTemp(Token));
-		Tokens[TokenIndex].SourceInfo.Filename = &SourceFilenames.Last();
+		Tokens[TokenIndex].SourceInfo.Filename = SourceFilenames.Last().Get();
 		Tokens[TokenIndex].SourceInfo.Line = Tokenizer.Line;
 		Tokens[TokenIndex].SourceInfo.Column = (int32)(Tokenizer.Current - Tokenizer.CurrentLineStart) + 1;
 	}
 
-	void FHlslScanner::Clear(const FString& Filename)
+	void FHlslScanner::Clear(FStringView Filename)
 	{
 		Tokens.Empty();
 		SourceFilenames.Empty();
-		SourceFilenames.Add(new FString(Filename));
+		SourceFilenames.Add(MakeUnique<FString>(Filename));
 	}
 
-	bool FHlslScanner::Lex(const FString& String, const FString& Filename)
+	void FHlslScanner::MoveSourceFilenames(TArray<TUniquePtr<FString>>& OutSourceFilenames)
+	{
+		OutSourceFilenames.Append(MoveTemp(SourceFilenames));
+		SourceFilenames.Reset();
+	}
+
+	bool FHlslScanner::Lex(FStringView String, FStringView Filename)
 	{
 		Clear(Filename);
 		
@@ -1145,9 +1156,9 @@ namespace CrossCompiler
 			if (Tokenizer.Peek() == '#')
 			{
 				FTokenizer::ProcessDirective(Tokenizer, CompilerMessages, *this);
-				if (Tokenizer.Filename != SourceFilenames.Last())
+				if (Tokenizer.Filename != *SourceFilenames.Last())
 				{
-					SourceFilenames.Add(new FString(Tokenizer.Filename));
+					SourceFilenames.Add(MakeUnique<FString>(Tokenizer.Filename));
 				}
 			}
 			else
@@ -1165,7 +1176,7 @@ namespace CrossCompiler
 					{
 						EmplaceToken(FHlslToken(*Identifier, ELiteralType::Bool), Tokenizer);
 					}
-					else if (MatchSymbolToken(*Identifier, nullptr, SymbolToken, nullptr, true))
+					else if (MatchSymbolToken(Identifier.ToView(), nullptr, SymbolToken, nullptr, true))
 					{
 						EmplaceToken(FHlslToken(SymbolToken, Identifier), Tokenizer);
 					}

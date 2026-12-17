@@ -8,14 +8,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HlslParserInternal.h"
 #include "HlslUtils.h"
 
 class Error;
-
-namespace UE::HlslParser
-{
-	struct FScopedDeclarations;
-}
 
 namespace CrossCompiler
 {
@@ -40,13 +36,13 @@ namespace CrossCompiler
 		typedef void TCallback(void* CallbackData, CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes);
 
 		// Returns true if successfully parsed
-		HLSLPARSER_API bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TCallback* Callback, void* CallbackData = nullptr);
+		HLSLPARSER_API bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TCallback* Callback, void* CallbackData = nullptr);
 
 		// Returns true if successfully parsed
-		HLSLPARSER_API bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TFunction< void(CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)> Function);
+		HLSLPARSER_API bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TFunction< void(CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)> Function);
 
 		// Returns true if successfully parsed
-		HLSLPARSER_API bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, CrossCompiler::FNodeContainer& OutContainer);
+		HLSLPARSER_API bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, CrossCompiler::FNodeContainer& OutContainer);
 
 		// Sample callback to write out all nodes into a string; pass a valid pointer FString* as OutFStringPointer
 		HLSLPARSER_API void WriteNodesToString(void* OutFStringPointer, CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes);

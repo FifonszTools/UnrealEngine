@@ -2443,7 +2443,7 @@ Done:
 
 	namespace Parser
 	{
-		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TCallback* Callback, void* CallbackData)
+		bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TCallback* Callback, void* CallbackData)
 		{
 			CrossCompiler::FNodeContainer Container;
 
@@ -2457,7 +2457,7 @@ Done:
 			return bSuccess;
 		}
 
-		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TFunction< void(CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)> Function)
+		bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, TFunction< void(CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)> Function)
 		{
 			CrossCompiler::FNodeContainer Container;
 
@@ -2471,7 +2471,7 @@ Done:
 			return bSuccess;
 		}
 
-		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, CrossCompiler::FNodeContainer& OutContainer)
+		bool Parse(FStringView Input, FStringView Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<UE::HlslParser::FScopedDeclarations> InScopedDeclarations, CrossCompiler::FNodeContainer& OutContainer)
 		{
 			FHlslParser Parser(&OutContainer.Allocator, OutCompilerMessages, InScopedDeclarations);
 			if (!Parser.Scanner.Lex(Input, Filename))
@@ -2509,6 +2509,8 @@ Done:
 				check(LastIndex != Parser.Scanner.GetCurrentTokenIndex());
 				PrevNode = Node;
 			}
+
+			Parser.Scanner.MoveSourceFilenames(OutContainer.SourceFilenames);
 
 			return bSuccess;
 		}
