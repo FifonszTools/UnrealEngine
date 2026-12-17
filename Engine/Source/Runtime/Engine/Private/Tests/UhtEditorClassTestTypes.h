@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "UObject/Interface.h"
 #include "UObject/Object.h"
 #if WITH_TESTS && WITH_EDITOR
 #include "Tests/UhtEditorClassTestBase.h"
@@ -12,14 +13,34 @@
 
 #if WITH_TESTS
 #if WITH_EDITOR
-// An Engine class declared inside WITH_EDITOR whose parent and property types are in MaterialBuild, which only editor
-// targets give Engine. Game targets don't have the class, and UHT leaves it out of them. Test builds only.
-UCLASS()
-class UUhtEditorClassTestObject : public UUhtEditorClassTestBase
+// An Engine interface declared inside WITH_EDITOR. Game targets don't have it, and UHT leaves it and its native interface out of them.
+UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
+class UUhtEditorInterfaceTest : public UInterface
+{
+	GENERATED_BODY()
+};
+
+class IUhtEditorInterfaceTest
 {
 	GENERATED_BODY()
 
 public:
+	virtual int32 GetEditorInterfaceValue() const = 0;
+};
+
+// An Engine class declared inside WITH_EDITOR whose parent and property types are in MaterialBuild, which only editor
+// targets give Engine. Game targets don't have the class, and UHT leaves it out of them. Test builds only.
+UCLASS()
+class UUhtEditorClassTestObject : public UUhtEditorClassTestBase, public IUhtEditorInterfaceTest
+{
+	GENERATED_BODY()
+
+public:
+	virtual int32 GetEditorInterfaceValue() const override
+	{
+		return 42;
+	}
+
 	UPROPERTY()
 	FUhtEditorClassTestStruct Struct;
 

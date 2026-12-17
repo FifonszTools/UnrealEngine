@@ -35,6 +35,7 @@
 #include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
 #include "Engine/IStaticMeshBuildHost.h"
+#include "Engine/StaticMeshEditorExtension.h"
 #include "Engine/StaticMeshExtension.h"
 #include "Engine/StaticMeshMinLODSettings.h"
 #include "Engine/StaticMeshRenderResources.h"
@@ -1013,58 +1014,8 @@ EDataValidationResult UStaticMesh::IsDataValid(FDataValidationContext& Context) 
 {
 	EDataValidationResult ValidationResult = Super::IsDataValid(Context);
 
-	// a cooked static mesh asset is probably not going to have valid SourceModels (?)
-	if (GetPackage()->HasAnyPackageFlags(PKG_Cooked) == false)
-	{
-		if (GetSourceModels().Num() == 0)
-		{
-			Context.AddError(LOCTEXT("StaticMeshValidation_NoSourceModel", "This Static Mesh Asset has no Source Models. This asset is not repairable, the Asset is corrupted and must be deleted."));
-			ValidationResult = EDataValidationResult::Invalid;
-		}
-		else if (GetSourceModels()[0].IsSourceModelInitialized() == false)
-		{
-			Context.AddError(LOCTEXT("StaticMeshValidation_UninitializedLOD0", "This Static Mesh Asset has no LOD0 Source Model mesh. This asset is not repairable, the Asset is corrupted and must be deleted."));
-			ValidationResult = EDataValidationResult::Invalid;
-		}
-		
-		if (!GIsBuildMachine)
-		{
-			const int32 LodCount = GetNumSourceModels();
-			for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
-			{
-				const FStaticMeshSourceModel& SrcModel = GetSourceModel(LodIndex);
-				if (const FMeshDescription* LodMeshDescription = GetMeshDescription(LodIndex))
-				{
-					if (LodMeshDescription->IsEmpty())
-					{
-						FFormatNamedArguments Args;
-						Args.Add(TEXT("LODIndex"), LodIndex);
-						Context.AddError(FText::Format(LOCTEXT("StaticMeshValidation_EmptyLodMeshDescription", "Empty lod {LODIndex} mesh geometry. Lod {LODIndex} mesh geometry should not be empty."), Args));
-						ValidationResult = EDataValidationResult::Invalid;
-					}
-					//If we have the lod 0 meshdescription, verify the hi-res mesh description
-					if (LodIndex == 0 && IsHiResMeshDescriptionValid())
-					{
-						if (const FMeshDescription* HiResMeshDescription = GetHiResMeshDescription())
-						{
-							if (HiResMeshDescription->IsEmpty())
-							{
-								Context.AddError(LOCTEXT("StaticMeshValidation_EmptyHiResMeshDescription", "Empty hi-res mesh geometry. Nanite hi-res mesh geometry should not be empty."));
-								ValidationResult = EDataValidationResult::Invalid;
-							}
-
-							//Validate the number of sections
-							if (HiResMeshDescription->PolygonGroups().Num() > LodMeshDescription->PolygonGroups().Num())
-							{
-								Context.AddError(LOCTEXT("StaticMeshValidation_HiresMoreSectionThanLod0", "Invalid hi-res mesh description. The number of sections from the hires mesh is higher than LOD 0 section count. This is not supported and LOD 0 will be used as a fallback to build nanite data."));
-								ValidationResult = EDataValidationResult::Invalid;
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	// The editor-data partial validates the source models
+	ValidationResult = CombineDataValidationResults(ValidationResult, UE::CoreUObject::Partials::IsDataValid(*StaticClass(), *this, Context));
 
 	{
 		// check the MinLOD values are all within range
@@ -1279,15 +1230,7 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Context.AddTag(FAssetRegistryTag("QualityLevelMinLOD", GetQualityLevelMinLOD().ToString(), FAssetRegistryTag::TT_Alphabetical));
 	Context.AddTag(FAssetRegistryTag("SectionsWithCollision", FString::FromInt(NumSectionsWithCollision), FAssetRegistryTag::TT_Numerical));
 
-#if WITH_EDITORONLY_DATA
-	Context.AddTag(FAssetRegistryTag("HasHiResMesh", IsHiResMeshDescriptionValid() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
-#endif
-
-#if WITH_EDITOR	
-	Context.AddTag(FAssetRegistryTag("BuildRequiredMemoryEstimate", FString::Printf(TEXT("%llu"), GetBuildRequiredMemoryEstimate()), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
-#endif
-
-	// The partials add the collision, distance field and compressed size tags
+	// The partials add the hi-res mesh, build memory, collision, distance field and compressed size tags
 	UE::CoreUObject::Partials::GetAssetRegistryTags(*StaticClass(), *this, Context);
 
 #if WITH_EDITORONLY_DATA
@@ -1909,11 +1852,6 @@ void UStaticMesh::Serialize(FArchive& Ar)
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::DistanceFieldSelfShadowBias)
-	{
-		DistanceFieldSelfShadowBias = GetSourceModel(0).BuildSettings.DistanceFieldBias_DEPRECATED * 10.0f;
-	}
-
 	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::NaniteFallbackTarget)
 	{
 		if( GetNaniteSettings().FallbackRelativeError != 1.0f )
@@ -1970,58 +1908,12 @@ void UStaticMesh::Serialize(FArchive& Ar)
 
 
 #if WITH_EDITOR
-	bool bHasSpeedTreeWind = SpeedTreeWind.IsValid();
-	if (Ar.CustomVer(FReleaseObjectVersion::GUID) < FReleaseObjectVersion::SpeedTreeBillboardSectionInfoFixup && bHasSpeedTreeWind)
+	// The source models are fixed up after the materials: a SpeedTree billboard LOD takes the last one
+	if (IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this))
 	{
-		// Ensure we have multiple tree LODs
-		if (GetNumSourceModels() > 1)
-		{
-			// Look a the last LOD model and check its vertices
-			const int32 LODIndex = GetNumSourceModels() - 1;
-			FStaticMeshSourceModel& SourceModel = GetSourceModel(LODIndex);
-
-			// If we get here, it is a very old version which still serializes as RawMesh.
-			// Hence we can expect the RawMeshBulkData to be valid.
-			// At this point it will not have been converted to MeshDescription.
-			ensure(!SourceModel.RawMeshBulkData->IsEmpty());
-			FRawMesh RawMesh;
-			SourceModel.RawMeshBulkData->LoadRawMesh(RawMesh);
-
-			// Billboard LOD is made up out of quads so check for this
-			bool bQuadVertices = ((RawMesh.VertexPositions.Num() % 4) == 0);
-
-			// If there is no section info for the billboard LOD make sure we add it
-			uint32 Key = GetMeshMaterialKey(LODIndex, 0);
-			bool bSectionInfoExists = GetSectionInfoMap().Map.Contains(Key);
-			if (!bSectionInfoExists && bQuadVertices)
-			{
-				FMeshSectionInfo Info;
-				// Assuming billboard material is added last
-				Info.MaterialIndex = GetStaticMaterials().Num() - 1;
-				GetSectionInfoMap().Set(LODIndex, 0, Info);
-				GetOriginalSectionInfoMap().Set(LODIndex, 0, Info);
-			}
-		}
+		EditorExtension->FixUpLoadedSourceModels(Ar, SpeedTreeWind.IsValid());
 	}
 #endif // WITH_EDITOR
-
-#if WITH_EDITORONLY_DATA
-	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::FixedTangentTransformForNonuniformBuildScale)
-	{
-		bool bHasNonUniformSourceModel = false;
-		int32 NumSourceModels = GetNumSourceModels();
-		for (int32 LODIndex = 0; LODIndex < NumSourceModels; ++LODIndex)
-		{
-			const FStaticMeshSourceModel& SourceModel = GetSourceModel(LODIndex);
-			if (!SourceModel.BuildSettings.BuildScale3D.AllComponentsEqual())
-			{
-				bHasNonUniformSourceModel = true;
-			}
-		}
-		// Only set the flag to use incorrect tangents if the asset had non-uniform scaling on a source model
-		SetLegacyTangentScaling(bHasNonUniformSourceModel);
-	}
-#endif // WITH_EDITORONLY_DATA
 }
 
 bool UStaticMesh::IsPostLoadThreadSafe() const
@@ -2102,7 +1994,9 @@ void UStaticMesh::PostLoad()
 			AsyncTask = MakeUnique<FStaticMeshAsyncBuildTask>(this, MoveTemp(Context));
 			if (!HasAnyDependenciesCompiling())
 			{
-				AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, GetBuildRequiredMemoryEstimate(), TEXT("StaticMesh"));
+				const IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this);
+				const int64 RequiredMemory = EditorExtension ? EditorExtension->GetBuildRequiredMemoryEstimate() : -1;
+				AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("StaticMesh"));
 			}
 
 			if (IsNaniteAssembly())
@@ -3030,22 +2924,9 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 	#if WITH_EDITOR
 	if (Params.bCommitMeshDescription)
 	{
-		FCommitMeshDescriptionParams CommitParams;
-		CommitParams.bMarkPackageDirty = Params.bMarkPackageDirty;
-		CommitParams.bUseHashAsGuid = Params.bUseHashAsGuid;
-
-		SetNumSourceModels(NewNumLODs);
-		for (int32 LODIndex = 0; LODIndex < NewNumLODs; LODIndex++)
+		if (IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this))
 		{
-			FMeshBuildSettings& LODBuildSettings = GetSourceModel(LODIndex).BuildSettings;
-			if (Params.PerLODOverrides.IsValidIndex(LODIndex))
-			{
-				const FBuildMeshDescriptionsLODParams& LODParams = Params.PerLODOverrides[LODIndex];
-				LODBuildSettings.bUseHighPrecisionTangentBasis = LODParams.bUseHighPrecisionTangentBasis;
-				LODBuildSettings.bUseFullPrecisionUVs = LODParams.bUseFullPrecisionUVs;
-			}
-			CreateMeshDescription(LODIndex, *MeshDescriptions[LODIndex]);
-			CommitMeshDescription(LODIndex, CommitParams);
+			EditorExtension->CommitMeshDescriptionsForBuild(MeshDescriptions, NewNumLODs, Params);
 		}
 	}
 	#endif
@@ -3334,14 +3215,14 @@ void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 	// Lightmass only supports 4 UVs from Lightmass::MAX_TEXCOORDS
 	int32 NumUVs = 4;
 
-#if !WITH_EDITORONLY_DATA
+#if !WITH_EDITOR
 	if (!bUseRenderData)
 	{
 		//The source models are only available in the editor, fallback on the render data.
 		UE_ASSET_LOG(LogStaticMesh, Warning, this, TEXT("Trying to enforce lightmap restrictions using the static mesh SourceModels outside of the Editor."))
 		bUseRenderData = true;
 	}
-#endif //WITH_EDITORONLY_DATA
+#endif //WITH_EDITOR
 
 	if (bUseRenderData)
 	{
@@ -3361,49 +3242,13 @@ void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 			NumUVs = 1;
 		}
 	}
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	else
 	{
-		for (int32 LODIndex = 0; LODIndex < GetNumSourceModels(); ++LODIndex)
-		{
-			//If the LOD is generated we validate the BaseLODModel instead as the generated LOD is not available before the build and has the same UV properties as its base LOD.
-			const bool bIsGeneratedLOD = !IsMeshDescriptionValid(LODIndex) || IsReductionActive(LODIndex);
-			const int32 SourceLOD = bIsGeneratedLOD ? GetSourceModel(LODIndex).ReductionSettings.BaseLODModel : LODIndex;
-
-			if (!bIsGeneratedLOD || LODIndex == SourceLOD)
-			{
-				if (const FMeshDescription* MeshDescription = GetMeshDescription(SourceLOD))
-				{
-					TVertexInstanceAttributesConstRef<FVector2f> UVChannels = FStaticMeshConstAttributes(*MeshDescription).GetVertexInstanceUVs();
-
-					// skip empty/stripped LODs
-					if (UVChannels.GetNumElements() > 0)
-					{
-						int NumChannelsInLOD = UVChannels.GetNumChannels();
-						const FStaticMeshSourceModel& SourceModel = GetSourceModel(SourceLOD);
-
-						if (SourceModel.BuildSettings.bGenerateLightmapUVs)
-						{
-							NumChannelsInLOD = FMath::Max(NumChannelsInLOD, SourceModel.BuildSettings.DstLightmapIndex + 1);
-						}
-
-						NumUVs = FMath::Min(NumChannelsInLOD, NumUVs);
-					}
-				}
-				else
-				{
-					NumUVs = 1;
-					break;
-				}
-			}
-		}
-
-		if (GetNumSourceModels() == 0)
-		{
-			NumUVs = 1;
-		}
+		const IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this);
+		NumUVs = EditorExtension ? EditorExtension->GetNumLightmapUVChannels(NumUVs) : 1;
 	}
-#endif //WITH_EDITORONLY_DATA
+#endif //WITH_EDITOR
 
 	// A mesh with vertex data but no UV channels would zero NumUVs; fall back to a single channel like the other missing-data cases instead of asserting
 	if (NumUVs == 0)
@@ -3787,9 +3632,9 @@ void UStaticMesh::SetMaterial(int32 MaterialIndex, UMaterialInterface* NewMateri
 	if (GetStaticMaterials().IsValidIndex(MaterialIndex))
 	{
 		// Ensure mesh descriptions are loaded before starting the transaction
-		for (int32 LODIndex = 0; LODIndex < GetNumSourceModels(); ++LODIndex)
+		if (IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this))
 		{
-			GetMeshDescription(LODIndex);
+			EditorExtension->LoadMeshDescriptions();
 		}
 
 		FScopedTransaction ScopeTransaction(LOCTEXT("StaticMeshMaterialChanged", "StaticMesh: Material changed"));

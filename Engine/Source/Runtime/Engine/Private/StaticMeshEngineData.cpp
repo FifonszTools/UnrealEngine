@@ -211,11 +211,6 @@ static int32 GetCollisionVertIndexForMeshVertIndex(int32 MeshVertIndex, TMap<int
 	}
 }
 
-UStaticMeshDescription* FStaticMeshEngineData::GetStaticMeshDescription(int32 LODIndex)
-{
-	return GetOwner().GetStaticMeshDescription(LODIndex);
-}
-
 bool FStaticMeshEngineData::GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData)
 {
 	bool bInCheckComplexCollisionMesh = true;

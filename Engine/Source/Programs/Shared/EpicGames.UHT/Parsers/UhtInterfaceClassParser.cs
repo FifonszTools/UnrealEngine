@@ -125,7 +125,17 @@ namespace EpicGames.UHT.Parsers
 						classObj.ClassFlags |= EClassFlags.EditInlineNew | EClassFlags.HasInstancedReference;
 					}
 
-					classObj.Outer?.AddChild(classObj);
+					// An interface inside #if WITH_EDITOR exists only in targets with the editor, like a class there (UhtClassParser). In a
+					// target without the editor it isn't compiled, so it isn't added: nothing resolves, validates or generates code for it.
+					bool inEditorBranch = topScope.HeaderParser.IsInEditorBranch();
+					if (inEditorBranch)
+					{
+						classObj.DefineScope |= UhtDefineScope.Editor;
+					}
+					if (!inEditorBranch || (topScope.Session.TargetSettings?.WithEditor ?? true))
+					{
+						classObj.Outer?.AddChild(classObj);
+					}
 
 					topScope.AddModuleRelativePathToMetaData();
 

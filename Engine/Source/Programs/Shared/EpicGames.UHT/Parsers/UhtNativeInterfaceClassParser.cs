@@ -124,7 +124,17 @@ namespace EpicGames.UHT.Parsers
 				tokenReader.LogError($"When compiling class definition for '{classObj.SourceName}', attempting to strip prefix results in an empty name. Did you leave off a prefix?");
 			}
 
-			classObj.Outer?.AddChild(classObj);
+			// The native interface of an interface inside #if WITH_EDITOR is there too, and exists only in targets with the editor
+			// (UhtInterfaceClassParser). In a target without the editor it isn't added, like its interface.
+			bool inEditorBranch = parentScope.HeaderParser.IsInEditorBranch();
+			if (inEditorBranch)
+			{
+				classObj.DefineScope |= UhtDefineScope.Editor;
+			}
+			if (!inEditorBranch || (parentScope.Session.TargetSettings?.WithEditor ?? true))
+			{
+				classObj.Outer?.AddChild(classObj);
+			}
 			classObj.SuperIdentifier = superName;
 
 			//TODO - C++ UHT compatibility - When we know for sure that we have a native interface, then we should error out.  Due to the lack of a symbol table,

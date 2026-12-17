@@ -9,6 +9,8 @@
 
 #include "StaticMeshEngineData.generated.h"
 
+#define UE_API ENGINE_API
+
 class UBodySetup;
 class UNavCollisionBase;
 class UStaticMeshDescription;
@@ -67,12 +69,35 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 */
 	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
 
-	// A function of UStaticMesh for Blueprint and Python, in games too. Calls UStaticMesh::GetStaticMeshDescription, which reads the source
-	// models, so its body lives with them in Engine.
+	// The functions below are declared in games too, where they do nothing: they read or write the source models, which only the
+	// editor has. Code outside UStaticMesh calls them as Mesh->GetPartial<FStaticMeshEngineData>().X(). UStaticMesh's members of the
+	// same names forward here.
 
-	/** Return a new StaticMeshDescription referencing the MeshDescription of the given LOD */
+	/**
+	 * Return a new StaticMeshDescription referencing the MeshDescription of the given LOD. Null without the editor.
+	 * A function of UStaticMesh for Blueprint and Python, in games too.
+	 */
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
-	UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
+	UE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
+
+	/**
+	 * Returns vertex color data by position, from LOD 0's mesh description. For matching to reimported meshes that may have changed
+	 * or copying vertex paint data from mesh to mesh.
+	 *
+	 *	@param	VertexColorData		(out)A map of vertex position data and its color. The method fills this map.
+	 */
+	UE_API void GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData);
+
+	/**
+	 * Sets vertex color data by position, in LOD 0's mesh description. Map of vertex color data by position is matched to the vertex
+	 * position in the mesh and nearest matching vertex color is used.
+	 *
+	 *	@param	VertexColorData		A map of vertex position data and color.
+	 */
+	UE_API void SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData);
+
+	/** Removes all vertex colors from the mesh descriptions of this mesh and rebuilds it. */
+	UE_API void RemoveVertexColors();
 
 	//~ Begin Interface_CollisionDataProvider Interface
 	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
@@ -151,3 +176,5 @@ private:
 	TUniquePtr<FTriMeshCollisionData> CollisionDataForCookedCooker;
 #endif // WITH_EDITORONLY_DATA
 };
+
+#undef UE_API

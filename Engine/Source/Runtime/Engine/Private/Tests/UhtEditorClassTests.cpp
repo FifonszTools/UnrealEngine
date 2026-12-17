@@ -62,4 +62,26 @@ bool FUhtEditorClassTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+/** An Engine interface declared inside WITH_EDITOR registers in the editor, and a class there implements it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUhtEditorInterfaceTest, "System.Engine.UHT.EditorInterface", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUhtEditorInterfaceTest::RunTest(const FString& Parameters)
+{
+	UClass* Interface = FindObject<UClass>(nullptr, TEXT("/Script/Engine.UhtEditorInterfaceTest"));
+	if (!TestNotNull(TEXT("The interface is registered at its Engine path"), Interface))
+	{
+		return false;
+	}
+	TestTrue(TEXT("It is the class of the C++ type"), Interface == UUhtEditorInterfaceTest::StaticClass());
+	TestTrue(TEXT("It is an interface"), Interface->HasAnyClassFlags(CLASS_Interface));
+	TestTrue(TEXT("The editor class implements it"), UUhtEditorClassTestObject::StaticClass()->ImplementsInterface(Interface));
+
+	UUhtEditorClassTestObject* Object = NewObject<UUhtEditorClassTestObject>(GetTransientPackage());
+	const IUhtEditorInterfaceTest* Implementation = Cast<IUhtEditorInterfaceTest>(Object);
+	if (TestNotNull(TEXT("Cast finds the native interface"), Implementation))
+	{
+		TestEqual(TEXT("Calls reach the implementation"), Implementation->GetEditorInterfaceValue(), 42);
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

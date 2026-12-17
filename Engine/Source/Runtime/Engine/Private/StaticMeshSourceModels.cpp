@@ -1,14 +1,16 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// The UStaticMesh members that read or write the source models and their mesh descriptions, and the reduction and LOD group
-// settings they are built with. They are defined here, in Engine, with the source model types.
+// The partial functions that read or write the source models and their mesh descriptions, and the reduction and LOD group
+// settings they are built with: FStaticMeshEditorData's, and FStaticMeshEngineData's that games declare too. They are defined
+// here, in Engine, with the source model types, followed by UStaticMesh's members of the same names, which forward to them.
 
 #include "StaticMeshSourceModels.h"
 
 #include "StaticMeshAttributes.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEditorData.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 #if WITH_EDITOR
@@ -30,6 +32,9 @@
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshOperations.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
+#include "UObject/ReleaseObjectVersion.h"
+#include "UObject/RenderingObjectVersion.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshSourceModels)
@@ -40,24 +45,169 @@
 
 void FStaticMeshSourceModelFunctions::SetNumSourceModels(int32 Num)
 {
-	GetOwner().SetNumSourceModels(Num);
+	GetOwner().GetPartial<FStaticMeshEditorData>().SetNumSourceModels(Num);
 }
 
-void UStaticMesh::GetLODGroups(TArray<FName>& OutLODGroups)
+void FStaticMeshSourceModelFunctions::FixUpLoadedSourceModels(const FArchive& Ar, bool bHasSpeedTreeWind)
+{
+	UStaticMesh& Mesh = GetOwner();
+	FStaticMeshEditorData& EditorData = Mesh.GetPartial<FStaticMeshEditorData>();
+
+	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::DistanceFieldSelfShadowBias)
+	{
+		Mesh.DistanceFieldSelfShadowBias = EditorData.GetSourceModel(0).BuildSettings.DistanceFieldBias_DEPRECATED * 10.0f;
+		UE_LOGF(LogStaticMesh, Verbose, "%ls: distance field self shadow bias %f from the build settings of LOD 0", *Mesh.GetPathName(), Mesh.DistanceFieldSelfShadowBias);
+	}
+
+	if (Ar.CustomVer(FReleaseObjectVersion::GUID) < FReleaseObjectVersion::SpeedTreeBillboardSectionInfoFixup && bHasSpeedTreeWind)
+	{
+		// Ensure we have multiple tree LODs
+		if (EditorData.GetNumSourceModels() > 1)
+		{
+			// Look a the last LOD model and check its vertices
+			const int32 LODIndex = EditorData.GetNumSourceModels() - 1;
+			FStaticMeshSourceModel& SourceModel = EditorData.GetSourceModel(LODIndex);
+
+			// If we get here, it is a very old version which still serializes as RawMesh.
+			// Hence we can expect the RawMeshBulkData to be valid.
+			// At this point it will not have been converted to MeshDescription.
+			ensure(!SourceModel.RawMeshBulkData->IsEmpty());
+			FRawMesh RawMesh;
+			SourceModel.RawMeshBulkData->LoadRawMesh(RawMesh);
+
+			// Billboard LOD is made up out of quads so check for this
+			bool bQuadVertices = ((RawMesh.VertexPositions.Num() % 4) == 0);
+
+			// If there is no section info for the billboard LOD make sure we add it
+			bool bSectionInfoExists = Mesh.GetSectionInfoMap().IsValidSection(LODIndex, 0);
+			if (!bSectionInfoExists && bQuadVertices)
+			{
+				FMeshSectionInfo Info;
+				// Assuming billboard material is added last
+				Info.MaterialIndex = Mesh.GetStaticMaterials().Num() - 1;
+				Mesh.GetSectionInfoMap().Set(LODIndex, 0, Info);
+				Mesh.GetOriginalSectionInfoMap().Set(LODIndex, 0, Info);
+				UE_LOGF(LogStaticMesh, Verbose, "%ls: billboard LOD %d takes material %d", *Mesh.GetPathName(), LODIndex, Info.MaterialIndex);
+			}
+		}
+	}
+
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::FixedTangentTransformForNonuniformBuildScale)
+	{
+		bool bHasNonUniformSourceModel = false;
+		int32 NumSourceModels = EditorData.GetNumSourceModels();
+		for (int32 LODIndex = 0; LODIndex < NumSourceModels; ++LODIndex)
+		{
+			const FStaticMeshSourceModel& SourceModel = EditorData.GetSourceModel(LODIndex);
+			if (!SourceModel.BuildSettings.BuildScale3D.AllComponentsEqual())
+			{
+				bHasNonUniformSourceModel = true;
+			}
+		}
+		// Only set the flag to use incorrect tangents if the asset had non-uniform scaling on a source model
+		Mesh.SetLegacyTangentScaling(bHasNonUniformSourceModel);
+		UE_LOGF(LogStaticMesh, Verbose, "%ls: legacy tangent scaling %s", *Mesh.GetPathName(), bHasNonUniformSourceModel ? "on" : "off");
+	}
+}
+
+int64 FStaticMeshSourceModelFunctions::GetBuildRequiredMemoryEstimate() const
+{
+	return GetOwner().GetPartial<FStaticMeshEditorData>().GetBuildRequiredMemoryEstimate();
+}
+
+void FStaticMeshSourceModelFunctions::CommitMeshDescriptionsForBuild(const TArray<const FMeshDescription*>& MeshDescriptions, int32 NumLODs, const FStaticMeshBuildMeshDescriptionsParams& Params)
+{
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
+
+	UStaticMesh::FCommitMeshDescriptionParams CommitParams;
+	CommitParams.bMarkPackageDirty = Params.bMarkPackageDirty;
+	CommitParams.bUseHashAsGuid = Params.bUseHashAsGuid;
+
+	EditorData.SetNumSourceModels(NumLODs);
+	for (int32 LODIndex = 0; LODIndex < NumLODs; LODIndex++)
+	{
+		FMeshBuildSettings& LODBuildSettings = EditorData.GetSourceModel(LODIndex).BuildSettings;
+		if (Params.PerLODOverrides.IsValidIndex(LODIndex))
+		{
+			const FStaticMeshBuildMeshDescriptionsLODParams& LODParams = Params.PerLODOverrides[LODIndex];
+			LODBuildSettings.bUseHighPrecisionTangentBasis = LODParams.bUseHighPrecisionTangentBasis;
+			LODBuildSettings.bUseFullPrecisionUVs = LODParams.bUseFullPrecisionUVs;
+		}
+		EditorData.CreateMeshDescription(LODIndex, *MeshDescriptions[LODIndex]);
+		EditorData.CommitMeshDescription(LODIndex, CommitParams);
+	}
+}
+
+int32 FStaticMeshSourceModelFunctions::GetNumLightmapUVChannels(int32 MaxNumUVs) const
+{
+	const FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
+
+	int32 NumUVs = MaxNumUVs;
+	for (int32 LODIndex = 0; LODIndex < EditorData.GetNumSourceModels(); ++LODIndex)
+	{
+		//If the LOD is generated we validate the BaseLODModel instead as the generated LOD is not available before the build and has the same UV properties as its base LOD.
+		const bool bIsGeneratedLOD = !EditorData.IsMeshDescriptionValid(LODIndex) || EditorData.IsReductionActive(LODIndex);
+		const int32 SourceLOD = bIsGeneratedLOD ? EditorData.GetSourceModel(LODIndex).ReductionSettings.BaseLODModel : LODIndex;
+
+		if (!bIsGeneratedLOD || LODIndex == SourceLOD)
+		{
+			if (const FMeshDescription* MeshDescription = EditorData.GetMeshDescription(SourceLOD))
+			{
+				TVertexInstanceAttributesConstRef<FVector2f> UVChannels = FStaticMeshConstAttributes(*MeshDescription).GetVertexInstanceUVs();
+
+				// skip empty/stripped LODs
+				if (UVChannels.GetNumElements() > 0)
+				{
+					int NumChannelsInLOD = UVChannels.GetNumChannels();
+					const FStaticMeshSourceModel& SourceModel = EditorData.GetSourceModel(SourceLOD);
+
+					if (SourceModel.BuildSettings.bGenerateLightmapUVs)
+					{
+						NumChannelsInLOD = FMath::Max(NumChannelsInLOD, SourceModel.BuildSettings.DstLightmapIndex + 1);
+					}
+
+					NumUVs = FMath::Min(NumChannelsInLOD, NumUVs);
+				}
+			}
+			else
+			{
+				NumUVs = 1;
+				break;
+			}
+		}
+	}
+
+	if (EditorData.GetNumSourceModels() == 0)
+	{
+		NumUVs = 1;
+	}
+	return NumUVs;
+}
+
+void FStaticMeshSourceModelFunctions::LoadMeshDescriptions()
+{
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
+	for (int32 LODIndex = 0; LODIndex < EditorData.GetNumSourceModels(); ++LODIndex)
+	{
+		EditorData.GetMeshDescription(LODIndex);
+	}
+}
+
+void FStaticMeshEditorData::GetLODGroups(TArray<FName>& OutLODGroups)
 {
 	ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 	check(RunningPlatform);
 	RunningPlatform->GetStaticMeshLODSettings().GetLODGroupNames(OutLODGroups);
 }
 
-void UStaticMesh::GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames)
+void FStaticMeshEditorData::GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames)
 {
 	ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 	check(RunningPlatform);
 	RunningPlatform->GetStaticMeshLODSettings().GetLODGroupDisplayNames(OutLODGroupsDisplayNames);
 }
 
-bool UStaticMesh::IsReductionActive(int32 LodIndex) const
+bool FStaticMeshEditorData::IsReductionActive(int32 LodIndex) const
 {
 	//Invalid LOD are not reduced
 	if (!IsSourceModelValid(LodIndex))
@@ -77,7 +227,7 @@ bool UStaticMesh::IsReductionActive(int32 LodIndex) const
 	return bReductionActive;
 }
 
-FMeshReductionSettings UStaticMesh::GetReductionSettings(int32 LODIndex) const
+FMeshReductionSettings FStaticMeshEditorData::GetReductionSettings(int32 LODIndex) const
 {
 	check(IsSourceModelValid(LODIndex));
 	//Retrieve the reduction settings, make sure we use the LODGroup if the Group is valid
@@ -85,14 +235,14 @@ FMeshReductionSettings UStaticMesh::GetReductionSettings(int32 LODIndex) const
 	ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
 	check(RunningPlatform);
 	const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
-	const FStaticMeshLODGroup& SMLODGroup = LODSettings.GetLODGroup(GetLODGroup());
+	const FStaticMeshLODGroup& SMLODGroup = LODSettings.GetLODGroup(GetOwner().GetLODGroup());
 	const FStaticMeshSourceModel& SrcModel = GetSourceModel(LODIndex);
 	return SMLODGroup.GetSettings(SrcModel.ReductionSettings, LODIndex);
 }
 
-bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) const
+bool FStaticMeshEditorData::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) const
 {
-	if (NeverStream)
+	if (GetOwner().NeverStream)
 	{
 		return false;
 	}
@@ -114,7 +264,7 @@ bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) c
 		return false;
 	}
 
-	switch (LODStreaming)
+	switch (GetOwner().LODStreaming)
 	{
 		case EStaticMeshLODStreaming::Enabled:
 			return true;
@@ -123,23 +273,23 @@ bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) c
 		case EStaticMeshLODStreaming::Default:
 		default:
 		{
-			const FStaticMeshLODGroup& LODGroupSettings = TargetPlatform->GetStaticMeshLODSettings().GetLODGroup(GetLODGroup());
+			const FStaticMeshLODGroup& LODGroupSettings = TargetPlatform->GetStaticMeshLODSettings().GetLODGroup(GetOwner().GetLODGroup());
 			return LODGroupSettings.IsLODStreamingSupported();
 		}
 	}
 }
 
-void UStaticMesh::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAllowModify)
+void FStaticMeshEditorData::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAllowModify)
 {
 #if WITH_EDITORONLY_DATA
-	const bool bBeforeDerivedDataCached = (GetRenderData() == nullptr);
+	const bool bBeforeDerivedDataCached = (GetOwner().GetRenderData() == nullptr);
 	if (!bBeforeDerivedDataCached && bAllowModify)
 	{
-		Modify();
+		GetOwner().Modify();
 	}
-	bool bResetSectionInfoMap = (GetLODGroup() != NewGroup);
+	bool bResetSectionInfoMap = (GetOwner().GetLODGroup() != NewGroup);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	LODGroup = NewGroup;
+	GetOwner().LODGroup = NewGroup;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if (NewGroup != NAME_None)
 	{
@@ -165,10 +315,10 @@ void UStaticMesh::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAl
 				//Reset the section info map
 				if (bResetSectionInfoMap)
 				{
-					const int32 NumberOfSections = GetSectionInfoMap().GetSectionNumber(LODIndex);
+					const int32 NumberOfSections = GetOwner().GetSectionInfoMap().GetSectionNumber(LODIndex);
 					for (int32 SectionIndex = 0; SectionIndex < NumberOfSections; ++SectionIndex)
 					{
-						GetSectionInfoMap().Remove(LODIndex, SectionIndex);
+						GetOwner().GetSectionInfoMap().Remove(LODIndex, SectionIndex);
 					}
 				}
 				//Clear the raw data if we change the LOD Group and we do not reduce ourself, this will force the user to do a import LOD which will manage the section info map properly
@@ -180,48 +330,48 @@ void UStaticMesh::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAl
 				}
 			}
 		}
-		SetLightMapResolution(GroupSettings.GetDefaultLightMapResolution());
+		GetOwner().SetLightMapResolution(GroupSettings.GetDefaultLightMapResolution());
 
 		if (!bBeforeDerivedDataCached)
 		{
-			SetAutoComputeLODScreenSize(true);
+			GetOwner().SetAutoComputeLODScreenSize(true);
 		}
 	}
 	if (bRebuildImmediately && !bBeforeDerivedDataCached)
 	{
-		PostEditChange();
+		GetOwner().PostEditChange();
 	}
 #endif
 }
 
-int32 UStaticMesh::GetNumSourceModels() const
+int32 FStaticMeshEditorData::GetNumSourceModels() const
 {
 	return GetSourceModels().Num();
 }
 
-bool UStaticMesh::IsSourceModelValid(int32 Index) const
+bool FStaticMeshEditorData::IsSourceModelValid(int32 Index) const
 {
 	return GetSourceModels().IsValidIndex(Index);
 }
 
-const TArray<FStaticMeshSourceModel>& UStaticMesh::GetSourceModels() const
+const TArray<FStaticMeshSourceModel>& FStaticMeshEditorData::GetSourceModels() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	return GetPartial<FStaticMeshEditorData>().SourceModels;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
+	return SourceModels;
 }
 
-const FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index) const
+const FStaticMeshSourceModel& FStaticMeshEditorData::GetSourceModel(int32 Index) const
 {
 	return GetSourceModels()[Index];
 }
 
-FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index)
+FStaticMeshSourceModel& FStaticMeshEditorData::GetSourceModel(int32 Index)
 { 
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	return GetPartial<FStaticMeshEditorData>().SourceModels[Index];
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
+	return SourceModels[Index];
 }
 
-bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
+bool FStaticMeshEditorData::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
 {
 #if WITH_EDITORONLY_DATA
 	if (!ensure(SourceStaticMesh) || SourceStaticMesh->GetNumSourceModels() <= 0)
@@ -267,7 +417,7 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 		}
 	}
 
-	TArray<FStaticMaterial>& DestinationMaterials = GetStaticMaterials();
+	TArray<FStaticMaterial>& DestinationMaterials = GetOwner().GetStaticMaterials();
 	TMap<FName, FMeshSectionInfo> ExistingSectionInfos;
 	FMeshDescription* DestinationMeshDescription = GetMeshDescription(DestinationLodIndex);
 	if (DestinationMeshDescription == nullptr)
@@ -290,10 +440,10 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 		for (FPolygonGroupID PolygonGroupID : DestinationMeshDescription->PolygonGroups().GetElementIDs())
 		{
 			FMeshSectionInfo& ExistingInfo = ExistingSectionInfos.FindOrAdd(ExistingMaterialSlotNames[PolygonGroupID]);
-			int32 MaterialSlotIndex = GetMaterialIndexFromImportedMaterialSlotName(ExistingMaterialSlotNames[PolygonGroupID]);
-			if (GetSectionInfoMap().IsValidSection(DestinationLodIndex, SectionIndex))
+			int32 MaterialSlotIndex = GetOwner().GetMaterialIndexFromImportedMaterialSlotName(ExistingMaterialSlotNames[PolygonGroupID]);
+			if (GetOwner().GetSectionInfoMap().IsValidSection(DestinationLodIndex, SectionIndex))
 			{
-				ExistingInfo = GetSectionInfoMap().Get(DestinationLodIndex, SectionIndex);
+				ExistingInfo = GetOwner().GetSectionInfoMap().Get(DestinationLodIndex, SectionIndex);
 			}
 			else
 			{
@@ -316,7 +466,7 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 	for(const TPair<int32, FName>& SourceImportedMaterialNamePair : SourceImportedMaterialNameUsed)
 	{
 		FName NameSearch = SourceImportedMaterialNamePair.Value;
-		int32 MaterialSlotIndex = GetMaterialIndexFromImportedMaterialSlotName(NameSearch);
+		int32 MaterialSlotIndex = GetOwner().GetMaterialIndexFromImportedMaterialSlotName(NameSearch);
 		if (!ExistingSectionInfos.Contains(NameSearch))
 		{
 			if (MaterialSlotIndex == INDEX_NONE)
@@ -330,8 +480,8 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 		}
 #if WITH_EDITOR
 		FMeshSectionInfo Info = ExistingSectionInfos.FindChecked(NameSearch);
-		GetSectionInfoMap().Remove(DestinationLodIndex, SectionIndex);
-		GetSectionInfoMap().Set(DestinationLodIndex, SectionIndex, Info);
+		GetOwner().GetSectionInfoMap().Remove(DestinationLodIndex, SectionIndex);
+		GetOwner().GetSectionInfoMap().Set(DestinationLodIndex, SectionIndex, Info);
 #endif //WITH_EDITOR
 		SectionIndex++;
 	}
@@ -339,12 +489,12 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 	//Copy the mesh description of the source into the destination
 	*DestinationMeshDescription = *SourceMeshDescription;
 	
-	UStaticMesh* ThisMesh = this;
+	UStaticMesh* ThisMesh = &GetOwner();
 	auto FinalizeSetCustomLODGameThread = [ThisMesh, DestinationLodIndex]()
 	{
 		check(IsInGameThread());
 		//Commit the mesh description to update the ddc key
-		FCommitMeshDescriptionParams CommitMeshDescriptionParams;
+		UStaticMesh::FCommitMeshDescriptionParams CommitMeshDescriptionParams;
 		CommitMeshDescriptionParams.bMarkPackageDirty = true;
 		CommitMeshDescriptionParams.bUseHashAsGuid = false;
 		ThisMesh->CommitMeshDescription(DestinationLodIndex, CommitMeshDescriptionParams);
@@ -367,7 +517,7 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 		SourceModel.bImportWithBaseMesh = false;
 	}
 
-	RemoveUnusedMaterialSlots(this);
+	RemoveUnusedMaterialSlots(&GetOwner());
 
 	return true;
 #else
@@ -376,7 +526,7 @@ bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 Destin
 }
 
 //Static function
-void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
+void FStaticMeshEditorData::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
 {
 #if WITH_EDITOR
 	if (!StaticMesh)
@@ -423,20 +573,18 @@ void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
 #endif // WITH_EDITOR
 }
 
-FStaticMeshSourceModel& UStaticMesh::AddSourceModel()
+FStaticMeshSourceModel& FStaticMeshEditorData::AddSourceModel()
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
 	int32 LodModelIndex = SourceModels.AddDefaulted();
 	FStaticMeshSourceModel& NewSourceModel = SourceModels[LodModelIndex];
-	NewSourceModel.CreateSubObjects(this);
+	NewSourceModel.CreateSubObjects(&GetOwner());
 	return NewSourceModel;
 }
 
-void UStaticMesh::SetNumSourceModels(const int32 Num)
+void FStaticMeshEditorData::SetNumSourceModels(const int32 Num)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
 	const int32 OldNum = SourceModels.Num();
 
 	//Shrink the SectionInfoMap if some SourceModel are removed
@@ -450,15 +598,15 @@ void UStaticMesh::SetNumSourceModels(const int32 Num)
 			check(ThisSourceModel.GetMeshDescriptionBulkData());
 			ThisSourceModel.GetMeshDescriptionBulkData()->Empty();
 
-			int32 SectionCount = GetSectionInfoMap().GetSectionNumber(RemoveLODIndex);
+			int32 SectionCount = GetOwner().GetSectionInfoMap().GetSectionNumber(RemoveLODIndex);
 			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 			{
-				GetSectionInfoMap().Remove(RemoveLODIndex, SectionIndex);
+				GetOwner().GetSectionInfoMap().Remove(RemoveLODIndex, SectionIndex);
 			}
-			SectionCount = GetOriginalSectionInfoMap().GetSectionNumber(RemoveLODIndex);
+			SectionCount = GetOwner().GetOriginalSectionInfoMap().GetSectionNumber(RemoveLODIndex);
 			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 			{
-				GetOriginalSectionInfoMap().Remove(RemoveLODIndex, SectionIndex);
+				GetOwner().GetOriginalSectionInfoMap().Remove(RemoveLODIndex, SectionIndex);
 			}
 		}
 	}
@@ -469,7 +617,7 @@ void UStaticMesh::SetNumSourceModels(const int32 Num)
 	{
 		FStaticMeshSourceModel& ThisSourceModel = SourceModels[Index];
 
-		ThisSourceModel.CreateSubObjects(this);
+		ThisSourceModel.CreateSubObjects(&GetOwner());
 		int32 PreviousCustomLODIndex = 0;
 		//Find the previous custom LOD
 		for (int32 ReverseIndex = Index - 1; ReverseIndex > 0; ReverseIndex--)
@@ -491,10 +639,9 @@ void UStaticMesh::SetNumSourceModels(const int32 Num)
 	}
 }
 
-void UStaticMesh::RemoveSourceModel(const int32 Index)
+void FStaticMeshEditorData::RemoveSourceModel(const int32 Index)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
 	check(SourceModels.IsValidIndex(Index));
 
 	// Remove MeshDescription allocations
@@ -505,15 +652,15 @@ void UStaticMesh::RemoveSourceModel(const int32 Index)
 
 	//Remove the SectionInfoMap of the LOD we remove
 	{
-		int32 SectionCount = GetSectionInfoMap().GetSectionNumber(Index);
+		int32 SectionCount = GetOwner().GetSectionInfoMap().GetSectionNumber(Index);
 		for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 		{
-			GetSectionInfoMap().Remove(Index, SectionIndex);
+			GetOwner().GetSectionInfoMap().Remove(Index, SectionIndex);
 		}
-		SectionCount = GetOriginalSectionInfoMap().GetSectionNumber(Index);
+		SectionCount = GetOwner().GetOriginalSectionInfoMap().GetSectionNumber(Index);
 		for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 		{
-			GetOriginalSectionInfoMap().Remove(Index, SectionIndex);
+			GetOwner().GetOriginalSectionInfoMap().Remove(Index, SectionIndex);
 		}
 	}
 
@@ -522,19 +669,19 @@ void UStaticMesh::RemoveSourceModel(const int32 Index)
 	{
 		for (int32 MoveIndex = Index + 1; MoveIndex < SourceModels.Num(); ++MoveIndex)
 		{
-			int32 SectionCount = GetSectionInfoMap().GetSectionNumber(MoveIndex);
+			int32 SectionCount = GetOwner().GetSectionInfoMap().GetSectionNumber(MoveIndex);
 			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 			{
-				FMeshSectionInfo SectionInfo = GetSectionInfoMap().Get(MoveIndex, SectionIndex);
-				GetSectionInfoMap().Set(MoveIndex - 1, SectionIndex, SectionInfo);
-				GetSectionInfoMap().Remove(MoveIndex, SectionIndex);
+				FMeshSectionInfo SectionInfo = GetOwner().GetSectionInfoMap().Get(MoveIndex, SectionIndex);
+				GetOwner().GetSectionInfoMap().Set(MoveIndex - 1, SectionIndex, SectionInfo);
+				GetOwner().GetSectionInfoMap().Remove(MoveIndex, SectionIndex);
 			}
-			SectionCount = GetOriginalSectionInfoMap().GetSectionNumber(MoveIndex);
+			SectionCount = GetOwner().GetOriginalSectionInfoMap().GetSectionNumber(MoveIndex);
 			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
 			{
-				FMeshSectionInfo SectionInfo = GetOriginalSectionInfoMap().Get(MoveIndex, SectionIndex);
-				GetOriginalSectionInfoMap().Set(MoveIndex - 1, SectionIndex, SectionInfo);
-				GetOriginalSectionInfoMap().Remove(MoveIndex, SectionIndex);
+				FMeshSectionInfo SectionInfo = GetOwner().GetOriginalSectionInfoMap().Get(MoveIndex, SectionIndex);
+				GetOwner().GetOriginalSectionInfoMap().Set(MoveIndex - 1, SectionIndex, SectionInfo);
+				GetOwner().GetOriginalSectionInfoMap().Remove(MoveIndex, SectionIndex);
 			}
 		}
 	}
@@ -543,64 +690,62 @@ void UStaticMesh::RemoveSourceModel(const int32 Index)
 	SourceModels.RemoveAt(Index);
 }
 
-TArray<FStaticMeshSourceModel>&& UStaticMesh::MoveSourceModels()
+TArray<FStaticMeshSourceModel>&& FStaticMeshEditorData::MoveSourceModels()
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	return MoveTemp(GetPartial<FStaticMeshEditorData>().SourceModels);
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
+	return MoveTemp(SourceModels);
 }
 
-void UStaticMesh::SetSourceModels(TArray<FStaticMeshSourceModel>&& InSourceModels)
+void FStaticMeshEditorData::SetSourceModels(TArray<FStaticMeshSourceModel>&& InSourceModels)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	SourceModels = MoveTemp(InSourceModels);
 
 	for (FStaticMeshSourceModel& SourceModel : SourceModels)
 	{
-		SourceModel.StaticMeshOwner = this;
+		SourceModel.StaticMeshOwner = &GetOwner();
 		if (SourceModel.StaticMeshDescriptionBulkData)
 		{
-			SourceModel.StaticMeshDescriptionBulkData->Rename(nullptr, this, REN_DontCreateRedirectors | REN_NonTransactional);
+			SourceModel.StaticMeshDescriptionBulkData->Rename(nullptr, &GetOwner(), REN_DontCreateRedirectors | REN_NonTransactional);
 		}
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 
-const FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel() const
+const FStaticMeshSourceModel& FStaticMeshEditorData::GetHiResSourceModel() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	return GetPartial<FStaticMeshEditorData>().HiResSourceModel;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
+	return HiResSourceModel;
 }
 
-FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel()
+FStaticMeshSourceModel& FStaticMeshEditorData::GetHiResSourceModel()
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	return GetPartial<FStaticMeshEditorData>().HiResSourceModel;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
+	return HiResSourceModel;
 }
 
-FStaticMeshSourceModel&& UStaticMesh::MoveHiResSourceModel()
+FStaticMeshSourceModel&& FStaticMeshEditorData::MoveHiResSourceModel()
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	return MoveTemp(GetPartial<FStaticMeshEditorData>().HiResSourceModel);
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
+	return MoveTemp(HiResSourceModel);
 }
 
-void UStaticMesh::SetHiResSourceModel(FStaticMeshSourceModel&& InSourceModel)
+void FStaticMeshEditorData::SetHiResSourceModel(FStaticMeshSourceModel&& InSourceModel)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	FStaticMeshSourceModel& HiResSourceModel = GetPartial<FStaticMeshEditorData>().HiResSourceModel;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	HiResSourceModel = MoveTemp(InSourceModel);
-	HiResSourceModel.StaticMeshOwner = this;
+	HiResSourceModel.StaticMeshOwner = &GetOwner();
 	if (HiResSourceModel.StaticMeshDescriptionBulkData)
 	{
-		HiResSourceModel.StaticMeshDescriptionBulkData->Rename(nullptr, this, REN_DontCreateRedirectors | REN_NonTransactional);
+		HiResSourceModel.StaticMeshDescriptionBulkData->Rename(nullptr, &GetOwner(), REN_DontCreateRedirectors | REN_NonTransactional);
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-int64 UStaticMesh::GetBuildRequiredMemoryEstimate() const
+int64 FStaticMeshEditorData::GetBuildRequiredMemoryEstimate() const
 {
 	// We have to base our estimate on something accessible and known before the build, for now use the biggest bulk data size.
 	int64 BiggestBulkDataSize = -1;
@@ -637,7 +782,7 @@ int64 UStaticMesh::GetBuildRequiredMemoryEstimate() const
 	return BiggestBulkDataSize * 7;
 }
 
-bool UStaticMesh::CanLODsShareStaticLighting() const
+bool FStaticMeshEditorData::CanLODsShareStaticLighting() const
 {
 	bool bCanShareData = true;
 	for (int32 LODIndex = 1; bCanShareData && LODIndex < GetNumSourceModels(); ++LODIndex)
@@ -645,7 +790,7 @@ bool UStaticMesh::CanLODsShareStaticLighting() const
 		bCanShareData = bCanShareData && !IsMeshDescriptionValid(LODIndex);
 	}
 
-	if (SpeedTreeWind.IsValid())
+	if (GetOwner().SpeedTreeWind.IsValid())
 	{
 		// SpeedTrees are set up for lighting to share between LODs
 		bCanShareData = true;
@@ -654,7 +799,7 @@ bool UStaticMesh::CanLODsShareStaticLighting() const
 	return bCanShareData;
 }
 
-void UStaticMesh::ConvertLegacyLODDistance()
+void FStaticMeshEditorData::ConvertLegacyLODDistance()
 {
 	const int32 NumSourceModels = GetNumSourceModels();
 	check(NumSourceModels > 0);
@@ -680,7 +825,7 @@ void UStaticMesh::ConvertLegacyLODDistance()
 			if(SrcModel.LODDistance_DEPRECATED == 0.0f)
 			{
 				SrcModel.ScreenSize.Default = 1.0f;
-				GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
+				GetOwner().GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
 			}
 			else
 			{
@@ -690,17 +835,17 @@ void UStaticMesh::ConvertLegacyLODDistance()
 				FVector4 ScreenPosition = ProjMatrix.TransformFVector4(PointToTest);
 				// Convert to a percentage of the screen
 				const float ScreenMultiple = ScreenWidth / 2.0f * ProjMatrix.M[0][0];
-				const float ScreenRadius = ScreenMultiple * GetBounds().SphereRadius / FMath::Max(float(ScreenPosition.W), 1.0f);
+				const float ScreenRadius = ScreenMultiple * GetOwner().GetBounds().SphereRadius / FMath::Max(float(ScreenPosition.W), 1.0f);
 				const float ScreenArea = ScreenWidth * ScreenHeight;
 				const float BoundsArea = UE_PI * ScreenRadius * ScreenRadius;
 				SrcModel.ScreenSize.Default = FMath::Clamp(BoundsArea / ScreenArea, 0.0f, 1.0f);
-				GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
+				GetOwner().GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
 			}
 		}
 	}
 }
 
-void UStaticMesh::ConvertLegacyLODScreenArea()
+void FStaticMeshEditorData::ConvertLegacyLODScreenArea()
 {
 	const int32 NumSourceModels = GetNumSourceModels();
 	check(NumSourceModels > 0);
@@ -718,7 +863,7 @@ void UStaticMesh::ConvertLegacyLODScreenArea()
 		const float ScreenWidth = 1920.0f;
 		const float ScreenHeight = 1080.0f;
 		const FPerspectiveMatrix ProjMatrix(HalfFOV, ScreenWidth, ScreenHeight, 1.0f);
-		FBoxSphereBounds Bounds = GetBounds();
+		FBoxSphereBounds Bounds = GetOwner().GetBounds();
 
 		// Multiple models, we should have LOD screen area data.
 		for (int32 ModelIndex = 0; ModelIndex < NumSourceModels; ++ModelIndex)
@@ -728,7 +873,7 @@ void UStaticMesh::ConvertLegacyLODScreenArea()
 			if (SrcModel.ScreenSize.Default == 0.0f)
 			{
 				SrcModel.ScreenSize.Default = 1.0f;
-				GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
+				GetOwner().GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
 			}
 			else
 			{
@@ -739,16 +884,16 @@ void UStaticMesh::ConvertLegacyLODScreenArea()
 
 				// Now convert using the query function
 				SrcModel.ScreenSize.Default = ComputeBoundsScreenSize(FVector::ZeroVector, Bounds.SphereRadius, FVector(0.0f, 0.0f, ScreenDistance), ProjMatrix);
-				GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
+				GetOwner().GetRenderData()->ScreenSize[ModelIndex] = SrcModel.ScreenSize.Default;
 			}
 		}
 	}
 }
 
-void UStaticMesh::GenerateLodsInPackage()
+void FStaticMeshEditorData::GenerateLodsInPackage()
 {
 	FFormatNamedArguments Args;
-	Args.Add(TEXT("StaticMeshName"), FText::FromString(GetName()));
+	Args.Add(TEXT("StaticMeshName"), FText::FromString(GetOwner().GetName()));
 	UE::StaticMesh::Private::FStaticMeshStatusMessageContext StatusContext(FText::Format(NSLOCTEXT("Engine", "SavingStaticMeshLODsStatus", "Saving generated LODs for static mesh {StaticMeshName}..."), Args));
 
 	// Get LODGroup info
@@ -759,26 +904,26 @@ void UStaticMesh::GenerateLodsInPackage()
 
 	// Generate the reduced models
 	IMeshUtilities& MeshUtilities = FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
-	if (MeshUtilities.GenerateStaticMeshLODs(this, LODSettings.GetLODGroup(GetLODGroup())))
+	if (MeshUtilities.GenerateStaticMeshLODs(&GetOwner(), LODSettings.GetLODGroup(GetOwner().GetLODGroup())))
 	{
 		// Clear LOD settings
 		SetLODGroup(NAME_None, false, false);
-		const auto& NewGroup = LODSettings.GetLODGroup(GetLODGroup());
+		const auto& NewGroup = LODSettings.GetLODGroup(GetOwner().GetLODGroup());
 		for (int32 Index = 0; Index < GetNumSourceModels(); ++Index)
 		{
 			GetSourceModel(Index).ReductionSettings = NewGroup.GetDefaultSettings(0);
 		}
 
-		Build(true);
+		GetOwner().Build(true);
 
 		// Raw mesh is now dirty, so the package has to be resaved
-		MarkPackageDirty();
+		GetOwner().MarkPackageDirty();
 	}
 }
 
 #if WITH_EDITORONLY_DATA
 
-bool UStaticMesh::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
+bool FStaticMeshEditorData::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
 {
 	if (!IsSourceModelValid(LodIndex))
 	{
@@ -790,7 +935,7 @@ bool UStaticMesh::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshD
 }
 
 
-bool UStaticMesh::CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
+bool FStaticMeshEditorData::CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
 {
 	if (!IsSourceModelValid(LodIndex))
 	{
@@ -802,7 +947,7 @@ bool UStaticMesh::CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMesh
 }
 
 
-FMeshDescription* UStaticMesh::GetMeshDescription(int32 LodIndex) const
+FMeshDescription* FStaticMeshEditorData::GetMeshDescription(int32 LodIndex) const
 {
 	if (!IsSourceModelValid(LodIndex))
 	{
@@ -811,14 +956,14 @@ FMeshDescription* UStaticMesh::GetMeshDescription(int32 LodIndex) const
 
 	// Require a const_cast here, because GetMeshDescription should ostensibly have const semantics,
 	// but the lazy initialization (from the BulkData or the DDC) is a one-off event which breaks constness.
-	UStaticMesh* MutableThis = const_cast<UStaticMesh*>(this);
+	FStaticMeshEditorData* MutableThis = const_cast<FStaticMeshEditorData*>(this);
 	FStaticMeshSourceModel& SourceModel = MutableThis->GetSourceModel(LodIndex);
 
 	return SourceModel.GetOrCacheMeshDescription();
 }
 
 
-bool UStaticMesh::IsMeshDescriptionValid(int32 LodIndex) const
+bool FStaticMeshEditorData::IsMeshDescriptionValid(int32 LodIndex) const
 {
 	if (!IsSourceModelValid(LodIndex))
 	{
@@ -830,7 +975,7 @@ bool UStaticMesh::IsMeshDescriptionValid(int32 LodIndex) const
 }
 
 
-FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex)
+FMeshDescription* FStaticMeshEditorData::CreateMeshDescription(int32 LodIndex)
 {
 	if (IsSourceModelValid(LodIndex))
 	{
@@ -841,7 +986,7 @@ FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex)
 	return nullptr;
 }
 
-FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex, FMeshDescription InMeshDescription)
+FMeshDescription* FStaticMeshEditorData::CreateMeshDescription(int32 LodIndex, FMeshDescription InMeshDescription)
 {
 	FMeshDescription* NewMeshDescription = CreateMeshDescription(LodIndex);
 	if (NewMeshDescription != nullptr)
@@ -853,7 +998,7 @@ FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex, FMeshDescri
 }
 
 
-void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescriptionParams& Params)
+void FStaticMeshEditorData::CommitMeshDescription(int32 LodIndex, const UStaticMesh::FCommitMeshDescriptionParams& Params)
 {
 	// The source model must be created before calling this function
 	check(IsSourceModelValid(LodIndex));
@@ -864,13 +1009,13 @@ void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescrip
 	if (LodIndex == 0)
 	{
 		// For LOD0, cache the bounds of the mesh description in the static mesh for quick access
-		if (IsNaniteAssembly())
+		if (GetOwner().IsNaniteAssembly())
 		{
-			CachedMeshDescriptionBounds.Reset(); // Nanite Assembly bounds must come from Nanite build
+			GetOwner().CachedMeshDescriptionBounds.Reset(); // Nanite Assembly bounds must come from Nanite build
 		}
 		else if (SourceModel.GetCachedMeshDescription())
 		{
-			CachedMeshDescriptionBounds = SourceModel.GetCachedMeshDescription()->GetBounds();
+			GetOwner().CachedMeshDescriptionBounds = SourceModel.GetCachedMeshDescription()->GetBounds();
 		}
 	}
 
@@ -879,7 +1024,7 @@ void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescrip
 	// is resident; a later build whose render data hits the cache would otherwise never produce it.
 	{
 		UE::DerivedData::FRequestOwner PutOwner(UE::DerivedData::EPriority::Normal);
-		UE::StaticMesh::PutMeshDescriptionCacheRecord(PutOwner, UE::FSharedString(GetPathName()), SourceModel);
+		UE::StaticMesh::PutMeshDescriptionCacheRecord(PutOwner, UE::FSharedString(GetOwner().GetPathName()), SourceModel);
 		PutOwner.KeepAlive();
 	}
 #endif
@@ -887,15 +1032,15 @@ void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescrip
 	// This part is not thread-safe, so we give the caller the option of calling it manually from the mainthread
 	if (Params.bMarkPackageDirty)
 	{
-		MarkPackageDirty();
+		GetOwner().MarkPackageDirty();
 	}
 }
 
-void UStaticMesh::ClearMeshDescription(int32 LodIndex)
+void FStaticMeshEditorData::ClearMeshDescription(int32 LodIndex)
 {
 	if (IsSourceModelValid(LodIndex))
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::ClearMeshDescription);
+		TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshEditorData::ClearMeshDescription);
 
 		FStaticMeshSourceModel& SourceModel = GetSourceModel(LodIndex);
 		SourceModel.ClearMeshDescription();
@@ -903,7 +1048,7 @@ void UStaticMesh::ClearMeshDescription(int32 LodIndex)
 }
 
 
-void UStaticMesh::ClearMeshDescriptions()
+void FStaticMeshEditorData::ClearMeshDescriptions()
 {
 	for (int LODIndex = 0; LODIndex < GetNumSourceModels(); LODIndex++)
 	{
@@ -912,46 +1057,46 @@ void UStaticMesh::ClearMeshDescriptions()
 }
 
 
-bool UStaticMesh::LoadHiResMeshDescription(FMeshDescription& OutMeshDescription) const
+bool FStaticMeshEditorData::LoadHiResMeshDescription(FMeshDescription& OutMeshDescription) const
 {
 	const FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	return SourceModel.LoadMeshDescription(OutMeshDescription);
 }
 
 
-bool UStaticMesh::CloneHiResMeshDescription(FMeshDescription& OutMeshDescription) const
+bool FStaticMeshEditorData::CloneHiResMeshDescription(FMeshDescription& OutMeshDescription) const
 {
 	const FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	return SourceModel.CloneMeshDescription(OutMeshDescription);
 }
 
 
-FMeshDescription* UStaticMesh::GetHiResMeshDescription() const
+FMeshDescription* FStaticMeshEditorData::GetHiResMeshDescription() const
 {
 	// Require a const_cast here, because GetMeshDescription should ostensibly have const semantics,
 	// but the lazy initialization (from the BulkData or the DDC) is a one-off event which breaks constness.
-	UStaticMesh* MutableThis = const_cast<UStaticMesh*>(this);
+	FStaticMeshEditorData* MutableThis = const_cast<FStaticMeshEditorData*>(this);
 	FStaticMeshSourceModel& SourceModel = MutableThis->GetHiResSourceModel();
 
 	return SourceModel.GetOrCacheMeshDescription();
 }
 
 
-bool UStaticMesh::IsHiResMeshDescriptionValid() const
+bool FStaticMeshEditorData::IsHiResMeshDescriptionValid() const
 {
 	const FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	return SourceModel.IsMeshDescriptionValid();
 }
 
 
-FMeshDescription* UStaticMesh::CreateHiResMeshDescription()
+FMeshDescription* FStaticMeshEditorData::CreateHiResMeshDescription()
 {
 	FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	return SourceModel.CreateMeshDescription();
 }
 
 
-FMeshDescription* UStaticMesh::CreateHiResMeshDescription(FMeshDescription InMeshDescription)
+FMeshDescription* FStaticMeshEditorData::CreateHiResMeshDescription(FMeshDescription InMeshDescription)
 {
 	FMeshDescription* NewMeshDescription = CreateHiResMeshDescription();
 	if (NewMeshDescription != nullptr)
@@ -963,7 +1108,7 @@ FMeshDescription* UStaticMesh::CreateHiResMeshDescription(FMeshDescription InMes
 }
 
 
-void UStaticMesh::CommitHiResMeshDescription(const FCommitMeshDescriptionParams& Params)
+void FStaticMeshEditorData::CommitHiResMeshDescription(const UStaticMesh::FCommitMeshDescriptionParams& Params)
 {
 	FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	SourceModel.CommitMeshDescription(Params.bUseHashAsGuid);
@@ -973,7 +1118,7 @@ void UStaticMesh::CommitHiResMeshDescription(const FCommitMeshDescriptionParams&
 	// is resident; a later build whose render data hits the cache would otherwise never produce it.
 	{
 		UE::DerivedData::FRequestOwner PutOwner(UE::DerivedData::EPriority::Normal);
-		UE::StaticMesh::PutMeshDescriptionCacheRecord(PutOwner, UE::FSharedString(GetPathName()), SourceModel);
+		UE::StaticMesh::PutMeshDescriptionCacheRecord(PutOwner, UE::FSharedString(GetOwner().GetPathName()), SourceModel);
 		PutOwner.KeepAlive();
 	}
 #endif
@@ -981,19 +1126,19 @@ void UStaticMesh::CommitHiResMeshDescription(const FCommitMeshDescriptionParams&
 	// This part is not thread-safe, so we give the caller the option of calling it manually from the mainthread
 	if (Params.bMarkPackageDirty)
 	{
-		MarkPackageDirty();
+		GetOwner().MarkPackageDirty();
 	}
 }
 
 
-void UStaticMesh::ClearHiResMeshDescription()
+void FStaticMeshEditorData::ClearHiResMeshDescription()
 {
 	FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	SourceModel.ClearMeshDescription();
 }
 
 
-bool UStaticMesh::ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty)
+bool FStaticMeshEditorData::ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty)
 {
 	FStaticMeshSourceModel& SourceModel = GetSourceModel(LodIndex);
 	check(SourceModel.StaticMeshDescriptionBulkData != nullptr);
@@ -1001,7 +1146,7 @@ bool UStaticMesh::ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty)
 }
 
 
-bool UStaticMesh::ModifyAllMeshDescriptions(bool bAlwaysMarkDirty)
+bool FStaticMeshEditorData::ModifyAllMeshDescriptions(bool bAlwaysMarkDirty)
 {
 	bool bResult = true;
 	for (int LODIndex = 0; LODIndex < GetNumSourceModels(); LODIndex++)
@@ -1016,7 +1161,7 @@ bool UStaticMesh::ModifyAllMeshDescriptions(bool bAlwaysMarkDirty)
 }
 
 
-bool UStaticMesh::ModifyHiResMeshDescription(bool bAlwaysMarkDirty)
+bool FStaticMeshEditorData::ModifyHiResMeshDescription(bool bAlwaysMarkDirty)
 {
 	FStaticMeshSourceModel& SourceModel = GetHiResSourceModel();
 	check(SourceModel.StaticMeshDescriptionBulkData != nullptr);
@@ -1024,9 +1169,9 @@ bool UStaticMesh::ModifyHiResMeshDescription(bool bAlwaysMarkDirty)
 }
 
 
-void UStaticMesh::ConvertLegacySourceData()
+void FStaticMeshEditorData::ConvertLegacySourceData()
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::CacheMeshData);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshEditorData::CacheMeshData);
 
 	// Generate MeshDescription source data in the DDC if no bulk data is present from the asset
 	for (int32 LodIndex = 0; LodIndex < GetNumSourceModels(); ++LodIndex)
@@ -1039,17 +1184,17 @@ void UStaticMesh::ConvertLegacySourceData()
 	}
 }
 
-bool UStaticMesh::AddUVChannel(int32 LODIndex)
+bool FStaticMeshEditorData::AddUVChannel(int32 LODIndex)
 {
 	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
 	if (MeshDescription)
 	{
-		Modify();
+		GetOwner().Modify();
 
 		if (FStaticMeshOperations::AddUVChannel(*MeshDescription))
 		{
 			CommitMeshDescription(LODIndex);
-			PostEditChange();
+			GetOwner().PostEditChange();
 
 			return true;
 		}
@@ -1057,12 +1202,12 @@ bool UStaticMesh::AddUVChannel(int32 LODIndex)
 	return false;
 }
 
-bool UStaticMesh::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex)
+bool FStaticMeshEditorData::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex)
 {
 	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
 	if (MeshDescription)
 	{
-		Modify();
+		GetOwner().Modify();
 
 		if (FStaticMeshOperations::InsertUVChannel(*MeshDescription, UVChannelIndex))
 		{
@@ -1078,13 +1223,13 @@ bool UStaticMesh::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex)
 				++LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (UVChannelIndex <= GetLightMapCoordinateIndex())
+			if (UVChannelIndex <= GetOwner().GetLightMapCoordinateIndex())
 			{
-				SetLightMapCoordinateIndex(GetLightMapCoordinateIndex() + 1);
+				GetOwner().SetLightMapCoordinateIndex(GetOwner().GetLightMapCoordinateIndex() + 1);
 			}
 
 			CommitMeshDescription(LODIndex);
-			PostEditChange();
+			GetOwner().PostEditChange();
 
 			return true;
 		}
@@ -1092,7 +1237,7 @@ bool UStaticMesh::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex)
 	return false;
 }
 
-bool UStaticMesh::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
+bool FStaticMeshEditorData::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
 {
 	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
 	if (MeshDescription)
@@ -1114,7 +1259,7 @@ bool UStaticMesh::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
 			}
 		}
 
-		Modify();
+		GetOwner().Modify();
 
 		if (FStaticMeshOperations::RemoveUVChannel(*MeshDescription, UVChannelIndex))
 		{
@@ -1129,13 +1274,13 @@ bool UStaticMesh::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
 				--LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (UVChannelIndex < GetLightMapCoordinateIndex())
+			if (UVChannelIndex < GetOwner().GetLightMapCoordinateIndex())
 			{
-				SetLightMapCoordinateIndex(GetLightMapCoordinateIndex() - 1);
+				GetOwner().SetLightMapCoordinateIndex(GetOwner().GetLightMapCoordinateIndex() - 1);
 			}
 
 			CommitMeshDescription(LODIndex);
-			PostEditChange();
+			GetOwner().PostEditChange();
 
 			return true;
 		}
@@ -1143,7 +1288,7 @@ bool UStaticMesh::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
 	return false;
 }
 
-bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords)
+bool FStaticMeshEditorData::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords)
 {
 	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
 	if (!MeshDescription)
@@ -1156,7 +1301,7 @@ bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<
 		return false;
 	}
 
-	Modify();
+	GetOwner().Modify();
 
 	FStaticMeshAttributes Attributes(*MeshDescription);
 
@@ -1174,12 +1319,12 @@ bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<
 	}
 
 	CommitMeshDescription(LODIndex);
-	PostEditChange();
+	GetOwner().PostEditChange();
 
 	return true;
 }
 
-bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords)
+bool FStaticMeshEditorData::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords)
 {
 	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
 	if (!MeshDescription)
@@ -1192,7 +1337,7 @@ bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<
 		return false;
 	}
 
-	Modify();
+	GetOwner().Modify();
 
 	FStaticMeshAttributes Attributes(*MeshDescription);
 
@@ -1210,14 +1355,14 @@ bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<
 	}
 
 	CommitMeshDescription(LODIndex);
-	PostEditChange();
+	GetOwner().PostEditChange();
 
 	return true;
 }
 
 #endif
 
-int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
+int32 FStaticMeshEditorData::GetNumUVChannels(int32 LODIndex) const
 {
 	int32 NumUVChannels = 0;
 #if WITH_EDITORONLY_DATA
@@ -1233,13 +1378,14 @@ int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
 
 #endif // WITH_EDITOR
 
-UStaticMeshDescription* UStaticMesh::GetStaticMeshDescription(int32 LODIndex)
+UStaticMeshDescription* FStaticMeshEngineData::GetStaticMeshDescription(int32 LODIndex)
 {
 #if WITH_EDITOR
-	if (LODIndex < GetNumSourceModels())
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
+	if (LODIndex < EditorData.GetNumSourceModels())
 	{
-		GetSourceModel(LODIndex).GetOrCacheMeshDescription();
-		return GetSourceModel(LODIndex).GetCachedStaticMeshDescription();
+		EditorData.GetSourceModel(LODIndex).GetOrCacheMeshDescription();
+		return EditorData.GetSourceModel(LODIndex).GetCachedStaticMeshDescription();
 	}
 #endif
 	return nullptr;
@@ -1251,19 +1397,20 @@ UStaticMeshDescription* UStaticMesh::GetStaticMeshDescription(int32 LODIndex)
  *
  *	@param	VertexColorData		(out)A map of vertex position data and its color. The method fills this map.
  */
-void UStaticMesh::GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData)
+void FStaticMeshEngineData::GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::GetVertexColorData);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshEngineData::GetVertexColorData);
 	VertexColorData.Empty();
 #if WITH_EDITOR
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
 	// What LOD to get vertex colors from.  
 	// Currently mesh painting only allows for painting on the first lod.
 	const uint32 PaintingMeshLODIndex = 0;
-	if (IsSourceModelValid(PaintingMeshLODIndex))
+	if (EditorData.IsSourceModelValid(PaintingMeshLODIndex))
 	{
-		if (!GetSourceModel(PaintingMeshLODIndex).IsRawMeshEmpty())
+		if (!EditorData.GetSourceModel(PaintingMeshLODIndex).IsRawMeshEmpty())
 		{
-			FMeshDescription* MeshDescription = GetMeshDescription(PaintingMeshLODIndex);
+			FMeshDescription* MeshDescription = EditorData.GetMeshDescription(PaintingMeshLODIndex);
 			VertexColorData.Reserve(MeshDescription->Vertices().Num());
 			TVertexAttributesConstRef<FVector3f> Positions = FStaticMeshConstAttributes(*MeshDescription).GetVertexPositions();
 			TVertexInstanceAttributesConstRef<FVector4f> Colors = FStaticMeshConstAttributes(*MeshDescription).GetVertexInstanceColors();
@@ -1289,18 +1436,19 @@ void UStaticMesh::GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData)
  *
  *	@param	VertexColorData		A map of vertex position data and color.
  */
-void UStaticMesh::SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData)
+void FStaticMeshEngineData::SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::SetVertexColorData);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshEngineData::SetVertexColorData);
 #if WITH_EDITOR
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
 	// What LOD to get vertex colors from.  
 	// Currently mesh painting only allows for painting on the first lod.
 	const uint32 PaintingMeshLODIndex = 0;
-	if (IsSourceModelValid(PaintingMeshLODIndex))
+	if (EditorData.IsSourceModelValid(PaintingMeshLODIndex))
 	{
-		if (GetSourceModel(PaintingMeshLODIndex).IsRawMeshEmpty() == false)
+		if (EditorData.GetSourceModel(PaintingMeshLODIndex).IsRawMeshEmpty() == false)
 		{
-			FMeshDescription* MeshDescription = GetMeshDescription(PaintingMeshLODIndex);
+			FMeshDescription* MeshDescription = EditorData.GetMeshDescription(PaintingMeshLODIndex);
 			TVertexAttributesRef<FVector3f> Positions = FStaticMeshAttributes(*MeshDescription).GetVertexPositions();
 			TVertexInstanceAttributesRef<FVector4f> Colors = FStaticMeshAttributes(*MeshDescription).GetVertexInstanceColors();
 			for (FVertexInstanceID VertexInstanceID : MeshDescription->VertexInstances().GetElementIDs())
@@ -1316,41 +1464,339 @@ void UStaticMesh::SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorD
 					Colors[VertexInstanceID] = FVector4f(FLinearColor::White);
 				}
 			}
-			CommitMeshDescription(PaintingMeshLODIndex);
+			EditorData.CommitMeshDescription(PaintingMeshLODIndex);
 		}
 	}
 	// TODO_STATICMESH: Build?
 #endif // #if WITH_EDITOR
 }
 
-void UStaticMesh::RemoveVertexColors()
+void FStaticMeshEngineData::RemoveVertexColors()
 {
 #if WITH_EDITOR
+	FStaticMeshEditorData& EditorData = GetOwner().GetPartial<FStaticMeshEditorData>();
 	bool bRemovedVertexColors = false;
 
-	for (int32 LodIndex = 0; LodIndex < GetNumSourceModels(); LodIndex++)
+	for (int32 LodIndex = 0; LodIndex < EditorData.GetNumSourceModels(); LodIndex++)
 	{
-		FStaticMeshSourceModel& SourceModel = GetSourceModel(LodIndex);
+		FStaticMeshSourceModel& SourceModel = EditorData.GetSourceModel(LodIndex);
 		if (!SourceModel.IsRawMeshEmpty())
 		{
-			FMeshDescription* MeshDescription = GetMeshDescription(LodIndex);
+			FMeshDescription* MeshDescription = EditorData.GetMeshDescription(LodIndex);
 			TVertexInstanceAttributesRef<FVector4f> Colors = FStaticMeshAttributes(*MeshDescription).GetVertexInstanceColors();
 			for (FVertexInstanceID VertexInstanceID : MeshDescription->VertexInstances().GetElementIDs())
 			{
 				Colors[VertexInstanceID] = FVector4f(FLinearColor::White);
 			}
-			CommitMeshDescription(LodIndex);
+			EditorData.CommitMeshDescription(LodIndex);
 			bRemovedVertexColors = true;
 		}
 	}
 
 	if (bRemovedVertexColors)
 	{
-		Build();
-		MarkPackageDirty();
-		OnMeshChanged.Broadcast();
+		GetOwner().Build();
+		GetOwner().MarkPackageDirty();
+		GetOwner().OnMeshChanged.Broadcast();
 	}
 #endif
 }
+
+// UStaticMesh's members of the same names, which forward to the partials.
+
+#if WITH_EDITOR
+
+void UStaticMesh::GetLODGroups(TArray<FName>& OutLODGroups)
+{
+	FStaticMeshEditorData::GetLODGroups(OutLODGroups);
+}
+
+void UStaticMesh::GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames)
+{
+	FStaticMeshEditorData::GetLODGroupsDisplayNames(OutLODGroupsDisplayNames);
+}
+
+bool UStaticMesh::IsReductionActive(int32 LodIndex) const
+{
+	return GetPartial<FStaticMeshEditorData>().IsReductionActive(LodIndex);
+}
+
+FMeshReductionSettings UStaticMesh::GetReductionSettings(int32 LODIndex) const
+{
+	return GetPartial<FStaticMeshEditorData>().GetReductionSettings(LODIndex);
+}
+
+bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) const
+{
+	return GetPartial<FStaticMeshEditorData>().GetEnableLODStreaming(TargetPlatform);
+}
+
+void UStaticMesh::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAllowModify)
+{
+	GetPartial<FStaticMeshEditorData>().SetLODGroup(NewGroup, bRebuildImmediately, bAllowModify);
+}
+
+int32 UStaticMesh::GetNumSourceModels() const
+{
+	return GetPartial<FStaticMeshEditorData>().GetNumSourceModels();
+}
+
+bool UStaticMesh::IsSourceModelValid(int32 Index) const
+{
+	return GetPartial<FStaticMeshEditorData>().IsSourceModelValid(Index);
+}
+
+const TArray<FStaticMeshSourceModel>& UStaticMesh::GetSourceModels() const
+{
+	return GetPartial<FStaticMeshEditorData>().GetSourceModels();
+}
+
+const FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index) const
+{
+	return GetPartial<FStaticMeshEditorData>().GetSourceModel(Index);
+}
+
+FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index)
+{
+	return GetPartial<FStaticMeshEditorData>().GetSourceModel(Index);
+}
+
+bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
+{
+	return GetPartial<FStaticMeshEditorData>().SetCustomLOD(SourceStaticMesh, DestinationLodIndex, SourceDataFilename);
+}
+
+void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
+{
+	FStaticMeshEditorData::RemoveUnusedMaterialSlots(StaticMesh);
+}
+
+FStaticMeshSourceModel& UStaticMesh::AddSourceModel()
+{
+	return GetPartial<FStaticMeshEditorData>().AddSourceModel();
+}
+
+void UStaticMesh::SetNumSourceModels(const int32 Num)
+{
+	GetPartial<FStaticMeshEditorData>().SetNumSourceModels(Num);
+}
+
+void UStaticMesh::RemoveSourceModel(const int32 Index)
+{
+	GetPartial<FStaticMeshEditorData>().RemoveSourceModel(Index);
+}
+
+TArray<FStaticMeshSourceModel>&& UStaticMesh::MoveSourceModels()
+{
+	return GetPartial<FStaticMeshEditorData>().MoveSourceModels();
+}
+
+void UStaticMesh::SetSourceModels(TArray<FStaticMeshSourceModel>&& InSourceModels)
+{
+	GetPartial<FStaticMeshEditorData>().SetSourceModels(MoveTemp(InSourceModels));
+}
+
+const FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel() const
+{
+	return GetPartial<FStaticMeshEditorData>().GetHiResSourceModel();
+}
+
+FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel()
+{
+	return GetPartial<FStaticMeshEditorData>().GetHiResSourceModel();
+}
+
+FStaticMeshSourceModel&& UStaticMesh::MoveHiResSourceModel()
+{
+	return GetPartial<FStaticMeshEditorData>().MoveHiResSourceModel();
+}
+
+void UStaticMesh::SetHiResSourceModel(FStaticMeshSourceModel&& InSourceModel)
+{
+	GetPartial<FStaticMeshEditorData>().SetHiResSourceModel(MoveTemp(InSourceModel));
+}
+
+int64 UStaticMesh::GetBuildRequiredMemoryEstimate() const
+{
+	return GetPartial<FStaticMeshEditorData>().GetBuildRequiredMemoryEstimate();
+}
+
+bool UStaticMesh::CanLODsShareStaticLighting() const
+{
+	return GetPartial<FStaticMeshEditorData>().CanLODsShareStaticLighting();
+}
+
+void UStaticMesh::ConvertLegacyLODDistance()
+{
+	GetPartial<FStaticMeshEditorData>().ConvertLegacyLODDistance();
+}
+
+void UStaticMesh::ConvertLegacyLODScreenArea()
+{
+	GetPartial<FStaticMeshEditorData>().ConvertLegacyLODScreenArea();
+}
+
+void UStaticMesh::GenerateLodsInPackage()
+{
+	GetPartial<FStaticMeshEditorData>().GenerateLodsInPackage();
+}
+
+bool UStaticMesh::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
+{
+	return GetPartial<FStaticMeshEditorData>().LoadMeshDescription(LodIndex, OutMeshDescription);
+}
+
+bool UStaticMesh::CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
+{
+	return GetPartial<FStaticMeshEditorData>().CloneMeshDescription(LodIndex, OutMeshDescription);
+}
+
+FMeshDescription* UStaticMesh::GetMeshDescription(int32 LodIndex) const
+{
+	return GetPartial<FStaticMeshEditorData>().GetMeshDescription(LodIndex);
+}
+
+bool UStaticMesh::IsMeshDescriptionValid(int32 LodIndex) const
+{
+	return GetPartial<FStaticMeshEditorData>().IsMeshDescriptionValid(LodIndex);
+}
+
+FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex)
+{
+	return GetPartial<FStaticMeshEditorData>().CreateMeshDescription(LodIndex);
+}
+
+FMeshDescription* UStaticMesh::CreateMeshDescription(int32 LodIndex, FMeshDescription InMeshDescription)
+{
+	return GetPartial<FStaticMeshEditorData>().CreateMeshDescription(LodIndex, MoveTemp(InMeshDescription));
+}
+
+void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescriptionParams& Params)
+{
+	GetPartial<FStaticMeshEditorData>().CommitMeshDescription(LodIndex, Params);
+}
+
+void UStaticMesh::ClearMeshDescription(int32 LodIndex)
+{
+	GetPartial<FStaticMeshEditorData>().ClearMeshDescription(LodIndex);
+}
+
+void UStaticMesh::ClearMeshDescriptions()
+{
+	GetPartial<FStaticMeshEditorData>().ClearMeshDescriptions();
+}
+
+bool UStaticMesh::LoadHiResMeshDescription(FMeshDescription& OutMeshDescription) const
+{
+	return GetPartial<FStaticMeshEditorData>().LoadHiResMeshDescription(OutMeshDescription);
+}
+
+bool UStaticMesh::CloneHiResMeshDescription(FMeshDescription& OutMeshDescription) const
+{
+	return GetPartial<FStaticMeshEditorData>().CloneHiResMeshDescription(OutMeshDescription);
+}
+
+FMeshDescription* UStaticMesh::GetHiResMeshDescription() const
+{
+	return GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription();
+}
+
+bool UStaticMesh::IsHiResMeshDescriptionValid() const
+{
+	return GetPartial<FStaticMeshEditorData>().IsHiResMeshDescriptionValid();
+}
+
+FMeshDescription* UStaticMesh::CreateHiResMeshDescription()
+{
+	return GetPartial<FStaticMeshEditorData>().CreateHiResMeshDescription();
+}
+
+FMeshDescription* UStaticMesh::CreateHiResMeshDescription(FMeshDescription InMeshDescription)
+{
+	return GetPartial<FStaticMeshEditorData>().CreateHiResMeshDescription(MoveTemp(InMeshDescription));
+}
+
+void UStaticMesh::CommitHiResMeshDescription(const FCommitMeshDescriptionParams& Params)
+{
+	GetPartial<FStaticMeshEditorData>().CommitHiResMeshDescription(Params);
+}
+
+void UStaticMesh::ClearHiResMeshDescription()
+{
+	GetPartial<FStaticMeshEditorData>().ClearHiResMeshDescription();
+}
+
+bool UStaticMesh::ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty)
+{
+	return GetPartial<FStaticMeshEditorData>().ModifyMeshDescription(LodIndex, bAlwaysMarkDirty);
+}
+
+bool UStaticMesh::ModifyAllMeshDescriptions(bool bAlwaysMarkDirty)
+{
+	return GetPartial<FStaticMeshEditorData>().ModifyAllMeshDescriptions(bAlwaysMarkDirty);
+}
+
+bool UStaticMesh::ModifyHiResMeshDescription(bool bAlwaysMarkDirty)
+{
+	return GetPartial<FStaticMeshEditorData>().ModifyHiResMeshDescription(bAlwaysMarkDirty);
+}
+
+void UStaticMesh::ConvertLegacySourceData()
+{
+	GetPartial<FStaticMeshEditorData>().ConvertLegacySourceData();
+}
+
+bool UStaticMesh::AddUVChannel(int32 LODIndex)
+{
+	return GetPartial<FStaticMeshEditorData>().AddUVChannel(LODIndex);
+}
+
+bool UStaticMesh::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex)
+{
+	return GetPartial<FStaticMeshEditorData>().InsertUVChannel(LODIndex, UVChannelIndex);
+}
+
+bool UStaticMesh::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex)
+{
+	return GetPartial<FStaticMeshEditorData>().RemoveUVChannel(LODIndex, UVChannelIndex);
+}
+
+bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords)
+{
+	return GetPartial<FStaticMeshEditorData>().SetUVChannel(LODIndex, UVChannelIndex, TexCoords);
+}
+
+bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords)
+{
+	return GetPartial<FStaticMeshEditorData>().SetUVChannel(LODIndex, UVChannelIndex, TexCoords);
+}
+
+int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
+{
+	return GetPartial<FStaticMeshEditorData>().GetNumUVChannels(LODIndex);
+}
+
+#endif // WITH_EDITOR
+
+UStaticMeshDescription* UStaticMesh::GetStaticMeshDescription(int32 LODIndex)
+{
+	return GetPartial<FStaticMeshEngineData>().GetStaticMeshDescription(LODIndex);
+}
+
+void UStaticMesh::GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData)
+{
+	GetPartial<FStaticMeshEngineData>().GetVertexColorData(VertexColorData);
+}
+
+void UStaticMesh::SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData)
+{
+	GetPartial<FStaticMeshEngineData>().SetVertexColorData(VertexColorData);
+}
+
+void UStaticMesh::RemoveVertexColors()
+{
+	GetPartial<FStaticMeshEngineData>().RemoveVertexColors();
+}
+
 
 #undef LOCTEXT_NAMESPACE

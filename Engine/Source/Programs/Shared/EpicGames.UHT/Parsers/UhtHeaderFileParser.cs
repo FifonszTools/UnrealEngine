@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
@@ -1067,7 +1068,7 @@ namespace EpicGames.UHT.Parsers
 					}
 					else if (define.IsValue(UhtNames.WithEditor))
 					{
-						return notPresent ? UhtCompilerDirective.Unrecognized : UhtCompilerDirective.WithEditor;
+						return notPresent || !ComparisonNeedsDefine(lineTokenReader) ? UhtCompilerDirective.Unrecognized : UhtCompilerDirective.WithEditor;
 					}
 					else if (define.IsValue(UhtNames.WithHotReload))
 					{
@@ -1189,6 +1190,49 @@ namespace EpicGames.UHT.Parsers
 			}
 			return hasOrOperator;
 		}
+
+		/// <summary>
+		/// Read a comparison that follows a define on an #if line, such as WITH_EDITOR == 0, and test if the condition still needs
+		/// the define: the define is 1 where it is set and 0 where it isn't, so the comparison must hold for 1 and fail for 0. A
+		/// comparison with anything but a number doesn't count as needing it. Without a comparison, the define is needed.
+		/// </summary>
+		/// <param name="lineTokenReader">Reader positioned after the define; a comparison and its number are consumed</param>
+		/// <returns>True if the condition holds only where the define is set</returns>
+		internal static bool ComparisonNeedsDefine(UhtTokenBufferReader lineTokenReader)
+		{
+			UhtToken comparison = lineTokenReader.PeekToken();
+			if (!IsComparison(comparison))
+			{
+				return true;
+			}
+			lineTokenReader.ConsumeToken();
+			UhtToken value = lineTokenReader.GetToken();
+			return value.TokenType == UhtTokenType.DecimalConst && Int32.TryParse(value.Value.Span, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number)
+				&& Compare(comparison, 1, number) && !Compare(comparison, 0, number);
+		}
+
+		/// <summary>
+		/// Test if a token is a comparison operator
+		/// </summary>
+		/// <param name="token">Token to test</param>
+		/// <returns>True for ==, !=, &lt;, &gt;, &lt;= and &gt;=</returns>
+		private static bool IsComparison(UhtToken token) =>
+			token.IsSymbol("==") || token.IsSymbol("!=") || token.IsSymbol('<') || token.IsSymbol('>') || token.IsSymbol("<=") || token.IsSymbol(">=");
+
+		/// <summary>
+		/// Evaluate a comparison of a define's value with a number
+		/// </summary>
+		/// <param name="comparison">Comparison operator token</param>
+		/// <param name="defineValue">Value of the define</param>
+		/// <param name="number">Number it is compared with</param>
+		/// <returns>The result of the comparison, false for a token that isn't a comparison</returns>
+		private static bool Compare(UhtToken comparison, int defineValue, int number) =>
+			comparison.IsSymbol("==") ? defineValue == number
+			: comparison.IsSymbol("!=") ? defineValue != number
+			: comparison.IsSymbol("<=") ? defineValue <= number
+			: comparison.IsSymbol(">=") ? defineValue >= number
+			: comparison.IsSymbol('<') ? defineValue < number
+			: comparison.IsSymbol('>') && defineValue > number;
 
 		/// <summary>
 		/// Add a new compiler directive to the stack

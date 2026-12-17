@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "UObject/Interface.h"
 #include "UObject/Object.h"
 
 #include "UhtEditorClassTestTypes.generated.h"
@@ -22,4 +23,39 @@ public:
 	UPROPERTY()
 	FUhtTestStructOutsideTheTarget Struct;
 };
+
+// An interface declared inside WITH_EDITOR. FoundationTests has no editor, so UHT has to leave the interface and its native
+// interface out; the function's parameter type isn't declared in any module of the target.
+UINTERFACE()
+class UUhtEditorInterfaceLeftOutTest : public UInterface
+{
+	GENERATED_BODY()
+};
+
+class IUhtEditorInterfaceLeftOutTest
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION()
+	virtual void TakeStruct(const FUhtTestStructOutsideTheTarget& Struct) = 0;
+};
 #endif // WITH_EDITOR
+
+#if WITH_EDITOR != 0
+// An interface whose comparison holds only with the editor, so UHT leaves it out like one inside #if WITH_EDITOR
+UINTERFACE()
+class UUhtComparedEditorOnlyInterfaceTest : public UInterface
+{
+	GENERATED_BODY()
+};
+
+class IUhtComparedEditorOnlyInterfaceTest
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION()
+	virtual void TakeStruct(const FUhtTestStructOutsideTheTarget& Struct) = 0;
+};
+#endif

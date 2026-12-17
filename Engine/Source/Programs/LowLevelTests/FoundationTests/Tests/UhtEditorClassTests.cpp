@@ -15,6 +15,22 @@ TEST_CASE("UHT EditorClassLeftOutWithoutEditor", "[CoreUObject][UHT]")
 #endif
 }
 
+TEST_CASE("UHT EditorInterfaceLeftOutWithoutEditor", "[CoreUObject][UHT]")
+{
+#if !WITH_EDITOR
+	// The header of the interface compiles without the generated code of the interface, and the interface isn't registered
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/FoundationTests.UhtEditorInterfaceLeftOutTest")) == nullptr);
+#endif
+}
+
+TEST_CASE("UHT ComparedEditorOnlyInterfaceLeftOutWithoutEditor", "[CoreUObject][UHT]")
+{
+#if !WITH_EDITOR
+	// #if WITH_EDITOR != 0 holds only with the editor, so the interface is left out like one inside #if WITH_EDITOR
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/FoundationTests.UhtComparedEditorOnlyInterfaceTest")) == nullptr);
+#endif
+}
+
 TEST_CASE("UHT ModuleWithOnlyEditorClassesBuildsWithoutEditor", "[CoreUObject][UHT]")
 {
 #if !WITH_EDITOR

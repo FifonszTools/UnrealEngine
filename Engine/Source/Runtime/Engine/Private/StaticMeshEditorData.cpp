@@ -5,6 +5,8 @@
 
 #include "EditorFramework/AssetImportData.h"
 #include "EditorFramework/ThumbnailInfo.h"
+#include "MeshDescription.h"
+#include "Misc/DataValidation.h"
 #include "Serialization/Archive.h"
 #include "StripDataFlags.h"
 #include "UObject/EditorObjectVersion.h"
@@ -13,6 +15,8 @@
 #include "UObject/UE5MainStreamObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEditorData)
+
+#define LOCTEXT_NAMESPACE "StaticMesh"
 
 #if WITH_EDITORONLY_DATA
 
@@ -75,8 +79,76 @@ void FStaticMeshEditorData::Serialize(FArchive& Ar)
 #endif // WITH_EDITOR
 }
 
-// UStaticMesh's accessors of the import data and thumbnail info, which are in this partial. The source model accessors are in
-// StaticMesh.cpp, next to the UStaticMesh code that edits the source models.
+#if WITH_EDITOR
+EDataValidationResult FStaticMeshEditorData::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult ValidationResult = EDataValidationResult::NotValidated;
+
+	// a cooked static mesh asset is probably not going to have valid SourceModels (?)
+	if (GetOwner().GetPackage()->HasAnyPackageFlags(PKG_Cooked) == false)
+	{
+		if (GetSourceModels().Num() == 0)
+		{
+			Context.AddError(LOCTEXT("StaticMeshValidation_NoSourceModel", "This Static Mesh Asset has no Source Models. This asset is not repairable, the Asset is corrupted and must be deleted."));
+			ValidationResult = EDataValidationResult::Invalid;
+		}
+		else if (GetSourceModels()[0].IsSourceModelInitialized() == false)
+		{
+			Context.AddError(LOCTEXT("StaticMeshValidation_UninitializedLOD0", "This Static Mesh Asset has no LOD0 Source Model mesh. This asset is not repairable, the Asset is corrupted and must be deleted."));
+			ValidationResult = EDataValidationResult::Invalid;
+		}
+		
+		if (!GIsBuildMachine)
+		{
+			const int32 LodCount = GetNumSourceModels();
+			for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
+			{
+				const FStaticMeshSourceModel& SrcModel = GetSourceModel(LodIndex);
+				if (const FMeshDescription* LodMeshDescription = GetMeshDescription(LodIndex))
+				{
+					if (LodMeshDescription->IsEmpty())
+					{
+						FFormatNamedArguments Args;
+						Args.Add(TEXT("LODIndex"), LodIndex);
+						Context.AddError(FText::Format(LOCTEXT("StaticMeshValidation_EmptyLodMeshDescription", "Empty lod {LODIndex} mesh geometry. Lod {LODIndex} mesh geometry should not be empty."), Args));
+						ValidationResult = EDataValidationResult::Invalid;
+					}
+					//If we have the lod 0 meshdescription, verify the hi-res mesh description
+					if (LodIndex == 0 && IsHiResMeshDescriptionValid())
+					{
+						if (const FMeshDescription* HiResMeshDescription = GetHiResMeshDescription())
+						{
+							if (HiResMeshDescription->IsEmpty())
+							{
+								Context.AddError(LOCTEXT("StaticMeshValidation_EmptyHiResMeshDescription", "Empty hi-res mesh geometry. Nanite hi-res mesh geometry should not be empty."));
+								ValidationResult = EDataValidationResult::Invalid;
+							}
+
+							//Validate the number of sections
+							if (HiResMeshDescription->PolygonGroups().Num() > LodMeshDescription->PolygonGroups().Num())
+							{
+								Context.AddError(LOCTEXT("StaticMeshValidation_HiresMoreSectionThanLod0", "Invalid hi-res mesh description. The number of sections from the hires mesh is higher than LOD 0 section count. This is not supported and LOD 0 will be used as a fallback to build nanite data."));
+								ValidationResult = EDataValidationResult::Invalid;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return ValidationResult;
+}
+
+void FStaticMeshEditorData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Context.AddTag(UObject::FAssetRegistryTag("HasHiResMesh", IsHiResMeshDescriptionValid() ? TEXT("True") : TEXT("False"), UObject::FAssetRegistryTag::TT_Alphabetical));
+	Context.AddTag(UObject::FAssetRegistryTag("BuildRequiredMemoryEstimate", FString::Printf(TEXT("%llu"), GetBuildRequiredMemoryEstimate()), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
+}
+#endif // WITH_EDITOR
+
+// UStaticMesh's accessors of the import data and thumbnail info, which are in this partial. The source model functions are in
+// StaticMeshSourceModels.cpp.
 
 UAssetImportData* UStaticMesh::GetAssetImportData() const
 {
@@ -109,3 +181,5 @@ FName UStaticMesh::GetThumbnailInfoMemberName()
 }
 
 #endif // WITH_EDITORONLY_DATA
+
+#undef LOCTEXT_NAMESPACE
