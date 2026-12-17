@@ -23,6 +23,9 @@ public:
 	 */
 	virtual void GetConfigurationOptions(TMap<FString, FVariant>& OutOptions) const = 0;
 
+	/** OutFormatInfo key of SupportsDecoding() for the reason a factory does not support a format. */
+	static constexpr const TCHAR* NotSelectedReasonKey = TEXT("not_selected_reason");
+
 	/**
 	 * Queries whether or not this codec factory can create a decoder capable of decoding the specified format.
 	 *
@@ -47,7 +50,8 @@ public:
 	 * Additional options may be provided to specify the format more closely, which may help selecting
 	 * the best suited implementation. See below.
 	 *
-	 * Returns 0 if not supported.
+	 * Returns 0 if not supported. In that case the factory may add a human readable FString under
+	 * NotSelectedReasonKey to OutFormatInfo, which is logged when a video decoder is selected.
 	 * If supported the return value indicates a priority value. If multiple factories are registered
 	 * that claim support for the format the one with the highest priority is chosen.
 	 */

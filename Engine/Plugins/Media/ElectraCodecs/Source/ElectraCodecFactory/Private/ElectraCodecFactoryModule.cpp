@@ -93,6 +93,8 @@ TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe> FElectraCodecFactoryModule
 		TArray<IElectraCodecModularFeature*> Factories = IModularFeatures::Get().GetModularFeatureImplementations<IElectraCodecModularFeature>(GetModularFeatureName());
 		TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe> BestFactory;
 		int32 BestPriority = 0;
+		// Factories that support the format but were outranked, or that gave a reason for not supporting it.
+		TArray<TPair<TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe>, FString>> NotSelected;
 		for(int32 i=0; i<Factories.Num(); ++i)
 		{
 			TArray<TWeakPtr<IElectraCodecFactory, ESPMode::ThreadSafe>> FormatFactories;
@@ -104,11 +106,33 @@ TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe> FElectraCodecFactoryModule
 				int32 SupportedPriority = FormatFactory.IsValid() ? FormatFactory->SupportsDecoding(FormatInfo, InCodecFormat, InAdditionalOptions) : 0;
 				if (SupportedPriority > BestPriority)
 				{
+					if (BestFactory.IsValid())
+					{
+						NotSelected.Emplace(BestFactory, FString::Printf(TEXT("priority %d, outranked"), BestPriority));
+					}
 					BestPriority = SupportedPriority;
 					BestFactory = FormatFactory;
 					OutFormatInfo = MoveTemp(FormatInfo);
 				}
+				else if (SupportedPriority > 0)
+				{
+					NotSelected.Emplace(FormatFactory, FString::Printf(TEXT("priority %d, outranked"), SupportedPriority));
+				}
+				else if (const FVariant* Reason = FormatInfo.Find(IElectraCodecFactory::NotSelectedReasonKey))
+				{
+					NotSelected.Emplace(FormatFactory, Reason->GetValue<FString>());
+				}
 			}
+		}
+		if (InCodecFormat.Type == Electra::FCodecTypeFormat::EType::Video)
+		{
+			FString NotSelectedList;
+			for(const TPair<TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe>, FString>& Entry : NotSelected)
+			{
+				NotSelectedList.Appendf(TEXT("; not selected: %s (%s)"), *Entry.Key->GetProviderInformation().GetName(), *Entry.Value);
+			}
+			const FString Selected = BestFactory.IsValid() ? FString::Printf(TEXT("%s (priority %d)"), *BestFactory->GetProviderInformation().GetName(), BestPriority) : FString(TEXT("none"));
+			UE_LOGF(LogElectraCodecFactory, Verbose, "Video decoder for \"%ls\": selected %ls%ls", *InCodecFormat.RFC6381, *Selected, *NotSelectedList);
 		}
 		return BestFactory;
 	}

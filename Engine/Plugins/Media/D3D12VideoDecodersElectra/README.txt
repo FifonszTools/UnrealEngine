@@ -19,15 +19,20 @@ H.265 / HEVC
 NOTE on usage:
 ==============
 
-By default, even with this plugin enabled, its use is disabled on Windows due to the
-vast combinations of GPUs and driver implementations.
-It can be enabled via CVar / .ini file
-To enable via ini file add
+By default on Windows, ElectraDecoders.D3D12Video.Mode is set to 1 (Auto), which selects the
+D3D12 decoder only on allowlisted GPU vendor/driver combinations.
+To override via CVar / .ini file, add
 	[ConsoleVariables]
-	ElectraDecoders.bDoNotUseD3D12Video=false
-to the respective platform's ini file.
+	ElectraDecoders.D3D12Video.Mode=2
+(or 0 to disable) to the respective platform's ini file.
 
-To enable by default at compile time, override the method
+ElectraDecoders.D3D12Video.Mode is read when a decoder is selected and applies at the next media open:
+	0 = Off, never use the D3D12 decoder.
+	1 = Auto (default on Windows), use it only if NVDEC does not take the stream, the adapter used
+	    by the renderer supports the stream and the vendor/driver is on the allowlist in VideoDecoder_D3D12.cpp.
+	2 = On, use it whenever the adapter supports the stream.
+
+To default to Mode 2 at compile time, override the method
 		protected virtual bool bIsDefaultIgnoredOnPlatform
 		{
 			get
@@ -38,14 +43,13 @@ To enable by default at compile time, override the method
 from the base D3D12VideoDecodersElectra.Build.cs build script in the platform build
 scripts where you want it enabled.
 
-For testing you should confirm operation by setting the console variable
-	`ElectraDecoders.bDoNotUseD3D12Video`
-to `false`.
-
 
 
 To disable the plugin right at Startup() you can use the CVar / ini setting:
 	[ConsoleVariables]
-	ElectraDecoders.bDisableD3D12Video=true
+	ElectraDecoders.D3D12Video.EnableAtStartup=false
 
-This acts as a master switch. When disabled `bDoNotUseD3D12Video` has no effect.
+This acts as a global switch and requires a restart. When disabled `ElectraDecoders.D3D12Video.Mode` has no effect.
+
+The deprecated `ElectraDecoders.bDoNotUseD3D12Video` (1 = Mode 0, 0 = Mode 2) and `ElectraDecoders.bDisableD3D12Video`
+(1 = EnableAtStartup false, 0 = EnableAtStartup true) are still honored when set explicitly, unless the new name is also set.

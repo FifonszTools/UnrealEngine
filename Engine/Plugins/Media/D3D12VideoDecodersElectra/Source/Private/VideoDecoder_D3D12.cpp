@@ -9,7 +9,9 @@
 #include "RHI.h"
 #include "ID3D12DynamicRHI.h"
 
+#include "GenericPlatform/GenericPlatformDriver.h"
 #include "HAL/IConsoleManager.h"
+#include <atomic>
 
 #include "IElectraCodecFactory.h"
 #include "IElectraCodecFactoryModule.h"
@@ -32,27 +34,175 @@ namespace ElectraVideoDecodersD3D12Video
 #define ELECTRA_DECODERS_D3D12VIDEO_IGNORED_ON_PLATFORM 1
 #endif
 
-#if ELECTRA_DECODERS_D3D12VIDEO_DISABLED_ON_PLATFORM
-static bool bDisableThisDecoder = true;
-#else
-static bool bDisableThisDecoder = false;
-#endif
+enum class ED3D12VideoMode : int32
+{
+	Off = 0,
+	Auto = 1,
+	On = 2
+};
 
-#if ELECTRA_DECODERS_D3D12VIDEO_IGNORED_ON_PLATFORM
-static bool bDoNotUseThisDecoder = true;
-#else
-static bool bDoNotUseThisDecoder = false;
-#endif
+static const TCHAR* const ModeName = TEXT("ElectraDecoders.D3D12Video.Mode");
+static const TCHAR* const EnableAtStartupName = TEXT("ElectraDecoders.D3D12Video.EnableAtStartup");
+static const TCHAR* const DisableDeprecatedName = TEXT("ElectraDecoders.bDisableD3D12Video");
+static const TCHAR* const DoNotUseDeprecatedName = TEXT("ElectraDecoders.bDoNotUseD3D12Video");
 
-FAutoConsoleVariableRef CVarElectraDecoderD3D12VideoDisable(
-	TEXT("ElectraDecoders.bDisableD3D12Video"),
-	bDisableThisDecoder,
-	TEXT("Globally disable the use of the D3D12 native video decoder"));
+static TAutoConsoleVariable<int32> CVarElectraDecoderD3D12VideoMode(
+	ModeName,
+	ELECTRA_DECODERS_D3D12VIDEO_IGNORED_ON_PLATFORM ? (int32)ED3D12VideoMode::Auto : (int32)ED3D12VideoMode::On,
+	TEXT("Selection of the native D3D12 video decoder, read when a decoder is selected (applies at the next media open).\n")
+	TEXT(" 0: Off, never select the D3D12 decoder.\n")
+	TEXT(" 1: Auto, select it only if NVDEC does not take the stream, the renderer's adapter supports the stream and is on the allowlist.\n")
+	TEXT(" 2: On, select it whenever the adapter supports the stream."),
+	ECVF_Default);
 
-FAutoConsoleVariableRef CVarElectraDecoderD3D12DoNotUse(
-	TEXT("ElectraDecoders.bDoNotUseD3D12Video"),
-	bDoNotUseThisDecoder,
-	TEXT("Do not use the D3D12 native video decoder on this platform"));
+static TAutoConsoleVariable<bool> CVarElectraDecoderD3D12VideoEnableAtStartup(
+	EnableAtStartupName,
+	ELECTRA_DECODERS_D3D12VIDEO_DISABLED_ON_PLATFORM == 0,
+	TEXT("Enable probing and registration of the native D3D12 video decoder when the plugin starts. When false, ElectraDecoders.D3D12Video.Mode has no effect. Requires a restart."),
+	ECVF_ReadOnly);
+
+static TAutoConsoleVariable<bool> CVarElectraDecoderD3D12VideoDisableDeprecated(
+	DisableDeprecatedName,
+	ELECTRA_DECODERS_D3D12VIDEO_DISABLED_ON_PLATFORM != 0,
+	TEXT("Deprecated, use ElectraDecoders.D3D12Video.EnableAtStartup instead (1 maps to EnableAtStartup=false, 0 maps to EnableAtStartup=true)."),
+	ECVF_ReadOnly);
+
+static TAutoConsoleVariable<bool> CVarElectraDecoderD3D12DoNotUseDeprecated(
+	DoNotUseDeprecatedName,
+	ELECTRA_DECODERS_D3D12VIDEO_IGNORED_ON_PLATFORM != 0,
+	TEXT("Deprecated, use ElectraDecoders.D3D12Video.Mode instead. If set explicitly, 1 maps to Mode 0 and 0 maps to Mode 2."),
+	ECVF_Default);
+
+/**
+ * Adapters and minimum driver versions on which Mode 1 (Auto) may select the D3D12 decoder.
+ * Mode 2 (On) ignores this list.
+ */
+struct FD3D12VideoAllowlistEntry
+{
+	uint32 VendorId;
+	// Minimum inclusive internal driver version (e.g. "31.0.15.5244"). Null or empty allows any version.
+	const TCHAR* MinDriverVersion;
+};
+
+static const TArray<FD3D12VideoAllowlistEntry> D3D12VideoAllowlist =
+{
+	// NVIDIA >= 552.44 (matches UE's Windows D3D12 driver floor in BaseHardware.ini).
+	{ 0x10DE, TEXT("31.0.15.5244") },
+};
+
+/**
+ * Checks the adapter the renderer uses against the allowlist. Returns true if it is allowed.
+ * If not allowed, returns false and sets OutNotAllowedReason.
+ * A driver version whose component count does not match MinDriverVersion is treated as not allowed.
+ */
+static bool IsRendererAdapterAllowlisted(FString& OutNotAllowedReason)
+{
+	const FDriverVersion DriverVersion(GRHIAdapterInternalDriverVersion);
+	for(const FD3D12VideoAllowlistEntry& Entry : D3D12VideoAllowlist)
+	{
+		if (Entry.VendorId == GRHIVendorId)
+		{
+			if (!Entry.MinDriverVersion || !*Entry.MinDriverVersion)
+			{
+				return true;
+			}
+			const FDriverVersion MinDriverVersion(Entry.MinDriverVersion);
+			if (DriverVersion.GetVersionValues().Num() == MinDriverVersion.GetVersionValues().Num() &&
+				DriverVersion >= MinDriverVersion)
+			{
+				return true;
+			}
+		}
+	}
+	OutNotAllowedReason = FString::Printf(TEXT("not on allowlist (vendor 0x%04x, driver %s)"), GRHIVendorId, *GRHIAdapterInternalDriverVersion);
+	return false;
+}
+
+static std::atomic<int32> EffectiveVideoMode { ELECTRA_DECODERS_D3D12VIDEO_IGNORED_ON_PLATFORM ? (int32)ED3D12VideoMode::Auto : (int32)ED3D12VideoMode::On };
+
+static bool IsExplicitlySet(const IConsoleVariable* InVariable)
+{
+	return (InVariable->GetFlags() & ECVF_SetByMask) != ECVF_SetByConstructor;
+}
+
+/**
+ * Resolves a new console variable against the deprecated one it replaces. Must be called on the game thread.
+ * The new name wins if both were set explicitly. Warns once per process for each deprecated name used and once if both are set.
+ * Returns true if the deprecated variable provides the value.
+ */
+static bool IsDeprecatedVariableInEffect(const TCHAR* InNewName, const IConsoleVariable* InNewVariable, const TCHAR* InDeprecatedName, const IConsoleVariable* InDeprecatedVariable, bool& InOutWarnedDeprecated, bool& InOutWarnedBoth)
+{
+	if (!IsExplicitlySet(InDeprecatedVariable))
+	{
+		return false;
+	}
+	if (!InOutWarnedDeprecated)
+	{
+		InOutWarnedDeprecated = true;
+		UE_LOGF(LogD3D12VideoDecodersElectra, Warning, "%ls is deprecated, use %ls instead.", InDeprecatedName, InNewName);
+	}
+	if (IsExplicitlySet(InNewVariable))
+	{
+		if (!InOutWarnedBoth)
+		{
+			InOutWarnedBoth = true;
+			UE_LOGF(LogD3D12VideoDecodersElectra, Warning, "Both %ls (set by %ls) and %ls (set by %ls) are set, %ls is used.",
+				InNewName, GetConsoleVariableSetByName(InNewVariable->GetFlags()), InDeprecatedName, GetConsoleVariableSetByName(InDeprecatedVariable->GetFlags()), InNewName);
+		}
+		return false;
+	}
+	return true;
+}
+
+static bool IsEnabledAtStartup()
+{
+	static bool bWarnedDeprecated = false;
+	static bool bWarnedBoth = false;
+	if (IsDeprecatedVariableInEffect(EnableAtStartupName, CVarElectraDecoderD3D12VideoEnableAtStartup.AsVariable(),
+		DisableDeprecatedName, CVarElectraDecoderD3D12VideoDisableDeprecated.AsVariable(), bWarnedDeprecated, bWarnedBoth))
+	{
+		return !CVarElectraDecoderD3D12VideoDisableDeprecated.GetValueOnGameThread();
+	}
+	return CVarElectraDecoderD3D12VideoEnableAtStartup.GetValueOnGameThread();
+}
+
+static void UpdateEffectiveVideoMode(IConsoleVariable* = nullptr)
+{
+	static bool bWarnedDeprecated = false;
+	static bool bWarnedBoth = false;
+	ED3D12VideoMode Mode;
+	if (IsDeprecatedVariableInEffect(ModeName, CVarElectraDecoderD3D12VideoMode.AsVariable(),
+		DoNotUseDeprecatedName, CVarElectraDecoderD3D12DoNotUseDeprecated.AsVariable(), bWarnedDeprecated, bWarnedBoth))
+	{
+		Mode = CVarElectraDecoderD3D12DoNotUseDeprecated.GetValueOnGameThread() ? ED3D12VideoMode::Off : ED3D12VideoMode::On;
+	}
+	else
+	{
+		Mode = (ED3D12VideoMode)FMath::Clamp(CVarElectraDecoderD3D12VideoMode.GetValueOnGameThread(), (int32)ED3D12VideoMode::Off, (int32)ED3D12VideoMode::On);
+	}
+	EffectiveVideoMode.store((int32)Mode, std::memory_order_relaxed);
+}
+
+static ED3D12VideoMode GetVideoMode()
+{
+	return (ED3D12VideoMode)EffectiveVideoMode.load(std::memory_order_relaxed);
+}
+
+/** Returns false and the reason if the current mode does not allow the D3D12 decoder on the renderer's adapter. */
+static bool IsAllowedByMode(FString& OutReason)
+{
+	const ED3D12VideoMode Mode = GetVideoMode();
+	if (Mode == ED3D12VideoMode::Off)
+	{
+		OutReason = TEXT("Mode 0 (Off)");
+		return false;
+	}
+	if (Mode == ED3D12VideoMode::Auto && !IsRendererAdapterAllowlisted(OutReason))
+	{
+		return false;
+	}
+	return true;
+}
 
 static TAutoConsoleVariable<bool> CVarElectraDecoderD3D12AddRefDevice(
 	TEXT("ElectraDecoders.D3D12Video.AddRefD3DDevice"),
@@ -336,8 +486,9 @@ public:
 		GetPlatformConfigurationOptions(OutOptions);
 	}
 
-	const FCodecFormatHelper::FCodecInfo* GetFormatIfSupported(D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT& OutSupport, const Electra::FCodecTypeFormat& InCodecFormat, const TMap<FString, FVariant>& InAdditionalOptions) const
+	const FCodecFormatHelper::FCodecInfo* GetFormatIfSupported(D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT& OutSupport, FString& OutNotSupportedReason, const Electra::FCodecTypeFormat& InCodecFormat, const TMap<FString, FVariant>& InAdditionalOptions) const
 	{
+		OutNotSupportedReason = TEXT("capability (codec, profile or resolution not supported by the adapter)");
 		if (InCodecFormat.Type != Electra::FCodecTypeFormat::EType::Video || !InCodecFormat.Properties.IsType<Electra::FCodecTypeFormat::FVideo>())
 		{
 			return nullptr;
@@ -439,6 +590,7 @@ public:
 				if (OutSupport.DecodeTier != D3D12_VIDEO_DECODE_TIER_2)
 				{
 					UE_LOGF(LogD3D12VideoDecodersElectra, Log, "Decode tier 2 is needed, but tier %d was returned.", (int)OutSupport.DecodeTier);
+					OutNotSupportedReason = FString::Printf(TEXT("tier (decode tier %d, tier 2 required)"), (int)OutSupport.DecodeTier);
 					Codec = nullptr;
 				}
 
@@ -446,6 +598,7 @@ public:
 				if ((OutSupport.ConfigurationFlags & D3D12_VIDEO_DECODE_CONFIGURATION_FLAG_REFERENCE_ONLY_ALLOCATIONS_REQUIRED) != 0)
 				{
 					UE_LOGF(LogD3D12VideoDecodersElectra, Log, "Decode reference only allocations are not supported, but configuration flags 0x%08x were returned.", (int)OutSupport.ConfigurationFlags);
+					OutNotSupportedReason = TEXT("tier (reference only allocations required)");
 					Codec = nullptr;
 				}
 
@@ -453,6 +606,7 @@ public:
 				if (!FD3D12VideoDecoder::CheckPlatformDecodeCapabilities(OutSupport, InCodecFormat, InAdditionalOptions))
 				{
 					UE_LOGF(LogD3D12VideoDecodersElectra, Log, "Platform rejected decoding of %d*%d @ %d/%d fps", (int)Width, (int)Height, (int)fps_n, (int)fps_d);
+					OutNotSupportedReason = TEXT("capability (rejected by the platform check)");
 					Codec = nullptr;
 				}
 			}
@@ -467,28 +621,32 @@ public:
 
 	int32 SupportsDecoding(TMap<FString, FVariant>& OutFormatInfo, const Electra::FCodecTypeFormat& InCodecFormat, const TMap<FString, FVariant>& InAdditionalOptions) const override
 	{
-		if (bDoNotUseThisDecoder)
+		FString NotSupportedReason;
+		if (!IsAllowedByMode(NotSupportedReason))
 		{
+			OutFormatInfo.Emplace(IElectraCodecFactory::NotSelectedReasonKey, FVariant(NotSupportedReason));
 			return 0;
 		}
 		// No formats, no support.
 		if (!CurrentFormats.IsValid() || !CurrentFormats->GetVideoDevice().IsValid())
 		{
+			OutFormatInfo.Emplace(IElectraCodecFactory::NotSelectedReasonKey, FVariant(FString(TEXT("capability (no video decode capable device)"))));
 			return 0;
 		}
 
 		D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT DecodeSupport {};
-		const FCodecFormatHelper::FCodecInfo* Codec = GetFormatIfSupported(DecodeSupport, InCodecFormat, InAdditionalOptions);
-		return Codec ? 5 : 0;
+		const FCodecFormatHelper::FCodecInfo* Codec = GetFormatIfSupported(DecodeSupport, NotSupportedReason, InCodecFormat, InAdditionalOptions);
+		if (!Codec)
+		{
+			OutFormatInfo.Emplace(IElectraCodecFactory::NotSelectedReasonKey, FVariant(NotSupportedReason));
+			return 0;
+		}
+		return 5;
 	}
 
 	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoder(const Electra::FCodecTypeFormat& InCodecFormat, const TMap<FString, FVariant>& InAdditionalOptions) override
 	{
-		if (bDoNotUseThisDecoder)
-		{
-			return nullptr;
-		}
-
+		FString NotSupportedReason;
 		HRESULT Result;
 
 		// Do this under lock as it may be possible that the D3D device changed and we have to rebuild the codec list.
@@ -551,7 +709,7 @@ public:
 		}
 
 		D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT DecodeSupport {};
-		const FCodecFormatHelper::FCodecInfo* Codec = GetFormatIfSupported(DecodeSupport, InCodecFormat, InAdditionalOptions);
+		const FCodecFormatHelper::FCodecInfo* Codec = GetFormatIfSupported(DecodeSupport, NotSupportedReason, InCodecFormat, InAdditionalOptions);
 		check(Codec);
 		if (!Codec)
 		{
@@ -1078,7 +1236,13 @@ static TSharedPtr<FD3D12VideoDecoderFactory, ESPMode::ThreadSafe> Self;
 /*********************************************************************************************************************/
 void FD3D12VideoDecoder::Startup()
 {
-	if (!ElectraVideoDecodersD3D12Video::bDisableThisDecoder)
+	ElectraVideoDecodersD3D12Video::UpdateEffectiveVideoMode();
+	ElectraVideoDecodersD3D12Video::CVarElectraDecoderD3D12VideoMode.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&ElectraVideoDecodersD3D12Video::UpdateEffectiveVideoMode));
+	ElectraVideoDecodersD3D12Video::CVarElectraDecoderD3D12DoNotUseDeprecated.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&ElectraVideoDecodersD3D12Video::UpdateEffectiveVideoMode));
+
+	const bool bEnabled = ElectraVideoDecodersD3D12Video::IsEnabledAtStartup();
+	UE_LOGF(LogD3D12VideoDecodersElectra, Log, "D3D12 video decoder settings: EnableAtStartup=%d, Mode=%d", bEnabled ? 1 : 0, (int32)ElectraVideoDecodersD3D12Video::GetVideoMode());
+	if (bEnabled)
 	{
 		// Make sure the codec factory module has been loaded.
 		FModuleManager::Get().LoadModule(TEXT("ElectraCodecFactory"));
@@ -1099,12 +1263,14 @@ void FD3D12VideoDecoder::Startup()
 	}
 	else
 	{
-		UE_LOGF(LogD3D12VideoDecodersElectra, Log, "D3D12 video decoding will not be used since it is disabled.");
+		UE_LOGF(LogD3D12VideoDecodersElectra, Log, "D3D12 video decoding will not be used since it is disabled at startup.");
 	}
 }
 
 void FD3D12VideoDecoder::Shutdown()
 {
+	ElectraVideoDecodersD3D12Video::CVarElectraDecoderD3D12VideoMode.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate());
+	ElectraVideoDecodersD3D12Video::CVarElectraDecoderD3D12DoNotUseDeprecated.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate());
 	if (ElectraVideoDecodersD3D12Video::Self.IsValid())
 	{
 		IModularFeatures::Get().UnregisterModularFeature(IElectraCodecFactoryModule::GetModularFeatureName(), ElectraVideoDecodersD3D12Video::Self.Get());
