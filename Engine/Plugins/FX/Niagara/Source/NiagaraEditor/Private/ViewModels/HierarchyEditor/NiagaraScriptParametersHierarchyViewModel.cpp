@@ -85,7 +85,9 @@ void UNiagaraScriptParametersHierarchyViewModel::Initialize(TSharedRef<FNiagaraS
 
 	ScriptViewModelWeak = InScriptViewModel;
 
-	Cast<UNiagaraScriptSource>(ScriptViewModelWeak.Pin()->GetStandaloneScript().GetScriptData()->GetSource())->NodeGraph->OnParametersChanged().AddUObject(this, &UNiagaraScriptParametersHierarchyViewModel::OnParametersChanged);
+	UNiagaraGraph* Graph = Cast<UNiagaraScriptSource>(ScriptViewModelWeak.Pin()->GetStandaloneScript().GetScriptData()->GetSource())->NodeGraph;
+	Graph->OnParametersChanged().AddUObject(this, &UNiagaraScriptParametersHierarchyViewModel::OnParametersChanged);
+	ListenedGraphWeak = Graph;
 	UDataHierarchyViewModelBase::Initialize();
 
 	UNiagaraHierarchyScriptParameterRefreshContext* ScriptParameterRefreshContext = NewObject<UNiagaraHierarchyScriptParameterRefreshContext>(this);
@@ -193,14 +195,11 @@ void UNiagaraScriptParametersHierarchyViewModel::FinalizeInternal()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UNiagaraScriptParametersHierarchyViewModel::FinalizeInternal, NiagaraChannel);
 
-	if(ScriptViewModelWeak.IsValid())
+	if(UNiagaraGraph* Graph = ListenedGraphWeak.Get())
 	{
-		// If this is called during Undo, it's possible the Graph does no longer exist
-		if(UNiagaraGraph* Graph = Cast<UNiagaraScriptSource>(ScriptViewModelWeak.Pin()->GetStandaloneScript().GetScriptData()->GetSource())->NodeGraph)
-		{
-			Graph->OnParametersChanged().RemoveAll(this);
-		}
+		Graph->OnParametersChanged().RemoveAll(this);
 	}
+	ListenedGraphWeak.Reset();
 }
 
 void UNiagaraScriptParametersHierarchyViewModel::OnParametersChanged(TOptional<TInstancedStruct<FNiagaraParametersChangedData>> ParametersChangedData)

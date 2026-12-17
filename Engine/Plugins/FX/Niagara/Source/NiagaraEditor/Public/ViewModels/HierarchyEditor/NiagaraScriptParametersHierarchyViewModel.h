@@ -82,6 +82,9 @@ protected:
 	UE_API virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 private:
 	TWeakPtr<FNiagaraScriptViewModel> ScriptViewModelWeak;
+
+	/** The graph whose parameter changes this listens to; an undo can take the script's data away before finalize. */
+	TWeakObjectPtr<UNiagaraGraph> ListenedGraphWeak;
 };
 
 class FNiagaraHierarchyScriptParameterDragDropOp : public FHierarchyDragDropOp
