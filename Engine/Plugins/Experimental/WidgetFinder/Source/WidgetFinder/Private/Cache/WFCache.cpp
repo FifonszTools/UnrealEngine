@@ -16,6 +16,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "SlateCoreDelegates.h"
 #include "Traits/WFTraitRegistry.h"
+#include "Traits/WFWindowState.h"
 #include "Types/ISlateMetaData.h"
 #include "Types/NavigationMetaData.h"
 #include "Types/ReflectionMetadata.h"
@@ -115,6 +116,23 @@ namespace UE::WidgetFinder::Private
 				}
 			}
 		}
+
+		/**
+		 * Root segment of a top-level window: anchored on its title, or on its window type when untitled,
+		 * which tells a menu from a tooltip or a notification. An untitled virtual window has neither, so only its slot.
+		 * Slot is its ClaimRootSlot, or INDEX_NONE to leave it out.
+		 */
+		static FString ComposeWindowSegment(const SWidget& Window, int32 Slot)
+		{
+			const SWindow& AsWindow = static_cast<const SWindow&>(Window);
+			const FString Title = AsWindow.GetTitle().ToString();
+			const int32 NthTypeArg = Slot > 0 ? Slot : INDEX_NONE;
+			if (!Title.IsEmpty())
+			{
+				return Identity::ComposeSegment(Window.GetTypeAsString(), TEXT("windowtitle"), Title, NthTypeArg);
+			}
+			return Identity::ComposeSegment(Window.GetTypeAsString(), TEXT("windowtype"), GetWindowTypeText(AsWindow), NthTypeArg);
+		}
 	}
 
 	FCache::FCache(IStore& InDB)
@@ -181,6 +199,7 @@ namespace UE::WidgetFinder::Private
 		FTraitRegistry::Get().ResetWatchers();
 		KnownIds.Reset();
 		LiveById.Reset();
+		RootSlots.Reset();
 		FlushesSinceReconcile = 0;
 		bStructuralSinceReconcile = false;
 		PendingUpdate = FStoreUpdate();
@@ -278,6 +297,7 @@ namespace UE::WidgetFinder::Private
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(WidgetFinder::FCache::Prime);
 
+		// RootSlots is kept: a window alive across the re-prime keeps its slot, so its id.
 		KnownIds.Reset();
 		LiveById.Reset();
 		PendingDirty.Reset();
@@ -670,6 +690,15 @@ namespace UE::WidgetFinder::Private
 				It.RemoveCurrent();
 			}
 		}
+
+		// A segment no live window resolves to any more, eg: a title that was only shown once.
+		for (TMap<FString, TArray<TWeakPtr<const SWidget>>>::TIterator It(RootSlots); It; ++It)
+		{
+			if (!It.Value().ContainsByPredicate([](const TWeakPtr<const SWidget>& Window) { return Window.IsValid(); }))
+			{
+				It.RemoveCurrent();
+			}
+		}
 	}
 
 	void FCache::CollectVisibleRoots(TSet<const SWidget*>& OutRoots) const
@@ -958,7 +987,48 @@ namespace UE::WidgetFinder::Private
 		return Found != nullptr ? *Found : FChildPosition();
 	}
 
-	FCache::FIdentity FCache::ResolveIdentity(const SWidget& Widget, FIdentityMemo& Memo) const
+	int32 FCache::ClaimRootSlot(const SWidget& Window, const FString& Segment)
+	{
+		TArray<TWeakPtr<const SWidget>>& Slots = RootSlots.FindOrAdd(Segment);
+
+		int32 FreeSlot = INDEX_NONE;
+		for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+		{
+			const TSharedPtr<const SWidget> Holder = Slots[Slot].Pin();
+			if (Holder.Get() == &Window)
+			{
+				return Slot;
+			}
+
+			if (FreeSlot != INDEX_NONE)
+			{
+				continue;
+			}
+
+			// A holder that died has left its slot. One whose title changed leaves it once its row has moved too:
+			// SetTitle invalidates nothing, so until that window is extracted again its row and content are still
+			// stored under this slot's id, and a window taking the slot would overwrite them.
+			bool bHasLeft = !Holder.IsValid();
+			if (!bHasLeft && Cache::ComposeWindowSegment(*Holder, INDEX_NONE) != Segment)
+			{
+				const FKnownWidget* Known = FindKnown(Holder.Get());
+				bHasLeft = Known == nullptr || Known->Id != Identity::HashSelector(TEXT("/") + Cache::ComposeWindowSegment(Window, Slot));
+			}
+			if (bHasLeft)
+			{
+				FreeSlot = Slot;
+			}
+		}
+
+		if (FreeSlot == INDEX_NONE)
+		{
+			FreeSlot = Slots.AddDefaulted();
+		}
+		Slots[FreeSlot] = Window.AsWeak();
+		return FreeSlot;
+	}
+
+	FCache::FIdentity FCache::ResolveIdentity(const SWidget& Widget, FIdentityMemo& Memo)
 	{
 		using namespace Cache;
 
@@ -976,27 +1046,24 @@ namespace UE::WidgetFinder::Private
 		const TSharedPtr<SWidget> Parent = Widget.GetParentWidget();
 		if (!Parent.IsValid())
 		{
-			// Root segment: the window title when this is a window, else whatever anchor the widget carries.
-			FString AnchorKey;
-			FString AnchorValue;
 			if (Widget.Advanced_IsWindow())
 			{
-				const FString Title = static_cast<const SWindow&>(Widget).GetTitle().ToString();
-				if (!Title.IsEmpty())
-				{
-					AnchorKey = TEXT("windowtitle");
-					AnchorValue = Title;
-				}
+				// Untitled windows, or two with one title, would all share an id, each overwriting the others' row
+				// and gathering their content under it. The slot keeps them apart.
+				const int32 Slot = ClaimRootSlot(Widget, Cache::ComposeWindowSegment(Widget, INDEX_NONE));
+				Result.Selector = TEXT("/") + Cache::ComposeWindowSegment(Widget, Slot);
+				Result.TypeIndex = Slot;
 			}
-			if (AnchorKey.IsEmpty())
+			else
 			{
+				FString AnchorKey;
+				FString AnchorValue;
 				GetBestAnchor(Widget, AnchorKey, AnchorValue);
+				Result.Selector = TEXT("/") + UE::WidgetFinder::Private::Identity::ComposeSegment(TypeName.ToString(), AnchorKey, AnchorValue, INDEX_NONE);
+				Result.TypeIndex = 0;
 			}
-
-			Result.Selector = TEXT("/") + UE::WidgetFinder::Private::Identity::ComposeSegment(TypeName.ToString(), AnchorKey, AnchorValue, INDEX_NONE);
 			Result.Depth = 0;
 			Result.SiblingIndex = 0;
-			Result.TypeIndex = 0;
 		}
 		else
 		{

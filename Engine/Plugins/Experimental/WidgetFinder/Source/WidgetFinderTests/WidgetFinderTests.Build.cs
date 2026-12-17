@@ -25,6 +25,8 @@ public class WidgetFinderTests : ModuleRules
 			"UMG",
 			"UMGEditor",
 			"UnrealEd",
+			// The window tests draw a virtual window with a widget renderer, released through BeginCleanup.
+			"RenderCore",
 		});
 	}
 }

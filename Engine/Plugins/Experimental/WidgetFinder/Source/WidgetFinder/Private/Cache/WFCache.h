@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
@@ -249,7 +250,15 @@ namespace UE::WidgetFinder::Private
 		 */
 		static bool IsUMGOwnerGone(const SWidget& Widget, TMap<const SWidget*, bool>& Memo);
 
-		FIdentity ResolveIdentity(const SWidget& Widget, FIdentityMemo& Memo) const;
+		FIdentity ResolveIdentity(const SWidget& Widget, FIdentityMemo& Memo);
+
+		/**
+		 * The slot a window holds among the live windows resolving to the same root segment, 0 for the first.
+		 * Kept for as long as the window lives and its row is stored under it, so its id is stable,
+		 * and windows that would share an id (two menus, a menu and its submenu) get one each.
+		 * A window renamed since keeps the slot until it is extracted again under its new title.
+		 */
+		int32 ClaimRootSlot(const SWidget& Window, const FString& Segment);
 
 		/** Child's position under Parent, indexing all of Parent's children on the first ask per flush. */
 		static FChildPosition FindChildPosition(const SWidget& Parent, const SWidget& Child, FIdentityMemo& Memo);
@@ -293,6 +302,9 @@ namespace UE::WidgetFinder::Private
 
 		/** Stable id to live widget, for highlight resolution and prune sweeps. */
 		TMap<FWidgetId, TWeakPtr<const SWidget>> LiveById;
+
+		/** Windows by root selector segment, each at the slot ClaimRootSlot gave it. */
+		TMap<FString, TArray<TWeakPtr<const SWidget>>> RootSlots;
 
 		int64 FlushFrame = 0;
 

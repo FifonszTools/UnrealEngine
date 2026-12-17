@@ -132,6 +132,12 @@ namespace UE::WidgetFinder::Private
 		};
 	}
 
+	const TCHAR* GetWindowTypeText(const SWindow& Window)
+	{
+		// SVirtualWindow::Construct never sets the type, so a virtual window has none to read.
+		return Window.IsVirtualWindow() ? TEXT("") : WindowState::ToText(Window.GetType());
+	}
+
 	void EmitWindowStateMeta(const SWidget& Widget, FTraitOutput& Out)
 	{
 		using namespace WindowState;
