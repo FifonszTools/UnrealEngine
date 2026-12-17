@@ -1519,7 +1519,10 @@ namespace UE
 					}
 #endif // UE_INTERNAL_UNIVERSAL_PLACEHOLDERS
 					// Construct a property from the type and try to use it to serialize the value.
-					FField* Field = FField::TryConstruct(Type.GetName(), Result, Name);
+					// A sparse delegate keeps its bindings outside of the object, under a signature function
+					// that its type name does not record. An inline delegate holds the same bindings.
+					const FName FieldType = Type.GetName() == NAME_MulticastSparseDelegateProperty ? FName(NAME_MulticastInlineDelegateProperty) : Type.GetName();
+					FField* Field = FField::TryConstruct(FieldType, Result, Name);
 					if (FProperty* Property = CastField<FProperty>(Field); Property && Property->LoadTypeName(Type, It.GetNode().GetTag()))
 					{
 						if (ExcludedLoosePropertyTypes.Contains(Property->GetClass()->GetName()))

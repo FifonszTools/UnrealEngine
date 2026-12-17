@@ -6620,6 +6620,8 @@ public:
 	// FProperty interface
 	UE_API virtual void SerializeItem(FStructuredArchive::FSlot Slot, TNotNull<void*> Value, void const* Defaults) const override;
 	UE_API virtual const TCHAR* ImportText_Internal(const TCHAR* Buffer, TNotNull<void*> ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const override;
+	UE_API virtual bool LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag* Tag = nullptr) override;
+	UE_API virtual void SaveTypeName(UE::FPropertyTypeNameBuilder& Type) const override;
 	// End of FProperty interface
 
 	// FMulticastDelegateProperty interface

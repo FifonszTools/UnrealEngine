@@ -529,6 +529,34 @@ void ResolveDelegateReference(const FMulticastInlineDelegateProperty* InlineProp
 	// Owner doesn't matter for inline delegates, so we don't worry about the Owner == nullptr case
 }
 
+bool FMulticastInlineDelegateProperty::LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag* Tag)
+{
+#if WITH_EDITORONLY_DATA
+	// A sparse delegate cannot be built from its type name. This holds the same bindings in its
+	// place, reads them from its tag (ConvertFromType) and saves under its type.
+	if (Type.GetName() == NAME_MulticastSparseDelegateProperty)
+	{
+		SetMetaData(UE::NAME_OriginalType, *WriteToString<64>(Type));
+		return true;
+	}
+#endif // WITH_EDITORONLY_DATA
+
+	return Super::LoadTypeName(Type, Tag);
+}
+
+void FMulticastInlineDelegateProperty::SaveTypeName(UE::FPropertyTypeNameBuilder& Type) const
+{
+#if WITH_EDITORONLY_DATA
+	if (const UE::FPropertyTypeName OriginalType = UE::FindOriginalType(this); !OriginalType.IsEmpty())
+	{
+		Type.AddType(OriginalType);
+		return;
+	}
+#endif // WITH_EDITORONLY_DATA
+
+	Super::SaveTypeName(Type);
+}
+
 void FMulticastInlineDelegateProperty::AddDelegate(FScriptDelegate ScriptDelegate, UObject* Parent, void* PropertyValue) const
 {
 	ResolveDelegateReference(this, Parent, PropertyValue);
