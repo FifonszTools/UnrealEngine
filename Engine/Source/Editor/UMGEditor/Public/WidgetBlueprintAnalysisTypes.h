@@ -219,6 +219,12 @@ struct FWidgetConnectionEntry
 	UPROPERTY(BlueprintReadOnly, Category = "WidgetStaticAnalysis")
 	FString DeclaredIn;
 
+	/** What an EventBinding or Delegate row runs: an MVVM event's destination path ("ViewModel.Function" or
+	 *  "Widget.Function"), otherwise the bound event node's title or the custom event a dispatcher's Add Delegate
+	 *  node points at. Empty for the other kinds and when no handler is found. */
+	UPROPERTY(BlueprintReadOnly, Category = "WidgetStaticAnalysis")
+	FString Handler;
+
 	UPROPERTY(BlueprintReadOnly, Category = "WidgetStaticAnalysis")
 	EWidgetConnectionStatus Status = EWidgetConnectionStatus::Connected;
 

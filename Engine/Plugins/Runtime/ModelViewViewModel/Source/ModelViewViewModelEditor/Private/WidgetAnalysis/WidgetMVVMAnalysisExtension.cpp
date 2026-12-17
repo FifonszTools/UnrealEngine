@@ -271,6 +271,7 @@ namespace
 			Entry.ConnectionName = EventFieldPaths.Last().GetRawFieldName().ToString();
 			Entry.Widget = EventPath.GetWidgetName().ToString();
 			Entry.DeclaredIn = TEXT("MVVM View");
+			Entry.Handler = Event->GetDestinationPath().ToString(WidgetBlueprint, /*bUseDisplayName=*/false, /*bIncludeMetaData=*/false);
 			Entry.Status = Event->bEnabled ? EWidgetConnectionStatus::Connected : EWidgetConnectionStatus::Unconnected;
 		}
 	}

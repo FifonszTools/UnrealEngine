@@ -20,6 +20,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 #include "K2Node_AddDelegate.h"
 #include "K2Node_ComponentBoundEvent.h"
+#include "K2Node_CustomEvent.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -43,7 +44,26 @@ int32 TestCounter = 0;
  *  one Connected and one Unconnected row present. */
 void BuildMixedConnectionsWidget();
 
+/** Declares an event dispatcher on TestBP, with the signature graph a compile needs. */
+void AddDispatcher(FName DispatcherName);
+
 END_DEFINE_SPEC(FWidgetConnectionMapperTest)
+
+void FWidgetConnectionMapperTest::AddDispatcher(FName DispatcherName)
+{
+	FEdGraphPinType DelegateType;
+	DelegateType.PinCategory = UEdGraphSchema_K2::PC_MCDelegate;
+	FBlueprintEditorUtils::AddMemberVariable(TestBP, DispatcherName, DelegateType);
+
+	const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+	UEdGraph* SignatureGraph = FBlueprintEditorUtils::CreateNewGraph(TestBP, DispatcherName, UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+	SignatureGraph->bEditable = false;
+	Schema->CreateDefaultNodesForGraph(*SignatureGraph);
+	Schema->CreateFunctionGraphTerminators(*SignatureGraph, static_cast<UClass*>(nullptr));
+	Schema->AddExtraFunctionFlags(SignatureGraph, FUNC_BlueprintCallable | FUNC_BlueprintEvent | FUNC_Public);
+	Schema->MarkFunctionEntryAsEditable(SignatureGraph, true);
+	TestBP->DelegateSignatureGraphs.Add(SignatureGraph);
+}
 
 void FWidgetConnectionMapperTest::BuildMixedConnectionsWidget()
 {
@@ -125,6 +145,7 @@ void FWidgetConnectionMapperTest::Define()
 			}
 			TestTrue(TEXT("status is Connected"), Row->Status == EWidgetConnectionStatus::Connected);
 			TestEqual(TEXT("widget"), Row->Widget, FString(TEXT("Btn")));
+			TestTrue(TEXT("handler is the event node's title"), Row->Handler.Contains(TEXT("Clicked")));
 		});
 	});
 
@@ -203,6 +224,78 @@ void FWidgetConnectionMapperTest::Define()
 			}
 			TestTrue(TEXT("status is Unconnected"), Row->Status == EWidgetConnectionStatus::Unconnected);
 			TestEqual(TEXT("declared-in names the searched scope"), Row->DeclaredIn, FString(TEXT("Widget's own graphs")));
+		});
+
+		It("a dispatcher declared on the Widget Blueprint with no listener reports Unconnected", [this]()
+		{
+			TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			TestBP->WidgetTree->RootWidget = TestBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Solo"));
+			AddDispatcher(TEXT("OnScoreChanged"));
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			const FWidgetConnectionEntry* Row = Result.Connections.FindByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Kind == EWidgetConnectionKind::Delegate && Entry.ConnectionName == TEXT("OnScoreChanged");
+			});
+			TestNotNull(TEXT("dispatcher row found"), Row);
+			if (!Row)
+			{
+				return;
+			}
+			TestTrue(TEXT("status is Unconnected"), Row->Status == EWidgetConnectionStatus::Unconnected);
+			TestTrue(TEXT("no widget owns it"), Row->Widget.IsEmpty());
+			TestEqual(TEXT("declared-in names the searched scope"), Row->DeclaredIn, FString(TEXT("Widget's own graphs")));
+		});
+
+		It("a dispatcher bound by an AddDelegate on the Widget Blueprint itself reports Connected and names its handler", [this]()
+		{
+			TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			TestBP->WidgetTree->RootWidget = TestBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Solo"));
+			AddDispatcher(TEXT("OnScoreChanged"));
+			FKismetEditorUtilities::CompileBlueprint(TestBP);
+
+			UEdGraph* EventGraph = TestBP->UbergraphPages.Num() > 0 ? ToRawPtr(TestBP->UbergraphPages[0]) : nullptr;
+			FMulticastDelegateProperty* DispatcherProperty = CastField<FMulticastDelegateProperty>(TestBP->GeneratedClass->FindPropertyByName(TEXT("OnScoreChanged")));
+			TestNotNull(TEXT("EventGraph"), EventGraph);
+			TestNotNull(TEXT("dispatcher property"), DispatcherProperty);
+			if (!EventGraph || !DispatcherProperty)
+			{
+				return;
+			}
+
+			UK2Node_AddDelegate* AddDelegateNode = NewObject<UK2Node_AddDelegate>(EventGraph);
+			// The Bind Event palette action creates the node this way; the unlinked self pin is what targets the blueprint itself.
+			AddDelegateNode->SetFromProperty(DispatcherProperty, /*bSelfContext=*/false, TestBP->GeneratedClass);
+			AddDelegateNode->CreateNewGuid();
+			EventGraph->AddNode(AddDelegateNode, /*bUserAction=*/false, /*bSelectNewNode=*/false);
+			AddDelegateNode->AllocateDefaultPins();
+
+			UK2Node_CustomEvent* HandlerEvent = NewObject<UK2Node_CustomEvent>(EventGraph);
+			HandlerEvent->CustomFunctionName = TEXT("HandleScoreChanged");
+			HandlerEvent->CreateNewGuid();
+			EventGraph->AddNode(HandlerEvent, /*bUserAction=*/false, /*bSelectNewNode=*/false);
+			HandlerEvent->AllocateDefaultPins();
+			AddDelegateNode->GetDelegatePin()->MakeLinkTo(HandlerEvent->FindPin(UK2Node_CustomEvent::DelegateOutputName));
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			const FWidgetConnectionEntry* Row = Result.Connections.FindByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Kind == EWidgetConnectionKind::Delegate && Entry.ConnectionName == TEXT("OnScoreChanged");
+			});
+			TestNotNull(TEXT("dispatcher row found"), Row);
+			if (!Row)
+			{
+				return;
+			}
+			TestTrue(TEXT("status is Connected"), Row->Status == EWidgetConnectionStatus::Connected);
+			TestEqual(TEXT("declared-in names the graph"), Row->DeclaredIn, EventGraph->GetName());
+			TestEqual(TEXT("handler"), Row->Handler, FString(TEXT("HandleScoreChanged")));
+			TestEqual(TEXT("one row per dispatcher"), Result.Connections.FilterByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.ConnectionName == TEXT("OnScoreChanged");
+			}).Num(), 1);
 		});
 	});
 

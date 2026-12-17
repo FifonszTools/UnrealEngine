@@ -32,6 +32,11 @@ public:
 
 	UPROPERTY(BlueprintReadWrite, FieldNotify, Category = "Test")
 	TObjectPtr<UWidgetConnectionMapperTestNestedViewModel> Inventory;
+
+	UFUNCTION(BlueprintCallable, Category = "Test")
+	void HandleActionClicked()
+	{
+	}
 };
 
 /** Struct with no conversion function to bridge to it, so bindings targeting it are Unbridgeable.

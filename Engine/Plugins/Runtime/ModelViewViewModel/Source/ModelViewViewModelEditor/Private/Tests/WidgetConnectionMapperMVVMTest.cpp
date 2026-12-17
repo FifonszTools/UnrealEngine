@@ -875,6 +875,105 @@ void FWidgetConnectionMapperMVVMTest::Define()
 			TestEqual(TEXT("widget"), Row->Widget, FString(TEXT("Btn")));
 		});
 
+		It("an MVVM event binding names the ViewModel function it calls as the handler", [this]()
+		{
+			TestBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			UButton* Button = TestBP->WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("Btn"));
+			TestBP->WidgetTree->RootWidget = Button;
+			Button->bIsVariable = true;
+
+			UMVVMEditorSubsystem* Subsystem = GetMVVMSubsystem();
+			UMVVMBlueprintView* View = Subsystem ? Subsystem->RequestView(TestBP) : nullptr;
+			TestNotNull(TEXT("view"), View);
+			if (!View)
+			{
+				return;
+			}
+			// Adding a ViewModel recompiles, so it comes before the event exists with its paths unset.
+			const FGuid ViewModelId = Subsystem->AddViewModel(TestBP, UWidgetConnectionMapperTestViewModel::StaticClass());
+			UMVVMBlueprintViewEvent* Event = View->AddDefaultEvent();
+			TestNotNull(TEXT("event created"), Event);
+			if (!Event)
+			{
+				return;
+			}
+
+			FMulticastDelegateProperty* OnClickedProperty = CastField<FMulticastDelegateProperty>(UButton::StaticClass()->FindPropertyByName(TEXT("OnClicked")));
+			UFunction* HandlerFunction = UWidgetConnectionMapperTestViewModel::StaticClass()->FindFunctionByName(TEXT("HandleActionClicked"));
+			TestNotNull(TEXT("UButton::OnClicked exists"), OnClickedProperty);
+			TestNotNull(TEXT("ViewModel handler function exists"), HandlerFunction);
+			if (!OnClickedProperty || !HandlerFunction)
+			{
+				return;
+			}
+			FMVVMBlueprintPropertyPath EventPath;
+			EventPath.SetWidgetName(TEXT("Btn"));
+			EventPath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(OnClickedProperty));
+			Event->SetEventPath(EventPath);
+			FMVVMBlueprintPropertyPath DestinationPath;
+			DestinationPath.SetViewModelId(ViewModelId);
+			DestinationPath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(HandlerFunction));
+			Event->SetDestinationPath(DestinationPath);
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			const FWidgetConnectionEntry* Row = Result.Connections.FindByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Kind == EWidgetConnectionKind::EventBinding && Entry.KindDetail == TEXT("mvvm");
+			});
+			TestNotNull(TEXT("mvvm event-binding row found"), Row);
+			if (!Row)
+			{
+				return;
+			}
+			const FMVVMBlueprintViewModelContext* ViewModelContext = View->FindViewModel(ViewModelId);
+			TestNotNull(TEXT("ViewModel context"), ViewModelContext);
+			if (ViewModelContext)
+			{
+				TestEqual(TEXT("handler"), Row->Handler, ViewModelContext->GetViewModelName().ToString() + TEXT(".HandleActionClicked"));
+			}
+		});
+
+		It("an MVVM event binding to a widget function roots the handler at the widget", [this]()
+		{
+			TestBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			UButton* Button = TestBP->WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("Btn"));
+			TestBP->WidgetTree->RootWidget = Button;
+			Button->bIsVariable = true;
+
+			UMVVMEditorSubsystem* Subsystem = GetMVVMSubsystem();
+			UMVVMBlueprintView* View = Subsystem ? Subsystem->RequestView(TestBP) : nullptr;
+			UMVVMBlueprintViewEvent* Event = View ? View->AddDefaultEvent() : nullptr;
+			FMulticastDelegateProperty* OnClickedProperty = CastField<FMulticastDelegateProperty>(UButton::StaticClass()->FindPropertyByName(TEXT("OnClicked")));
+			UFunction* HandlerFunction = UWidget::StaticClass()->FindFunctionByName(TEXT("SetIsEnabled"));
+			TestNotNull(TEXT("event created"), Event);
+			TestNotNull(TEXT("widget function exists"), HandlerFunction);
+			if (!Event || !OnClickedProperty || !HandlerFunction)
+			{
+				return;
+			}
+			FMVVMBlueprintPropertyPath EventPath;
+			EventPath.SetWidgetName(TEXT("Btn"));
+			EventPath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(OnClickedProperty));
+			Event->SetEventPath(EventPath);
+			FMVVMBlueprintPropertyPath DestinationPath;
+			DestinationPath.SetWidgetName(TEXT("Btn"));
+			DestinationPath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(HandlerFunction));
+			Event->SetDestinationPath(DestinationPath);
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			const FWidgetConnectionEntry* Row = Result.Connections.FindByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Kind == EWidgetConnectionKind::EventBinding && Entry.KindDetail == TEXT("mvvm");
+			});
+			TestNotNull(TEXT("mvvm event-binding row found"), Row);
+			if (Row)
+			{
+				TestEqual(TEXT("handler"), Row->Handler, FString(TEXT("Btn.SetIsEnabled")));
+			}
+		});
+
 	});
 
 
