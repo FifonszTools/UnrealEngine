@@ -48,10 +48,11 @@ public:
 	virtual void SetStoreUser( FPlatformUserId PlatformUserId ) override;
 	virtual FPlatformUserId GetStoreUser() const override;
 
-	// support for debug rendering
+	// support for debug logging & rendering
 #if !UE_BUILD_SHIPPING
 	FString Debug_GetStateDescription() const;
 	bool Debug_GetPackageDescription( int PackageIndex, FString& OutDescription, FColor& OutColor ) const;
+	void Debug_LogInstallState() const;
 #endif
 
 private:

@@ -1606,6 +1606,42 @@ bool FGDKPlatformDLC::Debug_GetPackageDescription( int PackageIndex, FString& Ou
 	OutDescription = FString::Printf(TEXT(".......%-30s %-20s %-15s %-15s %-15s (%s)"), *Package->DLCName.ToString(), *DownloadState, *InUserCollection, *LexToString(Package->MountState), *LexToString(Package->LicenseState), *Package->PackageName );
 	return true;
 }
+
+void FGDKPlatformDLC::Debug_LogInstallState() const
+{
+	GDK_SCOPE_NOT_TIME_SENSITIVE(); // (debug only) XPackageEnumerateChunkAvailability is not safe to call on a time-sensitive thread
+
+	// GDK.XPackage.Dump covers the enumerated packages, but a DLC package that is still installing is not enumerated, so query each known DLC package directly
+	FScopeLock Lock(&PackageDataLock);
+	for (const TSharedPtr<FPackageData>& Package : AllPackages)
+	{
+		if (Package->PackageIdentifier[0] == '\0')
+		{
+			continue;
+		}
+
+		UE_LOGF(LogPlatformDLC, Log, "DLC %ls package %s download state %ls", *Package->DLCName.ToString(), Package->PackageIdentifier, *LexToString(Package->DownloadState));
+
+		if (Package->InstallationMonitorHandle != nullptr)
+		{
+			XPackageInstallationProgress Progress;
+			XPackageGetInstallationProgress(Package->InstallationMonitorHandle, &Progress);
+			UE_LOGF(LogPlatformDLC, Log, "  polled progress %llu / %llu launch %llu launchable %d completed %d", Progress.installedBytes, Progress.totalBytes, Progress.launchBytes, Progress.launchable ? 1 : 0, Progress.completed ? 1 : 0);
+		}
+
+		XPackageChunkAvailability Availability = XPackageChunkAvailability::Unavailable;
+		HRESULT hResult = XPackageFindChunkAvailability(Package->PackageIdentifier, 0, nullptr, &Availability);
+		UE_LOGF(LogPlatformDLC, Log, "  find chunk availability (all chunks): 0x%X availability %u", hResult, (uint32)Availability);
+
+		auto LogChunkAvailability = [](void* Context, const XPackageChunkSelector* Selector, XPackageChunkAvailability ChunkAvailability)
+		{
+			UE_LOGF(LogPlatformDLC, Log, "    chunk %u availability %u", Selector->chunkId, (uint32)ChunkAvailability);
+			return true;
+		};
+		hResult = XPackageEnumerateChunkAvailability(Package->PackageIdentifier, XPackageChunkSelectorType::Chunk, Package.Get(), LogChunkAvailability);
+		UE_CLOGF(FAILED(hResult), LogPlatformDLC, Log, "  enumerate chunk availability: 0x%X", hResult);
+	}
+}
 #endif //UE_BUILD_SHIPPING
 
 

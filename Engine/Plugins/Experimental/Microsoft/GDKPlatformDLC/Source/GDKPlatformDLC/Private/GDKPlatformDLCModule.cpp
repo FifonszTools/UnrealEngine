@@ -143,6 +143,8 @@ static FAutoConsoleCommand CVarGDKDumpDLC(
 			{
 				UE_LOGF( LogPlatformDLC, Log, "%ls", *PackageDescription);
 			}
+
+			Module->DLCHandler->Debug_LogInstallState();
 		}
 	})
 );
