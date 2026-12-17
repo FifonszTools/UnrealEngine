@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "CascadeToNiagaraConverterV2.h"
+#include "Conversion/CascadeNiagaraScriptInputs.h"
 #include "Tests/CascadeConvMaterialTestUtils.h"
 #include "Tools/CascadeConvConversionReport.h"
 
@@ -13,6 +14,10 @@
 #include "Distributions/DistributionVectorUniform.h"
 #include "Misc/AutomationTest.h"
 #include "NiagaraComponent.h"
+#include "NiagaraDataInterfaceCurve.h"
+#include "NiagaraDataInterfaceVector2DCurve.h"
+#include "NiagaraDataInterfaceVector4Curve.h"
+#include "NiagaraDataInterfaceVectorCurve.h"
 #include "NiagaraSimCache.h"
 #include "NiagaraSimCacheFunctionLibrary.h"
 #include "NiagaraSystem.h"
@@ -34,6 +39,18 @@ namespace CascadeConvDistributionTestsPrivate
 		UDistributionFloatConstant* Distribution = NewObject<UDistributionFloatConstant>(Outer);
 		Distribution->Constant = Value;
 		return Distribution;
+	}
+
+	// A curve input's lookup table must cover its keys as soon as it is created, not only after a copy or load rebuilds it.
+	void TestCurveRange(FAutomationTestBase& Test, const TCHAR* Name, const UNiagaraDataInterfaceCurveBase* Curve)
+	{
+		if (!Test.TestNotNull(FString::Printf(TEXT("%s curve created"), Name), Curve))
+		{
+			return;
+		}
+		Test.TestEqual(FString::Printf(TEXT("%s lookup table starts at the first key"), Name), Curve->GetMinTime(), 0.25f);
+		Test.TestEqual(FString::Printf(TEXT("%s lookup table ends at the last key"), Name), Curve->GetMaxTime(), 0.75f);
+		Test.TestEqual(FString::Printf(TEXT("%s lookup table inverse range"), Name), Curve->GetInvTimeRange(), 2.0f);
 	}
 
 	// A one-emitter system whose Initial Location samples StartLocation, so particle positions show the sampled values.
@@ -321,6 +338,21 @@ bool FCascadeConvCurveStoredTangentsTest::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("Largest size error %f"), MaxError));
 
 	CascadeConvMaterialTests::CleanupAssets(Folder);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCascadeConvCurveInputLookupTableTest, "CascadeConvV2.Distributions.CurveInputsBuildLookupTables",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCascadeConvCurveInputLookupTableTest::RunTest(const FString& Parameters)
+{
+	using namespace CascadeConvDistributionTestsPrivate;
+
+	const TArray<FCascadeConvRichCurveKey> Ramp = { FRichCurveKey(0.25f, 0.0f), FRichCurveKey(0.75f, 1.0f) };
+	TestCurveRange(*this, TEXT("Float"), CascadeConv::CreateFloatCurveDI(Ramp));
+	TestCurveRange(*this, TEXT("Vector2D"), CascadeConv::CreateVec2CurveDI(Ramp, Ramp));
+	TestCurveRange(*this, TEXT("Vector"), CascadeConv::CreateVec3CurveDI(Ramp, Ramp, Ramp));
+	TestCurveRange(*this, TEXT("Vector4"), CascadeConv::CreateVec4CurveDI(Ramp, Ramp, Ramp, Ramp));
 	return true;
 }
 

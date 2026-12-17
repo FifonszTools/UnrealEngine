@@ -276,6 +276,7 @@ namespace CascadeConv
 	{
 		UNiagaraDataInterfaceCurve* DI_Curve = NewObject<UNiagaraDataInterfaceCurve>();
 		DI_Curve->Curve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Keys));
+		DI_Curve->UpdateLUT();
 		return DI_Curve;
 	}
 
@@ -284,6 +285,7 @@ namespace CascadeConv
 		UNiagaraDataInterfaceVector2DCurve* DI_Curve = NewObject<UNiagaraDataInterfaceVector2DCurve>();
 		DI_Curve->XCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(X_Keys));
 		DI_Curve->YCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Y_Keys));
+		DI_Curve->UpdateLUT();
 		return DI_Curve;
 	}
 
@@ -293,6 +295,7 @@ namespace CascadeConv
 		DI_Curve->XCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(X_Keys));
 		DI_Curve->YCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Y_Keys));
 		DI_Curve->ZCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Z_Keys));
+		DI_Curve->UpdateLUT();
 		return DI_Curve;
 	}
 
@@ -303,6 +306,7 @@ namespace CascadeConv
 		DI_Curve->YCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Y_Keys));
 		DI_Curve->ZCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(Z_Keys));
 		DI_Curve->WCurve.SetKeys(FCascadeConvRichCurveKey::KeysToBase(W_Keys));
+		DI_Curve->UpdateLUT();
 		return DI_Curve;
 	}
 }
