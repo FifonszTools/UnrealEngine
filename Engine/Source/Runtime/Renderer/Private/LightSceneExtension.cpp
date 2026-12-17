@@ -15,45 +15,18 @@
 #include "SceneCore.h"
 #include "Shadows/LightPrimitivePairSceneExtension.h"
 #include "StateStream/StateStreamRenderInterface.h"
+#include "StaticLightingSceneExtension.h"
 
 IMPLEMENT_SCENE_EXTENSION(FLightSceneExtension);
 
 using FLightEntity = UE::StateStream::Light::FEntity;
 using FLightContext = UE::StateStream::TRenderConsumerContext<FLightEntity>;
-#if WITH_EDITOR
-using FInvisibleLightEntity = UE::StateStream::Light::FInvisibleEntity;
-using FInvisibleLightContext = UE::StateStream::TEntityConsumerContext<FInvisibleLightEntity>;
-#endif
-
-namespace UE::SceneExtension::Light::Private
-{
-
-/** Uploads a stationary light's build data into its component's depth map. */
-void ApplyStaticShadowDepthMap(FRHICommandListBase& RHICmdList, const UE::StateStream::Light::FStaticShadowDepthMapComponent& ComponentData)
-{
-	FStaticShadowDepthMap* DepthMap = ComponentData.DepthMap;
-	// Uploaded from build data invalidated since: released here, in stream order with the new upload. A release render command
-	// sent by the component could run after this upload, from a scene update that consumes the recreated entity first.
-	if (DepthMap->UploadedGeneration != ComponentData.Generation)
-	{
-		DepthMap->ReleaseResource();
-		DepthMap->UploadedGeneration = ComponentData.Generation;
-	}
-	DepthMap->Data = ComponentData.Data;
-	// Nothing to upload when the map is already initialized, as BeginInitResource did.
-	DepthMap->InitResource(RHICmdList);
-}
-
-} // namespace UE::SceneExtension::Light::Private
 
 void FLightSceneExtension::InitExtension(FScene& InScene)
 {
 	if (FStateStreamSceneExtension* StateStreamExtension = InScene.GetExtensionPtr<FStateStreamSceneExtension>())
 	{
 		StateStreamExtension->AddStateStreams<FLightEntity>();
-#if WITH_EDITOR
-		StateStreamExtension->AddStateStreams<FInvisibleLightEntity>();
-#endif
 	}
 }
 
@@ -118,11 +91,9 @@ const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder&
 	AllocateSceneLights(PendingAddedLights);
 	LightSceneData.LockAllocations();
 
-	TransferStateStream(GraphBuilder.RHICmdList, PendingAddedLights);
+	TransferStateStream(PendingAddedLights);
+	Scene.GetExtension<FStaticLightingSceneExtension>().UploadDepthMaps(GraphBuilder.RHICmdList);
 	AddSceneLights(PendingAddedLights, ChangeSetAlloc.AddedLightIds);
-#if WITH_EDITOR
-	UploadInvisibleLightDepthMaps(GraphBuilder.RHICmdList);
-#endif
 
 	FLightSceneChangeSet& ChangeSet = ChangeSetAlloc.ChangeSet;
 	ChangeSet.AddedLightIds = ChangeSetAlloc.AddedLightIds;
@@ -183,7 +154,7 @@ void FLightSceneExtension::AllocateSceneLights(FPendingAddedLights& OutPendingAd
 	});
 }
 
-void FLightSceneExtension::TransferStateStream(FRHICommandListBase& RHICmdList, const FPendingAddedLights& PendingAddedLights)
+void FLightSceneExtension::TransferStateStream(const FPendingAddedLights& PendingAddedLights)
 {
 	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
 	if (!Consumer)
@@ -332,12 +303,6 @@ void FLightSceneExtension::TransferStateStream(FRHICommandListBase& RHICmdList, 
 		static_cast<FDirectionalLightSceneProxy*>(Proxy)->SetAtmosphereSunDiskColorScale(ComponentData.AtmosphereSunDiskColorScale);
 	});
 
-	// Before the adds below, so a new stationary light is added with its depth map uploaded.
-	Consumer->ForeachDirtyComponents([&](const UE::StateStream::Light::FStaticShadowDepthMapComponent& ComponentData, const FLightContext&)
-	{
-		UE::SceneExtension::Light::Private::ApplyStaticShadowDepthMap(RHICmdList, ComponentData);
-	});
-
 	// Any change re-uploads the light. Created entities count as dirty.
 	auto GPUSceneDirtyRW = LightSceneData.GPUSceneDirty.GetWriteView();
 	Consumer->ForeachDirtyEntities([&](const FLightEntity&, const FLightContext& Context)
@@ -358,24 +323,3 @@ void FLightSceneExtension::AddSceneLights(const FPendingAddedLights& PendingAdde
 		InOutAddedLightIds.Add(LightSceneInfo->Id);
 	}
 }
-
-#if WITH_EDITOR
-void FLightSceneExtension::UploadInvisibleLightDepthMaps(FRHICommandListBase& RHICmdList)
-{
-	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
-	if (!Consumer)
-	{
-		return;
-	}
-
-	// An entity created and deleted within one window uploads nothing: a later one carries the current data.
-	Consumer->ForeachCreatedEntities([&](const FInvisibleLightEntity&, const FInvisibleLightContext& Context)
-	{
-		UE::StateStream::Light::FStaticShadowDepthMapComponent DepthMapComponent;
-		if (!Context.bIsDeleted && Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, DepthMapComponent))
-		{
-			UE::SceneExtension::Light::Private::ApplyStaticShadowDepthMap(RHICmdList, DepthMapComponent);
-		}
-	});
-}
-#endif // WITH_EDITOR

@@ -442,6 +442,57 @@ bool FLightStateStreamLightFunctionQualityTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamStationaryDepthMapTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".StationaryLightDepthMap", LightStateStreamTests::TestFlags)
+bool FLightStateStreamStationaryDepthMapTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	AActor* Owner = LightWorld.World->SpawnActor<AActor>();
+	UTEST_NOT_NULL(TEXT("The light's owner spawns"), Owner);
+	UPointLightComponent* Light = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Stationary, Owner);
+	Light->SetCastShadows(true);
+	Light->CastStaticShadows = true;
+	Light->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The stationary light is added"), LightWorld.IsLightAdded(*Light));
+	TestTrue(TEXT("The added light's depth map is initialized"), Light->StaticShadowDepthMap.IsInitialized());
+
+	// Stands in for uploaded build data: the map holds a texture from build data that the invalidation below makes stale.
+	FStaticShadowDepthMapData StaleData;
+	StaleData.ShadowMapSizeX = 1;
+	StaleData.ShadowMapSizeY = 1;
+	StaleData.DepthSamples.Add(FFloat16(1.0f));
+	ENQUEUE_RENDER_COMMAND(SetStaleDepthMapData)([DepthMap = &Light->StaticShadowDepthMap, &StaleData](FRHICommandListImmediate& RHICmdList)
+	{
+		DepthMap->ReleaseResource();
+		DepthMap->Data = &StaleData;
+		DepthMap->InitResource(RHICmdList);
+	});
+	FlushRenderingCommands();
+	const bool bHasTexture = Light->StaticShadowDepthMap.TextureRHI.IsValid();
+	TestEqual(TEXT("The stale build data has a texture on SM5"), bHasTexture, GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5);
+
+	// Invalidating the lighting bumps the generation and leaves the release to the renderer's upload of the recreated light.
+	const uint32 OldGeneration = Light->DepthMapGeneration;
+	Light->InvalidateLightingCache();
+	{
+		FComponentRecreateRenderStateContext RecreateContext(Light);
+	}
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
+	TestNotEqual(TEXT("Invalidation bumps the generation"), Light->DepthMapGeneration, OldGeneration);
+	TestEqual(TEXT("The recreated light's depth map is of the new generation"), Light->StaticShadowDepthMap.UploadedGeneration, Light->DepthMapGeneration);
+	TestTrue(TEXT("The recreated light's depth map is off the stale data"), Light->StaticShadowDepthMap.Data != &StaleData);
+	TestFalse(TEXT("The stale texture is released: the light has no build data"), Light->StaticShadowDepthMap.TextureRHI.IsValid());
+	return true;
+}
+
 #if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamHiddenStationaryLightTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".HiddenStationaryLightAndDepthMap", LightStateStreamTests::TestFlags)
 bool FLightStateStreamHiddenStationaryLightTest::RunTest(const FString& Parameters)
