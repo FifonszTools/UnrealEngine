@@ -2275,6 +2275,13 @@ void UStruct::DestroyChildPropertiesAndResetPropertyLinks()
 #endif // WITH_EDITORONLY_DATA
 }
 
+#if UE_WITH_CONSTINIT_UOBJECT
+void UStruct::ReleaseCompiledInStructHeap()
+{
+	ScriptAndPropertyObjectReferences.Empty();
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 UStruct::~UStruct()
 {
 	// Destroy all properties owned by this struct
@@ -7353,6 +7360,55 @@ UClass::~UClass()
 	DestructItem(&Interfaces);
 	DestructItem(&NativeFunctionLookupTable);
 }
+
+#if UE_WITH_CONSTINIT_UOBJECT
+void UClass::ReleaseCompiledInClassHeap()
+{
+	ReferenceSchema.Reset();
+
+	{
+		FUClassFuncScopeWriteLock ScopeLock(FuncMapLock);
+		FuncMap.Empty();
+	}
+
+	ClearFunctionMapsCaches();
+
+	Interfaces.Empty();
+	NativeFunctionLookupTable.Empty();
+}
+
+namespace UE::CoreUObject::Private
+{
+	void ReleaseCompiledInObjectHeap(UObject* Object)
+	{
+		// The object's index is already freed and InternalIndex reused, so the release methods must not touch internal flags,
+		// the object array or the name hash.
+		if (UStruct* Struct = Cast<UStruct>(Object))
+		{
+			if (UClass* Class = Cast<UClass>(Struct))
+			{
+				// Union members of a class hold static data until compiled-in construction marks it CLASS_Constructed
+				const bool bIsConstructed = EnumHasAnyFlags(Class->ClassFlags, CLASS_Constructed);
+				// UObject's native function table never leaves its static form, see FCompiledInObjectRegistry::AddAndHashObjects
+				const bool bIsObjectClass = (Class == UObject::StaticClass());
+				if (bIsConstructed && !bIsObjectClass)
+				{
+					Class->ReleaseCompiledInClassHeap();
+				}
+			}
+			Struct->ReleaseCompiledInStructHeap();
+		}
+		else if (UEnum* Enum = Cast<UEnum>(Object))
+		{
+			Enum->ReleaseCompiledInEnumHeap();
+		}
+		else
+		{
+			ensureMsgf(false, TEXT("ReleaseCompiledInObjectHeap: %s is neither a struct nor an enum"), *Object->GetFullName());
+		}
+	}
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 void* UClass::CreateSparseClassData()
 {

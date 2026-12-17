@@ -207,6 +207,20 @@ UEnum::~UEnum()
 	DestructItem(&CppType);
 }
 
+#if UE_WITH_CONSTINIT_UOBJECT
+void UEnum::ReleaseCompiledInEnumHeap()
+{
+	// InitializeNames turns CppType into a heap string before it allocates the names, so allocated names show that both
+	// can be freed. Until then CppType still holds UHT's static string. In constinit builds UHT adds a MAX entry to every
+	// enum that does not declare one, so every constructed compiled-in enum has allocated names.
+	if (Names.HasAllocatedNames())
+	{
+		CppType.Empty();
+		Names.Empty();
+	}
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 void UEnum::Serialize( FArchive& Ar )
 {
 	Ar.UsingCustomVersion(FCoreObjectVersion::GUID);

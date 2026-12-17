@@ -389,6 +389,16 @@ static FAutoConsoleVariableRef CVarIncrementalGatherTimeLimit(
 );
 #endif
 
+#if UE_WITH_CONSTINIT_UOBJECT
+static bool GReleaseCompiledInObjectHeap = true;
+static FAutoConsoleVariableRef CVarReleaseCompiledInObjectHeap(
+	TEXT("gc.ReleaseCompiledInObjectHeap"),
+	GReleaseCompiledInObjectHeap,
+	TEXT("When set (default), garbage collection frees the property reference lists, function maps, interfaces, native function tables, GC schemas, enum names and enum C++ type names of the compiled-in structs, classes, functions and enums it purges when their module unloads, whose destructors it skips. Members added by subclasses, such as the Verse types, are not freed. Set to 0 to leave them allocated. A change takes effect at the next purge."),
+	ECVF_Default
+);
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 #if VERIFY_DISREGARD_GC_ASSUMPTIONS
 static int32 GVerifyNoUnreachableObjects = 0;
 static FAutoConsoleVariableRef CVarVerifyNoUnreachableObjects(
@@ -924,6 +934,46 @@ class FObjectPurge
 	int32 ObjectsDestroyedSinceLastMarkPhase = 0;
 	/** True if all objects from the last purge phase have been destroyed */
 	bool bFinishedDestroyingObjects = true;
+#if UE_WITH_CONSTINIT_UOBJECT
+	/** Compiled-in UStruct-derived objects (structs, classes, functions) and enums purged without their destructor, pending ReleaseCompiledInObjects */
+	TArray<UObject*> CompiledInObjectsToRelease;
+	/** Index into CompiledInObjectsToRelease of the next object to release */
+	int32 ObjCurrentReleaseObjectIndex = 0;
+
+	/**
+	 * Frees what the purged compiled-in objects allocated at runtime, in place of the destructors that were skipped. Runs after
+	 * the last destructor of the purge, because those can still use a dying type (find a function, walk its property lists).
+	 * The memory of these objects stays valid until their module unmaps, which waits for the purge to complete, so the purge
+	 * must not report itself finished until every object has been released.
+	 * @return true if every purged compiled-in object has been released, false if the time limit was reached first
+	 */
+	bool ReleaseCompiledInObjects(bool bUseTimeLimit, double TimeLimit, double StartTime, int32& ProcessedObjectsCount)
+	{
+		const int32 TimeLimitEnforcementGranularityForRelease = GIncrementalBeginDestroyGranularity;
+		while (ObjCurrentReleaseObjectIndex < CompiledInObjectsToRelease.Num())
+		{
+			UE::CoreUObject::Private::ReleaseCompiledInObjectHeap(CompiledInObjectsToRelease[ObjCurrentReleaseObjectIndex]);
+
+			++ProcessedObjectsCount;
+			++ObjCurrentReleaseObjectIndex;
+
+			// Time slicing when running on the game thread
+			if (bUseTimeLimit && (ProcessedObjectsCount >= TimeLimitEnforcementGranularityForRelease) && (ObjCurrentReleaseObjectIndex < CompiledInObjectsToRelease.Num()))
+			{
+				ProcessedObjectsCount = 0;
+				if ((FPlatformTime::Seconds() - StartTime) > TimeLimit)
+				{
+					return false;
+				}
+			}
+		}
+
+		UE_CLOGF(!CompiledInObjectsToRelease.IsEmpty(), LogGarbage, Log, "Processed the runtime allocations of %d purged compiled-in structs, classes, functions and enums", CompiledInObjectsToRelease.Num());
+		CompiledInObjectsToRelease.Empty();
+		ObjCurrentReleaseObjectIndex = 0;
+		return true;
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 public:
 
@@ -978,6 +1028,10 @@ public:
 				{
 					// Skip the destructor/delete of compiled-in constinit objects
 					UnreachableObject.Object = nullptr;
+					if (GReleaseCompiledInObjectHeap && (Object->IsA<UStruct>() || Object->IsA<UEnum>()))
+					{
+						CompiledInObjectsToRelease.Add(Object);
+					}
 				}
 				else
 #endif // UE_WITH_CONSTINIT_UOBJECT
@@ -1053,6 +1107,12 @@ public:
 		}
 
 		bFinishedDestroyingObjects = (ObjCurrentPurgeObjectIndex == GUnreachableObjects.Num());
+#if UE_WITH_CONSTINIT_UOBJECT
+		if (bFinishedDestroyingObjects)
+		{
+			bFinishedDestroyingObjects = ReleaseCompiledInObjects(bUseTimeLimit, TimeLimit, StartTime, ProcessedObjectsCount);
+		}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 		return bFinishedDestroyingObjects;
 	}
 

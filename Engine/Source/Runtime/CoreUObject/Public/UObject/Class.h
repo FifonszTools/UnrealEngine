@@ -107,6 +107,16 @@ template <typename FuncType> class TFunctionRef;
 enum class EPropertyObjectReferenceType : uint32;
 
 namespace UE::CoreUObject::Private { void ConstructUClassPartials(UClass&); }
+#if UE_WITH_CONSTINIT_UOBJECT
+namespace UE::CoreUObject::Private
+{
+	/**
+	 * Frees the runtime allocations of a compiled-in UStruct-derived object (struct, class or function) or enum that garbage
+	 * collection purged without running its destructor. Members added by subclasses, such as the Verse types, are not freed.
+	 */
+	void ReleaseCompiledInObjectHeap(UObject* Object);
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogClass, Log, All);
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogScriptSerialization, Log, All);
@@ -583,6 +593,16 @@ public:
 	COREUOBJECT_API explicit UStruct(const FObjectInitializer& ObjectInitializer, UStruct* InSuperStruct, SIZE_T ParamsSize = 0, SIZE_T Alignment = 0 );
 	COREUOBJECT_API virtual ~UStruct();
 #if UE_WITH_CONSTINIT_UOBJECT
+private:
+	friend void UE::CoreUObject::Private::ReleaseCompiledInObjectHeap(UObject*);
+
+	/**
+	 * Frees what Link allocated for this compiled-in struct (ScriptAndPropertyObjectReferences), which only the destructor frees.
+	 * FinishDestroy already frees Script and the unversioned schema.
+	 */
+	void ReleaseCompiledInStructHeap();
+
+public:
 	consteval UStruct(
 		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
 		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
@@ -3464,6 +3484,19 @@ public:
 
 	COREUOBJECT_API ~UEnum();
 
+#if UE_WITH_CONSTINIT_UOBJECT
+private:
+	friend void UE::CoreUObject::Private::ReleaseCompiledInObjectHeap(UObject*);
+
+	/**
+	 * Frees this compiled-in enum's runtime allocations that only its destructor would otherwise free.
+	 * Does nothing until compiled-in construction has copied its names into an allocated array.
+	 */
+	void ReleaseCompiledInEnumHeap();
+
+public:
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 	// Helper function for UHT - calculate max enum value when UHT was not able to parse all enum values
 	consteval static inline int64 CalculateMaxEnumValue(std::initializer_list<int64> Values, EEnumFlags InFlags)
 	{
@@ -3543,6 +3576,14 @@ protected:
 		{
 			return Index >= 0 && Index < NumValues;
 		}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** True once the names are held in an allocated array, which compiled-in construction does in InitializeNames */
+		[[nodiscard]] inline bool HasAllocatedNames() const
+		{
+			return (TaggedNames & TagDynamic) == TagDynamic;
+		}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 		[[nodiscard]] inline TPair<FName, int64> operator[](int32 Index) const
 		{
@@ -4194,6 +4235,19 @@ public:
 
 	// Destructor
 	COREUOBJECT_API ~UClass();
+
+#if UE_WITH_CONSTINIT_UOBJECT
+private:
+	friend void UE::CoreUObject::Private::ReleaseCompiledInObjectHeap(UObject*);
+
+	/**
+	 * Frees this compiled-in class's own runtime allocations that only its destructor would otherwise free.
+	 * Requires the class to be marked CLASS_Constructed.
+	 */
+	void ReleaseCompiledInClassHeap();
+
+public:
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 #if WITH_RELOAD
 	/**
