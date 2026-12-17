@@ -32,6 +32,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/Timespan.h"
 #include "PathTracing.h"
+#include "ReadOnlyCVARCache.h"
 #include "ReflectionEnvironmentSceneExtension.h"
 #include "RenderingThread.h"
 #include "SkyAtmosphereSceneProxy.h"
@@ -286,6 +287,7 @@ void RenderFrame(const FSceneSystemTestWorld& World)
 	Settings.NumWarmupFrames = 0;
 	FSceneFrameCapture Capture(World, Settings);
 	Capture.PinCVar(SkyLightTimeSliceCVarName, 0);
+	Capture.PinCVar(TEXT("r.SkyAtmosphere"), 1);
 	Capture.Capture();
 }
 
@@ -1549,6 +1551,117 @@ bool FSkyAtmosphereSunInFrameAddedTest::RunTest(const FString& Parameters)
 	World.GetWorld()->DestroyActor(Atmosphere->GetOwner());
 	Capture.Capture();
 	TestEqual(TEXT("The frame that removes the atmosphere stops attenuating the sun"), ReadAtmosphere(World).TransmittanceTowardSun[0], FLinearColor::White);
+	return true;
+}
+
+// The atmosphere sun state is the renderer's, by light: kept from render begin until the light is removed, whatever the slot selection does in between.
+UE_IMPLEMENT_SKY_ATMOSPHERE_SCENE_TEST(FSkyAtmosphereSunStatePerLightTest, "SunStatePerLight")
+bool FSkyAtmosphereSunStatePerLightTest::RunTest(const FString& Parameters)
+{
+	using namespace SkyAtmosphereTests;
+	if (!CanRunSceneSystemTests(*this) || !FReadOnlyCVARCache::SupportSkyAtmosphere())
+	{
+		return true;
+	}
+	FSceneSystemTestWorld World(*this);
+	UTEST_TRUE(TEXT("The test world is valid"), World.IsValid());
+
+	struct FSunRead
+	{
+		FLinearColor Transmittance = FLinearColor::Transparent;
+		FLinearColor Color = FLinearColor::Transparent;
+		FLinearColor ShaderColor = FLinearColor::Transparent;
+		FLinearColor DiscLuminance = FLinearColor::Transparent;
+		FLinearColor ExpectedDiscLuminance = FLinearColor::Transparent;
+	};
+	const auto ReadSun = [&World](const UDirectionalLightComponent& Light)
+	{
+		FSunRead Read;
+		const FLightSceneProxy* Proxy = Light.SceneProxy;
+		World.ReadRenderThread([&Read, Proxy](FScene&)
+		{
+			if (Proxy)
+			{
+				Read.Transmittance = Proxy->GetAtmosphereTransmittanceTowardSun();
+				Read.DiscLuminance = Proxy->GetOuterSpaceLuminance();
+				const float SunSolidAngle = 2.0f * PI * (1.0f - FMath::Cos(Proxy->GetSunLightHalfApexAngleRadian()));
+				Read.ExpectedDiscLuminance = Proxy->GetAtmosphereSunDiskColorScale() * Proxy->GetOuterSpaceIlluminance() / SunSolidAngle;
+				Read.Color = Proxy->GetColor();
+				FLightRenderParameters LightParameters;
+				Proxy->GetLightShaderParameters(LightParameters);
+				Read.ShaderColor = LightParameters.Color;
+			}
+		});
+		return Read;
+	};
+	const auto IsNearlyLuminance = [](const FLinearColor& Measured, const FLinearColor& Expected)
+	{
+		return IsNearlyColor(Measured / Expected, FLinearColor::White);
+	};
+
+	UDirectionalLightComponent* SunA = SpawnSun(World, FRotator(-10.0, 0.0, 0.0), 5.0f, EComponentMobility::Movable);
+	USkyAtmosphereComponent* Atmosphere = SpawnAtmosphere(World);
+	UTEST_NOT_NULL(TEXT("Sun A spawns"), SunA);
+	UTEST_NOT_NULL(TEXT("The atmosphere spawns"), Atmosphere);
+	World.UpdateScene();
+	RenderFrame(World);
+	const FSunRead A = ReadSun(*SunA);
+	const FLinearColor ExpectedA = FAtmosphereSetup(*Atmosphere).GetTransmittanceAtGroundLevel(-SunA->GetDirection());
+	UTEST_TRUE(TEXT("The low sun is attenuated"), ExpectedA.B < 0.9f);
+	TestTrue(FString::Printf(TEXT("Sun A has the atmosphere transmittance %s, got %s"), *DescribeColor(ExpectedA), *DescribeColor(A.Transmittance)), IsNearlyColor(A.Transmittance, ExpectedA));
+	TestTrue(TEXT("Without per pixel transmittance the shader color is attenuated once"), IsNearlyColor(A.ShaderColor, A.Color * ExpectedA));
+	TestEqual(TEXT("The attenuated shader color has an alpha of 1"), A.ShaderColor.A, 1.0f);
+	TestTrue(TEXT("Sun A has its disc luminance"), IsNearlyLuminance(A.DiscLuminance, A.ExpectedDiscLuminance));
+	UTEST_NOT_EQUAL(TEXT("The disc luminance is not the default"), A.ExpectedDiscLuminance, FLinearColor::White);
+
+	// The slot changes without a render begin: a brighter sun takes it, then leaves it. Sun A keeps its state throughout, the new sun has none.
+	UDirectionalLightComponent* SunB = SpawnSun(World, FRotator(-60.0, 0.0, 0.0), 50.0f, EComponentMobility::Movable);
+	UTEST_NOT_NULL(TEXT("Sun B spawns"), SunB);
+	World.UpdateScene();
+	TestEqual(TEXT("The brighter sun B takes the slot"), ReadAtmosphere(World).AtmosphereLights[0], SunB->GetLightComponentId());
+	TestTrue(TEXT("Sun A out of the slot keeps its transmittance"), IsNearlyColor(ReadSun(*SunA).Transmittance, ExpectedA));
+	TestTrue(TEXT("Sun A out of the slot keeps its disc luminance"), IsNearlyLuminance(ReadSun(*SunA).DiscLuminance, A.ExpectedDiscLuminance));
+	TestEqual(TEXT("Sun B has no disc luminance before a render begin"), ReadSun(*SunB).DiscLuminance, FLinearColor::White);
+	// Both suns now have a state, so the light added at the end proves the removals took theirs, whichever id it reuses.
+	RenderFrame(World);
+	const FSunRead B = ReadSun(*SunB);
+	const FLinearColor ExpectedB = FAtmosphereSetup(*Atmosphere).GetTransmittanceAtGroundLevel(-SunB->GetDirection());
+	TestFalse(TEXT("The two suns have different transmittances"), IsNearlyColor(ExpectedB, ExpectedA));
+	TestTrue(FString::Printf(TEXT("The render gives sun B its transmittance %s, got %s"), *DescribeColor(ExpectedB), *DescribeColor(B.Transmittance)), IsNearlyColor(B.Transmittance, ExpectedB));
+	TestTrue(TEXT("The render gives sun B its disc luminance"), IsNearlyLuminance(B.DiscLuminance, B.ExpectedDiscLuminance));
+	TestTrue(TEXT("The render leaves sun A out of the slot as it was"), IsNearlyColor(ReadSun(*SunA).Transmittance, ExpectedA));
+	SunB->UnregisterComponent();
+	World.UpdateScene();
+	TestEqual(TEXT("Sun A takes the slot back"), ReadAtmosphere(World).AtmosphereLights[0], SunA->GetLightComponentId());
+	TestTrue(TEXT("Sun A back in the slot keeps its transmittance"), IsNearlyColor(ReadSun(*SunA).Transmittance, ExpectedA));
+
+	// Per pixel transmittance is applied on the GPU: the shader color is not attenuated.
+	SunA->bPerPixelAtmosphereTransmittance = true;
+	SunA->MarkRenderStateDirty();
+	World.UpdateScene();
+	RenderFrame(World);
+	const FSunRead PerPixel = ReadSun(*SunA);
+	TestTrue(TEXT("The recreated sun has the atmosphere transmittance"), IsNearlyColor(PerPixel.Transmittance, ExpectedA));
+	TestTrue(TEXT("With per pixel transmittance the shader color is not attenuated"), IsNearlyColor(PerPixel.ShaderColor, PerPixel.Color));
+	TestEqual(TEXT("The unattenuated shader color has an alpha of 1"), PerPixel.ShaderColor.A, 1.0f);
+
+	// Without an atmosphere the render resets its lights: unattenuated, with their disc luminance.
+	Atmosphere->UnregisterComponent();
+	World.UpdateScene();
+	RenderFrame(World);
+	const FSunRead Reset = ReadSun(*SunA);
+	TestEqual(TEXT("Without an atmosphere sun A is not attenuated"), Reset.Transmittance, FLinearColor::White);
+	TestTrue(TEXT("Without an atmosphere sun A keeps its disc luminance"), IsNearlyLuminance(Reset.DiscLuminance, Reset.ExpectedDiscLuminance));
+
+	// A removed light takes its state with it: a light added in its place starts with the default state.
+	SunA->UnregisterComponent();
+	World.UpdateScene();
+	UDirectionalLightComponent* SunC = SpawnSun(World, FRotator(-10.0, 0.0, 0.0), 5.0f, EComponentMobility::Movable);
+	UTEST_NOT_NULL(TEXT("Sun C spawns"), SunC);
+	World.UpdateScene();
+	const FSunRead C = ReadSun(*SunC);
+	TestEqual(TEXT("A new sun has no transmittance before a render begin"), C.Transmittance, FLinearColor::White);
+	TestEqual(TEXT("A new sun has no disc luminance before a render begin"), C.DiscLuminance, FLinearColor::White);
 	return true;
 }
 

@@ -50,16 +50,6 @@ public:
 	bool bPerPixelTransmittanceEnabled;
 
 	/**
-	 * The luminance of the sun disk in space (function of the sun illuminance and solid angle)
-	 */
-	FLinearColor SunDiscOuterSpaceLuminance;
-
-	/**
-	 * The atmosphere transmittance from ground to current light direction.
-	 */
-	FLinearColor TransmittanceTowardSun;
-
-	/**
 	 * Radius of the whole scene dynamic shadow centered on the viewer, which replaces the precomputed shadows based on distance from the camera.
 	 * A Radius of 0 disables the dynamic shadow.
 	 */
@@ -169,26 +159,16 @@ public:
 
 	virtual bool GetPerObjectProjectedShadowInitializer(const FBoxSphereBounds& SubjectBounds, FPerObjectProjectedShadowInitializer& OutInitializer) const override;
 
-	virtual void SetAtmosphereRelatedProperties(FLinearColor TransmittanceTowardSunIn, FLinearColor SunDiscOuterSpaceLuminanceIn) override
-	{
-		TransmittanceTowardSun = TransmittanceTowardSunIn;
-		SunDiscOuterSpaceLuminance = SunDiscOuterSpaceLuminanceIn;
-	}
-
-	virtual FLinearColor GetOuterSpaceLuminance() const override
-	{
-		return SunDiscOuterSpaceLuminance;
-	}
+	/** Reads the renderer's atmosphere sun state (FSkyAtmosphereSceneExtension). */
+	virtual FLinearColor GetOuterSpaceLuminance() const override;
 
 	virtual FLinearColor GetOuterSpaceIlluminance() const override
 	{
 		return GetColor();
 	}
 
-	virtual FLinearColor GetAtmosphereTransmittanceTowardSun() const override
-	{
-		return TransmittanceTowardSun;
-	}
+	/** Reads the renderer's atmosphere sun state (FSkyAtmosphereSceneExtension). */
+	virtual FLinearColor GetAtmosphereTransmittanceTowardSun() const override;
 
 	virtual FLinearColor GetSunIlluminanceOnGroundPostTransmittance() const override
 	{

@@ -13,6 +13,7 @@
 #include "RenderGraphResources.h"
 #include "SceneView.h"
 #include "SceneExtensions.h"
+#include "SceneLightId.h"
 #include "Containers/SparseArray.h"
 #include "StateStream/StateStreamTypes.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
@@ -213,6 +214,15 @@ private:
 	FRHIShaderResourceView* DistantSkyLightLutBufferSRV = nullptr;
 };
 
+/** What the atmosphere computes for one of its lights at render begin. White when the light never was an atmosphere light. */
+struct FAtmosphereSunState
+{
+	/** The atmosphere transmittance from the ground toward the light. */
+	FLinearColor TransmittanceTowardSun = FLinearColor::White;
+	/** The luminance of the sun disk in space (from the sun illuminance and solid angle). */
+	FLinearColor SunDiscOuterSpaceLuminance = FLinearColor::White;
+};
+
 /** The sky atmosphere state of a scene: the atmosphere components, their render info, the atmosphere lights and the real time capture LUTs. */
 class FSkyAtmosphereSceneExtension final : public ISceneExtension
 {
@@ -260,6 +270,12 @@ public:
 
 	bool IsSecondAtmosphereLightEnabledForCloud() const;
 
+	/** The light's atmosphere sun state, set at render begin while it is an atmosphere light and kept until it is removed, as its proxy kept it. Defaults when null. */
+	static const FAtmosphereSunState& GetAtmosphereSunState(const FLightSceneInfo* LightSceneInfo);
+
+	/** Sets an atmosphere light's sun state. Render thread, at render begin. */
+	void SetAtmosphereSunState(const FLightSceneInfo& LightSceneInfo, const FAtmosphereSunState& SunState);
+
 	// Reset all the light to default state "not being affected by atmosphere". Should only be called from render side.
 	void ResetAtmosphereLightsProperties();
 
@@ -280,6 +296,9 @@ public:
 private:
 	/** The light sources for atmospheric effects, if any. */
 	FLightSceneInfo* AtmosphereLights[NUM_ATMOSPHERE_LIGHTS] = {};
+
+	/** By light id: the sun states of the lights that were atmosphere lights at a render begin. Written only before the FScene::Update light tasks. */
+	TMap<SceneData::FLightId, FAtmosphereSunState, TInlineSetAllocator<NUM_ATMOSPHERE_LIGHTS>> AtmosphereSunStates;
 
 	/** The sky/atmosphere components of the scene. */
 	TSharedPtr<FSkyAtmosphereRenderSceneInfo> SkyAtmosphere;
@@ -368,8 +387,8 @@ void InitSkyAtmosphereForView(FRHICommandListImmediate& RHICmdList, const FScene
 
 extern void SetupSkyAtmosphereViewSharedUniformShaderParameters(const class FViewInfo& View, const IPooledRenderTarget* CameraAerialPerspectiveVolume, const FSkyAtmosphereSceneProxy& SkyAtmosphereProxy, FSkyAtmosphereViewSharedUniformShaderParameters& OutParameters);
 
-// Prepare the sun light data as a function of the atmosphere state. 
-void PrepareSunLightProxy(const FSkyAtmosphereRenderSceneInfo& SkyAtmosphere, uint32 AtmosphereLightIndex, FLightSceneInfo& AtmosphereLight);
+// Prepare the sun light data as a function of the atmosphere state.
+void PrepareAtmosphereSunState(FSkyAtmosphereSceneExtension& SkyAtmosphereExtension, uint32 AtmosphereLightIndex, FLightSceneInfo& AtmosphereLight);
 
 bool IsLightAtmospherePerPixelTransmittanceEnabled(const FScene* Scene, const FViewInfo& View, const FLightSceneInfo* const LightSceneInfo);
 

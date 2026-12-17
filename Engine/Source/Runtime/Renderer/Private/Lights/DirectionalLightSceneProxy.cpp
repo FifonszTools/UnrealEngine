@@ -6,6 +6,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Math/InverseRotationMatrix.h"
 #include "RenderUtils.h"
+#include "SkyAtmosphereRendering.h"
 
 static float GMaxCSMRadiusToAllowPerObjectShadows = 8000;
 static FAutoConsoleVariableRef CVarMaxCSMRadiusToAllowPerObjectShadows(
@@ -37,8 +38,6 @@ FDirectionalLightSceneProxy::FDirectionalLightSceneProxy(const UDirectionalLight
 	OcclusionDepthRange(Component->OcclusionDepthRange),
 	LightShaftOverrideDirection(Component->LightShaftOverrideDirection),
 	bPerPixelTransmittanceEnabled(Component->bPerPixelAtmosphereTransmittance),
-	SunDiscOuterSpaceLuminance(FLinearColor::White),
-	TransmittanceTowardSun(FLinearColor::White),
 	DynamicShadowCascades(Component->DynamicShadowCascades > 0 ? Component->DynamicShadowCascades : 0),
 	CascadeDistributionExponent(Component->CascadeDistributionExponent),
 	CascadeTransitionFraction(Component->CascadeTransitionFraction),
@@ -94,6 +93,16 @@ FDirectionalLightSceneProxy::FDirectionalLightSceneProxy(const UDirectionalLight
 
 	ModulatedShadowColor = FLinearColor(Component->ModulatedShadowColor);
 	ShadowAmount = Component->ShadowAmount;
+}
+
+FLinearColor FDirectionalLightSceneProxy::GetOuterSpaceLuminance() const
+{
+	return FSkyAtmosphereSceneExtension::GetAtmosphereSunState(GetLightSceneInfo()).SunDiscOuterSpaceLuminance;
+}
+
+FLinearColor FDirectionalLightSceneProxy::GetAtmosphereTransmittanceTowardSun() const
+{
+	return FSkyAtmosphereSceneExtension::GetAtmosphereSunState(GetLightSceneInfo()).TransmittanceTowardSun;
 }
 
 void FDirectionalLightSceneProxy::GetLightShaderParameters(FLightRenderParameters& LightParameters, uint32 Flags) const

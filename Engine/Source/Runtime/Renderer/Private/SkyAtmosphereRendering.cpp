@@ -529,7 +529,7 @@ void SkyAtmosphereOnRenderBegin(FScene& Scene, const FEngineShowFlags& EngineSho
 			FLightSceneInfo* AtmosphereLight = SkyAtmosphereExtension.GetAtmosphereLight(LightIndex);
 			if (AtmosphereLight)
 			{
-				PrepareSunLightProxy(*SkyAtmosphereExtension.GetSkyAtmosphereSceneInfo(), LightIndex, *AtmosphereLight);
+				PrepareAtmosphereSunState(SkyAtmosphereExtension, LightIndex, *AtmosphereLight);
 			}
 		}
 	}
@@ -604,16 +604,16 @@ static FLinearColor GetLightDiskLuminance(FLightSceneInfo& Light)
 	return  Light.Proxy->GetAtmosphereSunDiskColorScale() * Light.Proxy->GetOuterSpaceIlluminance() / SunSolidAngle;	// approximation
 }
 
-void PrepareSunLightProxy(const FSkyAtmosphereRenderSceneInfo& SkyAtmosphere, uint32 AtmosphereLightIndex, FLightSceneInfo& AtmosphereLight)
+void PrepareAtmosphereSunState(FSkyAtmosphereSceneExtension& SkyAtmosphereExtension, uint32 AtmosphereLightIndex, FLightSceneInfo& AtmosphereLight)
 {
 	// See explanation in "Physically Based Sky, Atmosphere	and Cloud Rendering in Frostbite" page 26
-	const FSkyAtmosphereSceneProxy& SkyAtmosphereProxy = SkyAtmosphere.GetSkyAtmosphereSceneProxy();
+	const FSkyAtmosphereSceneProxy& SkyAtmosphereProxy = SkyAtmosphereExtension.GetSkyAtmosphereSceneInfo()->GetSkyAtmosphereSceneProxy();
 	const FVector AtmosphereLightDirection = SkyAtmosphereProxy.GetAtmosphereLightDirection(AtmosphereLightIndex, -AtmosphereLight.Proxy->GetDirection());
-	const FLinearColor TransmittanceTowardSun = SkyAtmosphereProxy.GetAtmosphereSetup().GetTransmittanceAtGroundLevel(AtmosphereLightDirection);
 
-	const FLinearColor SunDiskOuterSpaceLuminance = GetLightDiskLuminance(AtmosphereLight);
-
-	AtmosphereLight.Proxy->SetAtmosphereRelatedProperties(TransmittanceTowardSun, SunDiskOuterSpaceLuminance);
+	FAtmosphereSunState SunState;
+	SunState.TransmittanceTowardSun = SkyAtmosphereProxy.GetAtmosphereSetup().GetTransmittanceAtGroundLevel(AtmosphereLightDirection);
+	SunState.SunDiscOuterSpaceLuminance = GetLightDiskLuminance(AtmosphereLight);
+	SkyAtmosphereExtension.SetAtmosphereSunState(AtmosphereLight, SunState);
 }
 
 bool IsLightAtmospherePerPixelTransmittanceEnabled(const FScene* Scene, const FViewInfo& View, const FLightSceneInfo* const LightSceneInfo)
@@ -869,10 +869,30 @@ void FSkyAtmosphereSceneExtension::ResetAtmosphereLightsProperties()
 		FLightSceneInfo* Light = AtmosphereLights[LightIndex];
 		if (Light)
 		{
-			const FLinearColor TransmittanceTowardSun = FLinearColor::White;
-			Light->Proxy->SetAtmosphereRelatedProperties(TransmittanceTowardSun, GetLightDiskLuminance(*Light));
+			FAtmosphereSunState SunState;
+			SunState.SunDiscOuterSpaceLuminance = GetLightDiskLuminance(*Light);
+			SetAtmosphereSunState(*Light, SunState);
 		}
 	}
+}
+
+const FAtmosphereSunState& FSkyAtmosphereSceneExtension::GetAtmosphereSunState(const FLightSceneInfo* LightSceneInfo)
+{
+	static const FAtmosphereSunState DefaultSunState;
+	if (LightSceneInfo)
+	{
+		const FSkyAtmosphereSceneExtension& Extension = LightSceneInfo->Scene->GetExtension<FSkyAtmosphereSceneExtension>();
+		if (const FAtmosphereSunState* SunState = Extension.AtmosphereSunStates.Find(LightSceneInfo->Id))
+		{
+			return *SunState;
+		}
+	}
+	return DefaultSunState;
+}
+
+void FSkyAtmosphereSceneExtension::SetAtmosphereSunState(const FLightSceneInfo& LightSceneInfo, const FAtmosphereSunState& SunState)
+{
+	AtmosphereSunStates.Add(LightSceneInfo.Id, SunState);
 }
 
 bool FSkyAtmosphereSceneExtension::IsSecondAtmosphereLightEnabledForCloud() const
@@ -920,6 +940,9 @@ void FSkyAtmosphereSceneExtension::ProcessAtmosphereLightAddition_RenderThread(F
 
 void FSkyAtmosphereSceneExtension::ProcessAtmosphereLightRemoval_RenderThread(FLightSceneInfo* LightSceneInfo)
 {
+	// Its id can be reused by a new light, which starts with no sun state.
+	AtmosphereSunStates.Remove(LightSceneInfo->Id);
+
 	// When a light has its intensity or index changed, it will be removed first, then re-added. So we only need to check the index of the removed light.
 	const uint8 Index = LightSceneInfo->Proxy->GetAtmosphereSunLightIndex();
 	if (AtmosphereLights[Index] == LightSceneInfo)
