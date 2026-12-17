@@ -242,7 +242,7 @@ TEST_CASE("StateStream::CreatedAndDeletedInOneWindowReadable", "[StateStream]")
 	CHECK((Consumer.ExtractComponentData<FLightProducerTestEntity, FLightProducerTestComponent>(IndexB, ComponentB)));
 	CHECK_EQUAL(ComponentB.Value, 9.0f);
 
-	// What FLightSceneExtension::UpdateInvisibleLights does: an ungated deleted walk reports them too.
+	// An ungated deleted walk reports them too.
 	TSet<int32> Deleted;
 	Consumer.ForeachDeletedEntities([&Deleted](const FLightProducerTestEntity&, const FContext& Context)
 	{

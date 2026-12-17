@@ -565,7 +565,7 @@ protected:
 	}
 
 #if WITH_EDITOR
-	/** The light's entity while it is in the scene as an editor invisible stationary light (see Light::FInvisibleEntity). */
+	/** The entity of an editor hidden stationary light, which only uploads its depth map (see Light::FInvisibleEntity). */
 	DECLARE_STATE_STREAM_HANDLE(UE::StateStream::Light::FInvisibleEntity, InvisibleLightStateStreamHandle)
 #endif
 
@@ -584,7 +584,7 @@ public:
 
 	ENGINE_API const FLightComponentMapBuildData* GetLightComponentMapBuildData() const;
 
-	/** Publishes the depth map upload of a stationary light on the entity the light is in the scene with; the renderer uploads it before it adds the light. */
+	/** Publishes the depth map upload of a stationary light on the light's entity, visible or hidden. */
 	ENGINE_API void InitializeStaticShadowDepthMap();
 
 	ENGINE_API FLinearColor GetColoredLightBrightness() const;

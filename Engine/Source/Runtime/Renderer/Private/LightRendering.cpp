@@ -3488,16 +3488,17 @@ static void RenderLightOverlap(
 	InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PixelShader, PassParameters, ESubstrateTileType::ECount, TEXT("Light::StationaryLightOverlap"));
 }
 
-template <typename ContainerType>
-static void RenderLightArrayOverlap(
+void UE::Lighting::RenderStationaryLightOverlap(
 	FRDGBuilder& GraphBuilder,
-	const FScene* Scene,
+	const FScene& Scene,
 	const FViewInfo& View,
 	const FMinimalSceneTextures& SceneTextures,
-	const ContainerType& LightArray,
-	const FRenderTargetBinding& OverlapTarget)
+	FRDGTextureRef OverlapTexture,
+	FRDGTextureRef OverlapResolveTexture)
 {
-	for (const FLightSceneInfoCompact& LightSceneInfoCompact : LightArray)
+	const FRenderTargetBinding OverlapTarget(OverlapTexture, OverlapResolveTexture, ERenderTargetLoadAction::ELoad);
+
+	for (const FLightSceneInfoCompact& LightSceneInfoCompact : Scene.LightSceneData.LightSceneInfoCompact.GetReadView())
 	{
 		const FLightSceneInfo* LightSceneInfo = LightSceneInfoCompact.LightSceneInfo;
 
@@ -3515,24 +3516,8 @@ static void RenderLightArrayOverlap(
 			continue;
 		}
 
-		RenderLightOverlap(GraphBuilder, Scene, View, SceneTextures, LightSceneInfo, OverlapTarget);
+		RenderLightOverlap(GraphBuilder, &Scene, View, SceneTextures, LightSceneInfo, OverlapTarget);
 	}
-}
-
-void UE::Lighting::RenderStationaryLightOverlap(
-	FRDGBuilder& GraphBuilder,
-	const FScene& Scene,
-	const FViewInfo& View,
-	const FMinimalSceneTextures& SceneTextures,
-	FRDGTextureRef OverlapTexture,
-	FRDGTextureRef OverlapResolveTexture)
-{
-	const FRenderTargetBinding OverlapTarget(OverlapTexture, OverlapResolveTexture, ERenderTargetLoadAction::ELoad);
-
-	RenderLightArrayOverlap(GraphBuilder, &Scene, View, SceneTextures, Scene.LightSceneData.LightSceneInfoCompact.GetReadView(), OverlapTarget);
-
-	// Note: InvisibleLights contains lights that were not added to the scene in the same way as visible lights, so only touch fields valid on invisible proxies.
-	RenderLightArrayOverlap(GraphBuilder, &Scene, View, SceneTextures, Scene.InvisibleLights, OverlapTarget);
 }
 
 static void RenderLight(

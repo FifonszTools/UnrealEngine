@@ -121,7 +121,7 @@ const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder&
 	TransferStateStream(GraphBuilder.RHICmdList, PendingAddedLights);
 	AddSceneLights(PendingAddedLights, ChangeSetAlloc.AddedLightIds);
 #if WITH_EDITOR
-	UpdateInvisibleLights(GraphBuilder.RHICmdList);
+	UploadInvisibleLightDepthMaps(GraphBuilder.RHICmdList);
 #endif
 
 	FLightSceneChangeSet& ChangeSet = ChangeSetAlloc.ChangeSet;
@@ -360,86 +360,21 @@ void FLightSceneExtension::AddSceneLights(const FPendingAddedLights& PendingAdde
 }
 
 #if WITH_EDITOR
-void FLightSceneExtension::UpdateInvisibleLights(FRHICommandListBase& RHICmdList)
+void FLightSceneExtension::UploadInvisibleLightDepthMaps(FRHICommandListBase& RHICmdList)
 {
 	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
 	if (!Consumer)
 	{
-		check(InvisibleLightsByEntity.IsEmpty());
 		return;
 	}
 
-	// Ungated walks: they report every entity, so the deleted walk runs first and the created walk skips what it deleted.
-	Consumer->ForeachDeletedEntities([&](const FInvisibleLightEntity&, const FInvisibleLightContext& Context)
-	{
-		FLightSceneInfo* LightSceneInfo = nullptr;
-		if (InvisibleLightsByEntity.RemoveAndCopyValue(Context.EntityIndex, LightSceneInfo))
-		{
-			DEC_DWORD_STAT(STAT_SceneLights);
-			Scene.InvisibleLights.RemoveAt(LightSceneInfo->Id);
-			delete LightSceneInfo->Proxy;
-			delete LightSceneInfo;
-			return;
-		}
-
-		// Created and deleted within one window: no scene info ever adopts the proxy, and the scene owns it.
-		UE::StateStream::Light::FProxyComponent ProxyComponent;
-		if (Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, ProxyComponent))
-		{
-			delete ProxyComponent.SceneProxy;
-		}
-	});
-
+	// An entity created and deleted within one window uploads nothing: a later one carries the current data.
 	Consumer->ForeachCreatedEntities([&](const FInvisibleLightEntity&, const FInvisibleLightContext& Context)
 	{
-		UE::StateStream::Light::FProxyComponent ProxyComponent;
-		if (Context.bIsDeleted || !Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, ProxyComponent) || !ProxyComponent.SceneProxy)
-		{
-			return;
-		}
-
-		UE::StateStream::Light::FTransformComponent TransformComponent;
-		if (Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, TransformComponent))
-		{
-			ProxyComponent.SceneProxy->SetTransform(TransformComponent.LightToWorld, TransformComponent.Position);
-		}
 		UE::StateStream::Light::FStaticShadowDepthMapComponent DepthMapComponent;
-		if (Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, DepthMapComponent))
+		if (!Context.bIsDeleted && Consumer->ExtractComponentData<FInvisibleLightEntity>(Context.EntityIndex, DepthMapComponent))
 		{
 			UE::SceneExtension::Light::Private::ApplyStaticShadowDepthMap(RHICmdList, DepthMapComponent);
-		}
-
-		FLightSceneInfo* LightSceneInfo = new FLightSceneInfo(ProxyComponent.SceneProxy, false);
-		ProxyComponent.SceneProxy->LightSceneInfo = LightSceneInfo;
-		INC_DWORD_STAT(STAT_SceneLights);
-		LightSceneInfo->Id = Scene.InvisibleLights.Add(FLightSceneInfoCompact(LightSceneInfo));
-		InvisibleLightsByEntity.Add(Context.EntityIndex, LightSceneInfo);
-	});
-
-	// The volume the stationary light overlap view mode draws: a hidden local light takes its radius and clip range changes.
-	auto FindLocalLight = [this](const FInvisibleLightContext& Context) -> FLightSceneInfo*
-	{
-		FLightSceneInfo* const* LightSceneInfo = InvisibleLightsByEntity.Find(Context.EntityIndex);
-		if (!LightSceneInfo)
-		{
-			return nullptr;
-		}
-		check((*LightSceneInfo)->Proxy->IsLocalLight());
-		return *LightSceneInfo;
-	};
-	Consumer->ForeachDirtyComponents([this, &FindLocalLight](const UE::StateStream::Light::FRadiusComponent& ComponentData, const FInvisibleLightContext& Context)
-	{
-		if (FLightSceneInfo* LightSceneInfo = FindLocalLight(Context))
-		{
-			static_cast<FLocalLightSceneProxy*>(LightSceneInfo->Proxy)->UpdateRadius(ComponentData.Radius);
-			Scene.InvisibleLights[LightSceneInfo->Id] = FLightSceneInfoCompact(LightSceneInfo);
-		}
-	});
-	Consumer->ForeachDirtyComponents([&FindLocalLight](const UE::StateStream::Light::FLocalComponent& ComponentData, const FInvisibleLightContext& Context)
-	{
-		if (FLightSceneInfo* LightSceneInfo = FindLocalLight(Context))
-		{
-			static_cast<FLocalLightSceneProxy*>(LightSceneInfo->Proxy)->UpdateClipRanges(ComponentData.ClipMin, ComponentData.ClipMax);
 		}
 	});
 }

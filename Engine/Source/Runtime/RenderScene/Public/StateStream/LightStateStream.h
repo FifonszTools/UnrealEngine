@@ -27,9 +27,8 @@ namespace UE::StateStream::Light
 
 #if WITH_EDITOR
 	/**
-	 * An editor stationary light that is hidden but still takes a shadowmap channel, for the stationary light overlap view mode.
-	 * Not a scene light: the renderer keeps it in FScene::InvisibleLights, with no light id, so its walks are not gated on a binding.
-	 * Carries FProxyComponent, FTransformComponent and FStaticShadowDepthMapComponent, and takes no later updates.
+	 * An editor stationary light that is hidden: not a scene light, no proxy. Carries only FStaticShadowDepthMapComponent, so its depth map
+	 * leaves the preview build data GPU Lightmass points it at and frees.
 	 */
 	struct FInvisibleEntity
 	{
@@ -136,7 +135,7 @@ namespace UE::StateStream::Light
 
 	/**
 	 * The depth map a stationary light shadows translucency with, and the build data to upload into it.
-	 * The map is the component's and outlives the light's entities; the renderer uploads into it before it adds the light.
+	 * The map is the component's and outlives the light's entities; the renderer uploads into it before it adds a visible light.
 	 */
 	struct FStaticShadowDepthMapComponent
 	{

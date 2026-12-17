@@ -977,7 +977,11 @@ void ULightComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Co
 	bDepthMapStale = false;
 	ON_SCOPE_EXIT
 	{
-		if (bReleaseStaleDepthMap && !(SceneProxy && HasStaticShadowing() && !HasStaticLighting()))
+		bool bHasEntity = StateStreamHandle.IsHandleValid();
+#if WITH_EDITOR
+		bHasEntity |= InvisibleLightStateStreamHandle.IsHandleValid();
+#endif
+		if (bReleaseStaleDepthMap && !(bHasEntity && HasStaticShadowing() && !HasStaticLighting()))
 		{
 			BeginReleaseResource(&StaticShadowDepthMap);
 		}
@@ -1005,24 +1009,18 @@ void ULightComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Co
 			InitializeStaticShadowDepthMap();
 		}
 #if WITH_EDITOR
-		// Add invisible stationary lights to the scene in the editor
-		// Even invisible stationary lights consume a shadowmap channel so they must be included in the stationary light overlap preview
-		else if (GIsEditor
-			&& !World->IsGameWorld()
-			&& CastShadows
-			&& CastStaticShadows
-			&& HasStaticShadowing()
-			&& !HasStaticLighting())
+		else if (GIsEditor && !World->IsGameWorld() && CastShadows && CastStaticShadows && HasStaticShadowing() && !HasStaticLighting())
 		{
-			// The transform the light is added with: an invisible light takes no later updates.
-			SceneProxy = UE::StateStream::Light::CreateSceneProxy(World, UE::StateStream::Light::TLightSceneDesc<UE::StateStream::Light::FInvisibleEntity>
+			// Not a scene light: the entity only uploads the depth map, which GPU Lightmass previews point at build data they free.
+			const UE::StateStream::FGameProxyBuilder ProxyBuilder(World);
+			// One tick holds the creation and the depth map: the renderer only walks this stream's creations.
+			UE::StateStream::FStreamWriteScope WriteScope(ProxyBuilder.GameProducer);
+			UE::StateStream::FEntityCreationScope CreationScope(ProxyBuilder.GameProducer);
+			if (ProxyBuilder.GameProducer)
 			{
-				.EntityHandle = &InvisibleLightStateStreamHandle,
-				.ComponentId = GetLightComponentId(),
-				.LightTransform = UE::StateStream::Light::MakeTransformComponent(GetComponentTransform(), GetLightPosition()),
-				.SourceTypeId = UE::StateStream::GetClassTypeId(GetClass()),
-				.ComponentMobility = Mobility
-			}, [this](const UE::StateStream::Light::TLightSceneDesc<UE::StateStream::Light::FInvisibleEntity>&) { return CreateSceneProxy(); });
+				ProxyBuilder.GameProducer->CreateEntityData(InvisibleLightStateStreamHandle, UE::StateStream::Light::FInvisibleEntity{ .LightComponentId = GetLightComponentId() },
+					UE::StateStream::GetClassTypeId(GetClass()), UE::StateStream::GetEntityMobility(Mobility));
+			}
 			InitializeStaticShadowDepthMap();
 		}
 #endif // WITH_EDITOR
@@ -1048,8 +1046,7 @@ void ULightComponent::DestroyRenderState_Concurrent()
 	Super::DestroyRenderState_Concurrent();
 	UWorld* MyWorld = GetWorld();
 	check(MyWorld != nullptr);
-	// No scene call: the renderer removes the light and deletes the proxy when it consumes the deletion. Releases the visible light's
-	// entity, or in the editor the invisible stationary light's, whichever holds the proxy.
+	// No scene call: the renderer removes the light and deletes the proxy when it consumes the deletion.
 	UE::StateStream::Light::ReleaseSceneProxy(this);
 	bAddedToSceneVisible = false;
 }
@@ -1640,7 +1637,7 @@ void ULightComponent::InitializeStaticShadowDepthMap()
 			.Generation = DepthMapGeneration
 		};
 
-		// The light is in the scene with at most one of the two.
+		// The light has at most one of the two: visible or hidden.
 		StateStreamHandle.SetComponentData(CopyTemp(DepthMapComponent));
 #if WITH_EDITOR
 		InvisibleLightStateStreamHandle.SetComponentData(CopyTemp(DepthMapComponent));

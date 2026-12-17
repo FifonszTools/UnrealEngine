@@ -225,7 +225,7 @@ public:
 
 	ELightComponentType Type;
 
-	/** If bVisible == true, this is the index of the primitive in Scene->LightSceneData.LightSceneInfoCompact. */
+	/** The index of the light in Scene->LightSceneData.LightSceneInfoCompact. */
 	SceneData::FLightId Id;
 
 	/** Persistent shadow state used for HZB occlusion culling. */
@@ -250,10 +250,7 @@ protected:
 
 public:
 
-	/** 
-	 * True if the light is visible.  
-	 * False if the light is invisible but still needed for previewing, which can only happen in the editor.
-	 */
+	/** True if the light is visible. */
 	uint32 bVisible : 1;
 
 	/** 
@@ -323,9 +320,4 @@ public:
 	// Unpacked in shader using helper functions defined in LightData.ush
 	uint32 PackExtraData(bool bAllowStaticLighting, bool bLightFunction, bool bMegaLight, bool bClusteredDeferredSupported) const;
 };
-
-/**
- * Array type (sparse) for storing FLightSceneInfoCompact in the renderer.
- */
-using FSceneLightInfoArray = TLightSparseArray<FLightSceneInfoCompact, TAlignedSparseArrayAllocator<alignof(FLightSceneInfoCompact)>>;
 

@@ -9,6 +9,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Lights/DirectionalLightSceneProxy.h"
 #include "Components/PointLightComponent.h"
+#include "Engine/MapBuildDataRegistry.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightSceneInfo.h"
@@ -403,8 +404,8 @@ bool FLightStateStreamLightFunctionQualityTest::RunTest(const FString& Parameter
 }
 
 #if WITH_EDITOR
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamInvisibleLightTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".InvisibleStationaryLightAndDepthMap", LightStateStreamTests::TestFlags)
-bool FLightStateStreamInvisibleLightTest::RunTest(const FString& Parameters)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamHiddenStationaryLightTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".HiddenStationaryLightAndDepthMap", LightStateStreamTests::TestFlags)
+bool FLightStateStreamHiddenStationaryLightTest::RunTest(const FString& Parameters)
 {
 	using namespace LightStateStreamTests;
 
@@ -414,9 +415,20 @@ bool FLightStateStreamInvisibleLightTest::RunTest(const FString& Parameters)
 		return !HasAnyErrors();
 	}
 
-	const int32 NumInvisibleLightsBefore = LightWorld.Scene->InvisibleLights.Num();
+	// Registered and unregistered before any scene update: its entity is created and deleted in one window and uploads nothing.
+	{
+		UPointLightComponent* ShortLived = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Stationary, LightWorld.World->SpawnActor<AActor>());
+		ShortLived->SetCastShadows(true);
+		ShortLived->CastStaticShadows = true;
+		ShortLived->SetVisibility(false);
+		ShortLived->RegisterComponentWithWorld(LightWorld.World.Get());
+		UTEST_TRUE(TEXT("The short-lived hidden light takes the depth map entity"), ShortLived->HasInvisibleLightStateStreamHandle());
+		ShortLived->UnregisterComponent();
+		LightWorld.UpdateScene();
+		TestFalse(TEXT("A deleted entity's creation uploads no depth map"), ShortLived->StaticShadowDepthMap.IsInitialized());
+	}
 
-	// A hidden stationary shadow caster still takes a shadowmap channel in the editor, so it joins the invisible lights.
+	// A hidden stationary shadow caster: not a scene light, its entity only refreshes its depth map.
 	AActor* Owner = LightWorld.World->SpawnActor<AActor>();
 	UTEST_NOT_NULL(TEXT("The light's owner spawns"), Owner);
 	UPointLightComponent* Light = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Stationary, Owner);
@@ -425,40 +437,45 @@ bool FLightStateStreamInvisibleLightTest::RunTest(const FString& Parameters)
 	Light->SetVisibility(false);
 	Light->RegisterComponentWithWorld(LightWorld.World.Get());
 
-	UTEST_TRUE(TEXT("The hidden light takes the invisible light entity"), Light->HasInvisibleLightStateStreamHandle());
 	TestFalse(TEXT("The hidden light takes no scene light entity"), Light->GetStateStreamHandle().IsHandleValid());
-	UTEST_NOT_NULL(TEXT("The hidden light has a proxy"), Light->SceneProxy);
-
+	UTEST_TRUE(TEXT("The hidden light takes the depth map entity"), Light->HasInvisibleLightStateStreamHandle());
+	TestNull(TEXT("The hidden light has no proxy"), Light->SceneProxy);
 	LightWorld.UpdateScene();
-	TestEqual(TEXT("The scene update adds the invisible light"), LightWorld.Scene->InvisibleLights.Num(), NumInvisibleLightsBefore + 1);
-	const FLightSceneInfo* LightSceneInfo = Light->SceneProxy->GetLightSceneInfo();
-	UTEST_NOT_NULL(TEXT("The invisible light has a scene info"), LightSceneInfo);
-	TestFalse(TEXT("The invisible light is not a visible scene light"), LightSceneInfo->bVisible);
-	TestFalse(TEXT("The invisible light is not counted as visible"), LightWorld.Scene->HasAnyLights());
-	TestTrue(TEXT("The depth map is initialized before the light is added"), Light->StaticShadowDepthMap.IsInitialized());
+	int32 NumSceneLights = 0;
+	for (const FLightSceneInfoCompact& LightSceneInfoCompact : LightWorld.Scene->LightSceneData.LightSceneInfoCompact.GetReadView())
+	{
+		++NumSceneLights;
+	}
+	TestEqual(TEXT("The hidden light is not in the scene"), NumSceneLights, 0);
+	TestTrue(TEXT("The hidden light's depth map is initialized"), Light->StaticShadowDepthMap.IsInitialized());
 
-	// Invalidating the lighting releases the depth map at once, and the render state recreation uploads it again.
+	// GPU Lightmass points the map at its preview build data, then recreates every render state as it frees that data.
+	FStaticShadowDepthMapData PreviewData;
+	ENQUEUE_RENDER_COMMAND(SetPreviewDepthMapData)([DepthMap = &Light->StaticShadowDepthMap, &PreviewData](FRHICommandListImmediate&) { DepthMap->Data = &PreviewData; });
+	{
+		FComponentRecreateRenderStateContext RecreateContext(Light);
+	}
+	LightWorld.UpdateScene();
+	TestTrue(TEXT("The recreation takes the hidden light's map off the preview data"), Light->StaticShadowDepthMap.Data != &PreviewData);
+
+	// Invalidating the lighting bumps the generation and leaves the release to the renderer's upload.
 	Light->InvalidateLightingCache();
-	// Recreated again before the renderer sees the first recreation: that entity is created and deleted in one window, its upload lost.
 	{
 		FComponentRecreateRenderStateContext RecreateContext(Light);
 	}
 	LightWorld.UpdateScene();
 	TestTrue(TEXT("The surviving upload initializes the depth map again"), Light->StaticShadowDepthMap.IsInitialized());
-	TestEqual(TEXT("The recreated invisible light replaces the old one"), LightWorld.Scene->InvisibleLights.Num(), NumInvisibleLightsBefore + 1);
+	TestEqual(TEXT("The surviving upload is of the new generation"), Light->StaticShadowDepthMap.UploadedGeneration, Light->DepthMapGeneration);
 
-	// Shown: the light moves from the invisible lights to the scene lights.
 	Light->SetVisibility(true);
 	LightWorld.UpdateScene();
-	TestTrue(TEXT("The shown light is a scene light"), LightWorld.IsLightAdded(*Light));
-	TestFalse(TEXT("The shown light gave up its invisible light entity"), Light->HasInvisibleLightStateStreamHandle());
-	TestEqual(TEXT("The shown light left the invisible lights"), LightWorld.Scene->InvisibleLights.Num(), NumInvisibleLightsBefore);
+	UTEST_TRUE(TEXT("The shown light is a scene light"), LightWorld.IsLightAdded(*Light));
+	TestFalse(TEXT("The shown light gave up its depth map entity"), Light->HasInvisibleLightStateStreamHandle());
 	TestTrue(TEXT("The depth map stays initialized"), Light->StaticShadowDepthMap.IsInitialized());
 
 	Light->UnregisterComponent();
 	LightWorld.UpdateScene();
 	TestFalse(TEXT("The scene update removes the light"), LightWorld.Scene->HasAnyLights());
-	TestEqual(TEXT("No invisible light is left"), LightWorld.Scene->InvisibleLights.Num(), NumInvisibleLightsBefore);
 	return true;
 }
 #endif // WITH_EDITOR

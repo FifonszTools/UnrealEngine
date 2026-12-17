@@ -418,12 +418,6 @@ public:
 	/** Read/write accessible light data interface */
 	FLightSceneData LightSceneData;
 
-	/** 
-	 * Lights in the scene which are invisible, but still needed by the editor for previewing. 
-	 * Lights in this array cannot be in the Lights array.  They also are not fully set up, as AddLightSceneInfo_RenderThread is not called for them.
-	 */
-	FSceneLightInfoArray InvisibleLights;
-
 	/** Shadow casting lights that couldn't get a shadowmap channel assigned and therefore won't have valid dynamic shadows, forward renderer only. */
 	TArray<FString> OverflowingDynamicShadowedLights;
 

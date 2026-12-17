@@ -66,11 +66,7 @@ void ULocalLightComponent::SetClipRanges(FFloatInterval NewRangeX, FFloatInterva
 			.ClipMin = FVector3f(ClampedX.Min, ClampedY.Min, ClampedZ.Min),
 			.ClipMax = FVector3f(ClampedX.Max, ClampedY.Max, ClampedZ.Max)
 		};
-		// The light is in the scene with at most one of the two; a hidden one keeps its volume current for the overlap view mode.
 		StateStreamHandle.SetComponentData(CopyTemp(LocalComponent));
-#if WITH_EDITOR
-		InvisibleLightStateStreamHandle.SetComponentData(CopyTemp(LocalComponent));
-#endif
 	}
 }
 
@@ -212,11 +208,7 @@ void ULocalLightComponent::PushRadiusToRenderThread()
 void ULocalLightComponent::PushRadiusToStateStream() const
 {
 	const UE::StateStream::Light::FRadiusComponent RadiusComponent{ .Radius = AttenuationRadius };
-	// The light is in the scene with at most one of the two; a hidden one keeps its volume current for the overlap view mode.
 	StateStreamHandle.SetComponentData(CopyTemp(RadiusComponent));
-#if WITH_EDITOR
-	InvisibleLightStateStreamHandle.SetComponentData(CopyTemp(RadiusComponent));
-#endif
 }
 
 float ULocalLightComponent::GetUnitsConversionFactor(ELightUnits SrcUnits, ELightUnits TargetUnits, float CosHalfConeAngle)

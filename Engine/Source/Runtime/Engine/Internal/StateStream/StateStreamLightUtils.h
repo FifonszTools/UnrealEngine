@@ -32,8 +32,8 @@ namespace UE::StateStream::Light
 		return TransformComponent;
 	}
 
-	/** What a light's entity is created with, as FPrimitiveSceneDesc is for a primitive. EntityType is FEntity, or FInvisibleEntity for an
-	 *  editor invisible stationary light. A temporary: a producer keeps the handle and the proxy pointer as two members. */
+	/** What a light's entity is created with, as FPrimitiveSceneDesc is for a primitive. A temporary: a producer keeps the handle and the
+	 *  proxy pointer as two members. */
 	template<typename EntityType>
 	struct TLightSceneDesc
 	{
@@ -103,7 +103,7 @@ namespace Private
 	/** Gives the light component the proxy its visible light was created with, null without one. */
 	ENGINE_API void SetLightSceneProxy(ULightComponent* LightComponent, FLightSceneProxy* SceneProxy);
 
-	/** Releases the entity holding the light component's proxy, the visible light's or the editor invisible light's, and clears its proxy. */
+	/** Releases the light component's entity and clears its proxy. */
 	ENGINE_API void ReleaseLightComponent(ULightComponent* LightComponent);
 
 	/** Creates one light's entity, builds its proxy and gives the proxy to the entity with its transform: the renderer adds the light with it.
@@ -207,7 +207,7 @@ namespace Private
 
 	/**
 	 * Releases lights' entities: FLightSceneExtension removes each light and deletes its proxy when it consumes the deletion. Lights is a
-	 * ULightComponent* (whichever of its entities holds its proxy, the visible or the editor invisible one, and its proxy pointer is cleared),
+	 * ULightComponent* (its entity, and its proxy pointer is cleared),
 	 * a TLightProxyRelease<EntityType> (MakeProxyRelease), or a TArray / TArrayView of either. Off the game thread (FastGeo's async render
 	 * state jobs) it opens the write scope itself, as the primitive helpers do.
 	 */

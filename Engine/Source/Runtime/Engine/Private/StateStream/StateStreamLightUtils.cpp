@@ -31,7 +31,6 @@ namespace UE::StateStream::Light
 
 	void Private::ReleaseLightComponent(ULightComponent* LightComponent)
 	{
-		// One entity at most holds the proxy: the visible light's, or in the editor the invisible stationary light's.
 		if (LightComponent->GetStateStreamHandle().IsHandleValid())
 		{
 			ReleaseLightEntity(LightComponent->GetStateStreamHandle(), LightComponent->SceneProxy);
@@ -39,7 +38,7 @@ namespace UE::StateStream::Light
 #if WITH_EDITOR
 		else if (LightComponent->GetInvisibleLightStateStreamHandle().IsHandleValid())
 		{
-			ReleaseLightEntity(LightComponent->GetInvisibleLightStateStreamHandle(), LightComponent->SceneProxy);
+			ReleaseLightEntity(LightComponent->GetInvisibleLightStateStreamHandle(), nullptr);
 		}
 #endif
 		LightComponent->SceneProxy = nullptr;

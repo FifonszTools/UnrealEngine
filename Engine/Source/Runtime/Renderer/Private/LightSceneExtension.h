@@ -20,7 +20,7 @@ DECLARE_STATE_STREAM_SCENE_DATA_ID(UE::StateStream::Light::FEntity, FLightSceneI
  *
  * Created entities carrying a Light::FProxyComponent become lights, their dirty components are written onto the proxy, and deleted entities are removed.
  * Changes are reported in FLightSceneChangeSet (added ids; removed ones are the LightSceneData OnlyDeleted filter) and in the LightSceneData dirty flags (GPUSceneDirty, TransformDirty).
- * Editor invisible stationary lights come from their own stream (Light::FInvisibleEntity) into FScene::InvisibleLights.
+ * Editor hidden stationary lights (Light::FInvisibleEntity) are not scene lights: their entities only upload their depth maps.
  */
 class FLightSceneExtension : public ISceneExtension
 {
@@ -67,15 +67,10 @@ private:
 	void AddSceneLights(const FPendingAddedLights& PendingAddedLights, FLightIdArray& InOutAddedLightIds);
 
 #if WITH_EDITOR
-	/** Editor invisible stationary lights: deleted entities leave FScene::InvisibleLights, created ones join it. */
-	void UpdateInvisibleLights(FRHICommandListBase& RHICmdList);
+	/** Editor hidden stationary lights (Light::FInvisibleEntity): uploads the depth maps of the created entities. */
+	void UploadInvisibleLightDepthMaps(FRHICommandListBase& RHICmdList);
 #endif
 
 	/** A light's scene info: from the lights allocated this update, which have no LightSceneInfoCompact yet, or from the scene data. */
 	FLightSceneInfo* GetLightSceneInfo(const FPendingAddedLights& PendingAddedLights, SceneData::FLightId SceneLightId) const;
-
-#if WITH_EDITOR
-	/** Editor invisible stationary lights by entity index: their entities carry no light id to find them by. */
-	TMap<int32, FLightSceneInfo*> InvisibleLightsByEntity;
-#endif
 };
