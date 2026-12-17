@@ -220,6 +220,12 @@ FMVVMViewBlueprintCompiler::FMVVMViewBlueprintCompiler(FWidgetBlueprintCompilerC
 }
 
 
+Compiler::EMessageType FMVVMViewBlueprintCompiler::GetGenerationFailureMessageType() const
+{
+	return BlueprintView->ShouldReportGenerationFailuresAsErrors() ? Compiler::EMessageType::Error : Compiler::EMessageType::Warning;
+}
+
+
 void FMVVMViewBlueprintCompiler::AddMessage(const FText& MessageText, Compiler::EMessageType MessageType) const
 {
 	switch (MessageType)
@@ -1593,7 +1599,7 @@ void FMVVMViewBlueprintCompiler::CategorizeBindings(const FWidgetBlueprintCompil
 			if (ConversionFunction->HasOrphanedPin())
 			{
 				AddMessageForBinding(Binding, LOCTEXT("InvalidConversionFunctionGraphOrphaned", "The conversion function has an orphaned pin.")
-					, Compiler::EMessageType::Error
+					, GetGenerationFailureMessageType()
 					, FMVVMBlueprintPinId()
 				);
 				bIsCreateFunctionsStepValid = false;
@@ -1646,7 +1652,7 @@ void FMVVMViewBlueprintCompiler::CategorizeEvents(const FWidgetBlueprintCompiler
 		UEdGraph* WrapperGraph = EventPtr->GetOrCreateWrapperGraph();
 		if (WrapperGraph == nullptr)
 		{
-			AddMessageForEvent(EventPtr, LOCTEXT("InvalidEventGraph", "The event could not be generated."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
+			AddMessageForEvent(EventPtr, LOCTEXT("InvalidEventGraph", "The event could not be generated."), GetGenerationFailureMessageType(), FMVVMBlueprintPinId());
 			bIsCreateFunctionsStepValid = false;
 			continue;
 		}
@@ -1655,7 +1661,7 @@ void FMVVMViewBlueprintCompiler::CategorizeEvents(const FWidgetBlueprintCompiler
 
 		if (EventPtr->HasOrphanedPin())
 		{
-			AddMessageForEvent(EventPtr, LOCTEXT("InvalidEventGraphOrphaned", "The event has an orphaned pin."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
+			AddMessageForEvent(EventPtr, LOCTEXT("InvalidEventGraphOrphaned", "The event has an orphaned pin."), GetGenerationFailureMessageType(), FMVVMBlueprintPinId());
 			bIsCreateFunctionsStepValid = false;
 			continue;
 		}
@@ -1676,7 +1682,7 @@ void FMVVMViewBlueprintCompiler::CategorizeConditions(const FWidgetBlueprintComp
 		UEdGraph* WrapperGraph = ConditionPtr->GetOrCreateWrapperGraph();
 		if (WrapperGraph == nullptr)
 		{
-			AddMessageForCondition(ConditionPtr, LOCTEXT("InvalidConditionGraph", "The condition could not be generated."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
+			AddMessageForCondition(ConditionPtr, LOCTEXT("InvalidConditionGraph", "The condition could not be generated."), GetGenerationFailureMessageType(), FMVVMBlueprintPinId());
 			bIsCreateFunctionsStepValid = false;
 			continue;
 		}
@@ -1685,7 +1691,7 @@ void FMVVMViewBlueprintCompiler::CategorizeConditions(const FWidgetBlueprintComp
 
 		if (ConditionPtr->HasOrphanedPin())
 		{
-			AddMessageForCondition(ConditionPtr, LOCTEXT("InvalidConditionGraphOrphaned", "The condition has an orphaned pin."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
+			AddMessageForCondition(ConditionPtr, LOCTEXT("InvalidConditionGraphOrphaned", "The condition has an orphaned pin."), GetGenerationFailureMessageType(), FMVVMBlueprintPinId());
 			bIsCreateFunctionsStepValid = false;
 			continue;
 		}
@@ -1817,7 +1823,7 @@ void FMVVMViewBlueprintCompiler::CreateViewModelSetters(const FWidgetBlueprintCo
 			{
 				if (!UE::MVVM::FunctionGraphHelper::GenerateViewModelSetter(WidgetBlueprintCompilerContext, Setter.SetterGraph, Setter.PropertyName))
 				{
-					AddMessageForViewModel(Setter.DisplayName, LOCTEXT("SetterFunctionCouldNotBeGenerated", "The setter function could not be generated."), Compiler::EMessageType::Error);
+					AddMessageForViewModel(Setter.DisplayName, LOCTEXT("SetterFunctionCouldNotBeGenerated", "The setter function could not be generated."), GetGenerationFailureMessageType());
 					bIsCreateFunctionsStepValid = false;
 					continue;
 				}

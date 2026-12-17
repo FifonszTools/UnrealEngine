@@ -401,6 +401,9 @@ private:
 	bool bIsCompileStepValid = true;
 
 private:
+	/** Severity for a binding, event, condition or setter that could not be generated. Legacy views only get a warning. */
+	Compiler::EMessageType GetGenerationFailureMessageType() const;
+
 	void AddMessage(const FText& MessageText, Compiler::EMessageType MessageType) const;
 	void AddMessages(TArrayView<TWeakPtr<FCompilerBinding>> Bindings, TArrayView<TWeakPtr<FCompilerEvent>> Events, const FText& MessageText, Compiler::EMessageType MessageType) const;
 	void AddMessageForBinding(const TSharedPtr<FCompilerBinding>& Binding, const FText& MessageText, Compiler::EMessageType MessageType, const FMVVMBlueprintPinId& PinId) const;

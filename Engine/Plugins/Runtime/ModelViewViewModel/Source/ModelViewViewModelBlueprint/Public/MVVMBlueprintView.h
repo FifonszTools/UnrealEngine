@@ -192,6 +192,21 @@ public:
 		return CompiledBindingLibraryId;
 	}
 
+	/**
+	 * True when a binding, event, condition or setter that cannot be generated must fail the compile.
+	 * Views saved before this was introduced report those as warnings so existing content keeps compiling and cooking.
+	 */
+	bool ShouldReportGenerationFailuresAsErrors() const
+	{
+		return bReportGenerationFailuresAsErrors;
+	}
+
+	/** Only meant to be called on a newly created view. Existing views keep their saved value. */
+	void SetReportGenerationFailuresAsErrors(bool bValue)
+	{
+		bReportGenerationFailuresAsErrors = bValue;
+	}
+
 #if WITH_EDITOR
 	UE_API virtual void PreSave(FObjectPreSaveContext Context) override;
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -258,6 +273,13 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Viewmodel", meta = (IgnoreForMemberInitializationTest))
 	FGuid CompiledBindingLibraryId;
+
+	/**
+	 * Defaults to false so views loaded from packages saved without this property keep the legacy warning behavior.
+	 * Set to true when a view is created, and saved with it, so resaving a legacy view does not change its behavior.
+	 */
+	UPROPERTY()
+	bool bReportGenerationFailuresAsErrors = false;
 
 	TMap<FGuid, TArray<UE::MVVM::FBindingMessage>> BindingMessages;
 

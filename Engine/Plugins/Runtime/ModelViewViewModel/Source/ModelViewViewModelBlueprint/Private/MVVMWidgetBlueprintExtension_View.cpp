@@ -86,6 +86,7 @@ namespace UE::MVVM::Private
 void UMVVMWidgetBlueprintExtension_View::CreateBlueprintViewInstance()
 {
 	BlueprintView = NewObject<UMVVMBlueprintView>(this, FName(), RF_Transactional);
+	BlueprintView->SetReportGenerationFailuresAsErrors(true);
 	BlueprintViewChangedDelegate.Broadcast();
 	FBlueprintEditorUtils::MarkBlueprintAsModified(GetWidgetBlueprint());
 }

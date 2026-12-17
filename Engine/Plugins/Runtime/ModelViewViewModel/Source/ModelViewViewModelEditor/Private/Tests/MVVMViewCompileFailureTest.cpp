@@ -32,6 +32,8 @@ bool FMVVMOrphanedEventPinFailsCompileTest::RunTest(const FString& Parameters)
 		return WidgetClass ? WidgetClass->GetExtension<UMVVMViewClass>(false) : nullptr;
 	};
 
+	TestTrue(TEXT("A newly created view reports generation failures as errors"), Fixture.BlueprintView->ShouldReportGenerationFailuresAsErrors());
+
 	UMVVMBlueprintViewEvent* Event = Fixture.EditorSubsystem->AddEvent(Fixture.WidgetBlueprint);
 	if (!TestNotNull(TEXT("The event was added"), Event))
 	{
@@ -76,6 +78,19 @@ bool FMVVMOrphanedEventPinFailsCompileTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("The Widget Blueprint is in an error state"), Fixture.WidgetBlueprint->Status.GetValue(), EBlueprintStatus::BS_Error);
 		TestTrue(TEXT("The event reports an error"), Event->GetCompilationMessages(UMVVMBlueprintViewEvent::EMessageType::Error).Num() > 0);
 	}
+
+	// Views loaded from packages saved before the flag existed keep the legacy warning so existing content still cooks.
+	Fixture.BlueprintView->SetReportGenerationFailuresAsErrors(false);
+	{
+		FCompilerResultsLog Log;
+		const UMVVMViewClass* ViewClass = CompileSilently(Log);
+		TestNull(TEXT("A legacy view is still not compiled while the event has an orphaned pin"), ViewClass);
+		TestEqual(TEXT("An orphaned event pin in a legacy view is not a compile error"), Log.NumErrors, 0);
+		TestTrue(TEXT("An orphaned event pin in a legacy view is a compile warning"), Log.NumWarnings > 0);
+		TestNotEqual(TEXT("A legacy Widget Blueprint is not in an error state"), Fixture.WidgetBlueprint->Status.GetValue(), EBlueprintStatus::BS_Error);
+		TestTrue(TEXT("The event in a legacy view reports a warning"), Event->GetCompilationMessages(UMVVMBlueprintViewEvent::EMessageType::Warning).Num() > 0);
+	}
+	Fixture.BlueprintView->SetReportGenerationFailuresAsErrors(true);
 
 	// Disabling the row is the way to keep the rest of the view while the event is broken.
 	Event->bCompile = false;
