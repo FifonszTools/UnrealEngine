@@ -113,7 +113,7 @@ int32 FSlateTextLayout::OnPaint( const FPaintArgs& Args, const FGeometry& Allott
 	};
 
 
-	const ETextOverflowPolicy OverflowPolicy = TextOverflowPolicyOverride.Get(DefaultTextStyle.OverflowPolicy);
+	const ETextOverflowPolicy OverflowPolicy = GetOverflowPolicy();
 	const bool bIsMultiline = LineViews.Num() > 1;
 
 	// The batcher ends text with an ellipsis at its axis-aligned scissor clip, and so does a stretched whitespace block.
@@ -260,7 +260,15 @@ int32 FSlateTextLayout::OnPaint( const FPaintArgs& Args, const FGeometry& Allott
 			{
 				bIsLastVisibleLine = true;
 				const ETextJustify::Type VisualJustification = CalculateLineViewVisualJustification(LineView);
-				LineOverflowDirection = VisualJustification == ETextJustify::Left ? ETextOverflowDirection::LeftToRight : (VisualJustification == ETextJustify::Right ? ETextOverflowDirection::RightToLeft : ETextOverflowDirection::NoOverflow);
+				if (VisualJustification == ETextJustify::Center)
+				{
+					//A centered line has no aligned edge, so like wrapping/multiline text it uses the reading direction of the text.
+					LineOverflowDirection = LineView.TextBaseDirection == TextBiDi::ETextDirection::LeftToRight ? ETextOverflowDirection::LeftToRight : ETextOverflowDirection::RightToLeft;
+				}
+				else
+				{
+					LineOverflowDirection = VisualJustification == ETextJustify::Left ? ETextOverflowDirection::LeftToRight : ETextOverflowDirection::RightToLeft;
+				}
 			}
 		}
 

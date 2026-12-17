@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "TextLayoutTestCommon.h"
+#include "Fonts/FontCache.h"
 #include "Framework/Text/PlainTextLayoutMarshaller.h"
 #include "Framework/Text/SlateTextLayout.h"
 #include "Framework/Text/SlateTextLayoutFactory.h"
@@ -23,6 +24,10 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 		TEXT("\u05D4\u05E9\u05D5\u05E2\u05DC \u05D4\u05D7\u05D5\u05DD \u05D4\u05DE\u05D4\u05D9\u05E8 ")
 		TEXT("\u05E7\u05D5\u05E4\u05E5 \u05DE\u05E2\u05DC \u05D4\u05DB\u05DC\u05D1 \u05D4\u05E2\u05E6\u05DC\u05DF.");
 
+	/** Narrower than VisibleWidth, so they fit on one line */
+	static const FString ShortLatinText = TEXT("fox.");
+	static const FString ShortHebrewText = TEXT("\u05D3\u05D2");
+
 	/** Narrower than either text on one line, so a single line always overflows */
 	static const float VisibleWidth = 80.0f;
 	static const float VisibleHeight = 100.0f;
@@ -31,7 +36,7 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 	/** Set explicitly so the base direction doesn't depend on Slate.DefaultTextFlowDirection or on bidi detection */
 	inline ETextFlowDirection GetFlowDirection(const FString& Text)
 	{
-		return Text == HebrewText ? ETextFlowDirection::RightToLeft : ETextFlowDirection::LeftToRight;
+		return Text == HebrewText || Text == ShortHebrewText ? ETextFlowDirection::RightToLeft : ETextFlowDirection::LeftToRight;
 	}
 
 	inline FTextBlockStyle MakeTextStyle()
@@ -45,8 +50,28 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 	}
 
 	/**
+	 * The side the ellipsis of the painted text is drawn from,
+	 * NoOverflow when no shaped text carries an ellipsis glyph.
+	 */
+	inline ETextOverflowDirection FindEllipsisDirection(FSlateWindowElementList& ElementList)
+	{
+		const auto& ShapedTextElements =
+			ElementList.GetUncachedDrawElements().Get<static_cast<uint8>(EElementType::ET_ShapedText)>();
+		for (const FSlateShapedTextElement& Element : ShapedTextElements)
+		{
+			const FShapedGlyphSequencePtr& EllipsisText = Element.OverflowArgs.OverflowTextPtr;
+			if (Element.OverflowArgs.OverflowDirection != ETextOverflowDirection::NoOverflow
+				&& EllipsisText.IsValid() && EllipsisText->GetGlyphsToRender().Num() > 0)
+			{
+				return Element.OverflowArgs.OverflowDirection;
+			}
+		}
+		return ETextOverflowDirection::NoOverflow;
+	}
+
+	/**
 	 * Paints Text on one line that overflows the visible width under the Ellipsis policy
-	 * and returns the side the ellipsis is drawn from, NoOverflow when no shaped text carries an ellipsis.
+	 * and returns the side the ellipsis is drawn from, NoOverflow when no shaped text carries an ellipsis glyph.
 	 */
 	inline ETextOverflowDirection PaintEllipsisDirection(
 		SWidget* Owner, const FString& Text, const ETextJustify::Type Justification)
@@ -69,28 +94,29 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 		const FGeometry Geometry = FGeometry::MakeRoot(PaintSize, FSlateLayoutTransform());
 		TextLayout->OnPaint(MakePaintArgs(HittestGrid), Geometry, Geometry.GetLayoutBoundingRect(),
 			ElementList, 0, FWidgetStyle(), true);
-
-		const auto& ShapedTextElements =
-			ElementList.GetUncachedDrawElements().Get<static_cast<uint8>(EElementType::ET_ShapedText)>();
-		for (const FSlateShapedTextElement& Element : ShapedTextElements)
-		{
-			if (Element.OverflowArgs.OverflowDirection != ETextOverflowDirection::NoOverflow)
-			{
-				return Element.OverflowArgs.OverflowDirection;
-			}
-		}
-		return ETextOverflowDirection::NoOverflow;
+		return FindEllipsisDirection(ElementList);
 	}
 
-	/** Horizontal scroll an FSlateTextBlockLayout chose when painting, and the width of its one unwrapped line */
+	/**
+	 * Horizontal scroll an FSlateTextBlockLayout chose when painting, the width of its one unwrapped line,
+	 * where its text was drawn, and the side the ellipsis is drawn from
+	 */
 	struct FNoWrapScroll
 	{
 		float Scroll = -1.0f;
 		float LineWidth = -1.0f;
+		float LayoutWidth = -1.0f;
+		float DrawnLeft = TNumericLimits<float>::Max();
+		float DrawnRight = TNumericLimits<float>::Lowest();
+		ETextOverflowDirection EllipsisDirection = ETextOverflowDirection::NoOverflow;
 	};
 
-	/** Lays out Text without wrapping in an FSlateTextBlockLayout narrower than the text and paints it */
-	inline FNoWrapScroll PaintNoWrapScroll(SWidget* Owner, const FString& Text, const ETextJustify::Type Justification)
+	/**
+	 * Lays out Text without wrapping in an FSlateTextBlockLayout VisibleWidth wide and paints it,
+	 * with HorizontalMargin on both sides of the text
+	 */
+	inline FNoWrapScroll PaintNoWrapScroll(SWidget* Owner, const FString& Text, const ETextJustify::Type Justification,
+		const ETextOverflowPolicy OverflowPolicy = ETextOverflowPolicy::Clip, const float HorizontalMargin = 0.0f)
 	{
 		static const FTextBlockStyle TextStyle = MakeTextStyle();
 
@@ -104,10 +130,11 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 				return NewLayout;
 			}),
 			FPlainTextLayoutMarshaller::Create(), nullptr);
+		BlockLayout.SetTextOverflowPolicy(OverflowPolicy);
 
 		const FSlateTextBlockLayout::FWidgetDesiredSizeArgs DesiredSizeArgs(
 			FText::FromString(Text), FText::GetEmpty(), 0.0f, false, ETextWrappingPolicy::DefaultWrapping,
-			ETextTransformPolicy::None, FMargin(0.0f), 1.0f, Justification);
+			ETextTransformPolicy::None, FMargin(HorizontalMargin, 0.0f), 1.0f, Justification);
 		BlockLayout.ComputeDesiredSize(DesiredSizeArgs, 1.0f);
 
 		const FVector2f PaintSize(VisibleWidth, VisibleHeight);
@@ -124,7 +151,17 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 			Result.Scroll = CreatedLayout->GetUnscaledScrollOffset().X;
 			const TArray<FTextLayout::FLineView>& LineViews = CreatedLayout->GetLineViews();
 			Result.LineWidth = LineViews.Num() == 1 ? LineViews[0].Size.X : -1.0f;
+			Result.LayoutWidth = CreatedLayout->GetSize().X;
 		}
+		const auto& ShapedTextElements =
+			ElementList.GetUncachedDrawElements().Get<static_cast<uint8>(EElementType::ET_ShapedText)>();
+		for (const FSlateShapedTextElement& Element : ShapedTextElements)
+		{
+			const float ElementLeft = Element.GetRenderTransform().GetTranslation().X;
+			Result.DrawnLeft = FMath::Min(Result.DrawnLeft, ElementLeft);
+			Result.DrawnRight = FMath::Max(Result.DrawnRight, ElementLeft + Element.GetLocalSize().X);
+		}
+		Result.EllipsisDirection = FindEllipsisDirection(ElementList);
 		return Result;
 	}
 
@@ -148,6 +185,25 @@ namespace UE::SlateCore::Tests::Private::InvariantJustify
 		{
 		}
 	};
+
+	/** Lays out Text on one line that overflows the visible width and returns where that line is placed */
+	inline float GetSingleLineOffset(SWidget* Owner, const FString& Text, const ETextJustify::Type Justification)
+	{
+		static const FTextBlockStyle TextStyle = MakeTextStyle();
+
+		TSharedRef<FTestTextLayout> TextLayout = FTestTextLayout::Create(Owner);
+		TextLayout->SetTextShapingMethod(ETextShapingMethod::FullShaping);
+		TextLayout->SetTextFlowDirection(GetFlowDirection(Text));
+		TextLayout->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+		TextLayout->SetJustification(Justification);
+		TextLayout->SetVisibleSize(FVector2f(VisibleWidth, VisibleHeight));
+		TextLayout->AddLine(CreateBasicNewLineData(MakeShared<FString>(Text), &TextStyle));
+		TextLayout->UpdateLayout();
+
+		const TArray<FTextLayout::FLineView>& LineViews = TextLayout->GetLineViews();
+		return LineViews.Num() == 1 && LineViews[0].Size.X > VisibleWidth
+			? TextLayout->GetLineViewHorizontalDisplayOffset(LineViews[0]) : -1.0f;
+	}
 
 	/** Where each line of a soft-wrapped layout is placed, with the widths that placement is measured from */
 	struct FWrappedLine
@@ -319,6 +375,30 @@ void FTextLayoutInvariantJustify::Define()
 		});
 	});
 
+	Describe("CenteredSingleLineEllipsis", [this]()
+	{
+		// A centered line has no aligned edge, so the ellipsis ends the text in its reading direction
+		It("DrawsTheEllipsisAtTheEndOfTheReadingDirection", [this]()
+		{
+			TestEllipsisDirection(TEXT("Left-to-right text draws the ellipsis at the right end"),
+				LatinText, ETextJustify::Center, ETextOverflowDirection::LeftToRight);
+			TestEllipsisDirection(TEXT("Right-to-left text draws the ellipsis at the left end"),
+				HebrewText, ETextJustify::Center, ETextOverflowDirection::RightToLeft);
+		});
+
+		// Guard: an overflowing centered line fills the view from its left edge, as a left-aligned one does
+		It("PlacesTheOverflowingLineLikeLeft", [this]()
+		{
+			TestEqual(TEXT("Left-to-right text"),
+				GetSingleLineOffset(ParentWidget.Get(), LatinText, ETextJustify::Center),
+				GetSingleLineOffset(ParentWidget.Get(), LatinText, ETextJustify::Left), Tolerance);
+			TestEqual(TEXT("Left-to-right text starts at the left edge"),
+				GetSingleLineOffset(ParentWidget.Get(), LatinText, ETextJustify::Center), 0.0f, Tolerance);
+			TestEqual(TEXT("Right-to-left text starts at the left edge"),
+				GetSingleLineOffset(ParentWidget.Get(), HebrewText, ETextJustify::Center), 0.0f, Tolerance);
+		});
+	});
+
 	Describe("NoWrapAutoScroll", [this]()
 	{
 		It("ScrollsInvariantRightToTheEndOfTheLine", [this]()
@@ -343,6 +423,102 @@ void FTextLayoutInvariantJustify::Define()
 				PaintNoWrapScroll(ParentWidget.Get(), LatinText, ETextJustify::InvariantLeft).Scroll, 0.0f, Tolerance);
 			TestEqual(TEXT("Right-to-left text"),
 				PaintNoWrapScroll(ParentWidget.Get(), HebrewText, ETextJustify::InvariantLeft).Scroll, 0.0f, Tolerance);
+		});
+	});
+
+	Describe("CenteredSingleLineEllipsisInATextBlock", [this]()
+	{
+		// An overflowing centered line that ends with an ellipsis shows its start,
+		// as if aligned to its reading direction
+		It("ShowsTheStartOfLeftToRightText", [this]()
+		{
+			for (const ETextOverflowPolicy OverflowPolicy : { ETextOverflowPolicy::Ellipsis, ETextOverflowPolicy::MultilineEllipsis })
+			{
+				const FString Policy = OverflowPolicy == ETextOverflowPolicy::Ellipsis ? TEXT("Ellipsis") : TEXT("MultilineEllipsis");
+				const FNoWrapScroll Painted =
+					PaintNoWrapScroll(ParentWidget.Get(), LatinText, ETextJustify::Center, OverflowPolicy);
+				TestTrue(Policy + TEXT(": the text overflows"), Painted.LineWidth > VisibleWidth);
+				TestEqual(Policy + TEXT(": the first glyph is drawn at the left edge"), Painted.DrawnLeft, 0.0f, Tolerance);
+				TestTrue(Policy + TEXT(": the text is cut at the right edge"), Painted.DrawnRight > VisibleWidth);
+				TestEqual(Policy + TEXT(": the ellipsis is drawn at the right end"),
+					static_cast<int32>(Painted.EllipsisDirection), static_cast<int32>(ETextOverflowDirection::LeftToRight));
+			}
+		});
+
+		It("ShowsTheStartOfRightToLeftText", [this]()
+		{
+			for (const ETextOverflowPolicy OverflowPolicy : { ETextOverflowPolicy::Ellipsis, ETextOverflowPolicy::MultilineEllipsis })
+			{
+				const FString Policy = OverflowPolicy == ETextOverflowPolicy::Ellipsis ? TEXT("Ellipsis") : TEXT("MultilineEllipsis");
+				const FNoWrapScroll Painted =
+					PaintNoWrapScroll(ParentWidget.Get(), HebrewText, ETextJustify::Center, OverflowPolicy);
+				TestTrue(Policy + TEXT(": the text overflows"), Painted.LineWidth > VisibleWidth);
+				TestEqual(Policy + TEXT(": the first glyph is drawn at the right edge"), Painted.DrawnRight, VisibleWidth, Tolerance);
+				TestTrue(Policy + TEXT(": the text is cut at the left edge"), Painted.DrawnLeft < 0.0f);
+				TestEqual(Policy + TEXT(": the ellipsis is drawn at the left end"),
+					static_cast<int32>(Painted.EllipsisDirection), static_cast<int32>(ETextOverflowDirection::RightToLeft));
+			}
+		});
+
+		// A middle ellipsis keeps both ends, so the line is placed from the start of its reading direction
+		It("PlacesMiddleEllipsisTextLikeItsReadingDirection", [this]()
+		{
+			const FNoWrapScroll LeftToRight =
+				PaintNoWrapScroll(ParentWidget.Get(), LatinText, ETextJustify::Center, ETextOverflowPolicy::MiddleEllipsis);
+			TestTrue(TEXT("Left-to-right text overflows"), LeftToRight.LineWidth > VisibleWidth);
+			TestEqual(TEXT("Left-to-right text is drawn from the left edge"), LeftToRight.DrawnLeft, 0.0f, Tolerance);
+
+			const FNoWrapScroll RightToLeft =
+				PaintNoWrapScroll(ParentWidget.Get(), HebrewText, ETextJustify::Center, ETextOverflowPolicy::MiddleEllipsis);
+			TestTrue(TEXT("Right-to-left text overflows"), RightToLeft.LineWidth > VisibleWidth);
+			TestEqual(TEXT("Right-to-left text is drawn up to the right edge"), RightToLeft.DrawnRight, VisibleWidth, Tolerance);
+		});
+
+		// Margins alone can make the layout wider than the widget. A line whose glyphs fit the widget
+		// is drawn without an ellipsis, so it stays centered rather than moving to its start.
+		// The batcher draws the ellipsis only where glyphs pass the clip, so a line drawn within the widget has none.
+		It("CentersALineThatFitsWhenMarginsWidenTheLayout", [this]()
+		{
+			for (const FString& Text : { ShortLatinText, ShortHebrewText })
+			{
+				const FString Direction = Text == ShortLatinText ? TEXT("Left-to-right text") : TEXT("Right-to-left text");
+				const float LineWidth = PaintNoWrapScroll(ParentWidget.Get(), Text, ETextJustify::Center, ETextOverflowPolicy::Ellipsis).LineWidth;
+				if (!TestTrue(Direction + TEXT(" fits the widget"), LineWidth > 0.0f && LineWidth < VisibleWidth))
+				{
+					continue;
+				}
+
+				// Each margin is 10 wider than the space left beside the centered line
+				const float Margin = (VisibleWidth - LineWidth) * 0.5f + 10.0f;
+				for (const ETextOverflowPolicy OverflowPolicy : { ETextOverflowPolicy::Ellipsis, ETextOverflowPolicy::MultilineEllipsis })
+				{
+					const FString Case = Direction + (OverflowPolicy == ETextOverflowPolicy::Ellipsis ? TEXT(", Ellipsis") : TEXT(", MultilineEllipsis"));
+					const FNoWrapScroll Painted = PaintNoWrapScroll(ParentWidget.Get(), Text, ETextJustify::Center, OverflowPolicy, Margin);
+					TestTrue(Case + TEXT(": the margins make the layout wider than the widget"), Painted.LayoutWidth > VisibleWidth);
+					TestEqual(Case + TEXT(": scrolls by half the excess"),
+						Painted.Scroll, (Painted.LayoutWidth - VisibleWidth) * 0.5f, Tolerance);
+					TestTrue(Case + TEXT(": is drawn within the widget, so without an ellipsis"),
+						Painted.DrawnLeft >= -Tolerance && Painted.DrawnRight <= VisibleWidth + Tolerance);
+					TestEqual(Case + TEXT(": is centered in the widget"),
+						Painted.DrawnLeft, VisibleWidth - Painted.DrawnRight, Tolerance);
+				}
+			}
+		});
+
+		// Guard: without an ellipsis an overflowing centered line still shows its middle
+		It("StillCentersClippedText", [this]()
+		{
+			for (const FString& Text : { LatinText, HebrewText })
+			{
+				const FString Direction = Text == LatinText ? TEXT("Left-to-right text") : TEXT("Right-to-left text");
+				const FNoWrapScroll Painted = PaintNoWrapScroll(ParentWidget.Get(), Text, ETextJustify::Center);
+				TestTrue(Direction + TEXT(" overflows"), Painted.LineWidth > VisibleWidth);
+				TestTrue(Direction + TEXT(" is drawn"), Painted.DrawnLeft < Painted.DrawnRight);
+				TestEqual(Direction + TEXT(" scrolls to its center"),
+					Painted.Scroll, (Painted.LineWidth - VisibleWidth) * 0.5f, Tolerance);
+				TestEqual(Direction + TEXT(" is cut equally at both edges"),
+					-Painted.DrawnLeft, Painted.DrawnRight - VisibleWidth, Tolerance);
+			}
 		});
 	});
 
