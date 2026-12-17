@@ -187,6 +187,9 @@ template<> struct TExternallyBound<FFrameNumber, Ness::UE::FDefaultRuntime> : st
 
 #undef UE_API
 
-#define NESS_TRACE_LOCKED_(x,y)	TRACE_CPUPROFILER_EVENT_SCOPE(NessLock_##x##_##y)
-#define NESS_READ_LOCKED(x)		NESS_TRACE_LOCKED_(Read, x);	::Ness::UE::FGUELockScope UE_JOIN(NessLock, __COUNTER__)(::Ness::UE::EGUELock::Read); NESS_READ
-#define NESS_WRITE_LOCKED(x)	NESS_TRACE_LOCKED_(Write, x);	::Ness::UE::FGUELockScope UE_JOIN(NessLock, __COUNTER__)(::Ness::UE::EGUELock::Write); NESS_WRITE
+#define NESS_TRACE_LOCK_(x,y)	TRACE_CPUPROFILER_EVENT_SCOPE(NessLock_##x##_##y)
+
+// These take lock GUE for and establish an appropriate region with the thread
+// checking machinery (if enabled - see NessThreadCheck.h).
+#define NESS_READ_LOCK(x)		NESS_TRACE_LOCK_(Read, x);	::Ness::UE::FGUELockScope UE_JOIN(NessLock, __COUNTER__)(::Ness::UE::EGUELock::Read); NESS_READ_PROBE()
+#define NESS_WRITE_LOCK(x)		NESS_TRACE_LOCK_(Write, x);	::Ness::UE::FGUELockScope UE_JOIN(NessLock, __COUNTER__)(::Ness::UE::EGUELock::Write); NESS_WRITE_PROBE()

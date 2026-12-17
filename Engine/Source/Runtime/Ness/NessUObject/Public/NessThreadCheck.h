@@ -11,8 +11,10 @@
 
 // Thread-safety checks for the Ness runtime globals.
 //
-// NESS_READ, NESS_WRITE and NESS_PENDING open a region at an entry point.
-// NESS_READING, NESS_WRITING and NESS_UNLOCKED assert the region in leaf code.
+// NESS_READ_PROBE(), NESS_WRITE_PROBE() and NESS_PENDING_PROBE() open a region
+// at an entry point.
+// NESS_ASSERT_READING(), NESS_ASSERT_WRITING() and NESS_ASSERT_UNLOCKED() assert
+// the region in leaf code.
 // Overlapping regions, nested regions and failed asserts are Fatal errors.
 //
 // Enabled in Debug and Development builds with editor-only data. Override
@@ -118,20 +120,31 @@ UE_API FReportCounts GetReportCounts();
 
 #define NESS_TRACE_PROBE(x) TRACE_CPUPROFILER_EVENT_SCOPE(NessLock_Probe_##x)
 
-#define NESS_READ		UE_PRIVATE_NESS_SCOPE(FReadScope)
-#define NESS_WRITE		UE_PRIVATE_NESS_SCOPE(FWriteScope)
-#define NESS_READING	NESS_TRACE_PROBE(Read);		UE_PRIVATE_NESS_ASSERT(AssertReading)
-#define NESS_WRITING	NESS_TRACE_PROBE(Write);	UE_PRIVATE_NESS_ASSERT(AssertWriting)
-#define NESS_UNLOCKED	NESS_TRACE_PROBE(Unlock);	UE_PRIVATE_NESS_ASSERT(AssertUnlocked)
-#define NESS_PENDING	UE_PRIVATE_NESS_SCOPE(FPendingScope)
+// Tell the thread checker which region this thread is in. Not really intended
+// for direct use, they are issued as part of the lock macros.
+#define NESS_READ_PROBE()		UE_PRIVATE_NESS_SCOPE(FReadScope)
+#define NESS_WRITE_PROBE()		UE_PRIVATE_NESS_SCOPE(FWriteScope)
+#define NESS_PENDING_PROBE()	UE_PRIVATE_NESS_SCOPE(FPendingScope)
+
+// Makes and assertion that the expectation is that this thread holds the GUE
+// lock for reading (shared or exclusive).
+#define NESS_ASSERT_READING()	NESS_TRACE_PROBE(Read);		UE_PRIVATE_NESS_ASSERT(AssertReading)
+
+// Asserts that this thread holds GUE.Lock exclusive
+#define NESS_ASSERT_WRITING()	NESS_TRACE_PROBE(Write);	UE_PRIVATE_NESS_ASSERT(AssertWriting)
+
+// Asserts that this thread holds no GUE lock what so ever at this point of
+// execution. The intent is to annotate and ensure that will be safe should
+// execution re-enter Ness when calling out to non-trivial external code.
+#define NESS_ASSERT_UNLOCKED()	NESS_TRACE_PROBE(Unlock);	UE_PRIVATE_NESS_ASSERT(AssertUnlocked)
 
 #else
 
-#define NESS_READ
-#define NESS_WRITE
-#define NESS_READING
-#define NESS_WRITING
-#define NESS_UNLOCKED
-#define NESS_PENDING
+#define NESS_READ_PROBE()
+#define NESS_WRITE_PROBE()
+#define NESS_PENDING_PROBE()
+#define NESS_ASSERT_READING()
+#define NESS_ASSERT_WRITING()
+#define NESS_ASSERT_UNLOCKED()
 
 #endif // NESS_THREAD_CHECKS
