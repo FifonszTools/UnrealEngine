@@ -1810,6 +1810,43 @@ void FMVVMViewBlueprintCompiler::CreateWriteFieldContexts(const FWidgetBlueprint
 		WriteFieldPath->UsedByEvents.AddUnique(ValidEvent);
 		ValidEvent->WritePath = WriteFieldPath;
 	}
+
+	// The condition destination is called from generated Blueprint code, which does not apply the project's field permissions.
+	for (const TSharedRef<FCompilerCondition>& ValidCondition : ValidConditions)
+	{
+		UMVVMBlueprintViewCondition* ConditionPtr = ValidCondition->Condition.Get();
+		check(ConditionPtr);
+		const FMVVMBlueprintPropertyPath& DestinationPath = ConditionPtr->GetDestinationPath();
+		if (!DestinationPath.HasPaths())
+		{
+			continue;
+		}
+
+		TArray<UE::MVVM::FMVVMConstFieldVariant> Fields = DestinationPath.GetCompleteFields(WidgetBlueprintCompilerContext.WidgetBlueprint());
+		const UStruct* RootContainer = NewSkeletonClass;
+		// A widget that is not a variable has no property on the class, so its fields start at its own class.
+		if (Fields.Num() > 0 && Fields[0].IsEmpty())
+		{
+			UWidget* const* FoundWidget = WidgetNameToWidgetPointerMap.Find(DestinationPath.GetWidgetName());
+			RootContainer = FoundWidget && *FoundWidget ? (*FoundWidget)->GetClass() : nullptr;
+			Fields.RemoveAt(0);
+		}
+
+		if (!GetDefault<UMVVMDeveloperProjectSettings>()->IsPropertyPathAllowed(WidgetBlueprintCompilerContext.WidgetBlueprint(), RootContainer, Fields))
+		{
+			const Compiler::EMessageType MessageType = GetGenerationFailureMessageType();
+			AddMessageForCondition(ConditionPtr
+				, FText::Format(Private::PropertyPathIsInvalidFormat, PropertyPathToText(NewSkeletonClass, BlueprintView.Get(), DestinationPath), 18)
+				, MessageType
+				, FMVVMBlueprintPinId()
+			);
+			// A view saved before this check keeps its condition, with a warning, so existing content still cooks.
+			if (MessageType == Compiler::EMessageType::Error)
+			{
+				bIsCreateFunctionsStepValid = false;
+			}
+		}
+	}
 }
 
 
