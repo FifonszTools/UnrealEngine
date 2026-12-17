@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "UAFTimedTransitionNode.h"
+#include "BindableValue/UAFBindableTypes.h"
 #include "UAF/AnimNodeCore/UAFAnimNode.h"
 #include "UAF/AnimNodeCore/IUAFTransitionNode.h"
 #include "UAF/AnimNodeCore/IUAFTransitionContainerNode.h"
@@ -43,7 +44,7 @@ namespace UE::UAF
 
 		// Duration of the transition in Seconds
 		UPROPERTY(EditAnywhere, Category = Properties)
-		float Duration = 0.25f;
+		FBindableFloat Duration = 0.25f;
 
 		UPROPERTY(EditAnywhere, Category = Properties)
 		EAlphaBlendOption BlendOption = UE::Anim::DefaultBlendOption;
@@ -56,7 +57,7 @@ namespace UE::UAF
 
 		// FUAFTransitionDesc impl
 		virtual FUAFAnimNodePtr CreateInstance(FUAFAnimGraphUpdateContext& Context, FUAFAnimNodePtr Source, FUAFAnimNodePtr Target) const override;
-		virtual float GetDuration(FUAFAnimGraphUpdateContext&) const override { return Duration; }
+		virtual float GetDuration(FUAFAnimGraphUpdateContext& Context) const override { return Duration.GetValue(Context.GetVariablesOwner()); }
 	};
 
 	/**

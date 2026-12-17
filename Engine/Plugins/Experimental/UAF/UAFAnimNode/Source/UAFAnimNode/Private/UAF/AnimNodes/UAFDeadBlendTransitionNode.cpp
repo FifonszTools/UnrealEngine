@@ -22,12 +22,13 @@ namespace UE::UAF
 
 	FUAFAnimNodePtr FUAFDeadBlendTransitionDesc::CreateInstance(FUAFAnimGraphUpdateContext& Context, FUAFAnimNodePtr Source, FUAFAnimNodePtr Target) const
 	{
-		if (Duration <= 0.0f)
+		const float ResolvedDuration = Duration.GetValue(Context.GetVariablesOwner());
+		if (ResolvedDuration <= 0.0f)
 		{
 			return Target;
 		}
 
-		return MakeAnimNode<FUAFDeadBlendTransitionNode>(Context, Source, Target, Duration, BlendOption, PhaseSync, ExtrapolationSettings);
+		return MakeAnimNode<FUAFDeadBlendTransitionNode>(Context, Source, Target, ResolvedDuration, BlendOption, PhaseSync, ExtrapolationSettings);
 	}
 
 	FUAFDeadBlendTransitionNode::FUAFDeadBlendTransitionNode(
