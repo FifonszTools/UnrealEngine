@@ -18,6 +18,9 @@
 #include "CEFWebBrowserWindow.h"
 #include "CEFBrowserByteResource.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GenericPlatform/GenericApplication.h"
+#include "Math/IntRect.h"
+#include "Widgets/SWindow.h"
 #include "HAL/ThreadingBase.h"
 #include "PlatformHttp.h"
 #include "Misc/CommandLine.h"
@@ -326,18 +329,81 @@ void FCEFBrowserHandler::OnLoadingStateChange(CefRefPtr<CefBrowser> Browser, boo
 	}
 }
 
+namespace
+{
+	struct FBrowserScreenMetrics
+	{
+		FIntPoint SizeInDIPs = FIntPoint::ZeroValue;
+		float DPIScaleFactor = 1.0f;
+	};
+
+	/**
+	 * Uses the monitor under the parent window's center, or the largest monitor when there is no parent window yet.
+	 * The parent is always unknown while the browser is created, which is when Chromium sizes the tile budget, so picking
+	 * the largest monitor instead of the primary one avoids undersizing the budget for whichever monitor ends up hosting it.
+	 */
+	FBrowserScreenMetrics GetBrowserScreenMetrics(const TSharedPtr<FCEFWebBrowserWindow>& BrowserWindow)
+	{
+		FBrowserScreenMetrics Result;
+
+		// CEF still calls in while draining its queue on shutdown, after Slate is gone.
+		if (!FSlateApplication::IsInitialized())
+		{
+			return Result;
+		}
+
+		const FDisplayMetrics& DisplayMetrics = FSlateApplication::Get().GetCachedDisplayMetricsByRef();
+		const TSharedPtr<SWindow> ParentWindow = BrowserWindow.IsValid() ? BrowserWindow->GetParentWindow() : nullptr;
+		const FIntPoint WindowCenter = ParentWindow.IsValid() ? ParentWindow->GetRectInScreen().GetCenter().IntPoint() : FIntPoint::ZeroValue;
+
+		FIntRect ScreenRect(0, 0, DisplayMetrics.PrimaryDisplayWidth, DisplayMetrics.PrimaryDisplayHeight);
+		for (const FMonitorInfo& Monitor : DisplayMetrics.MonitorInfo)
+		{
+			const FIntRect MonitorRect(Monitor.DisplayRect.Left, Monitor.DisplayRect.Top, Monitor.DisplayRect.Right, Monitor.DisplayRect.Bottom);
+			if (ParentWindow.IsValid())
+			{
+				if (MonitorRect.Contains(WindowCenter))
+				{
+					ScreenRect = MonitorRect;
+					break;
+				}
+			}
+			// Compare physical pixels, not DIPs: the budget scales with rect width * height * device_scale_factor squared
+			else if (MonitorRect.Area() > ScreenRect.Area())
+			{
+				ScreenRect = MonitorRect;
+			}
+		}
+
+		Result.DPIScaleFactor = ParentWindow.IsValid()
+			? ParentWindow->GetDPIScaleFactor()
+			: FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(ScreenRect.Min.X, ScreenRect.Min.Y);
+
+		// Ignore invalid DPI scale values and protect against divide-by-zero further down
+		if (Result.DPIScaleFactor <= 0.0f)
+		{
+			Result.DPIScaleFactor = 1.0f;
+		}
+
+		const FIntPoint MonitorSizeInPixels = ScreenRect.Size();
+		Result.SizeInDIPs = FIntPoint(
+			FMath::RoundToInt(MonitorSizeInPixels.X / Result.DPIScaleFactor),
+			FMath::RoundToInt(MonitorSizeInPixels.Y / Result.DPIScaleFactor));
+		return Result;
+	}
+}
+
 bool FCEFBrowserHandler::GetRootScreenRect(CefRefPtr<CefBrowser> Browser, CefRect& Rect)
 {
 	if (CefCurrentlyOn(TID_UI) && FSlateApplication::IsInitialized())
 	{
 		// CEF may call this off the main gamethread which slate requires, so double check here
-		FDisplayMetrics DisplayMetrics;
-		FSlateApplication::Get().GetDisplayMetrics(DisplayMetrics);
-		Rect.width = DisplayMetrics.PrimaryDisplayWidth;
-		Rect.height = DisplayMetrics.PrimaryDisplayHeight;
-		return true;
+		const FBrowserScreenMetrics ScreenMetrics = GetBrowserScreenMetrics(BrowserWindowPtr.Pin());
+		Rect.width = ScreenMetrics.SizeInDIPs.X;
+		Rect.height = ScreenMetrics.SizeInDIPs.Y;
+		return Rect.width > 0 && Rect.height > 0;
 	}
-	
+
 	return false;
 }
 
@@ -411,24 +477,27 @@ void FCEFBrowserHandler::OnPopupSize(CefRefPtr<CefBrowser> Browser, const CefRec
 
 bool FCEFBrowserHandler::GetScreenInfo(CefRefPtr<CefBrowser> Browser, CefScreenInfo& ScreenInfo)
 {
-	TSharedPtr<FWebBrowserWindow> BrowserWindow = BrowserWindowPtr.Pin();
+	const FBrowserScreenMetrics ScreenMetrics = GetBrowserScreenMetrics(BrowserWindowPtr.Pin());
+	ReportedScreenSizeInDIPs = ScreenMetrics.SizeInDIPs;
+	ReportedScreenDPIScaleFactor = ScreenMetrics.DPIScaleFactor;
 	ScreenInfo.depth = 24;
+	ScreenInfo.device_scale_factor = ScreenMetrics.DPIScaleFactor;
 
-	if (BrowserWindow.IsValid() && BrowserWindow->GetParentWindow().IsValid())
-	{
-		ScreenInfo.device_scale_factor = BrowserWindow->GetParentWindow()->GetNativeWindow()->GetDPIScaleFactor();
-	}
-	else if (!IWebBrowserModule::Get().GetSingleton()->IsShuttingDown())
-	{
-		FDisplayMetrics DisplayMetrics;
-		FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
-		ScreenInfo.device_scale_factor = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(DisplayMetrics.PrimaryDisplayWorkAreaRect.Left, DisplayMetrics.PrimaryDisplayWorkAreaRect.Top);
-	}
-	else
-	{
-		ScreenInfo.device_scale_factor = 1.0f;
-	}
+	// Chromium sizes a page's tile memory budget from this rect, falling back to the view rect (1x1 until the first tick).
+	// available_rect stays empty so CEF fills it from the view rect, which keeps popups clamped to the view.
+	ScreenInfo.rect = CefRect(0, 0, ScreenMetrics.SizeInDIPs.X, ScreenMetrics.SizeInDIPs.Y);
 	return true;
+}
+
+bool FCEFBrowserHandler::HasScreenInfoChanged() const
+{
+	if (ReportedScreenSizeInDIPs == FIntPoint::ZeroValue)
+	{
+		return false;
+	}
+
+	const FBrowserScreenMetrics ScreenMetrics = GetBrowserScreenMetrics(BrowserWindowPtr.Pin());
+	return ScreenMetrics.SizeInDIPs != ReportedScreenSizeInDIPs || ScreenMetrics.DPIScaleFactor != ReportedScreenDPIScaleFactor;
 }
 
 void FCEFBrowserHandler::UpdateDragCursor(CefRefPtr<CefBrowser> Browser, CefRenderHandler::DragOperation Operation)

@@ -748,6 +748,12 @@ void FCEFWebBrowserWindow::SetViewportSize(FIntPoint WindowSize, FIntPoint Windo
 			NumFramesSinceViewportResize = 0;
 		}
 	}
+	else if (IsValid() && WebBrowserHandler->HasScreenInfoChanged())
+	{
+		// RequestCefResize above already makes CEF query the screen info again, but moving to a monitor of a different size
+		// doesn't resize the viewport, so notify CEF explicitly in that case
+		InternalCefBrowser->GetHost()->NotifyScreenInfoChanged();
+	}
 }
 
 FSlateShaderResource* FCEFWebBrowserWindow::GetTexture(bool bIsPopup)

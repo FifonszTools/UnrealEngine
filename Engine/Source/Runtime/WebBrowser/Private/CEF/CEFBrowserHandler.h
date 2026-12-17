@@ -194,6 +194,9 @@ public:
 
 	bool URLRequestAllowsCredentials(const FString& URL) const;
 
+	/** Returns true when the screen size or DPI scale differ from what was last reported to CEF through GetScreenInfo. */
+	bool HasScreenInfoChanged() const;
+
 private:
 
 	/** Opens the DevTools window for this browser, or focuses it if already open. Does nothing in shipping builds. */
@@ -234,6 +237,10 @@ private:
 
 	/** Weak Pointer to our Web Browser window so that events can be passed on while it's valid.*/
 	TWeakPtr<FCEFWebBrowserWindow> BrowserWindowPtr;
+
+	/** Screen metrics last reported to CEF, to detect monitor changes that don't resize the viewport. */
+	FIntPoint ReportedScreenSizeInDIPs = FIntPoint::ZeroValue;
+	float ReportedScreenDPIScaleFactor = 0.0f;
 	
 	/** Pointer to the parent web browser handler */
 	CefRefPtr<FCEFBrowserHandler> ParentHandler;
