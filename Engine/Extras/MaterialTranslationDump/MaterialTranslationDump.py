@@ -204,15 +204,17 @@ def read_object_paths(path):
 
 
 def load_index(directory):
-    """Returns the index rows of a run: (material, config, translator) -> (result, hashes...)."""
+    """Returns the index rows of a run: (material, config, translator) -> (result, hashes...). The columns after the
+    hashes, such as the translation time, are left out: they differ between two runs of the same build."""
     rows = {}
+    num_columns = 3 + len(INDEX_FIELDS)
     for path in glob.glob(os.path.join(directory, 'index_*.tsv')):
         with open(path, encoding='utf-8') as index:
             next(index, None)
             for line in index:
                 parts = line.rstrip('\n').split('\t')
-                if len(parts) == 3 + len(INDEX_FIELDS):
-                    rows[tuple(parts[:3])] = tuple(parts[3:])
+                if len(parts) >= num_columns:
+                    rows[tuple(parts[:3])] = tuple(parts[3:num_columns])
     return rows
 
 

@@ -20,6 +20,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFile.h"
 #include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformTime.h"
 #include "HAL/UnrealMemory.h"
 #include "Interfaces/IPluginManager.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -321,7 +322,7 @@ namespace UE::MaterialTranslationDump::Private
 	/** Writes the row of a material that was not translated: only its path and the result. */
 	static void WriteUntranslatedIndexRow(FArchive& IndexArchive, const FString& ObjectPath, const TCHAR* ResultName)
 	{
-		WriteIndexLine(IndexArchive, FString::Printf(TEXT("%s\t\t\t%s\t\t\t\t\n"), *ObjectPath, ResultName));
+		WriteIndexLine(IndexArchive, FString::Printf(TEXT("%s\t\t\t%s\t\t\t\t\t\n"), *ObjectPath, ResultName));
 	}
 
 	/** Appends the expressions of one material or function with the properties that differ from their class defaults. */
@@ -371,6 +372,9 @@ namespace UE::MaterialTranslationDump::Private
 		FIoHash CompilationOutputHash;
 		FIoHash EnvironmentHash;
 		FIoHash SourceHash;
+
+		/** The wall time of the translation alone: not loading the material, hashing the result or writing the row. */
+		double TranslationSeconds = 0.0;
 
 		/** The generated source of a translation that succeeded, owned by its environment. */
 		const FString* Source = nullptr;
@@ -479,7 +483,9 @@ namespace UE::MaterialTranslationDump::Private
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> Environment;
+		const double StartSeconds = FPlatformTime::Seconds();
 		Result.bSuccess = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, Environment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
+		Result.TranslationSeconds = FPlatformTime::Seconds() - StartSeconds;
 
 		for (const FString& Error : Resource.GetCompileErrors())
 		{
@@ -502,9 +508,10 @@ namespace UE::MaterialTranslationDump::Private
 			++Context.Counts.NumFailed;
 		}
 
-		WriteIndexLine(Context.IndexArchive, FString::Printf(TEXT("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"),
+		WriteIndexLine(Context.IndexArchive, FString::Printf(TEXT("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.3f\n"),
 			*ObjectPath, *ConfigName, Result.TranslatorName, GetResultName(Result),
-			*LexToString(Result.CompilationOutputHash), *LexToString(Result.EnvironmentHash), *LexToString(Result.SourceHash), *LexToString(HashString(Result.ErrorText))));
+			*LexToString(Result.CompilationOutputHash), *LexToString(Result.EnvironmentHash), *LexToString(Result.SourceHash), *LexToString(HashString(Result.ErrorText)),
+			Result.TranslationSeconds * 1000.0));
 
 		if (Context.Options.bFullText)
 		{
@@ -993,7 +1000,7 @@ namespace UE::MaterialTranslationDump::Private
 		}
 		if (!bContinueIndex)
 		{
-			WriteIndexLine(*IndexArchive, TEXT("Material\tConfig\tTranslator\tResult\tCompilationOutputHash\tEnvironmentHash\tSourceHash\tErrorsHash\n"));
+			WriteIndexLine(*IndexArchive, TEXT("Material\tConfig\tTranslator\tResult\tCompilationOutputHash\tEnvironmentHash\tSourceHash\tErrorsHash\tTranslationMilliseconds\n"));
 		}
 		if (!StoppedObjectPath.IsEmpty())
 		{
