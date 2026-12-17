@@ -155,7 +155,6 @@ struct FRuntimeTypeDynamic : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE COREUOBJECT_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
-	AUTORTFM_DISABLE COREUOBJECT_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	COREUOBJECT_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;

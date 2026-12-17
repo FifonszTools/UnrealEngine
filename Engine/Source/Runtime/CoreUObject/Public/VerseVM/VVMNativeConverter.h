@@ -262,7 +262,7 @@ struct AUTORTFM_DISABLE FNativeConverter
 	template <class NativeType UE_REQUIRES(std::is_convertible_v<NativeType*, FNativeType*>)>
 	static VValue ToVValue(FAllocationContext Context, const NativeType& Type)
 	{
-		return *Type.GetType(Context);
+		return *Type.Type;
 	}
 
 	template <class ElementType>
@@ -487,7 +487,6 @@ struct AUTORTFM_DISABLE FNativeConverter
 	static FOpResult FromVValue(FAllocationContext Context, const VValue Value, TFromVValue<NativeType>& OutNative)
 	{
 		V_REQUIRE_CONCRETE(Value);
-#if WITH_VERSE_VM_LAYOUT
 		VType* Type = Value.DynamicCast<VType>();
 		if (!Type)
 		{
@@ -505,32 +504,6 @@ struct AUTORTFM_DISABLE FNativeConverter
 
 		OutNative.Value.Type.Set(Context, Type);
 		return {FOpResult::Return};
-#else
-		VClass* Class = Value.DynamicCast<VClass>();
-		if (!Class)
-		{
-			Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to assign an incompatible type to a native function parameter or native field."));
-			return {FOpResult::Error};
-		}
-		if constexpr (std::is_convertible_v<NativeType*, FNativeCastableType*>)
-		{
-			if (UNLIKELY(IsParametricType(Class)))
-			{
-				Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to pass a parametric type as a castable type parameter."));
-				return {FOpResult::Error};
-			}
-		}
-
-		UStruct* UEType = Class->GetOrCreateNativeType(Context);
-		if (!UEType)
-		{
-			Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to assign an incompatible type to a native function parameter or native field."));
-			return {FOpResult::Error};
-		}
-
-		OutNative.Value.Type = UEType;
-		return {FOpResult::Return};
-#endif
 	}
 
 	template <class ElementType>

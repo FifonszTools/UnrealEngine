@@ -75,11 +75,11 @@ AUTORTFM_DISABLE inline VClass& MakeTestClass(FRunningContext Context, const TAr
 	FEmptyLocationOpEmitter Constructor(Context, 0, 0);
 	Constructor.Return(Constructor.AllocateConstant(GlobalFalse()));
 	VProcedure& Body = Constructor.MakeProcedure(Context);
-	VPackage& Package = VPackage::New(Context, VUniqueString::New(Context, "TestHelpersPkg"), VUniqueString::New(Context, "/TestHelpersPkg"), 0);
+	VPackage& Package = VPackage::New(Context, VUniqueString::New(Context, ""), VUniqueString::New(Context, ""), 0);
 	VArchetype& Archetype = VArchetype::New(Context, VValue(), Fields);
 	return VClass::New(Context, &Package, &VArray::New(Context, ""), &VArray::New(Context, "cache_test"),
 		nullptr, nullptr, NativeStruct ? VValue(NativeStruct) : VValue(), false,
-		VClass::EKind::Struct,
+		NativeStruct ? VClass::EKind::Struct : VClass::EKind::Class,
 		NativeStruct ? VClass::EFlags::NativeRepresentation : VClass::EFlags::None, VClass::EExtraFlags::None, {}, Archetype, Body,
 		GUObjectLeniency ? nullptr : &Body);
 }

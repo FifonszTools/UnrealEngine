@@ -135,11 +135,6 @@ public:
 	{
 		return OriginalEnvironment->IsValidWeakMapKey(Value);
 	}
-
-	AUTORTFM_DISABLE virtual UE::Verse::FRuntimeType* GetRuntimeTypeForVValue(Verse::FAllocationContext Context, Verse::VValue Value) override
-	{
-		return OriginalEnvironment->GetRuntimeTypeForVValue(Context, Value);
-	}
 #endif
 
 	virtual void ArchiveType(FStructuredArchive::FSlot Slot, UE::Verse::FRuntimeType*& Type) override
@@ -229,7 +224,6 @@ END_DEFINE_SPEC(FVerseVMConvertOnLoadTestFixture)
 
 void FVerseVMConvertOnLoadTestFixture::Define()
 {
-#if WITH_VERSE_VM_LAYOUT
 	using namespace Verse;
 
 	Describe("When testing convert-on-load functionality", [this]() {
@@ -614,6 +608,5 @@ void FVerseVMConvertOnLoadTestFixture::Define()
 			FVNITestHelper::End();
 		});
 	});
-#endif
 }
 #endif

@@ -38,7 +38,6 @@ public:
 	virtual void TryBindVniType(Verse::VPackage* Scope, UStruct* Struct) override;
 	virtual void TryBindVniModule(Verse::VPackage* Scope, const FTopLevelAssetPath& Path) override;
 	virtual UPackage* CreateUPackage(Verse::FAllocationContext Context, const TCHAR* PackageName) override;
-	AUTORTFM_DISABLE virtual UE::Verse::FRuntimeType* GetRuntimeTypeForVValue(Verse::FAllocationContext Context, Verse::VValue Value) override;
 #endif
 
 private:

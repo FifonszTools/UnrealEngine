@@ -940,39 +940,43 @@ void FNativeInterfaceWriter::WriteDataMember(const uLang::CDataDefinition& DataM
 {
 	using namespace uLang;
 
-	// Non-native fields are declared with UE_VERSE_FIELD, which selects their layout based on WITH_VERSE_VM_LAYOUT.
-	auto WriteDeclaration = [&](FVniBlockWriter& Writer)
-	{
-		Writer << FVniBlockWriter::Indent;
-		if (!bIsNativeRepresentation)
-		{
-			Writer << "UE_VERSE_FIELD((";
-			WriteCppTypeStr(MemberType, CppTypeContext, Writer);
-			Writer << "), " << CppName << ", (";
-			if (!WriteBraceInitializerStr(MemberType, Writer))
-			{
-				Writer << "{}";
-			}
-			Writer << "));";
-		}
-		else
-		{
-			WriteCppTypeStr(MemberType, CppTypeContext, Writer);
-			Writer << " " << CppName;
-			WriteBraceInitializerStr(MemberType, Writer);
-			Writer << ";";
-		}
-		Writer << FVniBlockWriter::EndLine;
-	};
-
 	// Generate the UHT definition
 	FUhtSpecifiers Specifiers(*SemProgram, DataMember);
 	Specifiers.Write("UPROPERTY", true, UhtWriter);
-	WriteDeclaration(UhtWriter);
-	UhtWriter << FVniBlockWriter::EndLine;
+	if (!bIsNativeRepresentation)
+	{
+		UhtWriter << FVniBlockWriter::Indent << "UE_VERSE_FIELD((";
+		WriteCppTypeStr(MemberType, CppTypeContext, UhtWriter);
+		UhtWriter << "), " << CppName << ", (";
+		if (!WriteBraceInitializerStr(MemberType, UhtWriter))
+		{
+			UhtWriter << "{}";
+		}
+		UhtWriter << "));";
+	}
+	else
+	{
+		UhtWriter << FVniBlockWriter::Indent;
+		WriteCppTypeStr(MemberType, CppTypeContext, UhtWriter);
+		UhtWriter << " " << CppName;
+		WriteBraceInitializerStr(MemberType, UhtWriter);
+		UhtWriter << ";";
+	}
+	UhtWriter << FVniBlockWriter::EndLine << FVniBlockWriter::EndLine;
 
 	// Generate the VNI definition
-	WriteDeclaration(VniWriter);
+	if (!bUseVerseBPVM && !bIsNativeRepresentation)
+	{
+		InteropBlock.WriteFormattedLine("FVerseValue %s{FVerseValue::EConstruct::UninitializedValue};", CppName);
+	}
+	else
+	{
+		VniWriter << FVniBlockWriter::Indent;
+		WriteCppTypeStr(MemberType, CppTypeContext, VniWriter);
+		VniWriter << ' ' << CppName;
+		WriteBraceInitializerStr(MemberType, VniWriter);
+		VniWriter << ';' << FVniBlockWriter::EndLine;
+	}
 }
 
 

@@ -3,7 +3,7 @@
 
 #include "VerseValue.h"
 
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 #include "CoreMinimal.h"
 #include "VerseVM/VBPVMDynamicProperty.h"
 #include "UObject/DynamicallyTypedValue.h"

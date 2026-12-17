@@ -9,7 +9,6 @@
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMIntrinsics.h"
 #include "VerseVM/VVMVerseClass.h"
-#include "VerseVM/VVMVerseModuleClass.h"
 
 namespace Verse
 {
@@ -41,13 +40,6 @@ void VProgram::ConductCensusImpl()
 	for (auto It = WeakTupleTypeMap.CreateIterator(); It; ++It)
 	{
 		if (!FHeap::IsMarked(It->Value))
-		{
-			It.RemoveCurrent();
-		}
-	}
-	for (auto It = ModuleClassMap.CreateIterator(); It; ++It)
-	{
-		if (!It->Value.IsValid())
 		{
 			It.RemoveCurrent();
 		}
@@ -148,7 +140,6 @@ void VProgram::Reset(FAllocationContext Context)
 	LoadingImportMap.Empty();
 	ImportMap.Empty();
 	ShapeMap.Empty();
-	ModuleClassMap.Empty();
 }
 
 void VProgram::PrepareImport(FAllocationContext Context, FTopLevelAssetPath ImportPath, VNamedType& TypeWithImport)
@@ -232,30 +223,6 @@ VPackage* VProgram::LookupPackage(FAllocationContext Context, UPackage* Package)
 		if (VersePackage.GetUPackage() == Package)
 		{
 			return &VersePackage;
-		}
-	}
-	return nullptr;
-}
-
-UVerseModuleClass* VProgram::LookupModuleClass(FUtf8StringView ScopePath)
-{
-	FCellUniqueLock Lock(Mutex);
-
-	if (const TWeakObjectPtr<UVerseModuleClass>* Cached = ModuleClassMap.FindByHash(GetTypeHash(ScopePath), ScopePath))
-	{
-		if (UVerseModuleClass* ModuleClass = Cached->Get())
-		{
-			return ModuleClass;
-		}
-	}
-
-	for (uint32 Index = 0; Index < NumPackages(); ++Index)
-	{
-		VPackage& Package = GetPackage(Index);
-		if (UVerseModuleClass* ModuleClass = Cast<UVerseModuleClass>(Package.LookupDefinition(ScopePath).Follow().ExtractUObject()))
-		{
-			ModuleClassMap.Emplace(FUtf8String(ScopePath), ModuleClass);
-			return ModuleClass;
 		}
 	}
 	return nullptr;

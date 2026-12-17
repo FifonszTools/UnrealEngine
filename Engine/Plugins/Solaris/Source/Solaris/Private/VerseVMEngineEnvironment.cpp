@@ -142,9 +142,4 @@ UPackage* FVerseVMEngineEnvironment::CreateUPackage(Verse::FAllocationContext Co
 	return Runtime->CreateUClassPackage(PackageName);
 }
 
-UE::Verse::FRuntimeType* FVerseVMEngineEnvironment::GetRuntimeTypeForVValue(Verse::FAllocationContext Context, Verse::VValue Value)
-{
-	return UE::Verse::GetRuntimeTypeForVValue(Context, Value);
-}
-
 #endif

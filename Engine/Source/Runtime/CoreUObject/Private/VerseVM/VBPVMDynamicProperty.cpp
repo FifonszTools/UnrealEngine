@@ -3,7 +3,7 @@
 
 #include "VerseVM/VBPVMDynamicProperty.h"
 #include "UObject/GarbageCollectionSchema.h"
-#include "VerseVM/LegacyRuntimeType.h"
+#include "VerseVM/VBPVMRuntimeType.h"
 
 IMPLEMENT_FIELD(FVerseDynamicProperty)
 

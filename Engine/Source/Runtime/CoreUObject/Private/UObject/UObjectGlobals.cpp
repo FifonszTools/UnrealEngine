@@ -98,8 +98,10 @@
 #include "UObject/VerseStringProperty.h"
 #include "VerseVM/VVMDuplication.h"
 #include "VerseVM/VVMVerseClass.h"
+#if WITH_VERSE_BPVM
 #include "VerseVM/VBPVMDynamicProperty.h"
 #include "VerseVM/LegacyFunctionProperty.h"
+#endif
 #include "UObject/VerseValueProperty.h"
 #include "UObject/UObjectPrivate.h"
 
@@ -6711,7 +6713,7 @@ namespace UECodeGen_Private
 
 			case EPropertyGenFlags::VerseValue:
 			{
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 				static_assert(std::is_same_v<FVerseDynamicProperty, FVerseValueProperty>);
 				// NOTE: When this code is removed, make sure to remove the NewVerseDynamicProperty method chain and
 				// merge NewFProperty back into this source file from the UObjectGlobalsInternal.h.
@@ -6759,7 +6761,7 @@ namespace UECodeGen_Private
 			break;
 #endif
 
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 			case EPropertyGenFlags::VerseFunction:
 			{
 				NewProp = NewFProperty<FVerseFunctionProperty, UECodeGen_Private::FVerseFunctionPropertyParams>(Outer, *PropBase);

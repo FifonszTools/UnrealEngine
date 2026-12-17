@@ -31,7 +31,7 @@ static class UhtCodeGeneratorProperty
 						UhtVerseValueEmitMode emitMode = property.VerseValueEmitMode;
 						if (emitMode != UhtVerseValueEmitMode.AsIs)
 						{
-							builder.AppendLine("#if WITH_VERSE_VM_LAYOUT");
+							builder.AppendLine("#if WITH_VERSE_VM");
 							if (emitMode == UhtVerseValueEmitMode.WithLegacy)
 							{
 								context.LegacyMode = UhtLegacyMode.LegacyProperty;
@@ -70,7 +70,7 @@ static class UhtCodeGeneratorProperty
 						UhtVerseValueEmitMode emitMode = property.VerseValueEmitMode;
 						if (emitMode != UhtVerseValueEmitMode.AsIs)
 						{
-							builder.AppendLine("#if WITH_VERSE_VM_LAYOUT");
+							builder.AppendLine("#if WITH_VERSE_VM");
 							if (emitMode == UhtVerseValueEmitMode.WithLegacy)
 							{
 								context.LegacyMode = UhtLegacyMode.LegacyProperty;
@@ -128,7 +128,7 @@ static class UhtCodeGeneratorProperty
 					UhtVerseValueEmitMode emitMode = property.VerseValueEmitMode;
 					if (emitMode != UhtVerseValueEmitMode.AsIs)
 					{
-						builder.AppendLine("#if WITH_VERSE_VM_LAYOUT");
+						builder.AppendLine("#if WITH_VERSE_VM");
 						if (emitMode == UhtVerseValueEmitMode.WithLegacy)
 						{
 							context.LegacyMode = UhtLegacyMode.LegacyProperty;
@@ -169,7 +169,7 @@ static class UhtCodeGeneratorProperty
 						UhtVerseValueEmitMode emitMode = property.VerseValueEmitMode;
 						if (emitMode != UhtVerseValueEmitMode.AsIs)
 						{
-							builder.AppendLine("#if WITH_VERSE_VM_LAYOUT");
+							builder.AppendLine("#if WITH_VERSE_VM");
 							if (emitMode == UhtVerseValueEmitMode.WithLegacy)
 							{
 								context.LegacyMode = UhtLegacyMode.LegacyProperty;
@@ -202,7 +202,7 @@ static class UhtCodeGeneratorProperty
 						UhtVerseValueEmitMode emitMode = property.VerseValueEmitMode;
 						if (emitMode != UhtVerseValueEmitMode.AsIs)
 						{
-							builder.AppendLine("#if WITH_VERSE_VM_LAYOUT");
+							builder.AppendLine("#if WITH_VERSE_VM");
 							if (emitMode == UhtVerseValueEmitMode.WithLegacy)
 							{
 								context.LegacyMode = UhtLegacyMode.LegacyProperty;

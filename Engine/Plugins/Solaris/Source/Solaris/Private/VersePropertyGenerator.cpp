@@ -199,13 +199,6 @@ static bool ValidateMetaData(const FProperty* Property, FName MetaDataName, cons
 bool ValidateIsNative(const FProperty* ExistingProperty, bool bIsNative)
 {
 	bool bExistingIsNative = !EnumHasAnyFlags(ExistingProperty->PropertyFlags, CPF_VerseOnly);
-#if !WITH_VERSE_VM_LAYOUT
-	// When WITH_VERSE_VM_LAYOUT is 0, UE_VERSE_FIELD declares non-native fields of UHT-native types with native representation.
-	if (bIsNative && !bExistingIsNative)
-	{
-		return true;
-	}
-#endif
 	if (bIsNative != bExistingIsNative)
 	{
 		if (bIsNative)
@@ -435,11 +428,12 @@ struct AUTORTFM_DISABLE FDynamicTraits
 	}
 };
 
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 using FAnyTraits = FDynamicTraits<uLang::ETypeKind::Any, FVerseDynamicProperty>;
 using FComparableTraits = FDynamicTraits<uLang::ETypeKind::Comparable, FVerseDynamicProperty>;
 using FPersistableTraits = FDynamicTraits<uLang::ETypeKind::Persistable, FVerseDynamicProperty>;
-#else
+#endif
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 using FAnyTraits = FDynamicTraits<uLang::ETypeKind::Any, FVRestValueProperty>;
 using FComparableTraits = FDynamicTraits<uLang::ETypeKind::Comparable, FVRestValueProperty>;
 using FPersistableTraits = FDynamicTraits<uLang::ETypeKind::Persistable, FVRestValueProperty>;
@@ -825,20 +819,6 @@ struct AUTORTFM_DISABLE FSubclassOfTraits
 
 	bool Validate(FName Name, const FProperty* ExistingProperty, bool bIsNative, const Data& Data)
 	{
-		if (!Data.bIsClass)
-		{
-			if (const FVerseClassProperty* AsClassProperty = CastField<FVerseClassProperty>(ExistingProperty))
-			{
-				return ValidateFieldType(ExistingProperty, AsClassProperty->PropertyClass, UClass::StaticClass(), TEXT("PropertyClass"));
-			}
-			const FObjectProperty* AsObjectProperty = ValidatePropertyType<FObjectProperty>(ExistingProperty);
-			if (AsObjectProperty == nullptr)
-			{
-				return false;
-			}
-			return ValidateFieldType(ExistingProperty, AsObjectProperty->PropertyClass, UStruct::StaticClass(), TEXT("PropertyClass"));
-		}
-
 		UClass* MetaClass;
 		ResolveData(Data, MetaClass);
 
@@ -884,9 +864,10 @@ struct AUTORTFM_DISABLE FSubclassOfTraits
 	}
 };
 
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 using FTypeTraits = FSubclassOfTraits;
-#else
+#endif
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 struct AUTORTFM_DISABLE FVerseTypeTraits
 {
 	UE_VERSE_TYPE_PROPERTY_TRAITS_SIMPLE(uLang::ETypeKind::Type)
@@ -1655,25 +1636,17 @@ struct AUTORTFM_DISABLE FFunctionTraits
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	FProperty* GenerateProperty(FName Name, EPropertyFlags PropertyFlags, FFieldVariant Outer, const Data<VType>& Data)
 	{
-#if !WITH_VERSE_VM_LAYOUT
-		return CreateProperty<FVerseFunctionProperty>(Outer, Name, PropertyFlags | CPF_ExperimentalAlwaysOverriden);
-#else
 		// VerseVM keeps a function value in the VFunction itself, so a VRestValue is the whole
 		// representation; there is no signature UFunction to build because VFunctionType does not
 		// carry one. Unlike BPVM above, nothing here needs reflecting into UE.
 		return CreateProperty<FVRestValueProperty>(Outer, Name, PropertyFlags);
-#endif
 	}
 
 	template <typename InputType>
 	bool Validate(FName Name, const FProperty* ExistingProperty, bool bIsNative, const Data<InputType>& Data)
 	{
-#if !WITH_VERSE_VM_LAYOUT
-		return ValidatePropertyType<FVerseFunctionProperty>(ExistingProperty) != nullptr;
-#else
 		// The class is all there is to check: VFunctionType carries no signature to compare.
 		return ValidatePropertyType<FVRestValueProperty>(ExistingProperty) != nullptr;
-#endif
 	}
 #endif
 };

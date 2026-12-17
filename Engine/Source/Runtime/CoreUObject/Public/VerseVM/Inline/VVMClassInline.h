@@ -152,32 +152,6 @@ inline bool VArchetype::VEntry::IsVar() const
 	return EnumHasAnyFlags(Flags, EArchetypeEntryFlags::Var);
 }
 
-inline bool VArchetype::VEntry::UsesNativeRepresentation() const
-{
-#if WITH_VERSE_VM_LAYOUT
-	return IsNativeRepresentation();
-#else
-	return true;
-#endif
-}
-
-inline bool VClass::UsesNativeRepresentation() const
-{
-#if WITH_VERSE_VM_LAYOUT
-	return IsNativeRepresentation();
-#else
-	if (IsStruct())
-	{
-		return IsNativeRepresentation();
-	}
-	if (EnumHasAnyFlags(Flags, EFlags::CustomAttribute))
-	{
-		return false;
-	}
-	return true;
-#endif
-}
-
 template <class CppStructType>
 inline VNativeStruct& VClass::NewNativeStruct(FAllocationContext Context, CppStructType&& Struct)
 {

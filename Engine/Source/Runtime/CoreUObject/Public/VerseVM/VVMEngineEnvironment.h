@@ -47,9 +47,6 @@ public:
 	virtual bool FitsInPlayerMap(VValue Value) = 0;
 
 	virtual bool IsValidWeakMapKey(VValue Value) = 0;
-
-	// Return the FRuntimeType representing the given VValue for FDynamicallyTypedValue storage, or nullptr if unsupported.
-	AUTORTFM_DISABLE virtual UE::Verse::FRuntimeType* GetRuntimeTypeForVValue(FAllocationContext Context, VValue Value) = 0;
 #endif
 
 	virtual void ArchiveType(FStructuredArchive::FSlot Slot, UE::Verse::FRuntimeType*& Type) = 0;

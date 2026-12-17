@@ -113,8 +113,6 @@ struct AUTORTFM_DISABLE VArchetype : VCell
 		bool IsPredictsExtern() const;
 		bool IsVar() const;
 
-		bool UsesNativeRepresentation() const;
-
 		/// Checks if the entry refers to a method that is unbound (i.e. has no `Self`).
 		COREUOBJECT_API bool IsMethod() const;
 
@@ -224,7 +222,7 @@ struct AUTORTFM_DISABLE VClass : VNamedType
 	bool IsInterface() const { return GetKind() == EKind::Interface; }
 
 	bool IsNativeRepresentation() const { return EnumHasAllFlags(Flags, EFlags::NativeRepresentation); }
-	bool IsNativeStruct() const { return UsesNativeRepresentation() && IsStruct(); }
+	bool IsNativeStruct() const { return IsNativeRepresentation() && IsStruct(); }
 	bool IsNativeStructWithObjectReferences() const { return EnumHasAllFlags(Flags, EFlags::NativeStructWithObjectReferences); }
 	bool IsPredicts() const { return EnumHasAllFlags(Flags, EFlags::Predicts); }
 	AUTORTFM_ENABLE bool IsParametric() const { return EnumHasAllFlags(Flags, EFlags::Parametric); }
@@ -238,10 +236,6 @@ struct AUTORTFM_DISABLE VClass : VNamedType
 	VArchetype& GetArchetype() const { return *Archetype; }
 	VFunction& GetConstructor() const { return *Constructor; }
 	VFunction& GetBlocks() const { return *Blocks; }
-
-	// Where IsNativeRepresentation records whether the class itself requires native representation,
-	// UsesNativeRepresentation also determines whether the current process requires it.
-	bool UsesNativeRepresentation() const;
 
 	/// Allocates a new `VValueObject` that has enough space to accommodate the entries in the archetype.
 	COREUOBJECT_API VValueObject& NewVObject(FAllocationContext Context, VArchetype& InArchetype);

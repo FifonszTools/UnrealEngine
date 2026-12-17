@@ -2125,7 +2125,7 @@ void FExecutionResultTestFixture::Define()
 			});
 		});
 
-#if WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_VM
 		// BPVM names a function value indirectly, as the object it was bound to plus the mangled
 		// name of a UFunction on that object's class. VerseVM holds the VFunction itself, so loading
 		// a function field from an asset BPVM saved has to decode that pair.
@@ -2513,7 +2513,7 @@ void FExecutionResultTestFixture::Define()
 				verse::parametric_wrapper_struct ReturnValue;
 				EVerseNativeCallResult Validity = verse::NativeImportAsStruct::TestWrapNativeImportAsStruct(EXEC_CONTEXT, 42, ReturnValue);
 				ULANG_ASSERT(Validity == EVerseNativeCallResult::Valid);
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 				SOL_TEST_TRUE(&ReturnValue.Value.GetType() == &UE::Verse::FRuntimeTypeStruct::Get(StaticStruct<FVerseTestNativeImportAsStruct>()));
 				SOL_TEST_EQUAL(reinterpret_cast<FVerseTestNativeImportAsStruct*>(ReturnValue.Value.GetDataPointer())->Property, 42);
 #else
@@ -2561,7 +2561,7 @@ void FExecutionResultTestFixture::Define()
 				verse::parametric_wrapper_struct_vni ReturnValue;
 				EVerseNativeCallResult Validity = verse::NativeImportAsStruct_vni::TestWrapNativeImportAsStruct(EXEC_CONTEXT, 42, ReturnValue);
 				ULANG_ASSERT(Validity == EVerseNativeCallResult::Valid);
-#if !WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_BPVM
 				SOL_TEST_TRUE(&ReturnValue.Value.GetType() == &UE::Verse::FRuntimeTypeStruct::Get(StaticStruct<FVerseTestNativeImportAsStruct>()));
 				SOL_TEST_EQUAL(reinterpret_cast<FVerseTestNativeImportAsStruct*>(ReturnValue.Value.GetDataPointer())->Property, 42);
 #else
@@ -2705,7 +2705,7 @@ void FExecutionResultTestFixture::Define()
 					verse::native_struct_with_extra_properties Arg;
 					Arg.Property1 = 1;
 					Arg.Property2 = 2;
-#if WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_VM
 					Arg.__VerseOnly_Property3 = FVerseValue(Verse::VValue::FromInt32(3));
 #else
                     Arg.__VerseOnly_Property3 = 3;
@@ -2720,7 +2720,7 @@ void FExecutionResultTestFixture::Define()
 					{
 						SOL_TEST_EQUAL(ReturnValue.Property1, 1);
 						SOL_TEST_EQUAL(ReturnValue.Property2, 2);
-#if WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_VM
 						SOL_TEST_EQUAL(ReturnValue.__VerseOnly_Property3, FVerseValue(Verse::VValue::FromInt32(3)));
 #else
                         SOL_TEST_EQUAL(ReturnValue.__VerseOnly_Property3, 3);
@@ -2737,7 +2737,7 @@ void FExecutionResultTestFixture::Define()
 					verse::native_struct_with_extra_properties Arg;
 					Arg.Property1 = 1;
 					Arg.Property2 = 2;
-#if WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_VM
 					Arg.__VerseOnly_Property3 = FVerseValue(Verse::VValue::FromInt32(3));
 #else
                     Arg.__VerseOnly_Property3 = 3;
@@ -2752,7 +2752,7 @@ void FExecutionResultTestFixture::Define()
 					{
 						SOL_TEST_EQUAL(ReturnValue.Property1, 1);
 						SOL_TEST_EQUAL(ReturnValue.Property2, 2);
-#if WITH_VERSE_VM_LAYOUT
+#if WITH_VERSE_VM
 						SOL_TEST_EQUAL(ReturnValue.__VerseOnly_Property3, FVerseValue(Verse::VValue::FromInt32(3)));
 #else
                         SOL_TEST_EQUAL(ReturnValue.__VerseOnly_Property3, 3);

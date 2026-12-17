@@ -3461,7 +3461,7 @@ class AUTORTFM_DISABLE FInterpreter
 			VArchetype::VEntry& Entry = Class.GetArchetype().Entries[Index];
 			if (VValue FieldType = Entry.Type.Follow(); !FieldType.IsUninitialized())
 			{
-				FOpResult Result = RequireConcreteFieldLayout(Entry.UsesNativeRepresentation(), Entry.Type.Follow());
+				FOpResult Result = RequireConcreteFieldLayout(Entry.IsNativeRepresentation(), Entry.Type.Follow());
 				if (!Result.IsReturn())
 				{
 					return Result;
@@ -3585,7 +3585,7 @@ class AUTORTFM_DISABLE FInterpreter
 		REQUIRE_CONCRETE(Archetype.NextArchetype.Get(Context));
 
 		// UObject/VNativeStruct or VObject?
-		bool bNativeRepresentation = Class.UsesNativeRepresentation();
+		bool bNativeRepresentation = Class.IsNativeRepresentation();
 		if (!Class.IsStruct())
 		{
 			// CDO subobjects use traditional UE object construction, which also requires they be UObjects.

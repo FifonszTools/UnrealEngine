@@ -12,8 +12,6 @@
 #include "VerseVM/VVMNameValueMap.h"
 #include "VerseVM/VVMPackage.h"
 
-class UVerseModuleClass;
-
 namespace Verse
 {
 struct VTupleType;
@@ -41,7 +39,6 @@ struct AUTORTFM_DISABLE VProgram : VCell
 	COREUOBJECT_API VNamedType* LookupImport(FAllocationContext Context, UField* ImportedType) const;
 	COREUOBJECT_API VShape* LookupShape(FAllocationContext Context, UField* ImportedType) const;
 	VPackage* LookupPackage(FAllocationContext Context, UPackage* Package);
-	COREUOBJECT_API UVerseModuleClass* LookupModuleClass(FUtf8StringView ScopePath);
 
 	VIntrinsics& GetIntrinsics() const { return *Intrinsics.Get(); }
 	void AddIntrinsics(FAllocationContext Context, VIntrinsics& InIntrinsics) { Intrinsics.Set(Context, InIntrinsics); }
@@ -67,7 +64,6 @@ private:
 	TMap<FTopLevelAssetPath, TWriteBarrier<VValue>> LoadingImportMap;
 	TMap<TObjectPtr<UField>, TWriteBarrier<VValue>> ImportMap; // For reverse lookup UField -> VNamedType
 	TMap<TObjectPtr<UField>, TWriteBarrier<VValue>> ShapeMap;  // For reverse lookup UStruct -> VShape
-	TMap<FUtf8String, TWeakObjectPtr<UVerseModuleClass>> ModuleClassMap;
 	TWriteBarrier<VIntrinsics> Intrinsics;
 };
 } // namespace Verse

@@ -75,18 +75,13 @@ public:
 
 #if WITH_VERSE_VM
 	/**
-	 * Returns the VFunction that Value's (UObject, FName) pair names.
+	 * Returns the VFunction this property's pair names, for a field VerseVM is reading back from
+	 * data BPVM saved.
 	 *
 	 * An empty pair, which is what BPVM wrote for a field with no initializer, comes back as a
 	 * VFunction with no procedure. An uninitialized VValue means the pair could not be resolved.
 	 */
-	AUTORTFM_OPEN COREUOBJECT_API static Verse::VValue ResolveFunction(Verse::FAllocationContext Context, const Verse::FLegacyFunction& Value);
-
-	/**
-	 * Converts a VFunction into a Verse::FLegacyFunction (inverse of ResolveFunction).
-	 * Returns false for closures or functions without a UObject/module receiver.
-	 */
-	AUTORTFM_DISABLE COREUOBJECT_API static bool FromFunction(Verse::FAllocationContext Context, Verse::VValue Value, Verse::FLegacyFunction& OutValue);
+	AUTORTFM_OPEN COREUOBJECT_API Verse::VValue ResolveFunction(Verse::FAllocationContext Context, const void* Container) const;
 #endif
 
 private:

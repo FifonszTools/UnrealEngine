@@ -7,12 +7,18 @@
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/Object.h"
-#include "UObject/ObjectPtr.h"
-#include "VerseVM/VVMFalse.h"
-#include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseClass.h"
+
+#if WITH_VERSE_BPVM
+#include "UObject/ObjectPtr.h"
+#endif
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "VerseVM/VVMFalse.h"
+#include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMWriteBarrier.h"
+#endif
 
 struct FVerseValue;
 
@@ -139,7 +145,6 @@ public:
 	FNativeType() = delete;
 	FNativeType(EDefaultConstructNativeType) {}
 
-#if WITH_VERSE_VM_LAYOUT
 	FNativeType(const FNativeType& Other)
 	{
 		Type.SetTransactionallyIfClosed(FAllocationContextPromise(), Other.Type.Get());
@@ -155,12 +160,6 @@ public:
 		FAllocationContext Context = FAllocationContextPromise{};
 		Type.SetTransactionallyIfClosed(Context, GetType(Context, InType));
 	}
-#else
-	FNativeType(UStruct* InType)
-		: Type(InType)
-	{
-	}
-#endif
 
 	bool IsNullUnsafeDoNotUse() const { return !Type; }
 	bool IsEqualUnsafeDoNotUse(const FNativeType& Other) const { return Type == Other.Type; }
@@ -168,7 +167,6 @@ public:
 
 	UStruct* AsUEStructNullableUnsafeDoNotUse() const
 	{
-#if WITH_VERSE_VM_LAYOUT
 		if (Type)
 		{
 			if (VClass* Class = Type->DynamicCast<VClass>())
@@ -177,9 +175,6 @@ public:
 			}
 		}
 		return nullptr;
-#else
-		return Type.Get();
-#endif
 	}
 
 	UClass* AsUEClassNullableUnsafeDoNotUse() const
@@ -189,18 +184,9 @@ public:
 
 	UClass* AsUEClassCheckedUnsafeDoNotUse() const { return AsUEClassChecked(); }
 
-	VType* GetType(FAllocationContext Context) const
-	{
-#if WITH_VERSE_VM_LAYOUT
-		return Type.Get();
-#else
-		return GetType(Context, Type.Get());
-#endif
-	}
-
 	AUTORTFM_DISABLE bool Subsumes(FAllocationContext Context, VCell& Object) const
 	{
-		return GetType(Context)->Subsumes(Context, Object);
+		return Type->Subsumes(Context, Object);
 	}
 
 	AUTORTFM_DISABLE TSharedPtr<FJsonValue> ToJSON(
@@ -211,22 +197,21 @@ public:
 		uint32 RecursionDepth,
 		FJsonObject* Defs) const
 	{
-		VType* ResolvedType = GetType(Context);
-		if (TSharedPtr<FJsonValue> Result = Callback(Context, *ResolvedType, Format, VisitedObjects, RecursionDepth, Defs))
+		if (TSharedPtr<FJsonValue> Result = Callback(Context, *Type, Format, VisitedObjects, RecursionDepth, Defs))
 		{
 			return Result;
 		}
-		return ResolvedType->ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
+		return Type->ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
 	}
 
 	AUTORTFM_DISABLE VValue FromJSON(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format, FFromJsonCallback Callback) const
 	{
-		return GetType(Context)->FromJSON(Context, JsonValue, Format, Callback);
+		return Type->FromJSON(Context, JsonValue, Format, Callback);
 	}
 
-	bool IsSubtype(const Verse::VType& InType) const
+	bool IsSubtype(const Verse::VType& InType)
 	{
-		return InType.GetCppClassInfo()->IsA(GetType(FAllocationContextPromise{})->GetCppClassInfo());
+		return InType.GetCppClassInfo()->IsA(Type->GetCppClassInfo());
 	}
 
 protected:
@@ -237,17 +222,12 @@ protected:
 			return false;
 		}
 		FAllocationContext Context = FAllocationContextPromise{};
-		// Even with UE storage, a later GetType must be able to resolve the class.
 		VType* ResolvedType = GetType(Context, InType, /*bRequireImport*/ false);
 		if (!ResolvedType)
 		{
 			return false;
 		}
-#if WITH_VERSE_VM_LAYOUT
 		Type.SetTransactionallyIfClosed(Context, ResolvedType);
-#else
-		Type = InType;
-#endif
 		return true;
 	}
 
@@ -307,13 +287,8 @@ private:
 		}
 	}
 
-#if WITH_VERSE_VM_LAYOUT
 	// This class is used via FVRestValueProperty, so must be a thin wrapper around this pointer.
 	TWriteBarrier<VType> Type;
-#else
-	// This class is used via FObjectProperty, so must be a thin wrapper around this pointer.
-	TObjectPtr<UStruct> Type;
-#endif
 };
 #endif
 
