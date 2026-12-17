@@ -30,5 +30,11 @@ namespace Gauntlet
 
 		/// <summary>On-demand: query the device's current Megazord fleet-health status. Returns null if unavailable.</summary>
 		IOSDeviceHealthInfo QueryDeviceHealth(string UUID);
+
+		/// <summary>Called once the device is connected, at the start of a test run. Enable Megazord internet sharing for this device.</summary>
+		void EnableNetworkSharing(string UUID);
+
+		/// <summary>Called during Dispose(), at the end of a test run. Disable Megazord internet sharing for this device.</summary>
+		void DisableNetworkSharing(string UUID);
 	}
 }

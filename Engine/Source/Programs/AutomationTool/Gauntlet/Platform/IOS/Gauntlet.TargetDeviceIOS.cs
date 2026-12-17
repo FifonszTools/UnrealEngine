@@ -328,6 +328,23 @@ namespace Gauntlet
 			}
 
 			LocalCachePath = InCachePath ?? Path.Combine(Globals.TempDir, "IOSDevice_" + UUID);
+
+			// Unconditional (not just on a fresh Connect()'s success path): InitializeDevices() rehydrates
+			// bConnected from a live devicectl scan, so a device already connected on this host - including
+			// one left connected by a prior Gauntlet process on this host, since Disconnect() is a no-op -
+			// makes both constructor branches above skip or short-circuit Connect() entirely, and this would
+			// never fire if it only lived there.
+			//
+			// Guarded by the same AssignedDevice check as Dispose()'s disable call, under the same lock, so a
+			// delayed/slow enable here can't complete after a concurrent Dispose() of a superseded instance for
+			// this UUID has already disabled sharing.
+			lock (DeviceStateLock)
+			{
+				if (ConnectedDevices.TryGetValue(UUID, out ConnectedDevice Device) && Device.AssignedDevice == this)
+				{
+					DeviceFarmProvider?.EnableNetworkSharing(UUID);
+				}
+			}
 		}
 
 		#region IDisposable Support
@@ -367,6 +384,10 @@ namespace Gauntlet
 
 						if (Device.AssignedDevice == this)
 						{
+							// Same reasoning as above: only disable sharing if this instance is still the
+							// one assigned to the device, so a superseded instance's Dispose() (e.g. run late
+							// by the finalizer) can't pull sharing out from under a newer live claim.
+							DeviceFarmProvider?.DisableNetworkSharing(UUID);
 							Device.bConnected = false;
 							Device.AssignedDevice = null;
 						}
@@ -610,6 +631,17 @@ namespace Gauntlet
 				}
 
 				LogBatteryDiagnostics("connect-succeeded");
+
+				// Same ownership guard as the constructor's enable call: a reconnect racing a concurrent
+				// Dispose() of a superseded instance for this UUID shouldn't re-enable sharing after that
+				// Dispose() has already disabled it.
+				lock (DeviceStateLock)
+				{
+					if (ConnectedDevices.TryGetValue(UUID, out ConnectedDevice Device) && Device.AssignedDevice == this)
+					{
+						DeviceFarmProvider?.EnableNetworkSharing(UUID);
+					}
+				}
 			}
 
 			return true;

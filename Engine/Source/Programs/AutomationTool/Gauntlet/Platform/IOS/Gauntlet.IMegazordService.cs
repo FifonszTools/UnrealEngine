@@ -107,5 +107,17 @@ namespace Gauntlet
 		/// </summary>
 		/// <param name="Serial">iOS device UDID</param>
 		Task<IOSDeviceHealthInfo?> GetDeviceHealthAsync(string Serial);
+
+		/// <summary>
+		/// Enable internet sharing to an iOS device via Megazord. Call at the start of a test run.
+		/// </summary>
+		/// <param name="Serial">iOS device UDID</param>
+		Task EnableNetworkSharingAsync(string Serial);
+
+		/// <summary>
+		/// Disable internet sharing to an iOS device via Megazord. Call at the end of a test run.
+		/// </summary>
+		/// <param name="Serial">iOS device UDID</param>
+		Task DisableNetworkSharingAsync(string Serial);
 	}
 }

@@ -3,6 +3,7 @@
 
 using AutomationTool;
 using EpicGames.Core;
+using Gauntlet.Utils;
 using Microsoft.Build.Framework;
 using System;
 using System.Collections.Generic;
@@ -153,6 +154,19 @@ namespace Gauntlet
 
 		private AutoResetEvent ScreenshotTrigger = null;
 
+		private static readonly IAndroidDeviceFarmProvider DeviceFarmProvider =
+			InterfaceHelpers.FindImplementations<IAndroidDeviceFarmProvider>(true)?.FirstOrDefault();
+
+		// Tracks which live instance most recently enabled network sharing for a given device identifier, so
+		// Dispose() only disables it if this instance is still the current owner - otherwise a superseded
+		// instance's Dispose() (e.g. run late by the finalizer) could pull sharing out from under a newer claim.
+		// Holds a WeakReference, not the instance itself: a device DevicePool rejects after construction (e.g.
+		// failed validation) is never disposed by its caller, so a strong reference here would keep it alive
+		// forever and permanently block its finalizer's fallback Dispose(false) - including its unrelated
+		// AdbCredentialCache.RemoveInstance() call - from ever running for the rest of the process.
+		private static readonly object NetworkSharingOwnerLock = new object();
+		private static readonly Dictionary<string, WeakReference<TargetDeviceAndroid>> NetworkSharingOwner = new Dictionary<string, WeakReference<TargetDeviceAndroid>>();
+
 		public TargetDeviceAndroid(string InDeviceName = "", AndroidDeviceData DeviceData = null, string InCachePath = null)
 		{
 			AutoParam.ApplyParamsAndDefaults(this, Globals.Params.AllArguments);
@@ -252,6 +266,20 @@ namespace Gauntlet
 
 			// Temp path used when pulling artifact
 			LocalCachePath = InCachePath ?? Path.Combine(Globals.TempDir, "AndroidDevice_" + Name);
+
+			// Enable runs inside the same lock as Dispose()'s disable call (see NetworkSharingOwner below),
+			// not just the ownership registration: otherwise a slow enable here could still complete after a
+			// concurrent Dispose() of a superseded instance for this device identifier has already disabled it.
+			lock (NetworkSharingOwnerLock)
+			{
+				// trackResurrection: true - a "short" weak reference is cleared as soon as the object becomes
+				// finalization-eligible, i.e. before its finalizer actually runs, which would make the
+				// TryGetTarget lookup below always fail from within Dispose(false) called by ~TargetDeviceAndroid().
+				// A "long" (resurrection-tracking) reference stays valid through finalization, which is exactly
+				// the case this exists to handle.
+				NetworkSharingOwner[DeviceName] = new WeakReference<TargetDeviceAndroid>(this, trackResurrection: true);
+				DeviceFarmProvider?.EnableNetworkSharing(DeviceName);
+			}
 		}
 
 		~TargetDeviceAndroid()
@@ -268,6 +296,29 @@ namespace Gauntlet
 			{
 				try
 				{
+					try
+					{
+						// The disable call runs inside the lock, not just the ownership check: otherwise a slow
+						// or finalizer-delayed disable from this instance could still complete after a newer
+						// instance has already registered itself and re-enabled sharing, turning it back off
+						// underneath that newer instance. Holding the lock here blocks a concurrent constructor
+						// from registering/enabling until this disable has fully finished. Isolated in its own
+						// try/catch so a farm-provider failure here can never skip the device cleanup below.
+						lock (NetworkSharingOwnerLock)
+						{
+							if (NetworkSharingOwner.TryGetValue(DeviceName, out WeakReference<TargetDeviceAndroid> OwnerRef)
+								&& OwnerRef.TryGetTarget(out TargetDeviceAndroid Owner) && Owner == this)
+							{
+								NetworkSharingOwner.Remove(DeviceName);
+								DeviceFarmProvider?.DisableNetworkSharing(DeviceName);
+							}
+						}
+					}
+					catch (Exception Ex)
+					{
+						Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to disable network sharing for {0}: {1}", DeviceName, Ex.Message);
+					}
+
 					if (!string.IsNullOrEmpty(NoPlayProtectSetting))
 					{
 						Log.Verbose("Restoring play protect for this session...");
