@@ -32,7 +32,22 @@ void UMaterialExpressionViewProperty::Build(FMaterialEmitter& Em)
 	for (int32 OutputIndex = 0; OutputIndex < 2; ++OutputIndex)
 	{
 		const bool bInvProperty = OutputIndex == 1;
-		Em.Output(OutputIndex, Em.ViewProperty(Property, bInvProperty));
+		if (Property == MEVP_BufferSize)
+		{
+			// Materials that handled a buffer larger than the view read the view size as the buffer size, so they stay
+			// compatible with scene texture lookups.
+			Em.Output(OutputIndex, Em.ViewProperty(MEVP_ViewSize, bInvProperty));
+		}
+		else if (Property == MEVP_ViewportOffset)
+		{
+			// Scene texture lookups start at the view rect, so the offset the material sees is zero. The inverse has no
+			// meaning and is zero too.
+			Em.Output(OutputIndex, Em.ConstantFloat2({ 0.0f, 0.0f }));
+		}
+		else
+		{
+			Em.Output(OutputIndex, Em.ViewProperty(Property, bInvProperty));
+		}
 	}
 }
 
@@ -103,7 +118,13 @@ UMaterialExpressionEyeAdaptationInverse::UMaterialExpressionEyeAdaptationInverse
 void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
 {
 	check(ExternalCodeIdentifiers.Num() == 1);
-	MIR::FValueRef LightValue = Em.CastToFloat(Em.InputDefaultFloat(&LightValueInput, 1.0f), 3);
+	// The light value keeps its type: its number of components, so a four component light value is scaled as a whole, and
+	// its precision, so a large world coordinate value stays one.
+	MIR::FValueRef LightValue = Em.CheckIsScalarOrVector(Em.InputDefaultFloat3(&LightValueInput, { 1.0f, 1.0f, 1.0f }));
+	if (LightValue && !LightValue->Type.IsDouble())
+	{
+		LightValue = Em.CastToFloatKind(LightValue);
+	}
 	MIR::FValueRef AlphaValue = Em.CastToFloat(Em.InputDefaultFloat(&AlphaInput, 1.0f), 1);
 	MIR::FValueRef MultiplierValue = EmitExternalCode(Em, 0, { AlphaValue });
 	Em.Output(0, Em.Multiply(LightValue, MultiplierValue));

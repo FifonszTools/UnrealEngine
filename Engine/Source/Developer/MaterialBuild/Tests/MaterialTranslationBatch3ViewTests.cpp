@@ -7,7 +7,9 @@
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION && WITH_EDITOR
 
 #include "MaterialTranslationTestHelpers.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant4Vector.h"
 #include "Materials/MaterialExpressionDeltaTime.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
@@ -16,6 +18,7 @@
 #include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
 #include "TestHarness.h"
 
 namespace UE::MaterialBuild::Tests::Translation
@@ -31,6 +34,31 @@ namespace
 		INFO(Translation.AllErrors());
 		REQUIRE(Translation.bSucceeded);
 		return Translation.GetPixelInput(TEXT("Roughness"));
+	}
+
+	// One component of an output of the expression, read through a mask on the roughness.
+	FString B3VComponent(UMaterial& Material, UMaterialExpression* Expression, int32 OutputIndex, int32 Component)
+	{
+		UMaterialExpressionComponentMask* Mask = AddExpression<UMaterialExpressionComponentMask>(Material);
+		Mask->R = Component == 0;
+		Mask->G = Component == 1;
+		Mask->B = Component == 2;
+		Mask->A = Component == 3;
+		Mask->Input.Connect(OutputIndex, Expression);
+		return B3VRoughness(Material, Mask);
+	}
+
+	// The line of the translated source that declares a local, without its indentation.
+	FString B3VDeclaration(const FString& Source, const FString& Local)
+	{
+		const int32 Declaration = Source.Find(FString::Printf(TEXT(" %s = "), *Local));
+		if (Declaration == INDEX_NONE)
+		{
+			return FString();
+		}
+		const int32 LineStart = Source.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromEnd, Declaration) + 1;
+		const int32 LineEnd = Source.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Declaration);
+		return Source.Mid(LineStart, LineEnd - LineStart).TrimStartAndEnd();
 	}
 
 	FString B3VCaption(UMaterialExpression* Expression)
@@ -119,11 +147,37 @@ TEST_CASE("MaterialBuild::Batch3ViewExpressions::The view values the expressions
 		View->Property = MEVP_ViewSize;
 		CHECK(B3VRoughness(*Material, View, 1) == TEXT("View.ViewSizeAndInvSize.zw.x"));
 	}
+
+	// The buffer size reads the view size, the size scene texture lookups use, in both components of both outputs.
+	for (int32 OutputIndex = 0; OutputIndex < 2; ++OutputIndex)
 	{
-		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
-		UMaterialExpressionViewProperty* View = AddExpression<UMaterialExpressionViewProperty>(*Material);
-		View->Property = MEVP_ViewportOffset;
-		CHECK(B3VRoughness(*Material, View) == TEXT("View.ViewRectMin.xy.x"));
+		for (int32 Component = 0; Component < 2; ++Component)
+		{
+			INFO("Output " << OutputIndex << ", component " << Component);
+			const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+			UMaterialExpressionViewProperty* View = AddExpression<UMaterialExpressionViewProperty>(*Material);
+			View->Property = MEVP_BufferSize;
+			const FString Size = B3VComponent(*Material, View, OutputIndex, Component);
+			CHECK(Size.StartsWith(OutputIndex == 0 ? TEXT("View.ViewSizeAndInvSize.xy") : TEXT("View.ViewSizeAndInvSize.zw")));
+			CHECK(Size.EndsWith(Component == 0 ? TEXT(".x") : TEXT(".y")));
+		}
+	}
+
+	// The viewport offset is zero in both components of both outputs, and reads nothing from the view.
+	for (int32 OutputIndex = 0; OutputIndex < 2; ++OutputIndex)
+	{
+		for (int32 Component = 0; Component < 2; ++Component)
+		{
+			INFO("Output " << OutputIndex << ", component " << Component);
+			const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+			UMaterialExpressionViewProperty* View = AddExpression<UMaterialExpressionViewProperty>(*Material);
+			View->Property = MEVP_ViewportOffset;
+			const FString Offset = B3VComponent(*Material, View, OutputIndex, Component);
+			INFO(Offset);
+			CHECK_FALSE(Offset.Contains(TEXT("View.")));
+			CHECK((!Offset.IsEmpty() && FChar::IsDigit(Offset[0])));
+			CHECK(FCString::Atof(*Offset) == 0.0f);
+		}
 	}
 
 	// The view size is the size, and the scene texel size is its inverse.
@@ -155,6 +209,97 @@ TEST_CASE("MaterialBuild::Batch3ViewExpressions::The eye adaptation inverse pass
 		Inverse->AlphaInput.Connect(0, Alpha);
 		const FString Connected = B3VRoughness(*Material, Inverse);
 		CHECK(Connected.Contains(TEXT("EyeAdaptationInverseLookup(0.2500000")));
+	}
+}
+
+// The inverse scales the light value with the type it has, so a four component light value keeps its fourth component.
+TEST_CASE("MaterialBuild::Batch3ViewExpressions::The eye adaptation inverse keeps the type of the light value", "[MaterialBuild][Batch3ViewExpressions]")
+{
+	const auto ComponentOf = [](UMaterial& Material, UMaterialExpression* Input, bool bAlpha)
+	{
+		UMaterialExpressionComponentMask* Mask = AddExpression<UMaterialExpressionComponentMask>(Material);
+		Mask->B = !bAlpha;
+		Mask->A = bAlpha;
+		Mask->Input.Connect(0, Input);
+		return Mask;
+	};
+
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+		UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(*Material);
+		UMaterialExpressionConstant4Vector* LightValue = AddExpression<UMaterialExpressionConstant4Vector>(*Material);
+		LightValue->Constant = FLinearColor(0.25f, 0.5f, 0.75f, 2.0f);
+		Inverse->LightValueInput.Connect(0, LightValue);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, ComponentOf(*Material, Inverse, true));
+		const FTranslation Translation = Translate(*Material);
+		INFO(Translation.AllErrors());
+		CHECK(Translation.bSucceeded);
+		if (Translation.bSucceeded)
+		{
+			// The roughness reads the fourth component of a local, which the whole light value times the lookup defines.
+			const FString Roughness = Translation.GetPixelInput(TEXT("Roughness"));
+			INFO(Roughness);
+			REQUIRE(Roughness.EndsWith(TEXT(".w")));
+			const FString Product = B3VDeclaration(Translation.MaterialSource, Roughness.LeftChop(2));
+			INFO(Product);
+			CHECK(Product.StartsWith(TEXT("float4 ")));
+			CHECK(Product.Contains(TEXT("2.0000000f) * ")));
+
+			// The factor is a local the lookup defines.
+			const int32 FactorStart = Product.Find(TEXT(") * ")) + 4;
+			const int32 FactorEnd = Product.Find(TEXT(")"), ESearchCase::CaseSensitive, ESearchDir::FromStart, FactorStart);
+			const FString Factor = B3VDeclaration(Translation.MaterialSource, Product.Mid(FactorStart, FactorEnd - FactorStart));
+			INFO(Factor);
+			CHECK(Factor.Contains(TEXT("EyeAdaptationInverseLookup(1.0000000")));
+		}
+	}
+
+	// A scalar light value stays a scalar, so the roughness reads the product itself, not a component of a vector.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+		UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(*Material);
+		UMaterialExpressionConstant* LightValue = AddExpression<UMaterialExpressionConstant>(*Material);
+		LightValue->R = 0.5f;
+		Inverse->LightValueInput.Connect(0, LightValue);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, Inverse);
+		const FTranslation ScalarTranslation = Translate(*Material);
+		INFO(ScalarTranslation.AllErrors());
+		REQUIRE(ScalarTranslation.bSucceeded);
+
+		// The roughness reads a local; the line that declares it names the type of the product.
+		const FString Line = B3VDeclaration(ScalarTranslation.MaterialSource, ScalarTranslation.GetPixelInput(TEXT("Roughness")));
+		INFO(Line);
+		CHECK(Line.Contains(TEXT("EyeAdaptationInverseLookup(1.0000000")));
+		CHECK(Line.StartsWith(TEXT("MaterialFloat ")));
+	}
+
+	// A large world coordinate light value is scaled in large world coordinates, not demoted to float first.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+		UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(*Material);
+		Inverse->LightValueInput.Connect(0, AddExpression<UMaterialExpressionWorldPosition>(*Material));
+		UMaterialExpressionComponentMask* Mask = AddExpression<UMaterialExpressionComponentMask>(*Material);
+		Mask->R = true;
+		Mask->Input.Connect(0, Inverse);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, Mask);
+		const FTranslation Translation = Translate(*Material);
+		INFO(Translation.AllErrors());
+		REQUIRE(Translation.bSucceeded);
+		INFO(Translation.MaterialSource);
+		CHECK(Translation.MaterialSource.Contains(TEXT("WSMultiply(")));
+	}
+
+	// Unconnected, the light value is a three component one: its third component is there and a fourth is not.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+		UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(*Material);
+		CHECK(B3VRoughness(*Material, ComponentOf(*Material, Inverse, false)).Contains(TEXT("EyeAdaptationInverseLookup(1.0000000")));
+	}
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+		UMaterialExpressionEyeAdaptationInverse* Inverse = AddExpression<UMaterialExpressionEyeAdaptationInverse>(*Material);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, ComponentOf(*Material, Inverse, true));
+		CHECK_FALSE(Translate(*Material).bSucceeded);
 	}
 }
 
