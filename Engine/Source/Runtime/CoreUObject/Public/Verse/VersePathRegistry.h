@@ -55,6 +55,7 @@ struct FVersePathRegistrySerializationVersion
 		StrippableData, // Allows data to be stripped during serialization (e.g. editor vs client/server)
 		AddPreserve, 	// Prevents leaf paths from being stripped during serialization
 		EpicInternalCapableRoots, // Keeps the epic_internal capable roots a builder declares
+		VerseCodegenAssetRegistryTag, // Payloads are saved with the InternalCodegenAssetRegistryTagName tag that hides them from the Content Browser
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
