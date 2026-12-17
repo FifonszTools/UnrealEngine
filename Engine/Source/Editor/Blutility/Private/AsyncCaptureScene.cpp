@@ -20,6 +20,7 @@
 #include "IAutomationControllerManager.h"
 #include "IAutomationControllerModule.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "Math/Rotator.h"
 #include "Math/UnrealMathSSE.h"
 #include "Math/Vector.h"
@@ -136,7 +137,7 @@ void UAsyncCaptureScene::FinishLoadingBeforeScreenshot()
 	// Finish compiling the shaders if the platform doesn't require cooked data.
 	if (!FPlatformProperties::RequiresCookedData())
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(CurrentWorld);
+		UE::Materials::SubmitRemainingShaderJobsForWorld(CurrentWorld);
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		IAutomationControllerModule& AutomationController = IAutomationControllerModule::Get();
 		AutomationController.GetAutomationController()->ResetAutomationTestTimeout(TEXT("shader compilation"));

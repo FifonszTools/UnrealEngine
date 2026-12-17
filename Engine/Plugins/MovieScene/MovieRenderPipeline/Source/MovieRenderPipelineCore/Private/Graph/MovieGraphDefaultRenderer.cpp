@@ -32,6 +32,7 @@
 #include "EngineUtils.h"
 #include "LandscapeSubsystem.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "MeshCardRepresentation.h"
 #include "RendererInterface.h"
 #include "ShaderCompiler.h"
@@ -610,7 +611,7 @@ void UMovieGraphDefaultRenderer::FlushAsyncEngineSystems(const TObjectPtr<UMovie
 	// This way we will never render with the default material.
 	if (GameOverrides->bFlushShaderCompiler)
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(GetOwningGraph()->GetWorld());
+		UE::Materials::SubmitRemainingShaderJobsForWorld(GetOwningGraph()->GetWorld());
 	}
 
 	if (!IsStillProducingFrames())

@@ -126,7 +126,7 @@ static void PerformSceneWarmup(UWorld* InCaptureWorld, const TArray<UActorCompon
 	// Wait for pending load requests.
 	FlushAsyncLoading();
 
-	// Inspired from UMaterialInterface::SubmitRemainingJobsForWorld() 
+	// Inspired from UE::Materials::SubmitRemainingShaderJobsForWorld() 
 	// Modified to handle MaterialInstance parent materials
 	{
 		TSet<UMaterialInterface*> MaterialsToCache;

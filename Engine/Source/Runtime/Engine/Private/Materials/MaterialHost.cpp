@@ -4,7 +4,6 @@
 #include "Materials/IMaterialHost.h"
 
 #include "ComponentRecreateRenderStateContext.h"
-#include "Components/ComponentInterfaces.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
@@ -39,7 +38,6 @@
 #include "Materials/MaterialUpdateContext.h"
 #include "MaterialShader.h"
 #include "MaterialShared.h"
-#include "ObjectCacheContext.h"
 #include "PipelineStateCache.h"
 #include "PSOPrecache.h"
 #include "PSOPrecacheMaterial.h"
@@ -417,56 +415,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy* Proxy) override
 	{
 		FStaticLightingSystemInterface::OnMaterialInvalidated.Broadcast(Proxy);
-	}
-
-	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) override
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInterface::SubmitRemainingJobsForWorld);
-
-		TSet<UMaterialInterface*> MaterialsToCache;
-		FObjectCacheContextScope ObjectCacheScope;
-
-		for (IPrimitiveComponent* PrimitiveComponentInterface : ObjectCacheScope.GetContext().GetPrimitiveComponents())
-		{
-			if (World && PrimitiveComponentInterface->GetWorld() != World)
-			{
-				continue;
-			}
-
-			if (PrimitiveComponentInterface->IsRenderStateCreated())
-			{
-				TObjectCacheIterator<UMaterialInterface> UsedMaterials = ObjectCacheScope.GetContext().GetUsedMaterials(PrimitiveComponentInterface);
-				for (UMaterialInterface* MaterialInterface : UsedMaterials)
-				{
-					if (MaterialInterface && !MaterialInterface->IsComplete())
-					{
-						MaterialsToCache.Add(MaterialInterface);
-					}
-				}
-			}
-		}
-
-		// Add UI and PP Materials.
-		for (TObjectIterator<UMaterialInterface> It(/*AdditionalExclusionFlags = */RF_ClassDefaultObject, /*InInternalExclusionFlags = */EInternalObjectFlags::Garbage); It; ++It)
-		{
-			UMaterial* Material = It->GetMaterial();
-			if (Material &&
-				(Material->IsUIMaterial() || Material->IsPostProcessMaterial()) &&
-				!Material->IsComplete())
-			{
-				MaterialsToCache.Add(*It);
-			}
-		}
-
-		if (MaterialsToCache.Num())
-		{
-			FMaterialUpdateContext UpdateContext(FMaterialUpdateContext::EOptions::SyncWithRenderingThread);
-			for (UMaterialInterface* Material : MaterialsToCache)
-			{
-				UpdateContext.AddMaterialInterface(Material);
-				Material->CacheShaders(CompileMode);
-			}
-		}
 	}
 
 	virtual bool IsInProcessGameSessionActive() override

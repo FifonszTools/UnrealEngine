@@ -34,6 +34,7 @@
 #include "HAL/PlatformFileManager.h"
 #include "LegacyScreenPercentageDriver.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
@@ -1284,7 +1285,7 @@ namespace
 			RenderComponent(PreviewScene, CascadeComp, CascadeRT, FocusOrigin, FramingRadius, World->GetTimeSeconds(), DeltaSeconds, FString());
 			RenderComponent(PreviewScene, NiagaraComp, NiagaraRT, FocusOrigin, FramingRadius, World->GetTimeSeconds(), DeltaSeconds, FString());
 
-			UMaterialInterface::SubmitRemainingJobsForWorld(World);
+			UE::Materials::SubmitRemainingShaderJobsForWorld(World);
 			FAssetCompilingManager::Get().FinishAllCompilation();
 			FlushRenderingCommands();
 		}

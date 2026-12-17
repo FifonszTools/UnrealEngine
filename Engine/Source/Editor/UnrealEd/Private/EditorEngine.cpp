@@ -121,6 +121,7 @@
 #include "Misc/AutomationTest.h"
 #include "ActorFolder.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "UncontrolledChangelistsModule.h"
 #include "SceneView.h"
 #include "StaticBoundShaderState.h"
@@ -4111,7 +4112,7 @@ void UEditorEngine::BuildReflectionCaptures(UWorld* World)
 	// Wait for shader compiling to finish so we don't capture the default material
 	if (GShaderCompilingManager != nullptr)
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(World);
+		UE::Materials::SubmitRemainingShaderJobsForWorld(World);
 		FAssetCompilingManager::Get().FinishAllCompilation();
 	}
 

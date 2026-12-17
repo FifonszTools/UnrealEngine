@@ -19,6 +19,7 @@
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraRendererProperties.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "Math/BoxSphereBounds.h"
 #include "Math/Color.h"
 #include "Math/Float16Color.h"
@@ -338,7 +339,7 @@ namespace UE::Niagara::BakerFunctionLibrary
 		}
 
 		// Matches the bake path: an unfinished material or mesh compile renders as a placeholder and the frames silently lie.
-		UMaterialInterface::SubmitRemainingJobsForWorld(BakerRenderer.GetWorld());
+		UE::Materials::SubmitRemainingShaderJobsForWorld(BakerRenderer.GetWorld());
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		WaitForRenderAssetResidency(System, *PreviewComponent, OutSequence);
 

@@ -13,6 +13,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "Misc/ScopedSlowTask.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
@@ -442,7 +443,7 @@ namespace RuntimeVirtualTexture
 
 					// Make sure all assets are finished compiling. Recreate render state after shader compilation complete
 					{
-						UMaterialInterface::SubmitRemainingJobsForWorld(InParams.World);
+						UE::Materials::SubmitRemainingShaderJobsForWorld(InParams.World);
 						FAssetCompilingManager::Get().FinishAllCompilation();
 						FAssetCompilingManager::Get().ProcessAsyncTasks();
 						FGlobalComponentRecreateRenderStateContext Context;

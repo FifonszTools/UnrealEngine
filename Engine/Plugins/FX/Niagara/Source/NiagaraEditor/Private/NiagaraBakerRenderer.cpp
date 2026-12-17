@@ -25,6 +25,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -414,7 +415,7 @@ FNiagaraBakerFeedbackContext FNiagaraBakerRenderer::RenderBaker()
 	}
 
 	// Ensure materials / static meshes are ready for rendering with to avoid incorrect baking results
-	UMaterialInterface::SubmitRemainingJobsForWorld(GetWorld());
+	UE::Materials::SubmitRemainingShaderJobsForWorld(GetWorld());
 	FAssetCompilingManager::Get().FinishAllCompilation();
 
 	// Render frames

@@ -54,6 +54,7 @@
 #include "ImageWrapperHelper.h"
 #include "Misc/FileHelper.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "AssetCompilingManager.h"
 #include "DynamicResolutionState.h"
 
@@ -732,7 +733,7 @@ void UAutomationBlueprintFunctionLibrary::FinishLoadingBeforeScreenshot()
 	// Finish compiling the shaders if the platform doesn't require cooked data.
 	if (!FPlatformProperties::RequiresCookedData())
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(CurrentWorld);
+		UE::Materials::SubmitRemainingShaderJobsForWorld(CurrentWorld);
 		FAssetCompilingManager::Get().FinishAllCompilation();
 		IAutomationControllerModule* AutomationControllerModule = FModuleManager::GetModulePtr<IAutomationControllerModule>("AutomationController");
 		if (AutomationControllerModule != nullptr)

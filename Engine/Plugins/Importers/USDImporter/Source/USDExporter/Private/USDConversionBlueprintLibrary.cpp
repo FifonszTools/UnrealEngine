@@ -33,6 +33,7 @@
 #include "InstancedFoliageActor.h"
 #include "ISequencer.h"
 #include "LevelEditorSequencerIntegration.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "UObject/ObjectMacros.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(USDConversionBlueprintLibrary)
@@ -51,7 +52,7 @@ namespace UE::UsdConversionBlueprintLibrary::Private
 
 			if (!FPlatformProperties::RequiresCookedData())
 			{
-				UMaterialInterface::SubmitRemainingJobsForWorld(World);
+				UE::Materials::SubmitRemainingShaderJobsForWorld(World);
 				FAssetCompilingManager::Get().FinishAllCompilation();
 			}
 		}

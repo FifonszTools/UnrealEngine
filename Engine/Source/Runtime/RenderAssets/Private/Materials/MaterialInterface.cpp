@@ -955,13 +955,6 @@ void UMaterialInterface::RecacheAllMaterialUniformExpressions(bool bRecreateUnif
 	}
 }
 
-void UMaterialInterface::SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode)
-{
-#if WITH_EDITOR
-	UE::Materials::GetMaterialHost().SubmitRemainingJobsForWorld(World, CompileMode);
-#endif
-}
-
 bool UMaterialInterface::IsReadyForFinishDestroy()
 {
 	bool bIsReady = Super::IsReadyForFinishDestroy();

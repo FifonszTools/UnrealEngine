@@ -86,7 +86,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 
 #if WITH_EDITOR
 	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy*) override {}
-	virtual void SubmitRemainingJobsForWorld(UWorld*, EMaterialShaderPrecompileMode) override {}
 	virtual bool IsInProcessGameSessionActive() override { return false; }
 #endif
 } GDefaultMaterialHost;

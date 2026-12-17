@@ -23,6 +23,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Engine/GameEngine.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AutomationUtilsBlueprintLibrary)
 
@@ -358,7 +359,7 @@ void UAutomationUtilsBlueprintLibrary::TakeGameplayAutomationScreenshot(const FS
 	//Finish Loading Before Screenshot
 	if (!FPlatformProperties::RequiresCookedData())
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(CurrentWorld);
+		UE::Materials::SubmitRemainingShaderJobsForWorld(CurrentWorld);
 		//Finish Compiling all shaders and other async assets
 		FAssetCompilingManager::Get().FinishAllCompilation();
 	}

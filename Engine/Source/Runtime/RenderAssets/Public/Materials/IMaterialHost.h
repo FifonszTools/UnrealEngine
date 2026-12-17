@@ -34,9 +34,7 @@ class UMaterialInstance;
 class UMaterialInterface;
 class UObject;
 class UTexture;
-class UWorld;
 
-enum class EMaterialShaderPrecompileMode;
 namespace EMaterialQualityLevel { enum Type : uint8; }
 
 namespace UE::MaterialInstance
@@ -120,7 +118,6 @@ public:
 	// 6. Editor Runtime Notifications & Misc
 	/** The render proxy's material changed, so anything baked from it is stale. */
 	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy* Proxy) = 0;
-	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) = 0;
 	/** True while a game session runs in this process next to the editor. */
 	virtual bool IsInProcessGameSessionActive() = 0;
 #endif

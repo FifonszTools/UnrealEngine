@@ -19,6 +19,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderJobs.h"
 #include "MaterialShared.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
@@ -444,7 +445,7 @@ static void SettlePreviewSceneForCapture(FOrbitCaptureState& State)
 	UWorld* W = State.World.Get();
 	if (W)
 	{
-		UMaterialInterface::SubmitRemainingJobsForWorld(W);
+		UE::Materials::SubmitRemainingShaderJobsForWorld(W);
 		W->Tick(LEVELTICK_All, 1.f / 30.f);
 		W->SendAllEndOfFrameUpdates();
 	}
