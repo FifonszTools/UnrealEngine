@@ -1409,13 +1409,23 @@ void ModuleBodyDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetD
 
 TArray<TQueryHandle<FDefinition>> GetDeclarationsWithBodies(IQueryContext& Context, const TQueryHandle<FSnippetDeclarations>& Declarations)
 {
-	TArray<TQueryHandle<FDefinition>> Result;
-	for (const TQueryHandle<FDefinition>& Declaration : Declarations.Get()->Declarations)
+	const TArray<TQueryHandle<FDefinition>>& Members = Declarations.Get()->Declarations;
+
+	// The body of each module, null for a declaration that is none
+	TArray<TQueryHandle<FSnippetDeclarations>> Bodies;
+	Bodies.Reserve(Members.Num());
+	for (const TQueryHandle<FDefinition>& Declaration : Members)
 	{
-		Result.Add(Declaration);
-		if (Declaration.Get()->Kind == EDeclarationKind::Module)
+		Bodies.Add(Declaration.Get()->Kind == EDeclarationKind::Module ? Context.ExecuteAndDemand(ModuleBodyDeclarationsQuery, Declaration) : TQueryHandle<FSnippetDeclarations>());
+	}
+
+	TArray<TQueryHandle<FDefinition>> Result;
+	for (int32 Index = 0; Index < Members.Num(); ++Index)
+	{
+		Result.Add(Members[Index]);
+		if (!Bodies[Index].Identity.IsZero())
 		{
-			Result.Append(GetDeclarationsWithBodies(Context, Context.Execute(ModuleBodyDeclarationsQuery, Declaration)));
+			Result.Append(GetDeclarationsWithBodies(Context, Bodies[Index]));
 		}
 	}
 	return Result;
@@ -1718,14 +1728,20 @@ void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> Ou
 		}
 	}
 
-	FModuleMembers Result;
+	// The declarations of each part, in the order they are added
+	struct FPartDeclarations
+	{
+		const FModulePart* Part = nullptr;
+		TQueryHandle<FSnippetDeclarations> Declarations;
+	};
+	TArray<FPartDeclarations> PartDeclarations;
 	for (const FModulePart* PartPointer : OrderedParts)
 	{
 		const FModulePart& Part = *PartPointer;
 		if (!Part.Definition.Identity.IsZero())
 		{
 			// As AnalyzeMacroCall_Module of the legacy compiler: the members of the body are in the part of the definition
-			AddDeclarations(Context.Execute(ModuleBodyDeclarationsQuery, Part.Definition), Part.Package.Get()->UploadedAtFNVersion, Result.Members);
+			PartDeclarations.Add(FPartDeclarations{&Part, Context.ExecuteAndDemand(ModuleBodyDeclarationsQuery, Part.Definition)});
 			continue;
 		}
 		if (Part.Module.IsNullOrEmpty())
@@ -1737,8 +1753,14 @@ void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> Ou
 		for (const TQueryHandle<FDesugaredSnippet>& Snippet : Part.Module.Get()->Snippets)
 		{
 			const TQueryHandle<FScope> SnippetScope = Context.Execute(ScopeQuery, MakeSnippetScopeKey(Parts->Project, Part.Package, Parts->Path, Snippet));
-			AddDeclarations(Context.Execute(SnippetDeclarationsQuery, Snippet, TLazyQueryHandle<FScope>(SnippetScope)), Part.Package.Get()->UploadedAtFNVersion, Result.Members);
+			PartDeclarations.Add(FPartDeclarations{&Part, Context.ExecuteAndDemand(SnippetDeclarationsQuery, Snippet, TLazyQueryHandle<FScope>(SnippetScope))});
 		}
+	}
+
+	FModuleMembers Result;
+	for (const FPartDeclarations& Entry : PartDeclarations)
+	{
+		AddDeclarations(Entry.Declarations, Entry.Part->Package.Get()->UploadedAtFNVersion, Result.Members);
 	}
 
 	for (const uLang::CUTF8String& Submodule : Parts->Submodules)

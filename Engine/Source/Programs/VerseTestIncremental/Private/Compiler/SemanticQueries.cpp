@@ -72,16 +72,25 @@ static void SetSnippetVsts(IQueryContext& Context, const VerseLegacy::CSourcePro
 
 		Package._Package->_RootModule->VisitAll([&Context, &ParseSettings, &FilterSettings, &Diagnostics, bFilter](const VerseLegacy::CSourceModule& Module)
 		{
+			TArray<TQueryHandle<FParsedSnippet>> ParsedSnippets;
+			ParsedSnippets.Reserve(Module._SourceSnippets.Num());
 			for (const uLang::TSRef<VerseLegacy::ISourceSnippet>& SourceSnippet : Module._SourceSnippets)
 			{
 				const uLang::CUTF8String SnippetPath = SourceSnippet->GetPath();
-				TQueryHandle<FParsedSnippet> Parsed = Context.Execute(ParseSnippetQuery, Context.ReadFile(SnippetPath), SnippetPath, ParseSettings);
 				if (bFilter)
 				{
-					Parsed = Context.Execute(FilterSnippetQuery, Parsed, FilterSettings);
+					const TQueryHandle<FParsedSnippet> Parsed = Context.Execute(ParseSnippetQuery, Context.ReadFile(SnippetPath), SnippetPath, ParseSettings);
+					ParsedSnippets.Add(Context.ExecuteAndDemand(FilterSnippetQuery, Parsed, FilterSettings));
 				}
-
-				const FParsedSnippet* Snippet = Parsed.Get();
+				else
+				{
+					ParsedSnippets.Add(Context.ExecuteAndDemand(ParseSnippetQuery, Context.ReadFile(SnippetPath), SnippetPath, ParseSettings));
+				}
+			}
+			int32 SnippetIndex = 0;
+			for (const uLang::TSRef<VerseLegacy::ISourceSnippet>& SourceSnippet : Module._SourceSnippets)
+			{
+				const FParsedSnippet* Snippet = ParsedSnippets[SnippetIndex++].Get();
 				for (const FGlitchRecord& Glitch : Snippet->Glitches)
 				{
 					Diagnostics.AppendGlitch(MakeGlitch(Glitch));

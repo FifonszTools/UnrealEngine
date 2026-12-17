@@ -968,11 +968,19 @@ void ConstrainedDefinitionQuery(IQueryContext& Context, TOutputHandle<FConstrain
 static void AddInheritedMemberConstraints(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FModuleParts>& Module, FInheritedMemberConstraints& Result)
 {
 	const FModuleParts& Parts = *Module.Get();
-	for (const FModuleMember& Member : Context.Execute(ModuleMembersQuery, Module).Get()->Members)
+	const TArray<FModuleMember>& Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
+	TArray<TQueryHandle<FModuleParts>> Submodules;
+	Submodules.Reserve(Members.Num());
+	for (const FModuleMember& Member : Members)
 	{
-		if (Member.bSubmodule || Member.bModuleDefinition)
+		Submodules.Add(Member.bSubmodule || Member.bModuleDefinition ? Context.ExecuteAndDemand(ModulePartsQuery, Project, Parts.Root, GetSubmodulePath(Parts.Path, Member.Name)) : TQueryHandle<FModuleParts>());
+	}
+	for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+	{
+		const FModuleMember& Member = Members[MemberIndex];
+		if (!Submodules[MemberIndex].Identity.IsZero())
 		{
-			AddInheritedMemberConstraints(Context, Project, Context.Execute(ModulePartsQuery, Project, Parts.Root, GetSubmodulePath(Parts.Path, Member.Name)), Result);
+			AddInheritedMemberConstraints(Context, Project, Submodules[MemberIndex], Result);
 		}
 		if (Member.bNotHandled)
 		{
@@ -980,25 +988,42 @@ static void AddInheritedMemberConstraints(IQueryContext& Context, const TQueryHa
 			Result.bNotHandled = true;
 			continue;
 		}
-		for (const TQueryHandle<FDefinition>& Class : FindOwnModuleDefinitions(Context, Module, Member.Name))
+		const TArray<TQueryHandle<FDefinition>> Classes = FindOwnModuleDefinitions(Context, Module, Member.Name);
+		TArray<TQueryHandle<FConstrainedDefinition>> ClassLinks;
+		ClassLinks.Reserve(Classes.Num());
+		for (const TQueryHandle<FDefinition>& Class : Classes)
 		{
 			// A class, a struct, an interface, or the function of a parametric type
 			const FDefinition& ClassDeclaration = *Class.Get();
 			EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
-			if (IsModule(ClassDeclaration) || ClassDeclaration.Kind == EDeclarationKind::Module || GetClassMacroCall(Context, ClassDeclaration, ClassKind) == nullptr
-				|| IsConstructorFunctionBody(Context, ClassDeclaration))
+			const bool bClass = !IsModule(ClassDeclaration) && ClassDeclaration.Kind != EDeclarationKind::Module && GetClassMacroCall(Context, ClassDeclaration, ClassKind) != nullptr
+				&& !IsConstructorFunctionBody(Context, ClassDeclaration);
+			ClassLinks.Add(bClass ? Context.ExecuteAndDemand(ConstrainedDefinitionQuery, Project, Class) : TQueryHandle<FConstrainedDefinition>());
+		}
+		for (int32 ClassIndex = 0; ClassIndex < Classes.Num(); ++ClassIndex)
+		{
+			if (ClassLinks[ClassIndex].Identity.IsZero())
 			{
 				continue;
 			}
-			const FConstrainedDefinition& ClassLink = *Context.Execute(ConstrainedDefinitionQuery, Project, Class).Get();
+			const TQueryHandle<FDefinition>& Class = Classes[ClassIndex];
+			const FConstrainedDefinition& ClassLink = *ClassLinks[ClassIndex].Get();
 			const bool bClassNotHandled = ClassLink.Kind == EConstrainedDefinitionKind::NotHandled;
 			if (!bClassNotHandled && (ClassLink.Kind != EConstrainedDefinitionKind::Definition || !ClassLink.bMembersLinked))
 			{
 				continue;
 			}
-			for (const FTypeMember& ClassMember : Context.Execute(TypeMembersQuery, Class).Get()->Members)
+			const TArray<FTypeMember>& ClassMembers = Context.Execute(TypeMembersQuery, Class).Get()->Members;
+			TArray<TQueryHandle<FConstrainedDefinition>> MemberLinks;
+			MemberLinks.Reserve(ClassMembers.Num());
+			for (const FTypeMember& ClassMember : ClassMembers)
 			{
-				const FConstrainedDefinition* Link = bClassNotHandled || ClassMember.bNotHandled ? nullptr : Context.Execute(ConstrainedDefinitionQuery, Project, ClassMember.Definition).Get();
+				MemberLinks.Add(bClassNotHandled || ClassMember.bNotHandled ? TQueryHandle<FConstrainedDefinition>() : Context.ExecuteAndDemand(ConstrainedDefinitionQuery, Project, ClassMember.Definition));
+			}
+			for (int32 ClassMemberIndex = 0; ClassMemberIndex < ClassMembers.Num(); ++ClassMemberIndex)
+			{
+				const FTypeMember& ClassMember = ClassMembers[ClassMemberIndex];
+				const FConstrainedDefinition* Link = MemberLinks[ClassMemberIndex].Identity.IsZero() ? nullptr : MemberLinks[ClassMemberIndex].Get();
 				if (Link == nullptr || Link->Kind == EConstrainedDefinitionKind::NotHandled)
 				{
 					Result.NotHandledNames.AddUnique(ClassMember.Name);
@@ -1018,9 +1043,15 @@ void InheritedMemberConstraintsQuery(IQueryContext& Context, TOutputHandle<FInhe
 	const FCompatConstraintRootModules& RootModules = *Context.Execute(CompatConstraintRootModulesQuery, Project).Get();
 	if (RootModules.SourcePath.IsFilled())
 	{
+		TArray<TQueryHandle<FModuleParts>> Modules;
+		Modules.Reserve(RootModules.Roots.Num());
 		for (const FCompatConstraintRootModule& Root : RootModules.Roots)
 		{
-			AddInheritedMemberConstraints(Context, Project, Context.Execute(ModulePartsQuery, Project, Root.Root, Root.Path), Result);
+			Modules.Add(Context.ExecuteAndDemand(ModulePartsQuery, Project, Root.Root, Root.Path));
+		}
+		for (const TQueryHandle<FModuleParts>& Module : Modules)
+		{
+			AddInheritedMemberConstraints(Context, Project, Module, Result);
 		}
 	}
 	OutHandle.Finalize(MoveTemp(Result));
@@ -1085,9 +1116,16 @@ void ConstrainingDefinitionsQuery(IQueryContext& Context, TOutputHandle<FConstra
 
 		const FConstrainingDefinitions& EnclosingResult = *Context.Execute(ConstrainingDefinitionsQuery, Project, Enclosing).Get();
 		Result.bNotHandled = Result.bNotHandled || EnclosingResult.bNotHandled;
+		TArray<TQueryHandle<FConstrainedDefinition>> ScopeLinks;
+		ScopeLinks.Reserve(EnclosingResult.Definitions.Num());
 		for (const TQueryHandle<FDefinition>& Scope : EnclosingResult.Definitions)
 		{
-			if (!Context.Execute(ConstrainedDefinitionQuery, Project, Scope).Get()->bMembersLinked)
+			ScopeLinks.Add(Context.ExecuteAndDemand(ConstrainedDefinitionQuery, Project, Scope));
+		}
+		for (int32 ScopeIndex = 0; ScopeIndex < EnclosingResult.Definitions.Num(); ++ScopeIndex)
+		{
+			const TQueryHandle<FDefinition>& Scope = EnclosingResult.Definitions[ScopeIndex];
+			if (!ScopeLinks[ScopeIndex].Get()->bMembersLinked)
 			{
 				continue;
 			}
@@ -1119,13 +1157,20 @@ void ConstrainingDefinitionsQuery(IQueryContext& Context, TOutputHandle<FConstra
 	// In the order the legacy compiler links the roots
 	for (const FCompatConstraintRootModule& Root : RootModules.Roots)
 	{
+		TArray<TQueryHandle<FConstrainedDefinition>> Links;
+		Links.Reserve(Candidates.Num());
 		for (const TQueryHandle<FDefinition>& Candidate : Candidates)
 		{
-			if (GetDefinitionRoot(*Candidate.Get()) != Root.Root)
+			Links.Add(GetDefinitionRoot(*Candidate.Get()) != Root.Root ? TQueryHandle<FConstrainedDefinition>() : Context.ExecuteAndDemand(ConstrainedDefinitionQuery, Project, Candidate));
+		}
+		for (int32 CandidateIndex = 0; CandidateIndex < Candidates.Num(); ++CandidateIndex)
+		{
+			if (Links[CandidateIndex].Identity.IsZero())
 			{
 				continue;
 			}
-			const FConstrainedDefinition& Link = *Context.Execute(ConstrainedDefinitionQuery, Project, Candidate).Get();
+			const TQueryHandle<FDefinition>& Candidate = Candidates[CandidateIndex];
+			const FConstrainedDefinition& Link = *Links[CandidateIndex].Get();
 			if (Link.Kind == EConstrainedDefinitionKind::NotHandled)
 			{
 				Result.bNotHandled = true;

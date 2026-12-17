@@ -229,11 +229,18 @@ void GlobalQualifiersQuery(IQueryContext& Context, TOutputHandle<FGlobalQualifie
 	FGlobalQualifiers Result;
 
 	// Every module with a part, the program's and those of the compat constraint roots: one map of the whole program
-	for (const FProjectModulePath& ModulePath : Context.Execute(ProjectModulePathsQuery, Project).Get()->Modules)
+	const TArray<FProjectModulePath>& ModulePaths = Context.Execute(ProjectModulePathsQuery, Project).Get()->Modules;
+	TArray<TQueryHandle<FModuleMembers>> ModuleMembers;
+	ModuleMembers.Reserve(ModulePaths.Num());
+	for (const FProjectModulePath& ModulePath : ModulePaths)
 	{
+		ModuleMembers.Add(Context.ExecuteAndDemand(ModuleMembersQuery, Context.Execute(ModulePartsQuery, Project, ModulePath.Root, ModulePath.Path)));
+	}
+	for (int32 ModuleIndex = 0; ModuleIndex < ModulePaths.Num(); ++ModuleIndex)
+	{
+		const FProjectModulePath& ModulePath = ModulePaths[ModuleIndex];
 		const uLang::CUTF8String& Path = ModulePath.Path;
-		const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Project, ModulePath.Root, Path);
-		const FModuleMembers& Members = *Context.Execute(ModuleMembersQuery, Module).Get();
+		const FModuleMembers& Members = *ModuleMembers[ModuleIndex].Get();
 		const FModuleMember* Member = FindMember(Members, Name);
 		if (Member == nullptr)
 		{
@@ -445,13 +452,21 @@ struct FDigestGenerator
 
 		bool bGeneratedAnything = false;
 		const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Project, Root, Path);
-		for (const FModuleMember& Member : Context.Execute(ModuleMembersQuery, Module).Get()->Members)
+		const TArray<FModuleMember>& Members = Context.Execute(ModuleMembersQuery, Module).Get()->Members;
+		TArray<TQueryHandle<FModuleParts>> Submodules;
+		Submodules.Reserve(Members.Num());
+		for (const FModuleMember& Member : Members)
 		{
+			Submodules.Add(Member.bSubmodule || Member.bModuleDefinition ? Context.ExecuteAndDemand(ModulePartsQuery, Project, Root, GetSubmodulePath(Path, Member.Name)) : TQueryHandle<FModuleParts>());
+		}
+		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		{
+			const FModuleMember& Member = Members[MemberIndex];
 			// The module of the name is one definition, however many parts it has
 			if (Member.bSubmodule || Member.bModuleDefinition)
 			{
 				const uLang::CUTF8String SubmodulePath = GetSubmodulePath(Path, Member.Name);
-				if (Context.Execute(ModulePartsQuery, Project, Root, SubmodulePath).Get()->Parts.Num() > 0)
+				if (Submodules[MemberIndex].Get()->Parts.Num() > 0)
 				{
 					bGeneratedAnything |= GenerateForModule(SubmodulePath, Member.Name, Parent);
 				}

@@ -2292,9 +2292,16 @@ void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches
 	// definition, which the legacy compiler reports on the package of the module's first part
 	if (GetRootRole(*Package.Get()) == VerseLegacy::EPackageRole::Source)
 	{
-		for (const TQueryHandle<FDefinition>& Module : Context.Execute(ConstrainedModulesQuery, Project).Get()->Modules)
+		const TArray<TQueryHandle<FDefinition>>& ConstrainedModules = Context.Execute(ConstrainedModulesQuery, Project).Get()->Modules;
+		TArray<TQueryHandle<FCompatConstraintValidation>> Validations;
+		Validations.Reserve(ConstrainedModules.Num());
+		for (const TQueryHandle<FDefinition>& Module : ConstrainedModules)
 		{
-			const FCompatConstraintValidation& Validation = *Context.Execute(CompatConstraintValidationQuery, Project, Module).Get();
+			Validations.Add(Context.ExecuteAndDemand(CompatConstraintValidationQuery, Project, Module));
+		}
+		for (const TQueryHandle<FCompatConstraintValidation>& ValidationHandle : Validations)
+		{
+			const FCompatConstraintValidation& Validation = *ValidationHandle.Get();
 			if (Validation.Package == Package)
 			{
 				Result.Glitches.Append(Validation.PackageGlitches);
@@ -2304,14 +2311,31 @@ void PackageGlitchesQuery(IQueryContext& Context, TOutputHandle<FPackageGlitches
 
 	// What the conflict check reports of a module that directories alone give parts, which the legacy compiler reports
 	// on the first of them (AnalyzeFileModule, LSA:4361)
-	for (const FModuleParts& Module : Context.Execute(ProjectModulesQuery, Project).Get()->Modules)
+	const TArray<FModuleParts>& ProjectModules = Context.Execute(ProjectModulesQuery, Project).Get()->Modules;
+	const auto FindPackageDirectory = [&Package](const FModuleParts& Module) -> const FModulePart*
 	{
 		const FModulePart* Directory = Module.Parts.FindByPredicate([&Module](const FModulePart& Part) { return IsDirectoryPart(Module, Part); });
-		if (Directory == nullptr || !(Directory->Package == Package))
+		return Directory != nullptr && Directory->Package == Package ? Directory : nullptr;
+	};
+	// Null of a module with no directory part of the package
+	TArray<TQueryHandle<FDefinitionValidation>> ModuleConflicts;
+	ModuleConflicts.Reserve(ProjectModules.Num());
+	for (const FModuleParts& Module : ProjectModules)
+	{
+		TQueryHandle<FDefinitionValidation>& Conflicts = ModuleConflicts.AddDefaulted_GetRef();
+		if (FindPackageDirectory(Module) != nullptr)
+		{
+			Conflicts = Context.ExecuteAndDemand(DefinitionConflictsQuery, Project, Context.Execute(ModuleDefinitionQuery, Project, Module.Root, Module.Path));
+		}
+	}
+	for (int32 ModuleIndex = 0; ModuleIndex != ProjectModules.Num(); ++ModuleIndex)
+	{
+		const FModulePart* Directory = FindPackageDirectory(ProjectModules[ModuleIndex]);
+		if (Directory == nullptr)
 		{
 			continue;
 		}
-		const TQueryHandle<FDefinitionValidation> Conflicts = Context.Execute(DefinitionConflictsQuery, Project, Context.Execute(ModuleDefinitionQuery, Project, Module.Root, Module.Path));
+		const TQueryHandle<FDefinitionValidation>& Conflicts = ModuleConflicts[ModuleIndex];
 		const FGlitchList* Glitches = Conflicts.GetMetadataHandle<FGlitchList>().Get();
 		if (Conflicts.Get()->bNotHandled || Glitches == nullptr)
 		{

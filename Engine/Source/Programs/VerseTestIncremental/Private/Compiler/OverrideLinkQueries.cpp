@@ -452,11 +452,19 @@ struct FOverrideLinker
 	uLang::CUTF8String FormatOverloadList(TConstArrayView<TQueryHandle<FDefinition>> Functions)
 	{
 		uLang::CUTF8StringBuilder Text;
+		TArray<TQueryHandle<FFunctionSignature>> Signatures;
+		Signatures.Reserve(Functions.Num());
 		for (const TQueryHandle<FDefinition>& Function : Functions)
 		{
+			Signatures.Add(Context.ExecuteAndDemand(FunctionSignatureQuery, Project, Function));
+		}
+		for (int32 Index = 0; Index < Functions.Num(); ++Index)
+		{
+			const TQueryHandle<FDefinition>& Function = Functions[Index];
+
 			// TODO: the code of a parameter's type that FormatParameterList does not handle
 			uLang::CUTF8String Parameters;
-			FormatParameterList(Context, Context.Execute(FunctionSignatureQuery, Project, Function).Get()->PositiveType.Get()->ParamsType, Parameters);
+			FormatParameterList(Context, Signatures[Index].Get()->PositiveType.Get()->ParamsType, Parameters);
 			Text.AppendFormat("\n    function %s(%s)", GetQualifiedName(*Function.Get()).AsCString(), Parameters.AsCString());
 			const TQueryHandle<FDesugaredPackage>& FunctionPackage = Function.Get()->Scope.Get()->Package;
 			if (!FunctionPackage.Identity.IsZero())
@@ -646,10 +654,20 @@ struct FOverrideLinker
 		const FDataDefinitionType& DefinitionType = *Context.Execute(DataDefinitionTypeQuery, Project, Link.Member).Get();
 
 		// As LSA:2370-2376, of each inherited data definition, before the type of either is read
+		// Null of what is no data definition, and where the member's own value domain has answered the test
+		TArray<TQueryHandle<FDataDefinitionType>> OverriddenTypes;
+		OverriddenTypes.Reserve(Accessible.Num());
 		for (const TQueryHandle<FDefinition>& OverriddenDefinition : Accessible)
 		{
+			OverriddenTypes.Add(OverriddenDefinition.Get()->Kind == EDeclarationKind::Data && !HasFunctionValueDomain(DefinitionType)
+					? Context.ExecuteAndDemand(DataDefinitionTypeQuery, Project, OverriddenDefinition)
+					: TQueryHandle<FDataDefinitionType>());
+		}
+		for (int32 Index = 0; Index < Accessible.Num(); ++Index)
+		{
+			const TQueryHandle<FDefinition>& OverriddenDefinition = Accessible[Index];
 			if (OverriddenDefinition.Get()->Kind == EDeclarationKind::Data
-				&& (HasFunctionValueDomain(DefinitionType) || HasFunctionValueDomain(*Context.Execute(DataDefinitionTypeQuery, Project, OverriddenDefinition).Get())))
+				&& (HasFunctionValueDomain(DefinitionType) || HasFunctionValueDomain(*OverriddenTypes[Index].Get())))
 			{
 				ReportGlitch(Link, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Overriding data with a function as the type is not yet implemented.");
 			}
@@ -665,8 +683,18 @@ struct FOverrideLinker
 		FInheritedDefinitions OverriddenNonDataDefinitions;
 		FInheritedDefinitions OverriddenCandidates;
 		FInheritedDefinitions IncorrectDomainCandidates;
+		// Null of what is no data definition
+		TArray<TQueryHandle<FDataDefinitionType>> CandidateTypes;
+		CandidateTypes.Reserve(Accessible.Num());
 		for (const TQueryHandle<FDefinition>& OverriddenDefinition : Accessible)
 		{
+			CandidateTypes.Add(OverriddenDefinition.Get()->Kind == EDeclarationKind::Data
+					? Context.ExecuteAndDemand(DataDefinitionTypeQuery, Project, OverriddenDefinition)
+					: TQueryHandle<FDataDefinitionType>());
+		}
+		for (int32 Index = 0; Index < Accessible.Num(); ++Index)
+		{
+			const TQueryHandle<FDefinition>& OverriddenDefinition = Accessible[Index];
 			if (OverriddenDefinition.Get()->Kind != EDeclarationKind::Data)
 			{
 				OverriddenNonDataDefinitions.Add(OverriddenDefinition);
@@ -675,7 +703,7 @@ struct FOverrideLinker
 
 			// TODO: a candidate with no value domain: its type is Unknown, not null (LSA:2380), and the subtype test below is
 			// asked of it. DataDefinitionTypeQuery does not handle one.
-			const FDataDefinitionType& CandidateType = *Context.Execute(DataDefinitionTypeQuery, Project, OverriddenDefinition).Get();
+			const FDataDefinitionType& CandidateType = *CandidateTypes[Index].Get();
 			if (CandidateType.Kind != EDataDefinitionTypeKind::HasType)
 			{
 				bNotHandled = true;

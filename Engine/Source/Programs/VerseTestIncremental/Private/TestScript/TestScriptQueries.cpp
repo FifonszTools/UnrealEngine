@@ -239,13 +239,13 @@ static bool ReadExpectedCodes(const VerseLegacy::Verse::Vst::Clause& CodesClause
 	return true;
 }
 
-// What parsing the strings of TextClause reports. The text is a snippet of its own, parsed as the Legacy runner does: without a package.
+// The parse of the strings of TextClause, demanded. The text is a snippet of its own, parsed as the Legacy runner does: without a package.
 // TextClause is a node of Member.
-static TArray<FGlitchRecord> ParseAssertText(IQueryContext& Context, const TQueryHandle<FParsedMember>& Member, const VerseLegacy::Verse::Vst::Clause& TextClause, const uLang::CUTF8String& Path)
+static TQueryHandle<FParsedSnippet> ParseAssertText(IQueryContext& Context, const TQueryHandle<FParsedMember>& Member, const VerseLegacy::Verse::Vst::Clause& TextClause, const uLang::CUTF8String& Path)
 {
 	const TQueryHandleUntyped Text = Context.Execute(TestAssertTextQuery, SVstNodeRef{Member, Member.Get()->Vst.GetId(TextClause)});
 	const FParseSettings Settings{VerseLegacy::Verse::Version::Default, VerseLegacy::VerseFN::UploadedAtFNVersion::Latest};
-	return Context.Execute(ParseSnippetQuery, Text, Path, Settings).Get()->Glitches;
+	return Context.ExecuteAndDemand(ParseSnippetQuery, Text, Path, Settings);
 }
 
 // A package every assert's package depends on, as _BuiltInPackageNames of the legacy build context
@@ -1221,9 +1221,16 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 				Placed.Message = Glitch.Message;
 			}
 		}
-		for (const FAnalyzedBodySnippet& Snippet : GetAnalyzedSnippets(Context, Body))
+		const TArray<FAnalyzedBodySnippet> Snippets = GetAnalyzedSnippets(Context, Body);
+		TArray<TQueryHandle<FSnippetGlitches>> SnippetGlitchesHandles;
+		SnippetGlitchesHandles.Reserve(Snippets.Num());
+		for (const FAnalyzedBodySnippet& Snippet : Snippets)
 		{
-			const FSnippetGlitches& SnippetGlitches = *Context.Execute(SnippetGlitchesQuery, Body.Project, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)).Get();
+			SnippetGlitchesHandles.Add(Context.ExecuteAndDemand(SnippetGlitchesQuery, Body.Project, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)));
+		}
+		for (const TQueryHandle<FSnippetGlitches>& SnippetGlitchesHandle : SnippetGlitchesHandles)
+		{
+			const FSnippetGlitches& SnippetGlitches = *SnippetGlitchesHandle.Get();
 			Result.Glitches.Append(SnippetGlitches.Glitches);
 			Result.Uses.Append(SnippetGlitches.Uses);
 			Result.NotHandled.Append(SnippetGlitches.NotHandled);
@@ -1245,9 +1252,16 @@ static void AddBodyIdentifiers(IQueryContext& Context, FTestScriptResult& Result
 	const FTestAssertBody& Body = *Context.Execute(TestAssertBodyQuery, MacroRef, Environment, bDependsOnLibrary).Get();
 	for (const FAnalyzedBodySnippet& Snippet : GetAnalyzedSnippets(Context, Body))
 	{
-		for (const TQueryHandle<FDefinition>& Declaration : GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope))))
+		const TArray<TQueryHandle<FDefinition>> Declarations = GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)));
+		TArray<TQueryHandle<FIdentifierDump>> Dumps;
+		Dumps.Reserve(Declarations.Num());
+		for (const TQueryHandle<FDefinition>& Declaration : Declarations)
 		{
-			Identifiers.Lines.Append(Context.Execute(IdentifierDumpQuery, Body.Project, Declaration).Get()->Lines);
+			Dumps.Add(Context.ExecuteAndDemand(IdentifierDumpQuery, Body.Project, Declaration));
+		}
+		for (const TQueryHandle<FIdentifierDump>& Dump : Dumps)
+		{
+			Identifiers.Lines.Append(Dump.Get()->Lines);
 		}
 	}
 }
@@ -1314,12 +1328,6 @@ static uLang::CUTF8String WithUnixLineEndings(const uLang::CUTF8StringView& Text
 	}
 	Builder.Append(Text.SubView(Begin, Num - Begin));
 	return Builder.MoveToString();
-}
-
-// TestAssertBodyQuery makes a project of the body of the assert MacroNode of Member
-static bool IsBodyHandled(IQueryContext& Context, const TQueryHandle<FParsedMember>& Member, const VerseLegacy::Verse::Vst::Macro& MacroNode, const TQueryHandle<FDesugaredProject>& Environment, bool bDependsOnLibrary)
-{
-	return !Context.Execute(TestAssertBodyQuery, SVstNodeRef{Member, Member.Get()->Vst.GetId(MacroNode)}, Environment, bDependsOnLibrary).Get()->bNotHandled;
 }
 
 // By where the range begins, then by code
@@ -1418,8 +1426,29 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 	}
 	const uLang::CUTF8StringView Source(static_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.GetSize()));
 
-	for (const FParsedSnippetMember& Member : Parsed->Members)
+	// What each member asks of the queries. A macro of another shape than its assert takes is an error of the script, which the
+	// Legacy runner reports and does not run: it asks nothing.
+	struct FMemberQueries
 	{
+		// Null of a member that is no macro with a name
+		const Macro* Node = nullptr;
+		FExpectedCodes Expected;
+		FAssertValidArguments Arguments;
+
+		// The parse of the text of a syntax assert
+		TQueryHandle<FParsedSnippet> Text;
+
+		// Of an assert_semantic_error or assert_valid. The analysis is null of a body that is not handled.
+		SVstNodeRef MacroRef;
+		bool bDependsOnLibrary = false;
+		TQueryHandle<FTestAssertBody> Body;
+		TQueryHandle<FSnippetGlitches> Analysis;
+	};
+	TArray<FMemberQueries> MemberQueries;
+	MemberQueries.SetNum(Parsed->Members.Num());
+	for (int32 MemberIndex = 0; MemberIndex < Parsed->Members.Num(); ++MemberIndex)
+	{
+		const FParsedSnippetMember& Member = Parsed->Members[MemberIndex];
 		if (Member.bComment)
 		{
 			continue;
@@ -1437,7 +1466,73 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 		{
 			continue;
 		}
+
+		FMemberQueries& Queries = MemberQueries[MemberIndex];
+		Queries.Node = &MacroNode;
+
 		const uLang::CUTF8String& MacroName = MacroIdentifier->GetSourceText();
+		bool bHasBody = false;
+		if (MacroName == "assert_valid_syntax")
+		{
+			if (MacroNode.GetChildCount() == 2 && MacroNode.GetClause(0)->GetChildCount() != 0 && HoldsOnlyStrings(*MacroNode.GetClause(0)))
+			{
+				Queries.Text = ParseAssertText(Context, Member.Member, *MacroNode.GetClause(0), Path);
+			}
+		}
+		else if (MacroName == "assert_syntax_error")
+		{
+			if (MacroNode.GetChildCount() == 3
+				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
+				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
+				&& MacroNode.GetClause(1)->GetChildCount() != 0
+				&& ReadExpectedCodes(*MacroNode.GetClause(0), Queries.Expected)
+				&& HoldsOnlyStrings(*MacroNode.GetClause(1)))
+			{
+				Queries.Text = ParseAssertText(Context, Member.Member, *MacroNode.GetClause(1), Path);
+			}
+		}
+		else if (MacroName == "assert_semantic_error" && !Environment.IsNullOrEmpty())
+		{
+			bHasBody = MacroNode.GetChildCount() == 3
+				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
+				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
+				&& MacroNode.GetClause(1)->GetChildCount() != 0
+				&& ReadExpectedCodes(*MacroNode.GetClause(0), Queries.Expected);
+		}
+		else if (MacroName == "assert_valid" && !Environment.IsNullOrEmpty())
+		{
+			const bool bNoArguments = MacroNode.GetChildCount() == 2 && MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none;
+			const bool bArguments = MacroNode.GetChildCount() == 3
+				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
+				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
+				&& ReadAssertValidArguments(*MacroNode.GetClause(0), Queries.Arguments);
+			bHasBody = bNoArguments || bArguments;
+		}
+
+		if (bHasBody)
+		{
+			// TestAssertBodyQuery makes a project of the body
+			Queries.MacroRef = SVstNodeRef{Member.Member, MemberVst.GetId(MacroNode)};
+			Queries.bDependsOnLibrary = DependsOnLibrary(*MacroIdentifier);
+			Queries.Body = Context.ExecuteAndDemand(TestAssertBodyQuery, Queries.MacroRef, TQueryHandle<FDesugaredProject>(Environment), Queries.bDependsOnLibrary);
+		}
+	}
+	for (FMemberQueries& Queries : MemberQueries)
+	{
+		if (!Queries.Body.Identity.IsZero() && !Queries.Body.Get()->bNotHandled)
+		{
+			Queries.Analysis = Context.ExecuteAndDemand(TestSemanticAssertQuery, Queries.MacroRef, TQueryHandle<FDesugaredProject>(Environment), Queries.bDependsOnLibrary);
+		}
+	}
+
+	for (const FMemberQueries& Queries : MemberQueries)
+	{
+		if (Queries.Node == nullptr)
+		{
+			continue;
+		}
+		const Macro& MacroNode = *Queries.Node;
+		const uLang::CUTF8String& MacroName = MacroNode.GetName()->As<Identifier>().GetSourceText();
 		if (MacroName == "assert_semantic_error" || MacroName == "assert_valid")
 		{
 			SemanticAssertRows.Add(MacroNode.Whence().BeginRow());
@@ -1446,28 +1541,22 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 		// Of an assert_semantic_error or assert_valid that does not pass, the glitches its line does not list
 		TArray<FGlitchRecord> Unlisted;
 
-		// A macro of another shape is an error of the script, which the Legacy runner reports and does not run.
 		if (MacroName == "assert_valid_syntax")
 		{
-			if (MacroNode.GetChildCount() == 2 && MacroNode.GetClause(0)->GetChildCount() != 0 && HoldsOnlyStrings(*MacroNode.GetClause(0)))
+			if (!Queries.Text.Identity.IsZero())
 			{
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				Assert.Glitches = ParseAssertText(Context, Member.Member, *MacroNode.GetClause(0), Path);
+				Assert.Glitches = Queries.Text.Get()->Glitches;
 				Assert.bPassed = Assert.Glitches.IsEmpty();
 			}
 		}
 		else if (MacroName == "assert_syntax_error")
 		{
-			FExpectedCodes Expected;
-			if (MacroNode.GetChildCount() == 3
-				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
-				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
-				&& MacroNode.GetClause(1)->GetChildCount() != 0
-				&& ReadExpectedCodes(*MacroNode.GetClause(0), Expected)
-				&& HoldsOnlyStrings(*MacroNode.GetClause(1)))
+			if (!Queries.Text.Identity.IsZero())
 			{
+				const FExpectedCodes& Expected = Queries.Expected;
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				Assert.Glitches = ParseAssertText(Context, Member.Member, *MacroNode.GetClause(1), Path);
+				Assert.Glitches = Queries.Text.Get()->Glitches;
 
 				TArray<uint16> Codes;
 				for (const FGlitchRecord& Glitch : Assert.Glitches)
@@ -1515,18 +1604,11 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 		}
 		else if (MacroName == "assert_semantic_error" && !Environment.IsNullOrEmpty())
 		{
-			FExpectedCodes Expected;
-			if (MacroNode.GetChildCount() == 3
-				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
-				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
-				&& MacroNode.GetClause(1)->GetChildCount() != 0
-				&& ReadExpectedCodes(*MacroNode.GetClause(0), Expected)
-				&& IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
+			if (!Queries.Analysis.Identity.IsZero())
 			{
-				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
-
+				const FExpectedCodes& Expected = Queries.Expected;
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				const FSnippetGlitches& Analysis = *Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get();
+				const FSnippetGlitches& Analysis = *Queries.Analysis.Get();
 				Assert.Glitches = Analysis.Glitches;
 				SortByPlace(Assert.Glitches);
 
@@ -1552,26 +1634,20 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 
 				if (bIdentifiers)
 				{
-					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
+					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, Queries.MacroRef, TQueryHandle<FDesugaredProject>(Environment), Queries.bDependsOnLibrary);
 				}
 			}
 		}
 		else if (MacroName == "assert_valid" && !Environment.IsNullOrEmpty())
 		{
 			// TODO: what generating the IR reports. The runner analyzes an assert_valid that far.
-			FAssertValidArguments Arguments;
-			const bool bNoArguments = MacroNode.GetChildCount() == 2 && MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none;
-			const bool bArguments = MacroNode.GetChildCount() == 3
-				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_of
-				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
-				&& ReadAssertValidArguments(*MacroNode.GetClause(0), Arguments);
-			if ((bNoArguments || bArguments) && IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
+			if (!Queries.Analysis.Identity.IsZero())
 			{
-				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
+				const FAssertValidArguments& Arguments = Queries.Arguments;
 
 				// As ProcessValidBuildError: any glitch fails it
 				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
-				const FSnippetGlitches& Analysis = *Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get();
+				const FSnippetGlitches& Analysis = *Queries.Analysis.Get();
 				Assert.Glitches = Analysis.Glitches;
 				SortByPlace(Assert.Glitches);
 				Assert.bPassed = Assert.Glitches.IsEmpty();
@@ -1602,7 +1678,7 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 
 				if (bIdentifiers)
 				{
-					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
+					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, Queries.MacroRef, TQueryHandle<FDesugaredProject>(Environment), Queries.bDependsOnLibrary);
 				}
 			}
 		}

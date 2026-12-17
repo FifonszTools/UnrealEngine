@@ -109,6 +109,15 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 
 		// As AnalyzeMemberDefinitions with the class as the scope (LSA:6270): each member in the order written, by the choice
 		// AnalyzeDefinition makes of it (LSA:21067-21174)
+		TArray<TQueryHandle<FDefinition>> Definitions;
+		for (const uLang::TSRef<VerseInc::CExpressionBase>& MemberAst : ClassMacro->Clauses()[ClassMacro->Clauses().Num() - 1].Exprs())
+		{
+			if (MemberAst->GetNodeType() == VerseInc::EAstNodeType::Definition)
+			{
+				Definitions.Add(Context.ExecuteAndDemand(DefinitionQuery, MakeAstNodeRef(Declaration.Node, *MemberAst), Scope, EDefinitionSite::ClassMember));
+			}
+		}
+		int32 DefinitionIndex = 0;
 		for (const uLang::TSRef<VerseInc::CExpressionBase>& MemberAst : ClassMacro->Clauses()[ClassMacro->Clauses().Num() - 1].Exprs())
 		{
 			// What is no definition is reported, and is no member
@@ -119,7 +128,7 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 				continue;
 			}
 
-			const TQueryHandle<FDefinition> Definition = Context.Execute(DefinitionQuery, MakeAstNodeRef(Declaration.Node, *MemberAst), Scope, EDefinitionSite::ClassMember);
+			const TQueryHandle<FDefinition> Definition = Definitions[DefinitionIndex++];
 			const FDefinition& Member = *Definition.Get();
 
 			// As TryAnalyzeDefinitionLhs and what AnalyzeDefinition makes of it: the form of the left side

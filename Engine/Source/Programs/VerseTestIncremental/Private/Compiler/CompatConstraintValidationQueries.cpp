@@ -704,9 +704,16 @@ struct FCompatConstraintCheck
 			Result.bNotHandled = Result.bNotHandled || Members.Num() > 0;
 			return;
 		}
+		TArray<TQueryHandle<FConstrainedDefinition>> Links;
+		Links.Reserve(Members.Num());
 		for (const TQueryHandle<FDefinition>& Member : Members)
 		{
-			const FConstrainedDefinition& Link = *Context.Execute(ConstrainedDefinitionQuery, Project, Member).Get();
+			Links.Add(Context.ExecuteAndDemand(ConstrainedDefinitionQuery, Project, Member));
+		}
+		for (int32 Index = 0; Index < Members.Num(); ++Index)
+		{
+			const TQueryHandle<FDefinition>& Member = Members[Index];
+			const FConstrainedDefinition& Link = *Links[Index].Get();
 			switch (Link.Kind)
 			{
 			case EConstrainedDefinitionKind::Missing:
@@ -2074,14 +2081,21 @@ struct FCompatConstraintCheck
 		bool bEnumeratorAdded = false;
 		bool bEnumeratorsNotHandled = false;
 		const TArray<FTypeMember>& Enumerators = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
+		TArray<TQueryHandle<FTypeMembers>> ConstraintMembers;
+		ConstraintMembers.Reserve(Enumerators.Num());
 		for (const FTypeMember& Enumerator : Enumerators)
 		{
+			ConstraintMembers.Add(Enumerator.bNotHandled ? TQueryHandle<FTypeMembers>() : Context.ExecuteAndDemand(TypeMemberQuery, Constraint, Enumerator.Name));
+		}
+		for (int32 Index = 0; Index < Enumerators.Num(); ++Index)
+		{
+			const FTypeMember& Enumerator = Enumerators[Index];
 			if (Enumerator.bNotHandled || HasNotHandledMember(Constraint, Enumerator.Name))
 			{
 				bEnumeratorsNotHandled = true;
 				continue;
 			}
-			if (Context.Execute(TypeMemberQuery, Constraint, Enumerator.Name).Get()->Members.Num() == 0)
+			if (ConstraintMembers[Index].Get()->Members.Num() == 0)
 			{
 				Report(Enumerator.Definition.Get()->Node.Get(), VerseLegacy::EDiagnostic::ErrSemantic_CompatibilityRequirementType,
 					"This enumerator is not present in the published definition of the enumeration. Adding enumerators is not allowed as it can break exhaustive case expressions.");
@@ -2150,14 +2164,21 @@ struct FCompatConstraintCheck
 		bool bVariantSetChanged = false;
 		bool bVariantsNotHandled = false;
 		const TArray<FTypeMember>& Variants = Context.Execute(TypeMembersQuery, Definition).Get()->Members;
+		TArray<TQueryHandle<FTypeMembers>> ConstraintMembers;
+		ConstraintMembers.Reserve(Variants.Num());
 		for (const FTypeMember& Variant : Variants)
 		{
+			ConstraintMembers.Add(Variant.bNotHandled ? TQueryHandle<FTypeMembers>() : Context.ExecuteAndDemand(TypeMemberQuery, Constraint, Variant.Name));
+		}
+		for (int32 Index = 0; Index < Variants.Num(); ++Index)
+		{
+			const FTypeMember& Variant = Variants[Index];
 			if (Variant.bNotHandled || HasNotHandledMember(Constraint, Variant.Name))
 			{
 				bVariantsNotHandled = true;
 				continue;
 			}
-			if (Context.Execute(TypeMemberQuery, Constraint, Variant.Name).Get()->Members.Num() == 0)
+			if (ConstraintMembers[Index].Get()->Members.Num() == 0)
 			{
 				Report(Variant.Definition.Get()->Node.Get(), VerseLegacy::EDiagnostic::ErrSemantic_CompatibilityRequirementType,
 					"This union variant is not present in the published definition of the union. Adding union variants is not allowed as it can break exhaustive case expressions.");

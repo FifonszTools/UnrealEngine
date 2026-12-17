@@ -83,15 +83,23 @@ void FilterSnippetQuery(IQueryContext& Context, TOutputHandle<FParsedSnippet> Ou
 	Filtered.bScript = ParsedSnippet->bScript;
 	Filtered.Glitches = ParsedSnippet->Glitches;
 
+	// Null of a comment
+	TArray<TQueryHandle<FFilteredMember>> FilteredMembers;
+	FilteredMembers.Reserve(ParsedSnippet->Members.Num());
 	for (const FParsedSnippetMember& Member : ParsedSnippet->Members)
 	{
+		FilteredMembers.Add(Member.bComment ? TQueryHandle<FFilteredMember>() : Context.ExecuteAndDemand(FilterMemberQuery, Member.Member, Settings));
+	}
+	for (int32 Index = 0; Index < ParsedSnippet->Members.Num(); ++Index)
+	{
+		const FParsedSnippetMember& Member = ParsedSnippet->Members[Index];
 		if (Member.bComment)
 		{
 			Filtered.Members.Add(Member);
 			continue;
 		}
 
-		const FFilteredMember* FilteredMember = Context.Execute(FilterMemberQuery, Member.Member, Settings).Get();
+		const FFilteredMember* FilteredMember = FilteredMembers[Index].Get();
 		Filtered.Members.Append(FilteredMember->Members);
 		Filtered.Glitches.Append(FilteredMember->Glitches);
 	}

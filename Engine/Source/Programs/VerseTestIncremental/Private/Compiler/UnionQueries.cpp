@@ -386,9 +386,17 @@ struct FUnionCheck
 		}
 
 		const uint32 UploadedAtFNVersion = GetUploadedAtFNVersion(*Declaration.Scope.Get());
-		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Union).Get()->Members)
+		const TArray<FTypeMember>& Members = Context.Execute(TypeMembersQuery, Union).Get()->Members;
+		TArray<TQueryHandle<FUnionVariantType>> Variants;
+		Variants.Reserve(Members.Num());
+		for (const FTypeMember& Member : Members)
 		{
-			const FUnionVariantType& Variant = *Context.Execute(UnionVariantTypeQuery, Project, Member.Definition).Get();
+			Variants.Add(Context.ExecuteAndDemand(UnionVariantTypeQuery, Project, Member.Definition));
+		}
+		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		{
+			const FTypeMember& Member = Members[MemberIndex];
+			const FUnionVariantType& Variant = *Variants[MemberIndex].Get();
 			if (Variant.Kind != EUnionVariantTypeKind::HasType)
 			{
 				// TODO: a variant whose payload type is not handled (UnionVariantTypeQuery)

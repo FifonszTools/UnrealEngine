@@ -292,16 +292,58 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 			AddNotHandled(Declaration, What);
 		}
 	};
+	// Those of the kind of the definition: a function, a type alias or data
+	struct FDefinitionQueries
+	{
+		TQueryHandle<FDefinitionValidation> TypePositionValues;
+		TQueryHandle<FFunctionSignature> Signature;
+		TQueryHandle<FFunctionBody> Body;
+		TQueryHandle<FDefinitionValidation> FunctionValidation;
+		TQueryHandle<FDefinitionValidation> ParameterDefaults;
+		TQueryHandle<FDeclaredType> Declared;
+		TQueryHandle<FDataDefinitionType> Type;
+		TQueryHandle<FDataDefinitionValue> Value;
+		TQueryHandle<FDefinitionValidation> DataValidation;
+		TQueryHandle<FDefinitionValidation> TypeMacroDefaults;
+	};
+	TArray<FDefinitionQueries> DefinitionQueries;
+	DefinitionQueries.Reserve(Definitions.Num());
 	for (const TQueryHandle<FDefinition>& Definition : Definitions)
 	{
-		AddCheck(Context.Execute(TypePositionValuesQuery, Project, Definition), Definition, "values in type positions");
+		FDefinitionQueries& Queries = DefinitionQueries.AddDefaulted_GetRef();
+		Queries.TypePositionValues = Context.ExecuteAndDemand(TypePositionValuesQuery, Project, Definition);
+		if (Definition.Get()->Kind == EDeclarationKind::Function)
+		{
+			Queries.Signature = Context.ExecuteAndDemand(FunctionSignatureQuery, Project, Definition);
+			Queries.Body = Context.ExecuteAndDemand(FunctionBodyQuery, Project, Definition);
+			Queries.FunctionValidation = Context.ExecuteAndDemand(FunctionDefinitionValidationQuery, Project, Definition);
+			Queries.ParameterDefaults = Context.ExecuteAndDemand(ParameterDefaultsQuery, Project, Definition);
+		}
+		else if (Definition.Get()->Kind != EDeclarationKind::Data)
+		{
+			Queries.Declared = Context.ExecuteAndDemand(DeclaredTypeQuery, Project, Definition);
+		}
+		else
+		{
+			Queries.Type = Context.ExecuteAndDemand(DataDefinitionTypeQuery, Project, Definition);
+			Queries.Value = Context.ExecuteAndDemand(DataDefinitionValueQuery, Project, Definition);
+			Queries.DataValidation = Context.ExecuteAndDemand(DataDefinitionValidationQuery, Project, Definition);
+		}
+		Queries.TypeMacroDefaults = Context.ExecuteAndDemand(TypeMacroDefaultsQuery, Project, Definition);
+	}
+	for (int32 Index = 0; Index < Definitions.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& Definition = Definitions[Index];
+		const FDefinitionQueries& Queries = DefinitionQueries[Index];
+
+		AddCheck(Queries.TypePositionValues, Definition, "values in type positions");
 
 		if (Definition.Get()->Kind == EDeclarationKind::Function)
 		{
-			AddGlitches(Context.Execute(FunctionSignatureQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
+			AddGlitches(Queries.Signature.GetMetadataHandle<FGlitchList>().Get());
 
 			// A body that is not analyzed reports nothing. The body of a parametric type is its class or union, with no tree.
-			const TQueryHandle<FFunctionBody> Body = Context.Execute(FunctionBodyQuery, Project, Definition);
+			const TQueryHandle<FFunctionBody>& Body = Queries.Body;
 			AddGlitches(Body.GetMetadataHandle<FGlitchList>().Get());
 			EClassDefinitionKind BodyClassKind = EClassDefinitionKind::Class;
 			if (Body.Get()->Kind == EFunctionBodyKind::NotHandled && GetClassMacroCall(Context, *Definition.Get(), BodyClassKind) == nullptr
@@ -311,37 +353,37 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 			}
 
 			// Of the checks that are made
-			AddCheck(Context.Execute(FunctionDefinitionValidationQuery, Project, Definition), Definition, "function checks");
+			AddCheck(Queries.FunctionValidation, Definition, "function checks");
 
-			AddCheck(Context.Execute(ParameterDefaultsQuery, Project, Definition), Definition, "parameter defaults");
+			AddCheck(Queries.ParameterDefaults, Definition, "parameter defaults");
 
 			// Of the return type, and of the super types of the class of a parametric type
-			AddCheck(Context.Execute(TypeMacroDefaultsQuery, Project, Definition), Definition, "parameter defaults");
+			AddCheck(Queries.TypeMacroDefaults, Definition, "parameter defaults");
 			continue;
 		}
 		if (Definition.Get()->Kind != EDeclarationKind::Data)
 		{
 			// A type alias
-			const TQueryHandle<FDeclaredType> Declared = Context.Execute(DeclaredTypeQuery, Project, Definition);
+			const TQueryHandle<FDeclaredType>& Declared = Queries.Declared;
 			const TQueryHandle<FTypeExpression>& Aliased = Declared.Get()->Aliased;
 			if (!Aliased.IsNullOrEmpty())
 			{
 				AddGlitches(Aliased.GetMetadataHandle<FGlitchList>().Get());
 			}
 			AddGlitches(Declared.GetMetadataHandle<FGlitchList>().Get());
-			AddCheck(Context.Execute(TypeMacroDefaultsQuery, Project, Definition), Definition, "parameter defaults");
+			AddCheck(Queries.TypeMacroDefaults, Definition, "parameter defaults");
 			continue;
 		}
 
 		// The value domain is analyzed by a query of its own, whose handle the definition's type has
-		const TQueryHandle<FDataDefinitionType> Type = Context.Execute(DataDefinitionTypeQuery, Project, Definition);
+		const TQueryHandle<FDataDefinitionType>& Type = Queries.Type;
 		const TQueryHandle<FTypeExpression>& ValueDomain = Type.Get()->ValueDomain;
 		if (!ValueDomain.IsNullOrEmpty())
 		{
 			AddGlitches(ValueDomain.GetMetadataHandle<FGlitchList>().Get());
 		}
 		AddGlitches(Type.GetMetadataHandle<FGlitchList>().Get());
-		const TQueryHandle<FDataDefinitionValue> Value = Context.Execute(DataDefinitionValueQuery, Project, Definition);
+		const TQueryHandle<FDataDefinitionValue>& Value = Queries.Value;
 		AddGlitches(Value.GetMetadataHandle<FGlitchList>().Get());
 		if (Value.Get()->Kind == EDataDefinitionValueKind::NotHandled && HasValue(*Definition.Get()) && GetDataMemberName(*Definition.Get()) != nullptr)
 		{
@@ -350,9 +392,9 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		}
 
 		// Of the checks that are made
-		AddCheck(Context.Execute(DataDefinitionValidationQuery, Project, Definition), Definition, "data checks");
+		AddCheck(Queries.DataValidation, Definition, "data checks");
 
-		AddCheck(Context.Execute(TypeMacroDefaultsQuery, Project, Definition), Definition, "parameter defaults");
+		AddCheck(Queries.TypeMacroDefaults, Definition, "parameter defaults");
 	}
 
 	// No definition is constrained in a project with no compat constraint root
@@ -372,37 +414,79 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 			}
 		}
 	};
+	struct FModuleReferenceQueries
+	{
+		TQueryHandle<FModuleReference> Using;
+		TQueryHandle<FUsingAttributeValidation> UsingAttributes;
+		TQueryHandle<FDefinitionValidation> UsingUses;
+		TQueryHandle<FDefinitionValidation> UsingOperand;
+		// Null of an `import` that is no module alias
+		TQueryHandle<FModuleReference> Alias;
+		TQueryHandle<FModuleParts> Module;
+	};
+	TArray<FModuleReferenceQueries> ModuleReferenceQueries;
+	ModuleReferenceQueries.Reserve(ModuleReferences.Num());
 	for (const TQueryHandle<FDefinition>& Definition : ModuleReferences)
 	{
+		FModuleReferenceQueries& Queries = ModuleReferenceQueries.AddDefaulted_GetRef();
 		const FDefinition& Declaration = *Definition.Get();
 		if (!IsModuleOrSnippet(*Declaration.Scope.Get()))
 		{
 			continue;
 		}
 
-		EDefinitionKind DefinitionKind = EDefinitionKind::Data;
 		if (Declaration.Kind == EDeclarationKind::Using)
 		{
 			// As UsingScopesQuery asks it
 			const TQueryHandle<FScope> UsingScope = Context.Execute(ScopeQuery, MakeScopeSeenFromKey(Declaration.Scope, Declaration.Node));
-			AddGlitches(Context.Execute(UsingQuery, UsingScope, Declaration.Node).GetMetadataHandle<FGlitchList>().Get());
-
-			// The glitches of the checks that are made
-			AddGlitches(Context.Execute(UsingAttributeGlitchesQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
-			AddCheck(Context.Execute(UsingUseValidationQuery, Project, Definition), Definition, "using uses");
-			AddCheck(Context.Execute(UsingOperandQuery, Project, Definition), Definition, "using operands");
+			Queries.Using = Context.ExecuteAndDemand(UsingQuery, UsingScope, Declaration.Node);
+			Queries.UsingAttributes = Context.ExecuteAndDemand(UsingAttributeGlitchesQuery, Project, Definition);
+			Queries.UsingUses = Context.ExecuteAndDemand(UsingUseValidationQuery, Project, Definition);
+			Queries.UsingOperand = Context.ExecuteAndDemand(UsingOperandQuery, Project, Definition);
 		}
 		else if (Declaration.Kind == EDeclarationKind::Import)
 		{
+			EDefinitionKind DefinitionKind = EDefinitionKind::Data;
 			if (GetDefinitionKind(Context, Declaration, DefinitionKind) && DefinitionKind == EDefinitionKind::ModuleAlias)
 			{
-				AddGlitches(Context.Execute(ModuleAliasQuery, Definition).GetMetadataHandle<FGlitchList>().Get());
+				Queries.Alias = Context.ExecuteAndDemand(ModuleAliasQuery, Definition);
+			}
+		}
+		else if (GetTypeMacroCall(Declaration) != nullptr)
+		{
+			const FModuleParts& WrittenIn = *GetModule(Declaration).Get();
+			Queries.Module = Context.ExecuteAndDemand(ModulePartsQuery, Project, WrittenIn.Root, GetSubmodulePath(WrittenIn.Path, Declaration.Name));
+		}
+	}
+	for (int32 Index = 0; Index < ModuleReferences.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& Definition = ModuleReferences[Index];
+		const FModuleReferenceQueries& Queries = ModuleReferenceQueries[Index];
+		const FDefinition& Declaration = *Definition.Get();
+		if (!IsModuleOrSnippet(*Declaration.Scope.Get()))
+		{
+			continue;
+		}
+
+		if (Declaration.Kind == EDeclarationKind::Using)
+		{
+			AddGlitches(Queries.Using.GetMetadataHandle<FGlitchList>().Get());
+
+			// The glitches of the checks that are made
+			AddGlitches(Queries.UsingAttributes.GetMetadataHandle<FGlitchList>().Get());
+			AddCheck(Queries.UsingUses, Definition, "using uses");
+			AddCheck(Queries.UsingOperand, Definition, "using operands");
+		}
+		else if (Declaration.Kind == EDeclarationKind::Import)
+		{
+			if (!Queries.Alias.Identity.IsZero())
+			{
+				AddGlitches(Queries.Alias.GetMetadataHandle<FGlitchList>().Get());
 			}
 		}
 		else if (const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration))
 		{
-			const FModuleParts& WrittenIn = *GetModule(Declaration).Get();
-			const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Project, WrittenIn.Root, GetSubmodulePath(WrittenIn.Path, Declaration.Name));
+			const TQueryHandle<FModuleParts>& Module = Queries.Module;
 			AddGlitchesOn(Module.GetMetadataHandle<FGlitchList>().Get(), MacroCall->GetMappedVstNode());
 
 			// What the modules that constrain the module report of it, on the definition that is its node
@@ -428,38 +512,80 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 	}
 
 	// Of the `block{..}` members: those of the modules here, those of a class with it
+	TArray<TQueryHandle<FDefinition>> Blocks;
+	TArray<TQueryHandle<FDefinitionValidation>> BlockClauses;
 	for (const TQueryHandle<FDefinition>& Declaration : Declarations)
 	{
 		if (Declaration.Get()->Kind == EDeclarationKind::Block)
 		{
-			AddCheck(Context.Execute(BlockClausesQuery, Project, Declaration), Declaration, "block clauses");
+			Blocks.Add(Declaration);
+			BlockClauses.Add(Context.ExecuteAndDemand(BlockClausesQuery, Project, Declaration));
 		}
 	}
+	for (int32 Index = 0; Index < Blocks.Num(); ++Index)
+	{
+		AddCheck(BlockClauses[Index], Blocks[Index], "block clauses");
+	}
 
+	struct FClassQueries
+	{
+		TQueryHandle<FClassSpecifiers> Specifiers;
+		TQueryHandle<FDefinitionValidation> BlockClauses;
+		TQueryHandle<FSuperTypes> SuperTypes;
+		TQueryHandle<FDefinitionValidation> TypePositionValues;
+		TQueryHandle<FDefinitionValidation> TypeMacroDefaults;
+		TQueryHandle<FInheritanceClosure> InheritanceClosure;
+		TQueryHandle<FTypeMembers> Members;
+		TQueryHandle<FDefinitionValidation> MembersValidation;
+		TQueryHandle<FDefinitionValidation> SuperTypesValidation;
+		TQueryHandle<FDefinitionValidation> PersistableValidation;
+	};
+	TArray<FClassQueries> ClassQueries;
+	ClassQueries.Reserve(Classes.Num());
 	for (const TQueryHandle<FDefinition>& Class : Classes)
 	{
-		AddGlitches(Context.Execute(ClassSpecifiersQuery, Project, Class).GetMetadataHandle<FGlitchList>().Get());
-		AddCheck(Context.Execute(BlockClausesQuery, Project, Class), Class, "block clauses");
-		const TQueryHandle<FSuperTypes> SuperTypes = Context.Execute(SuperTypesQuery, Project, Class);
+		FClassQueries& Queries = ClassQueries.AddDefaulted_GetRef();
+		Queries.Specifiers = Context.ExecuteAndDemand(ClassSpecifiersQuery, Project, Class);
+		Queries.BlockClauses = Context.ExecuteAndDemand(BlockClausesQuery, Project, Class);
+		Queries.SuperTypes = Context.ExecuteAndDemand(SuperTypesQuery, Project, Class);
+		Queries.TypePositionValues = Context.ExecuteAndDemand(TypePositionValuesQuery, Project, Class);
+		if (Class.Get()->Kind != EDeclarationKind::Function)
+		{
+			Queries.TypeMacroDefaults = Context.ExecuteAndDemand(TypeMacroDefaultsQuery, Project, Class);
+		}
+		Queries.InheritanceClosure = Context.ExecuteAndDemand(InheritanceClosureQuery, Project, Class);
+		Queries.Members = Context.ExecuteAndDemand(TypeMembersQuery, Class);
+		Queries.MembersValidation = Context.ExecuteAndDemand(ClassMembersValidationQuery, Project, Class);
+		Queries.SuperTypesValidation = Context.ExecuteAndDemand(ClassSuperTypesValidationQuery, Project, Class);
+		Queries.PersistableValidation = Context.ExecuteAndDemand(PersistableValidationQuery, Project, Class);
+	}
+	for (int32 Index = 0; Index < Classes.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& Class = Classes[Index];
+		const FClassQueries& Queries = ClassQueries[Index];
+
+		AddGlitches(Queries.Specifiers.GetMetadataHandle<FGlitchList>().Get());
+		AddCheck(Queries.BlockClauses, Class, "block clauses");
+		const TQueryHandle<FSuperTypes>& SuperTypes = Queries.SuperTypes;
 		AddGlitches(SuperTypes.GetMetadataHandle<FGlitchList>().Get());
 		if (SuperTypes.Get()->Kind == ESuperTypesKind::NotHandled)
 		{
 			AddNotHandled(Class, "super types");
 		}
-		AddCheck(Context.Execute(TypePositionValuesQuery, Project, Class), Class, "values in type positions");
+		AddCheck(Queries.TypePositionValues, Class, "values in type positions");
 		if (Class.Get()->Kind != EDeclarationKind::Function)
 		{
 			// Of the super types: the class of a parametric type is asked with its function
-			AddCheck(Context.Execute(TypeMacroDefaultsQuery, Project, Class), Class, "parameter defaults");
+			AddCheck(Queries.TypeMacroDefaults, Class, "parameter defaults");
 		}
-		AddGlitches(Context.Execute(InheritanceClosureQuery, Project, Class).GetMetadataHandle<FGlitchList>().Get());
+		AddGlitches(Queries.InheritanceClosure.GetMetadataHandle<FGlitchList>().Get());
 
 		// Of the members of its body that are no definition of the class
-		AddGlitches(Context.Execute(TypeMembersQuery, Class).GetMetadataHandle<FGlitchList>().Get());
+		AddGlitches(Queries.Members.GetMetadataHandle<FGlitchList>().Get());
 
 		// The override links of its members, once for each name
 		TArray<uLang::CUTF8String> Names;
-		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Class).Get()->Members)
+		for (const FTypeMember& Member : Queries.Members.Get()->Members)
 		{
 			if (Member.bNotHandled || Names.Contains(Member.Name))
 			{
@@ -475,33 +601,69 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		}
 
 		// Of the parts of the check that were made: one that is not reports nothing
-		AddCheck(Context.Execute(ClassMembersValidationQuery, Project, Class), Class, "class member checks");
-		AddCheck(Context.Execute(ClassSuperTypesValidationQuery, Project, Class), Class, "class super type checks");
-		AddCheck(Context.Execute(PersistableValidationQuery, Project, Class), Class, "persistable checks");
+		AddCheck(Queries.MembersValidation, Class, "class member checks");
+		AddCheck(Queries.SuperTypesValidation, Class, "class super type checks");
+		AddCheck(Queries.PersistableValidation, Class, "persistable checks");
 	}
 
+	struct FUnionQueries
+	{
+		TQueryHandle<FUnionSpecifiers> Specifiers;
+		TQueryHandle<FDefinitionValidation> Validation;
+		TQueryHandle<FTypeMembers> Members;
+	};
+	TArray<FUnionQueries> UnionQueries;
+	UnionQueries.Reserve(Unions.Num());
 	for (const TQueryHandle<FDefinition>& Union : Unions)
 	{
-		AddGlitches(Context.Execute(UnionSpecifiersQuery, Project, Union).GetMetadataHandle<FGlitchList>().Get());
+		FUnionQueries& Queries = UnionQueries.AddDefaulted_GetRef();
+		Queries.Specifiers = Context.ExecuteAndDemand(UnionSpecifiersQuery, Project, Union);
+		Queries.Validation = Context.ExecuteAndDemand(UnionValidationQuery, Project, Union);
+		Queries.Members = Context.ExecuteAndDemand(TypeMembersQuery, Union);
+	}
+	for (int32 Index = 0; Index < Unions.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& Union = Unions[Index];
+		const FUnionQueries& Queries = UnionQueries[Index];
+
+		AddGlitches(Queries.Specifiers.GetMetadataHandle<FGlitchList>().Get());
 
 		// Of the parts of the check that were made
-		AddCheck(Context.Execute(UnionValidationQuery, Project, Union), Union, "union checks");
+		AddCheck(Queries.Validation, Union, "union checks");
 
-		for (const FTypeMember& Member : Context.Execute(TypeMembersQuery, Union).Get()->Members)
+		const TArray<FTypeMember>& Members = Queries.Members.Get()->Members;
+		TArray<TQueryHandle<FUnionVariantType>> VariantTypes;
+		TArray<TQueryHandle<FDefinitionValidation>> VariantTypePositionValues;
+		VariantTypes.Reserve(Members.Num());
+		VariantTypePositionValues.Reserve(Members.Num());
+		for (const FTypeMember& Member : Members)
 		{
+			VariantTypes.Add(Context.ExecuteAndDemand(UnionVariantTypeQuery, Project, Member.Definition));
+			VariantTypePositionValues.Add(Context.ExecuteAndDemand(TypePositionValuesQuery, Project, Member.Definition));
+		}
+		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		{
+			const FTypeMember& Member = Members[MemberIndex];
+
 			// The value domain is analyzed by a query of its own, whose handle the variant's type has
-			const TQueryHandle<FUnionVariantType> Type = Context.Execute(UnionVariantTypeQuery, Project, Member.Definition);
+			const TQueryHandle<FUnionVariantType>& Type = VariantTypes[MemberIndex];
 			AddGlitches(Type.Get()->ValueDomain.GetMetadataHandle<FGlitchList>().Get());
 			AddGlitches(Type.GetMetadataHandle<FGlitchList>().Get());
 
-			AddCheck(Context.Execute(TypePositionValuesQuery, Project, Member.Definition), Member.Definition, "values in type positions");
+			AddCheck(VariantTypePositionValues[MemberIndex], Member.Definition, "values in type positions");
 		}
 	}
 
+	TArray<TQueryHandle<FTypeMembers>> EnumerationMembers;
+	EnumerationMembers.Reserve(Enumerations.Num());
 	for (const TQueryHandle<FDefinition>& Enumeration : Enumerations)
 	{
+		EnumerationMembers.Add(Context.ExecuteAndDemand(TypeMembersQuery, Enumeration));
+	}
+	for (const TQueryHandle<FTypeMembers>& Members : EnumerationMembers)
+	{
 		// Of the members that are no enumerator
-		AddGlitches(Context.Execute(TypeMembersQuery, Enumeration).GetMetadataHandle<FGlitchList>().Get());
+		AddGlitches(Members.GetMetadataHandle<FGlitchList>().Get());
 	}
 
 	// What DefinitionQuery reports of each member of the snippet and of the bodies of its `module{..}` definitions
@@ -511,22 +673,77 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 	}
 
 	// The name of what is no definition, which is checked of a type macro with clauses it does not take
+	TArray<TQueryHandle<FDefinitionValidation>> NotDefinableNames;
 	for (const TQueryHandle<FDefinition>& Declaration : Declarations)
 	{
 		if (Declaration.Get()->Kind == EDeclarationKind::NotDefinable)
 		{
-			const TQueryHandle<FDefinitionValidation> Name = Context.Execute(DefinitionNameQuery, Project, Declaration);
-			if (!Name.Get()->bNotHandled)
-			{
-				AddGlitches(Name.GetMetadataHandle<FGlitchList>().Get());
-			}
+			NotDefinableNames.Add(Context.ExecuteAndDemand(DefinitionNameQuery, Project, Declaration));
+		}
+	}
+	for (const TQueryHandle<FDefinitionValidation>& Name : NotDefinableNames)
+	{
+		if (!Name.Get()->bNotHandled)
+		{
+			AddGlitches(Name.GetMetadataHandle<FGlitchList>().Get());
 		}
 	}
 
 	// A check that is not made reports nothing
+	struct FCheckedQueries
+	{
+		TQueryHandle<FDefinitionValidation> Name;
+		TQueryHandle<FDefinitionValidation> Qualifier;
+		TQueryHandle<FDefinitionValidation> Conflicts;
+		TQueryHandle<FAttributeValidationResult> AttributeGlitches;
+		TQueryHandle<FDefinitionValidation> Dependencies;
+		TQueryHandle<FDefinitionValidation> Overrides;
+		TQueryHandle<FCompatConstraintValidation> CompatConstraints;
+		TQueryHandle<FDefinitionValidation> Uses;
+		TQueryHandle<FDefinitionAccessLevel> AccessLevel;
+		TQueryHandle<FDefinitionAttributes> Attributes;
+		TQueryHandle<FDefinitionAccessLevel> VarAccessLevel;
+		// Null of a definition that is no scoped level
+		TQueryHandle<FScopedAccessLevelDefinition> ScopedLevel;
+	};
+	TArray<FCheckedQueries> CheckedQueries;
+	CheckedQueries.Reserve(Checked.Num());
 	for (const TQueryHandle<FDefinition>& Definition : Checked)
 	{
-		const TQueryHandle<FDefinitionValidation> Name = Context.Execute(DefinitionNameQuery, Project, Definition);
+		FCheckedQueries& Queries = CheckedQueries.AddDefaulted_GetRef();
+		Queries.Name = Context.ExecuteAndDemand(DefinitionNameQuery, Project, Definition);
+		Queries.Qualifier = Context.ExecuteAndDemand(DefinitionQualifierQuery, Project, Definition);
+		Queries.Conflicts = Context.ExecuteAndDemand(DefinitionConflictsQuery, Project, Definition);
+		Queries.AttributeGlitches = Context.ExecuteAndDemand(DefinitionAttributeGlitchesQuery, Project, Definition);
+		Queries.Dependencies = Context.ExecuteAndDemand(DefinitionDependenciesQuery, Project, Definition);
+		Queries.Overrides = Context.ExecuteAndDemand(OverrideValidationQuery, Project, Definition);
+		if (bCompatConstraints)
+		{
+			Queries.CompatConstraints = Context.ExecuteAndDemand(CompatConstraintValidationQuery, Project, Definition);
+		}
+		Queries.Uses = Context.ExecuteAndDemand(DefinitionUseValidationQuery, Project, Definition);
+
+		const FDefinition& Declaration = *Definition.Get();
+		if (!IsFunctionMember(Declaration))
+		{
+			Queries.AccessLevel = Context.ExecuteAndDemand(DefinitionAccessLevelQuery, Project, Definition);
+			Queries.Attributes = Context.ExecuteAndDemand(DefinitionAttributesQuery, Project, Definition);
+			if (Declaration.Kind == EDeclarationKind::Data && Declaration.bVar)
+			{
+				Queries.VarAccessLevel = Context.ExecuteAndDemand(DefinitionVarAccessLevelQuery, Project, Definition);
+			}
+			if (IsScopedLevelDefinition(Context, Declaration))
+			{
+				Queries.ScopedLevel = Context.ExecuteAndDemand(ScopedAccessLevelDefinitionQuery, Project, Definition);
+			}
+		}
+	}
+	for (int32 Index = 0; Index < Checked.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& Definition = Checked[Index];
+		const FCheckedQueries& Queries = CheckedQueries[Index];
+
+		const TQueryHandle<FDefinitionValidation>& Name = Queries.Name;
 		if (!Name.Get()->bNotHandled)
 		{
 			AddGlitches(Name.GetMetadataHandle<FGlitchList>().Get());
@@ -536,7 +753,7 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 			AddNotHandled(Definition, "definition names");
 		}
 
-		const TQueryHandle<FDefinitionValidation> Qualifier = Context.Execute(DefinitionQualifierQuery, Project, Definition);
+		const TQueryHandle<FDefinitionValidation>& Qualifier = Queries.Qualifier;
 		if (!Qualifier.Get()->bNotHandled)
 		{
 			AddGlitches(Qualifier.GetMetadataHandle<FGlitchList>().Get());
@@ -546,7 +763,7 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 			AddNotHandled(Definition, "definition qualifiers");
 		}
 
-		const TQueryHandle<FDefinitionValidation> Conflicts = Context.Execute(DefinitionConflictsQuery, Project, Definition);
+		const TQueryHandle<FDefinitionValidation>& Conflicts = Queries.Conflicts;
 		if (!Conflicts.Get()->bNotHandled)
 		{
 			AddGlitches(Conflicts.GetMetadataHandle<FGlitchList>().Get());
@@ -557,9 +774,9 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		}
 
 		// The glitches of the parts of the check that are made
-		AddGlitches(Context.Execute(DefinitionAttributeGlitchesQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
+		AddGlitches(Queries.AttributeGlitches.GetMetadataHandle<FGlitchList>().Get());
 
-		const TQueryHandle<FDefinitionValidation> Dependencies = Context.Execute(DefinitionDependenciesQuery, Project, Definition);
+		const TQueryHandle<FDefinitionValidation>& Dependencies = Queries.Dependencies;
 		if (!Dependencies.Get()->bNotHandled)
 		{
 			AddGlitches(Dependencies.GetMetadataHandle<FGlitchList>().Get());
@@ -570,32 +787,32 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		}
 
 		// The glitches of the checks that are made
-		AddCheck(Context.Execute(OverrideValidationQuery, Project, Definition), Definition, "override checks");
+		AddCheck(Queries.Overrides, Definition, "override checks");
 		if (bCompatConstraints)
 		{
-			const TQueryHandle<FCompatConstraintValidation> Validation = Context.Execute(CompatConstraintValidationQuery, Project, Definition);
+			const TQueryHandle<FCompatConstraintValidation>& Validation = Queries.CompatConstraints;
 			AddGlitches(Validation.GetMetadataHandle<FGlitchList>().Get());
 			if (Validation.Get()->bNotHandled)
 			{
 				AddNotHandled(Definition, "compat constraints");
 			}
 		}
-		AddCheck(Context.Execute(DefinitionUseValidationQuery, Project, Definition), Definition, "definition uses");
+		AddCheck(Queries.Uses, Definition, "definition uses");
 
 		// What the access attributes of the definition report, and each `scoped{..}` among its other attributes. None of a
 		// parameter or a type variable, whose attributes are never analyzed.
 		const FDefinition& Declaration = *Definition.Get();
 		if (!IsFunctionMember(Declaration))
 		{
-			AddGlitches(Context.Execute(DefinitionAccessLevelQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
-			AddGlitches(Context.Execute(DefinitionAttributesQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
+			AddGlitches(Queries.AccessLevel.GetMetadataHandle<FGlitchList>().Get());
+			AddGlitches(Queries.Attributes.GetMetadataHandle<FGlitchList>().Get());
 			if (Declaration.Kind == EDeclarationKind::Data && Declaration.bVar)
 			{
-				AddGlitches(Context.Execute(DefinitionVarAccessLevelQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
+				AddGlitches(Queries.VarAccessLevel.GetMetadataHandle<FGlitchList>().Get());
 			}
-			if (IsScopedLevelDefinition(Context, Declaration))
+			if (!Queries.ScopedLevel.Identity.IsZero())
 			{
-				AddGlitches(Context.Execute(ScopedAccessLevelDefinitionQuery, Project, Definition).GetMetadataHandle<FGlitchList>().Get());
+				AddGlitches(Queries.ScopedLevel.GetMetadataHandle<FGlitchList>().Get());
 			}
 		}
 	}
