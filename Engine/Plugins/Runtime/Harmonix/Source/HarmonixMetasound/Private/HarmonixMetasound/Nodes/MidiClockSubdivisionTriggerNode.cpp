@@ -210,8 +210,8 @@ namespace HarmonixMetasound::Nodes::MidiClockSubdivisionTriggerNode
 		PulseGenerator.SetInterval({
 			*GridSizeUnitsInPin,
 			*GridOffsetUnitsInPin,
-			*GridSizeMultInPin,
-			*GridOffsetMultInPin });
+			static_cast<uint16>(*GridSizeMultInPin),
+			static_cast<uint16>(*GridOffsetMultInPin) });
 
 		// If there were pulses, trigger the output
 		TriggerOutPin->AdvanceBlock();

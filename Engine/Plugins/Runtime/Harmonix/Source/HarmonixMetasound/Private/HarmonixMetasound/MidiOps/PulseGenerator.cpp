@@ -5,6 +5,25 @@
 
 namespace Harmonix::Midi::Ops
 {
+	namespace PulseGeneratorPrivate
+	{
+		// The first pulse at or after Now, on the interval grid offset from the top of Now's bar.
+		FMusicTimestamp FirstPulseAtOrAfter(const ISongMapEvaluator& SongMaps, const FMusicTimeInterval& Interval, const FMusicTimestamp& Now)
+		{
+			FMusicTimestamp Pulse = SongMaps.IncrementTimestampByOffset(FMusicTimestamp{ Now.Bar, 1.0f }, Interval);
+			while (Pulse < Now)
+			{
+				const FMusicTimestamp Next = SongMaps.IncrementTimestampByInterval(Pulse, Interval);
+				if (!(Pulse < Next))
+				{
+					break;
+				}
+				Pulse = Next;
+			}
+			return Pulse;
+		}
+	}
+
 	void FPulseGenerator::Enable(const bool bEnable)
 	{
 		Enabled = bEnable;
@@ -14,8 +33,8 @@ namespace Harmonix::Midi::Ops
 	{
 		Interval = NewInterval;
 
-		Interval.IntervalMultiplier = FMath::Clamp(Interval.IntervalMultiplier, FMusicTimeInterval::MinIntervalMultiplier, FMusicTimeInterval::MaxIntervalMultiplier);
-		Interval.OffsetMultiplier = FMath::Clamp(Interval.OffsetMultiplier, FMusicTimeInterval::MinOffsetMultiplier, FMusicTimeInterval::MaxOffsetMultiplier);
+		// Multiplier should be >= 1
+		Interval.IntervalMultiplier = FMath::Max(Interval.IntervalMultiplier, 1);
 	}
 
 	void FPulseGenerator::SetDutyCycle(float InDutyCycle)
@@ -38,14 +57,16 @@ namespace Harmonix::Midi::Ops
 		// ensure the pulse generator is lined up with the current clock phase
 		if (NextPulses.IsEmpty())
 		{
-			const TOptional<FMusicTimestamp> FirstPulse = MusicSubdivisionGrid::FirstGridPositionAtOrAfter(MidiClock.GetSongMapEvaluator(), Interval, MidiClock.GetNextTickToProcessAtBlockFrame(0));
-			if (!FirstPulse)
+			// No bar map, no pulse grid.
+			if (!MidiClock.GetSongMapEvaluator().GetTimeSignatureAtTick(MidiClock.GetLastProcessedMidiTick()))
 			{
 				return;
 			}
-			NextPulses.Add(FPulse::On(*FirstPulse));
-		}
 
+			const FMusicTimestamp ClockCurrentTimestamp = MidiClock.GetMusicTimestampAtBlockOffset(0);
+			NextPulses.Add(FPulse::On(PulseGeneratorPrivate::FirstPulseAtOrAfter(MidiClock.GetSongMapEvaluator(), Interval, ClockCurrentTimestamp)));
+		}
+		
 		using namespace HarmonixMetasound;
 		using namespace HarmonixMetasound::MidiClockMessageTypes;
 
@@ -67,13 +88,13 @@ namespace Harmonix::Midi::Ops
 					if (Pulse.Type == FPulse::EType::On)
 					{
 						const ISongMapEvaluator& SongMaps = MidiClock.GetSongMapEvaluator();
-						const TOptional<FMusicTimestamp> NextPulseOnTimestamp = MusicSubdivisionGrid::NextGridPositionAfter(SongMaps, Interval, Pulse.Timestamp);
-						if (!NextPulseOnTimestamp)
+						const FPulse NextPulseOn = FPulse::On(SongMaps.IncrementTimestampByInterval(Pulse.Timestamp, Interval));
+						const float NextPulseOnTick = SongMaps.MusicTimestampToTick(NextPulseOn.Timestamp);
+						if (NextPulseOnTick <= PulseTick)
 						{
+							// An interval with no length has no next pulse.
 							break;
 						}
-						const FPulse NextPulseOn = FPulse::On(*NextPulseOnTimestamp);
-						const float NextPulseOnTick = SongMaps.MusicTimestampToTick(NextPulseOn.Timestamp);
 						const float DutyCycleClamped = FMath::Clamp(DutyCycle, 0.0f, 1.0f);
 						const FPulse NextPulseOff = FPulse::Off(SongMaps.TickToMusicTimestamp(FMath::Lerp(static_cast<float>(PulseTick), NextPulseOnTick, DutyCycleClamped)));
 						const int32 NextPulseOffTick = SongMaps.MusicTimestampToTick(NextPulseOff.Timestamp);
@@ -106,33 +127,32 @@ namespace Harmonix::Midi::Ops
 			}
 			else if (const FTimeSignatureChange* AsTimeSigChange = ClockEvent.TryGet<FTimeSignatureChange>())
 			{
-				AlignSubdivisionGrid(MidiClock.GetSongMapEvaluator(), AsTimeSigChange->Tick);
+				// Time sig changes will come on the downbeat, and if we change time signature,
+				// we want to reset the pulse, so the next pulse is now plus the offset
+				for (FPulse& Pulse : NextPulses)
+				{
+					Pulse.Timestamp = MidiClock.GetSongMapEvaluator().TickToMusicTimestamp(AsTimeSigChange->Tick);
+					Pulse.Timestamp = MidiClock.GetSongMapEvaluator().IncrementTimestampByOffset(Pulse.Timestamp, Interval);
+				}
 			}
 			else if (const FLoop* AsLoop = ClockEvent.TryGet<FLoop>())
 			{
-				AlignSubdivisionGrid(MidiClock.GetSongMapEvaluator(), AsLoop->FirstTickInLoop);
+				// We assume the pulse should be reset on loop, and the loop start should imply the phase of the pulse
+				for (FPulse& Pulse : NextPulses)
+				{
+					Pulse.Timestamp = MidiClock.GetSongMapEvaluator().TickToMusicTimestamp(AsLoop->FirstTickInLoop);
+					Pulse.Timestamp = MidiClock.GetSongMapEvaluator().IncrementTimestampByOffset(Pulse.Timestamp, Interval);
+				}
 			}
 			else if (const FSeek* AsSeek = ClockEvent.TryGet<FSeek>())
 			{
-				AlignSubdivisionGrid(MidiClock.GetSongMapEvaluator(), AsSeek->NewNextTick);
+				for (FPulse& Pulse : NextPulses)
+				{
+					// When we seek, reset the pulse phase to the current bar
+					const FMusicTimestamp ClockCurrentTimestamp = MidiClock.GetSongMapEvaluator().TickToMusicTimestamp(AsSeek->NewNextTick);
+					Pulse.Timestamp = PulseGeneratorPrivate::FirstPulseAtOrAfter(MidiClock.GetSongMapEvaluator(), Interval, ClockCurrentTimestamp);
+				}
 			}
-		}
-	}
-
-	void FPulseGenerator::AlignSubdivisionGrid(const ISongMapEvaluator& SongMaps, const int32 Tick)
-	{
-		const TOptional<FMusicTimestamp> NextPulseOn = MusicSubdivisionGrid::FirstGridPositionAtOrAfter(SongMaps, Interval, Tick);
-		if (!NextPulseOn)
-		{
-			NextPulses.Reset();
-			return;
-		}
-
-		// A sounding pulse ends where the clock lands rather than on the grid, which a loop might never reach.
-		const FMusicTimestamp ClockTimestamp = SongMaps.TickToMusicTimestamp(static_cast<float>(Tick));
-		for (FPulse& Pulse : NextPulses)
-		{
-			Pulse.Timestamp = Pulse.Type == FPulse::EType::Off ? ClockTimestamp : *NextPulseOn;
 		}
 	}
 

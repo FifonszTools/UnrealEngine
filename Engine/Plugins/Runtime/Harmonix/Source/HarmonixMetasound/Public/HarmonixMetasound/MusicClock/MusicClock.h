@@ -68,16 +68,12 @@ public:
 	// ---- Triggers ----
 
 	/**
-	 * Add a trigger that fires each time this clock passes a position on Interval's grid. The grid stays on the song's
-	 * bars through loops and seeks, restarting only where the time signature changes, and triggers with the same interval
-	 * share it.
-	 * The interval can't be None, its multiplier must be 1 to 255 and the offset multiplier -128 to 127. A pattern outside
-	 * those ranges may be better suited to timestamp triggers at each position it needs.
+	 * Add a trigger that fires each time this clock passes a subdivision of Interval. The grid starts on
+	 * the bar, and triggers with the same interval share it.
 	 *
-	 * @param Interval   The grid's spacing and offset.
+	 * @param Interval   The grid's subdivision and its offset from the bar.
 	 * @param bRepeating Whether the trigger stays after it fires. If false, it fires once.
 	 * @param Delegate   Called with this clock's position, at most once a frame.
-	 * @return A handle for RemoveSubdivisionTrigger, or an invalid handle, with an error logged, if Interval breaks these rules.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MusicClock|Triggers", meta = (DisplayName = "Add Subdivision Trigger"))
 	UE_API FMusicSubdivisionTriggerHandle BP_AddSubdivisionTrigger(const FMusicTimeInterval& Interval, bool bRepeating, FOnMusicTrigger Delegate);

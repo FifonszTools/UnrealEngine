@@ -88,8 +88,8 @@ struct FMusicClockTriggerState
 /**
  * Subdivision and timestamp triggers on one clock, fired on the game thread.
  *
- * A subdivision trigger fires on a grid that stays on the song's bars through loops and seeks, with no start time of its
- * own, like the MIDI Clock Subdivision Trigger node. Triggers with the same interval share one grid.
+ * A subdivision trigger fires on a grid that starts on the bar, with no start time of its own, like the
+ * MIDI Clock Subdivision Trigger node. Triggers with the same interval share one grid.
  * A timestamp trigger fires when the clock reaches a musical time, like the MIDI Clock Timestamp Trigger node.
  *
  * Each fires at most once a frame. Repeating triggers stay after they fire once, otherwise they are removed.
@@ -100,13 +100,11 @@ public:
 	/**
 	 * Add a trigger that fires each time the clock crosses a position on the interval's grid.
 	 * Safe to call from a trigger's delegate; a trigger added during an update first fires on a later one.
-	 * A pattern outside the multiplier ranges may be better suited to timestamp triggers, added with AddTimestampTrigger
-	 * at each position it needs.
 	 *
-	 * @param Interval   The grid's spacing and offset from the bar. Must be valid, as FMusicTimeInterval::IsValid says.
+	 * @param Interval   The grid's spacing and offset from the bar. A multiplier below 1 counts as 1, as in the node.
 	 * @param bRepeating Keep firing on each grid position the clock crosses. Otherwise the trigger is removed after it fires once.
 	 * @param Delegate   Called on the game thread with the clock's position on the frame the trigger fires.
-	 * @return A handle for RemoveSubdivisionTrigger, or an invalid handle, with an error logged, if the interval isn't valid.
+	 * @return A handle for RemoveSubdivisionTrigger.
 	 */
 	UE_API FMusicSubdivisionTriggerHandle AddSubdivisionTrigger(const FMusicTimeInterval& Interval, bool bRepeating, FOnMusicTriggerNative Delegate);
 
@@ -225,8 +223,7 @@ private:
 
 	// Moves the batch's grid over the events. Returns whether a grid position fell in an advance.
 	static bool AdvanceSubdivisionGrid(FSubdivisionTriggerBatch& Batch, const ISongMapEvaluator& Maps, TConstArrayView<FElapsedEvent> Events);
-	// Moves the batch's grid to its first pulse at or after Tick, or clears it when there is no grid.
-	static void AlignSubdivisionGrid(FSubdivisionTriggerBatch& Batch, const ISongMapEvaluator& Maps, int32 Tick);
+	static void AlignSubdivisionGridToBar(FSubdivisionTriggerBatch& Batch, const ISongMapEvaluator& Maps, int32 Tick);
 
 	static bool IsTimestampTriggerDue(const FTimestampTrigger& Trigger, const ISongMapEvaluator& Maps, TConstArrayView<FElapsedEvent> Events);
 
