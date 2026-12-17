@@ -14,17 +14,29 @@ namespace FViewportTestHelper
 	*/
 	void GetViewportFlagTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands)
 	{
-		uint32 index = 0;
-		FString AvailableFlag;
-		FString GroupName;
-		EShowFlagGroup FlagGroup = SFG_Normal;
-
-		while (true)
+		struct FFlagNameCollector
 		{
-			AvailableFlag = FEngineShowFlags::FindNameByIndex(index);
-			if (AvailableFlag.IsEmpty()) return;
+			bool OnEngineShowFlag(uint32 InIndex, const FString& InName)
+			{
+				Names.Add(InName);
+				return true;
+			}
 
-			FlagGroup = FEngineShowFlags::FindShowFlagGroup(*AvailableFlag);
+			bool OnCustomShowFlag(uint32 InIndex, const FString& InName)
+			{
+				return OnEngineShowFlag(InIndex, InName);
+			}
+
+			TArray<FString> Names;
+		};
+
+		FFlagNameCollector Collector;
+		FEngineShowFlags::IterateAllFlags(Collector);
+
+		for (const FString& AvailableFlag : Collector.Names)
+		{
+			FString GroupName;
+			const EShowFlagGroup FlagGroup = FEngineShowFlags::FindShowFlagGroup(*AvailableFlag);
 
 			switch (FlagGroup)
 			{
@@ -72,44 +84,47 @@ namespace FViewportTestHelper
 				break;
 			case SFG_Custom:
 				GroupName = TEXT("Custom");
+				break;
 			default:
 				GroupName = TEXT("Post Process");
 				break;
 			}
 
-			int32 FlagIndex = FEngineShowFlags::FindIndexByName(*AvailableFlag);
-
-			AvailableFlag = FString::Printf(TEXT("%s.%s"), *GroupName, *AvailableFlag);
-
-			OutBeautifiedNames.Add(AvailableFlag);
-			OutTestCommands.Add(FString::FromInt(FlagIndex));
-
-			GroupName.Empty();
-			AvailableFlag.Empty();
-			FlagGroup = SFG_Normal;
-			index++;
+			OutBeautifiedNames.Add(FString::Printf(TEXT("%s.%s"), *GroupName, *AvailableFlag));
+			OutTestCommands.Add(AvailableFlag);
 		}
 	}
 
-	/**
-	* Returns the current flags state for the given show flag index.
-	*/
-	bool GetPerspectiveOriginalFlagstate(const int32& InFlagIndex, int32& OutViewportClientNumber)
+	FLevelEditorViewportClient* FindPerspectiveViewportClient()
 	{
-		// Switch the view port to perspective.
-		FLevelEditorViewportClient* ViewportClient;
-		for (int32 i = 0; i < GEditor->GetLevelViewportClients().Num(); i++)
+		for (FLevelEditorViewportClient* ViewportClient : GEditor->GetLevelViewportClients())
 		{
-			ViewportClient = GEditor->GetLevelViewportClients()[i];
-			if (ViewportClient->IsOrtho()) continue;
-			
-			OutViewportClientNumber = i;
-			
-			// Get the original show flag state for this show flag index.
-			return ViewportClient->EngineShowFlags.GetSingleFlag(InFlagIndex);
+			if (!ViewportClient->IsOrtho())
+			{
+				return ViewportClient;
+			}
 		}
 
-		return false;
+		return nullptr;
+	}
+
+	bool SetFlagAndRestore(FAutomationTestBase& Test, const FString& FlagName, bool bIsEnabled)
+	{
+		const int32 FlagIndex = FEngineShowFlags::FindIndexByName(*FlagName);
+		FLevelEditorViewportClient* ViewportClient = FindPerspectiveViewportClient();
+
+		if (FlagIndex == INDEX_NONE || !ViewportClient)
+		{
+			Test.AddError(FString::Printf(TEXT("Show flag %s needs a registered flag and a perspective level viewport."), *FlagName));
+			return false;
+		}
+
+		const bool bWasEnabled = ViewportClient->EngineShowFlags.GetSingleFlag(FlagIndex);
+		ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, bIsEnabled);
+		Test.TestEqual(TEXT("Show flag state after the toggle"), ViewportClient->EngineShowFlags.GetSingleFlag(FlagIndex), bIsEnabled);
+		ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, bWasEnabled);
+
+		return true;
 	}
 }
 
@@ -125,28 +140,8 @@ void FViewportShowflagsToggleOnTest::GetTests(TArray<FString>& OutBeautifiedName
 
 bool FViewportShowflagsToggleOnTest::RunTest( const FString& Parameters )
 {
-	// SETUP //	
-	// Get the index for the flag and convert it back to an int.
-	int32 FlagIndex = FCString::Atoi( *Parameters );
-	int32 ViewportClientNumber = 0;
-	bool OrigianlShowFlagState = FViewportTestHelper::GetPerspectiveOriginalFlagstate( FlagIndex, ViewportClientNumber );
-	FLevelEditorViewportClient* ViewportClient = GEditor->GetLevelViewportClients()[ViewportClientNumber];
-
-	// TEST //
-	// Set the show flag to be enabled.
-	ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, true);
-
-	// VERIFY //
-	bool NewFlagState = ViewportClient->EngineShowFlags.GetSingleFlag(FlagIndex);
-	TestTrue(TEXT("The showflag state was not set to true."), NewFlagState);
-
-	// TEARDOWN //
-	// This sets the view port back to it's default show flag value.
-	ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, OrigianlShowFlagState);
-
-	return true;
+	return FViewportTestHelper::SetFlagAndRestore(*this, Parameters, true /*bIsEnabled*/);
 }
-
 
 /**
 * Unit test for disabling the view ports show flags
@@ -160,24 +155,5 @@ void FViewportShowflagsToggleOffTest::GetTests(TArray<FString>& OutBeautifiedNam
 
 bool FViewportShowflagsToggleOffTest::RunTest(const FString& Parameters)
 {
-	// SETUP //	
-	// Get the index for the flag and convert it back to an int.
-	int32 FlagIndex = FCString::Atoi(*Parameters);
-	int32 ViewportClientNumber = 0;
-	bool OrigianlShowFlagState = FViewportTestHelper::GetPerspectiveOriginalFlagstate(FlagIndex, ViewportClientNumber);
-	FLevelEditorViewportClient* ViewportClient = GEditor->GetLevelViewportClients()[ViewportClientNumber];
-
-	// TEST //
-	// Set the show flag to be disabled.
-	ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, false);
-
-	// VERIFY //
-	bool NewFlagState = ViewportClient->EngineShowFlags.GetSingleFlag(FlagIndex);
-	TestFalse(TEXT("The showflag state was not set to true."), NewFlagState);
-
-	// TEARDOWN //
-	// This sets the view port back to it's default show flag value.
-	ViewportClient->EngineShowFlags.SetSingleFlag(FlagIndex, OrigianlShowFlagState);
-
-	return true;
+	return FViewportTestHelper::SetFlagAndRestore(*this, Parameters, false /*bIsEnabled*/);
 }
