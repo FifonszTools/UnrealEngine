@@ -72,7 +72,8 @@ static TAutoConsoleVariable<int32> CVarLumenFinalGatherMethod(
 
 bool DoesRuntimePlatformSupportLumen()
 {
-	return UE::PixelFormat::HasCapabilities(PF_R16_UINT, EPixelFormatCapabilities::TypedUAVLoad);
+	return UE::PixelFormat::HasCapabilities(PF_R16_UINT, EPixelFormatCapabilities::TypedUAVLoad)
+		&& (!IsMobilePlatform(GMaxRHIShaderPlatform) || UE::PixelFormat::HasCapabilities(PF_FloatRGB, EPixelFormatCapabilities::TypedUAVStore));
 }
 
 bool Lumen::UseAsyncCompute(const FViewFamilyInfo& ViewFamily)

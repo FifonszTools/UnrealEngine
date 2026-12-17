@@ -3143,10 +3143,23 @@ bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck
 {
 	bool bLumenSupported = DoesProjectSupportLumenGI(Platform);
 
+	EShaderPlatform ParentPreviewPlatform = SP_NumPlatforms;
+#if WITH_EDITOR
+	if (GIsEditor)
+	{
+		if (FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(Platform))
+		{
+			ParentPreviewPlatform = FDataDrivenShaderPlatformInfo::GetPreviewShaderPlatformParent(Platform);
+		}
+	}
+#endif // WITH_EDITOR
+
 	// The mobile renderer runs Lumen where the project opts in with r.Mobile.Lumen, with mobile deferred multipass.
 	if (IsMobilePlatform(Platform))
 	{
 		static FShaderPlatformCachedIniValue<bool> MobileLumenIniValue(TEXT("r.Mobile.Lumen"));
+		// Preview platforms take the editor's shading language, so the device's comes from the parent.
+		const EShaderPlatform DevicePlatform = ParentPreviewPlatform != SP_NumPlatforms ? ParentPreviewPlatform : Platform;
 		return (bSkipProjectCheck || bLumenSupported)
 			&& MobileLumenIniValue.Get(Platform)
 			&& IsMobileDeferredShadingEnabled(Platform)
@@ -3155,19 +3168,8 @@ bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck
 			&& IsMobileDistanceFieldEnabled(Platform)
 			// The global distance field shaders compile for mobile only with mobile DFAO.
 			&& IsMobileDistanceFieldAOEnabled(Platform)
-			&& FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderSRVs(Platform);
+			&& !IsOpenGLPlatform(DevicePlatform);
 	}
-
-	EShaderPlatform ParentPreviewPlatform = SP_NumPlatforms;
-	#if WITH_EDITOR
-	if (GIsEditor)
-	{
-		if (FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(Platform))
-		{
-			ParentPreviewPlatform = FDataDrivenShaderPlatformInfo::GetPreviewShaderPlatformParent(Platform);
-		}
-	}
-	#endif // WITH_EDITOR
 
 	const bool bMetalSM5 = Platform == SP_METAL_SM5 || ParentPreviewPlatform == SP_METAL_SM5;
 	const bool bVulkanSM5 = Platform == SP_VULKAN_SM5 || Platform == SP_VULKAN_SM5_LINUX || Platform == SP_VULKAN_SM5_ANDROID ||

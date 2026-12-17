@@ -1127,6 +1127,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	if (MTLDevice->supportsFamily(MTL::GPUFamilyApple3))
 	{
 		EnumAddFlags(GPixelFormats[PF_FloatR11G11B10].Capabilities, EPixelFormatCapabilities::TypedUAVStore);
+		EnumAddFlags(GPixelFormats[PF_FloatRGB].Capabilities, EPixelFormatCapabilities::TypedUAVStore);
 	}
 
 	switch (MTLDevice->readWriteTextureSupport())

@@ -675,6 +675,17 @@ private:
 	TArray<TUniquePtr<FLandscapeSectionInfo>> ProxySectionsInfos;
 };
 
+/** Options for FLandscapeComponentSceneProxy::GetStaticMeshElement. */
+enum class ELandscapeStaticMeshElementFlags : uint8
+{
+	None = 0,
+	/** An editor tool mesh, which casts no shadow. */
+	ToolMesh = 1 << 0,
+	/** Skips the GPU culling setup, for batches that replace the index buffer or vertex factory. */
+	SkipCulling = 1 << 1,
+};
+ENUM_CLASS_FLAGS(ELandscapeStaticMeshElementFlags);
+
 //
 // FLandscapeComponentSceneProxy
 //
@@ -872,7 +883,7 @@ protected:
 	UE_API virtual ~FLandscapeComponentSceneProxy();
 	
 	UE_API bool GetMeshElementForFixedGrid(int32 InLodIndex, FMaterialRenderProxy* InMaterialInterface, FMeshBatch& OutMeshBatch, TArray<FLandscapeBatchElementParams>& OutStaticBatchParamArray) const;
-	template<class ArrayType> bool GetStaticMeshElement(int32 LODIndex, bool bForToolMesh, FMeshBatch& MeshBatch, ArrayType& OutStaticBatchParamArray) const;
+	template<class ArrayType> bool GetStaticMeshElement(int32 LODIndex, ELandscapeStaticMeshElementFlags Flags, FMeshBatch& MeshBatch, ArrayType& OutStaticBatchParamArray) const;
 
 	UE_API virtual void OnForceHiddenChanged() override;
 
