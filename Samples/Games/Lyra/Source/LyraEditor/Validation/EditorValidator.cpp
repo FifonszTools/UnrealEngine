@@ -68,7 +68,7 @@ void UEditorValidator::ValidateCheckedOutContent(bool bInteractive, const EDataV
 	if (ISourceControlModule::Get().IsEnabled())
 	{
 		// Request the opened files at filter construction time to make sure checked out files have the correct state for the filter
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetGetOpenedOnly(true);
 		SourceControlProvider.Execute(UpdateStatusOperation, EConcurrency::Synchronous);
 
@@ -220,7 +220,7 @@ bool UEditorValidator::ValidatePackages(const TArray<FString>& ExistingPackageNa
 						{
 							ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 							FString PackageFilename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
-							TSharedPtr<ISourceControlState, ESPMode::ThreadSafe> FileState = SourceControlProvider.GetState(PackageFilename, EStateCacheUsage::ForceUpdate);
+							TSharedPtr<ISourceControlState> FileState = SourceControlProvider.GetState(PackageFilename, EStateCacheUsage::ForceUpdate);
 							if (FileState->IsAdded())
 							{
 								WarningMessage = FString::Printf(TEXT("Package '%s' is missing from disk. It is marked for add in perforce but missing from your hard drive."), *PackageName);
