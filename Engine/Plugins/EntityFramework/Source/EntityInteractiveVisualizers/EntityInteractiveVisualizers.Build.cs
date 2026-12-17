@@ -28,15 +28,19 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"ClassViewer",
 				"EntityEditor",
 				"EpicGamesTemporary",
 				"RenderCore",
+				"InputCore",
 				"InteractiveToolsFramework",
 				"InteractiveVisualizers",
 				"PropertyEditor",
+				"Slate",
 				"SlateCore",
 				"TedsEditorCompatibility",
 				"TypedElementFramework",
+				"TypedElementRuntime",
 				"UnrealEd",
 				"Component",
 				"Verse",

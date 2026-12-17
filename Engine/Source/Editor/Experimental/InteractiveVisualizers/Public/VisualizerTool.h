@@ -41,6 +41,7 @@ class UVisualizerTool : public UInteractiveTool, public IClickBehaviorTarget, pu
 
 	using IVisualizer = UE::InteractiveVisualizers::IVisualizer;
 	using ISelector =  UE::InteractiveVisualizers::ISelector;
+	using ESelectorHoverClaim = UE::InteractiveVisualizers::ESelectorHoverClaim;
 	using ITransformer = UE::InteractiveVisualizers::ITransformer;
 	using FTransformTarget = UE::InteractiveVisualizers::FTransformTarget;
 
@@ -70,8 +71,25 @@ private:
 	/** Re-tests which selector is under the cursor and drives the hover enter/exit transitions. */
 	void UpdateSelectorHover(const FInputDeviceRay& DevicePos);
 
-	/** Closest hover hit, or null. Selected targets' handles win over persistent visualizers. */
-	ISelector* FindSelectorHoverHit(const FInputDeviceRay& Ray, FInputRayHit& OutHit) const;
+	struct FSelectorHoverClaim
+	{
+		ISelector* Selector = nullptr;
+		ESelectorHoverClaim Reach = ESelectorHoverClaim::None;
+	};
+
+	/** The strongest claim at Ray, with the selector making it. */
+	FSelectorHoverClaim FindSelectorHoverClaim(const FInputDeviceRay& Ray) const;
+
+	struct FHoverClaimant
+	{
+		ISelector* Selector = nullptr;
+		TWeakObjectPtr<const UWorld> World;
+	};
+
+	static TArray<FHoverClaimant> HoverClaimants;
+
+	/** Closest hover hit, or null. Selected targets' handles win over persistent visualizers, unless a selector claims. */
+	ISelector* FindSelectorHoverHit(const FInputDeviceRay& Ray, const FSelectorHoverClaim& Claim, FInputRayHit& OutHit) const;
 
 	/** Check if current viewport is in Game View mode */
 	bool IsHoveredViewportInGameView() const;
@@ -159,6 +177,10 @@ private:
 	};
 	TOptional<FHandleDragState> HandleDragState;
 
+	/** Click target held weakly between press and release; selector identity is checked before use. */
+	ISelector* PendingClickSelector = nullptr;
+	TWeakPtr<IVisualizer> PendingClickVisualizer;
+
 	/** Selector that currently owns hover (received OnHoverUpdate last frame). Null when idle and also throughout a drag. */
 	ISelector* HoverOwner = nullptr;
 
@@ -215,14 +237,19 @@ private:
 
 	// These execute a TEDS query and invoke the provided callback for all
 	// Visualizers/Selectors/Transformers associated with the same UWorld as this tool.
-	// Only ForEachVisualizer and ForEachPersistentSelector visit FITFPersistentVisualizerColumn.
+	// The persistent-selector helpers and ForEachVisualizer also visit FITFPersistentVisualizerColumn.
 	void ForEachVisualizer(TFunction<void(const IVisualizer* Visualizer)> Callback) const;
 	void ForEachSelector(TFunction<void(ISelector* Selector)> Callback) const;
 	void ForEachPersistentSelector(TFunction<void(ISelector* Selector)> Callback) const;
-	void ForEachSelectorWithVisualizer(TFunction<void(ISelector* Selector, const IVisualizer* Visualizer)> Callback) const;
+	void ForEachSelectorWithVisualizer(TFunction<void(ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)> Callback) const;
+	void ForEachPersistentSelectorWithVisualizer(TFunction<void(ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)> Callback) const;
 	void ForEachTransformer(TFunction<void(ITransformer* Transformer, const UE::Geometry::FFrame3d& Frame)> Callback) const;
 
 public:
+
+	/** Only added selectors are asked for hover claims, by the tools of World. Remove before the selector is destroyed. */
+	static INTERACTIVEVISUALIZERS_API void AddHoverClaimant(ISelector& Selector, const UWorld* World);
+	static INTERACTIVEVISUALIZERS_API void RemoveHoverClaimant(ISelector& Selector);
 
 	void SetToolWorld(UWorld* InWorld);
 

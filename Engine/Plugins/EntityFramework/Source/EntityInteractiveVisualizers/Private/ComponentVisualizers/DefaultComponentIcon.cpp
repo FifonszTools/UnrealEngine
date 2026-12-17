@@ -6,6 +6,7 @@
 #include "Bounded.h"
 #include "Component.h"
 #include "ComponentVisualizers/ComponentIconVisualizer.h"
+#include "ComponentVisualizers/ComponentIconStacks.h"
 #include "ComponentVisualizers/ComponentVisualizerFactory.h"
 #include "Components/PrimitiveComponent.h"
 #include "Containers/Ticker.h"
@@ -83,29 +84,28 @@ namespace DefaultComponentIconLocals
 		return Texture;
 	}
 
-	// Shared by every default icon, which keep it alive. Failures are not retried.
-	TStrongObjectPtr<UTexture2D> GetEntityIconTexture()
+	struct FStyleIcon
+	{
+		UTexture2D* Texture = nullptr;
+		bool bCreationFailed = false;
+	};
+
+	// Built once and kept rooted. Failures are not retried.
+	UTexture2D* GetStyleIconTexture(FStyleIcon& Icon, const TCHAR* IconName)
 	{
 		check(IsInGameThread());
 
-		static TWeakObjectPtr<UTexture2D> CachedTexture;
-		static bool bCreationFailed = false;
-		if (UTexture2D* const Texture = CachedTexture.Get())
+		if (Icon.Texture == nullptr && !Icon.bCreationFailed)
 		{
-			return TStrongObjectPtr<UTexture2D>(Texture);
+			const FString SvgPath = FEntityEditorStyle::Get().RootToContentDir(IconName, TEXT(".svg"));
+			Icon.Texture = CreateIconTextureFromSvg(SvgPath, 256);
+			Icon.bCreationFailed = Icon.Texture == nullptr;
+			if (ensureMsgf(Icon.Texture != nullptr, TEXT("Icon '%s' could not be rasterized."), *SvgPath))
+			{
+				Icon.Texture->AddToRoot();
+			}
 		}
-
-		if (bCreationFailed)
-		{
-			return nullptr;
-		}
-
-		const FString SvgPath = FEntityEditorStyle::Get().RootToContentDir(TEXT("Entity_64"), TEXT(".svg"));
-		TStrongObjectPtr<UTexture2D> Texture(CreateIconTextureFromSvg(SvgPath, 256));
-		ensureMsgf(Texture.IsValid(), TEXT("Entity icon '%s' could not be rasterized."), *SvgPath);
-		CachedTexture = Texture.Get();
-		bCreationFailed = !Texture.IsValid();
-		return Texture;
+		return Icon.Texture;
 	}
 
 	FComponentIconVisualizerParams MakeDefaultIconParams()
@@ -115,7 +115,7 @@ namespace DefaultComponentIconLocals
 		Params.bStandsForSharedTransform = true;
 
 		// Size and scale of most actor sprites.
-		Params.Icon = GetEntityIconTexture();
+		Params.Icon.Reset(GetDefaultEntityIcon());
 		Params.SpriteScale = 0.5f;
 		if (!Params.Icon.IsValid())
 		{
@@ -207,6 +207,8 @@ namespace DefaultComponentIconLocals
 		void MarkEntityDirty(const verse::entity* Entity);
 		void MarkEntityRowDirty(RowHandle EntityRow);
 
+		bool HasEditorVisual(const ICoreProvider& DataStorage, const ICompatibilityProvider& Compatibility, const verse::entity& Entity) const;
+
 	private:
 		void BindToEngine();
 		void OnLevelActorAdded(AActor* Actor);
@@ -218,7 +220,6 @@ namespace DefaultComponentIconLocals
 			const verse::entity& Entity, TSet<RowHandle>& OutTransformRows);
 		void ReconcileTransformRow(ICoreProvider& DataStorage, const ICompatibilityProvider& Compatibility, RowHandle TransformRow) const;
 
-		bool HasEditorVisual(const ICoreProvider& DataStorage, const ICompatibilityProvider& Compatibility, const verse::entity& Entity) const;
 		bool HasVisibleBridgeActor(const verse::entity& Entity) const;
 
 		TSet<TWeakObjectPtr<const verse::entity>> DirtyEntities;
@@ -294,6 +295,7 @@ namespace DefaultComponentIconLocals
 		if (ensure(IsInGameThread()) && Entity != nullptr)
 		{
 			DirtyEntities.Add(Entity);
+			IconStacks::InvalidateHierarchy();
 		}
 	}
 
@@ -302,6 +304,7 @@ namespace DefaultComponentIconLocals
 		if (ensure(IsInGameThread()) && EntityRow != InvalidRowHandle)
 		{
 			DirtyEntityRows.Add(EntityRow);
+			IconStacks::InvalidateHierarchy();
 		}
 	}
 
@@ -408,6 +411,10 @@ namespace DefaultComponentIconLocals
 		{
 			ReconcileTransformRow(*DataStorage, *Compatibility, TransformRow);
 		}
+		if (!TransformRows.IsEmpty())
+		{
+			IconStacks::InvalidateHierarchy();
+		}
 
 		return true;
 	}
@@ -489,22 +496,20 @@ namespace DefaultComponentIconLocals
 		const verse::entity* Entity = Transform ? Transform->GetEntity() : nullptr;
 		UWorld* World = Entity ? Entity->GetWorld() : nullptr;
 
-		bool bHasVisibleEntity = false;
-		bool bHasVisual = false;
+		bool bIsDesired = false;
 
 		// The topmost simulation and level entities are not shown to the user.
 		if (World != nullptr && !World->IsGameWorld() && !UE::SceneGraphUtil::IsTopRootEntityInWorld(Entity))
 		{
 			VisitEntitiesSharingTransform(*Transform, *Entity,
-				[this, &DataStorage, &Compatibility, &bHasVisibleEntity, &bHasVisual](const verse::entity& SharingEntity)
+				[this, &DataStorage, &Compatibility, &bIsDesired](const verse::entity& SharingEntity)
 				{
-					bHasVisibleEntity |= IsRowVisibleInEditor(DataStorage, Compatibility.FindRowWithCompatibleObject(&SharingEntity));
-					bHasVisual = HasEditorVisual(DataStorage, Compatibility, SharingEntity);
-					return !bHasVisual;
+					bIsDesired = IsRowVisibleInEditor(DataStorage, Compatibility.FindRowWithCompatibleObject(&SharingEntity))
+						&& !HasEditorVisual(DataStorage, Compatibility, SharingEntity);
+					return !bIsDesired;
 				});
 		}
 
-		const bool bIsDesired = bHasVisibleEntity && !bHasVisual;
 		const bool bHasDefaultIcon = DataStorage.HasColumns<FEntityDefaultComponentIconTag>(TransformRow);
 		if (bIsDesired && !bHasDefaultIcon)
 		{
@@ -583,6 +588,7 @@ void StartupDefaultComponentIcons()
 void ShutdownDefaultComponentIcons()
 {
 	DefaultComponentIconLocals::GetReconciler().Shutdown();
+	IconStacks::Shutdown();
 }
 
 void ForEachEntitySharingTransform(const verse::transform_component& Transform, TFunctionRef<bool(const verse::entity&)> Visitor)
@@ -593,26 +599,59 @@ void ForEachEntitySharingTransform(const verse::transform_component& Transform, 
 	}
 }
 
-const verse::entity* FindVisibleEntitySharingTransform(const verse::transform_component& Transform)
+bool IsEntityVisibleInEditor(const verse::entity& Entity)
 {
 	using namespace DefaultComponentIconLocals;
 
 	const ICoreProvider* DataStorage = GetDataStorageFeature<ICoreProvider>(StorageFeatureName);
 	const ICompatibilityProvider* Compatibility = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
-	const verse::entity* VisibleEntity = nullptr;
-	if (DataStorage != nullptr && Compatibility != nullptr)
+	return DataStorage == nullptr || Compatibility == nullptr || IsRowVisibleInEditor(*DataStorage, Compatibility->FindRowWithCompatibleObject(&Entity));
+}
+
+void ForEachEntityOfDefaultIcon(const verse::transform_component& Transform, TFunctionRef<bool(const verse::entity&)> Visitor)
+{
+	using namespace DefaultComponentIconLocals;
+
+	const ICoreProvider* DataStorage = GetDataStorageFeature<ICoreProvider>(StorageFeatureName);
+	const ICompatibilityProvider* Compatibility = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
+	if (DataStorage == nullptr || Compatibility == nullptr)
 	{
-		ForEachEntitySharingTransform(Transform,
-			[DataStorage, Compatibility, &VisibleEntity](const verse::entity& SharingEntity)
-			{
-				if (IsRowVisibleInEditor(*DataStorage, Compatibility->FindRowWithCompatibleObject(&SharingEntity)))
-				{
-					VisibleEntity = &SharingEntity;
-				}
-				return VisibleEntity == nullptr;
-			});
+		return;
 	}
+
+	const FDefaultComponentIconReconciler& Reconciler = GetReconciler();
+	ForEachEntitySharingTransform(Transform,
+		[DataStorage, Compatibility, &Reconciler, &Visitor](const verse::entity& SharingEntity)
+		{
+			return Reconciler.HasEditorVisual(*DataStorage, *Compatibility, SharingEntity) || Visitor(SharingEntity);
+		});
+}
+
+const verse::entity* FindVisibleEntityOfDefaultIcon(const verse::transform_component& Transform)
+{
+	const verse::entity* VisibleEntity = nullptr;
+	ForEachEntityOfDefaultIcon(Transform,
+		[&VisibleEntity](const verse::entity& Entity)
+		{
+			if (IsEntityVisibleInEditor(Entity))
+			{
+				VisibleEntity = &Entity;
+			}
+			return VisibleEntity == nullptr;
+		});
 	return VisibleEntity;
+}
+
+UTexture2D* GetDefaultEntityIcon()
+{
+	static DefaultComponentIconLocals::FStyleIcon Icon;
+	return DefaultComponentIconLocals::GetStyleIconTexture(Icon, TEXT("Entity_64"));
+}
+
+UTexture2D* GetDefaultComponentIcon()
+{
+	static DefaultComponentIconLocals::FStyleIcon Icon;
+	return DefaultComponentIconLocals::GetStyleIconTexture(Icon, TEXT("Component"));
 }
 
 void MarkDefaultComponentIconDirty(const verse::entity* Entity)

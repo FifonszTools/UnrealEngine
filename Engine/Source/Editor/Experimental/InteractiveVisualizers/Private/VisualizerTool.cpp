@@ -22,6 +22,7 @@
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Engine/World.h"
 #include "InteractiveToolManager.h"
+#include "InteractiveToolsContext.h"
 #include "Overlay/SAnchoredToolTipOverlay.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "PrimitiveDrawInterface.h"
@@ -276,12 +277,18 @@ void UVisualizerTool::Setup()
 
 	// Polling selectors during gizmo hover drops the raised-gizmo latch.
 	ULocalMouseHoverBehavior* HoverBehavior = NewObject<ULocalMouseHoverBehavior>(this);
-	HoverBehavior->BeginHitTestFunc = [this](const FInputDeviceRay& DevicePos)
+	HoverBehavior->BeginHitTestFunc = [this, HoverBehavior](const FInputDeviceRay& DevicePos)
 	{
 		if (IsHoveredViewportInGameView())
 		{
 			return FInputRayHit();
 		}
+
+		const FSelectorHoverClaim Claim = FindSelectorHoverClaim(DevicePos);
+
+		// The router ranks priority before depth, so a claim over gizmos must outrank their hover.
+		const FInputCapturePriority GizmoPriority(FInputCapturePriority::DEFAULT_GIZMO_PRIORITY);
+		HoverBehavior->SetDefaultPriority(Claim.Reach == ESelectorHoverClaim::OverGizmos ? GizmoPriority.MakeHigher() : FInputCapturePriority());
 
 		if (IsGizmoVisible())
 		{
@@ -289,7 +296,7 @@ void UVisualizerTool::Setup()
 		}
 
 		FInputRayHit Hit;
-		FindSelectorHoverHit(DevicePos, Hit);
+		FindSelectorHoverHit(DevicePos, Claim, Hit);
 		return Hit;
 	};
 	HoverBehavior->OnBeginHoverFunc = [this](const FInputDeviceRay& DevicePos)
@@ -451,7 +458,7 @@ void UVisualizerTool::Render(IToolsContextRenderAPI* RenderAPI)
 			PDI->DrawLine(Frame.Origin, Frame.Origin + Z * 200.f, FrameColor, SDPG_World, 10.f);
 		};
 
-		ForEachSelectorWithVisualizer([RenderFrame](ISelector* Selector, const IVisualizer* Visualizer)
+		ForEachSelectorWithVisualizer([RenderFrame](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
 		{
 			const FTransform LocalToWorld = Visualizer->GetTargetLocalToWorld();
 
@@ -696,7 +703,8 @@ void UVisualizerTool::SetGizmoVisibility(bool bVisible)
 
 bool UVisualizerTool::IsGizmoVisible() const
 {
-	return GizmoSource && GizmoSource->GetVisible(EViewportContext::Focused);
+	// Input is routed from the hovered viewport, which can differ from the focused viewport.
+	return GizmoSource && GizmoSource->GetVisible(EViewportContext::Hovered);
 }
 
 void UVisualizerTool::SetGizmoTransform(const FTransform& NewTransform, bool bSilent)
@@ -709,6 +717,24 @@ void UVisualizerTool::SetGizmoTransform(const FTransform& NewTransform, bool bSi
 
 FInputRayHit UVisualizerTool::IsHitByClick(const FInputDeviceRay& InClickPos)
 {
+	const UInteractiveToolsContext* ToolsContext = Cast<UInteractiveToolsContext>(GetToolManager()->GetOuter());
+	const bool bHasActiveMouseCapture = ToolsContext && ToolsContext->InputRouter && ToolsContext->InputRouter->HasActiveMouseCapture();
+	if (bHasActiveMouseCapture)
+	{
+		const TSharedPtr<IVisualizer> ClickVisualizer = PendingClickVisualizer.Pin();
+		if (ClickVisualizer && PendingClickSelector && ClickVisualizer->GetSelector() == PendingClickSelector &&
+			!IsHoveredViewportInGameView() && PendingClickSelector->HitTest(InClickPos, GetToolManager()->GetContextQueriesAPI()))
+		{
+			return FInputRayHit(0.0);
+		}
+
+		PendingClickSelector = nullptr;
+		PendingClickVisualizer.Reset();
+		return FInputRayHit();
+	}
+
+	PendingClickSelector = nullptr;
+	PendingClickVisualizer.Reset();
 	if (IsHoveredViewportInGameView())
 	{
 		return FInputRayHit();
@@ -716,22 +742,41 @@ FInputRayHit UVisualizerTool::IsHitByClick(const FInputDeviceRay& InClickPos)
 
 	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
 	ISelector* HittingSelector = nullptr;
-
-	ForEachSelector([&HittingSelector, InClickPos, QueriesAPI](ISelector* Selector)
+	TSharedPtr<IVisualizer> HittingVisualizer;
+	const auto TestHit = [&HittingSelector, &HittingVisualizer, &InClickPos, QueriesAPI](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
 	{
 		if (!HittingSelector && Selector->HitTest(InClickPos, QueriesAPI))
 		{
 			HittingSelector = Selector;
+			HittingVisualizer = Visualizer;
 		}
-	});
+	};
+
+	if (ISelector* Claimant = FindSelectorHoverClaim(InClickPos).Selector)
+	{
+		const auto TestClaimant = [Claimant, &TestHit](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
+		{
+			if (Selector == Claimant)
+			{
+				TestHit(Selector, Visualizer);
+			}
+		};
+		ForEachSelectorWithVisualizer(TestClaimant);
+		ForEachPersistentSelectorWithVisualizer(TestClaimant);
+	}
+	else
+	{
+		ForEachSelectorWithVisualizer(TestHit);
+	}
+
+	PendingClickSelector = HittingSelector;
+	PendingClickVisualizer = HittingVisualizer;
 
 	UE_LOGF(LogVisualizerTool, Verbose, "IsHitByClick: hitter=%p", HittingSelector);
 
-	// A press that hits nothing is never captured: nobody can drop the selection. Clear it.
 	if (HittingSelector == nullptr && !IsGizmoVisible())
 	{
 		ClearSelectionExcept(nullptr);
-		
 		bTransformGizmoDirty = true;
 		GetToolManager()->PostInvalidation();
 	}
@@ -741,28 +786,32 @@ FInputRayHit UVisualizerTool::IsHitByClick(const FInputDeviceRay& InClickPos)
 
 void UVisualizerTool::OnClicked(const FInputDeviceRay& InClickPos)
 {
-	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
-	ISelector* HandlingSelector = nullptr;
+	const TSharedPtr<IVisualizer> HittingVisualizer = PendingClickVisualizer.Pin();
+	ISelector* HittingSelector = PendingClickSelector;
+	PendingClickSelector = nullptr;
+	PendingClickVisualizer.Reset();
 
-	// No transaction: selection is not UObject state. An action handle that edits something opens its own.
-	ForEachSelector([&HandlingSelector, InClickPos, QueriesAPI](ISelector* Selector)
+	ISelector* HandlingSelector = nullptr;
+	if (HittingVisualizer && HittingSelector && HittingVisualizer->GetSelector() == HittingSelector &&
+		HittingSelector->HandleClick(InClickPos, GetToolManager()->GetContextQueriesAPI()))
 	{
-		if (!HandlingSelector && Selector->HandleClick(InClickPos, QueriesAPI))
-		{
-			HandlingSelector = Selector;
-		}
-	});
+		HandlingSelector = HittingSelector;
+	}
 
 	UE_LOGF(LogVisualizerTool, Verbose, "OnClickUp: handler=%p", HandlingSelector);
-
 	ClearSelectionExcept(HandlingSelector);
-
 	UpdateGizmo(/* bSilent = */ true);
 	GetToolManager()->PostInvalidation();
 }
 
 void UVisualizerTool::ForgetDestroyedSelector(IVisualizer* DestroyedVisualizer)
 {
+	if (PendingClickVisualizer.Pin().Get() == DestroyedVisualizer)
+	{
+		PendingClickSelector = nullptr;
+		PendingClickVisualizer.Reset();
+	}
+
 	const ISelector* DestroyedSelector = DestroyedVisualizer ? DestroyedVisualizer->GetSelector() : nullptr;
 	if (DestroyedSelector == nullptr)
 	{
@@ -785,7 +834,7 @@ bool UVisualizerTool::IsHoveredViewportInGameView() const
 	return UE::InteractiveVisualizers::IsGameView(GetToolManager()->GetContextQueriesAPI()->GetHoveredViewport());
 }
 
-UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorHoverHit(const FInputDeviceRay& Ray, FInputRayHit& OutHit) const
+UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorHoverHit(const FInputDeviceRay& Ray, const FSelectorHoverClaim& Claim, FInputRayHit& OutHit) const
 {
 	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
 
@@ -802,7 +851,14 @@ UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorHoverHit(con
 		}
 	};
 
-	ForEachSelector(TestHover);
+	if (Claim.Selector != nullptr)
+	{
+		TestHover(Claim.Selector);
+	}
+	else
+	{
+		ForEachSelector(TestHover);
+	}
 
 	if (BestSelector == nullptr)
 	{
@@ -813,6 +869,55 @@ UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorHoverHit(con
 	return BestSelector;
 }
 
+TArray<UVisualizerTool::FHoverClaimant> UVisualizerTool::HoverClaimants;
+
+void UVisualizerTool::AddHoverClaimant(ISelector& Selector, const UWorld* World)
+{
+	check(IsInGameThread());
+	const bool bAlreadyAdded = HoverClaimants.ContainsByPredicate([&Selector](const FHoverClaimant& Claimant)
+	{
+		return Claimant.Selector == &Selector;
+	});
+	if (ensure(!bAlreadyAdded))
+	{
+		HoverClaimants.Add(FHoverClaimant{ &Selector, World });
+	}
+}
+
+void UVisualizerTool::RemoveHoverClaimant(ISelector& Selector)
+{
+	check(IsInGameThread());
+	HoverClaimants.RemoveAllSwap([&Selector](const FHoverClaimant& Claimant)
+	{
+		return Claimant.Selector == &Selector;
+	});
+}
+
+UVisualizerTool::FSelectorHoverClaim UVisualizerTool::FindSelectorHoverClaim(const FInputDeviceRay& Ray) const
+{
+	FSelectorHoverClaim Strongest;
+	const UWorld* World = ToolWorld.Get();
+	if (World == nullptr || HoverClaimants.IsEmpty())
+	{
+		return Strongest;
+	}
+
+	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
+	for (const FHoverClaimant& Claimant : HoverClaimants)
+	{
+		if (Claimant.World.Get() == World)
+		{
+			const ESelectorHoverClaim Reach = Claimant.Selector->GetHoverClaim(Ray, QueriesAPI);
+			if (Reach > Strongest.Reach)
+			{
+				Strongest = FSelectorHoverClaim{ Claimant.Selector, Reach };
+			}
+		}
+	}
+
+	return Strongest;
+}
+
 void UVisualizerTool::UpdateSelectorHover(const FInputDeviceRay& DevicePos)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(VisualizerTool::UpdateSelectorHover);
@@ -820,7 +925,7 @@ void UVisualizerTool::UpdateSelectorHover(const FInputDeviceRay& DevicePos)
 	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
 
 	FInputRayHit HoverHit;
-	ISelector* BestSelector = FindSelectorHoverHit(DevicePos, HoverHit);
+	ISelector* BestSelector = FindSelectorHoverHit(DevicePos, FindSelectorHoverClaim(DevicePos), HoverHit);
 
 	if (HoverOwner != BestSelector)
 	{
@@ -849,7 +954,7 @@ UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorDragHit(cons
 
 	ISelector* BestSelector = nullptr;
 	FInputRayHit BestHit;
-	ForEachSelector([&BestSelector, &BestHit, &Ray, QueriesAPI](ISelector* Selector)
+	const auto TestDrag = [&BestSelector, &BestHit, &Ray, QueriesAPI](ISelector* Selector)
 	{
 		const FInputRayHit Hit = Selector->DragHitTest(Ray, QueriesAPI);
 		if (Hit.bHit && Hit.HitDepth < BestHit.HitDepth)
@@ -857,7 +962,16 @@ UE::InteractiveVisualizers::ISelector* UVisualizerTool::FindSelectorDragHit(cons
 			BestHit = Hit;
 			BestSelector = Selector;
 		}
-	});
+	};
+
+	if (ISelector* Claimant = FindSelectorHoverClaim(Ray).Selector)
+	{
+		TestDrag(Claimant);
+	}
+	else
+	{
+		ForEachSelector(TestDrag);
+	}
 
 	OutHit = BestHit;
 	return BestSelector;
@@ -879,7 +993,7 @@ TOptional<FVector> UVisualizerTool::GetSelectionConstraintAxis() const
 	TOptional<FVector> Axis;
 	bool bConflict = false;
 
-	ForEachSelectorWithVisualizer([&Axis, &bConflict](ISelector* Selector, const IVisualizer* Visualizer)
+	ForEachSelectorWithVisualizer([&Axis, &bConflict](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
 	{
 		if (!Selector->HasSelection())
 		{
@@ -916,6 +1030,9 @@ FInputRayHit UVisualizerTool::CanBeginClickDragSequence(const FInputDeviceRay& I
 
 void UVisualizerTool::OnClickPress(const FInputDeviceRay& InDragStartPos)
 {
+	PendingClickSelector = nullptr;
+	PendingClickVisualizer.Reset();
+
 	const IToolsContextQueriesAPI* QueriesAPI = GetToolManager()->GetContextQueriesAPI();
 
 	// The gesture became a drag, so the click that would have selected this handle never resolved. Dispatched
@@ -1144,7 +1261,7 @@ void UVisualizerTool::UpdateGizmo(bool bSilent)
 	FTransform NewTransform = FTransform::Identity;
 	int32 NumActiveSelections = 0;
 
-	ForEachSelectorWithVisualizer([PivotOrientationMode, &NewTransform, &NumActiveSelections](ISelector* Selector, const IVisualizer* Visualizer)
+	ForEachSelectorWithVisualizer([PivotOrientationMode, &NewTransform, &NumActiveSelections](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
 	{
 		if (Selector->HasSelection())
 		{
@@ -1235,7 +1352,7 @@ void UVisualizerTool::BeginTransform(UTransformProxy* InTransformProxy)
 
 	TArray<FTransformerWithInfo> NewTransformers;
 
-	ForEachSelectorWithVisualizer([&NewTransformers, &WorldMeanPoint, &WorldBoundingBox](ISelector* Selector, const IVisualizer* Visualizer)
+	ForEachSelectorWithVisualizer([&NewTransformers, &WorldMeanPoint, &WorldBoundingBox](ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)
 	{
 		const FTransform TargetLocalToWorld = Visualizer->GetTargetLocalToWorld();
 
@@ -1524,6 +1641,19 @@ void UVisualizerTool::ForEachSelector(TFunction<void(ISelector* Selector)> Callb
 
 void UVisualizerTool::ForEachPersistentSelector(TFunction<void(ISelector* Selector)> Callback) const
 {
+	if (!Callback)
+	{
+		return;
+	}
+
+	ForEachPersistentSelectorWithVisualizer([&Callback](ISelector* Selector, const TSharedPtr<IVisualizer>&)
+	{
+		Callback(Selector);
+	});
+}
+
+void UVisualizerTool::ForEachPersistentSelectorWithVisualizer(TFunction<void(ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)> Callback) const
+{
 	using namespace UE::Editor::DataStorage;
 	using namespace UE::Editor::DataStorage::Queries;
 
@@ -1547,14 +1677,14 @@ void UVisualizerTool::ForEachPersistentSelector(TFunction<void(ISelector* Select
 			{
 				if (ISelector* Selector = VisualizerColumns[RowIdx].Visualizer->GetSelector())
 				{
-					Callback(Selector);
+					Callback(Selector, VisualizerColumns[RowIdx].Visualizer);
 				}
 			}
 		}
 	}));
 }
 
-void UVisualizerTool::ForEachSelectorWithVisualizer(TFunction<void(ISelector* Selector, const IVisualizer* Visualizer)> Callback) const
+void UVisualizerTool::ForEachSelectorWithVisualizer(TFunction<void(ISelector* Selector, const TSharedPtr<IVisualizer>& Visualizer)> Callback) const
 {
 	using namespace UE::Editor::DataStorage;
 	using namespace UE::Editor::DataStorage::Queries;
@@ -1579,7 +1709,7 @@ void UVisualizerTool::ForEachSelectorWithVisualizer(TFunction<void(ISelector* Se
 			{
 				if (ISelector* Selector = VisualizerColumns[RowIdx].Visualizer->GetSelector())
 				{
-					Callback(Selector, VisualizerColumns[RowIdx].Visualizer.Get());
+					Callback(Selector, VisualizerColumns[RowIdx].Visualizer);
 				}
 			}
 		}

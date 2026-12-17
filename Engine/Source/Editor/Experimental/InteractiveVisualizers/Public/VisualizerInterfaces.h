@@ -30,6 +30,18 @@ class FTransformTarget;
 class ITransformer;
 class ISelector;
 
+/** What a selector's hover overrides in the tool's arbitration, weakest first. */
+enum class ESelectorHoverClaim : uint8
+{
+	None,
+
+	/** The selected targets' selectors are not hovered, clicked or dragged. */
+	OverSelectedTargets,
+
+	/** As OverSelectedTargets, and the hover beats a gizmo under the cursor. */
+	OverGizmos
+};
+
 /** Name used by the visualizer tool builder for registration with the tool manager. */
 inline const FString VisualizerToolName = TEXT("VisualizerTool");
 
@@ -80,6 +92,9 @@ public:
 	virtual FInputRayHit HoverHitTest(const FInputDeviceRay& Ray, const IToolsContextQueriesAPI* QueriesAPI) const { return FInputRayHit(); }
 	virtual void OnHoverUpdate(const FInputDeviceRay& Ray, const IToolsContextQueriesAPI* QueriesAPI) {}
 	virtual void OnHoverExit() {}
+
+	/** Polled on every move and press: must not change state. */
+	virtual ESelectorHoverClaim GetHoverClaim(const FInputDeviceRay& Ray, const IToolsContextQueriesAPI* QueriesAPI) const { return ESelectorHoverClaim::None; }
 
 	/**
 	 * Where a drag may begin. Defaults to the same pick hover and clicks use, so a selector that only
