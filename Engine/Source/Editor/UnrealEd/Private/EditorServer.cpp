@@ -4944,15 +4944,16 @@ namespace UE::EditorEngine::Private
 						FBox ComponentBox(ForceInit);
 						if (USkinnedMeshComponent* DeformedMeshComponent = WeakComp.Get())
 						{
-							if (!Data.Positions.IsEmpty())
+							const FTransform& Transform = DeformedMeshComponent->GetComponentTransform();
+							for (const FVector3f& Pos : Data.Positions)
 							{
-								const FTransform& Transform = DeformedMeshComponent->GetComponentTransform();
-								for (const FVector3f& Pos : Data.Positions)
+								if (!Pos.ContainsNaN())
 								{
 									ComponentBox += Transform.TransformPosition(FVector(Pos));
 								}
 							}
-							else
+
+							if (!ComponentBox.IsValid)
 							{
 								ComponentBox = DeformedMeshComponent->Bounds.GetBox();
 							}
