@@ -100,6 +100,32 @@ struct FRigMapperScriptEvaluateResult
 	TArray<FRigMapperScriptSample> Outputs;
 };
 
+/** Named inputs for one independent frame. Omitted channels remain unset. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptInputFrame
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperDefinition")
+	TArray<FRigMapperScriptSample> Inputs;
+};
+
+/** Ordered evaluations, or an empty array and diagnostic if the batch was rejected. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptFrameBatchResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperDefinition")
+	bool bSucceeded = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperDefinition")
+	FString Status;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperDefinition")
+	TArray<FRigMapperScriptEvaluateResult> Frames;
+};
+
 /** Result of baking an ordered chain of RigMapper definitions into one destination definition asset. */
 USTRUCT(MinimalAPI, BlueprintType)
 struct FRigMapperScriptBakeResult

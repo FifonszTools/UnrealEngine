@@ -59,6 +59,7 @@ namespace UE::RigMapper::AIToolTests::Private
 					{ TEXT("ListNodes"), Read },
 					{ TEXT("ValidateDefinition"), Read },
 					{ TEXT("EvaluateDefinition"), Read },
+					{ TEXT("EvaluateDefinitionFrames"), Read },
 					{ TEXT("ListDefinitions"), Read },
 					{ TEXT("ValidateLinkedDefinitions"), Read },
 					{ TEXT("ListRigChannels"), Read },

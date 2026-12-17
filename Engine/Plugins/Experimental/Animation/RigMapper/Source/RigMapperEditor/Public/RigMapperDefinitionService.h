@@ -81,6 +81,15 @@ public:
 		const TArray<FRigMapperScriptSample>& Inputs);
 
 	/**
+	 * Evaluate 1–512 independent frames in order using one snapshot of the current graph or saved definition.
+	 * Missing channels stay unset. Unknown names are reported per frame. Non-finite inputs reject the whole batch.
+	 * At most 131072 input samples and 131072 potential outputs per call. No animation asset or graph is created.
+	 */
+	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Read"), Category = "RigMapperDefinition")
+	static UE_API FRigMapperScriptFrameBatchResult EvaluateDefinitionFrames(URigMapperDefinition* Definition,
+		const TArray<FRigMapperScriptInputFrame>& Frames);
+
+	/**
 	 * Asset-registry listing of URigMapperDefinition assets (exact class, including subclasses).
 	 * Never loads packages or creates graphs.
 	 *

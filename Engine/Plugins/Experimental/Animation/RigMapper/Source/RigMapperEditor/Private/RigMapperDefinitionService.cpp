@@ -311,50 +311,46 @@ FRigMapperScriptValidationReport URigMapperDefinitionService::ValidateDefinition
 	return Report;
 }
 
-FRigMapperScriptEvaluateResult URigMapperDefinitionService::EvaluateDefinition(URigMapperDefinition* Definition,
-	const TArray<FRigMapperScriptSample>& Inputs)
+static bool AreEvaluationInputsFinite(const TArray<FRigMapperScriptSample>& Inputs, FString& OutError)
 {
-	FRigMapperScriptEvaluateResult Result;
-	if (!Definition)
-	{
-		Result.Status = TEXT("No RigMapper definition was given.");
-		UKismetSystemLibrary::RaiseScriptError(Result.Status);
-		return Result;
-	}
-
 	for (const FRigMapperScriptSample& Sample : Inputs)
 	{
 		if (!FMath::IsFinite(Sample.Value))
 		{
-			Result.Status = FString::Printf(TEXT("Sample '%s' is not a finite number."), *Sample.Name);
-			UKismetSystemLibrary::RaiseScriptError(Result.Status);
-			return Result;
+			OutError = FString::Printf(TEXT("Sample '%s' is not a finite number."), *Sample.Name);
+			return false;
 		}
 	}
+	return true;
+}
 
+static bool TryCompileEvaluationSnapshot(URigMapperDefinition* Definition, FacialRigMapping::FRigMapper& OutMapper,
+	FRigMapperScriptEvaluateResult& OutResult)
+{
 	URigMapperDefinition* Target = Definition;
 	if (URigMapperDefinitionEditorGraph* Graph = UE::RigMapper::EditorGraph::FindInitializedGraph(Definition))
 	{
 		Target = NewObject<URigMapperDefinition>((UObject*)GetTransientPackage(), NAME_None, RF_Transient);
 		Graph->ApplyToDefinition(Target);
-		Result.bFromEditorGraph = true;
+		OutResult.bFromEditorGraph = true;
 	}
 
-	// IsDefinitionValid, not Validate: Validate writes bValidated through Modify(), which would dirty
-	// the live asset from a Read verb.
+	// Validate writes bValidated through Modify(), which would dirty the live asset from a Read verb.
 	FRigMapperValidationContext Context;
-	Result.bValid = Target->IsDefinitionValid(&Context, false, true);
-
-	FacialRigMapping::FRigMapper Mapper;
-	if (!Mapper.LoadDefinition(Target))
+	OutResult.bValid = Target->IsDefinitionValid(&Context, false, true);
+	if (!OutMapper.LoadDefinition(Target))
 	{
-		Result.Status = Result.bFromEditorGraph
+		OutResult.Status = OutResult.bFromEditorGraph
 			? TEXT("The unsaved graph could not be compiled for evaluation.")
 			: TEXT("The saved definition could not be compiled for evaluation.");
-		UKismetSystemLibrary::RaiseScriptError(Result.Status);
-		return Result;
+		return false;
 	}
+	return true;
+}
 
+static FRigMapperScriptEvaluateResult EvaluateSampleFrame(FacialRigMapping::FRigMapper& Mapper,
+	const TArray<FRigMapperScriptSample>& Inputs, FRigMapperScriptEvaluateResult Result)
+{
 	TArray<FString> UnknownNames;
 	for (const FRigMapperScriptSample& Sample : Inputs)
 	{
@@ -386,6 +382,81 @@ FRigMapperScriptEvaluateResult URigMapperDefinitionService::EvaluateDefinition(U
 			? TEXT("Evaluated the unsaved editor graph.")
 			: TEXT("Evaluated the saved definition.");
 	}
+	return Result;
+}
+
+FRigMapperScriptEvaluateResult URigMapperDefinitionService::EvaluateDefinition(URigMapperDefinition* Definition,
+	const TArray<FRigMapperScriptSample>& Inputs)
+{
+	FRigMapperScriptEvaluateResult Result;
+	FacialRigMapping::FRigMapper Mapper;
+	if (!Definition)
+	{
+		Result.Status = TEXT("No RigMapper definition was given.");
+	}
+	else if (AreEvaluationInputsFinite(Inputs, Result.Status) && TryCompileEvaluationSnapshot(Definition, Mapper, Result))
+	{
+		return EvaluateSampleFrame(Mapper, Inputs, MoveTemp(Result));
+	}
+	UKismetSystemLibrary::RaiseScriptError(Result.Status);
+	return Result;
+}
+
+FRigMapperScriptFrameBatchResult URigMapperDefinitionService::EvaluateDefinitionFrames(URigMapperDefinition* Definition,
+	const TArray<FRigMapperScriptInputFrame>& Frames)
+{
+	constexpr int32 MaxFrames = 512;
+	constexpr int32 MaxSamples = 131072;
+	FRigMapperScriptFrameBatchResult Result;
+	if (!Definition || Frames.IsEmpty() || Frames.Num() > MaxFrames)
+	{
+		Result.Status = FString::Printf(TEXT("Provide a definition and between 1 and %d frames."), MaxFrames);
+		return Result;
+	}
+	if (!UE::RigMapper::AssetAccess::CanReadAsset(*Definition, Result.Status))
+	{
+		return Result;
+	}
+	int32 RemainingSamples = MaxSamples;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
+	{
+		const TArray<FRigMapperScriptSample>& Inputs = Frames[Index].Inputs;
+		if (Inputs.Num() > RemainingSamples)
+		{
+			Result.Status = FString::Printf(TEXT("Batch exceeds %d input samples."), MaxSamples);
+			return Result;
+		}
+		RemainingSamples -= Inputs.Num();
+		FString Error;
+		if (!AreEvaluationInputsFinite(Inputs, Error))
+		{
+			Result.Status = FString::Printf(TEXT("Frame %d: %s"), Index, *Error);
+			return Result;
+		}
+	}
+
+	FacialRigMapping::FRigMapper Mapper;
+	FRigMapperScriptEvaluateResult Snapshot;
+	if (!TryCompileEvaluationSnapshot(Definition, Mapper, Snapshot))
+	{
+		Result.Status = MoveTemp(Snapshot.Status);
+		return Result;
+	}
+	if (Mapper.GetOutputNames().Num() > MaxSamples / Frames.Num())
+	{
+		Result.Status = FString::Printf(TEXT("Batch exceeds %d potential output samples."), MaxSamples);
+		return Result;
+	}
+
+	Result.Frames.Reserve(Frames.Num());
+	for (const FRigMapperScriptInputFrame& Frame : Frames)
+	{
+		// Clear both direct inputs and cached feature values without discarding the compiled graph.
+		Mapper.SetDirty();
+		Result.Frames.Add(EvaluateSampleFrame(Mapper, Frame.Inputs, Snapshot));
+	}
+	Result.bSucceeded = true;
+	Result.Status = FString::Printf(TEXT("Evaluated %d frames."), Frames.Num());
 	return Result;
 }
 
