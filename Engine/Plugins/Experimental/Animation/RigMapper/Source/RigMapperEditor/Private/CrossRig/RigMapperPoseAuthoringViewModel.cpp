@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "Animation/DebugSkelMeshComponent.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "CrossRig/RigMapperAuthoringSetupResolver.h"
 #include "CrossRig/RigMapperCrossRigTypes.h"
 #include "CrossRig/RigMapperPoseAuthoringDriver.h"
@@ -16,6 +17,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "Misc/Paths.h"
 #include "RigMapperAssetAccess.h"
+#include "RigMapperDefinition.h"
 #include "RigMapperEditorGraphUtils.h"
 #include "RigMapperGraph/RigMapperDefinitionEditorGraph.h"
 #include "RigMapperGraph/RigMapperDefinitionEditorGraphNode.h"
@@ -57,6 +59,31 @@ namespace UE::RigMapper::PoseAuthoring::View
 	{
 		const FBox LocalBounds = GetLocalFramingBounds(InComponent);
 		return LocalBounds.IsValid ? LocalBounds.TransformBy(InComponent.GetComponentTransform()) : FBox(ForceInit);
+	}
+
+	/**
+	 * Every RigMapperDefinition the user can see, found the way FRigMapperCrossRigPairFinder finds them. InSkipPath (the
+	 * definition being authored) is skipped before loading. Loading is unavoidable: probing needs the features.
+	 */
+	static TArray<URigMapperDefinition*> GatherVisibleDefinitions(const FString& InSkipPath)
+	{
+		TArray<URigMapperDefinition*> Definitions;
+		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+		TArray<FAssetData> DefinitionAssets;
+		AssetRegistryModule.Get().GetAssetsByClass(URigMapperDefinition::StaticClass()->GetClassPathName(), DefinitionAssets);
+		for (const FAssetData& AssetData : DefinitionAssets)
+		{
+			if (!UE::RigMapper::AssetAccess::IsAssetVisible(AssetData)
+				|| AssetData.GetObjectPathString().Equals(InSkipPath, ESearchCase::CaseSensitive))
+			{
+				continue;
+			}
+			if (URigMapperDefinition* Definition = Cast<URigMapperDefinition>(AssetData.GetAsset()))
+			{
+				Definitions.Add(Definition);
+			}
+		}
+		return Definitions;
 	}
 }
 
@@ -593,6 +620,7 @@ bool FRigMapperPoseAuthoringViewModel::Configure(
 	}
 
 	InvalidateProposal();
+	ResetMappingReview();
 	SourceDriver = MoveTemp(NewSource);
 	TargetDriver = MoveTemp(NewTarget);
 	SourceRestNeutral = SourceSide.Neutral;
@@ -1448,15 +1476,10 @@ bool FRigMapperPoseAuthoringViewModel::RemoveExample(int32 InIndex)
 	return true;
 }
 
-bool FRigMapperPoseAuthoringViewModel::StartNewMappingGroup()
+bool FRigMapperPoseAuthoringViewModel::ResetSidesForNewGroup(FRigMapperPoseAuthoringSession& InOutSession)
 {
-	FRigMapperPoseAuthoringSession NewSession = Session;
-	NewSession.GroupId = FGuid::NewGuid();
-	NewSession.Examples.Reset();
-	NewSession.ExampleReplays.Reset();
-	NewSession.Label = TEXT("Pose mapping");
 	bool bFrozeFrame = false;
-	for (FRigMapperAuthoringSide* Side : { &NewSession.Source, &NewSession.Target })
+	for (FRigMapperAuthoringSide* Side : { &InOutSession.Source, &InOutSession.Target })
 	{
 		// Sampled frames need curve overrides to show neutral without changing their animation time.
 		if (Side->Settings.Provider == ERigMapperAuthoringProvider::AnimationFrame)
@@ -1470,25 +1493,319 @@ bool FRigMapperPoseAuthoringViewModel::StartNewMappingGroup()
 			Channel.bIncluded = false;
 		}
 	}
+	return bFrozeFrame;
+}
+
+bool FRigMapperPoseAuthoringViewModel::BeginGroup(FRigMapperPoseAuthoringSession&& InSession)
+{
 	if (IsConfigured())
 	{
 		// Stage both rigs before discarding examples or changing either live pose.
-		if (!RestoreSession(MoveTemp(NewSession), false))
+		if (!RestoreSession(MoveTemp(InSession), false))
 		{
 			return false;
 		}
 	}
 	else
 	{
-		Session = MoveTemp(NewSession);
+		Session = MoveTemp(InSession);
 	}
 	NormalizeRuleForBlendEligibility();
 	MarkEdited(true);
+	return true;
+}
+
+bool FRigMapperPoseAuthoringViewModel::StartNewMappingGroup()
+{
+	FRigMapperPoseAuthoringSession NewSession = Session;
+	NewSession.GroupId = FGuid::NewGuid();
+	NewSession.Examples.Reset();
+	NewSession.ExampleReplays.Reset();
+	NewSession.Label = TEXT("Pose mapping");
+	const bool bFrozeFrame = ResetSidesForNewGroup(NewSession);
+	if (!BeginGroup(MoveTemp(NewSession)))
+	{
+		return false;
+	}
 	Status = TEXT("New group started.");
 	if (bFrozeFrame)
 	{
 		Status += TEXT(" Frames frozen at neutral.");
 	}
+	return true;
+}
+
+void FRigMapperPoseAuthoringViewModel::ResetMappingReview()
+{
+	const bool bHadState = bHasReview || !ProposedGroups.IsEmpty();
+	Review = FRigMapperMappingReview();
+	ReviewRowChoices.Reset();
+	ReviewRowChoiceIndices.Reset();
+	ReviewRowsAdded.Reset();
+	ReviewEvidencePaths.Reset();
+	ProposedGroups.Reset();
+	bHasReview = false;
+	if (bHadState)
+	{
+		++ReviewRevision;
+		++Revision;
+	}
+}
+
+bool FRigMapperPoseAuthoringViewModel::ProposeMappings()
+{
+	if (!IsConfigured())
+	{
+		return SetError(TEXT("Configure both rigs before proposing mappings."));
+	}
+	return ProposeMappings(UE::RigMapper::PoseAuthoring::View::GatherVisibleDefinitions(Session.DefinitionPath));
+}
+
+bool FRigMapperPoseAuthoringViewModel::ProposeMappings(const TArray<URigMapperDefinition*>& InCandidateDefinitions)
+{
+	if (!IsConfigured())
+	{
+		return SetError(TEXT("Configure both rigs before proposing mappings."));
+	}
+	// The definition being authored must not find itself: its own mappings are not evidence for themselves.
+	const URigMapperDefinition* Authored = Graph.IsValid() ? Graph->GetDefinition() : nullptr;
+	TArray<URigMapperDefinition*> Evidence;
+	TArray<FString> EvidencePaths;
+	for (URigMapperDefinition* Candidate : InCandidateDefinitions)
+	{
+		if (Candidate == nullptr || Candidate == Authored || Evidence.Contains(Candidate)
+			|| Candidate->GetPathName().Equals(Session.DefinitionPath, ESearchCase::CaseSensitive))
+		{
+			continue;
+		}
+		Evidence.Add(Candidate);
+		EvidencePaths.Add(Candidate->GetPathName());
+	}
+	EvidencePaths.Sort([](const FString& InA, const FString& InB)
+	{
+		return InA.Compare(InB, ESearchCase::CaseSensitive) < 0;
+	});
+
+	TArray<FString> SourceNames;
+	for (const FRigMapperAuthoringChannel& Channel : Session.Source.Channels)
+	{
+		SourceNames.Add(Channel.Name);
+	}
+	TArray<FString> TargetNames;
+	for (const FRigMapperAuthoringChannel& Channel : Session.Target.Channels)
+	{
+		TargetNames.Add(Channel.Name);
+	}
+
+	const FRigMapperMappingProposer Proposer;
+	Review = Proposer.Propose(SourceNames, TargetNames, Evidence);
+	ReviewEvidencePaths = MoveTemp(EvidencePaths);
+	ReviewRowChoices.Reset();
+	ReviewRowChoices.SetNum(Review.Rows.Num());
+	int32 ProposedCount = 0;
+	for (int32 RowIndex = 0; RowIndex < Review.Rows.Num(); ++RowIndex)
+	{
+		FRigMapperProposalRow& Row = Review.Rows[RowIndex];
+		// Every checkbox starts off, whatever the proposer returned.
+		Row.bTicked = false;
+		if (Row.Status == ERigMapperProposalStatus::Proposed)
+		{
+			++ProposedCount;
+			ReviewRowChoices[RowIndex].Add(Row.Proposed);
+			ReviewRowChoices[RowIndex].Append(Row.Alternatives);
+		}
+	}
+	// Combination rows are not listed for review, so they can never be ticked.
+	for (FRigMapperProposalRow& Row : Review.CombinationRows)
+	{
+		Row.bTicked = false;
+	}
+	ReviewRowChoiceIndices.Init(0, Review.Rows.Num());
+	ReviewRowsAdded.Init(false, Review.Rows.Num());
+	bHasReview = true;
+	++ReviewRevision;
+	++Revision;
+	Status = FString::Printf(TEXT("Proposed targets for %d of %d source channels (evidence: %d definitions and channel names). "
+		"Nothing is applied until rows are ticked and added."), ProposedCount, Review.Rows.Num(), ReviewEvidencePaths.Num());
+	return true;
+}
+
+bool FRigMapperPoseAuthoringViewModel::HasReview() const
+{
+	return bHasReview && !bClosed;
+}
+
+const FRigMapperMappingReview& FRigMapperPoseAuthoringViewModel::GetReview() const
+{
+	return Review;
+}
+
+const TArray<FString>& FRigMapperPoseAuthoringViewModel::GetReviewEvidencePaths() const
+{
+	return ReviewEvidencePaths;
+}
+
+uint64 FRigMapperPoseAuthoringViewModel::GetReviewRevision() const
+{
+	return ReviewRevision;
+}
+
+const TArray<FRigMapperProposalCandidate>& FRigMapperPoseAuthoringViewModel::GetRowChoices(int32 InRowIndex) const
+{
+	static const TArray<FRigMapperProposalCandidate> NoChoices;
+	return ReviewRowChoices.IsValidIndex(InRowIndex) ? ReviewRowChoices[InRowIndex] : NoChoices;
+}
+
+int32 FRigMapperPoseAuthoringViewModel::GetRowChoice(int32 InRowIndex) const
+{
+	return ReviewRowChoiceIndices.IsValidIndex(InRowIndex) ? ReviewRowChoiceIndices[InRowIndex] : INDEX_NONE;
+}
+
+bool FRigMapperPoseAuthoringViewModel::IsRowAdded(int32 InRowIndex) const
+{
+	return ReviewRowsAdded.IsValidIndex(InRowIndex) && ReviewRowsAdded[InRowIndex];
+}
+
+bool FRigMapperPoseAuthoringViewModel::SetRowTicked(int32 InRowIndex, bool bInTicked)
+{
+	if (!HasReview() || !Review.Rows.IsValidIndex(InRowIndex) || IsRowAdded(InRowIndex)
+		|| Review.Rows[InRowIndex].Status != ERigMapperProposalStatus::Proposed)
+	{
+		return false;
+	}
+	FRigMapperProposalRow& Row = Review.Rows[InRowIndex];
+	if (Row.bTicked != bInTicked)
+	{
+		Row.bTicked = bInTicked;
+		++Revision;
+	}
+	return true;
+}
+
+bool FRigMapperPoseAuthoringViewModel::SetRowTarget(int32 InRowIndex, int32 InChoiceIndex)
+{
+	if (!HasReview() || !ReviewRowChoices.IsValidIndex(InRowIndex) || !ReviewRowChoices[InRowIndex].IsValidIndex(InChoiceIndex)
+		|| IsRowAdded(InRowIndex))
+	{
+		return false;
+	}
+	if (ReviewRowChoiceIndices[InRowIndex] == InChoiceIndex)
+	{
+		return true;
+	}
+	const TArray<FRigMapperProposalCandidate>& Choices = ReviewRowChoices[InRowIndex];
+	FRigMapperProposalRow& Row = Review.Rows[InRowIndex];
+	Row.Proposed = Choices[InChoiceIndex];
+	Row.Alternatives.Reset();
+	for (int32 ChoiceIndex = 0; ChoiceIndex < Choices.Num(); ++ChoiceIndex)
+	{
+		if (ChoiceIndex != InChoiceIndex)
+		{
+			Row.Alternatives.Add(Choices[ChoiceIndex]);
+		}
+	}
+	ReviewRowChoiceIndices[InRowIndex] = InChoiceIndex;
+	++Revision;
+	return true;
+}
+
+int32 FRigMapperPoseAuthoringViewModel::GetTickedRowCount() const
+{
+	int32 Count = 0;
+	if (HasReview())
+	{
+		for (const FRigMapperProposalRow& Row : Review.Rows)
+		{
+			Count += Row.bTicked ? 1 : 0;
+		}
+	}
+	return Count;
+}
+
+int32 FRigMapperPoseAuthoringViewModel::AddTickedRowsAsExamples()
+{
+	if (GetTickedRowCount() == 0)
+	{
+		return 0;
+	}
+	if (!IsConfigured())
+	{
+		SetError(TEXT("Configure both rigs before adding proposed mappings."));
+		return 0;
+	}
+	// Neutral values come from the current sides, so each example is relative to the neutral the user sees.
+	TArray<FRigMapperPoseAuthoringSession> NewGroups = FRigMapperMappingProposer::MakeSessions(Review, Session.Source, Session.Target);
+	// Consume the ticks: the same row must not become a second group by accident.
+	for (int32 RowIndex = 0; RowIndex < Review.Rows.Num(); ++RowIndex)
+	{
+		if (Review.Rows[RowIndex].bTicked)
+		{
+			Review.Rows[RowIndex].bTicked = false;
+			ReviewRowsAdded[RowIndex] = true;
+		}
+	}
+	for (FRigMapperPoseAuthoringSession& NewGroup : NewGroups)
+	{
+		NewGroup.DefinitionPath = Session.DefinitionPath;
+		ResetSidesForNewGroup(NewGroup);
+	}
+	const int32 AddedCount = NewGroups.Num();
+	ProposedGroups.Append(MoveTemp(NewGroups));
+	++ReviewRevision;
+	++Revision;
+	if (AddedCount > 0 && Session.Examples.IsEmpty())
+	{
+		// Nothing to lose in the current group: start on the first proposed group right away.
+		StartNextProposedGroup();
+	}
+	else
+	{
+		Status = FString::Printf(TEXT("Added %d proposed group(s). Commit or discard the current group, then use Next Proposed Group."),
+			AddedCount);
+	}
+	return AddedCount;
+}
+
+void FRigMapperPoseAuthoringViewModel::ClearReview()
+{
+	if (!bHasReview)
+	{
+		return;
+	}
+	Review = FRigMapperMappingReview();
+	ReviewRowChoices.Reset();
+	ReviewRowChoiceIndices.Reset();
+	ReviewRowsAdded.Reset();
+	ReviewEvidencePaths.Reset();
+	bHasReview = false;
+	++ReviewRevision;
+	++Revision;
+}
+
+const TArray<FRigMapperPoseAuthoringSession>& FRigMapperPoseAuthoringViewModel::GetProposedGroups() const
+{
+	return ProposedGroups;
+}
+
+bool FRigMapperPoseAuthoringViewModel::StartNextProposedGroup()
+{
+	if (ProposedGroups.IsEmpty())
+	{
+		return SetError(TEXT("No proposed group is waiting."));
+	}
+	if (!IsConfigured())
+	{
+		return SetError(TEXT("Configure both rigs before starting a proposed group."));
+	}
+	FRigMapperPoseAuthoringSession NextGroup = ProposedGroups[0];
+	if (!BeginGroup(MoveTemp(NextGroup)))
+	{
+		return false;
+	}
+	ProposedGroups.RemoveAt(0);
+	++ReviewRevision;
+	Status = FString::Printf(TEXT("Proposed group '%s' started: Review Mapping, then Commit. %d more waiting."),
+		*Session.Label, ProposedGroups.Num());
 	return true;
 }
 
@@ -1803,6 +2120,7 @@ bool FRigMapperPoseAuthoringViewModel::RestoreSession(FRigMapperPoseAuthoringSes
 	TargetDriver = MoveTemp(NewTarget);
 	if (bRestoreSetup)
 	{
+		ResetMappingReview();
 		SourceRestNeutral = MoveTemp(NewSourceRest);
 		TargetRestNeutral = MoveTemp(NewTargetRest);
 	}
@@ -1882,6 +2200,7 @@ void FRigMapperPoseAuthoringViewModel::Shutdown()
 		MeshSelectionDefinition.Reset();
 		Scene->SetActive(false);
 		InvalidateProposal();
+		ResetMappingReview();
 		SourceDriver.Reset();
 		TargetDriver.Reset();
 		Graph.Reset();

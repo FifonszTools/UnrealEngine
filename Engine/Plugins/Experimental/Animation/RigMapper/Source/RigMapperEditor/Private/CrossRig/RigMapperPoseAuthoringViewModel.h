@@ -4,11 +4,13 @@
 #pragma once
 
 #include "AdvancedPreviewScene.h"
+#include "CrossRig/RigMapperMappingProposer.h"
 #include "CrossRig/RigMapperPoseAuthoringTypes.h"
 #include "CrossRig/RigMapperPreviewEvaluator.h"
 #include "UObject/StrongObjectPtr.h"
 
 class FRigMapperPoseAuthoringDriver;
+class URigMapperDefinition;
 class URigMapperDefinitionEditorGraph;
 
 /** One isolated preview world for the authoring session, not the mapping-driven Preview tab. */
@@ -141,6 +143,56 @@ public:
 	bool CommitProposal(bool bReplaceExistingOutputs);
 	void NotifyGraphEdited();
 
+	/**
+	 * Propose Mappings: builds a review list of best-guess source-to-target tie-ins for the configured rig pair, from
+	 * the channel names of both sides. Evidence is every RigMapperDefinition the user can see in the asset registry,
+	 * except the definition being authored, then names. Writes nothing and does not dirty the session: every row
+	 * starts unticked, and only AddTickedRowsAsExamples turns rows into examples. Replaces any previous review.
+	 * @return False, with the reason as the status, when the rigs are not configured.
+	 */
+	bool ProposeMappings();
+	/** As ProposeMappings, with the candidate evidence given. The definition being authored is still left out. */
+	bool ProposeMappings(const TArray<URigMapperDefinition*>& InCandidateDefinitions);
+	/** True from ProposeMappings until the review is cleared or the rig setup changes (Configure, Load Session). */
+	bool HasReview() const;
+	/** The current review; empty unless HasReview(). Rows are addressed by their index in GetReview().Rows. */
+	const FRigMapperMappingReview& GetReview() const;
+	/** Path names of the definitions the current review used as evidence, sorted. */
+	const TArray<FString>& GetReviewEvidencePaths() const;
+	/** Bumped when the review's rows are replaced, cleared or added; ticking and target choices bump only GetRevision. */
+	uint64 GetReviewRevision() const;
+	/**
+	 * Targets a proposed row can take: index 0 is the target originally proposed, then the alternatives in their
+	 * original order. Empty for rejected and unmatched rows.
+	 */
+	const TArray<FRigMapperProposalCandidate>& GetRowChoices(int32 InRowIndex) const;
+	/** Index into GetRowChoices of the row's current target. */
+	int32 GetRowChoice(int32 InRowIndex) const;
+	/** Only proposed rows not yet added can be ticked. Ticking an already ticked row changes nothing. */
+	bool SetRowTicked(int32 InRowIndex, bool bInTicked);
+	/** Makes GetRowChoices(InRowIndex)[InChoiceIndex] the row's proposed target; the others become its alternatives. */
+	bool SetRowTarget(int32 InRowIndex, int32 InChoiceIndex);
+	/** True once the row was turned into a proposed group; it cannot be ticked again until a new review. */
+	bool IsRowAdded(int32 InRowIndex) const;
+	int32 GetTickedRowCount() const;
+	/**
+	 * Turns every ticked row into an ordinary mapping group with one example (FRigMapperMappingProposer::MakeSessions),
+	 * queued after the current group. Ticks are consumed. When the current group has no examples, the first queued
+	 * group becomes the current one through the same path as New Group; otherwise the current group and its examples
+	 * are left as they are. Nothing ticked changes nothing, including the dirty flag and the revision.
+	 * @return The number of groups added.
+	 */
+	int32 AddTickedRowsAsExamples();
+	/** Drops the review. Groups already added stay queued. */
+	void ClearReview();
+	/** Groups made from review rows, waiting to become the current group; first in line first. */
+	const TArray<FRigMapperPoseAuthoringSession>& GetProposedGroups() const;
+	/**
+	 * Replaces the current group with the first queued proposed group, exactly as New Group replaces it with an empty one
+	 * (the current group's uncommitted examples are dropped). Committed mappings are kept.
+	 */
+	bool StartNextProposedGroup();
+
 	bool SaveSession(const FString& InFilename);
 	bool LoadSession(const FString& InFilename);
 	void SetActive(bool bInActive);
@@ -171,6 +223,12 @@ private:
 	bool RefreshMappedPose();
 	uint32 ComputeGraphHash() const;
 	bool RestoreSession(FRigMapperPoseAuthoringSession&& InSession, bool bRestoreSetup = true);
+	/** Both poses to neutral and no channel selected, as for a new group. Returns true when an animation frame was frozen. */
+	static bool ResetSidesForNewGroup(FRigMapperPoseAuthoringSession& InOutSession);
+	/** Makes InSession the current group: the shared tail of New Group and Next Proposed Group. */
+	bool BeginGroup(FRigMapperPoseAuthoringSession&& InSession);
+	/** Drops the review and the queued proposed groups; they describe the previous rig setup. */
+	void ResetMappingReview();
 	static FRigMapperPoseSnapshot MakeSnapshot(const FRigMapperAuthoringSide& InSide, bool bIncludedOnly);
 	static bool RestoreSide(const FRigMapperAuthoringSide& InSaved, FRigMapperAuthoringSide& InOutCurrent, FString& OutError);
 
@@ -186,6 +244,15 @@ private:
 	FRigMapperPreviewEvaluator ProposalEvaluator;
 	FRigMapperPoseAuthoringSession Session;
 	FRigMapperPoseMappingProposal Proposal;
+	FRigMapperMappingReview Review;
+	/** Per review row: the original proposal, then its alternatives. See GetRowChoices. */
+	TArray<TArray<FRigMapperProposalCandidate>> ReviewRowChoices;
+	TArray<int32> ReviewRowChoiceIndices;
+	TArray<bool> ReviewRowsAdded;
+	TArray<FString> ReviewEvidencePaths;
+	TArray<FRigMapperPoseAuthoringSession> ProposedGroups;
+	bool bHasReview = false;
+	uint64 ReviewRevision = 0;
 	FRigMapperAuthoringRigSettings DraftSource;
 	FRigMapperAuthoringRigSettings DraftTarget;
 	mutable FString CachedDraftSetupError;

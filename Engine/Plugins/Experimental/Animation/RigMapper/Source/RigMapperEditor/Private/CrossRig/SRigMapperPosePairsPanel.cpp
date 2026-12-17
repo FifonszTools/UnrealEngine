@@ -11,6 +11,7 @@
 #include "ControlRigRuntimeAsset.h"
 #include "CrossRig/RigMapperAuthoringSetupResolver.h"
 #include "CrossRig/RigMapperPoseAuthoringViewModel.h"
+#include "CrossRig/SRigMapperMappingReviewList.h"
 #include "CrossRig/SRigMapperPoseChannelEditor.h"
 #include "DesktopPlatformModule.h"
 #include "EditorViewportClient.h"
@@ -745,6 +746,45 @@ TSharedRef<SWidget> SRigMapperPosePairsPanel::BuildPosePage()
 				return ViewModel->IsShowingMapped()
 					? LOCTEXT("PoseCompareHelp", "LEFT: Source     CENTER: Desired target     RIGHT: Proposed mapping — source edits update the comparison.")
 					: LOCTEXT("PoseHelp", "LEFT: Source     RIGHT: Desired target. Select the channels for this example, pose both rigs, then Add Example.");
+			})
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SButton).Text(LOCTEXT("ProposeMappings", "Propose Mappings"))
+				.ToolTipText(LOCTEXT("ProposeMappingsTip",
+					"Suggest a target channel for every source channel. Evidence: the existing RigMapper definitions in the project "
+					"(except the one being edited), directly or chained through other rigs, then channel names. "
+					"Nothing is applied: tick the rows you want and add them; each becomes its own group with one example, "
+					"reviewed and committed like a hand-made one."))
+				.IsEnabled_Lambda([this]()
+				{
+					return ViewModel->IsConfigured();
+				})
+				.OnClicked_Lambda([this]()
+				{
+					ViewModel->ProposeMappings();
+					return FReply::Handled();
+				})
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+		[
+			SNew(SRigMapperMappingReviewList, ViewModel.ToSharedRef())
+			.Visibility_Lambda([this]()
+			{
+				return (ViewModel->HasReview() || !ViewModel->GetProposedGroups().IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.OnSessionChanged_Lambda([this]()
+			{
+				ExampleLabel.Reset();
+				if (ExamplesList)
+				{
+					ExamplesList->ClearSelection();
+				}
+				SyncWithViewModel();
 			})
 		]
 		+ SVerticalBox::Slot().FillHeight(0.55f)
