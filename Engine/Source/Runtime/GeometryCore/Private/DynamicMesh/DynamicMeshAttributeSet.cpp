@@ -1480,7 +1480,8 @@ void FDynamicMeshAttributeSet::OnPokeTriangle(const FDynamicMesh3::FPokeTriangle
 	}
 }
 
-// Keep SetVertexAttributesFromBary and CopyTriangleAttributes covering the same non-overlay layers as OnPokeTriangle.
+// Keep SetVertexAttributesFromBary, CopyTriangleAttributes and Capture/SetTriangleAttributes covering the same non-overlay layers as OnPokeTriangle.
+// The exception is attached attributes with an unknown value layout, which Capture/SetTriangleAttributes skip.
 
 // Triangle-domain registered attributes ignore this
 void FDynamicMeshAttributeSet::SetVertexAttributesFromBary(int32 TargetVertexID, const FIndex3i& SourceVertices, const FVector3d& BaryCoords)
@@ -1514,6 +1515,83 @@ void FDynamicMeshAttributeSet::CopyTriangleAttributes(int32 FromTriangleID, int3
 	for (FDynamicMeshPolygroupAttribute& PolygroupLayer : PolygroupLayers)
 	{
 		PolygroupLayer.CopyValue(FromTriangleID, ToTriangleID);
+	}
+}
+
+void FDynamicMeshAttributeSet::CaptureTriangleAttributes(int32 SourceTriangleID, FTriangleAttributeValues& ValuesOut) const
+{
+	ValuesOut.MaterialID = MaterialIDAttrib ? MaterialIDAttrib->GetValue(SourceTriangleID) : 0;
+
+	ValuesOut.PolygroupIDs.Reset();
+	for (const FDynamicMeshPolygroupAttribute& PolygroupLayer : PolygroupLayers)
+	{
+		ValuesOut.PolygroupIDs.Add(PolygroupLayer.GetValue(SourceTriangleID));
+	}
+
+	ValuesOut.TriangleLabels.Reset();
+	for (const TPair<FName, TUniquePtr<FDynamicMeshTriangleLabelAttribute>>& LabelPair : TriangleLabelAttributes)
+	{
+		ValuesOut.TriangleLabels.Add(LabelPair.Value->GetValue(SourceTriangleID));
+	}
+
+	ValuesOut.AttachedValues.Reset();
+	ValuesOut.AttachedWords.Reset();
+	for (const TPair<FDynamicMeshAttachedAttributeKey, TUniquePtr<FDynamicMeshAttributeBase>>& AttachedPair : GenericAttributes)
+	{
+		FDynamicMeshAttributeBase* Attribute = AttachedPair.Value.Get();
+		const FDynamicAttributeValueLayout Layout = Attribute->GetValueLayout();
+		if (Layout.Element != EDynamicAttributeElement::Triangle)
+		{
+			continue;
+		}
+		int32 ByteCount = 0;
+		const bool bKnownLayout = VisitDynamicAttributeValueLayout(Layout, [&ByteCount]<typename AttribValueType, int32 AttribDimension>()
+		{
+			ByteCount = int32(sizeof(AttribValueType)) * AttribDimension;
+		});
+		if (!bKnownLayout)
+		{
+			continue;
+		}
+		const int32 WordOffset = ValuesOut.AttachedWords.Num();
+		ValuesOut.AttachedWords.AddZeroed((ByteCount + 7) / 8);
+		if (Attribute->CopyOut(SourceTriangleID, ValuesOut.AttachedWords.GetData() + WordOffset, ByteCount))
+		{
+			ValuesOut.AttachedValues.Add({ Attribute, WordOffset, ByteCount });
+		}
+		else
+		{
+			ValuesOut.AttachedWords.SetNum(WordOffset);
+		}
+	}
+}
+
+void FDynamicMeshAttributeSet::SetTriangleAttributes(int32 TargetTriangleID, const FTriangleAttributeValues& Values)
+{
+	check(Values.PolygroupIDs.Num() == PolygroupLayers.Num() && Values.TriangleLabels.Num() == TriangleLabelAttributes.Num());
+
+	if (MaterialIDAttrib)
+	{
+		MaterialIDAttrib->SetValue(TargetTriangleID, Values.MaterialID);
+	}
+
+	int32 LayerIndex = 0;
+	for (FDynamicMeshPolygroupAttribute& PolygroupLayer : PolygroupLayers)
+	{
+		PolygroupLayer.SetValue(TargetTriangleID, Values.PolygroupIDs[LayerIndex++]);
+	}
+
+	LayerIndex = 0;
+	for (TPair<FName, TUniquePtr<FDynamicMeshTriangleLabelAttribute>>& LabelPair : TriangleLabelAttributes)
+	{
+		LabelPair.Value->SetValue(TargetTriangleID, Values.TriangleLabels[LayerIndex++]);
+	}
+
+	for (const FTriangleAttributeValues::FAttachedValue& AttachedValue : Values.AttachedValues)
+	{
+		// CopyIn only reads the buffer
+		TAlignedBytes<8, 8>* ValueWords = const_cast<TAlignedBytes<8, 8>*>(Values.AttachedWords.GetData()) + AttachedValue.WordOffset;
+		AttachedValue.Attribute->CopyIn(TargetTriangleID, ValueWords, AttachedValue.ByteCount);
 	}
 }
 

@@ -19,6 +19,7 @@
 #include "Math/UnrealMathSSE.h"
 #include "Math/Vector2D.h"
 #include "Math/Vector4.h"
+#include "Templates/TypeCompatibleBytes.h"
 #include "Templates/TypeHash.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/NameTypes.h"
@@ -810,6 +811,35 @@ public:
 
 	/** Copy every triangle-domain attribute, attached generic ones included, from FromTriangleID to ToTriangleID; both must exist */
 	GEOMETRYCORE_API void CopyTriangleAttributes(int32 FromTriangleID, int32 ToTriangleID);
+
+	/**
+	 * A triangle's attribute values saved by CaptureTriangleAttributes, for SetTriangleAttributes to restore after the triangle is removed.
+	 * Attached attributes are saved only if they report a known value layout, as all User attributes do.
+	 * Must be restored to the same attribute set, with the same layers it had at capture.
+	 */
+	struct FTriangleAttributeValues
+	{
+		struct FAttachedValue
+		{
+			FDynamicMeshAttributeBase* Attribute = nullptr;
+			/** Start of the value in AttachedWords */
+			int32 WordOffset = 0;
+			int32 ByteCount = 0;
+		};
+
+		int32 MaterialID = 0;
+		TArray<int32, TInlineAllocator<2>> PolygroupIDs;
+		TArray<FName, TInlineAllocator<1>> TriangleLabels;
+		TArray<FAttachedValue, TInlineAllocator<2>> AttachedValues;
+		/** Raw bytes of the attached values, in aligned 8-byte words to keep every value type aligned */
+		TArray<TAlignedBytes<8, 8>, TInlineAllocator<4>> AttachedWords;
+	};
+
+	/** Saves SourceTriangleID's attribute values to ValuesOut, replacing its contents. Skips attached attributes with no known value layout. */
+	GEOMETRYCORE_API void CaptureTriangleAttributes(int32 SourceTriangleID, FTriangleAttributeValues& ValuesOut) const;
+
+	/** Sets TargetTriangleID's attribute values to ones saved by CaptureTriangleAttributes */
+	GEOMETRYCORE_API void SetTriangleAttributes(int32 TargetTriangleID, const FTriangleAttributeValues& Values);
 
 	/**
 	 * Returns true if this AttributeSet is the same as Other.
