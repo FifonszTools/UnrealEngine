@@ -4968,7 +4968,6 @@ void FPyWrapperTypeRegistry::GenerateStubCodeForWrappedType(PyTypeObject* PyType
 				{
 					bWriteDefaultInit = false;
 
-					FStructOnScope StructData(StructMetaData->Struct);
 					for (const PyGenUtil::FGeneratedWrappedMethodParameter& InitParam : StructMetaData->InitParams)
 					{
 						InitParamsStr += TEXT(", ");
