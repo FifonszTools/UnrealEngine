@@ -3,8 +3,11 @@
 
 #include "TimeManagementBlueprintLibrary.h"
 #include "Engine/Engine.h"
+#include "Engine/TimecodeProvider.h"
 #include "EngineUtils.h"
 #include "FixedFrameRateCustomTimeStep.h"
+#include "GenlockedCustomTimeStep.h"
+#include "Kismet/KismetSystemLibrary.h"
 
 #include "Misc/App.h"
 
@@ -131,4 +134,88 @@ FFrameNumber UTimeManagementBlueprintLibrary::Divide_FrameNumberInteger(FFrameNu
 int32 UTimeManagementBlueprintLibrary::Conv_FrameNumberToInteger(const FFrameNumber& InFrameNumber)
 {
 	return InFrameNumber.Value;
+}
+
+UTimecodeProvider* UTimeManagementBlueprintLibrary::GetEngineTimecodeProvider()
+{
+	return GEngine ? GEngine->GetTimecodeProvider() : nullptr;
+}
+
+void UTimeManagementBlueprintLibrary::SetEngineTimecodeProvider(UTimecodeProvider* TimecodeProvider)
+{
+	if (!GEngine)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The timecode provider cannot be set: there is no engine."));
+		return;
+	}
+
+	const bool bInitialized = GEngine->SetTimecodeProvider(TimecodeProvider);
+	if (TimecodeProvider && !bInitialized)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The timecode provider '%s' could not be initialized."), *TimecodeProvider->GetName()));
+	}
+}
+
+void UTimeManagementBlueprintLibrary::ReinitializeEngineTimecodeProvider()
+{
+	if (!GEngine || !GEngine->GetTimecodeProvider())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The engine has no timecode provider to reinitialize."));
+		return;
+	}
+
+	GEngine->ReinitializeTimecodeProvider();
+}
+
+void UTimeManagementBlueprintLibrary::SetEngineCustomTimeStep(UEngineCustomTimeStep* CustomTimeStep)
+{
+	if (!GEngine)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The custom time step cannot be set: there is no engine."));
+		return;
+	}
+
+	const bool bInitialized = GEngine->SetCustomTimeStep(CustomTimeStep);
+	if (CustomTimeStep && !bInitialized)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The custom time step '%s' could not be initialized."), *CustomTimeStep->GetName()));
+	}
+}
+
+void UTimeManagementBlueprintLibrary::ReinitializeEngineCustomTimeStep()
+{
+	if (!GEngine || !GEngine->GetCustomTimeStep())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The engine has no custom time step to reinitialize."));
+		return;
+	}
+
+	GEngine->ReinitializeCustomTimeStep();
+}
+
+ECustomTimeStepSynchronizationState UTimeManagementBlueprintLibrary::GetCustomTimeStepSynchronizationState()
+{
+	const UEngineCustomTimeStep* CustomTimeStep = GEngine ? GEngine->GetCustomTimeStep() : nullptr;
+	return CustomTimeStep ? CustomTimeStep->GetSynchronizationState() : ECustomTimeStepSynchronizationState::Closed;
+}
+
+FGenlockSyncInfo UTimeManagementBlueprintLibrary::GetGenlockSyncInfo()
+{
+	FGenlockSyncInfo SyncInfo;
+
+	const UEngineCustomTimeStep* CustomTimeStep = GEngine ? GEngine->GetCustomTimeStep() : nullptr;
+	const UGenlockedCustomTimeStep* GenlockedTimeStep = Cast<UGenlockedCustomTimeStep>(CustomTimeStep);
+	if (!GenlockedTimeStep)
+	{
+		UKismetSystemLibrary::RaiseScriptError(CustomTimeStep
+			? FString::Printf(TEXT("The custom time step '%s' of the engine is not a genlocked custom time step."), *CustomTimeStep->GetName())
+			: FString(TEXT("The engine has no custom time step.")));
+		return SyncInfo;
+	}
+
+	SyncInfo.SyncRate = GenlockedTimeStep->GetSyncRate();
+	SyncInfo.bIsLastSyncDataValid = GenlockedTimeStep->IsLastSyncDataValid();
+	SyncInfo.LastSyncCountDelta = GenlockedTimeStep->GetLastSyncCountDelta();
+	SyncInfo.ExpectedSyncCountDelta = GenlockedTimeStep->GetExpectedSyncCountDelta();
+	return SyncInfo;
 }

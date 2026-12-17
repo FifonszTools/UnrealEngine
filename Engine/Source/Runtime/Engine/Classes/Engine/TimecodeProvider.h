@@ -108,11 +108,13 @@ public:
 	}
 	
 	/** Set the autodetected flag on this provider. */
+	UFUNCTION(meta = (PythonCallable), Category = "Provider")
 	virtual void SetIsAutoDetected(bool bInIsAutoDetected)
 	{
 	}
 	
 	/** Get whether this provider is currently using autodetection. */
+	UFUNCTION(meta = (PythonCallable), Category = "Provider")
 	virtual bool IsAutoDetected() const
 	{
 		return false;

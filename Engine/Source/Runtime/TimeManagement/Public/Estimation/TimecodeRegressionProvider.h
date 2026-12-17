@@ -67,11 +67,15 @@ public:
 	}
 	virtual void SetIsAutoDetected(bool bInIsAutoDetected) override
 	{
-		TimecodeImpl->SetIsAutoDetected(bInIsAutoDetected);
+		// A script can call this before SetTimecodeImplementation.
+		if (TimecodeImpl)
+		{
+			TimecodeImpl->SetIsAutoDetected(bInIsAutoDetected);
+		}
 	}
 	virtual bool IsAutoDetected() const override
 	{
-		return TimecodeImpl->IsAutoDetected();
+		return TimecodeImpl && TimecodeImpl->IsAutoDetected();
 	}
 	//~ End UTimecodeProvider Interface
 

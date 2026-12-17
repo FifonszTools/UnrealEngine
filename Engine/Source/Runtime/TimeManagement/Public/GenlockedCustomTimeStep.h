@@ -51,7 +51,7 @@ public:
 	virtual bool SupportsFormatAutoDetection() const { return false; };
 
 	/** Whether this custom time step should autodetect the video format if supported. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bAutoDetectFormat = false;
 
 	/** Experimental fix for interlace field flipping issue. */

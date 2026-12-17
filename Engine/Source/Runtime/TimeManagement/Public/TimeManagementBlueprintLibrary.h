@@ -19,8 +19,32 @@
 #include "TimeManagementBlueprintLibrary.generated.h"
 
 class UObject;
+class UTimecodeProvider;
 struct FFrame;
 struct FQualifiedFrameTime;
+
+/** The sync counts of a genlocked custom time step. */
+USTRUCT(meta = (PythonType))
+struct FGenlockSyncInfo
+{
+	GENERATED_BODY()
+
+	/** Rate of the sync signal, which is not always the frame rate of the time step. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FFrameRate SyncRate;
+
+	/** Whether LastSyncCountDelta holds a measured value. */
+	UPROPERTY(meta = (PythonReadOnly))
+	bool bIsLastSyncDataValid = false;
+
+	/** How many syncs occurred since the last tick. */
+	UPROPERTY(meta = (PythonReadOnly))
+	uint32 LastSyncCountDelta = 0;
+
+	/** How many syncs are expected between two ticks. */
+	UPROPERTY(meta = (PythonReadOnly))
+	uint32 ExpectedSyncCountDelta = 0;
+};
 
 /**
  * 
@@ -111,4 +135,48 @@ public:
 	/** Returns the frame rate of the active custom time step. Requires a UFixedFrameRateCustomTimeStep; returns FFrameRate() otherwise. */
 	UFUNCTION(BlueprintPure, Category="Utilities|Engine Time", meta=(DisplayName="Get Custom Time Step Frame Rate"))
 	static TIMEMANAGEMENT_API FFrameRate GetCustomTimeStepFrameRate();
+
+	/** Returns the timecode provider of the engine, or null when it has none. */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Time Management")
+	static TIMEMANAGEMENT_API UTimecodeProvider* GetEngineTimecodeProvider();
+
+	/**
+	 * Makes a timecode provider the engine's and initializes it. The engine's previous provider is shut down.
+	 * A script error is raised when the provider does not initialize; it stays the engine's provider.
+	 *
+	 * @param TimecodeProvider The provider to set. Null leaves the engine without a provider.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Time Management")
+	static TIMEMANAGEMENT_API void SetEngineTimecodeProvider(UTimecodeProvider* TimecodeProvider);
+
+	/**
+	 * Shuts down the timecode provider of the engine and initializes it again. A script error is raised when the engine has none.
+	 * Whether the provider initialized is not reported: read its synchronization state.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Time Management")
+	static TIMEMANAGEMENT_API void ReinitializeEngineTimecodeProvider();
+
+	/**
+	 * Makes a custom time step the engine's and initializes it. The engine's previous custom time step is shut down.
+	 * A script error is raised when the custom time step does not initialize; it stays the engine's custom time step.
+	 *
+	 * @param CustomTimeStep The custom time step to set. Null leaves the engine without a custom time step.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Engine Time")
+	static TIMEMANAGEMENT_API void SetEngineCustomTimeStep(UEngineCustomTimeStep* CustomTimeStep);
+
+	/**
+	 * Shuts down the custom time step of the engine and initializes it again. A script error is raised when the engine has none.
+	 * Whether the custom time step initialized is not reported: read GetCustomTimeStepSynchronizationState.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Engine Time")
+	static TIMEMANAGEMENT_API void ReinitializeEngineCustomTimeStep();
+
+	/** Returns the state of the custom time step of the engine. Closed when the engine has none. */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Engine Time")
+	static TIMEMANAGEMENT_API ECustomTimeStepSynchronizationState GetCustomTimeStepSynchronizationState();
+
+	/** Returns the sync counts of the custom time step of the engine. A script error is raised when it is not a UGenlockedCustomTimeStep. */
+	UFUNCTION(meta = (PythonCallable), Category = "Utilities|Engine Time")
+	static TIMEMANAGEMENT_API FGenlockSyncInfo GetGenlockSyncInfo();
 };
