@@ -56,6 +56,12 @@ public:
 	/** Stop the active gameplay capture. */
 	virtual void StopRecording() = 0;
 
+	/**
+	 * Cancel the active gameplay capture or camera move without saving it: nothing is published, what was written to disk for
+	 * the take is deleted, and the take number goes back to the one the take was started with. No-op when nothing is recording.
+	 */
+	virtual void CancelRecording() = 0;
+
 	/** Whether a gameplay capture recording is currently in progress. */
 	virtual bool IsRecording() const = 0;
 
