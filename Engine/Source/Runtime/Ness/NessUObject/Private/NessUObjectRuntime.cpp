@@ -18,18 +18,24 @@
 namespace Ness::UE
 {
 
+// Allocated with padding in front that aligns the instance
 struct FDefaultStruct
 {
 	UScriptStruct::ICppStructOps&		Ops;
-	alignas(16) uint8					Instance[0];
+	uint8								Instance[0];
+
+	uint32								GetAlignment() const	{ return FMath::Max<uint32>(Ops.GetAlignment(), alignof(FDefaultStruct)); }
+	uint32								GetPadding() const		{ return Align(static_cast<uint32>(sizeof(FDefaultStruct)), GetAlignment()) - sizeof(FDefaultStruct); }
 };
+static_assert(offsetof(FDefaultStruct, Instance) == sizeof(FDefaultStruct));
 
 static FDefaultStruct* NewDefaultStruct(UScriptStruct::ICppStructOps& Ops)
 {
-	check(Ops.GetAlignment() <= 16);
-	uint32 Size = sizeof(FDefaultStruct) + Ops.GetSize();
 	FDefaultStruct Header = {Ops};
-	FDefaultStruct* Out = new (FMemory::MallocZeroed(Size)) FDefaultStruct(Header);
+	uint32 Padding = Header.GetPadding();
+	uint32 Size = Padding + sizeof(FDefaultStruct) + Ops.GetSize();
+	uint8* Memory = static_cast<uint8*>(FMemory::MallocZeroed(Size, Header.GetAlignment()));
+	FDefaultStruct* Out = new (Memory + Padding) FDefaultStruct(Header);
 	Ops.Construct(Out->Instance);
 	return Out;
 }
@@ -41,7 +47,7 @@ inline void	DeleteDefaultStruct(uint8* Instance)
 	{
 		Struct->Ops.Destruct(Instance);
 	}
-	FMemory::Free(Struct);
+	FMemory::Free(reinterpret_cast<uint8*>(Struct) - Struct->GetPadding());
 }
 
 static constexpr uint64			DefaultInstanceStaticMask = 1;
@@ -58,7 +64,9 @@ inline void						DeleteInstance(FDefaultInstance Instance)
 
 void FDefaultStructs::ReserveZeroes(SIZE_T Size, uint32 Alignment)
 {
-	Size +=  FMath::Max<int32>(0, Alignment - 16);
+	MaxZeroSize = FMath::Max(MaxZeroSize, IntCastChecked<uint32>(Size));
+	MaxZeroAlignment = FMath::Max(MaxZeroAlignment, Alignment);
+	Size = MaxZeroSize + MaxZeroAlignment - 16;
 	Size = FMath::Max<SIZE_T>(FMath::RoundUpToPowerOfTwo64(Size), 4096);
 	if (Zeroes.GetSize() < Size)
 	{
@@ -237,7 +245,7 @@ const void* FDefaultStructs::Find(FBindId Id)
 
 	if (Id.Idx < static_cast<uint32>(Bound.Num()) && Bound[Id.Idx])
 	{
-		return Instanced[Id.Idx] ? GetInstance(Instances.FindChecked(Id)) : Zeroes.GetData(); 
+		return Instanced[Id.Idx] ? GetInstance(Instances.FindChecked(Id)) : Align(Zeroes.GetData(), MaxZeroAlignment);
 	}
 	static thread_local TSet<FBindId> MissingDefaults;
 	if (!MissingDefaults.Contains(Id))

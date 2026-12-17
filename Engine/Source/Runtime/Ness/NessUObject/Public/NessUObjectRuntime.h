@@ -70,6 +70,8 @@ public:
 
 private:
 	FMutableMemoryView					Zeroes;
+	uint32								MaxZeroSize = 0;
+	uint32								MaxZeroAlignment = 16;
 	TArray<void*>						RetiredZeroes;
 	TBitArray<>							Instanced;
 	TMap<FBindId, FDefaultInstance>		Instances;
