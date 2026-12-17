@@ -7,16 +7,22 @@
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Guid.h"
+#include "Misc/OutputDeviceNull.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "ObjectTraceDefines.h"
 #include "VisualLogger/VisualLogger.h"
 #include "VisualLogger/VisualLoggerBinaryFileDevice.h"
+#include "VisualLogger/VisualLoggerCategoryFilter.h"
 #include "VisualLogger/VisualLoggerKismetLibrary.h"
 #include "VisualLogger/VisualLoggerRecordingLibrary.h"
+#include "VisualLogger/VisualLoggerSettings.h"
 #include "VisualLogger/VisualLoggerTraceDevice.h"
+#include "VisualLogger/VisualLoggerUserSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(VisualLoggerAutomationTests)
 
@@ -728,7 +734,488 @@ bool FVisualLogImmediateRenderObjectFilterTest::RunTest(const FString& Parameter
 	return true;
 }
 
+// Verifies programmatic display-state mutators seed missing rows from the live filter registry instead of struct defaults.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVisualLogDisplayStateSeedingTest
+	, "System.Engine.VisualLogger.ImmediateRender.DisplayStateSeeding"
+	, EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FVisualLogDisplayStateSeedingTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::VisualLogger;
+
+	UVisualLoggerUserSettings* UserSettings = GetMutableDefault<UVisualLoggerUserSettings>();
+
+	const TMap<FName, FVisualLoggerCategoryDisplayState> SavedDisplayStates = UserSettings->DisplayCategoryStates;
+	TArray<TPair<FName, uint32>> SavedRegistry;
+	FVisualLogger::SnapshotCategoryFilters(SavedRegistry);
+
+	ON_SCOPE_EXIT
+	{
+		UserSettings->DisplayCategoryStates = SavedDisplayStates;
+		FVisualLogger::ResetAllCategoryFiltersToDefault();
+		for (const TPair<FName, uint32>& Row : SavedRegistry)
+		{
+			FVisualLogger::ApplyFilterToCategory(Row.Key, Row.Value, static_cast<uint16>(EFilterField::All));
+		}
+		UserSettings->SaveConfig();
+	};
+
+	const FString RunToken = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const auto MakeCategory = [&RunToken](const TCHAR* Suffix) -> FName
+	{
+		return FName(*FString::Printf(TEXT("LogVLogDisplaySeedTest_%s_%s"), *RunToken, Suffix));
+	};
+
+	const auto ExecuteConsoleCommand = [](const TCHAR* CommandName, const TCHAR* Arg) -> bool
+	{
+		IConsoleObject* ConsoleObj = IConsoleManager::Get().FindConsoleObject(CommandName);
+		IConsoleCommand* ConsoleCmd = ConsoleObj ? ConsoleObj->AsCommand() : nullptr;
+		if (!ConsoleCmd)
+		{
+			return false;
+		}
+		FOutputDeviceNull NullOut;
+		return ConsoleCmd->Execute({ FString(Arg) }, nullptr, NullOut);
+	};
+
+	// SetCategoryRenderingVerbosity on a category with no display entry keeps bShouldRender false across ApplySettings.
+	{
+		const FName Category = MakeCategory(TEXT("Verbosity"));
+		uint32 PackedWord = 0;
+		CHECK_FAIL(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		CHECK_SUCCESS(UserSettings->FindCategoryDisplayState(Category) == nullptr);
+
+		UserSettings->SetCategoryRenderingVerbosity(Category, ELogVerbosity::Warning, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRender);
+		CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(State->bRenderLabel);
+
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		CHECK_FAIL(LiveState.ShouldRender());
+		CHECK_SUCCESS(LiveState.GetRenderingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(LiveState.ShouldRenderLabel());
+
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_FAIL(PostApplyState.ShouldRender());
+		CHECK_SUCCESS(PostApplyState.GetRenderingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(PostApplyState.ShouldRenderLabel());
+	}
+
+	// SetCategoryShouldRenderLabel on a category with no display entry keeps bShouldRender false and verbosity at All.
+	{
+		const FName Category = MakeCategory(TEXT("Label"));
+		UserSettings->SetCategoryShouldRenderLabel(Category, true, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRender);
+		CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::All);
+		CHECK_SUCCESS(State->bRenderLabel);
+
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		CHECK_FAIL(LiveState.ShouldRender());
+		CHECK_SUCCESS(LiveState.GetRenderingMaxVerbosity() == ELogVerbosity::All);
+		CHECK_SUCCESS(LiveState.ShouldRenderLabel());
+
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		CHECK_FAIL(FCategoryFilterPackedState(PackedWord).ShouldRender());
+	}
+
+	// SetCategoryShouldRender on an unregistered category seeds RenderingMaxVerbosity from DefaultWord (All), not Display.
+	{
+		const FName Category = MakeCategory(TEXT("RenderFresh"));
+		UserSettings->SetCategoryShouldRender(Category, true, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_SUCCESS(State->bShouldRender);
+		CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::All);
+		CHECK_FAIL(State->bRenderLabel);
+
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		CHECK_SUCCESS(LiveState.ShouldRender());
+		CHECK_SUCCESS(LiveState.GetRenderingMaxVerbosity() == ELogVerbosity::All);
+		CHECK_FAIL(LiveState.ShouldRenderLabel());
+	}
+
+	// SetCategoryShouldRender on a registered category preserves its live verbosity and label bit.
+	{
+		const FName Category = MakeCategory(TEXT("RenderSeeded"));
+		FVisualLogger::SetCategoryRenderingVerbosity(Category, ELogVerbosity::Error);
+		FVisualLogger::SetCategoryRenderLabel(Category, true);
+		CHECK_SUCCESS(UserSettings->FindCategoryDisplayState(Category) == nullptr);
+
+		UserSettings->SetCategoryShouldRender(Category, true, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_SUCCESS(State->bShouldRender);
+		CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Error);
+		CHECK_SUCCESS(State->bRenderLabel);
+
+		UserSettings->ApplySettings();
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_SUCCESS(PostApplyState.ShouldRender());
+		CHECK_SUCCESS(PostApplyState.GetRenderingMaxVerbosity() == ELogVerbosity::Error);
+		CHECK_SUCCESS(PostApplyState.ShouldRenderLabel());
+	}
+
+	// Existing display entry preserves its untouched fields even when the live registry diverges.
+	{
+		const FName Category = MakeCategory(TEXT("Existing"));
+		UserSettings->SetCategoryShouldRender(Category, true, /*bSaveConfig=*/false);
+		UserSettings->SetCategoryShouldRenderLabel(Category, true, /*bSaveConfig=*/false);
+		FVisualLogger::SetCategoryRenderLabel(Category, false);
+		UserSettings->SetCategoryRenderingVerbosity(Category, ELogVerbosity::Verbose, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_SUCCESS(State->bShouldRender);
+		CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Verbose);
+		CHECK_SUCCESS(State->bRenderLabel);
+	}
+
+	// Bulk console commands seed missing rows from live registry state while preserving existing rows.
+	{
+		const FName Category = MakeCategory(TEXT("Bulk"));
+		const FName ExistingBulk = MakeCategory(TEXT("BulkExisting"));
+		FCategoryFilterRegistry::Get().ResolveOrRegisterFilter(Category, ELogVerbosity::Log);
+		CHECK_SUCCESS(UserSettings->FindCategoryDisplayState(Category) == nullptr);
+
+		UserSettings->SetCategoryShouldRender(ExistingBulk, true, /*bSaveConfig=*/false);
+		UserSettings->SetCategoryShouldRenderLabel(ExistingBulk, true, /*bSaveConfig=*/false);
+		FVisualLogger::SetCategoryRenderLabel(ExistingBulk, false);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRenderVerbosity"), TEXT("Warning")));
+		{
+			const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_FAIL(State->bShouldRender);
+			CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Warning);
+			CHECK_FAIL(State->bRenderLabel);
+
+			const FVisualLoggerCategoryDisplayState* ExistingState = UserSettings->FindCategoryDisplayState(ExistingBulk);
+			CHECK_NOT_NULL(ExistingState);
+			CHECK_SUCCESS(ExistingState->bShouldRender);
+			CHECK_SUCCESS(ExistingState->GetRenderingMaxVerbosity() == ELogVerbosity::Warning);
+			CHECK_SUCCESS(ExistingState->bRenderLabel);
+
+			UserSettings->ApplySettings();
+			uint32 PackedWord = 0;
+			CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+			CHECK_FAIL(FCategoryFilterPackedState(PackedWord).ShouldRender());
+		}
+
+		UserSettings->DisplayCategoryStates.Remove(Category);
+		FVisualLogger::SetCategoryShouldRender(Category, false);
+		FVisualLogger::SetCategoryRenderingVerbosity(Category, ELogVerbosity::Log);
+		FVisualLogger::SetCategoryRenderLabel(Category, false);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRenderLabels"), TEXT("1")));
+		{
+			const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_FAIL(State->bShouldRender);
+			CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Log);
+			CHECK_SUCCESS(State->bRenderLabel);
+
+			UserSettings->ApplySettings();
+			uint32 PackedWord = 0;
+			CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+			CHECK_FAIL(FCategoryFilterPackedState(PackedWord).ShouldRender());
+		}
+
+		UserSettings->DisplayCategoryStates.Remove(Category);
+		FVisualLogger::SetCategoryShouldRender(Category, false);
+		FVisualLogger::SetCategoryRenderingVerbosity(Category, ELogVerbosity::Error);
+		FVisualLogger::SetCategoryRenderLabel(Category, true);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRender"), TEXT("1")));
+		{
+			const FVisualLoggerCategoryDisplayState* State = UserSettings->FindCategoryDisplayState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_SUCCESS(State->bShouldRender);
+			CHECK_SUCCESS(State->GetRenderingMaxVerbosity() == ELogVerbosity::Error);
+			CHECK_SUCCESS(State->bRenderLabel);
+		}
+	}
+
+	return true;
+}
+
 #endif // UE_DEBUG_RENDERING_ENABLED
+
+#if UE_DEBUG_RECORDING_ENABLED
+
+// Verifies programmatic recording-state mutators seed missing user-override rows from live filter state instead of struct defaults.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVisualLogRecordingStateSeedingTest
+	, "System.Engine.VisualLogger.Recording.RecordingStateSeeding"
+	, EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FVisualLogRecordingStateSeedingTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::VisualLogger;
+
+	UVisualLoggerUserSettings* UserSettings = GetMutableDefault<UVisualLoggerUserSettings>();
+	UVisualLoggerSettings* ProjectSettings = GetMutableDefault<UVisualLoggerSettings>();
+
+	const TMap<FName, FVisualLoggerCategoryRecordingState> SavedRecordingStates = UserSettings->RecordingCategoryStates;
+	const TMap<FName, FVisualLoggerCategoryRecordingState> SavedProjectDefaults = ProjectSettings->DefaultRecordingStates;
+	TArray<TPair<FName, uint32>> SavedRegistry;
+	FVisualLogger::SnapshotCategoryFilters(SavedRegistry);
+
+	ON_SCOPE_EXIT
+	{
+		UserSettings->RecordingCategoryStates = SavedRecordingStates;
+		ProjectSettings->DefaultRecordingStates = SavedProjectDefaults;
+		FVisualLogger::ResetAllCategoryFiltersToDefault();
+		for (const TPair<FName, uint32>& Row : SavedRegistry)
+		{
+			FVisualLogger::ApplyFilterToCategory(Row.Key, Row.Value, static_cast<uint16>(EFilterField::All));
+		}
+		UserSettings->SaveConfig();
+	};
+
+	const FString RunToken = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const auto MakeCategory = [&RunToken](const TCHAR* Suffix) -> FName
+	{
+		return FName(*FString::Printf(TEXT("LogVLogRecordSeedTest_%s_%s"), *RunToken, Suffix));
+	};
+
+	const auto ExecuteConsoleCommand = [](const TCHAR* CommandName, const TCHAR* Arg) -> bool
+	{
+		IConsoleObject* ConsoleObj = IConsoleManager::Get().FindConsoleObject(CommandName);
+		IConsoleCommand* ConsoleCmd = ConsoleObj ? ConsoleObj->AsCommand() : nullptr;
+		if (!ConsoleCmd)
+		{
+			return false;
+		}
+		FOutputDeviceNull NullOut;
+		return ConsoleCmd->Execute({ FString(Arg) }, nullptr, NullOut);
+	};
+
+	// SetCategoryRecordingVerbosity on a category with a project default keeps bShouldRecord and bRecordLabel false across ApplySettings.
+	{
+		const FName Category = MakeCategory(TEXT("Verbosity"));
+		FVisualLoggerCategoryRecordingState ProjectDefault;
+		ProjectDefault.bShouldRecord = false;
+		ProjectDefault.SetRecordingMaxVerbosity(ELogVerbosity::Display);
+		ProjectDefault.bRecordLabel = false;
+		ProjectSettings->DefaultRecordingStates.Add(Category, ProjectDefault);
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(UserSettings->FindCategoryRecordingState(Category) == nullptr);
+
+		UserSettings->SetCategoryRecordingVerbosity(Category, ELogVerbosity::Warning, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRecord);
+		CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(State->bRecordLabel);
+
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		CHECK_FAIL(LiveState.ShouldRecord());
+		CHECK_SUCCESS(LiveState.GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(LiveState.ShouldRecordLabel());
+
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_FAIL(PostApplyState.ShouldRecord());
+		CHECK_SUCCESS(PostApplyState.GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(PostApplyState.ShouldRecordLabel());
+	}
+
+	// Unregistered project default (before ApplySettings) seeds both the new user row and the live registry.
+	{
+		const FName Category = MakeCategory(TEXT("UnregisteredProjectDefault"));
+		FVisualLoggerCategoryRecordingState ProjectDefault;
+		ProjectDefault.bShouldRecord = false;
+		ProjectDefault.SetRecordingMaxVerbosity(ELogVerbosity::Display);
+		ProjectDefault.bRecordLabel = false;
+		ProjectSettings->DefaultRecordingStates.Add(Category, ProjectDefault);
+
+		uint32 PackedWord = 0;
+		CHECK_FAIL(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		CHECK_SUCCESS(UserSettings->FindCategoryRecordingState(Category) == nullptr);
+
+		UserSettings->SetCategoryRecordingVerbosity(Category, ELogVerbosity::Warning, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRecord);
+		CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(State->bRecordLabel);
+
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		CHECK_FAIL(LiveState.ShouldRecord());
+		CHECK_SUCCESS(LiveState.GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(LiveState.ShouldRecordLabel());
+
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_FAIL(PostApplyState.ShouldRecord());
+		CHECK_SUCCESS(PostApplyState.GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(PostApplyState.ShouldRecordLabel());
+	}
+
+	// SetCategoryShouldRecordLabel on a category with a project default keeps bShouldRecord false and preserves project verbosity.
+	{
+		const FName Category = MakeCategory(TEXT("Label"));
+		FVisualLoggerCategoryRecordingState ProjectDefault;
+		ProjectDefault.bShouldRecord = false;
+		ProjectDefault.SetRecordingMaxVerbosity(ELogVerbosity::Error);
+		ProjectDefault.bRecordLabel = true;
+		ProjectSettings->DefaultRecordingStates.Add(Category, ProjectDefault);
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(UserSettings->FindCategoryRecordingState(Category) == nullptr);
+
+		UserSettings->SetCategoryShouldRecordLabel(Category, false, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRecord);
+		CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Error);
+		CHECK_FAIL(State->bRecordLabel);
+
+		UserSettings->ApplySettings();
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_FAIL(PostApplyState.ShouldRecord());
+		CHECK_SUCCESS(PostApplyState.GetRecordingMaxVerbosity() == ELogVerbosity::Error);
+		CHECK_FAIL(PostApplyState.ShouldRecordLabel());
+	}
+
+	// SetCategoryShouldRecord on a registered category preserves its seeded verbosity and live label bit.
+	{
+		const FName Category = MakeCategory(TEXT("RecordSeeded"));
+		FCategoryFilterRegistry::Get().ResolveOrRegisterFilter(Category, ELogVerbosity::Warning);
+		FVisualLogger::SetCategoryRecordLabel(Category, false);
+		CHECK_SUCCESS(UserSettings->FindCategoryRecordingState(Category) == nullptr);
+
+		UserSettings->SetCategoryShouldRecord(Category, false, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRecord);
+		CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(State->bRecordLabel);
+
+		UserSettings->ApplySettings();
+		uint32 PackedWord = 0;
+		CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+		const FCategoryFilterPackedState PostApplyState(PackedWord);
+		CHECK_FAIL(PostApplyState.ShouldRecord());
+		CHECK_SUCCESS(PostApplyState.GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+		CHECK_FAIL(PostApplyState.ShouldRecordLabel());
+	}
+
+	// Existing recording entry preserves its untouched fields even when the live registry diverges.
+	{
+		const FName Category = MakeCategory(TEXT("Existing"));
+		UserSettings->SetCategoryShouldRecord(Category, false, /*bSaveConfig=*/false);
+		UserSettings->SetCategoryShouldRecordLabel(Category, false, /*bSaveConfig=*/false);
+		FVisualLogger::SetCategoryRecordLabel(Category, true);
+		UserSettings->SetCategoryRecordingVerbosity(Category, ELogVerbosity::Verbose, /*bSaveConfig=*/false);
+
+		const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+		CHECK_NOT_NULL(State);
+		CHECK_FAIL(State->bShouldRecord);
+		CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Verbose);
+		CHECK_FAIL(State->bRecordLabel);
+	}
+
+	// Bulk console commands seed missing recording rows from live registry state while preserving existing rows.
+	{
+		const FName Category = MakeCategory(TEXT("Bulk"));
+		const FName ExistingBulk = MakeCategory(TEXT("BulkExisting"));
+
+		FVisualLoggerCategoryRecordingState ProjectDefault;
+		ProjectDefault.bShouldRecord = false;
+		ProjectDefault.SetRecordingMaxVerbosity(ELogVerbosity::Log);
+		ProjectDefault.bRecordLabel = false;
+		ProjectSettings->DefaultRecordingStates.Add(Category, ProjectDefault);
+		UserSettings->ApplySettings();
+		CHECK_SUCCESS(UserSettings->FindCategoryRecordingState(Category) == nullptr);
+
+		UserSettings->SetCategoryShouldRecord(ExistingBulk, false, /*bSaveConfig=*/false);
+		UserSettings->SetCategoryShouldRecordLabel(ExistingBulk, false, /*bSaveConfig=*/false);
+		FVisualLogger::SetCategoryRecordLabel(ExistingBulk, true);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRecordVerbosity"), TEXT("Warning")));
+		{
+			const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_FAIL(State->bShouldRecord);
+			CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+			CHECK_FAIL(State->bRecordLabel);
+
+			const FVisualLoggerCategoryRecordingState* ExistingState = UserSettings->FindCategoryRecordingState(ExistingBulk);
+			CHECK_NOT_NULL(ExistingState);
+			CHECK_FAIL(ExistingState->bShouldRecord);
+			CHECK_SUCCESS(ExistingState->GetRecordingMaxVerbosity() == ELogVerbosity::Warning);
+			CHECK_FAIL(ExistingState->bRecordLabel);
+
+			UserSettings->ApplySettings();
+			uint32 PackedWord = 0;
+			CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+			CHECK_FAIL(FCategoryFilterPackedState(PackedWord).ShouldRecord());
+		}
+
+		UserSettings->RecordingCategoryStates.Remove(Category);
+		FVisualLogger::SetCategoryShouldRecord(Category, false);
+		FVisualLogger::SetCategoryRecordingVerbosity(Category, ELogVerbosity::Log);
+		FVisualLogger::SetCategoryRecordLabel(Category, false);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRecordLabels"), TEXT("1")));
+		{
+			const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_FAIL(State->bShouldRecord);
+			CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Log);
+			CHECK_SUCCESS(State->bRecordLabel);
+
+			UserSettings->ApplySettings();
+			uint32 PackedWord = 0;
+			CHECK_SUCCESS(FVisualLogger::ReadCategoryFilterPackedState(Category, PackedWord));
+			CHECK_FAIL(FCategoryFilterPackedState(PackedWord).ShouldRecord());
+		}
+
+		UserSettings->RecordingCategoryStates.Remove(Category);
+		FVisualLogger::SetCategoryShouldRecord(Category, false);
+		FVisualLogger::SetCategoryRecordingVerbosity(Category, ELogVerbosity::Error);
+		FVisualLogger::SetCategoryRecordLabel(Category, false);
+
+		CHECK_SUCCESS(ExecuteConsoleCommand(TEXT("vislog.filter.setAllRecord"), TEXT("1")));
+		{
+			const FVisualLoggerCategoryRecordingState* State = UserSettings->FindCategoryRecordingState(Category);
+			CHECK_NOT_NULL(State);
+			CHECK_SUCCESS(State->bShouldRecord);
+			CHECK_SUCCESS(State->GetRecordingMaxVerbosity() == ELogVerbosity::Error);
+			CHECK_FAIL(State->bRecordLabel);
+		}
+	}
+
+	return true;
+}
+
+#endif // UE_DEBUG_RECORDING_ENABLED
 
 namespace UE::VisualLogger::Tests
 {

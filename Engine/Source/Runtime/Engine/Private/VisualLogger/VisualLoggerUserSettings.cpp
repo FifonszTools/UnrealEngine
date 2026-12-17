@@ -38,6 +38,40 @@ AUTORTFM_DISABLE_BEGIN
 		FVisualLogger::SetCategoryRecordingVerbosity(Name, DefaultPackedState.GetRecordingMaxVerbosity());
 		FVisualLogger::SetCategoryRecordLabel(Name, DefaultPackedState.ShouldRecordLabel());
 	}
+
+	// Seed missing rows from the live filter if registered, else DefaultRecordingStates, else DefaultWord.
+	// Sets bOutSeededFromProjectDefault for an unregistered project default so the caller pushes all three fields.
+	static FVisualLoggerCategoryRecordingState& FindOrAddRecordingState(
+		TMap<FName, FVisualLoggerCategoryRecordingState>& RecordingCategoryStates,
+		const FName CategoryName,
+		bool& bOutSeededFromProjectDefault)
+	{
+		bOutSeededFromProjectDefault = false;
+		if (FVisualLoggerCategoryRecordingState* Existing = RecordingCategoryStates.Find(CategoryName))
+		{
+			return *Existing;
+		}
+
+		uint32 PackedWord = FCategoryFilterPackedState::DefaultWord;
+		if (!FVisualLogger::ReadCategoryFilterPackedState(CategoryName, PackedWord))
+		{
+			if (const UVisualLoggerSettings* ProjectSettings = GetDefault<UVisualLoggerSettings>())
+			{
+				if (const FVisualLoggerCategoryRecordingState* ProjectEntry = ProjectSettings->DefaultRecordingStates.Find(CategoryName))
+				{
+					bOutSeededFromProjectDefault = true;
+					return RecordingCategoryStates.Add(CategoryName, *ProjectEntry);
+				}
+			}
+		}
+
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		FVisualLoggerCategoryRecordingState Seeded;
+		Seeded.bShouldRecord = LiveState.ShouldRecord();
+		Seeded.SetRecordingMaxVerbosity(LiveState.GetRecordingMaxVerbosity());
+		Seeded.bRecordLabel = LiveState.ShouldRecordLabel();
+		return RecordingCategoryStates.Add(CategoryName, Seeded);
+	}
 #endif // UE_DEBUG_RECORDING_ENABLED
 
 #if UE_DEBUG_RENDERING_ENABLED
@@ -55,6 +89,27 @@ AUTORTFM_DISABLE_BEGIN
 		FVisualLogger::SetCategoryShouldRender(Name, DefaultPackedState.ShouldRender());
 		FVisualLogger::SetCategoryRenderingVerbosity(Name, DefaultPackedState.GetRenderingMaxVerbosity());
 		FVisualLogger::SetCategoryRenderLabel(Name, DefaultPackedState.ShouldRenderLabel());
+	}
+
+	// Seed missing rows from the live filter rather than FVisualLoggerCategoryDisplayState's defaults (bShouldRender = true).
+	static FVisualLoggerCategoryDisplayState& FindOrAddDisplayState(
+		TMap<FName, FVisualLoggerCategoryDisplayState>& DisplayCategoryStates,
+		const FName CategoryName)
+	{
+		if (FVisualLoggerCategoryDisplayState* Existing = DisplayCategoryStates.Find(CategoryName))
+		{
+			return *Existing;
+		}
+
+		uint32 PackedWord = FCategoryFilterPackedState::DefaultWord;
+		FVisualLogger::ReadCategoryFilterPackedState(CategoryName, PackedWord);
+		const FCategoryFilterPackedState LiveState(PackedWord);
+
+		FVisualLoggerCategoryDisplayState Seeded;
+		Seeded.bShouldRender = LiveState.ShouldRender();
+		Seeded.SetRenderingMaxVerbosity(LiveState.GetRenderingMaxVerbosity());
+		Seeded.bRenderLabel = LiveState.ShouldRenderLabel();
+		return DisplayCategoryStates.Add(CategoryName, Seeded);
 	}
 #endif // UE_DEBUG_RENDERING_ENABLED
 
@@ -150,38 +205,39 @@ void UVisualLoggerUserSettings::SetUseVerbosityFilterWhenRendering(const bool bE
 void UVisualLoggerUserSettings::SetCategoryShouldRender(const FName InCategoryName, const bool bShouldRender, const bool bSaveConfig)
 {
 	// Parameter prefixed In to avoid shadowing UDeveloperSettings::CategoryName.
-	FVisualLoggerCategoryDisplayState& State = DisplayCategoryStates.FindOrAdd(InCategoryName);
+	// Update the live registry before seeding a missing settings row so untouched fields reflect the registered filter state.
+	FVisualLogger::SetCategoryShouldRender(InCategoryName, bShouldRender);
+
+	FVisualLoggerCategoryDisplayState& State = UE::VisualLogger::Private::FindOrAddDisplayState(DisplayCategoryStates, InCategoryName);
 	State.bShouldRender = bShouldRender;
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryShouldRender(InCategoryName, bShouldRender);
 }
 
 void UVisualLoggerUserSettings::SetCategoryRenderingVerbosity(const FName InCategoryName, const ELogVerbosity::Type Verbosity, const bool bSaveConfig)
 {
-	FVisualLoggerCategoryDisplayState& State = DisplayCategoryStates.FindOrAdd(InCategoryName);
+	FVisualLogger::SetCategoryRenderingVerbosity(InCategoryName, Verbosity);
+
+	FVisualLoggerCategoryDisplayState& State = UE::VisualLogger::Private::FindOrAddDisplayState(DisplayCategoryStates, InCategoryName);
 	State.SetRenderingMaxVerbosity(Verbosity);
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryRenderingVerbosity(InCategoryName, Verbosity);
 }
 
 void UVisualLoggerUserSettings::SetCategoryShouldRenderLabel(const FName InCategoryName, const bool bShouldRenderLabel, const bool bSaveConfig)
 {
-	FVisualLoggerCategoryDisplayState& State = DisplayCategoryStates.FindOrAdd(InCategoryName);
+	FVisualLogger::SetCategoryRenderLabel(InCategoryName, bShouldRenderLabel);
+
+	FVisualLoggerCategoryDisplayState& State = UE::VisualLogger::Private::FindOrAddDisplayState(DisplayCategoryStates, InCategoryName);
 	State.bRenderLabel = bShouldRenderLabel;
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryRenderLabel(InCategoryName, bShouldRenderLabel);
 }
 
 const FVisualLoggerCategoryDisplayState* UVisualLoggerUserSettings::FindCategoryDisplayState(const FName InCategoryName) const
@@ -193,38 +249,62 @@ const FVisualLoggerCategoryDisplayState* UVisualLoggerUserSettings::FindCategory
 #if UE_DEBUG_RECORDING_ENABLED
 void UVisualLoggerUserSettings::SetCategoryShouldRecord(const FName InCategoryName, const bool bShouldRecord, const bool bSaveConfig)
 {
-	FVisualLoggerCategoryRecordingState& State = RecordingCategoryStates.FindOrAdd(InCategoryName);
+	using namespace UE::VisualLogger::Private;
+	bool bSeededFromProjectDefault = false;
+	FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(RecordingCategoryStates, InCategoryName, bSeededFromProjectDefault);
 	State.bShouldRecord = bShouldRecord;
+	if (bSeededFromProjectDefault)
+	{
+		PushRecordingStateToRegistry(InCategoryName, State);
+	}
+	else
+	{
+		FVisualLogger::SetCategoryShouldRecord(InCategoryName, bShouldRecord);
+	}
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryShouldRecord(InCategoryName, bShouldRecord);
 }
 
 void UVisualLoggerUserSettings::SetCategoryRecordingVerbosity(const FName InCategoryName, const ELogVerbosity::Type Verbosity, const bool bSaveConfig)
 {
-	FVisualLoggerCategoryRecordingState& State = RecordingCategoryStates.FindOrAdd(InCategoryName);
+	using namespace UE::VisualLogger::Private;
+	bool bSeededFromProjectDefault = false;
+	FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(RecordingCategoryStates, InCategoryName, bSeededFromProjectDefault);
 	State.SetRecordingMaxVerbosity(Verbosity);
+	if (bSeededFromProjectDefault)
+	{
+		PushRecordingStateToRegistry(InCategoryName, State);
+	}
+	else
+	{
+		FVisualLogger::SetCategoryRecordingVerbosity(InCategoryName, Verbosity);
+	}
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryRecordingVerbosity(InCategoryName, Verbosity);
 }
 
 void UVisualLoggerUserSettings::SetCategoryShouldRecordLabel(const FName InCategoryName, const bool bShouldRecordLabel, const bool bSaveConfig)
 {
-	FVisualLoggerCategoryRecordingState& State = RecordingCategoryStates.FindOrAdd(InCategoryName);
+	using namespace UE::VisualLogger::Private;
+	bool bSeededFromProjectDefault = false;
+	FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(RecordingCategoryStates, InCategoryName, bSeededFromProjectDefault);
 	State.bRecordLabel = bShouldRecordLabel;
+	if (bSeededFromProjectDefault)
+	{
+		PushRecordingStateToRegistry(InCategoryName, State);
+	}
+	else
+	{
+		FVisualLogger::SetCategoryRecordLabel(InCategoryName, bShouldRecordLabel);
+	}
 	if (bSaveConfig)
 	{
 		SaveConfig();
 	}
-
-	FVisualLogger::SetCategoryRecordLabel(InCategoryName, bShouldRecordLabel);
 }
 
 bool UVisualLoggerUserSettings::ResetCategoryRecordingOverride(const FName InCategoryName, const bool bSaveConfig)

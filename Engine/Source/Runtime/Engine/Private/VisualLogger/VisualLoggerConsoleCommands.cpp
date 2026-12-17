@@ -419,6 +419,25 @@ AUTORTFM_DISABLE_BEGIN
 	// They are named "...Verbosity" to mirror the per-category recordVerbosity / renderVerbosity commands and so users don't reach for them expecting a bulk enable/disable.
 	// Use vislog.filter.setAllRecord / setAllRender (boolean variants below) for the enable/disable semantic.
 #if UE_DEBUG_RECORDING_ENABLED
+	// Seed missing rows from the snapshot's packed state rather than FVisualLoggerCategoryRecordingState's defaults.
+	static FVisualLoggerCategoryRecordingState& FindOrAddRecordingState(
+		TMap<FName, FVisualLoggerCategoryRecordingState>& RecordingCategoryStates,
+		const FName CategoryName,
+		const uint32 PackedWord)
+	{
+		if (FVisualLoggerCategoryRecordingState* Existing = RecordingCategoryStates.Find(CategoryName))
+		{
+			return *Existing;
+		}
+
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		FVisualLoggerCategoryRecordingState Seeded;
+		Seeded.bShouldRecord = LiveState.ShouldRecord();
+		Seeded.SetRecordingMaxVerbosity(LiveState.GetRecordingMaxVerbosity());
+		Seeded.bRecordLabel = LiveState.ShouldRecordLabel();
+		return RecordingCategoryStates.Add(CategoryName, Seeded);
+	}
+
 	static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdSetAllRecordVerbosity(
 		TEXT("vislog.filter.setAllRecordVerbosity"),
 		TEXT("Usage: vislog.filter.setAllRecordVerbosity <Verbosity>\nSet the recording verbosity cap on every currently-registered category."
@@ -451,7 +470,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryRecordingState& State = UserSettings->RecordingCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(UserSettings->RecordingCategoryStates, Row.Key, Row.Value);
 					State.SetRecordingMaxVerbosity(*Parsed);
 				}
 				UserSettings->SaveConfig();
@@ -460,6 +479,25 @@ AUTORTFM_DISABLE_BEGIN
 #endif // UE_DEBUG_RECORDING_ENABLED
 
 #if UE_DEBUG_RENDERING_ENABLED
+	// Seed missing rows from the snapshot's packed state rather than FVisualLoggerCategoryDisplayState's defaults (bShouldRender = true).
+	static FVisualLoggerCategoryDisplayState& FindOrAddDisplayState(
+		TMap<FName, FVisualLoggerCategoryDisplayState>& DisplayCategoryStates,
+		const FName CategoryName,
+		const uint32 PackedWord)
+	{
+		if (FVisualLoggerCategoryDisplayState* Existing = DisplayCategoryStates.Find(CategoryName))
+		{
+			return *Existing;
+		}
+
+		const FCategoryFilterPackedState LiveState(PackedWord);
+		FVisualLoggerCategoryDisplayState Seeded;
+		Seeded.bShouldRender = LiveState.ShouldRender();
+		Seeded.SetRenderingMaxVerbosity(LiveState.GetRenderingMaxVerbosity());
+		Seeded.bRenderLabel = LiveState.ShouldRenderLabel();
+		return DisplayCategoryStates.Add(CategoryName, Seeded);
+	}
+
 	// Render-side bulk verbosity set.
 	static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdSetAllRenderVerbosity(
 		TEXT("vislog.filter.setAllRenderVerbosity"),
@@ -491,7 +529,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryDisplayState& State = UserSettings->DisplayCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryDisplayState& State = FindOrAddDisplayState(UserSettings->DisplayCategoryStates, Row.Key, Row.Value);
 					State.SetRenderingMaxVerbosity(*Parsed);
 				}
 				UserSettings->SaveConfig();
@@ -534,7 +572,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryRecordingState& State = UserSettings->RecordingCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(UserSettings->RecordingCategoryStates, Row.Key, Row.Value);
 					State.bShouldRecord = *Parsed;
 				}
 				UserSettings->SaveConfig();
@@ -570,7 +608,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryRecordingState& State = UserSettings->RecordingCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryRecordingState& State = FindOrAddRecordingState(UserSettings->RecordingCategoryStates, Row.Key, Row.Value);
 					State.bRecordLabel = *Parsed;
 				}
 				UserSettings->SaveConfig();
@@ -607,7 +645,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryDisplayState& State = UserSettings->DisplayCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryDisplayState& State = FindOrAddDisplayState(UserSettings->DisplayCategoryStates, Row.Key, Row.Value);
 					State.bShouldRender = *Parsed;
 				}
 				UserSettings->SaveConfig();
@@ -643,7 +681,7 @@ AUTORTFM_DISABLE_BEGIN
 				FVisualLogger::SnapshotCategoryFilters(Snapshot);
 				for (const TPair<FName, uint32>& Row : Snapshot)
 				{
-					FVisualLoggerCategoryDisplayState& State = UserSettings->DisplayCategoryStates.FindOrAdd(Row.Key);
+					FVisualLoggerCategoryDisplayState& State = FindOrAddDisplayState(UserSettings->DisplayCategoryStates, Row.Key, Row.Value);
 					State.bRenderLabel = *Parsed;
 				}
 				UserSettings->SaveConfig();
