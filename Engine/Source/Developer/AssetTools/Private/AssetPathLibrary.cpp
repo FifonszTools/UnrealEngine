@@ -7,13 +7,21 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetScriptingUtils.h"
+#include "Containers/Array.h"
+#include "Containers/StringView.h"
 #include "Containers/VersePath.h"
+#include "ContentBrowserDataFilter.h"
+#include "ContentBrowserDataSubsystem.h"
+#include "ContentBrowserItemData.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
+#include "IContentBrowserDataModule.h"
+#include "Interfaces/IPluginManager.h"
 #include "Internationalization/Text.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/NamePermissionList.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -222,6 +230,112 @@ namespace UE::AssetPathLibrary::Private
 		}
 		return NAME_None;
 	}
+
+	/** A path without the slashes at its end, which the path of a folder is given with or without */
+	FString RemoveTrailingSlashes(FString Path)
+	{
+		while (Path.Len() > 1 && Path.EndsWith(TEXT("/")))
+		{
+			Path.LeftChopInline(1);
+		}
+		return Path;
+	}
+
+	/** Whether an internal path is the path of a folder that exists or could be created: a mounted root, or a path under one */
+	bool IsValidInternalFolderPath(const FString& FolderPath)
+	{
+		// The path of a folder is held as one name, which a longer path cannot be
+		int32 LastSlashIndex = INDEX_NONE;
+		if (FolderPath.Len() >= NAME_SIZE || !FolderPath.FindLastChar(TEXT('/'), LastSlashIndex))
+		{
+			return false;
+		}
+		// A root alone is no package name, so it is checked as the root of a path
+		return LastSlashIndex == 0
+			? FPackageName::IsValidPath(FolderPath + TEXT("/"))
+			: FPackageName::IsValidLongPackageName(FolderPath, /*bIncludeReadOnlyRoots=*/true);
+	}
+
+	/**
+	 * The internal folders a virtual path names, more than one when plugins share a virtual folder, which converting the
+	 * path alone does not tell. The deepest folder of the path that exists decides, and the rest of the path is kept
+	 * under it, so that a folder to create resolves too. Folders the user cannot see are not left out: RemoveHiddenFolders
+	 * does that on the whole path, which a folder under a visible one can still fail, where several folders are named.
+	 */
+	TArray<FString> FindInternalFoldersOfVirtualPath(const FString& VirtualPath)
+	{
+		TArray<FString> InternalFolders;
+		const UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+		if (!ContentBrowserData)
+		{
+			return InternalFolders;
+		}
+
+		FString Folder = VirtualPath;
+		FString Rest;
+		int32 SlashIndex = INDEX_NONE;
+		while (InternalFolders.IsEmpty() && Folder.FindLastChar(TEXT('/'), SlashIndex) && SlashIndex > 0)
+		{
+			// A name longer than an FName can hold is fatal
+			if (Folder.Len() < NAME_SIZE)
+			{
+				ContentBrowserData->EnumerateItemsAtPath(FName(*Folder), EContentBrowserItemTypeFilter::IncludeFolders,
+					[&InternalFolders, &Rest](FContentBrowserItemData&& Item)
+					{
+						// A folder that only groups others in the content browser has no internal path
+						const FName InternalFolder = Item.GetInternalPath();
+						if (!InternalFolder.IsNone())
+						{
+							InternalFolders.AddUnique(InternalFolder.ToString() + Rest);
+						}
+						return true;
+					});
+			}
+			Rest = Folder.Mid(SlashIndex) + Rest;
+			Folder.LeftInline(SlashIndex);
+		}
+		return InternalFolders;
+	}
+
+	/** The internal folders a Verse path names, one for each plugin mounted at the Verse path. None when Path is not a Verse path. */
+	TArray<FString> FindInternalFoldersOfVersePath(const FString& Path)
+	{
+		TArray<FString> InternalFolders;
+		UE::Core::FVersePath VersePath;
+		if (UE::Core::FVersePath::TryMake(VersePath, Path))
+		{
+			IPluginManager::Get().EnumerateVersePathMountPoints(VersePath,
+				[&InternalFolders](FStringView MountedAssetPath, FStringView LeafPath)
+				{
+					FString InternalFolder(MountedAssetPath);
+					InternalFolder += LeafPath;
+					InternalFolders.AddUnique(RemoveTrailingSlashes(MoveTemp(InternalFolder)));
+					return true;
+				});
+		}
+		return InternalFolders;
+	}
+
+	/** Removes the paths that are not the internal path of a folder */
+	void RemoveInvalidFolders(TArray<FString>& InternalFolders)
+	{
+		InternalFolders.RemoveAll([](const FString& InternalFolder)
+			{
+				return !IsValidInternalFolderPath(InternalFolder);
+			});
+	}
+
+	/**
+	 * Removes the folders the user cannot see (folder permission list), so that a path that names the folders of several
+	 * plugins neither resolves to one of them nor shows one in an error.
+	 */
+	void RemoveHiddenFolders(TArray<FString>& InternalFolders)
+	{
+		InternalFolders.RemoveAll([](const FString& InternalFolder)
+			{
+				return !IAssetTools::Get().GetFolderPermissionList()->PassesStartsWithFilter(InternalFolder);
+			});
+	}
 }
 
 FTopLevelAssetPath UAssetPathLibrary::ResolveAssetPath(const FString& Path)
@@ -251,7 +365,7 @@ FTopLevelAssetPath UAssetPathLibrary::GetAssetPath(const FSoftObjectPath& Path)
 	return Path.GetAssetPath();
 }
 
-FString UAssetPathLibrary::GetUserFacingPath(const FTopLevelAssetPath& Path)
+FString UAssetPathLibrary::GetAssetUserFacingPath(const FTopLevelAssetPath& Path)
 {
 	return IAssetTools::Get().GetUserFacingObjectPath(FSoftObjectPath(Path));
 }
@@ -261,7 +375,7 @@ FString UAssetPathLibrary::GetObjectUserFacingPath(const FSoftObjectPath& Path)
 	return IAssetTools::Get().GetUserFacingObjectPath(Path);
 }
 
-FString UAssetPathLibrary::GetFilePath(const FTopLevelAssetPath& Path)
+FString UAssetPathLibrary::GetAssetFilePath(const FTopLevelAssetPath& Path)
 {
 	return Path.IsNull() ? FString() : UE::AssetPathLibrary::Private::GetPackageFilePath(Path.GetPackageName());
 }
@@ -277,7 +391,7 @@ FString UAssetPathLibrary::GetObjectFilePath(const FSoftObjectPath& Path)
 	// Looking such a path up, in memory or in the asset registry, would make a name longer than an FName can hold, which is fatal
 	if (Private::HasOverlongSubObjectName(Path))
 	{
-		return GetFilePath(Path.GetAssetPath());
+		return GetAssetFilePath(Path.GetAssetPath());
 	}
 	// A loaded object knows its package, which is its own when it is saved apart from its asset
 	if (const UObject* Object = Path.ResolveObject())
@@ -289,7 +403,79 @@ FString UAssetPathLibrary::GetObjectFilePath(const FSoftObjectPath& Path)
 	{
 		return Private::GetPackageFilePath(ExternalPackageName);
 	}
-	return GetFilePath(Path.GetAssetPath());
+	return GetAssetFilePath(Path.GetAssetPath());
+}
+
+FString UAssetPathLibrary::ResolveFolderPath(const FString& Path)
+{
+	using namespace UE::AssetPathLibrary::Private;
+
+	if (Path.IsEmpty())
+	{
+		return FString();
+	}
+
+	TArray<FString> InternalFolders;
+	FString InternalPath;
+	// Resolving a virtual path makes an FName from the path as given, and a name longer than an FName can hold is fatal.
+	// A path that goes above its root is not converted.
+	if (Path.Len() < NAME_SIZE && AssetScriptingUtils::TryConvertToInternalPath(Path, InternalPath))
+	{
+		InternalPath = RemoveTrailingSlashes(MoveTemp(InternalPath));
+
+		// The path as the conversion read it, to tell whether it converted anything
+		FString GivenPath = Path;
+		FPaths::RemoveDuplicateSlashes(GivenPath);
+		FPaths::CollapseRelativeDirectories(GivenPath);
+		GivenPath = RemoveTrailingSlashes(MoveTemp(GivenPath));
+		if (InternalPath != GivenPath)
+		{
+			InternalFolders = FindInternalFoldersOfVirtualPath(GivenPath);
+		}
+		if (InternalFolders.IsEmpty())
+		{
+			InternalFolders.Add(MoveTemp(InternalPath));
+		}
+		RemoveInvalidFolders(InternalFolders);
+	}
+	if (InternalFolders.IsEmpty())
+	{
+		InternalFolders = FindInternalFoldersOfVersePath(RemoveTrailingSlashes(Path));
+		RemoveInvalidFolders(InternalFolders);
+	}
+
+	// A folder the user cannot see resolves like any other: the functions that use a folder check what the user may do
+	// with it. Among the folders of several plugins, though, it is not the one a person means.
+	const bool bNamesSeveralFolders = InternalFolders.Num() > 1;
+	if (bNamesSeveralFolders)
+	{
+		RemoveHiddenFolders(InternalFolders);
+	}
+
+	if (InternalFolders.Num() == 1)
+	{
+		return InternalFolders[0];
+	}
+	if (InternalFolders.IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(bNamesSeveralFolders
+			? FText::Format(LOCTEXT("AmbiguousHiddenFolderPath", "{0} names the folders of several plugins. Give the internal path of one of them."),
+				FText::AsCultureInvariant(Path)).ToString()
+			: FText::Format(LOCTEXT("InvalidFolderPath", "{0} is not the path of a folder"), FText::AsCultureInvariant(Path)).ToString());
+	}
+	else
+	{
+		InternalFolders.Sort();
+		UKismetSystemLibrary::RaiseScriptError(FText::Format(
+			LOCTEXT("AmbiguousFolderPath", "{0} names the folders of several plugins: {1}. Give the internal path of one of them."),
+			FText::AsCultureInvariant(Path), FText::AsCultureInvariant(FString::Join(InternalFolders, TEXT(", ")))).ToString());
+	}
+	return FString();
+}
+
+FString UAssetPathLibrary::GetFolderUserFacingPath(const FString& FolderPath)
+{
+	return IAssetTools::Get().GetUserFacingLongPackagePath(FolderPath);
 }
 
 FString UAssetPathLibrary::GetUserFacingPluginName(const FString& PluginName)

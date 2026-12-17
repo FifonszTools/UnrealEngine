@@ -33,6 +33,7 @@ BEGIN_DEFINE_SPEC(FAssetPathLibrarySpec, "System.AssetTools.AssetPathLibrary",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	const FString PackagePath = TEXT("/Engine/BasicShapes/Cube");
 	const FString ObjectPath = TEXT("/Engine/BasicShapes/Cube.Cube");
+	const FString FolderPath = TEXT("/Engine/BasicShapes");
 
 	/** A plugin of this editor, one whose friendly name is not its name when there is one, so that the two are told apart */
 	static TSharedPtr<IPlugin> FindPluginToName()
@@ -168,9 +169,9 @@ void FAssetPathLibrarySpec::Define()
 	{
 		It("Is the path the editor shows for the asset or package", [this]()
 		{
-			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(ObjectPath)),
+			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(ObjectPath)),
 				IAssetTools::Get().GetUserFacingObjectPath(FSoftObjectPath(ObjectPath)));
-			TestEqual(TEXT("Package"), UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(PackagePath)),
+			TestEqual(TEXT("Package"), UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(PackagePath)),
 				IAssetTools::Get().GetUserFacingObjectPath(FSoftObjectPath(PackagePath)));
 		});
 
@@ -182,20 +183,20 @@ void FAssetPathLibrarySpec::Define()
 				AddWarning(TEXT("This editor shows engine content by its Verse path, so no internal path is compared"));
 				return;
 			}
-			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(ObjectPath)), ObjectPath);
-			TestEqual(TEXT("Package"), UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(PackagePath)), PackagePath);
+			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(ObjectPath)), ObjectPath);
+			TestEqual(TEXT("Package"), UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(PackagePath)), PackagePath);
 		});
 
 		It("Resolves back to the asset", [this]()
 		{
-			const FString UserFacingPath = UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(ObjectPath));
+			const FString UserFacingPath = UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(ObjectPath));
 			TestEqual(TEXT("Resolved"), UAssetPathLibrary::ResolveAssetPath(UserFacingPath), FTopLevelAssetPath(ObjectPath));
 		});
 
 		It("Leaves a class path as it is and is empty for a null path", [this]()
 		{
-			TestEqual(TEXT("Class path"), UAssetPathLibrary::GetUserFacingPath(AActor::StaticClass()->GetClassPathName()), AActor::StaticClass()->GetPathName());
-			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath()), FString());
+			TestEqual(TEXT("Class path"), UAssetPathLibrary::GetAssetUserFacingPath(AActor::StaticClass()->GetClassPathName()), AActor::StaticClass()->GetPathName());
+			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath()), FString());
 		});
 	});
 
@@ -204,7 +205,7 @@ void FAssetPathLibrarySpec::Define()
 		It("Is the user facing path of the asset for an asset, and empty for a null path", [this]()
 		{
 			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetObjectUserFacingPath(FSoftObjectPath(ObjectPath)),
-				UAssetPathLibrary::GetUserFacingPath(FTopLevelAssetPath(ObjectPath)));
+				UAssetPathLibrary::GetAssetUserFacingPath(FTopLevelAssetPath(ObjectPath)));
 			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetObjectUserFacingPath(FSoftObjectPath()), FString());
 		});
 
@@ -219,7 +220,7 @@ void FAssetPathLibrarySpec::Define()
 	{
 		It("Is the file of the asset for an object saved in the package of its asset", [this]()
 		{
-			const FString AssetFilePath = UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(ObjectPath));
+			const FString AssetFilePath = UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(ObjectPath));
 			TestEqual(TEXT("Asset"), UAssetPathLibrary::GetObjectFilePath(FSoftObjectPath(ObjectPath)), AssetFilePath);
 			TestEqual(TEXT("Object inside the asset"), UAssetPathLibrary::GetObjectFilePath(FSoftObjectPath(ObjectPath + TEXT(":BodySetup"))), AssetFilePath);
 		});
@@ -272,9 +273,9 @@ void FAssetPathLibrarySpec::Define()
 			}
 
 			const FSoftObjectPath ExternalPath = ExternalAssetData.GetSoftObjectPath();
-			const FString ExternalFilePath = UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(ExternalAssetData.PackageName, NAME_None));
+			const FString ExternalFilePath = UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(ExternalAssetData.PackageName, NAME_None));
 			TestFalse(TEXT("The external package has a file"), ExternalFilePath.IsEmpty());
-			TestNotEqual(TEXT("Not the file of its asset"), ExternalFilePath, UAssetPathLibrary::GetFilePath(ExternalPath.GetAssetPath()));
+			TestNotEqual(TEXT("Not the file of its asset"), ExternalFilePath, UAssetPathLibrary::GetAssetFilePath(ExternalPath.GetAssetPath()));
 			TestEqual(TEXT("The object"), UAssetPathLibrary::GetObjectFilePath(ExternalPath), ExternalFilePath);
 			TestEqual(TEXT("An object inside it"),
 				UAssetPathLibrary::GetObjectFilePath(FSoftObjectPath(ExternalPath.ToString() + TEXT(".AssetPathLibraryTestNoSuchObject"))), ExternalFilePath);
@@ -283,7 +284,7 @@ void FAssetPathLibrarySpec::Define()
 		It("Is the file of the asset for an object whose name is too long to exist", [this]()
 		{
 			const FSoftObjectPath OverlongPath(FTopLevelAssetPath(ObjectPath), FString::ChrN(NAME_SIZE, TEXT('a')));
-			TestEqual(TEXT("Overlong name"), UAssetPathLibrary::GetObjectFilePath(OverlongPath), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(ObjectPath)));
+			TestEqual(TEXT("Overlong name"), UAssetPathLibrary::GetObjectFilePath(OverlongPath), UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(ObjectPath)));
 		});
 
 		It("Is empty for a null or script path", [this]()
@@ -302,19 +303,102 @@ void FAssetPathLibrarySpec::Define()
 				AddWarning(TEXT("Engine content is not saved as package files in this editor, so no file path is compared"));
 				return;
 			}
-			const FString FilePath = UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(ObjectPath));
+			const FString FilePath = UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(ObjectPath));
 			TestFalse(TEXT("Empty"), FilePath.IsEmpty());
 			TestFalse(TEXT("Absolute"), FPaths::IsRelative(FilePath));
 			TestTrue(TEXT("The package file"), FilePath.EndsWith(TEXT("/BasicShapes/Cube.uasset")));
 			TestTrue(TEXT("Exists"), IFileManager::Get().FileExists(*FilePath));
-			TestEqual(TEXT("Package alone"), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(PackagePath)), FilePath);
+			TestEqual(TEXT("Package alone"), UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(PackagePath)), FilePath);
 		});
 
 		It("Is empty for a package not on disk, a script package or a null path", [this]()
 		{
-			TestEqual(TEXT("Missing package"), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(TEXT("/Engine/NoSuchFolder/NoSuchAsset.NoSuchAsset"))), FString());
-			TestEqual(TEXT("Script package"), UAssetPathLibrary::GetFilePath(UObject::StaticClass()->GetClassPathName()), FString());
-			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath()), FString());
+			TestEqual(TEXT("Missing package"), UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath(TEXT("/Engine/NoSuchFolder/NoSuchAsset.NoSuchAsset"))), FString());
+			TestEqual(TEXT("Script package"), UAssetPathLibrary::GetAssetFilePath(UObject::StaticClass()->GetClassPathName()), FString());
+			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetAssetFilePath(FTopLevelAssetPath()), FString());
+		});
+	});
+
+	Describe("ResolveFolderPath", [this]()
+	{
+		It("Keeps an internal folder path, without a slash at its end", [this]()
+		{
+			TestEqual(TEXT("Folder"), UAssetPathLibrary::ResolveFolderPath(FolderPath), FolderPath);
+			TestEqual(TEXT("Slash at the end"), UAssetPathLibrary::ResolveFolderPath(FolderPath + TEXT("/")), FolderPath);
+			TestEqual(TEXT("Root"), UAssetPathLibrary::ResolveFolderPath(TEXT("/Engine")), FString(TEXT("/Engine")));
+			TestEqual(TEXT("Doubled slashes"), UAssetPathLibrary::ResolveFolderPath(TEXT("/Engine//BasicShapes")), FolderPath);
+		});
+
+		It("Keeps the path of a folder that does not exist", [this]()
+		{
+			const FString NewFolderPath = TEXT("/Engine/AssetPathLibraryTestNoSuchFolder/Inside");
+			TestEqual(TEXT("Folder to create"), UAssetPathLibrary::ResolveFolderPath(NewFolderPath), NewFolderPath);
+		});
+
+		It("Resolves a virtual path", [this]()
+		{
+			const FString VirtualFolderPath = AssetScriptingUtils::ConvertToVirtualPath(FolderPath);
+			if (VirtualFolderPath == FolderPath)
+			{
+				AddWarning(TEXT("This editor shows engine content at its internal path, so no virtual path is resolved"));
+			}
+			TestEqual(TEXT("Virtual folder"), UAssetPathLibrary::ResolveFolderPath(VirtualFolderPath), FolderPath);
+			TestEqual(TEXT("Folder to create in a virtual folder"),
+				UAssetPathLibrary::ResolveFolderPath(VirtualFolderPath + TEXT("/AssetPathLibraryTestNoSuchFolder")),
+				FolderPath + TEXT("/AssetPathLibraryTestNoSuchFolder"));
+		});
+
+		It("Returns an empty path for an empty path or one that is not the path of a folder", [this]()
+		{
+			TestEqual(TEXT("Empty path"), UAssetPathLibrary::ResolveFolderPath(FString()), FString());
+			TestEqual(TEXT("Not a path"), UAssetPathLibrary::ResolveFolderPath(TEXT("BasicShapes")), FString());
+			TestEqual(TEXT("No such root"), UAssetPathLibrary::ResolveFolderPath(TEXT("/AssetPathLibraryTestNoSuchRoot/Folder")), FString());
+			TestEqual(TEXT("Above the root"), UAssetPathLibrary::ResolveFolderPath(TEXT("/Engine/../../BasicShapes")), FString());
+			TestEqual(TEXT("Too long to parse"), UAssetPathLibrary::ResolveFolderPath(TEXT("/Engine/") + FString::ChrN(NAME_SIZE, TEXT('a'))), FString());
+		});
+
+		It("Raises a script error for a path it does not resolve", [this]()
+		{
+			{
+				FScopedScriptExceptionCapture Capture;
+				FScopedScriptExceptionCapture::CallWithinScriptContext([]()
+					{
+						UAssetPathLibrary::ResolveFolderPath(TEXT("BasicShapes"));
+					});
+				TestTrue(TEXT("Not a path"), Capture.GetCapturedMessage().Contains(TEXT("is not the path of a folder")));
+			}
+			{
+				FScopedScriptExceptionCapture Capture;
+				FScopedScriptExceptionCapture::CallWithinScriptContext([this]()
+					{
+						UAssetPathLibrary::ResolveFolderPath(FolderPath);
+					});
+				TestTrue(TEXT("None for a path it resolves"), Capture.GetCapturedMessage().IsEmpty());
+			}
+		});
+	});
+
+	Describe("GetFolderUserFacingPath", [this]()
+	{
+		It("Is the path the editor shows for the folder", [this]()
+		{
+			TestEqual(TEXT("Folder"), UAssetPathLibrary::GetFolderUserFacingPath(FolderPath), IAssetTools::Get().GetUserFacingLongPackagePath(FolderPath));
+			TestEqual(TEXT("Empty path"), UAssetPathLibrary::GetFolderUserFacingPath(FString()), FString());
+		});
+
+		It("Is the internal path when the editor shows no Verse path for the folder", [this]()
+		{
+			if (IAssetTools::Get().ShowingContentVersePath() && FPackageName::LongPackagePathToVersePath(FolderPath).IsValid())
+			{
+				AddWarning(TEXT("This editor shows engine content by its Verse path, so no internal path is compared"));
+				return;
+			}
+			TestEqual(TEXT("Folder"), UAssetPathLibrary::GetFolderUserFacingPath(FolderPath), FolderPath);
+		});
+
+		It("Resolves back to the folder", [this]()
+		{
+			TestEqual(TEXT("Resolved"), UAssetPathLibrary::ResolveFolderPath(UAssetPathLibrary::GetFolderUserFacingPath(FolderPath)), FolderPath);
 		});
 	});
 
@@ -363,6 +447,21 @@ void FAssetPathLibrarySpec::Define()
 			{
 				TestTrue(TEXT("Tool"), Function->HasMetaData(TEXT("AICallable")));
 				TestEqual(TEXT("Access"), Function->GetMetaData(TEXT("AIAccessMode")), FString(TEXT("Read")));
+			}
+		});
+
+		It("Offers the path functions as read-only tools", [this]()
+		{
+			for (const TCHAR* FunctionName : { TEXT("ResolveAssetPath"), TEXT("GetAssetPath"), TEXT("GetAssetUserFacingPath"),
+				TEXT("GetObjectUserFacingPath"), TEXT("GetAssetFilePath"), TEXT("GetObjectFilePath"), TEXT("ResolveFolderPath"),
+				TEXT("GetFolderUserFacingPath") })
+			{
+				const UFunction* Function = UAssetPathLibrary::StaticClass()->FindFunctionByName(FunctionName);
+				if (TestNotNull(FunctionName, Function))
+				{
+					TestTrue(TEXT("Tool"), Function->HasMetaData(TEXT("AICallable")));
+					TestEqual(TEXT("Access"), Function->GetMetaData(TEXT("AIAccessMode")), FString(TEXT("Read")));
+				}
 			}
 		});
 

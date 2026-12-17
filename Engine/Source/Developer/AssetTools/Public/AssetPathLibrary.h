@@ -23,8 +23,11 @@
  * editor that shows Verse paths, otherwise the internal path. ResolveAssetPath turns a path a person gave, internal,
  * virtual or a Verse path, back into an internal one; no other function takes them.
  *
- * Also gives the name the editor shows to people for a plugin, which content is often named by. The functions marked
- * AICallable are tools of the toolset registry as well.
+ * The path of a folder, such as /Game/Maps, is a string, as no path type holds one. ResolveFolderPath and
+ * GetFolderUserFacingPath are for folders what ResolveAssetPath and GetAssetUserFacingPath are for assets.
+ *
+ * Also gives the name the editor shows to people for a plugin, which content is often named by. The functions are
+ * also read-only tools of the toolset registry.
  */
 UCLASS(MinimalAPI, Abstract, meta = (PythonType))
 class UAssetPathLibrary : public UObject, public IToolsetProvider
@@ -39,11 +42,11 @@ public:
 	 * @return The internal asset path, empty when Path is empty.
 	 *         Raises an error when Path does not resolve to the path of an asset, such as for an object inside one.
 	 */
-	UFUNCTION(meta = (PythonCallable))
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"))
 	static UE_API FTopLevelAssetPath ResolveAssetPath(const FString& Path);
 
 	/** Returns the path of the asset an object path names: the object itself for an asset, else the asset the object is inside. */
-	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetAssetPath"))
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read", ScriptMethod = "GetAssetPath"))
 	static UE_API FTopLevelAssetPath GetAssetPath(const FSoftObjectPath& Path);
 
 	/**
@@ -51,8 +54,8 @@ public:
 	 * Verse path when it has one and the editor shows Verse paths, otherwise the path as it is. ResolveAssetPath takes it
 	 * back. A null path gives an empty string.
 	 */
-	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetUserFacingPath"))
-	static UE_API FString GetUserFacingPath(const FTopLevelAssetPath& Path);
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read", ScriptMethod = "GetUserFacingPath"))
+	static UE_API FString GetAssetUserFacingPath(const FTopLevelAssetPath& Path);
 
 	/**
 	 * Returns the path the editor shows to people for an object (IAssetTools::GetUserFacingObjectPath): for an asset, as
@@ -60,7 +63,7 @@ public:
 	 * the package followed by that Verse path in parentheses, which is not a path to parse; otherwise the path as it is.
 	 * A null path gives an empty string.
 	 */
-	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetUserFacingPath"))
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read", ScriptMethod = "GetUserFacingPath"))
 	static UE_API FString GetObjectUserFacingPath(const FSoftObjectPath& Path);
 
 	/**
@@ -70,8 +73,8 @@ public:
 	 * @return Empty when the package is not saved on disk, such as a new or script package. Takes an internal path; resolve
 	 *         a virtual one with ResolveAssetPath first.
 	 */
-	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetFilePath"))
-	static UE_API FString GetFilePath(const FTopLevelAssetPath& Path);
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read", ScriptMethod = "GetFilePath"))
+	static UE_API FString GetAssetFilePath(const FTopLevelAssetPath& Path);
 
 	/**
 	 * Returns the absolute path of the file an object is saved in: the file of its own package for an object saved apart
@@ -80,8 +83,29 @@ public:
 	 * of its asset.
 	 * @return Empty when that package is not saved on disk, or for a class or a null path.
 	 */
-	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetFilePath"))
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read", ScriptMethod = "GetFilePath"))
 	static UE_API FString GetObjectFilePath(const FSoftObjectPath& Path);
+
+	/**
+	 * Makes the internal path of a folder from a path a person gave: internal, virtual or a Verse path, with or without
+	 * a slash at its end. The folder does not have to exist, so that the path of a folder to create resolves too: only
+	 * the root it is under does.
+	 * @return The internal path, such as /Game/Maps, without a slash at its end. Empty when Path is empty.
+	 *         Raises an error when Path is not the path of a folder, or when it is a virtual or Verse path that names
+	 *         the folders of several plugins, which only the internal path of one of them tells apart. Folders the
+	 *         user cannot see do not count among them: the path resolves when it names one folder the user can see.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"))
+	static UE_API FString ResolveFolderPath(const FString& Path);
+
+	/**
+	 * Returns the path the editor shows to people for a folder (IAssetTools::GetUserFacingLongPackagePath): its Verse
+	 * path when it has one and the editor shows Verse paths, otherwise the path as it is. ResolveFolderPath takes it back.
+	 * @param FolderPath The internal path of the folder, such as /Game/Maps.
+	 * @return The path to show. Empty when FolderPath is empty.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"))
+	static UE_API FString GetFolderUserFacingPath(const FString& FolderPath);
 
 	/**
 	 * Returns the name the editor shows to people for a plugin (IAssetTools::GetUserFacingPluginName): its Verse path
