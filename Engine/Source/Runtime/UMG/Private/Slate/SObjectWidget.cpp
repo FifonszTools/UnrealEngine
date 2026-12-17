@@ -124,7 +124,12 @@ void SObjectWidget::SetContent(const TSharedRef<SWidget>& InContent)
 
 void SObjectWidget::SetWidgetObject(UUserWidget* InWidgetObject)
 {
+	const bool bHadScriptPaint = HasScriptPaint();
 	WidgetObject = InWidgetObject;
+	if (HasScriptPaint() != bHadScriptPaint)
+	{
+		Invalidate(EInvalidateWidgetReason::Volatility);
+	}
 	if (WidgetObject)
 	{
 		WidgetObject->UpdateCanTick();
@@ -176,6 +181,17 @@ int32 SObjectWidget::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGe
 	}
 	
 	return MaxLayer;
+}
+
+bool SObjectWidget::HasScriptPaint() const
+{
+	return WidgetObject && WidgetObject->bHasScriptImplementedPaint && WidgetObject->GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UUserWidget, OnPaint));
+}
+
+bool SObjectWidget::ComputeVolatility() const
+{
+	// A script OnPaint usually draws state that changes without an invalidation.
+	return SCompoundWidget::ComputeVolatility() || HasScriptPaint();
 }
 
 FVector2D SObjectWidget::ComputeDesiredSize(float LayoutScaleMultiplier) const
