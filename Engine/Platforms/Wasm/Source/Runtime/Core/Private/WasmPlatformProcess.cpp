@@ -107,8 +107,47 @@ void FWasmPlatformProcess::LaunchURL(const TCHAR* URL, const TCHAR* Parms, FStri
 		return;
 	}
 
+	// http, https and blob: open in a tab; other schemes go through a hidden frame, since window.open would leave an empty tab
+	// in front of the page. javascript: and data: URLs would run as the page, so they are refused.
 	auto TmpURL = StringCast<ANSICHAR>(URL);
-	MAIN_THREAD_EM_ASM({var InUrl = UTF8ToString($0); console.log("Opening "+InUrl); window.open(InUrl);}, (ANSICHAR*)TmpURL.Get());
+	const bool bOpened = MAIN_THREAD_EM_ASM_INT({
+		var InUrl = UTF8ToString($0);
+		var Scheme = "";
+		try
+		{
+			Scheme = new URL(InUrl, location.href).protocol;
+		}
+		catch (e)
+		{
+		}
+		if (Scheme === "" || Scheme === "javascript:" || Scheme === "data:")
+		{
+			console.warn("Refused to open "+InUrl);
+			return 0;
+		}
+		console.log("Opening "+InUrl);
+		if (Scheme === "http:" || Scheme === "https:" || Scheme === "blob:")
+		{
+			window.open(InUrl);
+		}
+		else
+		{
+			var Frame = document.getElementById("ue-launch-url-frame");
+			if (!Frame)
+			{
+				Frame = document.createElement("iframe");
+				Frame.id = "ue-launch-url-frame";
+				Frame.style.display = "none";
+				document.body.appendChild(Frame);
+			}
+			Frame.src = InUrl;
+		}
+		return 1;
+	}, (ANSICHAR*)TmpURL.Get()) != 0;
+	if (!bOpened && Error)
+	{
+		*Error = TEXT("LaunchURL refused an unparseable, javascript: or data: URL");
+	}
 }
 
 const TCHAR* FWasmPlatformProcess::ExecutableName(bool bRemoveExtension)
