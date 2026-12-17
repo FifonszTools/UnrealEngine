@@ -178,15 +178,17 @@ class FNestedRangeLoadIterator
 	FRangeLoadSchema		Schema;
 	FByteReader				ByteIt;
 	FBitCacheReader			BitIt;
+	uint64					NumLeft;
 
 public:
-	FNestedRangeLoadIterator(const FRangeLoadSchema& InSchema, FMemoryView Data)
+	FNestedRangeLoadIterator(const FRangeLoadSchema& InSchema, FMemoryView Data, uint64 Num)
 	: Schema(InSchema) 
 	, ByteIt(Data)
+	, NumLeft(Num)
 	{}
 
 	UE_API FRangeLoadView	operator*() const;
-	bool					operator!=(const FNestedRangeLoadIterator& Rhs) const { return ByteIt.Peek() != Rhs.ByteIt.Peek(); };
+	bool					operator!=(const FNestedRangeLoadIterator& Rhs) const { return NumLeft != Rhs.NumLeft; };
 	UE_API void				operator++();
 };
 
@@ -197,7 +199,7 @@ class FStructRangeLoadIterator
 	FByteReader				ByteIt;
 
 public:
-	FStructRangeLoadIterator(const FSchemaLoadHandle& InSchema, FMemoryView Data)
+	FStructRangeLoadIterator(const FSchemaLoadHandle& InSchema, FMemoryView Data, uint64)
 	: Schema(InSchema) 
 	, ByteIt(Data)
 	{}

@@ -772,6 +772,12 @@ struct FSets
 };
 NESS_REFLECT_STRUCT(Ness::Test, FSets, void, Leaves, Ranges, Structs, Strings);
 
+struct FOptSet
+{
+	TSet<TOptional<int32>> Opts;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FOptSet, void, Opts);
+
 struct FStaticArrays
 {
 	TStaticArray<bool,2> Bools;
@@ -1409,9 +1415,11 @@ TEST_CASE_NAMED(FNessUeCoreTest, "System::Core::Serialization::Ness::Core", "[Co
 	{
 		TScopedDefaultStructBinding<FInt> Int;
 		TScopedDefaultStructBinding<FSets> Sets;
+		TScopedDefaultStructBinding<FOptSet> OptSet;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FSets{{'H','i'}, {{uint8(10)}, {}}, {{123}}});
+				Batch.Save(FOptSet{{{7}, {}}});
 				
 				// Test order preservation
 				Batch.Save(FSets{{'a','b'}});
@@ -1427,6 +1435,7 @@ TEST_CASE_NAMED(FNessUeCoreTest, "System::Core::Serialization::Ness::Core", "[Co
 			[](FBatchLoader& Batch)
 			{
 				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'H','i'}, {{uint8(10)}, {}}, {{123}}}));
+				CHECK(Equals<ECompare::Order>(Batch.Load<FOptSet>().Opts, FOptSet{{{7}, {}}}.Opts));
 				CHECK(!Same<ECompare::Order>(FSets{{'a','b'}}, FSets{{'b','a'}}));
 				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'a','b'}}));
 				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'b','a'}}));

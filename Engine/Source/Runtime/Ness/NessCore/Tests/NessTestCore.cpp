@@ -1346,6 +1346,8 @@ TEST_CASE_NAMED(FNessReadWriteTest, "System::Core::Serialization::Ness::ReadWrit
 			Structs[7].AddRange(Batch.NameMember("MaybeBs"), MaybeBs.BuildAndReset(Scratch, ESizeType::S32));
 			Structs[7].Add(Batch.NameMember("B"), true);
 			MaybeBs.Add(BuildLeafRange(Scratch, &True, false));
+			MaybeBs.Add(BuildLeafRange(Scratch, &True, true));
+			MaybeBs.Add(BuildLeafRange(Scratch, &True, false));
 			Structs[8].AddRange(Batch.NameMember("MaybeBs"), MaybeBs.BuildAndReset(Scratch, ESizeType::S32));
 			Structs[9].Add(Batch.NameMember("B"), false);
 
@@ -1379,8 +1381,10 @@ TEST_CASE_NAMED(FNessReadWriteTest, "System::Core::Serialization::Ness::ReadWrit
 			CHECK(EqualItems(MaybeBs7[0].AsLeaves().AsBools(), MakeArrayView({true})));
 			CHECK(Structs[7].GrabLeaf().AsBool() == true);
 			TArray<FRangeView> MaybeBs8 = MakeArray<FRangeView>(Structs[8].GrabRange().AsRanges());
-			CHECK(MaybeBs8.Num() == 1);
+			REQUIRE(MaybeBs8.Num() == 3);
 			CHECK(MaybeBs8[0].AsLeaves().AsBools().Num() == 0);
+			CHECK(EqualItems(MaybeBs8[1].AsLeaves().AsBools(), MakeArrayView({true})));
+			CHECK(MaybeBs8[2].AsLeaves().AsBools().Num() == 0);
 			CHECK(Structs[9].GrabLeaf().AsBool() == false);
 		});
 	}

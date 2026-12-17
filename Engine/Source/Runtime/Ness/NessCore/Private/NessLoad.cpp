@@ -1503,6 +1503,7 @@ void FNestedRangeLoadIterator::operator++()
 {
 	uint64 Num = GrabRangeNum(Schema.ItemType.AsRange().MaxSize, /* in-out */ ByteIt, /* in-out */ BitIt);
 	(void)GrabRangeValues(Num, Schema.NestedItemTypes[0], /* in-out */ ByteIt);
+	--NumLeft;
 }
 
 ///////////////////////////////////////////////////////////////////////////

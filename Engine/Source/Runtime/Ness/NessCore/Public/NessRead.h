@@ -521,15 +521,17 @@ class FNestedRangeIterator
 	FRangeSchema			Schema;
 	FByteReader				ByteIt;
 	FBitCacheReader			BitIt;
+	uint64					NumLeft;
 
 public:
-	FNestedRangeIterator(const FRangeSchema& InSchema, FMemoryView Data)
+	FNestedRangeIterator(const FRangeSchema& InSchema, FMemoryView Data, uint64 Num)
 	: Schema(InSchema) 
 	, ByteIt(Data)
+	, NumLeft(Num)
 	{}
 
 	UE_API FRangeView		operator*() const;
-	bool					operator!=(const FNestedRangeIterator& Rhs) const { return ByteIt.Peek() != Rhs.ByteIt.Peek(); };
+	bool					operator!=(const FNestedRangeIterator& Rhs) const { return NumLeft != Rhs.NumLeft; };
 	UE_API void				operator++();
 };
 
@@ -540,7 +542,7 @@ class FStructRangeIterator
 	FByteReader				ByteIt;
 
 public:
-	FStructRangeIterator(const FStructSchemaHandle& InSchema, FMemoryView Data)
+	FStructRangeIterator(const FStructSchemaHandle& InSchema, FMemoryView Data, uint64)
 	: Schema(InSchema) 
 	, ByteIt(Data)
 	{}
@@ -559,8 +561,8 @@ public:
 
 	uint64				Num() const			{ return NumItems; }
 	const SchemaType&	GetSchema() const	{ return Schema; }
-	IteratorType		begin() const		{ return IteratorType(Schema, Data); }
-	IteratorType		end() const			{ return IteratorType(Schema, FMemoryView(Data.GetDataEnd(), 0)); }
+	IteratorType		begin() const		{ return IteratorType(Schema, Data, NumItems); }
+	IteratorType		end() const			{ return IteratorType(Schema, FMemoryView(Data.GetDataEnd(), 0), 0); }
 
 
 private:
