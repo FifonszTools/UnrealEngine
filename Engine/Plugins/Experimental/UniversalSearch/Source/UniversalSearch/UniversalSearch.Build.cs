@@ -18,6 +18,7 @@ public class UniversalSearch : ModuleRules
 			]);
 
 			PrivateDependencyModuleNames.Add("Projects"); // IPluginManager, in tests
+			PrivateDependencyModuleNames.Add("WorkspaceMenuStructure"); // The Tools menu's root, for panel paths
 
 			PublicDependencyModuleNames.AddRange(
 				new string[]

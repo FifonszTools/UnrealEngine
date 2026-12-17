@@ -19,6 +19,7 @@
 #include "TedsAssetDataColumns.h"
 #include "TedsTableViewerUtils.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
+#include "Tabs/TabSearchColumns.h"
 #include "UI/ResultActions.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
@@ -78,6 +79,10 @@ namespace UE::UniversalSearch::UI
 		/** The icon of a result without a thumbnail: its type's icon. */
 		static const FSlateBrush* FindResultIcon(ICoreProvider& Storage, RowHandle Row)
 		{
+			if (const FUniversalSearchTabColumn* Tab = Storage.GetColumn<FUniversalSearchTabColumn>(Row))
+			{
+				return Tab->Icon.GetOptionalIcon();
+			}
 			if (Storage.HasColumns<FTypedElementUObjectColumn>(Row) || Storage.HasColumns<FTypedElementClassTypeInfoColumn>(Row)
 				|| Storage.HasColumns<FTypedElementIconOverrideColumn>(Row))
 			{
