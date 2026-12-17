@@ -67,20 +67,19 @@ namespace verse {
 			// Rollback re-subscribes to the update and, for a <predicts> callback the server registered, registers it again
 			::Verse::Stm::OnRollback([this, bWasRegisteredWithPredicts]()
 			{
-				RegisterFunction();
-				if (execution_listenable* Listenable = Cast<execution_listenable>(Owner.Get()); Listenable != nullptr && bWasRegisteredWithPredicts && !PredictsFuncID.IsValid())
+				if (RegisterFunction())
 				{
-					Listenable->RegisterWithPredicts(*this);
+					if (execution_listenable* Listenable = Cast<execution_listenable>(Owner.Get()); Listenable != nullptr && bWasRegisteredWithPredicts && !PredictsFuncID.IsValid())
+					{
+						Listenable->RegisterWithPredicts(*this);
+					}
 				}
 			});
 
 			::Verse::Stm::OnCommit(
 				[this]()
 				{
-					if (CleanupHandle.IsValid() && FContentScopeGuard::IsActive())
-					{
-						FContentScopeGuard::GetActiveScope()->OnContentScopeCleanup.Remove(CleanupHandle);
-					}
+					UnbindSubscriberScopeCleanup();
 				});
 		}
 
@@ -90,8 +89,35 @@ namespace verse {
 
 	void execution_subscription::Discard()
 	{
+		UnbindSubscriberScopeCleanup();
 		UnregisterFunction();
 		UnregisterFromPredicts();
+	}
+
+	void execution_subscription::BindSubscriberScope(const TSharedRef<FContentScope>& InSubscriberScope)
+	{
+		SubscriberScope = InSubscriberScope;
+		if (InSubscriberScope->ShouldExecuteCodeWithThisScope())
+		{
+			CleanupHandle = InSubscriberScope->OnContentScopeCleanup.AddWeakLambda(this,
+				[this](bool)
+				{
+					CleanupHandle.Reset();
+					Discard();
+				});
+		}
+	}
+
+	void execution_subscription::UnbindSubscriberScopeCleanup()
+	{
+		if (CleanupHandle.IsValid())
+		{
+			if (const TSharedPtr<FContentScope> Scope = SubscriberScope.Pin())
+			{
+				Scope->OnContentScopeCleanup.Remove(CleanupHandle);
+			}
+			CleanupHandle.Reset();
+		}
 	}
 
 	void execution_subscription::UnregisterFromPredicts()
@@ -134,6 +160,7 @@ namespace verse {
 
 	void execution_subscription::BeginDestroy()
 	{
+		UnbindSubscriberScopeCleanup();
 		UnregisterFunction();
 
 		Super::BeginDestroy();
@@ -164,6 +191,11 @@ namespace verse {
 
 	bool execution_subscription::RegisterFunction()
 	{
+		if (const TSharedPtr<FContentScope> Scope = SubscriberScope.Pin(); Scope && !Scope->ShouldExecuteCodeWithThisScope())
+		{
+			return false;
+		}
+
 		if (Connector.IsConnected())
 		{
 			UE_LOGF(LogExecutionManager, Warning, "Expecting the connectors to not be connected.")
@@ -251,15 +283,7 @@ namespace verse {
 	{
 		TSharedRef<FContentScope> SubscriberContentScope = FContentScopeGuard::GetActiveScope();
 		execution_subscription* Subscription = NewObject<execution_subscription>();
-
-		Subscription->CleanupHandle = SubscriberContentScope->OnContentScopeCleanup.AddWeakLambda(this,
-			[this, WeakSubscription = TWeakObjectPtr<execution_subscription>(Subscription)](bool bTerminated)
-			{
-				if (auto StrongSub = WeakSubscription.Pin())
-				{
-					StrongSub->Cancel();
-				}
-			});
+		Subscription->BindSubscriberScope(SubscriberContentScope);
 
 		// A <predicts> callback can run on clients: the server registers it with Predicts,
 		// which delivers it to each client's listenable, for whoever runs the client's phases (InvokePredictsHandlers).
@@ -276,14 +300,15 @@ namespace verse {
 		// so a transform written inside it travels with the frame's <predicts> payload (transform_component).
 		Subscription->Setup(this, [SubscriberContentScope, InCallback, bServerPredictsRun = bPredictsCallback && bServerWorld](float DT)
 		{
-			//@todo-ec : validate if we need further validation that the context is valid (see DeviceEvents)
+			if (!SubscriberContentScope->ShouldExecuteCodeWithThisScope())
+			{
+				return;
+			}
 			FContentScopeGuard ContentScopeGuard(SubscriberContentScope);
 			FScopedServerPredictsContext ServerPredictsContext(bServerPredictsRun);
 			InCallback(FExecutionContext::GetActiveContext(), FVerseValue((double)DT));
 		}, FUpdateDependencies(), Phase, InCallback);
-		Subscription->RegisterFunction();
-
-		if (bPredictsCallback)
+		if (Subscription->RegisterFunction() && bPredictsCallback)
 		{
 			Subscription->bPredictsCallback = true;
 			if (bServerWorld)
@@ -291,9 +316,8 @@ namespace verse {
 				RegisterWithPredicts(*Subscription);
 			}
 			// A rolled-back subscription takes its cleanup delegate with it
-			::Verse::Stm::OnRollback([Subscription, SubscriberContentScope]()
+			::Verse::Stm::OnRollback([Subscription]()
 			{
-				SubscriberContentScope->OnContentScopeCleanup.Remove(Subscription->CleanupHandle);
 				Subscription->Discard();
 			});
 		}
@@ -396,9 +420,14 @@ namespace verse {
 		}
 
 		execution_subscription* Subscription = NewObject<execution_subscription>();
+		Subscription->BindSubscriberScope(SubscriberContentScope);
+
 		Subscription->Setup(this, [this, SubscriberContentScope, InCallback](float)
 		{
-			//@todo-ec : validate if we need further validation that the context is valid (see DeviceEvents)
+			if (!SubscriberContentScope->ShouldExecuteCodeWithThisScope())
+			{
+				return;
+			}
 			FContentScopeGuard ContentScopeGuard(SubscriberContentScope);
 			InCallback(FExecutionContext::GetActiveContext(), FVerseValue(tuple<>()));
 		}, Dependencies);

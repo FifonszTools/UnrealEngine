@@ -10,7 +10,9 @@
 #include "Misc/ScopedCVar.h"
 #include "Templates/NonNullPointer.h"
 #include "TickEvents.h"
+#include "VerseContentScope.h"
 #include "VerseExecutionTestSuite.h"
+#include "VerseStm.h"
 #include "Utils/ContentScopeRepository.h"
 
 #define LOCTEXT_NAMESPACE "ExecutionManagerTest"
@@ -372,6 +374,87 @@ namespace FExecutionPhaseTest
 						User->Init(verse::FExecutionContext::GetActiveContext(), Phase);
 
 						User->Cancel(verse::FExecutionContext::GetActiveContext());
+				});
+
+				It("ScopeCleanupDiscardsSubscriptionAndCancelRemovesOwnScopeDelegate", [this]()
+				{
+					// No server world here for Predicts to register a <predicts> subscription against, so its runtime stays off
+					FScopedCVar<int32> PredictsOff(TEXT("Verse.Predicts.Enabled"), 0);
+
+					verse::test_phase_user* User = NewObject<verse::test_phase_user>();
+					verse::test_phase_user* OtherUser = NewObject<verse::test_phase_user>();
+					verse::execution_listenable* Phase = NewObject<verse::execution_listenable>();
+					ON_SCOPE_EXIT
+					{
+						Verse::Stm::StmRollbackAll();
+						Phase->ClearSubscriptions();
+					};
+
+					Phase->SetPhase(EngineGameplay);
+
+					TSharedRef<verse::FContentScope> ScopeA = verse::MakeContentScope(User);
+					TSharedRef<verse::FContentScope> ScopeB = verse::MakeContentScope(OtherUser);
+					{
+						verse::FContentScopeGuard GuardA(ScopeA);
+						User->InitPredicts(verse::FExecutionContext::GetActiveContext(), Phase);
+					}
+					{
+						verse::FContentScopeGuard GuardB(ScopeB);
+						OtherUser->InitPredicts(verse::FExecutionContext::GetActiveContext(), Phase);
+					}
+					ENTITY_TEST_EQUAL("Both subscriptions are registered", Phase->GetNumSubscriptions(), 2);
+
+					// Cancelling ScopeA's subscription while ScopeB is active must remove ScopeA's cleanup delegate, not ScopeB's.
+					{
+						verse::FContentScopeGuard GuardB(ScopeB);
+						User->CancelPredicts(verse::FExecutionContext::GetActiveContext());
+					}
+					ENTITY_TEST_EQUAL("ScopeA subscription cancelled", Phase->GetNumSubscriptions(), 1);
+					ENTITY_TEST_TRUE("ScopeA has no remaining cleanup delegate", !ScopeA->OnContentScopeCleanup.IsBound());
+					ENTITY_TEST_TRUE("ScopeB still retains its cleanup delegate", ScopeB->OnContentScopeCleanup.IsBound());
+
+					// Terminating ScopeB after rolling back an open transaction discards ScopeB's subscription cleanly.
+					{
+						verse::FContentScopeGuard GuardB(ScopeB);
+						++Verse::Stm::Detail::StmLevel;
+						OtherUser->CancelPredicts(verse::FExecutionContext::GetActiveContext());
+						Verse::Stm::StmRollbackAll();
+						ENTITY_TEST_EQUAL("Rollback restored ScopeB subscription before scope termination", Phase->GetNumSubscriptions(), 1);
+					}
+					ScopeB->Terminate();
+					ENTITY_TEST_EQUAL("Terminating ScopeB discarded its subscription", Phase->GetNumSubscriptions(), 0);
+
+					// If ScopeA cancels ScopeC's subscription inside an open transaction and ScopeC terminates before ScopeA rolls back,
+					// rolling back ScopeA's transaction must not re-register ScopeC's subscription.
+					verse::test_phase_user* ThirdUser = NewObject<verse::test_phase_user>();
+					TSharedRef<verse::FContentScope> ScopeC = verse::MakeContentScope(ThirdUser);
+					{
+						verse::FContentScopeGuard GuardC(ScopeC);
+						ThirdUser->InitPredicts(verse::FExecutionContext::GetActiveContext(), Phase);
+					}
+					ENTITY_TEST_EQUAL("ScopeC subscription registered", Phase->GetNumSubscriptions(), 1);
+					{
+						verse::FContentScopeGuard GuardA(ScopeA);
+						++Verse::Stm::Detail::StmLevel;
+						ThirdUser->CancelPredicts(verse::FExecutionContext::GetActiveContext());
+						ScopeC->Terminate();
+						Verse::Stm::StmRollbackAll();
+					}
+					ENTITY_TEST_EQUAL("Cross-scope rollback does not re-register terminated ScopeC subscription", Phase->GetNumSubscriptions(), 0);
+
+					// Subscribing after the active scope has already terminated binds no cleanup delegate and registers nothing.
+					TSharedRef<verse::FContentScope> ScopeD = verse::MakeContentScope(ThirdUser);
+					{
+						verse::FContentScopeGuard GuardD(ScopeD);
+						ScopeD->Terminate();
+						ThirdUser->InitPredicts(verse::FExecutionContext::GetActiveContext(), Phase);
+					}
+					ENTITY_TEST_EQUAL("Subscribing under terminated ScopeD registers nothing", Phase->GetNumSubscriptions(), 0);
+					ENTITY_TEST_TRUE("Subscribing under terminated ScopeD leaves no cleanup delegate", !ScopeD->OnContentScopeCleanup.IsBound());
+
+					ExecutionManager->Execute();
+					ENTITY_TEST_EQUAL("Terminated ScopeB callback never ran", OtherUser->PredictsExecuteCounter.Get(), 0LL);
+					ENTITY_TEST_EQUAL("Terminated ScopeC callback never ran", ThirdUser->PredictsExecuteCounter.Get(), 0LL);
 				});
 
 				// Can't really do this

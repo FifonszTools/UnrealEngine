@@ -967,6 +967,7 @@ private:
 	EEmitResult EmitFallibleInvokeType(const uLang::CExprInvokeType* Expr, FProperty* ResultDestination);
 	EEmitResult EmitInvokeType(const uLang::CExprInvokeType* Expr, FProperty* ResultDestination);
 	EEmitResult EmitPointerToReference(const uLang::CExprPointerToReference* Expr, FProperty* ResultDestination);
+	EEmitResult EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination);
 	EEmitResult EmitSet(const uLang::CExprSet*, FProperty*);
 	EEmitResult EmitNewPointer(const uLang::CExprNewPointer* Expr, FProperty* ResultDestination);
 	EEmitResult EmitReferenceToValue(const uLang::CExprReferenceToValue* Expr, FProperty* ResultDestination);

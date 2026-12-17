@@ -1142,3 +1142,50 @@ assert:
     B:accessor_base = accessor_base{}
     set B.Data[1] : false
     B.Data = map{2 => 20}
+
+# Returning from a helper inside an enclosing failing transaction prunes local-frame
+# map removal undo entries (including nested maps and boxed parametric locals) while
+# keeping heap undo entries intact.
+RemoveFromLocalBox(BoxIn:wrapper(int), Target:my_class)<transacts>:int =
+    var LocalBox:wrapper(int) = BoxIn
+    var LocalNested:[int][int]int = map{0 => map{1 => 10, 2 => 20}}
+    set LocalBox.Data[1] : false
+    if:
+        set LocalNested[0][1] : false
+    set Target.Data[1] : false
+    LocalBox.Data.Length
+
+assert:
+    Target := my_class{}
+    if:
+        RemoveFromLocalBox(wrapper(int){Data := map{1 => 10, 2 => 20}}, Target) = 1
+        Target.Data = map{2 => "b"}
+        false?
+    Target.Data = map{1 => "a", 2 => "b"}
+
+# Earlier interior writes to a map value survive rolling back a subsequent removal and
+# growth in the same transaction.
+assert:
+    var M:[int][]int = map{0 => array{1, 2}, 1 => array{3, 4}}
+    if:
+        set M[0][0] = 99
+        set M[1] : false
+        for (I := 2..20):
+            set M[I] = array{I}
+        set M[0][1] = 88
+        false?
+    M = map{0 => array{1, 2}, 1 => array{3, 4}}
+
+# Replacing an outer container inside the key expression of a nested map removal
+# invalidates the derived container reference on BPVM instead of writing freed memory.
+bp_vm_only {
+assert_runtime_error("InvalidRef"):
+    var Outer:[int][int]int = map{0 => map{1 => 10, 2 => 20}}
+    if:
+        set Outer[0][block { set Outer = map{9 => map{1 => 99}}; 1 }] : false
+}
+
+assert_runtime_error("ErrorRequested"):
+    var M:[int]int = map{1 => 10}
+    set M[block { Err("abort in map removal key"); 1 }] : false
+

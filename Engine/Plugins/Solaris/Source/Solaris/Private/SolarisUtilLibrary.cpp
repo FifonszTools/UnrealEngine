@@ -270,7 +270,11 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execAddressof)
 	Stack.StepCompiledIn<FProperty>(nullptr);
 	P_FINISH;
 	FReferencePropertyHelper ResultHelper;
-	ResultHelper.Set(RESULT_PARAM, Stack.MostRecentProperty, Stack.MostRecentPropertyAddress);
+	ResultHelper.Set(
+		RESULT_PARAM,
+		Stack.MostRecentProperty,
+		Stack.MostRecentPropertyAddress,
+		FReferencePropertyValue::IsAddressInLocalFrame(Stack, Stack.MostRecentPropertyAddress));
 }
 
 DEFINE_FUNCTION(USolarisUtilLibrary::execResetStruct)
@@ -323,7 +327,7 @@ static FProperty* ResolveClassVarProperty(UVerseClass* Class, FProperty* VarProp
 
 // A proxy invoking `Accessors` (its setters if `bSetter`) for `Obj`'s var of type `VarProp`, deleted if the transaction
 // rolls back.
-static FORCENOINLINE CVerseClassVarProxy* MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter);
+static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter, bool bMapResult = true);
 
 // Makes `Reference` a reference to the result of `Proxy`, of type `Property`, which finds the proxy by the reference's
 // address. It keeps `Object`, if any, alive for the proxy, which refers to it weakly.
@@ -468,6 +472,37 @@ static void MarkPredictsVarDirtyThrough(const FReferencePropertyValue& Reference
 	}
 }
 
+static bool ResolveDeferredClassVarAccessors(FReferencePropertyValue& Reference)
+{
+	if (Reference.ClassVarName.IsNone())
+	{
+		return true;
+	}
+
+	UObject* Obj = Reference.Object;
+	UVerseClass* Class = Obj ? FindClassVarAccessorsClass(Obj->GetClass()) : nullptr;
+	const FVerseClassVarAccessors* Accessors = Class ? Class->FindAccessors(Reference.ClassVarName) : nullptr;
+	if (!Accessors)
+	{
+		RAISE_VERSE_RUNTIME_ERROR(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidRef, TEXT("The object whose `var` an assignment's left side names was destroyed."));
+		return false;
+	}
+	// The proxy is given the struct members the reference goes through, as RefStructField gives an earlier one.
+	FProperty* VarProp = Reference.Property;
+	CVerseClassVarProxy* NewProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, Reference.bClassVarSetter).Pin().Get();
+	if (!Reference.MemberPath.IsNone())
+	{
+		TArray<FString> MemberNames;
+		Reference.MemberPath.ToString().ParseIntoArray(MemberNames, TEXT("."));
+		for (const FString& MemberName : MemberNames)
+		{
+			NewProxy->AppendArg(FName(MemberName));
+		}
+	}
+	SetReferenceToProxy(Reference, *NewProxy, VarProp, Obj);
+	return true;
+}
+
 DEFINE_FUNCTION(USolarisUtilLibrary::execDereference)
 {
 	Stack.MostRecentPropertyAddress = nullptr;
@@ -483,36 +518,10 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execDereference)
 	Stack.MostRecentProperty = nullptr;
 	Stack.MostRecentPropertyAddress = nullptr;
 
-	// A reference into a predicts var marks it dirty now, after the right side, which may have suspended.
-	if (ReferenceProperty)
-	{
-		MarkPredictsVarDirtyThrough(*ReferenceProperty);
-	}
-
 	// A reference to a field with accessors that was made before a right side that may suspend makes its proxy now.
-	if (ReferenceProperty && !ReferenceProperty->ClassVarName.IsNone())
+	if (ReferenceProperty && !ResolveDeferredClassVarAccessors(*ReferenceProperty))
 	{
-		UObject* Obj = ReferenceProperty->Object;
-		UVerseClass* Class = Obj ? FindClassVarAccessorsClass(Obj->GetClass()) : nullptr;
-		const FVerseClassVarAccessors* Accessors = Class ? Class->FindAccessors(ReferenceProperty->ClassVarName) : nullptr;
-		if (!Accessors)
-		{
-			RAISE_VERSE_RUNTIME_ERROR(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidRef, TEXT("The object whose `var` an assignment's left side names was destroyed."));
-			return;
-		}
-		// The proxy is given the struct members the reference goes through, as RefStructField gives an earlier one.
-		FProperty* VarProp = ReferenceProperty->Property;
-		CVerseClassVarProxy* NewProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, ReferenceProperty->bClassVarSetter);
-		if (!ReferenceProperty->MemberPath.IsNone())
-		{
-			TArray<FString> MemberNames;
-			ReferenceProperty->MemberPath.ToString().ParseIntoArray(MemberNames, TEXT("."));
-			for (const FString& MemberName : MemberNames)
-			{
-				NewProxy->AppendArg(FName(MemberName));
-			}
-		}
-		SetReferenceToProxy(*ReferenceProperty, *NewProxy, VarProp, Obj);
+		return;
 	}
 
 	auto* Proxy = ReferenceProperty ? CVerseClassVarProxy::FindProxyOf(ReferenceProperty) : nullptr;
@@ -539,6 +548,9 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execDereference)
 			return;
 		}
 
+		// A reference into a predicts var marks it dirty now, after the right side, which may have suspended.
+		MarkPredictsVarDirtyThrough(*ReferenceProperty);
+
 		if (RESULT_PARAM)
 		{
 			ReferenceProperty->Property->CopyCompleteValueToScriptVM(RESULT_PARAM, ReferenceProperty->PropertyAddress);
@@ -546,6 +558,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execDereference)
 
 		Stack.MostRecentProperty = ReferenceProperty->Property;
 		Stack.MostRecentPropertyAddress = ReferenceProperty->PropertyAddress;
+		FReferencePropertyValue::LastDereferencedLocalAddress = ReferenceProperty->bInLocalFrame ? ReferenceProperty->PropertyAddress : nullptr;
 
 		// These references aren't reused after they're dereferenced, nor are those they were derived through, so their
 		// objects, the only members the garbage collector sees, are cleared so as not to keep them alive.
@@ -712,6 +725,56 @@ static void MoveValue(FProperty* Property, void* Destination, FProperty* SourceP
 	}
 }
 
+static void StoreToLocation(FFrame& Stack, FProperty* Property, uint8* Destination, FProperty* SourceProperty, uint8* Source)
+{
+	bool bLocalDestination = false;
+	if (CastField<FReferenceProperty>(Property))
+	{
+		FReferencePropertyValue* Reference = reinterpret_cast<FReferencePropertyValue*>(Destination);
+		checkSlow(Reference->ClassVarName.IsNone() && !CVerseClassVarProxy::FindProxyOf(Reference) && !CVerseClassVarProxy::FindProxyOf(Reference->PropertyAddress));
+		if (Reference->RaiseRuntimeErrorIfInvalid())
+		{
+			return;
+		}
+		// A predicts var is marked dirty now, after the right side, which may have suspended.
+		MarkPredictsVarDirtyThrough(*Reference, SourceProperty, Source);
+
+		if (CastField<FVerseStringProperty>(Reference->ContainerProperty))
+		{
+			uint8* StringContainer = Reference->Container;
+			const int32 CharIndex = Reference->Index;
+			const bool bStringInLocalFrame = Reference->bInLocalFrame;
+			const verse::char8 NewChar = *reinterpret_cast<const verse::char8*>(Source);
+			Reference->ReleaseObjects();
+
+			verse::string& TargetString = *reinterpret_cast<verse::string*>(StringContainer);
+			if (::Verse::Stm::StmActive())
+			{
+				const verse::char8 OldChar = AsConst(TargetString)[CharIndex];
+				::Verse::Stm::StringCharWrite(StringContainer, CharIndex, static_cast<uint8>(OldChar), bStringInLocalFrame);
+			}
+			TargetString[CharIndex] = NewChar;
+			return;
+		}
+
+		// The reference isn't used again, nor are those it was derived through, so their objects are cleared, as
+		// Dereference clears them.
+		bLocalDestination = Reference->bInLocalFrame;
+		Property = Reference->Property;
+		Destination = Reference->PropertyAddress;
+		Reference->ReleaseObjects();
+	}
+	else if (::Verse::Stm::StmActive())
+	{
+		bLocalDestination = FReferencePropertyValue::IsAddressInLocalFrame(Stack, Destination);
+	}
+	if (::Verse::Stm::StmActive())
+	{
+		::Verse::Stm::StmSave(Property, Destination, bLocalDestination);
+	}
+	MoveValue(Property, Destination, SourceProperty, Source);
+}
+
 DEFINE_FUNCTION(USolarisUtilLibrary::execSet)
 {
 	// The destination is an assignment's reference, or a local, which is its own reference.
@@ -732,27 +795,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execSet)
 	{
 		return;
 	}
-	if (CastField<FReferenceProperty>(Property))
-	{
-		FReferencePropertyValue* Reference = reinterpret_cast<FReferencePropertyValue*>(Destination);
-		// A var that may have accessors is set through CallClassVarProxySetter instead, so no proxy stands in for the
-		// referent.
-		checkSlow(Reference->ClassVarName.IsNone() && !CVerseClassVarProxy::FindProxyOf(Reference->PropertyAddress));
-		if (Reference->RaiseRuntimeErrorIfInvalid())
-		{
-			return;
-		}
-		// A predicts var is marked dirty now, after the right side, which may have suspended.
-		MarkPredictsVarDirtyThrough(*Reference, SourceProperty, Source);
-
-		// The reference isn't used again, nor are those it was derived through, so their objects are cleared, as
-		// Dereference clears them.
-		Property = Reference->Property;
-		Destination = Reference->PropertyAddress;
-		Reference->ReleaseObjects();
-	}
-	::Verse::Stm::StmSave(Property, Destination, Stack.Node == Property->GetOwnerUObject());
-	MoveValue(Property, Destination, SourceProperty, Source);
+	StoreToLocation(Stack, Property, Destination, SourceProperty, Source);
 }
 
 void BlockFunctionCallHelper(UObject* TargetObject, UClass* CurrentClass, UClass* AncestorClass, FFrame& Stack, RESULT_DECL)
@@ -793,6 +836,10 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execValidate)
 	// Pass the argument right through
 	Stack.Step(Stack.Object, RESULT_PARAM);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	if (!ValueProperty)
 	{
@@ -960,12 +1007,15 @@ static void EnsureValidFunction(const FVerseFunction& Function, FFrame& Stack)
 	}
 }
 
-static FORCENOINLINE void CallClassVarProxyGetterWithProxy(void* const Result, CVerseClassVarProxy* Proxy, void* PropAddr)
+static FORCENOINLINE void CallClassVarProxyGetterWithProxy(void* const Result, CVerseClassVarProxy* Proxy, void* PropAddr, void* LookupKey)
 {
 	Proxy->MapTo(PropAddr);
 	if (!Proxy->Invoke())
 	{
-		CVerseClassVarProxy::Delete(Proxy);
+		if (CVerseClassVarProxy::FindProxyOf(LookupKey) == Proxy)
+		{
+			CVerseClassVarProxy::Delete(Proxy);
+		}
 		return;
 	}
 
@@ -982,26 +1032,38 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execCallClassVarProxyGetter)
 	Stack.Step(Stack.Object, RESULT_PARAM);
 	P_FINISH;
 
-	auto* Proxy = CVerseClassVarProxy::FindProxyOf(Stack.MostRecentPropertyAddress);
+	void* LookupKey = Stack.MostRecentPropertyAddress;
+	CVerseClassVarProxy* Proxy = CVerseClassVarProxy::FindProxyOf(LookupKey);
 	if (!Proxy)
 	{
 		return;
 	}
 
-	CallClassVarProxyGetterWithProxy(RESULT_PARAM, Proxy, PropAddr);
+	CallClassVarProxyGetterWithProxy(RESULT_PARAM, Proxy, PropAddr, LookupKey);
 }
 
-static FORCENOINLINE void CallClassVarProxySetterWithProxy(FFrame& Stack, void* const Result, CVerseClassVarProxy* Proxy, FProperty* RHSType, void* PropAddr)
+static FORCENOINLINE void CallClassVarProxySetterWithProxy(FFrame& Stack, void* const Result, CVerseClassVarProxy* Proxy, FProperty* RHSType, void* PropAddr, void* LookupKey)
 {
 	void* RHSData = Proxy->SetSetterRHS(RHSType);
 
 	// get RHS value
 	Stack.Step(Stack.Object, RHSData);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		if (CVerseClassVarProxy::FindProxyOf(LookupKey) == Proxy)
+		{
+			CVerseClassVarProxy::Delete(Proxy);
+		}
+		return;
+	}
 
 	if (!Proxy->Invoke())
 	{
-		CVerseClassVarProxy::Delete(Proxy);
+		if (CVerseClassVarProxy::FindProxyOf(LookupKey) == Proxy)
+		{
+			CVerseClassVarProxy::Delete(Proxy);
+		}
 		return;
 	}
 
@@ -1026,29 +1088,41 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execCallClassVarProxySetter)
 		return;
 	}
 
-	// The var's property and address; reading the RHS type below sets MostRecentProperty to that type's property.
-	FProperty* VarProp = Stack.MostRecentProperty;
-	void* VarAddr = Stack.MostRecentPropertyAddress;
+	// The target operand is the assignment's reference; reading the RHS type below overwrites MostRecentProperty.
+	FProperty* TargetProp = Stack.MostRecentProperty;
+	uint8* TargetAddr = Stack.MostRecentPropertyAddress;
+	CastFieldChecked<FReferenceProperty>(TargetProp);
+	FReferencePropertyValue* Reference = reinterpret_cast<FReferencePropertyValue*>(TargetAddr);
+	check(Reference);
+	if (!ResolveDeferredClassVarAccessors(*Reference))
+	{
+		return;
+	}
 
 	// read RHS type
 	FProperty* RHSType = nullptr;
 	Stack.Step(Stack.Object, &RHSType);
 
-	auto* Proxy = CVerseClassVarProxy::FindProxyOf(VarAddr);
+	auto* Proxy = CVerseClassVarProxy::FindProxyOf(Reference);
 	if (!Proxy)
 	{
-		// no proxy: the var takes over the value of the local holding the right operand (see MoveValue)
 		Stack.MostRecentProperty = nullptr;
 		Stack.MostRecentPropertyAddress = nullptr;
 		Stack.Step(Stack.Object, nullptr);
+		FProperty* SourceProperty = Stack.MostRecentProperty;
+		uint8* Source = Stack.MostRecentPropertyAddress;
 		P_FINISH;
 
-		::Verse::Stm::StmSave(VarProp, VarAddr, Stack.Node == VarProp->GetOwnerUObject());
-		MoveValue(VarProp, VarAddr, Stack.MostRecentProperty, Stack.MostRecentPropertyAddress);
+		if (Stack.bAbortingExecution)
+		{
+			return;
+		}
+		StoreToLocation(Stack, TargetProp, TargetAddr, SourceProperty, Source);
 		return;
 	}
 
-	CallClassVarProxySetterWithProxy(Stack, RESULT_PARAM, Proxy, RHSType, PropAddr);
+	Proxy->SetResultType(Reference->Property);
+	CallClassVarProxySetterWithProxy(Stack, RESULT_PARAM, Proxy, RHSType, PropAddr, Reference);
 }
 
 DEFINE_FUNCTION(USolarisUtilLibrary::execDidClassVarProxyCallSucceed)
@@ -1067,6 +1141,10 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execUnsafeCast)
 	P_GET_PROPERTY_REF(FVerseDynamicProperty, DynamicallyTypedValue);
 	P_GET_OBJECT(UObject, Obj);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	if (RESULT_PARAM)
 	{
@@ -1267,17 +1345,20 @@ static FORCEINLINE bool ShouldValidateClassVarRead(const FClassVar& ClassVar)
 
 // The accessor branches of the class var thunks stay out of line so the storage branch, which is what runs when the var
 // has no accessors, is the whole thunk body.
-static FORCENOINLINE CVerseClassVarProxy* MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter)
+static FORCENOINLINE TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> MakeClassVarProxyForAccessors(UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, bool bSetter, bool bMapResult)
 {
 	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = CVerseClassVarProxy::New(Obj, VarProp, bSetter ? &Accessors->Setters : &Accessors->Getters);
-	CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
-	Proxy->MapTo(Proxy->GetResultAddress());
+	if (bMapResult)
+	{
+		CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
+		Proxy->MapTo(Proxy->GetResultAddress());
+	}
 
 	if (!AutoRTFM::IsTransactional())
 	{
 		::Verse::Stm::OnRollback([SharedProxy] { CVerseClassVarProxy::Delete(SharedProxy.Pin().Get()); });
 	}
-	return Proxy;
+	return SharedProxy;
 }
 
 static FORCENOINLINE void ReadClassVarViaAccessors(FFrame& Stack, void* const Result, UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors)
@@ -1304,36 +1385,42 @@ static FORCENOINLINE void ReadClassVarViaAccessors(FFrame& Stack, void* const Re
 
 static FORCENOINLINE void SetClassVarViaAccessors(FFrame& Stack, UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors, FProperty* RHSType)
 {
-	CVerseClassVarProxy* Proxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, true);
+	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, true);
+	CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
 
 	void* RHSData = Proxy->SetSetterRHS(RHSType);
 	Stack.Step(Stack.Object, RHSData);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		CVerseClassVarProxy::Delete(SharedProxy.Pin().Get());
+		return;
+	}
 
 	Proxy->Invoke();
-	CVerseClassVarProxy::Delete(Proxy);
+	CVerseClassVarProxy::Delete(SharedProxy.Pin().Get());
 }
 
 static FORCENOINLINE void WriteClassVarViaAccessors(FFrame& Stack, UObject* Obj, FProperty* VarProp, const FVerseClassVarAccessors* Accessors)
 {
 	// call the level-1 setter
-	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = CVerseClassVarProxy::New(Obj, VarProp, &Accessors->Setters);
+	TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> SharedProxy = MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, true, /*bMapResult*/ false);
 	CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get();
-
-	if (!AutoRTFM::IsTransactional())
-	{
-		::Verse::Stm::OnRollback([SharedProxy] { CVerseClassVarProxy::Delete(SharedProxy.Pin().Get()); });
-	}
 
 	void* RHSData = Proxy->SetSetterRHS(VarProp);
 	Stack.Step(Stack.Object, RHSData);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		CVerseClassVarProxy::Delete(SharedProxy.Pin().Get());
+		return;
+	}
 
 	TFunction<void()>&& InvokeProxy = [SharedProxy] {
 		if (CVerseClassVarProxy* Proxy = SharedProxy.Pin().Get())
 		{
 			Proxy->Invoke();
-			CVerseClassVarProxy::Delete(Proxy);
+			CVerseClassVarProxy::Delete(SharedProxy.Pin().Get());
 		}
 	};
 
@@ -1429,7 +1516,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	}
 	else
 	{
-		SetReferenceToProxy(*Result, *MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0), VarProp, Obj);
+		SetReferenceToProxy(*Result, *MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0).Pin().Get(), VarProp, Obj);
 	}
 }
 
@@ -1471,7 +1558,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execMakeClassVarProxy)
 	VarProp = ClassVar.Property;
 	const FVerseClassVarAccessors* Accessors = ClassVar.Accessors;
 
-	CVerseClassVarProxy* Proxy = Accessors ? MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0) : nullptr;
+	CVerseClassVarProxy* Proxy = Accessors ? MakeClassVarProxyForAccessors(Obj, VarProp, Accessors, bSetter != 0).Pin().Get() : nullptr;
 
 	Stack.MostRecentProperty = VarProp;
 	Stack.MostRecentPropertyAddress = Proxy ? Proxy->GetResultAddress() : VarProp->ContainerPtrToValuePtr<uint8>(Obj);
@@ -1651,21 +1738,27 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execWriteClassVar)
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of an object of an incompatible class."));
 		return;
 	}
+	VarProp = ClassVar.Property;
 	const FVerseClassVarAccessors* Accessors = ClassVar.Accessors;
 
 	if (!Accessors)
 	{
-		// this var has no custom verse setter, so we just write it as usual
-		Stack.MostRecentProperty = VarProp;
-		Stack.MostRecentPropertyAddress = VarProp->ContainerPtrToValuePtr<uint8>(Obj);
-		Stack.MostRecentPropertyContainer = reinterpret_cast<uint8*>(Obj);
-
-		::Verse::Stm::StmSave(Stack.MostRecentProperty, Stack.MostRecentPropertyAddress, false);
-
-		// evaluate last arg (value)
-		Stack.Step(Stack.Object, Stack.MostRecentPropertyAddress);
+		// Evaluate the value into a temporary and move it in after checking `bAbortingExecution`, matching `SetClassVar`.
+		void* Source = FMemory_Alloca_Aligned(VarProp->GetSize(), VarProp->GetMinAlignment());
+		VarProp->InitializeValue(Source);
+		Stack.Step(Stack.Object, Source);
 		P_FINISH;
 
+		if (!Stack.bAbortingExecution)
+		{
+			uint8* Destination = VarProp->ContainerPtrToValuePtr<uint8>(Obj);
+			Stack.MostRecentProperty = VarProp;
+			Stack.MostRecentPropertyAddress = Destination;
+			Stack.MostRecentPropertyContainer = reinterpret_cast<uint8*>(Obj);
+			::Verse::Stm::StmSave(VarProp, Destination, false);
+			MoveValue(VarProp, Destination, VarProp, Source);
+		}
+		VarProp->DestroyValue(Source);
 		return;
 	}
 

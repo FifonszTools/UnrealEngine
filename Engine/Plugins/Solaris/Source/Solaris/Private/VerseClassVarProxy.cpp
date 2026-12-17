@@ -121,6 +121,7 @@ bool CVerseClassVarProxy::Invoke()
 		{
 			Arg.DestroyAndFree();
 		}
+		Args.Reset();
 	}
 
 	{ // invoke
@@ -242,6 +243,10 @@ TWeakPtr<CVerseClassVarProxy, ESPMode::NotThreadSafe> CVerseClassVarProxy::New(U
 
 CVerseClassVarProxy::~CVerseClassVarProxy()
 {
+	for (FValue& Arg : Args)
+	{
+		Arg.DestroyAndFree();
+	}
 	ExpectedResult.DestroyAndFree();
 	SetterRHS.DestroyAndFree();
 

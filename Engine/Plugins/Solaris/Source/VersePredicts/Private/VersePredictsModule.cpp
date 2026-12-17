@@ -2946,6 +2946,9 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 
 		if (_CachedVerseScope)
 		{
+#if WITH_ENGINE
+			Verse::Stm::StmRollbackAll();
+#endif
 			_CachedVerseScope->Terminate();
 		}
 
@@ -4126,17 +4129,18 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		PREDICTS_LOG(Verbose, Node.NodeID, "ClientAbortCurrentPredictsContext() called");
 
 #if WITH_ENGINE
-		if (_CachedVerseScope && _CachedVerseScope->ShouldExecuteCodeWithThisScope())
-		{
-			_CachedVerseScope->Terminate();
-		}
-
 		if (FFrame* Frame = FFrame::GetThreadLocalTopStackFrame())
 		{
 			Frame->bAbortingExecution = true;
 		}
 
+		// Roll back open VerseSTM transactions before terminating the content scope, matching VVMRuntimeError.
 		Verse::Stm::StmRollbackAll();
+
+		if (_CachedVerseScope && _CachedVerseScope->ShouldExecuteCodeWithThisScope())
+		{
+			_CachedVerseScope->Terminate();
+		}
 #else
 		check(!TestEnv::bClientAborted);
 		TestEnv::bClientAborted = true;

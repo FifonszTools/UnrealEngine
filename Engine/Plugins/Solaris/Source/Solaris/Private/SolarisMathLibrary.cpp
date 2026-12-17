@@ -83,10 +83,25 @@
 		} \
 	}
 
+static FORCEINLINE void SaveCompoundAssignmentTarget(FFrame& Stack, FProperty* Property, void* Address, const void* DereferencedLocalAddress)
+{
+	if (::Verse::Stm::StmActive() && !CVerseClassVarProxy::FindProxyOf(Address))
+	{
+		const bool bLocal = (Address && DereferencedLocalAddress == Address) || FReferencePropertyValue::IsAddressInLocalFrame(Stack, Address);
+		::Verse::Stm::StmSave(Property, Address, bLocal);
+	}
+}
+
 #define DEFINE_OVERFLOW_BINARYEQUALS_INTRINSIC(LibraryClass, OperandType, PropertyType, Operation, Name, Message) \
 	DEFINE_FUNCTION(USolarisMathLibrary_Int::exec##Name) \
 	{ \
-		PARAM_PASSED_BY_REF(Lhs, PropertyType, OperandType); \
+		OperandType LhsTemp; \
+		OperandType* LhsPtr = nullptr; \
+		const void* DereferencedLocalAddress = FReferencePropertyValue::StepDereferencedOperand([&Stack, &LhsTemp, &LhsPtr]() \
+		{ \
+			LhsPtr = &Stack.StepCompiledInRef<PropertyType, OperandType>(&LhsTemp); \
+		}); \
+		OperandType& Lhs = *LhsPtr; \
 		FProperty* Property = Stack.MostRecentProperty; \
 		PARAM_PASSED_BY_VAL(Rhs, PropertyType, OperandType); \
 		P_FINISH; \
@@ -98,7 +113,7 @@
 		OperandType Result; \
 		if (Operation(Lhs, Rhs, &Result)) \
 		{ \
-			::Verse::Stm::StmSave(Property, &Lhs, Property->GetOwnerUObject() == Stack.Node); \
+			SaveCompoundAssignmentTarget(Stack, Property, &Lhs, DereferencedLocalAddress); \
 			Lhs = Result; \
 			*(OperandType*)RESULT_PARAM = Result; \
 		} \
@@ -111,7 +126,13 @@
 #define DEFINE_BINARYEQUALS_INTRINSIC(LibraryClass, OperandType, PropertyType, Operation, Name) \
 	DEFINE_FUNCTION(USolarisMathLibrary_Float::exec##Name) \
 	{ \
-		PARAM_PASSED_BY_REF(Lhs, PropertyType, OperandType); \
+		OperandType LhsTemp; \
+		OperandType* LhsPtr = nullptr; \
+		const void* DereferencedLocalAddress = FReferencePropertyValue::StepDereferencedOperand([&Stack, &LhsTemp, &LhsPtr]() \
+		{ \
+			LhsPtr = &Stack.StepCompiledInRef<PropertyType, OperandType>(&LhsTemp); \
+		}); \
+		OperandType& Lhs = *LhsPtr; \
 		FProperty* Property = Stack.MostRecentProperty; \
 		PARAM_PASSED_BY_VAL(Rhs, PropertyType, OperandType); \
 		P_FINISH; \
@@ -120,7 +141,7 @@
 		{ \
 			return; \
 		} \
-		::Verse::Stm::StmSave(Property, &Lhs, Property->GetOwnerUObject() == Stack.Node); \
+		SaveCompoundAssignmentTarget(Stack, Property, &Lhs, DereferencedLocalAddress); \
 		Lhs = Operation(Lhs, Rhs); \
 		*(OperandType*)RESULT_PARAM = Lhs; \
 	}
@@ -376,7 +397,9 @@ DEFINE_FUNCTION(USolarisMathLibrary_Float::execBitsToFloat)
 DEFINE_FUNCTION(USolarisMathLibrary_String::execMakeLiteral)
 {
 	verse::string* ResultString;
-	if (*Stack.Code == EX_StringConst)
+	FVerseStringProperty* StringProperty = nullptr;
+	const bool bWriteToResultParam = (*Stack.Code == EX_StringConst);
+	if (bWriteToResultParam)
 	{
 		// No destination operand was emitted so write to the address provided by the enclosing
 		// expression (ie, a field of an EX_StructConst)
@@ -388,11 +411,13 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMakeLiteral)
 		Stack.StepCompiledIn<FVerseStringProperty>(NULL);
 		void* StringAddr = Stack.MostRecentPropertyAddress;
 		ResultString = reinterpret_cast<verse::string*>(StringAddr);
-		FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
-		check(StringProperty);
+		StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 	}
 
-	ResultString->Reset();
+	if (bWriteToResultParam || (!Stack.bAbortingExecution && StringProperty))
+	{
+		ResultString->Reset();
+	}
 
 	// Expect a variable number of EX_StringConst arguments.
 	// The resulting string is created by joining them with '\0' characters in between.
@@ -410,17 +435,24 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMakeLiteral)
 		}
 		++Stack.Code; // skip null terminator
 
-		FUtf8StringView InputString((const char*)StringStart, StringLength);
-		*ResultString += InputString;
-
-		if (*Stack.Code == EX_StringConst)
+		if (bWriteToResultParam || (!Stack.bAbortingExecution && StringProperty))
 		{
-			UTF8CHAR ZeroSeparator[1] = {UTF8TEXT('\0')};
-			*ResultString += FUtf8StringView(ZeroSeparator, 1);
+			FUtf8StringView InputString((const char*)StringStart, StringLength);
+			*ResultString += InputString;
+
+			if (*Stack.Code == EX_StringConst)
+			{
+				UTF8CHAR ZeroSeparator[1] = {UTF8TEXT('\0')};
+				*ResultString += FUtf8StringView(ZeroSeparator, 1);
+			}
 		}
 	};
 
 	P_FINISH;
+	if (!bWriteToResultParam && !Stack.bAbortingExecution)
+	{
+		check(StringProperty);
+	}
 }
 
 namespace {
@@ -437,14 +469,13 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMake)
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(nullptr);
 	void* StringAddress = Stack.MostRecentPropertyAddress;
-	verse::string& String = *static_cast<verse::string*>(StringAddress);
 	FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
-	check(StringProperty);
 	// Unroll one iteration to avoid special casing the first iteration.
 	if (*Stack.Code != EX_EndFunctionParms)
 	{
+		FFieldClass* CharPropertyClass = StringProperty ? StringProperty->Inner->GetClass() : FByteProperty::StaticClass();
 		SChar8Link First;
-		Stack.StepCompiledIn(&First.Value, StringProperty->Inner->GetClass());
+		Stack.StepCompiledIn(&First.Value, CharPropertyClass);
 		SChar8Link* Prev = &First;
 		std::size_t Length = 1;
 		for (; *Stack.Code != EX_EndFunctionParms; ++Length)
@@ -457,10 +488,17 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMake)
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-			Stack.StepCompiledIn(&Current->Value, StringProperty->Inner->GetClass());
+			Stack.StepCompiledIn(&Current->Value, CharPropertyClass);
 			Prev->Next = Current;
 			Prev = Current;
 		}
+		P_FINISH;
+		if (Stack.bAbortingExecution)
+		{
+			return;
+		}
+		check(StringProperty);
+		verse::string& String = *static_cast<verse::string*>(StringAddress);
 		String.Reset(Length);
 		{
 			SChar8Link* Current = &First;
@@ -470,8 +508,14 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMake)
 				Current = Current->Next;
 			}
 		}
+		return;
 	}
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
 }
 
 DEFINE_FUNCTION(USolarisMathLibrary_String::execLength)
@@ -479,12 +523,26 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execLength)
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(NULL);
 	void* StringAddr = Stack.MostRecentPropertyAddress;
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
-
-	const verse::string* String = (const verse::string*)StringAddr;
+	FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
+
+	const verse::string* String = (const verse::string*)StringAddr;
 	*(int64*)RESULT_PARAM = String->Len();
+}
+
+static verse::string ConcatVerseStrings(const verse::string& Lhs, const verse::string& Rhs, int32 SummedCount)
+{
+	FUtf8String Sum;
+	Sum.Reserve(SummedCount);
+	Sum.AppendChars(GetData(Lhs), Lhs.Len());
+	Sum.AppendChars(GetData(Rhs), Rhs.Len());
+	return verse::string(MoveTemp(Sum));
 }
 
 DEFINE_FUNCTION(USolarisMathLibrary_String::execConcat)
@@ -492,17 +550,22 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execConcat)
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(NULL);
 	void* LhsStringAddr = Stack.MostRecentPropertyAddress;
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* LhsStringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(NULL);
 	void* RhsStringAddr = Stack.MostRecentPropertyAddress;
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* RhsStringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
+
+	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(LhsStringProperty && RhsStringProperty);
 
 	const verse::string* LhsString = (const verse::string*)LhsStringAddr;
 	const verse::string* RhsString = (const verse::string*)RhsStringAddr;
-
-	P_FINISH;
 
 	size_t SummedCount = static_cast<size_t>(LhsString->Len()) + static_cast<size_t>(RhsString->Len());
 	if (UNLIKELY(SummedCount > INT32_MAX))
@@ -510,13 +573,16 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execConcat)
 		RAISE_VERSE_RUNTIME_ERROR_CODE(Verse::ERuntimeDiagnostic::ErrRuntime_InvalidStringLength);
 		return;
 	}
-	*(verse::string*)RESULT_PARAM = FUtf8String(*LhsString) + *RhsString;
+	*(verse::string*)RESULT_PARAM = ConcatVerseStrings(*LhsString, *RhsString, IntCastChecked<int32>(SummedCount));
 }
 
 DEFINE_FUNCTION(USolarisMathLibrary_String::execConcatEquals)
 {
 	Stack.MostRecentProperty = nullptr;
-	Stack.StepCompiledIn<FVerseStringProperty>(NULL);
+	const void* DereferencedLocalAddress = FReferencePropertyValue::StepDereferencedOperand([&Stack]()
+	{
+		Stack.StepCompiledIn<FVerseStringProperty>(NULL);
+	});
 	void* LhsStringAddr = Stack.MostRecentPropertyAddress;
 	FVerseStringProperty* LhsStringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 
@@ -544,14 +610,22 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execConcatEquals)
 		return;
 	}
 
-	if (AutoRTFM::IsTransactional())
+	if (!Verse::Stm::StmActive())
 	{
-		*LhsString += *RhsString;
+		if (LhsString == RhsString)
+		{
+			*LhsString = ConcatVerseStrings(*LhsString, *RhsString, IntCastChecked<int32>(SummedCount));
+		}
+		else
+		{
+			*LhsString += *RhsString;
+		}
 	}
 	else
 	{
-		Verse::Stm::StmSave(LhsStringProperty, LhsStringAddr, LhsStringProperty->GetOwnerUObject() == Stack.Node);
-		*LhsString = FUtf8String(*LhsString) + *RhsString;
+		verse::string Concatenated = ConcatVerseStrings(*LhsString, *RhsString, IntCastChecked<int32>(SummedCount));
+		SaveCompoundAssignmentTarget(Stack, LhsStringProperty, LhsStringAddr, DereferencedLocalAddress);
+		*LhsString = MoveTemp(Concatenated);
 	}
 
 	LhsStringProperty->CopySingleValue(RESULT_PARAM, LhsStringAddr);
@@ -563,13 +637,16 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execCall)
 	Stack.StepCompiledIn<FVerseStringProperty>(NULL);
 	void* StringAddr = Stack.MostRecentPropertyAddress;
 	FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
-	check(StringProperty);
-
-	const verse::string* String = (const verse::string*)StringAddr;
 
 	P_GET_PROPERTY(FInt64Property, Index);
 
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
+	const verse::string* String = (const verse::string*)StringAddr;
 	P_NATIVE_BEGIN;
 
 	Stack.MostRecentProperty = StringProperty->Inner;
@@ -614,13 +691,16 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execRefCall)
 	const TReferenceOperand<FVerseStringProperty> StringOperand = TReferenceOperand<FVerseStringProperty>::Step(Stack);
 	FVerseStringProperty* StringProperty = StringOperand.Property;
 	void* StringAddr = StringOperand.Address;
-	check(StringProperty);
-
-	const verse::string* String = (const verse::string*)StringAddr;
 
 	P_GET_PROPERTY(FInt64Property, Index);
 
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
+	const verse::string* String = (const verse::string*)StringAddr;
 	P_NATIVE_BEGIN;
 
 	if (StringOperand.RaiseRuntimeErrorIfInvalid())
@@ -653,7 +733,7 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execRefCall)
 		Stack.MostRecentPropertyAddress = (uint8*)ElementPointer;
 		if (RESULT_PARAM)
 		{
-			ResultHelper.SetElement(RESULT_PARAM, StringOperand.Reference, StringProperty, StringAddr, StringProperty->Inner, Stack.MostRecentPropertyAddress, IntCastChecked<int32>(Index));
+			ResultHelper.SetElement(RESULT_PARAM, StringOperand.Reference, StringProperty, StringAddr, StringProperty->Inner, Stack.MostRecentPropertyAddress, IntCastChecked<int32>(Index), StringOperand.bInLocalFrame);
 		}
 	}
 	else if (RESULT_PARAM)
@@ -667,10 +747,15 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execUncheckedCall)
 {
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(nullptr);
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 	const verse::string* String = (const verse::string*)Stack.MostRecentPropertyAddress;
 	P_GET_PROPERTY(FInt64Property, Index);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
 	P_NATIVE_BEGIN;
 	check(Index < String->Len());
 	using StringIndexType = decltype(String->Len());
@@ -682,10 +767,15 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execAdd)
 {
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(nullptr);
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* StringProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 	verse::string* String = (verse::string*)Stack.MostRecentPropertyAddress;
 	P_GET_PROPERTY(FByteProperty, Character);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(StringProperty);
 
 	P_NATIVE_BEGIN;
 	*String += FUtf8StringView((const char*)&Character, 1);
@@ -696,13 +786,18 @@ DEFINE_FUNCTION(USolarisMathLibrary_String::execMove)
 {
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(nullptr);
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* DestProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 	verse::string* Destination = (verse::string*)Stack.MostRecentPropertyAddress;
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FVerseStringProperty>(nullptr);
-	check(Stack.MostRecentProperty->IsA<FVerseStringProperty>());
+	FVerseStringProperty* SourceProperty = ExactCastField<FVerseStringProperty>(Stack.MostRecentProperty);
 	verse::string* Source = (verse::string*)Stack.MostRecentPropertyAddress;
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(DestProperty && SourceProperty);
 
 	P_NATIVE_BEGIN;
 	*Destination = uLang::Move(*Source);

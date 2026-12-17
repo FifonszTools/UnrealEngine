@@ -113,9 +113,12 @@ DEFINE_FUNCTION(USolarisMapLibrary::execInitMap)
 		checkf(TemporaryMapHelper.Num() == Num, TEXT("Incorrect pair count hint"));
 		
 		P_NATIVE_BEGIN;
-		// Copy the temporary FScriptMap's pairs to the result, dropping redundant pairs.
-		FScriptMapHelper DestinationMapHelper(MapProperty, DestinationMap);
-		DeduplicateMap(TemporaryMapHelper, DestinationMapHelper);
+		if (!Stack.bAbortingExecution)
+		{
+			// Copy the temporary FScriptMap's pairs to the result, dropping redundant pairs.
+			FScriptMapHelper DestinationMapHelper(MapProperty, DestinationMap);
+			DeduplicateMap(TemporaryMapHelper, DestinationMapHelper);
+		}
 
 		// Free the temporary map.
 		TemporaryMapHelper.EmptyValues();
@@ -143,13 +146,17 @@ DEFINE_FUNCTION(USolarisMapLibrary::execConcat)
 	Stack.StepCompiledIn<FMapProperty>(nullptr);
 	void* RhsMapAddr = Stack.MostRecentPropertyAddress;
 	FMapProperty* RhsMapProperty = CastField<FMapProperty>(Stack.MostRecentProperty);
+
+	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!RhsMapProperty)
 	{
 		Stack.bArrayContextFailed = true;
 		return;
 	}
-
-	P_FINISH;
 	P_NATIVE_BEGIN;
 	if (RESULT_PARAM)
 	{
@@ -298,7 +305,12 @@ DEFINE_FUNCTION(USolarisMapLibrary::execAdd)
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FMapProperty>(nullptr);
 	void* MapAddress = Stack.MostRecentPropertyAddress;
-	FMapProperty* MapProperty = CastFieldChecked<FMapProperty>(Stack.MostRecentProperty);
+	FMapProperty* MapProperty = CastField<FMapProperty>(Stack.MostRecentProperty);
+	if (!MapProperty)
+	{
+		Stack.bArrayContextFailed = true;
+		return;
+	}
 	FScriptMapHelper MapHelper(MapProperty, MapAddress);
 
 	// Key
@@ -325,9 +337,12 @@ DEFINE_FUNCTION(USolarisMapLibrary::execAdd)
 
 	P_FINISH;
 
-	P_NATIVE_BEGIN;
-	MapHelper.AddPair(KeyAddress, ValueAddress);
-	P_NATIVE_END;
+	if (!Stack.bAbortingExecution)
+	{
+		P_NATIVE_BEGIN;
+		MapHelper.AddPair(KeyAddress, ValueAddress);
+		P_NATIVE_END;
+	}
 
 	ValueProperty->DestroyValue(ValueAddress);
 	KeyProperty->DestroyValue(KeyAddress);
@@ -337,15 +352,27 @@ DEFINE_FUNCTION(USolarisMapLibrary::execRemove)
 {
 	// Map
 	Stack.MostRecentProperty = nullptr;
-	Stack.StepCompiledIn<FMapProperty>(nullptr);
+	const void* DereferencedLocalAddress = FReferencePropertyValue::StepDereferencedOperand([&Stack]()
+	{
+		Stack.StepCompiledIn<FMapProperty>(nullptr);
+	});
 	void* MapAddress = Stack.MostRecentPropertyAddress;
-	FMapProperty* MapProperty = CastFieldChecked<FMapProperty>(Stack.MostRecentProperty);
-	FScriptMapHelper MapHelper(MapProperty, MapAddress);
+	FMapProperty* MapProperty = CastField<FMapProperty>(Stack.MostRecentProperty);
+	// Stepping the map raised an error (an invalidated reference) without AutoRTFM to unwind this, leaving no property.
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	if (!MapProperty)
+	{
+		Stack.bArrayContextFailed = true;
+		return;
+	}
 
 	// Key
 	const FProperty* KeyProperty = MapProperty->GetKeyProperty();
-	int32 KeySize = KeyProperty->GetSize();
-	int32 KeyMinAlignment = KeyProperty->GetMinAlignment();
+	const int32 KeySize = KeyProperty->GetSize();
+	const int32 KeyMinAlignment = KeyProperty->GetMinAlignment();
 	void* KeyAddress = FMemory_Alloca_Aligned(KeySize, KeyMinAlignment);
 	KeyProperty->InitializeValue(KeyAddress);
 
@@ -354,6 +381,11 @@ DEFINE_FUNCTION(USolarisMapLibrary::execRemove)
 	Stack.StepCompiledIn<FProperty>(KeyAddress);
 
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		KeyProperty->DestroyValue(KeyAddress);
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 #if WITH_VERSE_BPVM
@@ -368,16 +400,18 @@ DEFINE_FUNCTION(USolarisMapLibrary::execRemove)
 	else
 #endif
 	{
-		if (!AutoRTFM::IsTransactional() && Verse::Stm::StmActive())
+		FScriptMapHelper MapHelper(MapProperty, MapAddress);
+		if (Verse::Stm::StmActive())
 		{
 			// Without AutoRTFM, rollback goes through STM. Unlike the other map natives, which
 			// only read or fill in maps that are still being constructed, removal mutates an
 			// existing map and needs its old contents. StmSave moves the map out and leaves it empty, so remove from a copy
 			// instead (same approach as execConcatEquals for arrays)
+			const bool bLocal = (MapAddress && DereferencedLocalAddress == MapAddress) || FReferencePropertyValue::IsAddressInLocalFrame(Stack, MapAddress);
 			void* MapCopy = FMemory_Alloca_Aligned(MapProperty->GetSize(), MapProperty->GetMinAlignment());
 			MapProperty->InitializeValue(MapCopy);
 			MapProperty->CopyCompleteValue(MapCopy, MapAddress);
-			Verse::Stm::StmSave(MapProperty, MapAddress, MapProperty->GetOwnerUObject() == Stack.Node);
+			Verse::Stm::StmSave(MapProperty, MapAddress, bLocal);
 			MapHelper.MoveAssign(MapCopy);
 			MapProperty->DestroyValue(MapCopy);
 		}
@@ -394,13 +428,23 @@ DEFINE_FUNCTION(USolarisMapLibrary::execMove)
 	Stack.MostRecentProperty = nullptr;
 	Stack.StepCompiledIn<FMapProperty>(nullptr);
 	void* DestAddress = Stack.MostRecentPropertyAddress;
-	FMapProperty* DestProperty = CastFieldChecked<FMapProperty>(Stack.MostRecentProperty);
-	FScriptMapHelper MapHelper(DestProperty, DestAddress);
+	FMapProperty* DestProperty = CastField<FMapProperty>(Stack.MostRecentProperty);
 	Stack.MostRecentProperty = nullptr;
-	Stack.StepCompiledIn<FArrayProperty>(nullptr);
+	Stack.StepCompiledIn<FMapProperty>(nullptr);
 	void* SrcAddress = Stack.MostRecentPropertyAddress;
+	FMapProperty* SrcProperty = CastField<FMapProperty>(Stack.MostRecentProperty);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	if (!DestProperty || !SrcProperty)
+	{
+		Stack.bArrayContextFailed = true;
+		return;
+	}
 	P_NATIVE_BEGIN;
+	FScriptMapHelper MapHelper(DestProperty, DestAddress);
 	MapHelper.MoveAssign(SrcAddress);
 	P_NATIVE_END;
 }

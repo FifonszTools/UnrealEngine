@@ -133,7 +133,14 @@ void USolarisArrayLibrary::Internal_Concat(void* TargetArray, const void* LhsArr
 			{
 				// A = A + B
 				const int32 DstIndex = TargetArrayHelper.AddValues(RhsAddCount);
-				InsertArray(RhsArrayHelper, DstIndex, RhsAddCount);
+				if (LhsArray == RhsArray)
+				{
+					InsertArray(TargetArrayHelper, DstIndex, LhsAddCount);
+				}
+				else
+				{
+					InsertArray(RhsArrayHelper, DstIndex, RhsAddCount);
+				}
 			}
 			else if (TargetArray == RhsArray)
 			{
@@ -184,9 +191,12 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execAdd)
 	Stack.StepCompiledIn<FProperty>(StorageSpace);
 
 	P_FINISH;
-	P_NATIVE_BEGIN;
-	*(int64*)RESULT_PARAM = Internal_Add(ArrayAddr, ArrayProperty, StorageSpace);
-	P_NATIVE_END;
+	if (!Stack.bAbortingExecution)
+	{
+		P_NATIVE_BEGIN;
+		*(int64*)RESULT_PARAM = Internal_Add(ArrayAddr, ArrayProperty, StorageSpace);
+		P_NATIVE_END;
+	}
 	InnerProp->DestroyValue(StorageSpace);
 }
 
@@ -224,13 +234,17 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execMove)
 	Stack.StepCompiledIn<FArrayProperty>(NULL);
 	void* SourceArrayAddr = Stack.MostRecentPropertyAddress;
 	FArrayProperty* SourceArrayProperty = CastField<FArrayProperty>(Stack.MostRecentProperty);
+
+	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!SourceArrayProperty)
 	{
 		Stack.bArrayContextFailed = true;
 		return;
 	}
-
-	P_FINISH;
 	P_NATIVE_BEGIN;
 	Internal_Move(TargetArrayAddr, SourceArrayAddr, TargetArrayProperty);
 	P_NATIVE_END;
@@ -253,13 +267,17 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execConcat)
 	Stack.StepCompiledIn<FArrayProperty>(NULL);
 	void* RhsArrayAddr = Stack.MostRecentPropertyAddress;
 	FArrayProperty* RhsArrayProperty = CastField<FArrayProperty>(Stack.MostRecentProperty);
+
+	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!RhsArrayProperty)
 	{
 		Stack.bArrayContextFailed = true;
 		return;
 	}
-
-	P_FINISH;
 	P_NATIVE_BEGIN;
 	Internal_Concat(RESULT_PARAM, LhsArrayAddr, LhsArrayProperty, RhsArrayAddr, RhsArrayProperty);
 	P_NATIVE_END;
@@ -269,7 +287,10 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execConcatEquals)
 {
 	// Retrieve the LHS array
 	Stack.MostRecentProperty = nullptr;
-	Stack.StepCompiledIn<FArrayProperty>(NULL);
+	const void* DereferencedLocalAddress = FReferencePropertyValue::StepDereferencedOperand([&Stack]()
+	{
+		Stack.StepCompiledIn<FArrayProperty>(NULL);
+	});
 	void* LhsArrayAddr = Stack.MostRecentPropertyAddress;
 	FArrayProperty* LhsArrayProperty = CastField<FArrayProperty>(Stack.MostRecentProperty);
 	// Stepping the LHS raised an error (an invalidated reference) without AutoRTFM to unwind this, leaving no property.
@@ -287,29 +308,45 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execConcatEquals)
 	Stack.StepCompiledIn<FArrayProperty>(NULL);
 	void* RhsArrayAddr = Stack.MostRecentPropertyAddress;
 	FArrayProperty* RhsArrayProperty = CastField<FArrayProperty>(Stack.MostRecentProperty);
+
+	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!RhsArrayProperty)
 	{
 		Stack.bArrayContextFailed = true;
 		return;
 	}
-
-	P_FINISH;
 	P_NATIVE_BEGIN;
 
-	if (AutoRTFM::IsTransactional())
+	bool bAppendInPlace = !Verse::Stm::StmActive();
+#if WITH_VERSE_BPVM
+	if (!bAppendInPlace && CVerseClassVarProxy::FindProxyOf(LhsArrayAddr))
+	{
+		bAppendInPlace = true;
+	}
+#endif
+	if (bAppendInPlace)
 	{
 		Internal_Concat(LhsArrayAddr, LhsArrayAddr, LhsArrayProperty, RhsArrayAddr, RhsArrayProperty);
 	}
 	else
 	{
-		FScriptArray TmpArray;
-		Internal_Copy(&TmpArray, LhsArrayAddr, LhsArrayProperty);
-		Verse::Stm::StmSave(LhsArrayProperty, LhsArrayAddr, LhsArrayProperty->GetOwnerUObject() == Stack.Node);
-		Internal_Concat(LhsArrayAddr, &TmpArray, LhsArrayProperty, RhsArrayAddr, RhsArrayProperty);
-		Internal_Empty(&TmpArray, LhsArrayProperty);
+		const bool bLocal = (LhsArrayAddr && DereferencedLocalAddress == LhsArrayAddr) || FReferencePropertyValue::IsAddressInLocalFrame(Stack, LhsArrayAddr);
+		FScriptArray SavedLhsElements;
+		Internal_Copy(&SavedLhsElements, LhsArrayAddr, LhsArrayProperty);
+		Verse::Stm::StmSave(LhsArrayProperty, LhsArrayAddr, bLocal);
+		const void* ConcatRhsAddr = (RhsArrayAddr == LhsArrayAddr) ? static_cast<const void*>(&SavedLhsElements) : RhsArrayAddr;
+		Internal_Concat(LhsArrayAddr, &SavedLhsElements, LhsArrayProperty, ConcatRhsAddr, RhsArrayProperty);
+		Internal_Empty(&SavedLhsElements, LhsArrayProperty);
 	}
 
-	LhsArrayProperty->CopySingleValue(RESULT_PARAM, LhsArrayAddr);
+	if (!Stack.bAbortingExecution)
+	{
+		LhsArrayProperty->CopySingleValue(RESULT_PARAM, LhsArrayAddr);
+	}
 	P_NATIVE_END;
 }
 
@@ -323,6 +360,10 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execCall)
 	// Retrieve index property
 	P_GET_PROPERTY(FInt64Property, Index);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!ArrayProperty)
 	{
 		Stack.bArrayContextFailed = true;
@@ -394,6 +435,10 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execUnsafeCall)
 	// Retrieve index property
 	P_GET_PROPERTY(FInt64Property, Index);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	if (!ArrayProperty)
 	{
 		Stack.bArrayContextFailed = true;
@@ -427,6 +472,10 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execRefCall)
 	P_GET_PROPERTY(FInt64Property, Index);
 
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 	P_NATIVE_BEGIN;
 	
 	if (Array.RaiseRuntimeErrorIfInvalid())
@@ -466,7 +515,7 @@ DEFINE_FUNCTION(USolarisArrayLibrary::execRefCall)
 		Stack.MostRecentPropertyAddress = ArrayHelper.GetRawPtr(int32(Index));
 		if (RESULT_PARAM)
 		{
-			ResultHelper.SetElement(RESULT_PARAM, Array.Reference, ArrayProperty, ArrayAddr, ArrayProperty->Inner, Stack.MostRecentPropertyAddress, int32(Index));
+			ResultHelper.SetElement(RESULT_PARAM, Array.Reference, ArrayProperty, ArrayAddr, ArrayProperty->Inner, Stack.MostRecentPropertyAddress, int32(Index), Array.bInLocalFrame);
 		}
 	}
 	else if (RESULT_PARAM)

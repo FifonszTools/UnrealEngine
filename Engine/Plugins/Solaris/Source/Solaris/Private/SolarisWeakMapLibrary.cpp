@@ -107,17 +107,44 @@ static void RefCallImpl(FFrame& Stack, const FMapOperand& Map, void* Key, void* 
 	int32 PairIndex = MapHelper.FindMapPairIndexFromHash(Key);
 	if (PairIndex < 0 && bInsertIfMissing)
 	{
-		MapHelper.FindOrAdd(Key);
 #if WITH_VERSE_BPVM
-		Verse::Stm::MapPropertyAdd(MapProperty, Map.Address, Key, Stack.Node == MapProperty->Owner.ToUObject());
+		if (Verse::Stm::StmActive())
+		{
+			const int32 OldNum = MapHelper.Num();
+			const size_t Stride = static_cast<size_t>(MapProperty->MapLayout.SetLayout.Size);
+			int32 FirstIndex = INDEX_NONE;
+			const uint8* OldBase = nullptr;
+			size_t OldBytes = 0;
+			if (OldNum > 0)
+			{
+				FirstIndex = MapHelper.CreateIterator().GetInternalIndex();
+				OldBase = MapHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+				OldBytes = static_cast<size_t>(MapHelper.GetMaxIndex()) * Stride;
+			}
+
+			MapHelper.FindOrAdd(Key);
+			if (OldBase)
+			{
+				uint8* NewBase = MapHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+				if (NewBase != OldBase)
+				{
+					Verse::Stm::StmRebase(Map.Address, OldBase, OldBytes, NewBase, OldNum);
+				}
+			}
+			Verse::Stm::MapPropertyAdd(MapProperty, Map.Address, Key, Map.bInLocalFrame);
+		}
+		else
 #endif
+		{
+			MapHelper.FindOrAdd(Key);
+		}
 		PairIndex = MapHelper.FindMapPairIndexFromHash(Key);
 	}
 	if (PairIndex >= 0)
 	{
 		uint8* Value = MapHelper.GetValuePtr(PairIndex);
 		Stack.MostRecentPropertyAddress = Value;
-		ResultHelper.SetElement(Result, Map.Reference, MapProperty, Map.Address, MapProperty->ValueProp, Value, PairIndex);
+		ResultHelper.SetElement(Result, Map.Reference, MapProperty, Map.Address, MapProperty->ValueProp, Value, PairIndex, Map.bInLocalFrame);
 	}
 	else
 	{
@@ -150,6 +177,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execCall)
 	}
 	FDefaultConstructedPropertyElement KeyElement = StepKey(Stack, Map.Property);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	CallImpl(Stack, Map.Property, Map.Address, KeyElement.GetObjAddress(), RESULT_PARAM);
@@ -167,6 +198,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execRefCall)
 	}
 	FDefaultConstructedPropertyElement KeyElement = StepKey(Stack, Map.Property);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	RefCallImpl(Stack, Map, KeyElement.GetObjAddress(), RESULT_PARAM, /*bInsertIfMissing*/ false);
@@ -184,6 +219,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execCompletelyAssignedRefCall)
 	}
 	FDefaultConstructedPropertyElement KeyElement = StepKey(Stack, Map.Property);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	RefCallImpl(Stack, Map, KeyElement.GetObjAddress(), RESULT_PARAM, /*bInsertIfMissing*/ true);
@@ -202,6 +241,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execPersistentVarCall)
 	UObject* KeyObj = nullptr;
 	Stack.StepCompiledIn<FObjectProperty>(&KeyObj);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	IVersePersistentVarWeakMapKey* Key = Cast<IVersePersistentVarWeakMapKey>(KeyObj);
@@ -230,6 +273,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execPersistentVarRefCall)
 	UObject* KeyObj = nullptr;
 	Stack.StepCompiledIn<FObjectProperty>(&KeyObj);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	IVersePersistentVarWeakMapKey* Key = Cast<IVersePersistentVarWeakMapKey>(KeyObj);
@@ -237,7 +284,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execPersistentVarRefCall)
 	{
 		RefCallImpl(Stack, Map, &KeyObj, RESULT_PARAM, /*bInsertIfMissing*/ false);
 #if WITH_VERSE_BPVM
-		Verse::Stm::PersistentVarUpdated(VersePath, RelativeVersePath, Map.Property, Map.Address, KeyObj);
+		if (Stack.MostRecentPropertyAddress)
+		{
+			Verse::Stm::PersistentVarUpdated(VersePath, RelativeVersePath, Map.Property, Map.Address, KeyObj);
+		}
 #endif
 	}
 	else
@@ -261,6 +311,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execCompletelyAssignedPersistentVarRefCa
 	UObject* KeyObj = nullptr;
 	Stack.StepCompiledIn<FObjectProperty>(&KeyObj);
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
 
 	P_NATIVE_BEGIN;
 	IVersePersistentVarWeakMapKey* Key = Cast<IVersePersistentVarWeakMapKey>(KeyObj);
@@ -268,7 +322,10 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execCompletelyAssignedPersistentVarRefCa
 	{
 		RefCallImpl(Stack, Map, &KeyObj, RESULT_PARAM, /*bInsertIfMissing*/ true);
 #if WITH_VERSE_BPVM
-		Verse::Stm::PersistentVarUpdated(VersePath, RelativeVersePath, Map.Property, Map.Address, KeyObj);
+		if (Stack.MostRecentPropertyAddress)
+		{
+			Verse::Stm::PersistentVarUpdated(VersePath, RelativeVersePath, Map.Property, Map.Address, KeyObj);
+		}
 #endif
 	}
 	else
@@ -286,6 +343,11 @@ DEFINE_FUNCTION(USolarisWeakMapLibrary::execFitsInPlayerMap)
 	void* Address = Stack.MostRecentPropertyAddress;
 	FProperty* Property = Stack.MostRecentProperty;
 	P_FINISH;
+	if (Stack.bAbortingExecution)
+	{
+		return;
+	}
+	check(Property);
 
 	P_NATIVE_BEGIN;
 	const Verse::IVersePersistence::TPersistablePredicateVM& PersistablePredicate = ISolarisModule::Get().GetPersistence()->GetPersistablePredicate();

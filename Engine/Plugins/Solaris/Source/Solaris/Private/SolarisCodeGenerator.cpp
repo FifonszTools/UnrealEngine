@@ -1574,6 +1574,89 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitEnumerator(const uLang::CExprEnu
 	return EEmitResult::HasNoReturn;
 }
 
+namespace
+{
+// Whether a value of `Type` can own heap storage that `MoveSingleProperty` in `VerseStmLibrary.cpp`
+// moves into `StmList` (an array, generator, map, string, or dynamic box, a native struct, or a
+// struct, tuple, or option containing one).
+AUTORTFM_DISABLE bool OwnsMovedStmStorage(const uLang::CTypeBase* Type)
+{
+	using namespace uLang;
+	const CNormalType& NormalType = Type->GetNormalType();
+	switch (NormalType.GetKind())
+	{
+	case ETypeKind::False:
+	case ETypeKind::True:
+	case ETypeKind::Void:
+	case ETypeKind::Logic:
+	case ETypeKind::Int:
+	case ETypeKind::Rational:
+	case ETypeKind::Float:
+	case ETypeKind::Char8:
+	case ETypeKind::Char32:
+	case ETypeKind::Range:
+	case ETypeKind::Type:
+	case ETypeKind::Enumeration:
+	case ETypeKind::Pointer:
+	case ETypeKind::Reference:
+	case ETypeKind::Function:
+	case ETypeKind::Object:
+		return false;
+	case ETypeKind::Array:
+	case ETypeKind::Generator:
+	case ETypeKind::Map:
+	case ETypeKind::Any:
+	case ETypeKind::Comparable:
+	case ETypeKind::Persistable:
+	case ETypeKind::Variable:
+		return true;
+	case ETypeKind::Option:
+		return OwnsMovedStmStorage(NormalType.AsChecked<COptionType>().GetValueType());
+	case ETypeKind::Named:
+		return OwnsMovedStmStorage(NormalType.AsChecked<CNamedType>().GetValueType());
+	case ETypeKind::Class:
+	{
+		const CClass& Class = NormalType.AsChecked<CClass>();
+		if (!Class.IsStruct())
+		{
+			return false;
+		}
+		if (Class.IsNative())
+		{
+			return true;
+		}
+		// Walk the generalized struct so parametric fields represented as `FVerseDynamicProperty`
+		// are recognized even when instantiated with a concrete non-container type.
+		for (const CDataDefinition* DataMember : Class._Generalized->GetDefinitionsOfKind<CDataDefinition>())
+		{
+			if (OwnsMovedStmStorage(DataMember->GetType()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	case ETypeKind::Tuple:
+	{
+		const CTupleType& TupleType = NormalType.AsChecked<CTupleType>();
+		for (const CTypeBase* ElementType : TupleType.GetElements())
+		{
+			if (OwnsMovedStmStorage(ElementType))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	case ETypeKind::Unknown:
+	case ETypeKind::Path:
+	case ETypeKind::Module:
+	default:
+		ULANG_UNREACHABLE();
+	}
+}
+}
+
 FCodeGenerator::EEmitResult FCodeGenerator::EmitDataDefinition(const uLang::CExprDataDefinition* Expr, FProperty* ResultDestination)
 {
 	// A local must be within a code block, semantic analysis must enforce this
@@ -1600,6 +1683,40 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitDataDefinition(const uLang::CExp
 	// Assign value if given
 	if (Expr->Value())
 	{
+		const uLang::CTypeBase* VarValueType = Expr->_DataMember->IsVar()
+			? Expr->_DataMember->GetType()->GetNormalType().AsChecked<uLang::CPointerType>().PositiveValueType()
+			: nullptr;
+		const bool bSaveLoopVarStorage = !bCodegenUsingAutoRTFM
+			&& VarValueType
+			&& bInsideLoop
+			&& OwnsMovedStmStorage(VarValueType);
+
+		if (bSaveLoopVarStorage)
+		{
+			// Re-entering a loop body reuses one local slot, so move the previous iteration's buffers
+			// into StmList via Set before overwriting the slot.
+			FScopedScriptLayer StatementLayer;
+			if (ResultDestination == (FProperty*)EResultDestination::Stack)
+			{
+				EmitLocal(Property);
+				StatementLayer = FScopedScriptLayer(ScriptWriter);
+			}
+
+			FProperty* SourceProperty = CreateLocalTemp(VarNameRightHandSide, VarValueType, Expr->Value());
+			EEmitResult Result = EmitExpression_Internal(Expr->Value(), SourceProperty);
+			if (Result == EEmitResult::HasError)
+			{
+				return EEmitResult::HasError;
+			}
+			if (ResultDestination > (FProperty*)EResultDestination::Stack)
+			{
+				EmitLetLocal(ResultDestination);
+				EmitLocal(SourceProperty);
+			}
+			EmitSetCall(Property, SourceProperty);
+			return Result;
+		}
+
 		if (ResultDestination == (FProperty*)EResultDestination::Stack)
 		{
 			EmitLocal(Property);
@@ -3543,32 +3660,6 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsic(
 				return EEmitResult::HasError;
 			}
 		}
-		else if (FunctionToInvoke == Program->_MapRemoveKey)
-		{
-			const uLang::CExprMakeTuple& Arguments = static_cast<const uLang::CExprMakeTuple&>(*Expr->GetArgument());
-			const uLang::CExpressionBase* MapExpr = Arguments.GetSubExprs()[0].Get();
-			if (FProperty* LocalProperty = FindLocalProperty(RemoveReferenceConversions(*MapExpr)))
-			{
-				EmitLocal(LocalProperty);
-			}
-			else
-			{
-				FProperty* ReferenceProperty;
-				{
-					FScopedScriptLayer TempLayer(ScriptWriter);
-					if (EmitLValueReference(MapExpr, /*bDeferAccessors*/ false, ReferenceProperty) == EEmitResult::HasError)
-					{
-						return EEmitResult::HasError;
-					}
-				}
-				// Dereferencing marks the predicts var reached through the map's reference dirty.
-				EmitDereference(ReferenceProperty);
-			}
-			if (EmitExpression_Internal(Arguments.GetSubExprs()[1].Get(), (FProperty*)EResultDestination::Stack) == EEmitResult::HasError)
-			{
-				return EEmitResult::HasError;
-			}
-		}
 		else if (FunctionToInvoke == Program->_InitializerSelf)
 		{
 			// Self, like the VerseVM's InitializerSelf op. The analyzer already checked the type argument against it.
@@ -4416,9 +4507,9 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitAssignment(const uLang::CExprAss
 	FProperty* IntermediateResult = CreateLocalTemp(VarNameExprResultStack, Expr->GetResultType(*Program), Expr);
 	EmitLetLocal(IntermediateResult);
 	EmitClassVarProxyCallBegin(EClassVarProxyCall::Setter);
-	// The setter saves its actual writes; CallClassVarProxySetter saves the destination itself when there is no proxy.
-	// Don't save the proxy's temporary buffer: it is destroyed before an enclosing transaction rolls back.
-	EmitDereference(ReferenceProperty);
+	// Pass the reference directly: the setter saves its actual writes when a proxy exists, and
+	// CallClassVarProxySetter shares StoreToLocation with Set when there is no proxy.
+	EmitLocal(ReferenceProperty);
 	ScriptWriter << EX_PropertyConst;
 	ScriptWriter << FindOrAddFPropertyForRuntimeType(Expr->Rhs()->GetResultType(*Program), Expr->Rhs());
 	EmitLocal(SourceProperty);
@@ -5536,13 +5627,16 @@ AUTORTFM_DISABLE static bool IsEmptyTupleType(const uLang::CTypeBase* Type)
 FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(const uLang::CExprInvocation* Expr, int32 NumInputParameters)
 {
 	using namespace uLang;
+	const CExprIdentifierFunction* CalleeIdentifier = AsNullable<CExprIdentifierFunction>(Expr->GetCallee());
+	const bool bIsMapRemoveKey = CalleeIdentifier && &CalleeIdentifier->_Function == Program->_MapRemoveKey;
 	const TSPtr<CExpressionBase>& Argument = Expr->GetArgument();
 	if (Argument->GetNodeType() == EAstNodeType::Invoke_MakeTuple)
 	{
 		const CExprMakeTuple& Arguments = static_cast<const CExprMakeTuple&>(*Argument);
-		// The operands after an `op=`'s `set` operand are evaluated beforehand when the `set` goes through a container:
-		// the intrinsic checks the containers when it steps the `set` (EmitSet), and nothing may run between the check and
-		// the write. Without a container, nothing the operands do can move the location.
+		// The operands after an `op=`'s `set` operand (or `_MapRemoveKey`'s map operand) are evaluated beforehand when
+		// the target goes through a container: the intrinsic checks the containers when it steps the target, and
+		// nothing may run between the check and the write. Without a container, nothing the operands do can move the
+		// location.
 		bool bAfterSet = false;
 		const int32 NumSubExprs = Arguments.SubExprNum();
 		for (int32 ArgIndex = 0; ArgIndex < NumSubExprs; ++ArgIndex)
@@ -5567,6 +5661,11 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationIntrinsicArguments(con
 				EmitLocal(OperandProperty);
 				FScopedScriptLayer TempLayer(ScriptWriter);
 				Result = EmitExpression_Internal(ArgumentExpr, OperandProperty);
+			}
+			else if (bIsMapRemoveKey && ArgIndex == 0)
+			{
+				Result = EmitSetOperand(ArgumentExpr, /*bDeferAccessors*/ false, (FProperty*)EResultDestination::Stack);
+				bAfterSet = IsLValueInContainer(*ArgumentExpr);
 			}
 			else
 			{
@@ -6552,17 +6651,17 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitPointerToReference(const uLang::
 	return EmitExpression_Internal(Expr->Operand(), ResultDestination);
 }
 
-FCodeGenerator::EEmitResult FCodeGenerator::EmitSet(const uLang::CExprSet* Expr, FProperty* ResultDestination)
+FCodeGenerator::EEmitResult FCodeGenerator::EmitSetOperand(const uLang::CExpressionBase* Location, bool bDeferAccessors, FProperty* ResultDestination)
 {
 	// What the location needs before the intrinsic's other operands (EmitLValueReference) is evaluated in statements
 	// preceding the intrinsic's own, where code hoisted out of the other operands follows it. A local needs nothing: it
 	// is its own location.
-	FProperty* LocalProperty = FindLocalProperty(RemoveReferenceConversions(*Expr->Operand()));
+	FProperty* LocalProperty = FindLocalProperty(RemoveReferenceConversions(*Location));
 	FProperty* ReferenceProperty = nullptr;
 	if (!LocalProperty)
 	{
 		FScopedScriptLayer TempLayer(ScriptWriter);
-		if (EmitLValueReference(Expr->Operand().Get(), /*bDeferAccessors*/ true, ReferenceProperty) == EEmitResult::HasError)
+		if (EmitLValueReference(Location, bDeferAccessors, ReferenceProperty) == EEmitResult::HasError)
 		{
 			return EEmitResult::HasError;
 		}
@@ -6584,6 +6683,11 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitSet(const uLang::CExprSet* Expr,
 		EmitDereference(ReferenceProperty);
 	}
 	return EEmitResult::HasNoReturn;
+}
+
+FCodeGenerator::EEmitResult FCodeGenerator::EmitSet(const uLang::CExprSet* Expr, FProperty* ResultDestination)
+{
+	return EmitSetOperand(Expr->Operand().Get(), /*bDeferAccessors*/ true, ResultDestination);
 }
 
 FCodeGenerator::EEmitResult FCodeGenerator::EmitNewPointer(const uLang::CExprNewPointer* Expr, FProperty* ResultDestination)
@@ -7161,16 +7265,45 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitClassArchetypeInstantiationArgum
 			TNonNullPtr<FProperty>* ObjectProp = Op.Object.TryGet<TNonNullPtr<FProperty>>();
 			ULANG_ASSERT(Op.VarProp);
 			ULANG_ASSERT(ObjectProp);
-			EmitLetInstanceVar(Op.VarProp, *ObjectProp);
 			FProperty* ValueProp = Op.ValueProp;
-			auto EmitValue = [this, ValueProp]()
+			auto&& EmitValue = [this, ValueProp]()
 			{
 				EmitLocal(ValueProp);
 				return EEmitResult::HasNoReturn;
 			};
-			if (auto Err = Checked(IsConvertedReflectedField(Op.VarProp) ? EmitConvertVerseToUE(Op.VarProp, EmitValue) : EmitValue()))
+			if (Op.VarDefinition->IsVar())
 			{
-				return Err;
+				// An earlier archetype `block:` or delegated `<constructor>` may already have mutated
+				// this `var` in the active transaction, so move the value in through `Set`, narrowed
+				// to the UE property first when the field converts.
+				FProperty* SourceProp = ValueProp;
+				if (IsConvertedReflectedField(Op.VarProp))
+				{
+					SourceProp = CreateReflectedTemp(Op.VarProp);
+					ScriptWriter.MarkInsertLocation();
+					EmitLetLocal(SourceProp);
+					if (auto Err = Checked(EmitConvertVerseToUE(Op.VarProp, EmitValue)))
+					{
+						return Err;
+					}
+				}
+
+				UFunction* SetFunction = USolarisUtilLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(USolarisUtilLibrary, Set));
+				ULANG_ASSERT(SetFunction);
+				ScriptWriter.MarkInsertLocation();
+				ScriptWriter << EX_CallMath;
+				ScriptWriter << SetFunction;
+				EmitInstanceVar(Op.VarProp, *ObjectProp, /*bIsLValue*/ true);
+				EmitLocal(SourceProp);
+				ScriptWriter << EX_EndFunctionParms;
+			}
+			else
+			{
+				EmitLetInstanceVar(Op.VarProp, *ObjectProp);
+				if (auto Err = Checked(IsConvertedReflectedField(Op.VarProp) ? EmitConvertVerseToUE(Op.VarProp, EmitValue) : EmitValue()))
+				{
+					return Err;
+				}
 			}
 		}
 	}
@@ -8390,12 +8523,14 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitIrDataOfDynamic(const uLang::CIr
 	UFunction* Function = UVerseDynamicallyTypedValueLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UVerseDynamicallyTypedValueLibrary, DataOfDynamicallyTypedValue));
 	ULANG_ASSERT(Function);
 	const uLang::CTypeBase* PositiveValueType = Expr->IrGetResultType()->GetNormalType().AsChecked<uLang::CReferenceType>().PositiveValueType();
+	FProperty* ScratchProperty = CreateLocalTemp(VarNameExprResultStack, PositiveValueType, Expr);
 	ScriptWriter << EX_CallMath;
 	ScriptWriter << Function;
 	EmitRuntimeType(PositiveValueType, Expr);
 	EEmitResult OperandResult = EmitExpression_Internal(Expr->Operand(), (FProperty*)EResultDestination::Stack);
 	ScriptWriter << EX_PropertyConst;
 	ScriptWriter << FindOrAddFPropertyForRuntimeType(PositiveValueType, Expr);
+	EmitLocal(ScratchProperty);
 	ScriptWriter << EX_EndFunctionParms;
 	return OperandResult;
 }

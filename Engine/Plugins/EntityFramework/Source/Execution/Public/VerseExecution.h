@@ -108,8 +108,11 @@ namespace verse
 		EXECUTION_API bool RegisterFunction();
 		EXECUTION_API bool UnregisterFunction();
 
-		// Unregisters the node and its Predicts registration, arming no rollback: for a rollback itself
+		// Unregisters the node and its Predicts registration, arming no rollback: for rollback and scope teardown
 		EXECUTION_API void Discard();
+
+		// Binds this subscription to `InSubscriberScope` and discards it when that scope cleans up
+		void BindSubscriberScope(const TSharedRef<FContentScope>& InSubscriberScope);
 
 		// A <predicts> callback, one Predicts can deliver to clients once the server registers it
 		bool IsPredictsSubscription() const
@@ -126,13 +129,14 @@ namespace verse
 		// The Verse object a <predicts> callback is bound to
 		EXECUTION_API UObject* GetPredictsSelf() const;
 
-	public:
-		FDelegateHandle CleanupHandle;
-
 	private:
 		friend class execution_listenable;
 
+		void UnbindSubscriberScopeCleanup();
 		void UnregisterFromPredicts();
+
+		FDelegateHandle CleanupHandle;
+		TWeakPtr<FContentScope> SubscriberScope;
 
 		TObjectPtr<UBaseExecution> Owner;
 		IExecutionPhase* Phase = nullptr;
