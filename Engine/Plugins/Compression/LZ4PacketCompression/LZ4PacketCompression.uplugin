@@ -1,0 +1,22 @@
+{
+	"FileVersion" : 3,
+	"FriendlyName" : "LZ4 Packet Compression",
+	"Version" : 1,
+	"VersionName" : "1.0",
+	"CreatedBy" : "Epic Games, Inc.",
+	"CreatedByURL" : "https://epicgames.com",
+	"Description" : "LZ4 codecs (LZ4, LZ4HCHist, LZ4Hist) for the engine's packet compression framework, and codec profiles of the kinds LZ4, LZ4Dict, LZ4HCDict, LZ4HCHist and LZ4Hist, registered as codecs under their own names from [LZ4PacketCompression] Profiles. Connections use them only when a packet compression mode selects them.",
+	"Category" : "Compression",
+	"EnabledByDefault" : true,
+	"CanContainContent" : false,
+	"IsBetaVersion" : false,
+	"Installed" : false,
+	"Modules" :
+	[
+		{
+			"Name" : "LZ4PacketCompression",
+			"Type" : "Runtime",
+			"LoadingPhase" : "Default"
+		}
+	]
+}
