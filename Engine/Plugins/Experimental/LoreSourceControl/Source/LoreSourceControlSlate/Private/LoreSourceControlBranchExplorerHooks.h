@@ -309,7 +309,7 @@ struct FBranchExplorerBranchCreatedEventData
 };
 
 USTRUCT()
-struct FBranchExplorerBranchDeletedEventData
+struct FBranchExplorerBranchArchivedEventData
 {
 	GENERATED_BODY()
 

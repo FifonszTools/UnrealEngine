@@ -1984,10 +1984,10 @@ private:
 
 		if (Hooks != nullptr)
 		{
-			FBranchExplorerBranchDeletedEventData EventData = {
+			FBranchExplorerBranchArchivedEventData EventData = {
 				InBranchId
 			};
-			Hooks->SendEvent(TEXT(""), TEXT("editor:event"), TEXT("branchDeleted"), EventData);
+			Hooks->SendEvent(TEXT(""), TEXT("editor:event"), TEXT("branchArchived"), EventData);
 		}
 	}
 
