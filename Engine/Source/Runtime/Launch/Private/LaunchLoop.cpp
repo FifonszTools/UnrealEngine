@@ -470,6 +470,11 @@ static void AddLaunchSteps(UE::MainLoop::FLoop& Loop)
 
 	// FEngineLoop::Tick is not driven by steps yet, so with the engine the core update steps are listed but never run.
 	Loop.Add(UE::MainLoop::GetCoreSteps());
+#if UE_MAINLOOP_COREUOBJECT_STEPS && !WITH_ENGINE
+	// Not part of the core steps: a program without an engine, such as a standalone game, loads packages in its frame.
+	// With the engine, FEngineLoop::Tick ticks loading and this loop's update never runs (see EngineTick in Launch.cpp).
+	Loop.Add(UE::MainLoop::GetAsyncLoadingSteps());
+#endif
 #if WITH_EDITOR && PLATFORM_WINDOWS
 	Loop.Add(GLaunchEditorSteps);
 #endif

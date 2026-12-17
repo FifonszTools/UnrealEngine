@@ -51,6 +51,29 @@ TEST_CASE("MainLoop::Process::UObjectRegistration", "[MainLoop][Process]")
 	CHECK(!Context.IsExitRequested());
 }
 
+// A program without an engine ticks package loading in its frame, or the last package it loaded is never cleaned up.
+TEST_CASE("MainLoop::AsyncLoadingStepTable", "[MainLoop][AsyncLoading]")
+{
+	int32 NumUpdateSteps = 0;
+	for (const FStep& Step : GetAsyncLoadingSteps())
+	{
+		if (Step.Id == Steps::AsyncLoading && Step.Phase == EPhase::Update)
+		{
+			CHECK(Step.Function != nullptr);
+			bool bAfterCoreTicker = false;
+			for (const FStepId& After : Step.After)
+			{
+				bAfterCoreTicker |= After == Steps::CoreTicker;
+			}
+			CHECK(bAfterCoreTicker);
+			// It has no init step to wait for, so it takes part in any loop that adds the table.
+			CHECK(Step.Requires.Num == 0);
+			++NumUpdateSteps;
+		}
+	}
+	CHECK(NumUpdateSteps == 1);
+}
+
 } // namespace UE::MainLoop
 
 LLT_MAIN

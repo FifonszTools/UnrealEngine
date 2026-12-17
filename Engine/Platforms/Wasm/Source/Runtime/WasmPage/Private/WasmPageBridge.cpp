@@ -5,6 +5,7 @@
 #include "Containers/Set.h"
 #include "CoreGlobals.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
@@ -38,6 +39,13 @@ namespace UE::WasmPage
 		TEXT("so the first frame the player sees is complete (default). 0: pipelines do not delay the ready signal."),
 		ECVF_Default);
 
+	static TAutoConsoleVariable<float> CVarReadyMaxSeconds(
+		TEXT("web.ReadyMaxSeconds"), 5.0f,
+		TEXT("Seconds after the first frame with the startup level that the default ready rule waits for a quiet frame. Then the game is ready anyway,\n")
+		TEXT("so a request the loader never retires (single-threaded loading can leave one) cannot keep the loading cover up.\n")
+		TEXT("A hold from the game still waits. 0: no limit."),
+		ECVF_Default);
+
 	struct FState
 	{
 		bool bReady = false;
@@ -45,6 +53,7 @@ namespace UE::WasmPage
 		bool bLevelLoaded = !WITH_ENGINE;
 		bool bFirstFrameSent = false;
 		int32 QuietFrames = 0;
+		double FirstFrameSeconds = 0.0;
 		uint64 PipelinesMadeAtDraw = 0;
 		int32 MostAsyncPackages = 0;
 		double LastProgress = -1.0;
@@ -124,11 +133,30 @@ namespace UE::WasmPage
 		if (!S.bFirstFrameSent)
 		{
 			S.bFirstFrameSent = true;
+			S.FirstFrameSeconds = FPlatformTime::Seconds();
 			DispatchEvent("ue-first-frame");
 		}
 		S.QuietFrames = IsQuietFrame(S) ? S.QuietFrames + 1 : 0;
-		if (CVarReadyRule.GetValueOnGameThread() == 1 && S.QuietFrames >= FMath::Max(1, CVarReadyFrames.GetValueOnGameThread()))
+		if (CVarReadyRule.GetValueOnGameThread() != 1)
 		{
+			return;
+		}
+		if (S.QuietFrames >= FMath::Max(1, CVarReadyFrames.GetValueOnGameThread()))
+		{
+			FWasmPageBridge::MarkReady();
+			return;
+		}
+		const double Waited = FPlatformTime::Seconds() - S.FirstFrameSeconds;
+		const float MaxSeconds = CVarReadyMaxSeconds.GetValueOnGameThread();
+		if (MaxSeconds > 0.0f && S.Holds.IsEmpty() && Waited >= MaxSeconds)
+		{
+			// PrintLine, not UE_LOG: the line must survive Shipping, where a stuck level is hardest to diagnose
+			// Without the engine the loader may not exist (startup stopped early): then there is nothing to count
+			const bool bLoader = WITH_ENGINE || GetLoaderType() != ELoaderType::NotInitialized;
+			char Line[256];
+			snprintf(Line, sizeof(Line), "UE_RUN READY_TIMEOUT after %.1f s without a quiet frame: async packages %d, async loading %d, precache requests %d, pipelines made at draw time %llu",
+				Waited, bLoader ? GetNumAsyncPackages() : 0, bLoader && IsAsyncLoading() ? 1 : 0, PipelineStateCache::NumActivePrecacheRequests(), (unsigned long long)UE::WebRHI::GetNumPipelinesMadeAtDrawTime());
+			UE::WasmPage::PrintLine(Line);
 			FWasmPageBridge::MarkReady();
 		}
 	}

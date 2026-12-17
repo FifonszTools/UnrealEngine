@@ -164,6 +164,19 @@ static TConstArrayView<FStep> GetCoreUObjectSteps()
 	return GCoreUObjectSteps;
 }
 
+// Gives package loading its time every frame, as UEngine::Tick does. Without a thread that loads and cleans up, the last
+// package that finished loading is never cleaned up and the callbacks of its requests never run, so IsAsyncLoading() stays
+// true for good. It has no init step, so it takes part in any loop that adds the table, also one without GCoreUObjectSteps.
+static const FStep GAsyncLoadingSteps[] =
+{
+	{ .Id = Steps::AsyncLoading, .Phase = EPhase::Update, .Function = UpdateAsyncLoadingStep, .After = { Steps::CoreTicker }, .Before = { Steps::EndFrame } },
+};
+
+[[maybe_unused]] static TConstArrayView<FStep> GetAsyncLoadingSteps()
+{
+	return GAsyncLoadingSteps;
+}
+
 #endif // UE_MAINLOOP_COREUOBJECT_STEPS
 
 #if UE_MAINLOOP_PROJECT_STEPS
@@ -243,6 +256,10 @@ static TConstArrayView<FStep> GetApplicationSteps()
 #endif
 #if UE_MAINLOOP_COREUOBJECT_STEPS
 	Loop.Add(GCoreUObjectSteps);
+#if !WITH_ENGINE
+	// With the engine, UEngine::Tick gives package loading its time.
+	Loop.Add(GAsyncLoadingSteps);
+#endif
 	Loop.Require({ Steps::UObjectRegistration });
 #endif
 #if UE_MAINLOOP_APPLICATION_STEPS

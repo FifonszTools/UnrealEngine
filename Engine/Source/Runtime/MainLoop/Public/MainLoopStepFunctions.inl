@@ -13,9 +13,11 @@
 #include "HAL/PlatformFileManager.h"
 #include "Internationalization/PackageLocalizationManager.h"
 #include "Misc/DelayedAutoRegister.h"
+#include "Serialization/AsyncPackageLoader.h"
 #include "Serialization/BulkDataRegistry.h"
 #include "UObject/PackageResourceManager.h"
 #include "UObject/UObjectBase.h"
+#include "UObject/UObjectGlobals.h"
 #include "VerseVM/VVMVerse.h"
 #if WITH_VERSE_VM
 #include "VerseVM/VVMWriteBarrier.h"
@@ -54,6 +56,18 @@ static void CloseUObjectRegistrationStep(FContext&)
 #if !defined(USE_LOCALIZED_PACKAGE_CACHE) || USE_LOCALIZED_PACKAGE_CACHE
 	FPackageLocalizationManager::Get().InitializeFromDefaultCache();
 #endif
+}
+
+static void UpdateAsyncLoadingStep(FContext&)
+{
+	// The step has no init step, so it also runs when startup stopped before the package loader was created.
+	if (GetLoaderType() == ELoaderType::NotInitialized)
+	{
+		return;
+	}
+	// The time limit UGameEngine::Tick gives StaticTick, which only calls this. UEngine::Tick's own limit comes from the
+	// worlds' streaming budget, which a program without an engine does not have.
+	ProcessAsyncLoading(true, !!GAsyncLoadingUseFullTimeLimit, GAsyncLoadingTimeLimit / 1000.0);
 }
 
 static void ExitCoreUObjectStep(FContext&)

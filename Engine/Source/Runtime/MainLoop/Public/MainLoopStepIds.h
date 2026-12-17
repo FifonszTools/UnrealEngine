@@ -106,6 +106,8 @@ namespace UE::MainLoop::Steps
 	inline constexpr FStepId CoreUObject("CoreUObject");
 	// Native class registration closed. Steps that load modules with UObject classes run before this one.
 	inline constexpr FStepId UObjectRegistration("UObjectRegistration");
+	// Package loading gets its time each frame. An update step only, in its own table.
+	inline constexpr FStepId AsyncLoading("AsyncLoading");
 	// Unloads the modules at exit before the Verse runtime shuts down, for a program whose modules need it up to shut
 	// down. Not part of CoreUObject: required by name.
 	inline constexpr FStepId EarlyModuleUnload("EarlyModuleUnload");
