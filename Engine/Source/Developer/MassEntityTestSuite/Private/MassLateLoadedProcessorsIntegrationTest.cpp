@@ -48,12 +48,15 @@ struct FLateLoad_SettingsLiveCodingReplacementIsNotAnnouncedAgain : FLateLoadTes
 		UMassProcessor* ReplacementCDO = Cast<UMassProcessor>(ReplacementClass->GetDefaultObject());
 		AITEST_NOT_NULL("The stand-in replacement's CDO is expected to exist", ReplacementCDO);
 		AITEST_FALSE("The premise: the stand-in does not auto-register", ReplacementCDO->ShouldAutoAddToGlobalList());
-		const bool bSettingsRootCDOs = GUObjectArray.IsDisregardForGC(Settings);
-		if (bSettingsRootCDOs == false)
+		const bool bSettingsRootCDO = DoSettingsRootAutoCDO();
+		if (bSettingsRootCDO == false)
 		{
-			GetTestRunner().AddInfo(TEXT("The settings are not disregarded for GC in this run, so the root release is not exercised"));
+			GetTestRunner().AddInfo(TEXT("The settings do not root the processor's CDO in this run, so the root release is not exercised"));
 		}
-		AITEST_EQUAL("The premise: the listed old CDO is rooted exactly when the settings root CDOs", AutoCDO->IsRooted(), bSettingsRootCDOs);
+		AITEST_EQUAL("The premise: the settings track a root on the listed old CDO exactly when they root it"
+			, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO), bSettingsRootCDO);
+		AITEST_EQUAL("The premise: the listed old CDO is rooted exactly when the settings or another owner root it"
+			, AutoCDO->IsRooted(), bSettingsRootCDO || bAutoCDORootedByOthers);
 		const FName OldName = AutoClass->GetFName();
 		const FName ReplacementName = ReplacementClass->GetFName();
 		const FTopLevelAssetPath OldPath = AutoClass->GetClassPathName();
@@ -92,10 +95,8 @@ struct FLateLoad_SettingsLiveCodingReplacementIsNotAnnouncedAgain : FLateLoadTes
 		// the begin-frame handler, called directly rather than through the engine-wide delegate
 		Ledger->NotifyLoadParticipants();
 		AITEST_FALSE("The reinstanced old class is expected to be dropped", Settings->ProcessorCDOs.Contains(AutoCDO));
-		if (bSettingsRootCDOs)
-		{
-			AITEST_FALSE("The reinstanced old class's CDO is expected to be unrooted", AutoCDO->IsRooted());
-		}
+		AITEST_EQUAL("The reinstanced old class's CDO is expected to keep only the root the settings did not take"
+			, AutoCDO->IsRooted(), bAutoCDORootedByOthers);
 		const int32 NumListedAtPath = static_cast<int32>(Algo::CountIf(Settings->ProcessorCDOs, [&OldPath](const TObjectPtr<UMassProcessor>& CDO)
 			{
 				return CDO && CDO->GetClass()->GetClassPathName() == OldPath;

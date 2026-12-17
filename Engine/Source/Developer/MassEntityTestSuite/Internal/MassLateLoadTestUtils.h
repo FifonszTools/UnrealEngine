@@ -13,6 +13,7 @@
 #include "MassEntitySettingsInternal.h"
 #include "MassEntityTestTypes.h"
 #include "MassUnloadingTestUtils.h"
+#include "Misc/NotNull.h"
 #include "ModuleElementLedgerImpl.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -192,6 +193,8 @@ struct FLateLoadTestBase : FEntityTestBase
 	FDelegateHandle AddedHandle;
 	FProcessorsAddedAccess::FOnProcessorsAdded StashedSubscribers;
 	bool bSubscribersIsolated = false;
+	/** Whether the processor's CDO carried a root the settings did not take at setup: the engine roots the objects the initial load leaves. */
+	bool bAutoCDORootedByOthers = false;
 
 	bool SetUpLateLoad()
 	{
@@ -217,6 +220,7 @@ struct FLateLoadTestBase : FEntityTestBase
 
 		FMassEntitySettingsTestAccess::ForgetProcessorClass(*Settings, AutoClass);
 		AITEST_FALSE("The premise: the settings no longer list the processor", Settings->ProcessorCDOs.Contains(AutoCDO));
+		bAutoCDORootedByOthers = AutoCDO->IsRooted();
 
 		AddedHandle = FProcessorsAddedAccess::GetOnProcessorsAdded(*Settings).AddLambda([this](TConstArrayView<UMassProcessor*> AddedCDOs)
 			{
@@ -232,6 +236,46 @@ struct FLateLoadTestBase : FEntityTestBase
 		AITEST_TRUE("The registration is expected to leave a load notification pending", Ledger->IsLoadNotificationPending());
 		Ledger->NotifyLoadParticipants();
 		return true;
+	}
+
+	/**
+	 * Whether a rebuild listing the processor makes the settings root its CDO, going by the root state the rig found at setup.
+	 * They root only a collectable, unrooted CDO, and only while the GC disregards the settings themselves.
+	 */
+	bool DoSettingsRootAutoCDO() const
+	{
+		return GUObjectArray.IsDisregardForGC(Settings) && GUObjectArray.IsDisregardForGC(AutoCDO) == false && bAutoCDORootedByOthers == false;
+	}
+
+	/** Drops the root the settings track for CDO, if any, and leaves CDO rooted exactly when bRooted. */
+	void RestoreRoot(TNotNull<UMassProcessor*> CDO, bool bRooted) const
+	{
+		FMassEntitySettingsTestAccess::ReleaseListedRoot(*Settings, *CDO);
+		if (bRooted && CDO->IsRooted() == false)
+		{
+			CDO->AddToRoot();
+		}
+		else if (bRooted == false && CDO->IsRooted())
+		{
+			CDO->RemoveFromRoot();
+		}
+	}
+
+	/** @return a listed CDO other than the processor's, one whose root the settings track if there is one, or nullptr if no other CDO is listed */
+	UMassProcessor* FindOtherListedCDO() const
+	{
+		const TObjectPtr<UMassProcessor>* OtherCDO = Settings->ProcessorCDOs.FindByPredicate([this](const TObjectPtr<UMassProcessor>& CDO)
+			{
+				return CDO != AutoCDO && FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *CDO);
+			});
+		if (OtherCDO == nullptr)
+		{
+			OtherCDO = Settings->ProcessorCDOs.FindByPredicate([this](const TObjectPtr<UMassProcessor>& CDO)
+				{
+					return CDO != AutoCDO;
+				});
+		}
+		return OtherCDO ? OtherCDO->Get() : nullptr;
 	}
 
 	int32 CountBroadcastsContaining(const UMassProcessor* CDO) const

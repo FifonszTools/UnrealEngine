@@ -194,19 +194,22 @@ struct FLateLoad_SettingsSkipsUnloadedClassUntilCollected : FLateLoadTestBase
 			return false;
 		}
 		AITEST_TRUE("The premise: the processor is listed before the unload", Settings->ProcessorCDOs.Contains(AutoCDO));
-		// the settings root listed CDOs only while they are themselves disregarded for GC, so the rooting checks hold only then
-		const bool bSettingsRootCDOs = GUObjectArray.IsDisregardForGC(Settings);
-		AITEST_EQUAL("The premise: the listed CDO is rooted exactly when the settings root CDOs", AutoCDO->IsRooted(), bSettingsRootCDOs);
-		if (bSettingsRootCDOs == false)
+		const bool bSettingsRootCDO = DoSettingsRootAutoCDO();
+		AITEST_EQUAL("The premise: the settings track a root on the listed CDO exactly when they root it"
+			, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO), bSettingsRootCDO);
+		AITEST_EQUAL("The premise: the listed CDO is rooted exactly when the settings or another owner root it"
+			, AutoCDO->IsRooted(), bSettingsRootCDO || bAutoCDORootedByOthers);
+		if (bSettingsRootCDO == false)
 		{
-			GetTestRunner().AddInfo(TEXT("The settings are not disregarded for GC in this run, so the root release is not exercised"));
+			GetTestRunner().AddInfo(TEXT("The settings do not root the processor's CDO in this run, so the root release is not exercised"));
 		}
 		AITEST_TRUE("The premise: the module's package is Mass-relevant"
 			, UnloadingModule::RestoreFodderPackageLedgerRecord(ModulePackage->GetFName()));
 
 		AITEST_TRUE("The unload broadcast is expected to run", UnloadingModule::BroadcastUnloadFor(FName(UnloadingModule::ScriptPackagePath)));
 		AITEST_FALSE("The unload is expected to drop the processor", Settings->ProcessorCDOs.Contains(AutoCDO));
-		AITEST_FALSE("The unload is expected to leave the processor's CDO unrooted", AutoCDO->IsRooted());
+		AITEST_EQUAL("The unload is expected to leave the processor's CDO only the root the settings did not take"
+			, AutoCDO->IsRooted(), bAutoCDORootedByOthers);
 		AITEST_TRUE("The unload is expected to record the class as dead", FMassEntitySettingsTestAccess::IsDead(*Settings, AutoClass));
 		const int32 BroadcastsBefore = AddedBroadcasts.Num();
 
@@ -216,7 +219,7 @@ struct FLateLoad_SettingsSkipsUnloadedClassUntilCollected : FLateLoadTestBase
 			return false;
 		}
 		AITEST_FALSE("A rebuild before the collection is expected not to list the unloaded class", Settings->ProcessorCDOs.Contains(AutoCDO));
-		AITEST_FALSE("A rebuild before the collection is expected not to root the unloaded class's CDO", AutoCDO->IsRooted());
+		AITEST_EQUAL("A rebuild before the collection is expected not to root the unloaded class's CDO", AutoCDO->IsRooted(), bAutoCDORootedByOthers);
 		AITEST_EQUAL("A rebuild before the collection is expected not to broadcast", AddedBroadcasts.Num(), BroadcastsBefore);
 		return true;
 	}
@@ -238,6 +241,10 @@ struct FLateLoad_SettingsDropKeepsForeignRoot : FLateLoadTestBase
 		}
 		AITEST_TRUE("The premise: the processor is listed", Settings->ProcessorCDOs.Contains(AutoCDO));
 
+		ON_SCOPE_EXIT
+		{
+			RestoreRoot(AutoCDO, bAutoCDORootedByOthers);
+		};
 		FMassEntitySettingsTestAccess::AddListedRoot(*Settings, *AutoCDO);
 		AutoClass->ClassFlags |= CLASS_NewerVersionExists;
 		FMassEntitySettingsTestAccess::RebuildProcessorList(*Settings);
@@ -247,35 +254,26 @@ struct FLateLoad_SettingsDropKeepsForeignRoot : FLateLoadTestBase
 
 		// rooted while unlisted, so the root is already set when the rebuild lists the class again
 		AutoCDO->AddToRoot();
-		ON_SCOPE_EXIT
-		{
-			AutoCDO->RemoveFromRoot();
-		};
 		FMassEntitySettingsTestAccess::RebuildProcessorList(*Settings);
 		AITEST_TRUE("The premise: the rebuild lists the restored class again", Settings->ProcessorCDOs.Contains(AutoCDO));
-		// a CDO whose root the settings track, or an unrooted one to seed, which makes the rebuild run its release
-		const TObjectPtr<UMassProcessor>* Survivor = Settings->ProcessorCDOs.FindByPredicate([this](const TObjectPtr<UMassProcessor>& CDO)
-			{
-				return CDO != AutoCDO && GUObjectArray.IsDisregardForGC(CDO) == false
-					&& (FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *CDO) || CDO->IsRooted() == false);
-			});
-		AITEST_NOT_NULL("The premise: another listed CDO is rooted by the settings or can be", Survivor);
-		UMassProcessor* SurvivorCDO = Survivor->Get();
+		// another listed CDO whose root the settings track, seeded when they track none, which makes the rebuild run its release
+		UMassProcessor* SurvivorCDO = FindOtherListedCDO();
+		AITEST_NOT_NULL("The premise: another CDO is listed", SurvivorCDO);
 		const bool bSeedSurvivorRoot = FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *SurvivorCDO) == false;
+		const bool bSurvivorWasRooted = SurvivorCDO->IsRooted();
 		if (bSeedSurvivorRoot)
 		{
 			FMassEntitySettingsTestAccess::AddListedRoot(*Settings, *SurvivorCDO);
 		}
-		AITEST_TRUE("The premise: the settings track a root", FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *SurvivorCDO));
-		AITEST_FALSE("The premise: the settings do not track the root already set on the relisted CDO"
-			, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO));
 		ON_SCOPE_EXIT
 		{
 			if (bSeedSurvivorRoot)
 			{
-				FMassEntitySettingsTestAccess::ReleaseListedRoot(*Settings, *SurvivorCDO);
+				RestoreRoot(SurvivorCDO, bSurvivorWasRooted);
 			}
 		};
+		AITEST_FALSE("The premise: the settings do not track the root already set on the relisted CDO"
+			, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO));
 
 		AutoClass->ClassFlags |= CLASS_NewerVersionExists;
 		FMassEntitySettingsTestAccess::RebuildProcessorList(*Settings);
@@ -306,7 +304,7 @@ IMPLEMENT_AI_INSTANT_TEST(FLateLoad_SettingsDropKeepsForeignRoot, "System.Mass.L
  * A rebuild drops a listed class that reinstancing replaced (CLASS_NewerVersionExists), that reload renamed into the transient package
  * ahead of that flag, or that is deprecated (CLASS_Deprecated), and gives back the root it took for the class's CDO.
  * Only the deprecated case warns, and only once across repeated rebuilds; a deprecated class that does not auto-register is skipped silently.
- * A sampled other CDO the settings rooted stays rooted and listed.
+ * Another listed CDO keeps its root state and stays listed.
  */
 struct FLateLoad_SettingsDropsReplacedOrDeprecatedClass : FLateLoadTestBase
 {
@@ -336,10 +334,10 @@ struct FLateLoad_SettingsDropsReplacedOrDeprecatedClass : FLateLoadTestBase
 		{
 			return false;
 		}
-		const bool bSettingsRootCDOs = GUObjectArray.IsDisregardForGC(Settings);
-		if (bSettingsRootCDOs == false)
+		const bool bSettingsRootCDO = DoSettingsRootAutoCDO();
+		if (bSettingsRootCDO == false)
 		{
-			GetTestRunner().AddInfo(TEXT("The settings are not disregarded for GC in this run, so the root release is not exercised"));
+			GetTestRunner().AddInfo(TEXT("The settings do not root the processor's CDO in this run, so the root release is not exercised"));
 		}
 		const FName OriginalName = AutoClass->GetFName();
 		FMassEntitySettingsTestAccess::ForgetDeprecationWarning(*Settings, AutoClass);
@@ -355,18 +353,18 @@ struct FLateLoad_SettingsDropsReplacedOrDeprecatedClass : FLateLoadTestBase
 		{
 			const TCHAR* CaseName = GetCaseName(Case);
 			AITEST_TRUE(*FString::Printf(TEXT("The premise (%s): the processor is listed"), CaseName), Settings->ProcessorCDOs.Contains(AutoCDO));
-			AITEST_EQUAL(*FString::Printf(TEXT("The premise (%s): the listed CDO is rooted exactly when the settings root CDOs"), CaseName)
-				, AutoCDO->IsRooted(), bSettingsRootCDOs);
-			// a CDO the GC disregards is never rooted by the settings, so only a rooted collectable one shows the release spares the survivors
-			const TObjectPtr<UMassProcessor>* Survivor = Settings->ProcessorCDOs.FindByPredicate([this](const TObjectPtr<UMassProcessor>& CDO)
-				{
-					return CDO != AutoCDO && CDO->IsRooted() && GUObjectArray.IsDisregardForGC(CDO) == false;
-				});
-			UMassProcessor* SurvivorCDO = Survivor ? Survivor->Get() : nullptr;
-			// the settings root CDOs only in cooked builds (disregard for GC needs cooked data),
-			// where the editor-only settings-page filter is compiled out and the module's other processors are listed too
-			AITEST_TRUE(*FString::Printf(TEXT("The premise (%s): another listed CDO is rooted by the settings when they root CDOs"), CaseName)
-				, bSettingsRootCDOs == false || SurvivorCDO != nullptr);
+			AITEST_EQUAL(*FString::Printf(TEXT("The premise (%s): the settings track a root on the listed CDO exactly when they root it"), CaseName)
+				, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO), bSettingsRootCDO);
+			AITEST_EQUAL(*FString::Printf(TEXT("The premise (%s): the listed CDO is rooted exactly when the settings or others root it"), CaseName)
+				, AutoCDO->IsRooted(), bSettingsRootCDO || bAutoCDORootedByOthers);
+			// a CDO whose root the settings track shows the release spares the roots they keep, so it is preferred over any other listed CDO
+			UMassProcessor* SurvivorCDO = FindOtherListedCDO();
+			AITEST_NOT_NULL(*FString::Printf(TEXT("The premise (%s): another CDO is listed"), CaseName), SurvivorCDO);
+			const bool bSurvivorWasRooted = SurvivorCDO->IsRooted();
+			// the settings root the processor's CDO only in a cooked build that creates the CDO after the initial load,
+			// where the editor-only settings-page filter is compiled out and the module's other processors are listed and rooted too
+			AITEST_TRUE(*FString::Printf(TEXT("The premise (%s): the settings track another CDO's root when they root the processor's"), CaseName)
+				, bSettingsRootCDO == false || FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *SurvivorCDO));
 
 			if (Case == EDropCase::TransientPackage)
 			{
@@ -396,12 +394,14 @@ struct FLateLoad_SettingsDropsReplacedOrDeprecatedClass : FLateLoadTestBase
 			}
 
 			AITEST_FALSE(*FString::Printf(TEXT("A rebuild is expected to drop a class %s"), CaseName), Settings->ProcessorCDOs.Contains(AutoCDO));
-			AITEST_FALSE(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to release its CDO's root"), CaseName)
-				, AutoCDO->IsRooted());
-			AITEST_TRUE(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to keep the other rooted CDOs rooted"), CaseName)
-				, SurvivorCDO == nullptr || SurvivorCDO->IsRooted());
+			AITEST_FALSE(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to stop tracking its CDO's root"), CaseName)
+				, FMassEntitySettingsTestAccess::IsListedRoot(*Settings, *AutoCDO));
+			AITEST_EQUAL(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to release only the root the settings took"), CaseName)
+				, AutoCDO->IsRooted(), bAutoCDORootedByOthers);
+			AITEST_EQUAL(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to leave the other CDOs' roots as they were"), CaseName)
+				, SurvivorCDO->IsRooted(), bSurvivorWasRooted);
 			AITEST_TRUE(*FString::Printf(TEXT("A rebuild dropping a class %s is expected to keep the other CDOs listed"), CaseName)
-				, SurvivorCDO == nullptr || Settings->ProcessorCDOs.Contains(SurvivorCDO));
+				, Settings->ProcessorCDOs.Contains(SurvivorCDO));
 		}
 
 #if !NO_LOGGING
