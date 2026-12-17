@@ -113,9 +113,9 @@ void UVerseDebugData::Serialize(FArchive& Ar)
 	{
 		Ar << *DebugData;
 	}
+#if WITH_EDITOR
 	else if (Payload == EVerseDebugDataPayload::Compact)
 	{
-#if WITH_EDITOR
 		// Matched by path: a payload loaded from disk has no resolved functions, and FindObject is illegal while saving.
 		TSet<FString> FunctionsWithoutScript;
 		ForEachObjectWithPackage(GetPackage(), [CookTarget, &FunctionsWithoutScript](UObject* Object)
@@ -134,8 +134,8 @@ void UVerseDebugData::Serialize(FArchive& Ar)
 			return !FunctionsWithoutScript.Contains(FunctionPathName);
 		});
 		Ar << ClientDebugDataToWrite;
-#endif	  // WITH_EDITOR
 	}
+#endif	  // WITH_EDITOR
 }
 
 void UVerseDebugData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const

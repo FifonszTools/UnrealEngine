@@ -222,7 +222,7 @@ struct FMemoryPropertyBatch
 
 	static void Save(FMemberBuilder& Out, FObjectHandle In, const FSaveContext&)
 	{
-		static_assert(sizeof(In) == sizeof(uint64));
+		static_assert(sizeof(FObjectHandle) == sizeof(uint64));
 		Out.Add(GIds.Members.Id, reinterpret_cast<const uint64&>(In));
 	}
 	
