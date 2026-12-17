@@ -217,6 +217,7 @@ FNiagaraParameterStore& FNiagaraParameterStore::operator=(const FNiagaraParamete
 	UObjects = Other.UObjects;
 	SetOriginalPositionData(Other.OriginalPositionData);
 	++LayoutVersion;
+	Rebind();
 #if WITH_EDITOR
 	if (bSuppressOnChanged == false)
 	{

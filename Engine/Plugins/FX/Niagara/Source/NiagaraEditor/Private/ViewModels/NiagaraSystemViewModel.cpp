@@ -3154,6 +3154,8 @@ void FNiagaraSystemViewModel::EmitterHandleNameChanged()
 
 void FNiagaraSystemViewModel::EmitterPropertyChanged()
 {
+	// A merge with the parent or an undo can replace an emitter's graph without a graph change notification.
+	GuidToCachedStackModuleData.Empty();
 	if (GIsTransacting)
 	{
 		return;

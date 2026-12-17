@@ -48,7 +48,7 @@ namespace UE::Niagara::AssetOperations
 	 * becomes inherited and the rest stays its own. Returns whether the merge succeeded, with its results in OutMergeResults. False, with nothing changed, when CanSetEmitterParent refuses
 	 * it; false, with the parent set, when the merge fails. OutReason says why in both cases. EditedAsset is as for CanSetEmitterParent.
 	 */
-	bool SetEmitterParent(const FVersionedNiagaraEmitter& Emitter, const FVersionedNiagaraEmitter& NewParent, const UNiagaraEmitter* EditedAsset = nullptr, FText* OutReason = nullptr, TArray<INiagaraMergeManager::FMergeEmitterResults>* OutMergeResults = nullptr, bool bShouldTransact = true);
+	UE_API bool SetEmitterParent(const FVersionedNiagaraEmitter& Emitter, const FVersionedNiagaraEmitter& NewParent, const UNiagaraEmitter* EditedAsset = nullptr, FText* OutReason = nullptr, TArray<INiagaraMergeManager::FMergeEmitterResults>* OutMergeResults = nullptr, bool bShouldTransact = true);
 
 	/** Stops Emitter inheriting, keeping what it inherited as its own. False, with nothing changed and OutReason saying why, for a version that does not exist or has no parent. */
 	bool RemoveEmitterParent(const FVersionedNiagaraEmitter& Emitter, FText* OutReason = nullptr, bool bShouldTransact = true);
