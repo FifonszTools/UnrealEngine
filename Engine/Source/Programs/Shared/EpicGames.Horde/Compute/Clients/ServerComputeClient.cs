@@ -522,7 +522,8 @@ namespace EpicGames.Horde.Compute.Clients
 					{
 						throw;
 					}
-					_logger.LogInformation("Unable to connect to {Host}:{Port} within {Timeout} ms. Error code: {Error}. Waiting {RetryDelay} ms before retrying...",
+					// Keep the word "error" out of this message: tools that scan build output count such lines as errors, and a retry is not one
+					_logger.LogInformation("Unable to connect to {Host}:{Port} within {Timeout} ms ({Error}). Waiting {RetryDelay} ms before retrying...",
 						host, port, (int)timeout.TotalMilliseconds, se.SocketErrorCode, (int)retryDelay.TotalMilliseconds);
 				}
 
