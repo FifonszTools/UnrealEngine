@@ -26,7 +26,9 @@ namespace UE::Renderer::BufferVisualization::ViewModes
 		constexpr int32 OverviewTilesPerRow = 4;
 		constexpr int32 MaxOverviewTiles = MaxBufferVisualizationOverviewTiles;
 		static_assert(MaxOverviewTiles == OverviewTilesPerRow * OverviewTilesPerRow);
-		constexpr float OverviewTileScale = 1.0f / OverviewTilesPerRow;
+		// Tiles are requested at twice their size: the broker point samples, and the composite's bilinear filter then averages 2x2 of
+		// those samples per tile pixel, supersampling the tile.
+		constexpr float OverviewTileRequestScale = 2.0f / OverviewTilesPerRow;
 
 		struct FTileRequest
 		{
@@ -133,7 +135,7 @@ namespace UE::Renderer::BufferVisualization::ViewModes
 							.TileIndex = TileIndex,
 							.Label = GetTileLabel(View, Entry.MaterialName),
 							.bSelected = IsTileSelected(View, Entry.MaterialName),
-							.Request = AddViewRequest(Renderer, ViewIndex, BufferMaterials::Endpoints::GetEndpointName(Entry.MaterialEntryName), OverviewTileScale) });
+							.Request = AddViewRequest(Renderer, ViewIndex, BufferMaterials::Endpoints::GetEndpointName(Entry.MaterialEntryName), OverviewTileRequestScale) });
 					}
 				}
 				return true;
