@@ -41,9 +41,9 @@ public class SceneCaptureToolset : ModuleRules
 			}
 		);
 
-		// Viewport recording runs on the Realtime Recorder, which is built only where its plugin's allow lists permit (never in
-		// Shipping); elsewhere the recording tools refuse with a reason, and capture works as before.
-		bool bWithRealtimeRecorder = Target.Type != TargetType.Server && Target.Configuration != UnrealTargetConfiguration.Shipping
+		// Viewport recording runs on the Realtime Recorder, which is built only where its plugin's allow lists permit;
+		// elsewhere the recording tools refuse with a reason, and capture works as before.
+		bool bWithRealtimeRecorder = Target.Type != TargetType.Server
 			&& (Target.Platform == UnrealTargetPlatform.Win64
 			|| Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac
 			|| Target.Platform == UnrealTargetPlatform.Android || Target.Platform == UnrealTargetPlatform.IOS);

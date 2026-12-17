@@ -937,7 +937,6 @@ namespace UE::SceneCaptureToolset::Recording
 		UE::RealtimeRecorder::FRecordingSettings Settings;
 		Settings.FrameRate = GetNominalFrameRate(Options);
 		Settings.VideoBitrateKbps = FMath::Clamp(CVarRecordingBitrateKbps.GetValueOnGameThread(), 500, 200000);
-		Settings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::H264;
 		// Only video-only rates outside the recorder's integer range need custom pacing.
 		Settings.TimingMode = !Options.bCaptureAudio && Options.FrameRate != Settings.FrameRate
 			? UE::RealtimeRecorder::ETimingMode::Provided : UE::RealtimeRecorder::ETimingMode::WallClock;
