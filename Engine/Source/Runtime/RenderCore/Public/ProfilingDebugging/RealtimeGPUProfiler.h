@@ -21,6 +21,8 @@
 
 #define WANTS_DRAW_MESH_EVENTS (WITH_PROFILEGPU && WITH_RHI_BREADCRUMBS)
 
+extern RENDERCORE_API int32 GShowMaterialDrawEvents;
+
 #if WITH_RHI_BREADCRUMBS
 
 	struct FRHIBreadcrumbScope_GameThread

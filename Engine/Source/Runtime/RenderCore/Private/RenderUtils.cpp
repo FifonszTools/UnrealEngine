@@ -1017,6 +1017,20 @@ int32 GetAmbientLightingVolumeDiffuseMipCount()
 	return FMath::Clamp(CVarAmbientLightingVolumeDiffuseMipCount.GetValueOnAnyThread(), 1, 4);
 }
 
+static TAutoConsoleVariable<int32> CVarAllowHighQualityLightMaps(
+	TEXT("r.HighQualityLightMaps"),
+	1,
+	TEXT("If set to 1, allow high quality lightmaps which don't bake in direct lighting of stationary lights"),
+	ECVF_RenderThreadSafe | ECVF_ReadOnly);
+
+bool AllowHighQualityLightmaps(const FStaticFeatureLevel FeatureLevel)
+{
+	return FPlatformProperties::SupportsHighQualityLightmaps()
+		&& (FeatureLevel > ERHIFeatureLevel::ES3_1)
+		&& (CVarAllowHighQualityLightMaps.GetValueOnAnyThread() != 0)
+		&& !IsMobilePlatform(GShaderPlatformForFeatureLevel[FeatureLevel]);
+}
+
 static TAutoConsoleVariable<int32> CVarGBufferDiffuseSampleOcclusion(
 	TEXT("r.GBufferDiffuseSampleOcclusion"), 0,
 	TEXT("Whether the gbuffer contain occlusion information for individual diffuse samples."),

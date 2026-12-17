@@ -10,7 +10,7 @@
 #include "SceneVisibilityPrivate.h"
 #include "Shadows/LightPrimitivePairSceneExtension.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 
 IMPLEMENT_SCENE_EXTENSION(FLODHierarchySceneExtension);
 

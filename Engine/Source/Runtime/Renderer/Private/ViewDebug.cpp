@@ -27,7 +27,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "StaticMeshResources.h"
 #include "SceneManagement.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "RenderCore.h"
 #include "Misc/Paths.h"
 

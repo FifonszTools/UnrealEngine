@@ -339,6 +339,8 @@ RENDERCORE_API bool MobileAllowFramebufferFetch(const FStaticShaderPlatform Plat
 
 RENDERCORE_API bool SupportsTextureCubeArray(ERHIFeatureLevel::Type FeatureLevel);
 
+RENDERCORE_API bool AllowHighQualityLightmaps(const FStaticFeatureLevel FeatureLevel);
+
 RENDERCORE_API bool MaskedInEarlyPass(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool AllowPixelDepthOffset(const FStaticShaderPlatform Platform);

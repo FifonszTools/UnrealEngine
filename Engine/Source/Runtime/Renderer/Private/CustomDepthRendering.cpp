@@ -59,7 +59,7 @@
 #include "ShaderParameterMetadata.h"
 #include "Stats/Stats.h"
 #include "StereoRenderUtils.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "VertexFactory.h"
 
 

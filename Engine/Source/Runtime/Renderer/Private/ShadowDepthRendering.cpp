@@ -98,7 +98,7 @@
 #include "Tasks/Pipe.h"
 #include "Tasks/Task.h"
 #include "Templates/Function.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "VertexFactory.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 #include "ShowFlags/LightingShowFlags.h"

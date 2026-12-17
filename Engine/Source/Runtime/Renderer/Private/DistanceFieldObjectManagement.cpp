@@ -25,7 +25,7 @@
 #include "GlobalDistanceField.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "InstanceDataSceneProxy.h"
 #include "Lumen/Lumen.h"
 #include "Templates/Greater.h"

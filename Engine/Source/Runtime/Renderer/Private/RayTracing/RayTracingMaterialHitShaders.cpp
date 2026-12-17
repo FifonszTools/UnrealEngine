@@ -24,7 +24,6 @@
 #include "RayTracing.h"
 #include "LogRenderer.h"
 #include "ShaderPlatformCachedIniValue.h"
-#include "UnrealEngine.h"
 
 int32 GEnableRayTracingMaterials = 1;
 static FAutoConsoleVariableRef CVarEnableRayTracingMaterials(

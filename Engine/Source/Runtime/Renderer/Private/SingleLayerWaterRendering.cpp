@@ -27,7 +27,7 @@
 #include "Lumen/LumenTracingUtils.h"
 #include "Lumen/LumenReflections.h"
 #include "RenderCore.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "CustomDepthRendering.h"
 #include "HairStrands/HairStrandsData.h"
 #include "HairStrands/HairStrandsComposition.h"

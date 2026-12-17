@@ -9,6 +9,7 @@
 #include "SceneInterface.h"
 #include "UObject/RenderingObjectVersion.h"
 #include "PrimitiveDrawingUtils.h"
+#include "RenderUtils.h"
 #include "Stats/StatsTrace.h"
 #include "UnrealEngine.h"
 #include "Engine/MapBuildDataRegistry.h"

@@ -19,7 +19,6 @@
 #include "Hash/CityHash.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "RenderCore.h"
-#include "UnrealEngine.h"
 #include "ScenePrimitiveDataRenderer.h"
 #include "SceneUniformBuffer.h"
 #include "MeshDrawCommandStats.h"

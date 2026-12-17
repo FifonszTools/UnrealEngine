@@ -20,7 +20,7 @@
 #include "Velocity/VelocitySceneExtension.h"
 #include "ScreenSpaceRayTracing.h"
 #include "PostProcess/PostProcessMotionBlur.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "ComponentRecreateRenderStateContext.h"
 #if WITH_EDITOR
 #include "Misc/CoreMisc.h"

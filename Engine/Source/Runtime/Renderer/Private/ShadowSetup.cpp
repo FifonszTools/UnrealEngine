@@ -114,7 +114,7 @@
 #include "Tasks/Pipe.h"
 #include "Tasks/Task.h"
 #include "TextureLayout.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 #include "VirtualShadowMaps/VirtualShadowMapCacheManager.h"
 #include "VirtualShadowMaps/VirtualShadowMapClipmap.h"

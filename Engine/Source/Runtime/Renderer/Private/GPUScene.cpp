@@ -31,7 +31,7 @@
 #include "PrimitiveUniformShaderParametersBuilder.h"
 #include "InstanceDataSceneProxy.h"
 #include "SceneRendererInterface.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "Lumen/LumenSceneData.h"
 #include "WorldSizeDefines.h"
 

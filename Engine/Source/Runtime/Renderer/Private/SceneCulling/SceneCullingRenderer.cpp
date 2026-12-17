@@ -11,7 +11,7 @@
 #include "ShaderPrintParameters.h"
 #include "ScenePrivate.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "SceneManagement.h"
 #include "WorldSizeDefines.h"
 

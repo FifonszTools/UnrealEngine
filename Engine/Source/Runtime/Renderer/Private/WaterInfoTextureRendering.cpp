@@ -15,7 +15,7 @@
 #include "MobileBasePassRendering.h"
 #include "RenderCaptureInterface.h"
 #include "PSOPrecacheSettings.h"
-#include "UnrealEngine.h"
+#include "CachedSystemScalabilityCVars.h"
 
 DECLARE_GPU_DRAWCALL_STAT(WaterInfoTexture);
 

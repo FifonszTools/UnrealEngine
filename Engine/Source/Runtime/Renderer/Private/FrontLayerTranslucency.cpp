@@ -19,7 +19,6 @@
 #include "TextureFallbacksRDG.h"
 #include "SceneViewState.h"
 #include "Substrate/Substrate.h"
-#include "UnrealEngine.h"
 
 DECLARE_GPU_DRAWCALL_STAT(FrontLayerTranslucencyGBuffer);
 

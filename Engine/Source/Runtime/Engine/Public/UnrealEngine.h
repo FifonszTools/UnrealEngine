@@ -8,6 +8,7 @@
 #pragma once
 
 #include "AutoRTFM/Defines.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "CoreMinimal.h"
 #include "RenderCommandFence.h"
 #include "GenericPlatform/GenericWindow.h"
@@ -22,7 +23,6 @@ class UFont;
 class ULocalPlayer;
 struct FWorldContext;
 
-extern ENGINE_API int32 GShowMaterialDrawEvents;
 extern ENGINE_API int32 GDoAsyncLoadingWhileWaitingForVSync;
 
 ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogEngine, Log, All);
@@ -380,58 +380,6 @@ namespace FFrameEndSync
 	UE_DEPRECATED(5.6, "Use FFrameEndSync::Sync defined in RenderingThread.h, which takes an enum.")
 	ENGINE_API void Sync(bool bFullSync = false);
 };
-
-/**
- * Cache some of the scalability CVars to avoid some virtual function calls (no longer the case with the new console variable system, but we only have 1 render thread)
- * and to detect changes and act accordingly if needed.
- * read by rendering thread[s], written by main thread, uses FlushRenderingCommands() to avoid conflict
- */
-struct FCachedSystemScalabilityCVars
-{
-	bool bInitialized;
-	int32 DetailMode;
-	int32 CookOutUnusedDetailModeComponents;
-	EMaterialQualityLevel::Type MaterialQualityLevel;
-	int32 MaxShadowResolution;
-	int32 MaxCSMShadowResolution;
-	float ViewDistanceScale;
-	float ViewDistanceScaleSquared;
-	int32 FieldOfViewAffectsHLOD;
-	float StaticMeshLODDistanceScale;
-	float SkeletalMeshOverlayDistanceScale;
-
-	float CalculateFieldOfViewDistanceScale(const float FieldOfView) const
-	{
-		if (!FMath::IsNearlyEqual(FieldOfViewMaxAngleScale, FieldOfViewMinAngleScale))
-		{
-			float ClampedFoV = FMath::Clamp(FieldOfView, FieldOfViewMinAngle, FieldOfViewMaxAngle);
-			ClampedFoV = (ClampedFoV - FieldOfViewMinAngle) / (FieldOfViewMaxAngle - FieldOfViewMinAngle);
-			return FMath::Lerp<float>(FieldOfViewMinAngleScale, FieldOfViewMaxAngleScale, ClampedFoV);
-		}
-		
-		return FieldOfViewMaxAngleScale;
-	}
-
-	FCachedSystemScalabilityCVars();
-
-	bool operator==(const FCachedSystemScalabilityCVars& Other) const;
-
-protected:
-	// This isn't public as it's only used to detect the change. Use ComputeAnisotropyRT()
-	int32 MaxAnisotropy;
-
-	// Scaling view distance with active camera field of view
-	float FieldOfViewMinAngle;
-	float FieldOfViewMinAngleScale;
-	float FieldOfViewMaxAngle;
-	float FieldOfViewMaxAngleScale;
-
-	friend void ScalabilityCVarsSinkCallback();
-};
-
-ENGINE_API bool AllowHighQualityLightmaps(const FStaticFeatureLevel FeatureLevel);
-
-ENGINE_API const FCachedSystemScalabilityCVars& GetCachedScalabilityCVars();
 
 ENGINE_API extern int32 GUnbuiltHLODCount;
 

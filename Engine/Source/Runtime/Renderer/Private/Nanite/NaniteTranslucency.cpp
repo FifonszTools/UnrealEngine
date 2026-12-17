@@ -22,7 +22,6 @@
 #include "ShadowRendering.h"
 #include "TranslucentRendering.h"
 #include "ShaderPrintParameters.h"
-#include "UnrealEngine.h"
 
 static TAutoConsoleVariable<int32> CVarNaniteMeshShaderTranslucency(
 	TEXT("r.Nanite.MeshShaderTranslucency"),

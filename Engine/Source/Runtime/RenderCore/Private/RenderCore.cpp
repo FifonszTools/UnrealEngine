@@ -13,6 +13,7 @@
 #include "Misc/CommandLine.h"
 #include "Modules/ModuleManager.h"
 #include "HDRHelper.h"
+#include "ProfilingDebugging/RealtimeGPUProfiler.h"
 #include "RHI.h"
 #include "RenderTimer.h"
 #include "RenderCounters.h"
@@ -263,6 +264,20 @@ void InitPixelRenderCounters()
 {
 	FCoreDelegates::OnBeginFrameRT.AddStatic(TickPixelRenderCounters);
 }
+
+int32 GShowMaterialDrawEvents = 0;
+
+#if WANTS_DRAW_MESH_EVENTS
+/**
+* true if we debug material names with SCOPED_DRAW_EVENT.
+*/
+static FAutoConsoleVariableRef CVARShowMaterialDrawEvents(
+	TEXT("r.ShowMaterialDrawEvents"),
+	GShowMaterialDrawEvents,
+	TEXT("Whether to emit a draw event around every mesh draw call with information about the assets used.  Introduces severe CPU and GPU overhead when enabled, but useful for debugging."),
+	ECVF_Default
+);
+#endif // WANTS_DRAW_MESH_EVENTS
 
 // Can be optimized to avoid the virtual function call but it's compiled out for final release anyway
 RENDERCORE_API int32 GetCVarForceLOD()

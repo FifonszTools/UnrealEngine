@@ -21,7 +21,6 @@
 #include "InstanceCullingOcclusionQuery.h"
 #include "RenderCore.h"
 #include "MeshDrawCommandStats.h"
-#include "UnrealEngine.h"
 #include "RHIBreadcrumbs.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "MaterialShared.h"

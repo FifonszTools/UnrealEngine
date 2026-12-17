@@ -90,7 +90,6 @@
 #include "Substrate/Substrate.h"
 #include "SystemTextures.h"
 #include "Tasks/Task.h"
-#include "UnrealEngine.h"
 #include "VariableRateShadingImageManager.h"
 #include "VertexFactory.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"

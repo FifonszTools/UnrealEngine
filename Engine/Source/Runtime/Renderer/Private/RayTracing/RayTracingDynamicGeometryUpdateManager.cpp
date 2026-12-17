@@ -12,7 +12,6 @@
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheValidation.h"
 #include "Rendering/RayTracingGeometryManager.h"
-#include "UnrealEngine.h"
 #include "RayTracing/RaytracingOptions.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Algo/StableSort.h"

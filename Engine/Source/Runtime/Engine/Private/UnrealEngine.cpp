@@ -189,6 +189,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "HardwareInfo.h"
 #include "EngineModule.h"
 #include "RenderUtils.h"
+#include "ScalabilityCVarCache.h"
 #include "RenderingAvailable.h"
 #include "UnrealExporter.h"
 #include "BufferVisualizationData.h"
@@ -508,20 +509,6 @@ void FEngineModule::ShutdownModule()
 * Global engine pointer. Can be 0 so don't use without checking.
 */
 ENGINE_API UEngine*	GEngine = NULL;
-
-int32 GShowMaterialDrawEvents = 0;
-
-#if WANTS_DRAW_MESH_EVENTS
-/**
-* true if we debug material names with SCOPED_DRAW_EVENT.	 
-*/
-static FAutoConsoleVariableRef CVARShowMaterialDrawEvents(
-	TEXT("r.ShowMaterialDrawEvents"),
-	GShowMaterialDrawEvents,
-	TEXT("Whether to emit a draw event around every mesh draw call with information about the assets used.  Introduces severe CPU and GPU overhead when enabled, but useful for debugging."),
-	ECVF_Default
-);
-#endif
 
 #if !UE_BUILD_SHIPPING && WITH_DYNAMIC_RESOLUTION
 static TAutoConsoleVariable<float> CVarForceDynamicResScreenPercentage(
@@ -852,13 +839,7 @@ void CalculateFPSTimings()
 	GAverageFPS = 1000.f / GAverageMS;
 }
 
-static FCachedSystemScalabilityCVars GCachedScalabilityCVars;
-
-const FCachedSystemScalabilityCVars& GetCachedScalabilityCVars()
-{
-	check(GCachedScalabilityCVars.bInitialized);
-	return GCachedScalabilityCVars;
-}
+static FCachedSystemScalabilityCVars& GCachedScalabilityCVars = GetMutableCachedScalabilityCVars();
 
 static int32 GDeferMaterialQualityRecacheCount = 0;
 
@@ -873,35 +854,6 @@ FScopedDeferMaterialQualityRecache::~FScopedDeferMaterialQualityRecache()
 	check(IsInGameThread());
 	check(GDeferMaterialQualityRecacheCount > 0);
 	--GDeferMaterialQualityRecacheCount;
-}
-
-FCachedSystemScalabilityCVars::FCachedSystemScalabilityCVars()
-	: bInitialized(false)
-	, DetailMode(-1)
-	, CookOutUnusedDetailModeComponents(0)
-	, MaterialQualityLevel(EMaterialQualityLevel::Num)
-	, MaxShadowResolution(-1)
-	, MaxCSMShadowResolution(-1)
-	, ViewDistanceScale(-1)
-	, ViewDistanceScaleSquared(-1)
-	, StaticMeshLODDistanceScale(1.0f)
-	, SkeletalMeshOverlayDistanceScale(1.0f)
-	, MaxAnisotropy(-1)
-	
-{
-
-}
-
-bool FCachedSystemScalabilityCVars::operator==(const FCachedSystemScalabilityCVars& Other) const
-{
-	return DetailMode == Other.DetailMode &&
-		MaterialQualityLevel == Other.MaterialQualityLevel &&
-		MaxShadowResolution == Other.MaxShadowResolution &&
-		MaxCSMShadowResolution == Other.MaxCSMShadowResolution &&
-		ViewDistanceScale == Other.ViewDistanceScale &&
-		ViewDistanceScaleSquared == Other.ViewDistanceScaleSquared &&
-		StaticMeshLODDistanceScale == Other.StaticMeshLODDistanceScale &&
-		SkeletalMeshOverlayDistanceScale == Other.SkeletalMeshOverlayDistanceScale;
 }
 
 void ScalabilityCVarsSinkCallback()
@@ -19150,21 +19102,6 @@ static void SetNearClipPlane(const TArray<FString>& Args)
 
 }
 FAutoConsoleCommand GSetNearClipPlaneCmd(TEXT("r.SetNearClipPlane"),TEXT("Set the near clipping plane (in cm)"),FConsoleCommandWithArgsDelegate::CreateStatic(SetNearClipPlane));
-
-static TAutoConsoleVariable<int32> CVarAllowHighQualityLightMaps(
-	TEXT("r.HighQualityLightMaps"),
-	1,
-	TEXT("If set to 1, allow high quality lightmaps which don't bake in direct lighting of stationary lights"),
-	ECVF_RenderThreadSafe | ECVF_ReadOnly);
-
-
-bool AllowHighQualityLightmaps(const FStaticFeatureLevel FeatureLevel)
-{
-	return FPlatformProperties::SupportsHighQualityLightmaps()
-		&& (FeatureLevel > ERHIFeatureLevel::ES3_1)
-		&& (CVarAllowHighQualityLightMaps.GetValueOnAnyThread() != 0)
-		&& !IsMobilePlatform(GShaderPlatformForFeatureLevel[FeatureLevel]);
-}
 
 //////////////////////////////////////////////////////////////////////////
 // STATS

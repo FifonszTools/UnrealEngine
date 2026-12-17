@@ -21,7 +21,7 @@
 #include "ScenePrimitiveDataRenderer.h"
 #include "PrecomputedLightVolume.h"
 #include "RenderCore.h"
-#include "UnrealEngine.h"
+#include "RenderUtils.h"
 #include "RenderTargetPool.h"
 #include "CapsuleShadowRendering.h"
 #include "ShowFlags/LightingShowFlags.h"
