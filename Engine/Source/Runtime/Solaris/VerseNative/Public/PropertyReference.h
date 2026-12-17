@@ -58,6 +58,27 @@ struct FReferencePropertyValue
 
 	bool bInObject = false;
 	bool bClassVarSetter = false;
+	bool bInLocalFrame = false;
+
+	// Set by USolarisUtilLibrary::execDereference when unwrapping a non-proxy local-frame reference so that an
+	// enclosing compound-assignment intrinsic can verify the referent's frame locality via StepDereferencedOperand.
+	static UE_API const void* LastDereferencedLocalAddress;
+
+	static FORCEINLINE bool IsAddressInLocalFrame(const FFrame& Stack, const void* Address)
+	{
+		return Stack.Locals && Stack.Node
+			&& (reinterpret_cast<UPTRINT>(Address) - reinterpret_cast<UPTRINT>(Stack.Locals)) < static_cast<UPTRINT>(Stack.Node->PropertiesSize);
+	}
+
+	template <typename StepThunk>
+	static FORCEINLINE const void* StepDereferencedOperand(StepThunk&& StepOperand)
+	{
+		LastDereferencedLocalAddress = nullptr;
+		StepOperand();
+		const void* LocalAddress = LastDereferencedLocalAddress;
+		LastDereferencedLocalAddress = nullptr;
+		return LocalAddress;
+	}
 
 	// For a reference to a predicts var, or to a member of a struct there, the var's field. The var is marked dirty for
 	// replication when the reference, or one derived from it through a container (`Parent`), is dereferenced, after the
@@ -109,7 +130,7 @@ struct FReferencePropertyValue
 	 * in the container at `InContainer`. `ContainerReference`, if any, is the reference the container was reached
 	 * through; it must be another object, and it must outlive this one.
 	 */
-	UE_API void InitElement(const FReferencePropertyValue* ContainerReference, const FProperty* InContainerProperty, uint8* InContainer, FProperty* ElementProperty, uint8* Element, int32 InIndex);
+	UE_API void InitElement(const FReferencePropertyValue* ContainerReference, const FProperty* InContainerProperty, uint8* InContainer, FProperty* ElementProperty, uint8* Element, int32 InIndex, bool bContainerInLocalFrame = false);
 
 	/**
 	 * Makes this a reference to the data, of type `DataProperty`, of the box that `BoxReference` refers to.
@@ -168,6 +189,7 @@ struct TReferenceOperand
 	TLocationProperty* Property = nullptr;
 	uint8* Address = nullptr;
 	FReferencePropertyValue* Reference = nullptr;
+	bool bInLocalFrame = false;
 
 	/** Steps the operand, whose reference is checked (RaiseRuntimeErrorIfInvalid) once all operands are read. */
 	static TReferenceOperand Step(FFrame& Stack)
@@ -185,6 +207,11 @@ struct TReferenceOperand
 			check(Operand.Reference->Property);
 			OperandProperty = Operand.Reference->Property;
 			OperandAddress = Operand.Reference->PropertyAddress;
+			Operand.bInLocalFrame = Operand.Reference->bInLocalFrame;
+		}
+		else
+		{
+			Operand.bInLocalFrame = FReferencePropertyValue::IsAddressInLocalFrame(Stack, OperandAddress);
 		}
 		Operand.Property = CastField<TLocationProperty>(OperandProperty);
 		Operand.Address = OperandAddress;
@@ -204,18 +231,19 @@ struct TReferenceOperand
 struct FReferencePropertyHelper
 {
 	/** Makes `Data` a reference to `SrcPointer` derived through no containers. */
-	inline void Set(void* Data, FProperty* SrcProperty, void* SrcPointer) const
+	inline void Set(void* Data, FProperty* SrcProperty, void* SrcPointer, bool bInLocalFrame = false) const
 	{
 		FReferencePropertyValue* DstPropertyValue = static_cast<FReferencePropertyValue*>(Data);
 		DstPropertyValue->Reset();
 		DstPropertyValue->Property = SrcProperty;
 		DstPropertyValue->PropertyAddress = static_cast<uint8*>(SrcPointer);
+		DstPropertyValue->bInLocalFrame = bInLocalFrame;
 	}
 
 	/** Makes `Data` a reference to an element of a container; see FReferencePropertyValue::InitElement. */
-	inline void SetElement(void* Data, const FReferencePropertyValue* ContainerReference, const FProperty* ContainerProperty, void* Container, FProperty* ElementProperty, void* Element, int32 Index) const
+	inline void SetElement(void* Data, const FReferencePropertyValue* ContainerReference, const FProperty* ContainerProperty, void* Container, FProperty* ElementProperty, void* Element, int32 Index, bool bContainerInLocalFrame = false) const
 	{
-		static_cast<FReferencePropertyValue*>(Data)->InitElement(ContainerReference, ContainerProperty, static_cast<uint8*>(Container), ElementProperty, static_cast<uint8*>(Element), Index);
+		static_cast<FReferencePropertyValue*>(Data)->InitElement(ContainerReference, ContainerProperty, static_cast<uint8*>(Container), ElementProperty, static_cast<uint8*>(Element), Index, bContainerInLocalFrame);
 	}
 
 	inline void Get(const void* Data, FReferencePropertyValue* DstPropertyValue) const

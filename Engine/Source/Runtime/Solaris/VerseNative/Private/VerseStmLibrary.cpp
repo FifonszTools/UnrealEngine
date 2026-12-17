@@ -8,7 +8,13 @@
 #include "VerseInteropLogCategory.h"
 #include "VerseInteropTypes.h"
 #include "VerseStm.h"
+#include "UObject/DynamicallyTypedValue.h"
+#include "UObject/PropertyOptional.h"
+#include "UObject/UnrealType.h"
+#include "UObject/VerseStringProperty.h"
+#include "VerseVM/VBPVMDynamicProperty.h"
 #include "VerseVM/VVMEngineEnvironment.h"
+#include "VerseVM/VVMNativeString.h"
 #include "VerseVM/VVMPersistence.h"
 #include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMUnreachable.h"
@@ -170,16 +176,39 @@ namespace
 		CommitCallback,
 		RollbackCallback,
 		PropertyWrite,
+		StringCharWrite,
 		MapPropertyAdd,
 		PersistentVarUpdated,
 		Frame
 	};
 
-	// The name is slightly false since it's only arrays/maps that are moved, everything else is copied.
-	// This is good enough for this implementation of STM.
+	void MoveSingleProperty(const FProperty* Property, void* Destination, void* Source);
+
 	void MoveCompleteProperty(const FProperty* Property, void* Destination, void* Source)
 	{
-		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+		if (Property->HasAllPropertyFlags(CPF_IsPlainOldData))
+		{
+			FMemory::Memcpy(Destination, Source, Property->GetSize());
+			return;
+		}
+		const int32 ElementSize = Property->GetElementSize();
+		uint8* DestBytes = static_cast<uint8*>(Destination);
+		uint8* SourceBytes = static_cast<uint8*>(Source);
+		for (int32 Index = 0; Index < Property->ArrayDim; ++Index)
+		{
+			MoveSingleProperty(Property, DestBytes + Index * ElementSize, SourceBytes + Index * ElementSize);
+		}
+	}
+
+	// Moves inner storage (arrays, maps, strings, dynamic boxes, and composite struct and option members) into
+	// `Destination` so that rollback restores the original storage before older interior undo entries run.
+	void MoveSingleProperty(const FProperty* Property, void* Destination, void* Source)
+	{
+		if (Property->HasAllPropertyFlags(CPF_IsPlainOldData))
+		{
+			FMemory::Memcpy(Destination, Source, Property->GetElementSize());
+		}
+		else if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
 		{
 			FScriptArrayHelper ArrayHelper(ArrayProperty, Destination);
 			ArrayHelper.MoveAssign(Source);
@@ -189,18 +218,137 @@ namespace
 			FScriptMapHelper MapHelper(MapProperty, Destination);
 			MapHelper.MoveAssign(Source);
 		}
+		else if (CastField<FVerseStringProperty>(Property))
+		{
+			*static_cast<Verse::FNativeString*>(Destination) = MoveTemp(*static_cast<Verse::FNativeString*>(Source));
+		}
+		else if (CastField<FVerseDynamicProperty>(Property))
+		{
+			*static_cast<UE::FDynamicallyTypedValue*>(Destination) = MoveTemp(*static_cast<UE::FDynamicallyTypedValue*>(Source));
+		}
+		else if (const FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(Property))
+		{
+			if (OptionalProperty->IsSet(Source))
+			{
+				MoveSingleProperty(
+					OptionalProperty->GetValueProperty(),
+					OptionalProperty->MarkSetAndGetInitializedValuePointerToReplace(Destination),
+					OptionalProperty->GetValuePointerForReplace(Source));
+				OptionalProperty->MarkUnset(Source);
+			}
+			else
+			{
+				OptionalProperty->MarkUnset(Destination);
+			}
+		}
+		else if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		{
+			UScriptStruct* Struct = StructProperty->Struct;
+			if (Struct->GetCppStructOps())
+			{
+				FMemory::Memswap(Destination, Source, Struct->GetStructureSize());
+			}
+			else
+			{
+				for (TFieldIterator<FProperty> FieldIt(Struct); FieldIt; ++FieldIt)
+				{
+					MoveCompleteProperty(*FieldIt, FieldIt->ContainerPtrToValuePtr<void>(Destination), FieldIt->ContainerPtrToValuePtr<void>(Source));
+				}
+			}
+		}
 		else
 		{
-			Property->CopyCompleteValue(Destination, Source);
+			Property->CopySingleValue(Destination, Source);
 		}
 	}
 
-	void* MoveCompleteProperty(const FProperty* Property, void* Arg)
+	struct FStmSavedValue
 	{
-		void* Result = Property->AllocateAndInitializeValue();
-		MoveCompleteProperty(Property, Result, Arg);
-		return Result;
-	}
+		static constexpr int32 InlineCapacity = 24;
+		static constexpr int32 InlineAlignment = 8;
+
+		union
+		{
+			alignas(InlineAlignment) uint8 Inline[InlineCapacity];
+			void* Heap;
+		};
+
+		static bool IsInline(const FProperty* Property)
+		{
+			return Property->GetSize() <= InlineCapacity && Property->GetMinAlignment() <= InlineAlignment;
+		}
+
+		void* GetAddress(const FProperty* Property)
+		{
+			return IsInline(Property) ? static_cast<void*>(Inline) : Heap;
+		}
+
+		// Recycled `CStmList` nodes hold stale union bytes, and moving or copying a non-POD property into
+		// `Storage` destroys whatever is already there, so non-POD storage is zeroed and initialized first.
+		void* AllocateStorage(const FProperty* Property)
+		{
+			const int32 Size = Property->GetSize();
+			if (Property->HasAllPropertyFlags(CPF_IsPlainOldData))
+			{
+				if (IsInline(Property))
+				{
+					return Inline;
+				}
+				Heap = FMemory::Malloc(Size, Property->GetMinAlignment());
+				return Heap;
+			}
+
+			void* Storage = nullptr;
+			if (IsInline(Property))
+			{
+				FMemory::Memzero(Inline, Size);
+				Storage = Inline;
+			}
+			else
+			{
+				Heap = FMemory::MallocZeroed(Size, Property->GetMinAlignment());
+				Storage = Heap;
+			}
+
+			if (!Property->HasAnyPropertyFlags(CPF_ZeroConstructor))
+			{
+				Property->InitializeValue(Storage);
+			}
+			return Storage;
+		}
+
+		void InitMoveFrom(const FProperty* Property, void* Source)
+		{
+			void* Storage = AllocateStorage(Property);
+			MoveCompleteProperty(Property, Storage, Source);
+		}
+
+		void InitCopyFrom(const FProperty* Property, const void* Source)
+		{
+			void* Storage = AllocateStorage(Property);
+			if (Property->HasAllPropertyFlags(CPF_IsPlainOldData))
+			{
+				FMemory::Memcpy(Storage, Source, Property->GetSize());
+			}
+			else
+			{
+				Property->CopyCompleteValue(Storage, Source);
+			}
+		}
+
+		void Destroy(const FProperty* Property)
+		{
+			void* Storage = GetAddress(Property);
+			if (!Property->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor))
+			{
+				Property->DestroyValue(Storage);
+			}
+			if (!IsInline(Property))
+			{
+				FMemory::Free(Heap);
+			}
+		}
+	};
 
 	struct FPersistentVarUpdated
 	{
@@ -232,19 +380,26 @@ namespace
 		union
 		{
 			TFunction<void()> _Callback; // Saved callback for native code
-			// Verse itself uses _Property, _Address, and _Copy to implement rollback
+			// Verse itself uses _Property, _Address, and _SavedValue to implement rollback
 			struct
 			{
-				const FProperty* _Property; // The property that is saved
-				void*            _Address;  // The address of the property
-				void*            _Copy;     // A copy of the before value of the property
-				bool             _bLocal;   // True if this is local to a frame (need to forget when leaving frame)
+				const FProperty* _Property;   // The property that is saved
+				void*            _Address;    // The address of the property
+				FStmSavedValue   _SavedValue; // Before value of the property, moved into place
+				bool             _bLocal;     // True if this is local to a frame (need to forget when leaving frame)
 			} _PropertyWrite;
+			struct
+			{
+				void* _String;
+				int32 _Index;
+				uint8 _OldChar;
+				bool  _bLocal;
+			} _StringCharWrite;
 			struct
 			{
 				const FMapProperty* _MapProperty;
 				const void*         _Map;
-				void*               _Key;
+				FStmSavedValue      _Key;
 				bool                _bLocal;
 			} _MapPropertyAdd;
 			FPersistentVarUpdated _PersistentVarUpdated;
@@ -254,7 +409,18 @@ namespace
 		CStmList(int Level, const FProperty* Property, void* Address, bool bLocal, CStmList* Previous)
 			: _Level(Level)
 			, _Kind(EKind::PropertyWrite)
-			, _PropertyWrite{Property, Address, MoveCompleteProperty(Property, Address), bLocal}
+			, _Previous(Previous)
+		{
+			_PropertyWrite._Property = Property;
+			_PropertyWrite._Address = Address;
+			_PropertyWrite._SavedValue.InitMoveFrom(Property, Address);
+			_PropertyWrite._bLocal = bLocal;
+		}
+
+		CStmList(int Level, void* String, int32 Index, uint8 OldChar, bool bLocal, CStmList* Previous)
+			: _Level(Level)
+			, _Kind(EKind::StringCharWrite)
+			, _StringCharWrite{String, Index, OldChar, bLocal}
 			, _Previous(Previous)
 		{
 		}
@@ -262,9 +428,12 @@ namespace
 		CStmList(int Level, const FMapProperty* MapProperty, const void* Map, void* Key, bool bLocal, CStmList* Previous)
 			: _Level(Level)
 			, _Kind(EKind::MapPropertyAdd)
-			, _MapPropertyAdd{MapProperty, Map, MoveCompleteProperty(MapProperty->KeyProp, Key), bLocal}
 			, _Previous(Previous)
 		{
+			_MapPropertyAdd._MapProperty = MapProperty;
+			_MapPropertyAdd._Map = Map;
+			_MapPropertyAdd._Key.InitCopyFrom(MapProperty->KeyProp, Key);
+			_MapPropertyAdd._bLocal = bLocal;
 		}
 
 		CStmList(int Level, bool bCommit, TFunction<void()>&& Callback, CStmList* Previous)
@@ -314,12 +483,16 @@ namespace
 				MoveCompleteProperty(
 					_PropertyWrite._Property,
 					_PropertyWrite._Address,
-					_PropertyWrite._Copy);
+					_PropertyWrite._SavedValue.GetAddress(_PropertyWrite._Property));
+				break;
+			case EKind::StringCharWrite:
+				(*static_cast<Verse::FNativeString*>(_StringCharWrite._String))[_StringCharWrite._Index] =
+					static_cast<Verse::FNativeString::ElementType>(_StringCharWrite._OldChar);
 				break;
 			case EKind::MapPropertyAdd:
 			{
 				FScriptMapHelper MapHelper(_MapPropertyAdd._MapProperty, _MapPropertyAdd._Map);
-				MapHelper.RemovePair(_MapPropertyAdd._Key);
+				MapHelper.RemovePair(_MapPropertyAdd._Key.GetAddress(_MapPropertyAdd._MapProperty->KeyProp));
 				break;
 			}
 			case EKind::CommitCallback:
@@ -330,6 +503,8 @@ namespace
 		}
 
 		static CStmList* AddPropertyWrite(int Level, FProperty* Property, void* Address, bool bLocal, CStmList* Previous);
+
+		static CStmList* AddStringCharWrite(int Level, void* String, int32 Index, uint8 OldChar, bool bLocal, CStmList* Previous);
 
 		static CStmList* AddMapPropertyAdd(
 			int Level,
@@ -418,9 +593,10 @@ namespace
 
 	FStmNodePool StmNodePool;
 
-	int       StmLevel{0};
+	using Verse::Stm::Detail::StmLevel;
 	CStmList* StmList{nullptr};
 	bool      bStmRollingBack{false};
+	bool      bStmRollingBackAll{false};
 #if WITH_VERSE_BPVM && !DO_BLUEPRINT_GUARD
 	int32     NumStmFrames{0}; // The number of Frame entries in StmList
 #endif
@@ -429,6 +605,10 @@ namespace
 // begin Public/VerseStm.h
 namespace Verse::Stm
 {
+	namespace Detail
+	{
+		int32 StmLevel{0};
+	}
 	void StmClear()
 	{
 		StmLevel = 0;
@@ -445,26 +625,27 @@ namespace Verse::Stm
 
 	void StmRollbackAll()
 	{
-		ULANG_ASSERTF(!bStmRollingBack, "StmRollback: StmRollbackAll is not allowed to reenter.");
+		// Every rollback entry runs even if the active FContentScope is terminated, because data undos and
+		// OnRollback callbacks restore world and subsystem state that outlives the scope (matching AutoRTFM::OnAbort).
+		// A RollbackCallback that raises a runtime error broadcasts OnUnwindRuntimeError -> StmRollbackAll.
+		// If StmRollbackAll is already draining StmList, the outer loop will finish; if execStmRollback was
+		// unwinding one level, it already unlinked the active node, so StmRollbackAll drains the remainder.
+		if (bStmRollingBackAll)
+		{
+			return;
+		}
 
+		TGuardValue<bool> RollingBackAllGuard{bStmRollingBackAll, true};
 		TGuardValue<bool> ReentrantGuard{bStmRollingBack, true};
-		
-		const verse::FContentScope* ContentScope =
-			verse::FContentScopeGuard::IsActive() ? &verse::FContentScopeGuard::GetActiveScope().Get() : nullptr;
-		bool bScopeWasTerminated = false;
-		
+
 		while (StmList)
 		{
-			CStmList* Previous = StmList->_Previous;
-			if (!bScopeWasTerminated)
-			{
-				StmList->Rollback();
-				bScopeWasTerminated = ContentScope && !ContentScope->ShouldExecuteCodeWithThisScope();
-			}
-			delete StmList;
-			StmList = Previous;
+			CStmList* Node = StmList;
+			StmList = Node->_Previous;
+			Node->Rollback();
+			delete Node;
 		}
-		
+
 		StmLevel = 0;
 #if WITH_VERSE_BPVM && !DO_BLUEPRINT_GUARD
 		NumStmFrames = 0;
@@ -476,8 +657,6 @@ namespace Verse::Stm
 		return StmLevel == 0 && StmList == nullptr;
 	}
 
-	bool StmActive() { return StmLevel > 0; }
-
 	void StmSave(FProperty* Prop, void* Addr, bool bLocal)
 	{
 		if (StmLevel)
@@ -488,6 +667,83 @@ namespace Verse::Stm
 			//    If the scan is limited to the first N then time is saved but some Addr will be saved more than needed.
 			// 3) Adding a hash table makes it faster to check if Addr is already saved, at the cost of complexity.
 			StmList = CStmList::AddPropertyWrite(StmLevel, Prop, Addr, bLocal, StmList);
+		}
+	}
+
+	void StringCharWrite(void* String, int32 Index, uint8 OldChar, bool bLocal)
+	{
+		if (StmLevel)
+		{
+			StmList = CStmList::AddStringCharWrite(StmLevel, String, Index, OldChar, bLocal, StmList);
+		}
+	}
+
+	void StmRebase(const void* Map, const void* OldBegin, size_t NumBytes, void* NewBegin, int32 OldNum)
+	{
+		if (!StmLevel || NumBytes == 0 || OldBegin == NewBegin || OldNum <= 0)
+		{
+			return;
+		}
+
+		const UPTRINT MapAddress = reinterpret_cast<UPTRINT>(Map);
+		const UPTRINT BeginAddress = reinterpret_cast<UPTRINT>(OldBegin);
+		const UPTRINT NewBeginAddress = reinterpret_cast<UPTRINT>(NewBegin);
+		check(MapAddress - BeginAddress >= NumBytes && MapAddress - NewBeginAddress >= NumBytes);
+		uint8* const NewBeginBytes = static_cast<uint8*>(NewBegin);
+		auto&& RebaseIfInRange = [BeginAddress, NumBytes, NewBeginBytes](auto*& TargetAddress)
+		{
+			const UPTRINT Offset = reinterpret_cast<UPTRINT>(TargetAddress) - BeginAddress;
+			if (Offset < NumBytes)
+			{
+				TargetAddress = NewBeginBytes + Offset;
+			}
+		};
+
+		// Level-0 nodes are Frame markers pushed before any transaction opened, so _Level > 0 stops there.
+		int32 RemainingAddsForMap = OldNum;
+		for (CStmList* Node = StmList; Node && Node->_Level > 0; Node = Node->_Previous)
+		{
+			switch (Node->_Kind)
+			{
+			case EKind::PropertyWrite:
+			{
+				// Before an overwrite whose destination contains `Map`, `Map` had a different allocation.
+				const UPTRINT DestinationAddress = reinterpret_cast<UPTRINT>(Node->_PropertyWrite._Address);
+				if (MapAddress - DestinationAddress < static_cast<UPTRINT>(Node->_PropertyWrite._Property->GetSize()))
+				{
+					return;
+				}
+				RebaseIfInRange(Node->_PropertyWrite._Address);
+				break;
+			}
+			case EKind::StringCharWrite:
+				RebaseIfInRange(Node->_StringCharWrite._String);
+				break;
+			case EKind::MapPropertyAdd:
+				// `USolarisMapLibrary::execRemove` replaces `Map`'s pair storage via `PropertyWrite` (which stops
+				// this scan above), so within the current allocation only `MapPropertyAdd` adds entries; once
+				// `OldNum` distinct `MapPropertyAdd` nodes for `Map` have been passed, `Map` was empty before the
+				// oldest of them and had no buffer in older StmList nodes.
+				if (Node->_MapPropertyAdd._Map == Map)
+				{
+					if (--RemainingAddsForMap == 0)
+					{
+						return;
+					}
+					break;
+				}
+				RebaseIfInRange(Node->_MapPropertyAdd._Map);
+				break;
+			case EKind::PersistentVarUpdated:
+				RebaseIfInRange(Node->_PersistentVarUpdated._Map);
+				break;
+			case EKind::CommitCallback:
+			case EKind::RollbackCallback:
+			case EKind::Frame:
+				break;
+			default:
+				VERSE_UNREACHABLE();
+			}
 		}
 	}
 
@@ -513,6 +769,8 @@ namespace Verse::Stm
 		{
 		case EKind::PropertyWrite:
 			return List._PropertyWrite._bLocal;
+		case EKind::StringCharWrite:
+			return List._StringCharWrite._bLocal;
 		case EKind::MapPropertyAdd:
 			return List._MapPropertyAdd._bLocal;
 		case EKind::CommitCallback:
@@ -675,14 +933,15 @@ CStmList::~CStmList()
 		::DestructItem(&_Callback);
 		break;
 	case EKind::PropertyWrite:
-		_PropertyWrite._Property->DestroyAndFreeValue(_PropertyWrite._Copy);
+		_PropertyWrite._SavedValue.Destroy(_PropertyWrite._Property);
 		break;
 	case EKind::MapPropertyAdd:
-		_MapPropertyAdd._MapProperty->KeyProp->DestroyAndFreeValue(_MapPropertyAdd._Key);
+		_MapPropertyAdd._Key.Destroy(_MapPropertyAdd._MapProperty->KeyProp);
 		break;
 	case EKind::PersistentVarUpdated:
 		::DestructItem(&_PersistentVarUpdated);
 		break;
+	case EKind::StringCharWrite:
 	case EKind::Frame:
 		break;
 	}
@@ -691,6 +950,11 @@ CStmList::~CStmList()
 CStmList* CStmList::AddPropertyWrite(int Level, FProperty* Property, void* Address, bool bLocal, CStmList* Previous)
 {
 	return new CStmList(Level, Property, Address, bLocal, Previous);
+}
+
+CStmList* CStmList::AddStringCharWrite(int Level, void* String, int32 Index, uint8 OldChar, bool bLocal, CStmList* Previous)
+{
+	return new CStmList(Level, String, Index, OldChar, bLocal, Previous);
 }
 
 CStmList* CStmList::AddMapPropertyAdd(
@@ -777,29 +1041,28 @@ DEFINE_FUNCTION(UVerseStmLibrary::execStmRollback)
 
 	TGuardValue<bool> ReentrantGuard{bStmRollingBack, true};
 	
+	const int32 RollbackLevel = StmLevel;
 	const verse::FContentScope* ContentScope =
 		verse::FContentScopeGuard::IsActive() ? &verse::FContentScopeGuard::GetActiveScope().Get() : nullptr;
-	bool bScopeWasTerminated = false;
-	
-	while (StmList && StmList->_Level == StmLevel && StmList->_Kind != EKind::Frame)
-	{
-		CStmList* Previous = StmList->_Previous;
 
-		if (!bScopeWasTerminated)
-		{		
-			StmList->Rollback();
-			bScopeWasTerminated = ContentScope && !ContentScope->ShouldExecuteCodeWithThisScope();
-		}
-		
-		delete StmList;
-		StmList = Previous;
+	while (StmList && StmList->_Level == RollbackLevel && StmList->_Kind != EKind::Frame)
+	{
+		CStmList* Node = StmList;
+		StmList = Node->_Previous;
+		Node->Rollback();
+		delete Node;
 	}
-	
-	if (!bScopeWasTerminated)
+
+	if (ContentScope && !ContentScope->ShouldExecuteCodeWithThisScope())
+	{
+		Stack.bAbortingExecution = true;
+		::Verse::Stm::StmRollbackAll();
+	}
+	if (StmLevel == RollbackLevel)
 	{
 		--StmLevel;
 		ULANG_ASSERTF(StmLevel >= 0, "StmRollback: Stm level < 0 after rollback");
-		ULANG_ASSERTF((StmList ? StmList->_Level <= StmLevel:true), "StmRollback: Inconsistent Stm state after rollback");
+		ULANG_ASSERTF((StmList ? StmList->_Level <= StmLevel : true), "StmRollback: Inconsistent Stm state after rollback");
 	}
 	
 	P_NATIVE_END;
@@ -838,11 +1101,19 @@ DEFINE_FUNCTION(UVerseStmLibrary::execStmCommit)
 	ULANG_ASSERTF(StmLevel >= 1, "StmCommit: Stm level < 1 before commit");
 	ULANG_ASSERTF((StmList ? StmLevel > 0 : true), "StmCommit: StmList non-empty but no transaction");
 
+	const int32 CommitLevel = StmLevel;
 	const verse::FContentScope* ContentScope =
 		verse::FContentScopeGuard::IsActive() ? &verse::FContentScopeGuard::GetActiveScope().Get() : nullptr;
+	if (ContentScope && !ContentScope->ShouldExecuteCodeWithThisScope())
+	{
+		Stack.bAbortingExecution = true;
+		::Verse::Stm::StmRollbackAll();
+		return;
+	}
+
 	bool bScopeWasTerminated = false;
-	
-	if (StmLevel == 1)
+
+	if (CommitLevel == 1)
 	{
 		// Drop all rollbacks and collect the commits
 		// Need outer while since DoWork can add new entries to the list
@@ -858,6 +1129,7 @@ DEFINE_FUNCTION(UVerseStmLibrary::execStmCommit)
 				{
 				case EKind::RollbackCallback:
 				case EKind::PropertyWrite:
+				case EKind::StringCharWrite:
 				case EKind::MapPropertyAdd:
 					delete StmList;
 					break;
@@ -927,7 +1199,12 @@ DEFINE_FUNCTION(UVerseStmLibrary::execStmCommit)
 		}
 	}
 
-	if (!bScopeWasTerminated)
+	if (bScopeWasTerminated)
+	{
+		Stack.bAbortingExecution = true;
+		::Verse::Stm::StmRollbackAll();
+	}
+	if (StmLevel == CommitLevel)
 	{
 		--StmLevel;
 		ULANG_ASSERTF(StmLevel >= 0, "StmCommit: Stm level < 0 after commit");
@@ -1038,6 +1315,174 @@ bool FVerseStmNodeCapacityTest::RunTest(const FString& Parameters)
 		delete Node;
 	}
 	TestEqual(TEXT("Repeated reuse keeps the same bound"), StmNodePool.Num(), FStmNodePool::MaxFreeNodes);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseStmRebaseAndSavedValueTest, "Verse.STM.RebaseAndSavedValue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FVerseStmRebaseAndSavedValueTest::RunTest(const FString& Parameters)
+{
+	StmNodePool.Empty();
+	Verse::Stm::StmClear();
+	ON_SCOPE_EXIT
+	{
+		Verse::Stm::StmClear();
+		StmNodePool.Empty();
+	};
+	if (!TestTrue(TEXT("No AutoRTFM transaction is running"), AutoRTFM::IsIdle()))
+	{
+		return false;
+	}
+
+	// Build a standalone FMapProperty ([int64]FNativeString) to verify inline/heap FStmSavedValue,
+	// cross-frame StmRebase, and FScriptMapHelper's contiguous-shift + non-shrinking LIFO RemovePair invariants.
+	FMapProperty MapProp(FFieldVariant(), FName(TEXT("TestMap")));
+	FInt64Property* KeyProp = new FInt64Property(&MapProp, FName(TEXT("Key")));
+	FVerseStringProperty* ValueProp = new FVerseStringProperty(&MapProp, FName(TEXT("Value")));
+	ValueProp->Inner = new FByteProperty(ValueProp, FName(TEXT("Char")));
+	MapProp.KeyProp = KeyProp;
+	MapProp.ValueProp = ValueProp;
+	{
+		FArchive DummyArchive;
+		MapProp.Link(DummyArchive);
+	}
+
+	FScriptMap RawMap;
+	FScriptMapHelper MapHelper(&MapProp, &RawMap);
+	ON_SCOPE_EXIT { MapHelper.EmptyValues(); };
+
+	const int64 InitialKey = 0;
+	*static_cast<Verse::FNativeString*>(MapHelper.FindOrAdd(&InitialKey)) = Verse::FNativeString("initial");
+
+	Verse::Stm::StmEnterFrame();
+	++StmLevel;
+
+	const int32 InitialIndex = MapHelper.FindMapPairIndexFromHash(&InitialKey);
+	uint8* InitialValuePtr = MapHelper.GetValuePtr(InitialIndex);
+	const uint8 OldChar = static_cast<uint8>(AsConst(*reinterpret_cast<Verse::FNativeString*>(InitialValuePtr))[0]);
+	Verse::Stm::StringCharWrite(InitialValuePtr, 0, OldChar, false);
+	(*reinterpret_cast<Verse::FNativeString*>(InitialValuePtr))[0] = UTF8CHAR('I');
+	Verse::Stm::StmSave(ValueProp, InitialValuePtr, false);
+	*reinterpret_cast<Verse::FNativeString*>(InitialValuePtr) = Verse::FNativeString("mutated");
+
+	// Simulate a helper frame growing the map across reallocations. If the active allocator expanded
+	// RawMap's buffer in place across all 64 inserts, relocate RawMap into a second live map built while
+	// RawMap's storage is still allocated so NewBase != OldBase is guaranteed under every allocator.
+	Verse::Stm::StmEnterFrame();
+	const size_t Stride = static_cast<size_t>(MapProp.MapLayout.SetLayout.Size);
+	bool bSawReallocation = false;
+	for (int64 InsertKey = 1; InsertKey <= 64; ++InsertKey)
+	{
+		const int32 OldNum = MapHelper.Num();
+		const int32 FirstIndex = MapHelper.CreateIterator().GetInternalIndex();
+		const uint8* OldBase = MapHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+		const size_t OldBytes = static_cast<size_t>(MapHelper.GetMaxIndex()) * Stride;
+		const int32 OldPairIndex = MapHelper.FindMapPairIndexFromHash(&InitialKey);
+		const UPTRINT OldRelativeOffset = reinterpret_cast<UPTRINT>(MapHelper.GetValuePtr(OldPairIndex)) - reinterpret_cast<UPTRINT>(OldBase);
+
+		*static_cast<Verse::FNativeString*>(MapHelper.FindOrAdd(&InsertKey)) = Verse::FNativeString("added");
+		uint8* NewBase = MapHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+		if (NewBase != OldBase)
+		{
+			bSawReallocation = true;
+			const int32 NewPairIndex = MapHelper.FindMapPairIndexFromHash(&InitialKey);
+			TestEqual(TEXT("Existing pair keeps the same offset from base across reallocation"),
+				reinterpret_cast<UPTRINT>(MapHelper.GetValuePtr(NewPairIndex)) - reinterpret_cast<UPTRINT>(NewBase),
+				OldRelativeOffset);
+			Verse::Stm::StmRebase(&RawMap, OldBase, OldBytes, NewBase, OldNum);
+		}
+		Verse::Stm::MapPropertyAdd(&MapProp, &RawMap, const_cast<int64*>(&InsertKey), false);
+	}
+	if (!bSawReallocation)
+	{
+		const int32 FirstIndex = MapHelper.CreateIterator().GetInternalIndex();
+		const uint8* OldBase = MapHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+		const size_t OldBytes = static_cast<size_t>(MapHelper.GetMaxIndex()) * Stride;
+
+		FScriptMap RelocatedMap;
+		FScriptMapHelper RelocatedHelper(&MapProp, &RelocatedMap);
+		MapProp.CopyCompleteValue(&RelocatedMap, &RawMap);
+		uint8* NewBase = RelocatedHelper.GetPairPtr(FirstIndex) - static_cast<size_t>(FirstIndex) * Stride;
+		TestTrue(TEXT("Copy allocated while original storage is live has a distinct address"), NewBase != OldBase);
+
+		MapHelper.MoveAssign(&RelocatedMap);
+		Verse::Stm::StmRebase(&RawMap, OldBase, OldBytes, NewBase, MapHelper.Num());
+		bSawReallocation = (NewBase != OldBase);
+	}
+	Verse::Stm::StmLeaveFrame();
+
+	TestTrue(TEXT("Map rebase exercised across a distinct buffer address"), bSawReallocation);
+
+	const uint8* PairZeroBeforeRollback = MapHelper.GetPairPtr(MapHelper.FindMapPairIndexFromHash(&InitialKey));
+	Verse::Stm::StmRollbackAll();
+
+	TestEqual(TEXT("Rollback removed all 64 inserted pairs"), MapHelper.Num(), 1);
+	const int32 RestoredIndex = MapHelper.FindMapPairIndexFromHash(&InitialKey);
+	TestTrue(TEXT("LIFO RemovePair did not relocate or reallocate the initial pair"),
+		MapHelper.GetPairPtr(RestoredIndex) == PairZeroBeforeRollback);
+	TestTrue(TEXT("Rebased PropertyWrite restored the initial string value"),
+		*reinterpret_cast<const Verse::FNativeString*>(MapHelper.GetValuePtr(RestoredIndex)) == Verse::FNativeString("initial"));
+
+	// Verify that an OnRollback callback that triggers a nested StmRollbackAll (mirroring a runtime error
+	// unwinding through OnUnwindRuntimeError) does not re-enter on the popped node or skip older data undos.
+	int64 OuterScalar = 10;
+	int64 InnerScalar = 20;
+	FInt64Property ScalarProp(FFieldVariant(), FName(TEXT("Scalar")));
+	{
+		FArchive DummyArchive;
+		ScalarProp.Link(DummyArchive);
+	}
+	++StmLevel;
+	Verse::Stm::StmSave(&ScalarProp, &OuterScalar, false);
+	OuterScalar = 11;
+	++StmLevel;
+	Verse::Stm::StmSave(&ScalarProp, &InnerScalar, false);
+	InnerScalar = 22;
+	int32 CallbackRuns = 0;
+	Verse::Stm::OnRollback([&CallbackRuns]()
+	{
+		++CallbackRuns;
+		Verse::Stm::StmRollbackAll();
+	});
+	FFrame DummyStack(nullptr, UVerseStmLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UVerseStmLibrary, StmRollback)), nullptr, nullptr, nullptr);
+	uint8 DummyCode = EX_EndFunctionParms;
+	DummyStack.Code = &DummyCode;
+	UVerseStmLibrary::execStmRollback(UVerseStmLibrary::StaticClass()->GetDefaultObject(), DummyStack, nullptr);
+	TestEqual(TEXT("Rollback callback ran once without re-entering on itself"), CallbackRuns, 1);
+	TestEqual(TEXT("Inner data write was undone before or during nested StmRollbackAll"), InnerScalar, int64(20));
+	TestEqual(TEXT("Outer data write was undone by nested StmRollbackAll"), OuterScalar, int64(10));
+	TestTrue(TEXT("StmList and StmLevel are empty after nested StmRollbackAll"), Verse::Stm::IsStmEmpty());
+
+	// Verify that StmRollbackAll still executes every OnRollback cleanup callback when the active
+	// FContentScope is already terminated, and that level-1 execStmCommit rolls back writes and aborts
+	// the frame instead of discarding undo nodes when the active FContentScope is already terminated.
+	TSharedRef<verse::FContentScope> Scope = verse::MakeContentScope(GetTransientPackage());
+	verse::FContentScopeGuard ScopeGuard(Scope);
+	Scope->Terminate();
+
+	++StmLevel;
+	int32 TerminatedCallbackRuns = 0;
+	Verse::Stm::OnRollback([&TerminatedCallbackRuns]() { ++TerminatedCallbackRuns; });
+	Verse::Stm::OnRollback([&TerminatedCallbackRuns]() { ++TerminatedCallbackRuns; });
+	Verse::Stm::StmRollbackAll();
+	TestEqual(TEXT("All OnRollback callbacks run even when ContentScope is already terminated"), TerminatedCallbackRuns, 2);
+
+	int64 TerminatedCommitScalar = 42;
+	int32 TerminatedCommitCallbackRuns = 0;
+	int32 TerminatedCommitRollbackRuns = 0;
+	++StmLevel;
+	Verse::Stm::StmSave(&ScalarProp, &TerminatedCommitScalar, false);
+	TerminatedCommitScalar = 99;
+	Verse::Stm::OnCommit([&TerminatedCommitCallbackRuns]() { ++TerminatedCommitCallbackRuns; });
+	Verse::Stm::OnRollback([&TerminatedCommitRollbackRuns]() { ++TerminatedCommitRollbackRuns; });
+	FFrame CommitStack(nullptr, UVerseStmLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UVerseStmLibrary, StmCommit)), nullptr, nullptr, nullptr);
+	uint8 CommitDummyCode = EX_EndFunctionParms;
+	CommitStack.Code = &CommitDummyCode;
+	UVerseStmLibrary::execStmCommit(UVerseStmLibrary::StaticClass()->GetDefaultObject(), CommitStack, nullptr);
+	TestTrue(TEXT("Terminated-scope execStmCommit marks frame aborting"), CommitStack.bAbortingExecution);
+	TestEqual(TEXT("Terminated-scope execStmCommit rolls back level-1 data writes"), TerminatedCommitScalar, int64(42));
+	TestEqual(TEXT("Terminated-scope execStmCommit skips OnCommit callbacks"), TerminatedCommitCallbackRuns, 0);
+	TestEqual(TEXT("Terminated-scope execStmCommit runs OnRollback callbacks"), TerminatedCommitRollbackRuns, 1);
+	TestTrue(TEXT("StmList and StmLevel are empty after terminated-scope execStmCommit"), Verse::Stm::IsStmEmpty());
 	return true;
 }
 
