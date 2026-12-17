@@ -101,6 +101,7 @@ void FLoreSourceControlClientInfo::Tick()
 
 					TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdateStatus>();
 					Operation->SetForceUpdate(true);
+					Operation->SetCheckingAllFiles(true);
 
 					TArray<FString> Filenames = LoreSourceControlUtils::GetSourceControlLocations();
 
