@@ -515,6 +515,7 @@ public:
 	}
 
 	// Sets the node's input default value (used if no connection to the given node input is present)
+	// The MetaSound editor can't edit an array value set here on a class node; prefer a connected graph variable or graph input.
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
 	UE_API void SetNodeInputDefault(const FMetaSoundBuilderNodeInputHandle& NodeInputHandle, const FMetasoundFrontendLiteral& Literal, EMetaSoundBuilderResult& OutResult);
 

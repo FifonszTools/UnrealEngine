@@ -4774,6 +4774,19 @@ void UMetaSoundEditorSubsystem::SetNodeInputDefault(UObject* MetaSound, FName Pa
 			*Value, *Resolved->Ref, *Input->Name.ToString(), *Input->TypeName.ToString(), *ParseError));
 		return;
 	}
+	// The MetaSound editor can't edit an array value stored on a class node's input.
+	FMetasoundFrontendLiteral TypeDefault;
+	TypeDefault.SetFromLiteral(Metasound::Frontend::IDataTypeRegistry::Get().CreateDefaultLiteral(Input->TypeName));
+	if (TypeDefault.IsArray() && !Value.IsEmpty() && Resolved->MemberName.IsNone())
+	{
+		const EMetasoundFrontendVertexAccessType AccessType = DocBuilder.GetNodeInputAccessType(Resolved->NodeID, Input->VertexID, &Page.PageID);
+		const TCHAR* Alternative = AccessType == EMetasoundFrontendVertexAccessType::Value
+			? TEXT("Connect a constructor graph input and set its default instead")
+			: TEXT("Connect a graph variable's Get node and set the variable's default instead, or a graph input if gameplay should set the array");
+		RaiseError(FunctionName, FString::Printf(TEXT("'%s' input '%s' takes an array value, which the MetaSound editor can't edit when stored on a node. %s. RemoveNodeInputDefault removes a stored value"),
+			*Resolved->Ref, *Input->Name.ToString(), Alternative));
+		return;
+	}
 	if (Literal.GetType() == EMetasoundFrontendLiteralType::None)
 	{
 		// The parser reads empty text as no value, which a String pin stores as the empty string.

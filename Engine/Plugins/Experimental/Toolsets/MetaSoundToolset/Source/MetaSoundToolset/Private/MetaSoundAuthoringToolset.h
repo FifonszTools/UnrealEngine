@@ -217,7 +217,11 @@ public:
 	 * go bare -- "true", "440", "0.5", an object path -- and arrays as JSON. An empty value clears
 	 * the default rather than setting one.
 	 *
-	 * Array values on a node pin do not render in the MetaSound editor.
+	 * An array value (an array type, or a type such as WaveTable) on a class node pin fails the call,
+	 * since the MetaSound editor can't edit it.
+	 * Connect a constructor graph input (AddGraphInputs) to a constructor pin, and a graph variable's
+	 * Get node (AddGraphVariables, AddVariableNodes) or a graph input to any other pin, with the array
+	 * as its Default. An empty value still clears a stored array, so the class default applies.
 	 *
 	 * A graph-input default is page-scoped. Each entry's Page names where it lands, empty meaning the
 	 * targeted page. Unlike the mutators a named page here writes there rather than failing -- the

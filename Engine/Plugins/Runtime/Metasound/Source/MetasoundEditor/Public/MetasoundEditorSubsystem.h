@@ -901,6 +901,10 @@ public:
 	 * input is missing, or Value can't be read as the input's data type. Also raises on a data type that takes no
 	 * value, such as Audio. Raises on an enum value the enum doesn't define.
 	 *
+	 * Raises on an input that takes an array value (an array type, or a type such as WaveTable) on a node that isn't a
+	 * graph member, since the MetaSound editor can't edit that value.
+	 * Connect a graph variable's Get node or a graph input, or a constructor graph input for a constructor pin, and set its default.
+	 *
 	 * @param PinName Must name an input, even on a node with one. Raises if empty, listing the node's inputs.
 	 * @param Value As FMetaSoundNodeInstancePin::Value reads back. Empty stores an empty string on a String input and raises on others.
 	 *              An enum takes an entry name from GetDataTypeInfo or its integer value.

@@ -15,6 +15,7 @@
 #include "MetasoundEditorGraphMemberDefaults.h"
 #include "MetasoundEditorGraphNode.h"
 #include "MetasoundFrontendController.h"
+#include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundPinAudioInspector.h"
 #include "NodeTemplates/MetasoundFrontendNodeTemplateReroute.h"
 #include "SGraphPin.h"
@@ -186,6 +187,14 @@ namespace Metasound
 			{
 				AccessType = EMetasoundFrontendVertexAccessType::Unset;
 
+				bTakesArrayValue = false;
+				if (const FMetasoundFrontendVertex* Vertex = GetFrontendVertex())
+				{
+					FMetasoundFrontendLiteral TypeDefault;
+					TypeDefault.SetFromLiteral(Frontend::IDataTypeRegistry::Get().CreateDefaultLiteral(Vertex->TypeName));
+					bTakesArrayValue = TypeDefault.IsArray();
+				}
+
 				if (const UEdGraphPin* Pin = ParentPinType::GetPinObj())
 				{
 					if (const UMetasoundEditorGraphNode* Node = Cast<UMetasoundEditorGraphNode>(Pin->GetOwningNode()))
@@ -224,6 +233,9 @@ namespace Metasound
 			}
 
 			EMetasoundFrontendVertexAccessType AccessType = EMetasoundFrontendVertexAccessType::Unset;
+
+			// True if the pin's data type takes an array value (an array type, or a type such as WaveTable).
+			bool bTakesArrayValue = false;
 
 		public:
 			SLATE_BEGIN_ARGS(TMetasoundGraphPin<ParentPinType>)
@@ -297,6 +309,38 @@ namespace Metasound
 				}
 
 				return nullptr;
+			}
+
+			// True if this class node stores an array-form value (an array, or a type such as WaveTable) for the pin's input.
+			bool HasNodeInputArrayValue() const
+			{
+				UEdGraphPin* Pin = ParentPinType::GetPinObj();
+				if (!Pin || Pin->IsPendingKill() || Pin->Direction != EGPD_Input)
+				{
+					return false;
+				}
+
+				if (!Cast<UMetasoundEditorGraphExternalNode>(Pin->GetOwningNodeUnchecked()))
+				{
+					return false;
+				}
+
+				UMetaSoundBuilderBase* Builder = GetBuilder();
+				if (!Builder || !Builder->GetBuilder().IsValid())
+				{
+					return false;
+				}
+
+				const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
+				const FMetasoundFrontendNode* FrontendNode = nullptr;
+				const FMetasoundFrontendVertex* Vertex = FGraphBuilder::GetPinVertex(DocBuilder, Pin, &FrontendNode);
+				if (!Vertex || !FrontendNode)
+				{
+					return false;
+				}
+
+				const FMetasoundFrontendVertexLiteral* Literal = DocBuilder.FindNodeInputDefault(FrontendNode->GetID(), Vertex->Name);
+				return Literal && Literal->Value.IsArray();
 			}
 
 			const FMetasoundFrontendNode& GetFrontendNodeChecked() const
@@ -448,11 +492,11 @@ namespace Metasound
 					return SNullWidget::NullWidget;
 				}
 
-				// For now, arrays do not support literals.
-				// TODO: Support array literals by displaying
-				// default literals (non-array too) in inspector window.
+				// For now, array literals can't be edited on the pin; class nodes only get the reset button.
+				// TODO: Support array literals by displaying default literals in inspector window.
 				const FMetasoundFrontendVertex* FrontendVertex = GetFrontendVertex();
-				if (!FrontendVertex || ParentPinType::IsArray())
+				const bool bIsArrayOnMemberNode = ParentPinType::IsArray() && !Cast<UMetasoundEditorGraphExternalNode>(GetOwningMetaSoundNode());
+				if (!FrontendVertex || bIsArrayOnMemberNode)
 				{
 					return DefaultWidget;
 				}
@@ -475,22 +519,36 @@ namespace Metasound
 			{
 				const bool bIsConnected = ParentPinType::IsConnected();
 
+				// An array-form value stored on the node draws filled, like a connection.
+				const bool bIsArray = ParentPinType::IsArray();
+				const bool bHasStoredArrayValue = bTakesArrayValue && !bIsConnected && HasNodeInputArrayValue();
+				const bool bIsFilled = bIsConnected || bHasStoredArrayValue;
+
 				// Is constructor pin 
 				if (AccessType == EMetasoundFrontendVertexAccessType::Value)
 				{
 					if (const ISlateStyle* MetasoundStyle = FSlateStyleRegistry::FindSlateStyle("MetaSoundStyle"))
 					{
-						if (ParentPinType::IsArray())
+						if (bIsArray)
 						{
-							return bIsConnected ? MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPinArray")) :
+							return bIsFilled ? MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPinArray")) :
 								MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPinArrayDisconnected"));
 						}
 						else
 						{
-							return bIsConnected ? MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPin")) :
+							return bIsFilled ? MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPin")) :
 								MetasoundStyle->GetBrush(TEXT("MetasoundEditor.Graph.ConstructorPinDisconnected"));
 						}
 					}
+				}
+
+				if (bHasStoredArrayValue)
+				{
+					if (ParentPinType::Custom_Brush_Connected && ParentPinType::Custom_Brush_Disconnected)
+					{
+						return ParentPinType::Custom_Brush_Connected;
+					}
+					return bIsArray ? ParentPinType::CachedImg_ArrayPin_Connected : ParentPinType::CachedImg_Pin_Connected;
 				}
 				return SGraphPin::GetPinIcon();
 			}

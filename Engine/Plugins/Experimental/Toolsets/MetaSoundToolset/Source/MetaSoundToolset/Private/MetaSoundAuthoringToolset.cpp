@@ -1523,6 +1523,31 @@ UE::MetaSoundToolset::FMetaSoundToolsetBatchReport UMetaSoundAuthoringToolset::S
 				Errors.Add(FString::Printf(TEXT("%s: %s"), *Label, *Error));
 				continue;
 			}
+
+			// The MetaSound editor can't edit an array value stored on a class node's input.
+			FMetasoundFrontendLiteral TypeDefault;
+			TypeDefault.SetFromLiteral(Metasound::Frontend::IDataTypeRegistry::Get().CreateDefaultLiteral(DataType));
+			if (TypeDefault.IsArray() && !Entry.Value.IsEmpty())
+			{
+				const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
+				EMetasoundFrontendClassType ClassType = EMetasoundFrontendClassType::Invalid;
+				if (const FMetasoundFrontendNode* Node = DocBuilder.FindNode(NodeId))
+				{
+					if (const FMetasoundFrontendClass* NodeClass = DocBuilder.FindDependency(Node->ClassID))
+					{
+						ClassType = NodeClass->Metadata.GetType();
+					}
+				}
+				if (ClassType == EMetasoundFrontendClassType::External || ClassType == EMetasoundFrontendClassType::Template)
+				{
+					const EMetasoundFrontendVertexAccessType AccessType = DocBuilder.GetNodeInputAccessType(NodeId, Item.PinHandle.VertexID);
+					const TCHAR* Alternative = AccessType == EMetasoundFrontendVertexAccessType::Value
+						? TEXT("add a constructor graph input with that Default (AddGraphInputs, bIsConstructor) and Connect it instead")
+						: TEXT("declare a graph variable with that Default (AddGraphVariables), add its Get node (AddVariableNodes) and Connect it instead, or a graph input if gameplay should set the array");
+					Errors.Add(FString::Printf(TEXT("%s: the MetaSound editor can't edit an array value on a class node pin; %s. An empty value clears a stored one."), *Label, Alternative));
+					continue;
+				}
+			}
 			Item.bIsNodePin = true;
 		}
 		else
@@ -1570,7 +1595,20 @@ UE::MetaSoundToolset::FMetaSoundToolsetBatchReport UMetaSoundAuthoringToolset::S
 		if (Item.bIsNodePin)
 		{
 			// Node-pin defaults are not page-scoped; the engine has no per-page form.
-			Builder->SetNodeInputDefault(Item.PinHandle, Item.Literal, Result);
+			if (Item.Literal.GetType() == EMetasoundFrontendLiteralType::None)
+			{
+				// An empty value removes the stored value, so the class default applies.
+				Result = EMetaSoundBuilderResult::Succeeded;
+				const FMetasoundFrontendVertexLiteral* Stored = Builder->GetConstBuilder().FindNodeInputDefault(Item.PinHandle.NodeID, Item.PinHandle.VertexID);
+				if (Stored)
+				{
+					Builder->RemoveNodeInputDefault(Item.PinHandle, Result);
+				}
+			}
+			else
+			{
+				Builder->SetNodeInputDefault(Item.PinHandle, Item.Literal, Result);
+			}
 		}
 		else
 		{

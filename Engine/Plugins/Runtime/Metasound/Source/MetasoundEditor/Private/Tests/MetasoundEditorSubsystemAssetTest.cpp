@@ -3966,6 +3966,63 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				[this, &TriggerNode, TriggerPin]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TriggerNode, TriggerPin, TEXT("true")); });
 		});
 
+		It(TEXT("SetNodeInputDefault raises on a class node's array input, and RemoveNodeInputDefault clears a stored array"), [this]()
+		{
+			const FMetasoundFrontendClassName ArrayNumClass { TEXT("Array"), TEXT("Num"), TEXT("Float:Array") };
+			FMetaSoundNodeInstance ArrayNum;
+			ExpectNoRaise([this, &ArrayNum, &ArrayNumClass]() { ArrayNum = UMetaSoundEditorSubsystem::AddNode(MetaSound.Get(), DefaultPage, ArrayNumClass); });
+			const FMetaSoundNodeInstancePins Pins = GetNodePins(ArrayNum.Ref);
+			const FMetaSoundNodeInstancePin* ArrayPin = Pins.Inputs.FindByPredicate([](const FMetaSoundNodeInstancePin& Pin) { return Pin.DataType == "Float:Array"; });
+			if (!TestNotNull(TEXT("Found the array input"), ArrayPin))
+			{
+				return;
+			}
+			const FName ArrayPinName = ArrayPin->Name;
+
+			ExpectRaise(FString::Printf(TEXT("'%s' input '%s' takes an array value"), *ArrayNum.Ref, *ArrayPinName.ToString()),
+				[this, &ArrayNum, ArrayPinName]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, ArrayNum.Ref, ArrayPinName, TEXT("[0.5]")); });
+			const FMetaSoundNodeInstancePins RefusedPins = GetNodePins(ArrayNum.Ref);
+			const FMetaSoundNodeInstancePin* RefusedPin = FindPin(RefusedPins.Inputs, ArrayPinName);
+			TestTrue(TEXT("Refused array not stored"), RefusedPin && !RefusedPin->bHasValue);
+
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			const FMetaSoundBuilderNodeInputHandle InputHandle = AssetBuilder().FindNodeInputByName(FMetaSoundNodeHandle(ArrayNum.NodeID), ArrayPinName, Result);
+			FMetasoundFrontendLiteral ArrayLiteral;
+			ArrayLiteral.Set(TArray<float>{ 0.5f });
+			AssetBuilder().SetNodeInputDefault(InputHandle, ArrayLiteral, Result);
+			TestEqual(TEXT("Stored an array through the builder"), Result, EMetaSoundBuilderResult::Succeeded);
+
+			ExpectNoRaise([this, &ArrayNum, ArrayPinName]() { UMetaSoundEditorSubsystem::RemoveNodeInputDefault(MetaSound.Get(), DefaultPage, ArrayNum.Ref, ArrayPinName); });
+			const FMetaSoundNodeInstancePins ClearedPins = GetNodePins(ArrayNum.Ref);
+			const FMetaSoundNodeInstancePin* ClearedPin = FindPin(ClearedPins.Inputs, ArrayPinName);
+			TestTrue(TEXT("Array value cleared"), ClearedPin && !ClearedPin->bHasValue);
+		});
+
+		It(TEXT("SetNodeInputDefault raises on a class node's WaveTable input, whose value is an array"), [this]()
+		{
+			const FMetasoundFrontendClassName WaveTableOscillatorClass { TEXT("UE"), TEXT("WaveTableOscillator"), FName() };
+			FMetaSoundNodeInstance Oscillator;
+			ExpectNoRaise([this, &Oscillator, &WaveTableOscillatorClass]() { Oscillator = UMetaSoundEditorSubsystem::AddNode(MetaSound.Get(), DefaultPage, WaveTableOscillatorClass); });
+
+			ExpectRaise(FString::Printf(TEXT("'%s' input 'WaveTable' takes an array value"), *Oscillator.Ref),
+				[this, &Oscillator]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Oscillator.Ref, "WaveTable", TEXT("[0, 1, 0, -1]")); });
+			const FMetaSoundNodeInstancePins Pins = GetNodePins(Oscillator.Ref);
+			const FMetaSoundNodeInstancePin* WaveTablePin = FindPin(Pins.Inputs, "WaveTable");
+			TestTrue(TEXT("Refused WaveTable not stored"), WaveTablePin && !WaveTablePin->bHasValue);
+		});
+
+		It(TEXT("SetNodeInputDefault stores an array on a graph output"), [this]()
+		{
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			AssetBuilder().AddGraphOutputNode("Levels", "Float:Array", FMetasoundFrontendLiteral(), Result);
+			TestEqual(TEXT("Added the array output"), Result, EMetaSoundBuilderResult::Succeeded);
+
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Levels"), "Levels", TEXT("[0.5]")); });
+			const FMetaSoundNodeInstancePins Pins = GetNodePins(TEXT("Levels"));
+			const FMetaSoundNodeInstancePin* Levels = Pins.Inputs.IsEmpty() ? nullptr : &Pins.Inputs[0];
+			TestTrue(TEXT("Array stored on the output"), Levels && Levels->bHasValue);
+		});
+
 		It(TEXT("SetNodeInputDefault raises on an enum value the enum doesn't define"), [this]()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();

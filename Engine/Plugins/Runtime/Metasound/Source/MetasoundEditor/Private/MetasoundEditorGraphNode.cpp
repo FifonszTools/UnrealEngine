@@ -4,6 +4,7 @@
 #include "MetasoundEditorGraphNode.h"
 
 #include "Algo/AnyOf.h"
+#include "Algo/Transform.h"
 #include "AssetDefinitionRegistry.h"
 #include "AssetToolsModule.h"
 #include "Containers/StringView.h"
@@ -75,6 +76,108 @@ namespace Metasound::Editor
 			TEXT("If enabled, shows debug data such as node IDs, vertex IDs, vertex names, and class names when hovering over node titles and pins in the MetaSound asset editor.\n")
 			TEXT("0: Disabled (default), !0: Enabled"),
 			ECVF_Default);
+
+		// Pin tooltips list at most this many array elements.
+		constexpr int32 MaxHoverTextArrayElements = 16;
+
+		FString GetArrayLiteralHoverString(const FMetasoundFrontendLiteral& InLiteral)
+		{
+			TArray<FString> Elements;
+			switch (InLiteral.GetType())
+			{
+				case EMetasoundFrontendLiteralType::BooleanArray:
+				{
+					TArray<bool> Values;
+					InLiteral.TryGet(Values);
+					Algo::Transform(Values, Elements, [](bool bValue) { return LexToString(bValue); });
+				}
+				break;
+
+				case EMetasoundFrontendLiteralType::IntegerArray:
+				{
+					TArray<int32> Values;
+					InLiteral.TryGet(Values);
+					Algo::Transform(Values, Elements, [](int32 Value) { return LexToString(Value); });
+				}
+				break;
+
+				case EMetasoundFrontendLiteralType::FloatArray:
+				{
+					TArray<float> Values;
+					InLiteral.TryGet(Values);
+					Algo::Transform(Values, Elements, [](float Value) { return FString::Printf(TEXT("%g"), Value); });
+				}
+				break;
+
+				case EMetasoundFrontendLiteralType::StringArray:
+				{
+					InLiteral.TryGet(Elements);
+				}
+				break;
+
+				case EMetasoundFrontendLiteralType::UObjectArray:
+				{
+					TArray<UObject*> Values;
+					InLiteral.TryGet(Values);
+					Algo::Transform(Values, Elements, [](const UObject* Object) { return GetNameSafe(Object); });
+				}
+				break;
+
+				case EMetasoundFrontendLiteralType::NoneArray:
+				{
+					Elements.Init(LOCTEXT("PinArrayDefaultElement", "Default").ToString(), FMath::Min(InLiteral.GetArrayNum(), MaxHoverTextArrayElements));
+				}
+				break;
+
+				default:
+				break;
+			}
+
+			const int32 NumShown = FMath::Min(Elements.Num(), MaxHoverTextArrayElements);
+			FString ElementsString = FString::Join(TArrayView<const FString>(Elements.GetData(), NumShown), TEXT(", "));
+			const int32 NumHidden = InLiteral.GetArrayNum() - NumShown;
+			if (NumHidden > 0)
+			{
+				ElementsString += FText::Format(LOCTEXT("PinArrayMoreElementsFormat", ", ... ({0} more)"), FText::AsNumber(NumHidden)).ToString();
+			}
+			return FString::Printf(TEXT("[%s]"), *ElementsString);
+		}
+
+		// Hover text for an unconnected array input: the value the node stores, else a non-empty inherited default.
+		FString GetArrayInputDefaultHoverText(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InNodeID, const FMetasoundFrontendVertex& InVertex, bool bInIsAssetClass)
+		{
+			if (const FMetasoundFrontendVertexLiteral* NodeDefault = InBuilder.FindNodeInputDefault(InNodeID, InVertex.Name))
+			{
+				if (!NodeDefault->Value.IsArray())
+				{
+					return FString();
+				}
+				const FString ValueString = GetArrayLiteralHoverString(NodeDefault->Value);
+				return FText::Format(LOCTEXT("PinArrayNodeDefaultFormat", "Value: {0}"), FText::FromString(ValueString)).ToString();
+			}
+
+			const TArray<FMetasoundFrontendClassInputDefault>* ClassDefaults = InBuilder.FindNodeClassInputDefaults(InNodeID, InVertex.Name);
+			if (!ClassDefaults)
+			{
+				return FString();
+			}
+
+			// Same page the pin's own value resolves to.
+			TArray<FGuid> PageIDs;
+			Algo::Transform(*ClassDefaults, PageIDs, [](const FMetasoundFrontendClassInputDefault& InputDefault) { return InputDefault.PageID; });
+			const FGuid PageID = GetDefault<UMetasoundEditorSettings>()->ResolveAuditionPage(PageIDs, InBuilder.GetBuildPageID());
+			const FMetasoundFrontendClassInputDefault* ClassDefault = ClassDefaults->FindByPredicate([&PageID](const FMetasoundFrontendClassInputDefault& InputDefault) { return InputDefault.PageID == PageID; });
+			if (!ClassDefault || !ClassDefault->Literal.IsArray() || ClassDefault->Literal.GetArrayNum() == 0)
+			{
+				return FString();
+			}
+
+			const FString ValueString = GetArrayLiteralHoverString(ClassDefault->Literal);
+			const FText Format = bInIsAssetClass
+				? LOCTEXT("PinArrayReferencedGraphDefaultFormat", "Referenced graph default: {0}")
+				: LOCTEXT("PinArrayClassDefaultFormat", "Class default: {0}");
+			return FText::Format(Format, FText::FromString(ValueString)).ToString();
+		}
 
 		// The registration records the path the compiler saw: a build machine path, or Z:/UEVFS/<Root>/...
 		// when UBA compiles through its virtual file system. Try shorter and shorter tails of that path
@@ -644,6 +747,22 @@ void UMetasoundEditorGraphNode::GetPinHoverText(const UEdGraphPin& Pin, FString&
 		else
 		{
 			OutHoverText = FGraphBuilder::GetPinTooltip(Builder, &Pin).ToString();
+		}
+
+		const bool bIsUnconnectedClassNodeInput = Vertex && Pin.LinkedTo.IsEmpty() && IsA<UMetasoundEditorGraphExternalNode>();
+		if (bIsUnconnectedClassNodeInput)
+		{
+			const FMetasoundFrontendClass* NodeClass = GetNodeFrontendClass();
+			const bool bIsAssetClass = NodeClass && IMetaSoundAssetManager::GetChecked().IsAssetClass(NodeClass->Metadata);
+			const FString ArrayDefaultText = GraphNodePrivate::GetArrayInputDefaultHoverText(Builder, GetNodeID(), *Vertex, bIsAssetClass);
+			if (!ArrayDefaultText.IsEmpty())
+			{
+				if (!OutHoverText.IsEmpty())
+				{
+					OutHoverText += TEXT("\n");
+				}
+				OutHoverText += ArrayDefaultText;
+			}
 		}
 
 		if (ShowNodeDebugData() && Vertex)
