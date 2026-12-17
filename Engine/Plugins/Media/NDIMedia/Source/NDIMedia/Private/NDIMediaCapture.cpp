@@ -746,6 +746,19 @@ bool UNDIMediaCapture::StartNewCapture()
 
 				return true;
 			}
+
+			if (!CaptureInstance->NDILibHandle.IsValid() || !CaptureInstance->NDILibHandle->IsLoaded())
+			{
+				ReportCaptureError(EMediaErrorCode::MissingRuntime, TEXT("The NDI runtime library is not loaded."));
+			}
+			else if (CaptureInstance->NDILibHandle->Senders.Contains(CaptureInstance->FullSenderName))
+			{
+				ReportCaptureError(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("An NDI source named \"%s\" has already been created."), *CaptureInstance->FullSenderName));
+			}
+			else
+			{
+				ReportCaptureError(EMediaErrorCode::Unknown, FString::Printf(TEXT("The NDI source \"%s\" could not be created."), *CaptureInstance->FullSenderName));
+			}
 		}
 		else
 		{
