@@ -6,6 +6,8 @@
 #include "MassEntityLLTTypes.h"
 #include "../../../Developer/MassEntityTestSuite/Private/ModelTests/MassProcessingQueueModel.inl"
 
+#include "Async/Fundamental/Scheduler.h"
+#include "Misc/ScopeExit.h"
 #include "TestHarness.h"
 #include "TestMacros/Assertions.h"
 
@@ -88,6 +90,99 @@ TEST_CASE_METHOD(FMassLLTFixture, "Mass::ProcessingQueue::ModelExecutionCheckCon
 		CHECK((Control.ExpectedMismatch ? Mismatch.Contains(Control.ExpectedMismatch) : Mismatch.IsEmpty()));
 	}
 }
+
+#if MASS_DO_PARALLEL
+
+/** Skips the calling test case when the scheduler has no task workers. */
+static void SkipWithoutTaskWorkers()
+{
+	if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0)
+	{
+		SKIP("needs task workers");
+	}
+}
+
+// The async runner must not launch a task for a processor that one it has launched excludes: such a task is launched for nothing.
+// The execution here is written by hand, see TProcessingQueueDriver::RunRunnerGateControl.
+TEST_CASE_METHOD(FMassLLTFixture, "Mass::ProcessingQueue::ModelRunnerGateControl", "[Mass][ProcessingQueue][Model]")
+{
+	SkipWithoutTaskWorkers();
+	const FString Mismatch = RunRunnerGateControl<FSuite>(EntityManager);
+	INFO(*FString::Printf(TEXT("The async runner launches no task for a processor a launched one excludes (%s)"), *Mismatch));
+	CHECK(Mismatch.IsEmpty());
+}
+
+// A queue executed by a processor of another queue has to finish and to leave no reservation behind in either.
+// The execution here is written by hand, see TProcessingQueueDriver::RunNestedQueueControl.
+TEST_CASE_METHOD(FMassLLTFixture, "Mass::ProcessingQueue::ModelNestedQueueControl", "[Mass][ProcessingQueue][Model]")
+{
+	SkipWithoutTaskWorkers();
+	const FString Mismatch = RunNestedQueueControl<FSuite>(EntityManager);
+	INFO(*FString::Printf(TEXT("A queue executed by a processor of another queue finishes and leaves no reservation (%s)"), *Mismatch));
+	CHECK(Mismatch.IsEmpty());
+}
+
+// A task that finds its processor excluded by one the main-thread runner claimed meanwhile has to return the processor to the queue.
+// The execution here is written by hand, see TProcessingQueueDriver::RunReturnedClaimControl.
+TEST_CASE_METHOD(FMassLLTFixture, "Mass::ProcessingQueue::ModelReturnedClaimControl", "[Mass][ProcessingQueue][Model]")
+{
+	SkipWithoutTaskWorkers();
+	const FString Mismatch = RunReturnedClaimControl<FSuite>(EntityManager);
+	INFO(*FString::Printf(TEXT("A task whose processor got excluded returns it to the queue, and the processor still runs once (%s)"), *Mismatch));
+	CHECK(Mismatch.IsEmpty());
+}
+
+// The queue has to finish an execution whatever the size of the scheduler's worker pool.
+// On a small pool the workers that wait for a reservation are a share of the pool that matters.
+// An execution that does not finish ends the process, with a fatal error of the driver's watchdog that names it.
+TEST_CASE_METHOD(FMassLLTFixture, "Mass::ProcessingQueue::ModelOnSmallWorkerPools", "[Mass][ProcessingQueue][Model]")
+{
+	struct FWorkerPool
+	{
+		uint32 NumForeground;
+		uint32 NumBackground;
+	};
+	// the task graph starts one worker of each kind at least
+	constexpr FWorkerPool Pools[] = { { 1, 1 }, { 1, 2 }, { 2, 2 } };
+
+	SkipWithoutTaskWorkers();
+	// what the task graph started the scheduler's workers with, which restarting them does not change
+	const int32 NumForegroundToRestore = FTaskGraphInterface::Get().GetNumForegroundThreads();
+	const int32 NumBackgroundToRestore = FTaskGraphInterface::Get().GetNumBackgroundThreads();
+	ON_SCOPE_EXIT
+	{
+		LowLevelTasks::FScheduler::Get().RestartWorkers(NumForegroundToRestore, NumBackgroundToRestore, FThread::NonForkable
+			, FPlatformAffinity::GetTaskThreadPriority(), FPlatformAffinity::GetTaskBPThreadPriority());
+	};
+	for (const FWorkerPool& Pool : Pools)
+	{
+		LowLevelTasks::FScheduler::Get().RestartWorkers(Pool.NumForeground, Pool.NumBackground);
+		for (const int32 Seed : GetSeedsToRun())
+		{
+			const FProcessingQueueRunResult Result = RunDriver<FSuite>(EntityManager, Seed, EProcessingQueueModelVariant::Reference);
+			INFO(*FString::Printf(TEXT("The processing queue agrees with the model on %u foreground and %u background workers (%s)")
+				, Pool.NumForeground, Pool.NumBackground, *Result.Mismatch));
+			CHECK(Result.Mismatch.IsEmpty());
+		}
+
+		const FString Mismatch = RunRunnerGateControl<FSuite>(EntityManager);
+		INFO(*FString::Printf(TEXT("The async runner launches no task for a processor a launched one excludes, on %u + %u workers (%s)")
+			, Pool.NumForeground, Pool.NumBackground, *Mismatch));
+		CHECK(Mismatch.IsEmpty());
+
+		const FString NestedMismatch = RunNestedQueueControl<FSuite>(EntityManager);
+		INFO(*FString::Printf(TEXT("A queue executed by a processor of another queue finishes and leaves no reservation, on %u + %u workers (%s)")
+			, Pool.NumForeground, Pool.NumBackground, *NestedMismatch));
+		CHECK(NestedMismatch.IsEmpty());
+
+		const FString ReturnedMismatch = RunReturnedClaimControl<FSuite>(EntityManager);
+		INFO(*FString::Printf(TEXT("A task whose processor got excluded returns it to the queue, on %u + %u workers (%s)")
+			, Pool.NumForeground, Pool.NumBackground, *ReturnedMismatch));
+		CHECK(ReturnedMismatch.IsEmpty());
+	}
+}
+
+#endif // MASS_DO_PARALLEL
 
 } // namespace UE::Mass::LLT::ProcessingQueueModel
 

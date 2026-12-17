@@ -94,6 +94,81 @@ struct FProcessingQueueModelTest_ExecutionCheckControl : FExecutionTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FProcessingQueueModelTest_ExecutionCheckControl, "System.Mass.ProcessingQueue.ModelExecutionCheckControl");
 
+#if MASS_DO_PARALLEL
+
+/** @return whether the scheduler has task workers, after a warning through TestRunner when it has none */
+static bool HasTaskWorkersOrWarn(FAutomationTestBase& TestRunner)
+{
+	if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0)
+	{
+		TestRunner.AddWarning(TEXT("The scheduler has no task workers in this run, so the control is not exercised"));
+		return false;
+	}
+	return true;
+}
+
+/**
+ * The async runner must not launch a task for a processor that one it has launched excludes: such a task is launched for nothing.
+ * The execution here is written by hand, see TProcessingQueueDriver::RunRunnerGateControl.
+ */
+struct FProcessingQueueModelTest_RunnerGateControl : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		if (!HasTaskWorkersOrWarn(GetTestRunner()))
+		{
+			return true;
+		}
+		const FString Mismatch = RunRunnerGateControl<FSuite>(EntityManager);
+		AITEST_TRUE(FString::Printf(TEXT("The async runner launches no task for a processor a launched one excludes (%s)"), *Mismatch)
+			, Mismatch.IsEmpty());
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FProcessingQueueModelTest_RunnerGateControl, "System.Mass.ProcessingQueue.ModelRunnerGateControl");
+
+/**
+ * A queue executed by a processor of another queue has to finish and to leave no reservation behind in either.
+ * The execution here is written by hand, see TProcessingQueueDriver::RunNestedQueueControl.
+ */
+struct FProcessingQueueModelTest_NestedQueueControl : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		if (!HasTaskWorkersOrWarn(GetTestRunner()))
+		{
+			return true;
+		}
+		const FString Mismatch = RunNestedQueueControl<FSuite>(EntityManager);
+		AITEST_TRUE(FString::Printf(TEXT("A queue executed by a processor of another queue finishes and leaves no reservation (%s)"), *Mismatch)
+			, Mismatch.IsEmpty());
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FProcessingQueueModelTest_NestedQueueControl, "System.Mass.ProcessingQueue.ModelNestedQueueControl");
+
+/**
+ * A task that finds its processor excluded by one the main-thread runner claimed meanwhile has to return the processor to the queue.
+ * The execution here is written by hand, see TProcessingQueueDriver::RunReturnedClaimControl.
+ */
+struct FProcessingQueueModelTest_ReturnedClaimControl : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		if (!HasTaskWorkersOrWarn(GetTestRunner()))
+		{
+			return true;
+		}
+		const FString Mismatch = RunReturnedClaimControl<FSuite>(EntityManager);
+		AITEST_TRUE(FString::Printf(TEXT("A task whose processor got excluded returns it to the queue, and the processor still runs once (%s)")
+			, *Mismatch), Mismatch.IsEmpty());
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FProcessingQueueModelTest_ReturnedClaimControl, "System.Mass.ProcessingQueue.ModelReturnedClaimControl");
+
+#endif // MASS_DO_PARALLEL
+
 } // namespace FMassProcessingQueueModelTest
 
 #endif // WITH_MASSENTITY_DEBUG

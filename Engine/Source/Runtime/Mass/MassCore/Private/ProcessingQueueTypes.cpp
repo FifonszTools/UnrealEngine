@@ -31,9 +31,17 @@ namespace UE::Mass::Tweakables
 
 	int32 WaitSpinCount = -1;
 
+	bool bRunnerHelpsWhenStalled = true;
+	float StallHelpDelayMs = 8.f;
+
 	FAutoConsoleVariableRef ProcessingQueueTypesCVars[] = {
 		{TEXT("mass.ProcessingQueue.WaitSpinCount"), WaitSpinCount,
 			TEXT("Number of yields before a processing queue waiter blocks until the queue changes. -1 never blocks.")},
+		{TEXT("mass.ProcessingQueue.RunnerHelpsWhenStalled"), bRunnerHelpsWhenStalled,
+			TEXT("When true, the thread running the async runner executes processor tasks no worker has started once the queue stops changing. ")
+			TEXT("When false, a queue executed from inside another queue's processor can stall once the task workers run out.")},
+		{TEXT("mass.ProcessingQueue.StallHelpDelayMs"), StallHelpDelayMs,
+			TEXT("How long the async runner waits for the queue to change before it executes an unstarted processor task itself.")},
 		{TEXT("mass.ProcessingQueue.FullLogging"), bFullLogging, TEXT("Log Everything...")},
 		{TEXT("mass.ProcessingQueue.LockLogging"), bLockLogging, TEXT("Log All lock operations...")},
 		{TEXT("mass.ForceInlineProcessorExecution"), bForceInlineProcessorExecution,
@@ -92,45 +100,68 @@ static inline const TCHAR* MassInlineTag(bool bInline)
 
 namespace UE::Mass
 {
+	bool FChangeListener::ConsumeChange()
+	{
+		const uint32 CurrentValue = Tracker.Value.load(std::memory_order_acquire);
+		if (CurrentValue == InitialValue)
+		{
+			return false;
+		}
+		// caller might wait for changes again
+		InitialValue = CurrentValue;
+		return true;
+	}
+
+	bool FChangeListener::WaitForChange(const FMonotonicTimeSpan MaxWait)
+	{
+		return WaitForChangeUntil(FMonotonicTimePoint::Now() + MaxWait);
+	}
+
 	void FChangeListener::WaitForChange()
 	{
-		auto ConsumeChange = [this]
-		{
-			const uint32 CurrentValue = Tracker.Value.load(std::memory_order_acquire);
-			if (CurrentValue == InitialValue)
-			{
-				return false;
-			}
-			// caller might wait for changes again
-			InitialValue = CurrentValue;
-			return true;
-		};
+		WaitForChangeUntil(FMonotonicTimePoint::Infinity());
+	}
+
+	bool FChangeListener::WaitForChangeUntil(const FMonotonicTimePoint Deadline)
+	{
+		// keeps the clock out of a wait that has no deadline
+		const bool bHasDeadline = !Deadline.IsInfinity();
+		bool bChanged = false;
+		bool bTimedOut = false;
 
 		{
 			// Can run inside a UE::Tasks worker (the queue runner, a processor worker, or ProcessChunks). Mark the
 			// worker as stalled so the scheduler can wake or spawn a standby worker to run the other queued Mass tasks
 			// that will advance the queue and release us. No-op when not on a task worker (e.g. the game thread).
 			LowLevelTasks::FOversubscriptionScope OversubscriptionScope(Tweakables::WaitSpinCount != 0);
-			for (int32 SpinIndex = 0; Tweakables::WaitSpinCount < 0 || SpinIndex < Tweakables::WaitSpinCount; ++SpinIndex)
+			for (int32 SpinIndex = 0; !bChanged && !bTimedOut && (Tweakables::WaitSpinCount < 0 || SpinIndex < Tweakables::WaitSpinCount)
+				; ++SpinIndex)
 			{
-				if (ConsumeChange())
+				bChanged = ConsumeChange();
+				if (!bChanged)
 				{
-					return;
+					bTimedOut = bHasDeadline && FMonotonicTimePoint::Now() >= Deadline;
+					if (!bTimedOut)
+					{
+						FPlatformProcess::YieldThread();
+					}
 				}
-				FPlatformProcess::YieldThread();
 			}
 		}
 
-		// FEventCount::Wait marks itself oversubscribed while parked.
-		while (!ConsumeChange())
+		// FEventCount::WaitUntil marks itself oversubscribed while parked.
+		while (!bChanged && !bTimedOut)
 		{
 			// The token must be taken before the re-check, otherwise a change landing in between is missed.
 			const UE::FEventCountToken Token = Tracker.Event.PrepareWait();
 			if (Tracker.Value.load(std::memory_order_acquire) == InitialValue)
 			{
-				Tracker.Event.Wait(Token);
+				bTimedOut = !Tracker.Event.WaitUntil(Token, Deadline);
 			}
+			// also after a timeout: a change can land between the wait giving up and here
+			bChanged = ConsumeChange();
 		}
+		return bChanged;
 	}
 
 	// Enum -> text helpers
@@ -223,6 +254,7 @@ namespace UE::Mass
 	{
 		RemainingDependencyCount.store(DependencyCount);
 		State.store(DependencyCount == 0 ? EState::Ready : EState::WaitingForDependencies, std::memory_order_relaxed);
+		bTaskAwaitsContentionIndex.store(false, std::memory_order_relaxed);
 		CurrentQueryIndex = QueryCount > 0 ? 0 : INDEX_NONE;
 	}
 
@@ -846,6 +878,8 @@ namespace UE::Mass
 #if !UE_BUILD_SHIPPING
 			int32 StallCount = 0;
 #endif
+			// first entry of DispatchedChunkTasks this thread has not tried to execute itself
+			int32 NextChunkTaskToRetract = 0;
 
 			while (!Pending.IsEmpty())
 			{
@@ -874,6 +908,19 @@ namespace UE::Mass
 						"ProcessChunks waiting on contention for %d consecutive iterations with %d chunks still pending - possible deadlock. Proc=%p",
 						StallCount, Pending.Num(), RunningProcessor);
 #endif
+					// a dispatched chunk task that no worker has started holds its chunk colors,
+					// and the workers that could start it can all be waiting on the queue
+					bool bExecutedChunkTask = false;
+					TArray<UE::Tasks::FTask>& DispatchedChunkTasks = RunningProcessor->DispatchedChunkTasks;
+					for (; NextChunkTaskToRetract < DispatchedChunkTasks.Num() && !bExecutedChunkTask; ++NextChunkTaskToRetract)
+					{
+						UE::Tasks::FTask& ChunkTask = DispatchedChunkTasks[NextChunkTaskToRetract];
+						bExecutedChunkTask = !ChunkTask.IsCompleted() && ChunkTask.TryRetractAndExecute();
+					}
+					if (bExecutedChunkTask)
+					{
+						continue;
+					}
 					ChangeListener.WaitForChange();
 				}
 			}

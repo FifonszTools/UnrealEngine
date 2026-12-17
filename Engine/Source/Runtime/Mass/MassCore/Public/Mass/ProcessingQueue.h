@@ -107,6 +107,34 @@ namespace UE::Mass
 		 */
 		UE_API bool DebugHasGlobalContention(TNotNull<const UMassProcessor*> ProcessorA, int32 QueryIndexA
 			, TNotNull<const UMassProcessor*> ProcessorB, int32 QueryIndexB) const;
+
+		/**
+		 * Tells whether the queue counts an active contender against any contention index.
+		 * Between executions it should not: a reservation that excludes another contender leaves a count that is not zero
+		 * if it was left behind or released without having been taken. One that excludes nothing is not counted anywhere.
+		 * Not const: FActiveContentionTracker reads its counts through std::atomic_ref<int32>, which a const tracker cannot form.
+		 * @return true if the count of any contention index is not zero
+		 */
+		UE_API bool DebugHoldsAnyReservation();
+
+		/** @return the number of processor worker tasks the async runner launched or is about to launch, counted since it last started */
+		UE_API int32 DebugGetNumProcessorTasksLaunched() const;
+
+		/**
+		 * @return the number of times a worker task returned its processor to the queue because the processor's contention index was excluded,
+		 *	counted since the async runner last started
+		 */
+		UE_API int32 DebugGetNumTaskClaimsReturned() const;
+
+		/**
+		 * Sets a function every processor worker task calls right before its one try to take its processor's contention index.
+		 * A function that waits there keeps the task between its launch and that try, which no schedule can be relied on to do.
+		 * A processor a runner claims and executes inline has no task, so the function is not called for it.
+		 * A task the async runner executes itself calls the function on the runner's thread, which launches nothing while the function waits.
+		 * To be set while the queue is not executing: tasks read the function with no lock.
+		 * @param InFunction called on the thread executing the task, with the task's processor; an unset function removes the call
+		 */
+		UE_API void DebugSetOnTaskAboutToReserve(TFunction<void(const UMassProcessor&)> InFunction);
 #endif // WITH_MASSENTITY_DEBUG
 
 	private:
@@ -157,12 +185,76 @@ namespace UE::Mass
 		 * Claims the first ready, uncontended entry: sets its state to running and updates contention tracking and other bookkeeping.
 		 * Removal keeps the list's order, so a runner that holds the whole queue in one list and finishes each processor before its next claim
 		 * executes in FQueuedProcessor::CommandMergeRank order.
+		 * The claim takes the processor's contention index, so the claimer has to execute the processor on its own thread right away.
 		 * Caller must own the list: only for RemainingMainThreadProcessorIndices, which no other runner touches.
 		 */
 		FQueuedProcessor* GetNextReadyProcessor(TArray<int32>& InOutRemainingIndices);
 
 		/** GetNextReadyProcessor for the lists both runners claim from (critical-path and async). */
 		FQueuedProcessor* GetNextReadySharedProcessor(TArray<int32>& InOutRemainingIndices);
+
+		/**
+		 * Claims, from a list both runners claim from, the first ready entry that nothing active or launched contends with,
+		 * for a worker task the caller launches right away.
+		 * The claim does not take the processor's contention index: the task takes it once it runs,
+		 * so the index is never held on behalf of a task that has no thread.
+		 * A task that finds the index excluded by then returns the claim through ReturnTaskClaim.
+		 * Only for the thread executing Run: the claim reads and writes LaunchedUnacquiredProcessorIndices.
+		 */
+		FQueuedProcessor* GetNextReadySharedProcessorForTask(TArray<int32>& InOutRemainingIndices);
+
+		/**
+		 * The bookkeeping every claim shares: sets the entry's state to running, updates the pending counts
+		 * and removes the entry from the list, keeping the list's order.
+		 * @param RemainingIndex Index of the entry in InOutRemainingIndices.
+		 */
+		void MarkClaimed(FQueuedProcessor& QueuedProcessor, TArray<int32>& InOutRemainingIndices, int32 RemainingIndex);
+
+		/**
+		 * Undoes MarkClaimed for a processor whose worker task could not take the processor's contention index:
+		 * the processor is ready again, back in the list it was claimed from at its place in index order, and counted as pending.
+		 * Either runner can claim it from then on, the async runner alone once the main-thread runner has returned,
+		 * so PendingProcessorCount and PendingMainThreadCriticalProcessorCount can go up during an execution.
+		 * Called by the task, on any thread.
+		 */
+		void ReturnTaskClaim(FQueuedProcessor& QueuedProcessor);
+
+		/** @return the index in ProcessorQueue of QueuedProcessor, which has to be one of its elements */
+		int32 GetProcessorIndex(const FQueuedProcessor& QueuedProcessor) const
+		{
+			const int32 ProcessorIndex = static_cast<int32>(&QueuedProcessor - ProcessorQueue.GetData());
+			checkSlow(ProcessorQueue.IsValidIndex(ProcessorIndex) && &ProcessorQueue[ProcessorIndex] == &QueuedProcessor);
+			return ProcessorIndex;
+		}
+
+		/**
+		 * Tells whether a processor contends with one Run launched a task for that has not taken its contention index yet.
+		 * Drops the processors whose task took the index or returned the claim from LaunchedUnacquiredProcessorIndices;
+		 * it stops at the first that contends.
+		 * Only for the thread executing Run.
+		 */
+		bool ContendsWithLaunchedUnacquired(int32 ContentionIndex);
+
+		/**
+		 * The wait of the thread executing Run, for a change of the queue.
+		 * While LaunchedProcessorTasks holds tasks this thread has not tried to execute, the wait ends after mass.ProcessingQueue.StallHelpDelayMs
+		 * with HelpUnstartedProcessorTask.
+		 * It does not with mass.ProcessingQueue.RunnerHelpsWhenStalled off: the wait is then for a change alone.
+		 * Returns once the queue changed or this thread executed a processor task. While it executes one, Run launches nothing.
+		 * Only for Run's own loop: called from inside a processor's execute function it would execute another processor inside that one.
+		 */
+		void WaitForChangeOrHelp(FChangeListener& Listener);
+
+		/**
+		 * Executes, on the calling thread, the first task of LaunchedProcessorTasks that no worker has started.
+		 * Only for the thread executing Run.
+		 * @return True once a task it tried is complete, whether this thread executed it or a worker finished it meanwhile.
+		 *	False if every task left was started by a worker.
+		 */
+		bool HelpUnstartedProcessorTask();
+
+		/** Counts a processor that holds its contention index into the concurrency stats. */
+		void NoteProcessorActive();
 
 		/** Flags every non-main-thread processor a main-thread processor transitively depends on. */
 		void IdentifyMainThreadCriticalProcessors();
@@ -197,6 +289,9 @@ namespace UE::Mass
 		 * Make a processor worker and immediately execute the assigned processor
 		 * If bInline is true then the processor is executed immediately on this thread and this method won't return until it's complete
 		 * Otherwise, a task is created to run the processor worker and execute the processor asynchronously.
+		 * The task takes the processor's contention index before it executes it, or returns the claim if something excludes the index by then,
+		 * so the processor has to come from GetNextReadySharedProcessorForTask.
+		 * Only the thread executing Run may pass false.
 		 */
 		void MakeProcessorWorker(FMassExecutionContext& ExecutionContext, FQueuedProcessor* AssignedProcessor = nullptr, bool bInLine = false);
 		void MakeChunkWorker(FQueuedChunk* AssignedChunk = nullptr, bool bInline = false);
@@ -251,6 +346,30 @@ namespace UE::Mass
 
 		/** Guards the two remaining-index lists both runners claim from. Never held across a blocking wait. */
 		FCriticalSection SharedIndicesCriticalSection;
+
+		/** The processor tasks Run launched in the current execution, in launch order. Touched only by the thread executing Run. */
+		TArray<UE::Tasks::FTask> LaunchedProcessorTasks;
+
+		/** Index of the first entry of LaunchedProcessorTasks the thread executing Run has not tried to execute itself. */
+		int32 NextLaunchedProcessorTaskToHelp = 0;
+
+		/**
+		 * Indices in ProcessorQueue of the processors Run launched a task for and has not seen take their contention index or return the claim.
+		 * A processor is on it once per such task.
+		 * Touched only by the thread executing Run.
+		 */
+		TArray<int32> LaunchedUnacquiredProcessorIndices;
+
+#if WITH_MASSENTITY_DEBUG
+		/** The number of processor tasks Run has launched or is about to launch, for threads other than the one executing Run. */
+		std::atomic<int32> DebugNumProcessorTasksLaunched{ 0 };
+
+		/** The number of claims ReturnTaskClaim has returned since Run last started. */
+		std::atomic<int32> DebugNumTaskClaimsReturned{ 0 };
+
+		/** See DebugSetOnTaskAboutToReserve. */
+		TFunction<void(const UMassProcessor&)> DebugOnTaskAboutToReserve;
+#endif // WITH_MASSENTITY_DEBUG
 
 		bool bProcessorListDirty = false;
 

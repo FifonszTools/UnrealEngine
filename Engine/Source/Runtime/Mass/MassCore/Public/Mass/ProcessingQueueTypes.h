@@ -9,6 +9,7 @@
 #include "Math/NumericLimits.h"
 #include "Async/EventCount.h"
 #include "Async/Fundamental/Oversubscription.h"
+#include "Misc/MonotonicTime.h"
 #include "Tasks/Task.h"
 
 #define UE_API MASSCORE_API
@@ -355,7 +356,24 @@ namespace UE::Mass
 
 		UE_API void WaitForChange();
 
+		/**
+		 * Waits for the tracker to change, for at most MaxWait.
+		 * @param MaxWait The longest the call waits for a change. Zero or negative: the call checks once and does not block.
+		 * @return True if the tracker changed, false if MaxWait passed first.
+		 *	A change the call returns true for is consumed: the next wait is for a later one.
+		 */
+		UE_API bool WaitForChange(FMonotonicTimeSpan MaxWait);
+
 	private:
+		/**
+		 * The wait both WaitForChange overloads share: spins, then blocks.
+		 * @param Deadline When the wait gives up; FMonotonicTimePoint::Infinity() for a wait that does not.
+		 * @return True if the tracker changed, which consumes the change; false if Deadline passed first.
+		 */
+		bool WaitForChangeUntil(FMonotonicTimePoint Deadline);
+
+		bool ConsumeChange();
+
 		FChangeTracker& Tracker;
 		uint32 InitialValue;
 	};
@@ -462,6 +480,13 @@ namespace UE::Mass
 		 * plus its queries' subsystem requirements when bAggregateRequirements is set.
 		 */
 		int32 ContentionIndex = INDEX_NONE;
+
+		/**
+		 * Whether the async runner launched a worker task for this processor that has neither taken ContentionIndex nor returned the claim.
+		 * Meanwhile the runner keeps the processor on FProcessingQueue::LaunchedUnacquiredProcessorIndices.
+		 * Stays false for a processor a runner claims and executes inline.
+		 */
+		std::atomic<bool> bTaskAwaitsContentionIndex{ false };
 
 		/**
 		 * Merge-order key for every command buffer this processor's work hands over (see FAccumulatingCommandBufferPool::DrainTo).

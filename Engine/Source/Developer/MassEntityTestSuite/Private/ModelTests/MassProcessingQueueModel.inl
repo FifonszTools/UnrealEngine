@@ -4,15 +4,22 @@
 
 #pragma once
 
+#include "Async/Fundamental/Scheduler.h"
+#include "Async/ManualResetEvent.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Containers/Map.h"
+#include "HAL/CriticalSection.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTLS.h"
+#include "HAL/Thread.h"
 #include "Mass/EntityManager.h"
 #include "Mass/ProcessingContext.h"
 #include "Mass/ProcessingQueue.h"
 #include "Math/RandomStream.h"
+#include "Misc/MonotonicTime.h"
+#include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
 #include "Templates/UniquePtr.h"
 
 #include <atomic>
@@ -58,6 +65,7 @@
 // - a query visits every entity of every archetype that matches it once, and no other entity
 // - when the execution does not block, the processors bound to the calling thread and everything they are ordered after
 //   have finished when the call returns
+// - an execution finishes, whatever the size of the scheduler's worker pool, and the queue holds no reservation once it has
 //
 // Pinned as current behaviour, not as contract:
 // - an execute function is taken to touch no fragment, with bAggregateRequirements too
@@ -86,11 +94,36 @@
 // The queue has no accessor for the chunk conflicts it found nor for the processors it bound to the game thread:
 // both are compared through the executions alone.
 //
+// That an execution finishes is not compared with anything, only watched: FExecutionWatchdog ends the process with a fatal error
+// that names the seed, the scenario, the mode and the worker pool of an execution that takes longer than ExecutionTimeoutSeconds.
+// It reports nothing while a debugger is attached.
+// Whether a queue that can stall does stall depends on the schedule and on how many workers the scheduler has,
+// so the pool is a dimension of the runs.
+// The MassTests program runs the seeds on worker pools as small as the scheduler allows, which is where a processor waiting for a reservation
+// takes a share of the pool that matters; the automation tests run on the pool of the platform alone,
+// because the scheduler's workers cannot be restarted with the priorities and affinities the engine gave them.
+// A queue whose async runner leaves a processor's reservation to the processor's task has to keep the runner from launching a task
+// for a processor that one it has launched excludes, or the task is launched for nothing:
+// RunRunnerGateControl shows that on an execution written by hand.
+// It does not tell such a queue from one whose runner takes the reservation when it claims, which launches the same tasks.
+// A task that finds its processor excluded once it runs returns the processor to the queue.
+// What excludes it is a processor the main-thread runner claimed meanwhile, one back from its queries,
+// or one that entered a query whose chunks contend with the task's processor. No schedule can be relied on to produce that order,
+// so RunReturnedClaimControl holds the task where the queue lets a test hold it, until a processor that excludes the task's has started.
+// A processor bound to the game thread can execute a queue of another entity manager, whose Run can then be entered on the game thread
+// in the middle of the outer queue's main-thread runner, while the outer queue's Run goes on elsewhere:
+// RunNestedQueueControl executes that, written by hand, and checks what ran and what the two queues left behind.
+// Not covered: a Run entered in the middle of another queue's Run. It takes a queue executed by a processor that is not bound to the game thread.
+// The entity manager rejects that on a worker thread, and on the game thread the inner Run is in the middle of the outer Run
+// only when the outer Run executes the processor's task there.
+// When the main-thread runner executes such a processor instead, the execution has the shape of RunNestedQueueControl.
+// Neither covered: several queues executing at once, tasks of other systems taking the workers.
+//
 // Whether two contenders overlapped is read from one atomic counter both stamp at the start and at the end of their work,
 // so an overlap that is reported did happen; one that did not happen in a run is not reported, whatever the queue would allow.
 // That an overlap is a violation rests on where the stamps are: each one is made while its contender holds its reservation.
-// An execute function stamps after it was claimed and around each call that runs a query, which releases and takes back its reservation
-// inside the call, and a chunk callback stamps inside the callback.
+// An execute function stamps once it runs, which is after its processor took its reservation, and around each call that runs a query,
+// which releases and takes back its reservation inside the call, and a chunk callback stamps inside the callback.
 // Each known-bad variant is therefore a model that is wrong about something every execution shows or that the matrix shows.
 // What the overlap, thread and return comparisons catch of a queue depends on the schedule;
 // that they report what they are there for is shown by ExecutionCheckControls, on executions written by hand.
@@ -122,6 +155,14 @@ constexpr int32 ChunkMemorySize = 1024;
  * They widen the window in which a missing exclusion shows; no verdict depends on them.
  */
 constexpr int32 NumYieldsPerStretch = 2;
+/** What an execution is given before FExecutionWatchdog reports it as stalled. An execution takes milliseconds. */
+constexpr double ExecutionTimeoutSeconds = 60.;
+/** How long RunRunnerGateControl waits for a processor to start, and how long the processor it holds waits to be let go. */
+constexpr double GateControlPatienceSeconds = ExecutionTimeoutSeconds / 4;
+/** What RunRunnerGateControl gives the async runner to launch a task it should not, before it looks at what was launched. */
+constexpr float GateControlSettleSeconds = 0.05f;
+/** Executions RunNestedQueueControl makes: whether the game thread or a worker executes the inner queue's Run depends on the schedule. */
+constexpr int32 NumNestedQueueExecutions = 32;
 
 /**
  * The chances, in percent, of what a scenario rolls.
@@ -289,6 +330,23 @@ enum class EExecutionMode : uint8
 	NonBlocking,
 	MAX
 };
+
+/** @return the mode as the driver's messages name it */
+inline const TCHAR* GetExecutionModeName(const EExecutionMode Mode)
+{
+	switch (Mode)
+	{
+	case EExecutionMode::Blocking:
+		return TEXT("blocking");
+	case EExecutionMode::BlockingInline:
+		return TEXT("inline");
+	case EExecutionMode::NonBlocking:
+		return TEXT("non-blocking");
+	default:
+		checkf(false, TEXT("EExecutionMode %d has no name"), static_cast<int32>(Mode));
+		return TEXT("unnamed");
+	}
+}
 
 enum class EProcessingQueueModelVariant : uint8
 {
@@ -805,6 +863,68 @@ struct FExecutionRecorder
 	TUniquePtr<std::atomic<int32>[]> Visits;
 	int32 NumVisitCounters = 0;
 	std::atomic<int32> NumVisitsOfUnknownEntities{ 0 };
+};
+
+/**
+ * Ends the process with a fatal error that names the execution it was armed for, if it is not disarmed within ExecutionTimeoutSeconds.
+ * A queue that stalls has its threads blocked for good, the one that executes it included, so no test of that thread can report it.
+ */
+class FExecutionWatchdog
+{
+public:
+	FExecutionWatchdog()
+		: Thread(TEXT("MassProcessingQueueModelWatchdog"), [this]() { Watch(); })
+	{
+	}
+
+	~FExecutionWatchdog()
+	{
+		Stop.Notify();
+		Thread.Join();
+	}
+
+	/** @param InExecution names the execution in the fatal error */
+	void Arm(FString&& InExecution)
+	{
+		FScopeLock Lock(&CriticalSection);
+		Execution = MoveTemp(InExecution);
+		Deadline = UE::FMonotonicTimePoint::Now() + UE::FMonotonicTimeSpan::FromSeconds(ExecutionTimeoutSeconds);
+	}
+
+	void Disarm()
+	{
+		FScopeLock Lock(&CriticalSection);
+		Execution.Reset();
+	}
+
+private:
+	void Watch()
+	{
+		const UE::FMonotonicTimeSpan Timeout = UE::FMonotonicTimeSpan::FromSeconds(ExecutionTimeoutSeconds);
+		UE::FMonotonicTimePoint NextCheck = UE::FMonotonicTimePoint::Now() + Timeout;
+		while (!Stop.WaitUntil(NextCheck))
+		{
+			FScopeLock Lock(&CriticalSection);
+			const UE::FMonotonicTimePoint Now = UE::FMonotonicTimePoint::Now();
+			const bool bArmed = !Execution.IsEmpty();
+			// a thread held in a debugger is not a stalled queue
+			if (bArmed && Now >= Deadline && !FPlatformMisc::IsDebuggerPresent())
+			{
+				LowLevelFatalError(TEXT("The processing queue did not finish an execution in %.0f seconds: %s"), ExecutionTimeoutSeconds, *Execution);
+			}
+			// Arm does not wake this thread: an execution armed from here on has its deadline no earlier than Now + Timeout
+			NextCheck = bArmed && Deadline > Now ? Deadline : Now + Timeout;
+		}
+	}
+
+	FCriticalSection CriticalSection;
+	/** Empty while disarmed. */
+	FString Execution;
+	/** When the armed execution is reported. Read only while armed. */
+	UE::FMonotonicTimePoint Deadline;
+	UE::FManualResetEvent Stop;
+	/** Last, so that it starts once the members it reads are constructed. */
+	FThread Thread;
 };
 
 /** The part of the driver that does not depend on the suite's types: the scenarios, the model and the checks of an execution. */
@@ -1364,8 +1484,7 @@ protected:
 		const int32 NumProcessors = Scenario.Processors.Num();
 		const int32 NumQueries = FirstQueryOrdinals.Last();
 		const int32 NumEvents = Recorder.NumRecorded.load();
-		const TCHAR* ModeName = Mode == EExecutionMode::Blocking ? TEXT("blocking") : Mode == EExecutionMode::BlockingInline ? TEXT("inline")
-			: TEXT("non-blocking");
+		const TCHAR* const ModeName = GetExecutionModeName(Mode);
 		auto FailExecution = [this, ModeName](const FString& What)
 			{
 				Fail(FString::Printf(TEXT("%s execution: %s"), ModeName, *What));
@@ -1917,6 +2036,423 @@ struct TProcessingQueueDriver : FProcessingQueueDriverBase
 		return Result;
 	}
 
+	/**
+	 * Adds processors whose execute functions exclude each other, each in a group of its own named after its index.
+	 * @param Composition What every one of them declares to create entities with, which is what makes them exclude each other.
+	 */
+	static void AddMutuallyExclusiveProcessors(FScenario& Scenario, const int32 NumProcessors, const FElementMask Composition)
+	{
+		for (int32 AddedIndex = 0; AddedIndex < NumProcessors; ++AddedIndex)
+		{
+			FProcessorSpec& Spec = Scenario.Processors.AddDefaulted_GetRef();
+			Spec.Queries.AddDefaulted_GetRef().RequiredAll = FloatMask;
+			Spec.Created.Add(Composition);
+			Spec.Group = Scenario.Processors.Num() - 1;
+		}
+	}
+
+	/**
+	 * An execution written by hand: two processors whose execute functions exclude each other, and an inactive third
+	 * that excludes both and is ordered after them. None is bound to the game thread, so the async runner alone claims them.
+	 * The processor that starts first holds its execute function until the caller has looked at what the runner launched.
+	 * Needs task workers: without them the calling thread executes every processor and nothing is launched.
+	 * @return what is wrong about what the runner launched meanwhile or about what the execution left behind; empty if nothing is
+	 */
+#if MASS_DO_PARALLEL
+	FString RunRunnerGateControl()
+	{
+		if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0)
+		{
+			Fail(TEXT("the runner gate control was run without task workers"));
+			DestroyEntities();
+			return Result.Mismatch;
+		}
+		constexpr int32 NumRunning = 2;
+		FScenario Scenario;
+		Scenario.bExecuted = true;
+		AddMutuallyExclusiveProcessors(Scenario, NumRunning + 1, Compositions[0]);
+		FProcessorSpec& Inactive = Scenario.Processors[NumRunning];
+		Inactive.bActive = false;
+		for (int32 ProcessorIndex = 0; ProcessorIndex < NumRunning; ++ProcessorIndex)
+		{
+			Inactive.ExecuteAfter.Add({ /*bClass=*/false, ProcessorIndex });
+		}
+
+		std::atomic<int32> NumStarted{ 0 };
+		std::atomic<bool> bHeldToTheEnd{ false };
+		UE::FManualResetEvent FirstStarted;
+		UE::FManualResetEvent LetGo;
+		const UE::FMonotonicTimeSpan Patience = UE::FMonotonicTimeSpan::FromSeconds(GateControlPatienceSeconds);
+
+		TArray<UMassProcessor*> Processors;
+		for (int32 ProcessorIndex = 0; ProcessorIndex <= NumRunning; ++ProcessorIndex)
+		{
+			FProcessorBase* Processor = static_cast<FProcessorBase*>(MakeProcessor(Scenario, ProcessorIndex));
+			Processor->ExecutionFunction = [&NumStarted, &bHeldToTheEnd, &FirstStarted, &LetGo, Patience](FMassEntityManager&, FMassExecutionContext&)
+				{
+					if (NumStarted.fetch_add(1) == 0)
+					{
+						FirstStarted.Notify();
+						bHeldToTheEnd.store(LetGo.WaitFor(Patience));
+					}
+				};
+			Processors.Add(Processor);
+		}
+		UE::Mass::FProcessingQueue Queue;
+		Queue.SetProcessors(Processors);
+
+		// a runner that executes the first processor itself launches nothing meanwhile, whatever it would have launched
+		IConsoleVariable* const RunnerHelps = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.ProcessingQueue.RunnerHelpsWhenStalled"));
+		const bool bRunnerHelped = RunnerHelps != nullptr && RunnerHelps->GetBool();
+		if (RunnerHelps != nullptr)
+		{
+			RunnerHelps->SetWithCurrentPriority(false);
+		}
+		if (RunnerHelps == nullptr || RunnerHelps->GetBool())
+		{
+			Fail(TEXT("the console variable mass.ProcessingQueue.RunnerHelpsWhenStalled could not be turned off"));
+		}
+		ON_SCOPE_EXIT
+		{
+			if (RunnerHelps != nullptr)
+			{
+				RunnerHelps->SetWithCurrentPriority(bRunnerHelped);
+			}
+		};
+
+		Watchdog.Arm(FString::Printf(TEXT("the runner gate control, %u task workers"), LowLevelTasks::FScheduler::Get().GetNumWorkers()));
+		const FGraphEventRef Done = Queue.Execute_GetEventRef(FMassProcessingContext(EntityManager, /*DeltaSeconds=*/0.f)
+			, ENamedThreads::GameThread, UE::Mass::EBlockMainThread::No);
+		if (!FirstStarted.WaitFor(Patience))
+		{
+			Fail(TEXT("no processor started"));
+		}
+		else
+		{
+			// the time a runner that launches the excluded processor needs to get to it; one that does not passes whatever the timing
+			FPlatformProcess::Sleep(GateControlSettleSeconds);
+			const int32 NumStartedWhileHeld = NumStarted.load();
+			const int32 NumLaunchedWhileHeld = Queue.DebugGetNumProcessorTasksLaunched();
+			if (NumStartedWhileHeld != 1)
+			{
+				Fail(FString::Printf(TEXT("%d execute functions that exclude each other started"), NumStartedWhileHeld));
+			}
+			else if (NumLaunchedWhileHeld != 1)
+			{
+				Fail(FString::Printf(TEXT("the async runner launched %d processor tasks while the one running excluded every other processor")
+					, NumLaunchedWhileHeld));
+			}
+		}
+		LetGo.Notify();
+		FTaskGraphInterface::Get().WaitUntilTaskCompletes(Done);
+		Watchdog.Disarm();
+
+		if (!bHeldToTheEnd.load())
+		{
+			Fail(TEXT("the processor that started first was not let go of in time"));
+		}
+		if (NumStarted.load() != NumRunning)
+		{
+			Fail(FString::Printf(TEXT("%d of %d active processors ran"), NumStarted.load(), NumRunning));
+		}
+		// one task per processor only because no task returns its processor here:
+		// nothing is bound to the game thread and no processor has run a query
+		if (Queue.DebugGetNumProcessorTasksLaunched() != Processors.Num())
+		{
+			Fail(FString::Printf(TEXT("the async runner launched %d processor tasks for %d processors"), Queue.DebugGetNumProcessorTasksLaunched()
+				, Processors.Num()));
+		}
+		// the task of the inactive processor releases the reservation it took without executing the processor
+		if (Queue.DebugHoldsAnyReservation())
+		{
+			Fail(TEXT("the queue holds a reservation after the execution"));
+		}
+		DestroyEntities();
+		return Result.Mismatch;
+	}
+
+	/**
+	 * An execution written by hand: a processor of the outer queue that is bound to the game thread executes, from its execute function
+	 * and blocking, an inner queue of two processors whose execute functions exclude each other.
+	 * The outer queue's Run has two more processors, which exclude each other, to launch tasks for meanwhile.
+	 * The game thread waits for the inner queue's Run and can execute it itself, in the middle of the outer queue's main-thread runner;
+	 * whether it did is not observed.
+	 * The executing processor is bound to the game thread because the entity manager supports executing a queue there alone.
+	 * The inner queue has an entity manager of its own: a blocking execution waits for its entity manager to be out of processing,
+	 * which the outer queue's is until the execution ends.
+	 * Needs task workers: without them no runner launches a task.
+	 * @return what is wrong about what ran or about what the two queues left behind; empty if nothing is
+	 */
+	FString RunNestedQueueControl()
+	{
+		if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0)
+		{
+			Fail(TEXT("the nested queue control was run without task workers"));
+			DestroyEntities();
+			return Result.Mismatch;
+		}
+		constexpr int32 NumInner = 2;
+		const TSharedRef<FMassEntityManager> InnerEntityManager = MakeShared<FMassEntityManager>(EntityManager->GetOwner());
+		FMassEntityManagerStorageInitParams InnerStorageParams;
+#if WITH_MASS_CONCURRENT_RESERVE
+		InnerStorageParams.Emplace<FMassEntityManager_InitParams_Concurrent>();
+#else
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		InnerStorageParams.Emplace<FMassEntityManager_InitParams_SingleThreaded>();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_MASS_CONCURRENT_RESERVE
+		InnerEntityManager->Initialize(InnerStorageParams);
+		ON_SCOPE_EXIT
+		{
+			InnerEntityManager->Deinitialize();
+		};
+		TProcessingQueueDriver InnerDriver(InnerEntityManager, Seed, EProcessingQueueModelVariant::Reference);
+
+		std::atomic<int32> NumInnerRuns{ 0 };
+		std::atomic<int32> NumInnerActive{ 0 };
+		std::atomic<bool> bInnerOverlapped{ false };
+		FScenario InnerScenario;
+		InnerScenario.bExecuted = true;
+		AddMutuallyExclusiveProcessors(InnerScenario, NumInner, InnerDriver.Compositions[0]);
+		TArray<UMassProcessor*> InnerProcessors;
+		for (int32 ProcessorIndex = 0; ProcessorIndex < NumInner; ++ProcessorIndex)
+		{
+			FProcessorBase* Processor = static_cast<FProcessorBase*>(InnerDriver.MakeProcessor(InnerScenario, ProcessorIndex));
+			Processor->ExecutionFunction = [&NumInnerRuns, &NumInnerActive, &bInnerOverlapped](FMassEntityManager&, FMassExecutionContext&)
+				{
+					if (NumInnerActive.fetch_add(1) != 0)
+					{
+						bInnerOverlapped.store(true);
+					}
+					for (int32 YieldIndex = 0; YieldIndex < NumYieldsPerStretch; ++YieldIndex)
+					{
+						FPlatformProcess::YieldThread();
+					}
+					NumInnerActive.fetch_sub(1);
+					NumInnerRuns.fetch_add(1);
+				};
+			InnerProcessors.Add(Processor);
+		}
+		UE::Mass::FProcessingQueue InnerQueue;
+		InnerQueue.SetProcessors(InnerProcessors);
+
+		constexpr int32 NumOuterBystanders = 2;
+		constexpr int32 NumOuter = 1 + NumOuterBystanders;
+		constexpr int32 ExecutorIndex = 0;
+		std::atomic<int32> NumOuterRuns{ 0 };
+		std::atomic<int32> NumExecutorRunsOffGameThread{ 0 };
+		FScenario OuterScenario;
+		OuterScenario.bExecuted = true;
+		// the executor excludes nothing, so the bystanders can run while it executes the inner queue
+		FQuerySpec& ExecutorQuery = OuterScenario.Processors.AddDefaulted_GetRef().Queries.AddDefaulted_GetRef();
+		ExecutorQuery.RequiredAll = FloatMask;
+		ExecutorQuery.bForcedToGameThread = true;
+		OuterScenario.Processors[ExecutorIndex].Group = ExecutorIndex;
+		AddMutuallyExclusiveProcessors(OuterScenario, NumOuterBystanders, Compositions[0]);
+		TArray<UMassProcessor*> OuterProcessors;
+		for (int32 ProcessorIndex = 0; ProcessorIndex < NumOuter; ++ProcessorIndex)
+		{
+			FProcessorBase* Processor = static_cast<FProcessorBase*>(MakeProcessor(OuterScenario, ProcessorIndex));
+			if (ProcessorIndex == ExecutorIndex)
+			{
+				Processor->ExecutionFunction = [&InnerQueue, &InnerEntityManager, &NumOuterRuns, &NumExecutorRunsOffGameThread]
+					(FMassEntityManager&, FMassExecutionContext&)
+					{
+						NumExecutorRunsOffGameThread.fetch_add(IsInGameThread() ? 0 : 1);
+						InnerQueue.Execute(FMassProcessingContext(InnerEntityManager, /*DeltaSeconds=*/0.f), ENamedThreads::GameThread);
+						NumOuterRuns.fetch_add(1);
+					};
+			}
+			else
+			{
+				Processor->ExecutionFunction = [&NumOuterRuns](FMassEntityManager&, FMassExecutionContext&)
+					{
+						NumOuterRuns.fetch_add(1);
+					};
+			}
+			OuterProcessors.Add(Processor);
+		}
+		UE::Mass::FProcessingQueue Queue;
+		Queue.SetProcessors(OuterProcessors);
+
+		Watchdog.Arm(FString::Printf(TEXT("the nested queue control, %u task workers"), LowLevelTasks::FScheduler::Get().GetNumWorkers()));
+		for (int32 ExecutionIndex = 0; ExecutionIndex < NumNestedQueueExecutions; ++ExecutionIndex)
+		{
+			Queue.Execute(FMassProcessingContext(EntityManager, /*DeltaSeconds=*/0.f), ENamedThreads::GameThread);
+		}
+		Watchdog.Disarm();
+
+		if (NumOuterRuns.load() != NumNestedQueueExecutions * NumOuter)
+		{
+			Fail(FString::Printf(TEXT("the %d outer processors ran %d times in %d executions")
+				, NumOuter, NumOuterRuns.load(), NumNestedQueueExecutions));
+		}
+		if (NumExecutorRunsOffGameThread.load() != 0)
+		{
+			Fail(FString::Printf(TEXT("the processor bound to the game thread ran off it %d times"), NumExecutorRunsOffGameThread.load()));
+		}
+		if (NumInnerRuns.load() != NumNestedQueueExecutions * NumInner)
+		{
+			Fail(FString::Printf(TEXT("the %d inner processors ran %d times in %d executions")
+				, NumInner, NumInnerRuns.load(), NumNestedQueueExecutions));
+		}
+		if (bInnerOverlapped.load())
+		{
+			Fail(TEXT("the execute functions of the inner queue, which exclude each other, overlapped"));
+		}
+		if (Queue.DebugHoldsAnyReservation() || InnerQueue.DebugHoldsAnyReservation())
+		{
+			Fail(TEXT("a queue holds a reservation after the nested executions"));
+		}
+		InnerDriver.DestroyEntities();
+		if (InnerDriver.HasFailed())
+		{
+			Fail(FString::Printf(TEXT("the inner driver reports: %s"), *InnerDriver.Result.Mismatch));
+		}
+		DestroyEntities();
+		return Result.Mismatch;
+	}
+
+	/**
+	 * An execution written by hand: two processors bound to the game thread, the second ordered after the first,
+	 * and a third the async runner launches a task for, whose execute function excludes the second's.
+	 * The task is held before it takes its reservation until the second processor has started, which the main-thread runner claims meanwhile:
+	 * the first processor does not return before the task is held, and excludes nothing.
+	 * The second processor does not return before the task has returned the third to the queue.
+	 * Needs task workers: without them no runner launches a task.
+	 * @return what is wrong about what the task did, about what ran or about what the execution left behind; empty if nothing is
+	 */
+	FString RunReturnedClaimControl()
+	{
+		if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0)
+		{
+			Fail(TEXT("the returned claim control was run without task workers"));
+			DestroyEntities();
+			return Result.Mismatch;
+		}
+		constexpr int32 TaskIndex = 0;
+		constexpr int32 PreemptorIndex = 1;
+		constexpr int32 OpenerIndex = 2;
+		constexpr int32 NumProcessors = 3;
+		FScenario Scenario;
+		Scenario.bExecuted = true;
+		AddMutuallyExclusiveProcessors(Scenario, 2, Compositions[0]);
+		Scenario.Processors[PreemptorIndex].Queries[0].bForcedToGameThread = true;
+		Scenario.Processors[PreemptorIndex].ExecuteAfter.Add({ /*bClass=*/false, OpenerIndex });
+		// the opener excludes nothing, so the runner can launch the task while the opener runs
+		FQuerySpec& OpenerQuery = Scenario.Processors.AddDefaulted_GetRef().Queries.AddDefaulted_GetRef();
+		OpenerQuery.RequiredAll = FloatMask;
+		OpenerQuery.bForcedToGameThread = true;
+		Scenario.Processors[OpenerIndex].Group = OpenerIndex;
+
+		std::atomic<int32> NumRuns[NumProcessors] = {};
+		std::atomic<int32> NumRunsOffGameThread{ 0 };
+		std::atomic<bool> bTaskHeld{ false };
+		std::atomic<bool> bPreemptorStarted{ false };
+		std::atomic<bool> bTaskSeenHeld{ false };
+		std::atomic<bool> bPreemptorSeenStarted{ false };
+		std::atomic<bool> bClaimSeenReturned{ false };
+		std::atomic<int32> NumTaskTries{ 0 };
+		const UE::FMonotonicTimeSpan Patience = UE::FMonotonicTimeSpan::FromSeconds(GateControlPatienceSeconds);
+		// yields rather than a wait that could park the thread: a parked worker makes the scheduler start another
+		const auto YieldUntil = [Patience](const TFunctionRef<bool()> IsDone)
+			{
+				const UE::FMonotonicTimePoint GiveUpTime = UE::FMonotonicTimePoint::Now() + Patience;
+				bool bDone = IsDone();
+				while (!bDone && UE::FMonotonicTimePoint::Now() < GiveUpTime)
+				{
+					FPlatformProcess::YieldThread();
+					bDone = IsDone();
+				}
+				return bDone;
+			};
+
+		UE::Mass::FProcessingQueue Queue;
+		TArray<UMassProcessor*> Processors;
+		for (int32 ProcessorIndex = 0; ProcessorIndex < NumProcessors; ++ProcessorIndex)
+		{
+			FProcessorBase* Processor = static_cast<FProcessorBase*>(MakeProcessor(Scenario, ProcessorIndex));
+			if (ProcessorIndex == OpenerIndex)
+			{
+				Processor->ExecutionFunction = [&NumRuns, &NumRunsOffGameThread, &bTaskHeld, &bTaskSeenHeld, &YieldUntil]
+					(FMassEntityManager&, FMassExecutionContext&)
+					{
+						NumRunsOffGameThread.fetch_add(IsInGameThread() ? 0 : 1);
+						bTaskSeenHeld.store(YieldUntil([&bTaskHeld]() { return bTaskHeld.load(); }));
+						NumRuns[OpenerIndex].fetch_add(1);
+					};
+			}
+			else if (ProcessorIndex == PreemptorIndex)
+			{
+				Processor->ExecutionFunction = [&NumRuns, &NumRunsOffGameThread, &bPreemptorStarted, &bClaimSeenReturned, &YieldUntil, &Queue]
+					(FMassEntityManager&, FMassExecutionContext&)
+					{
+						NumRunsOffGameThread.fetch_add(IsInGameThread() ? 0 : 1);
+						bPreemptorStarted.store(true);
+						bClaimSeenReturned.store(YieldUntil([&Queue]() { return Queue.DebugGetNumTaskClaimsReturned() > 0; }));
+						NumRuns[PreemptorIndex].fetch_add(1);
+					};
+			}
+			else
+			{
+				Processor->ExecutionFunction = [&NumRuns](FMassEntityManager&, FMassExecutionContext&)
+					{
+						NumRuns[TaskIndex].fetch_add(1);
+					};
+			}
+			Processors.Add(Processor);
+		}
+		Queue.SetProcessors(Processors);
+		// only the first try is held
+		Queue.DebugSetOnTaskAboutToReserve([&NumTaskTries, &bTaskHeld, &bPreemptorStarted, &bPreemptorSeenStarted, &YieldUntil](const UMassProcessor&)
+			{
+				if (NumTaskTries.fetch_add(1) == 0)
+				{
+					bTaskHeld.store(true);
+					bPreemptorSeenStarted.store(YieldUntil([&bPreemptorStarted]() { return bPreemptorStarted.load(); }));
+				}
+			});
+
+		Watchdog.Arm(FString::Printf(TEXT("the returned claim control, %u task workers"), LowLevelTasks::FScheduler::Get().GetNumWorkers()));
+		Queue.Execute(FMassProcessingContext(EntityManager, /*DeltaSeconds=*/0.f), ENamedThreads::GameThread);
+		Watchdog.Disarm();
+
+		if (!bTaskSeenHeld.load())
+		{
+			Fail(TEXT("the async runner launched no task while the first game-thread processor ran"));
+		}
+		else if (!bPreemptorSeenStarted.load())
+		{
+			Fail(TEXT("the main-thread runner did not claim the processor that excludes the held task's"));
+		}
+		else if (!bClaimSeenReturned.load())
+		{
+			Fail(TEXT("the task that found its processor excluded did not return it to the queue"));
+		}
+		else if (Queue.DebugGetNumTaskClaimsReturned() != 1)
+		{
+			Fail(FString::Printf(TEXT("%d claims were returned instead of one"), Queue.DebugGetNumTaskClaimsReturned()));
+		}
+		for (int32 ProcessorIndex = 0; ProcessorIndex < NumProcessors; ++ProcessorIndex)
+		{
+			if (NumRuns[ProcessorIndex].load() != 1)
+			{
+				Fail(FString::Printf(TEXT("processor %d ran %d times"), ProcessorIndex, NumRuns[ProcessorIndex].load()));
+			}
+		}
+		if (NumRunsOffGameThread.load() != 0)
+		{
+			Fail(FString::Printf(TEXT("processors bound to the game thread ran off it %d times"), NumRunsOffGameThread.load()));
+		}
+		if (Queue.DebugHoldsAnyReservation())
+		{
+			Fail(TEXT("the queue holds a reservation after the execution"));
+		}
+		DestroyEntities();
+		return Result.Mismatch;
+	}
+#endif // MASS_DO_PARALLEL
+
 private:
 	using FProcessorBase = typename TSuite::FProcessorBase;
 
@@ -2111,6 +2647,9 @@ private:
 	{
 		PrepareRecorder(Scenario);
 		Queue.SetRunInline(Mode == EExecutionMode::BlockingInline);
+		const TCHAR* const ModeName = GetExecutionModeName(Mode);
+		Watchdog.Arm(FString::Printf(TEXT("seed %d, scenario %d, %s, %u task workers"), Seed, ScenarioIndex, ModeName
+			, LowLevelTasks::FScheduler::Get().GetNumWorkers()));
 		int32 NumEventsAtReturn = 0;
 		if (Mode == EExecutionMode::NonBlocking)
 		{
@@ -2124,8 +2663,15 @@ private:
 			Queue.Execute(FMassProcessingContext(EntityManager, /*DeltaSeconds=*/0.f), ENamedThreads::GameThread);
 			NumEventsAtReturn = Recorder.NumRecorded.load();
 		}
+		Watchdog.Disarm();
+		if (Queue.DebugHoldsAnyReservation())
+		{
+			Fail(FString::Printf(TEXT("the queue holds a reservation after a %s execution"), ModeName));
+		}
 		CheckExecution(Scenario, Mode, ExecutingThreadId, NumEventsAtReturn);
 	}
+
+	FExecutionWatchdog Watchdog;
 };
 
 /**
@@ -2137,6 +2683,29 @@ FProcessingQueueRunResult RunDriver(const TSharedPtr<FMassEntityManager>& Entity
 {
 	return TProcessingQueueDriver<TSuite>(EntityManager.ToSharedRef(), Seed, Variant).Run();
 }
+
+#if MASS_DO_PARALLEL
+/** @return what TProcessingQueueDriver::RunRunnerGateControl reports; empty if nothing */
+template<typename TSuite>
+FString RunRunnerGateControl(const TSharedPtr<FMassEntityManager>& EntityManager)
+{
+	return TProcessingQueueDriver<TSuite>(EntityManager.ToSharedRef(), Seeds[0], EProcessingQueueModelVariant::Reference).RunRunnerGateControl();
+}
+
+/** @return what TProcessingQueueDriver::RunNestedQueueControl reports; empty if nothing */
+template<typename TSuite>
+FString RunNestedQueueControl(const TSharedPtr<FMassEntityManager>& EntityManager)
+{
+	return TProcessingQueueDriver<TSuite>(EntityManager.ToSharedRef(), Seeds[0], EProcessingQueueModelVariant::Reference).RunNestedQueueControl();
+}
+
+/** @return what TProcessingQueueDriver::RunReturnedClaimControl reports; empty if nothing */
+template<typename TSuite>
+FString RunReturnedClaimControl(const TSharedPtr<FMassEntityManager>& EntityManager)
+{
+	return TProcessingQueueDriver<TSuite>(EntityManager.ToSharedRef(), Seeds[0], EProcessingQueueModelVariant::Reference).RunReturnedClaimControl();
+}
+#endif // MASS_DO_PARALLEL
 
 inline TConstArrayView<int32> GetSeedsToRun()
 {

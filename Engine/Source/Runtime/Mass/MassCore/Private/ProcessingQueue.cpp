@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Mass/ProcessingQueue.h"
+#include "Algo/BinarySearch.h"
 #include "Algo/Compare.h"
 #include "Containers/BitArray.h"
 #include "HAL/IConsoleManager.h"
@@ -29,6 +30,10 @@ namespace UE::Mass::Tweakables
 	// Defined in MassProcessingQueueTypes.cpp; startup-only (ECVF_ReadOnly).
 	extern bool bForceInlineProcessorExecution;
 
+	// Defined in ProcessingQueueTypes.cpp
+	extern bool bRunnerHelpsWhenStalled;
+	extern float StallHelpDelayMs;
+
 	// These change how the async runner treats main thread critical path processors
 	bool bCriticalPathHighPriority = true;
 	bool bCriticalPathMainThreadOnly = false;
@@ -54,6 +59,12 @@ TRACE_DECLARE_ATOMIC_INT_COUNTER(MassProcessing_GlobalHWM,         TEXT("Mass Gl
 
 namespace UE::Mass
 {
+	namespace Private
+	{
+		/** The queue whose Run the current thread is executing, if any. */
+		static thread_local const FProcessingQueue* GQueueRunOnThisThread = nullptr;
+	}
+
 	//----------------------------------------------------------------------//
 	//  FProcessingQueueAsyncCleanup
 	//----------------------------------------------------------------------//
@@ -164,7 +175,7 @@ namespace UE::Mass
 		{
 			QueuedProcessor.PrepareForExecute();
 #if MASS_DO_PARALLEL
-			// the counts stay per flag whichever list holds the index: GetNextReadyProcessor decrements them per flag
+			// the counts stay per flag whichever list holds the index: MarkClaimed decrements them per flag
 			if (QueuedProcessor.bRequiresGameThread)
 			{
 				MainThreadProcessorCount++;
@@ -396,55 +407,118 @@ namespace UE::Mass
 		ActiveContentionTracker.Deactivate(RequestorIndex);
 	}
 
+	bool FProcessingQueue::ContendsWithLaunchedUnacquired(const int32 ContentionIndex)
+	{
+		checkSlow(Private::GQueueRunOnThisThread == this);
+
+		bool bContends = false;
+		for (int32 LaunchedIndex = LaunchedUnacquiredProcessorIndices.Num() - 1; LaunchedIndex >= 0 && !bContends; --LaunchedIndex)
+		{
+			const FQueuedProcessor& Launched = ProcessorQueue[LaunchedUnacquiredProcessorIndices[LaunchedIndex]];
+			if (!Launched.bTaskAwaitsContentionIndex.load(std::memory_order_acquire))
+			{
+				// its task took the index, which ActiveContentionTracker answers for from here on, or returned the claim
+				LaunchedUnacquiredProcessorIndices.RemoveAtSwap(LaunchedIndex, EAllowShrinking::No);
+			}
+			else
+			{
+				bContends = ContentionMatrix.Test(ContentionIndex, Launched.ContentionIndex);
+			}
+		}
+		return bContends;
+	}
+
+	void FProcessingQueue::WaitForChangeOrHelp(FChangeListener& Listener)
+	{
+		checkSlow(Private::GQueueRunOnThisThread == this);
+
+		bool bChangedOrHelped = false;
+		while (!bChangedOrHelped)
+		{
+			if (!UE::Mass::Tweakables::bRunnerHelpsWhenStalled || NextLaunchedProcessorTaskToHelp >= LaunchedProcessorTasks.Num())
+			{
+				Listener.WaitForChange();
+				bChangedOrHelped = true;
+			}
+			else if (Listener.WaitForChange(FMonotonicTimeSpan::FromMilliseconds(UE::Mass::Tweakables::StallHelpDelayMs)))
+			{
+				bChangedOrHelped = true;
+			}
+			else
+			{
+				bChangedOrHelped = HelpUnstartedProcessorTask();
+			}
+		}
+	}
+
+	bool FProcessingQueue::HelpUnstartedProcessorTask()
+	{
+		checkSlow(Private::GQueueRunOnThisThread == this);
+
+		bool bExecuted = false;
+		while (!bExecuted && NextLaunchedProcessorTaskToHelp < LaunchedProcessorTasks.Num())
+		{
+			UE::Tasks::FTask& Task = LaunchedProcessorTasks[NextLaunchedProcessorTaskToHelp++];
+			bExecuted = !Task.IsCompleted() && Task.TryRetractAndExecute();
+		}
+		return bExecuted;
+	}
+
+	void FProcessingQueue::NoteProcessorActive()
+	{
+#if MASS_CONCURRENCY_STATS
+		const int32 QueueActive = ++ActiveProcessorCount;
+		const int32 GlobalActive = ++GActiveMassProcessorCount;
+		TRACE_COUNTER_SET(MassProcessing_ActiveProcessors, GlobalActive);
+
+		{
+			int32 Prev = ExecutionConcurrencyHWM.load(std::memory_order_relaxed);
+			while (QueueActive > Prev && !ExecutionConcurrencyHWM.compare_exchange_weak(Prev, QueueActive, std::memory_order_relaxed)) {}
+		}
+		TRACE_COUNTER_SET(MassProcessing_ExecutionHWM, ExecutionConcurrencyHWM.load(std::memory_order_relaxed));
+
+		{
+			int32 Prev = GGlobalMassConcurrencyHWM.load(std::memory_order_relaxed);
+			while (QueueActive > Prev && !GGlobalMassConcurrencyHWM.compare_exchange_weak(Prev, QueueActive, std::memory_order_relaxed)) {}
+		}
+		TRACE_COUNTER_SET(MassProcessing_GlobalHWM, GGlobalMassConcurrencyHWM.load(std::memory_order_relaxed));
+#endif
+	}
+
+	void FProcessingQueue::MarkClaimed(FQueuedProcessor& QueuedProcessor, TArray<int32>& InOutRemainingIndices, const int32 RemainingIndex)
+	{
+		FChangeScope QueueChange(QueueChangeTracker);
+
+		// Relaxed: claims from one list are serialized (the main-thread list has a single claimer, the shared lists
+		// take SharedIndicesCriticalSection), and the index leaves the list below, so no other runner loads it again
+		// unless ReturnTaskClaim puts it back, which takes the same lock.
+		QueuedProcessor.State.store(FQueuedProcessor::EState::Running, std::memory_order_relaxed);
+
+		--PendingProcessorCount;
+		if (QueuedProcessor.bRequiresGameThread)
+		{
+			--PendingMainThreadProcessorCount;
+		}
+		else if (QueuedProcessor.bIsMainThreadCritical)
+		{
+			--PendingMainThreadCriticalProcessorCount;
+		}
+		// keeps the list in index order: a runner that holds the whole queue in this list and finishes each processor before its next claim
+		// then claims the lowest-index Ready entry, which is the CommandMergeRank order
+		InOutRemainingIndices.RemoveAt(RemainingIndex, EAllowShrinking::No);
+	}
+
 	FQueuedProcessor* FProcessingQueue::GetNextReadyProcessor(TArray<int32>& InOutRemainingIndices)
 	{
 		for (int32 RemainingIndex = 0; RemainingIndex < InOutRemainingIndices.Num(); ++RemainingIndex)
 		{
 			FQueuedProcessor& QueuedProcessor = ProcessorQueue[InOutRemainingIndices[RemainingIndex]];
 			// Pairs with the release store of Ready in ProcessorFinished, which can run on any thread.
-			if (QueuedProcessor.State.load(std::memory_order_acquire) == FQueuedProcessor::EState::Ready)
+			if (QueuedProcessor.State.load(std::memory_order_acquire) == FQueuedProcessor::EState::Ready
+				&& ActiveContentionTracker.TryActivate(QueuedProcessor.ContentionIndex))
 			{
-				if (!ActiveContentionTracker.TryActivate(QueuedProcessor.ContentionIndex))
-				{
-					continue;
-				}
-
-				FChangeScope QueueChange(QueueChangeTracker);
-
-				// Relaxed: claims from one list are serialized (the main-thread list has a single claimer, the shared lists
-				// take SharedIndicesCriticalSection), and the index leaves the list below, so no other runner loads it again.
-				QueuedProcessor.State.store(FQueuedProcessor::EState::Running, std::memory_order_relaxed);
-
-#if MASS_CONCURRENCY_STATS
-				const int32 QueueActive = ++ActiveProcessorCount;
-				const int32 GlobalActive = ++GActiveMassProcessorCount;
-				TRACE_COUNTER_SET(MassProcessing_ActiveProcessors, GlobalActive);
-
-				{
-					int32 Prev = ExecutionConcurrencyHWM.load(std::memory_order_relaxed);
-					while (QueueActive > Prev && !ExecutionConcurrencyHWM.compare_exchange_weak(Prev, QueueActive, std::memory_order_relaxed)) {}
-				}
-				TRACE_COUNTER_SET(MassProcessing_ExecutionHWM, ExecutionConcurrencyHWM.load(std::memory_order_relaxed));
-
-				{
-					int32 Prev = GGlobalMassConcurrencyHWM.load(std::memory_order_relaxed);
-					while (QueueActive > Prev && !GGlobalMassConcurrencyHWM.compare_exchange_weak(Prev, QueueActive, std::memory_order_relaxed)) {}
-				}
-				TRACE_COUNTER_SET(MassProcessing_GlobalHWM, GGlobalMassConcurrencyHWM.load(std::memory_order_relaxed));
-#endif
-
-				--PendingProcessorCount;
-				if (QueuedProcessor.bRequiresGameThread)
-				{
-					--PendingMainThreadProcessorCount;
-				}
-				else if (QueuedProcessor.bIsMainThreadCritical)
-				{
-					--PendingMainThreadCriticalProcessorCount;
-				}
-				// keeps the list in index order: a runner that holds the whole queue in this list and finishes each processor before its next claim
-				// then claims the lowest-index Ready entry, which is the CommandMergeRank order
-				InOutRemainingIndices.RemoveAt(RemainingIndex, EAllowShrinking::No);
+				MarkClaimed(QueuedProcessor, InOutRemainingIndices, RemainingIndex);
+				NoteProcessorActive();
 				return &QueuedProcessor;
 			}
 		}
@@ -458,6 +532,53 @@ namespace UE::Mass
 		// under it blocks: TryActivate either succeeds or reports contention immediately.
 		FScopeLock Lock(&SharedIndicesCriticalSection);
 		return GetNextReadyProcessor(InOutRemainingIndices);
+	}
+
+	FQueuedProcessor* FProcessingQueue::GetNextReadySharedProcessorForTask(TArray<int32>& InOutRemainingIndices)
+	{
+		checkSlow(Private::GQueueRunOnThisThread == this);
+
+		FScopeLock Lock(&SharedIndicesCriticalSection);
+		FQueuedProcessor* Claimed = nullptr;
+		for (int32 RemainingIndex = 0; Claimed == nullptr && RemainingIndex < InOutRemainingIndices.Num(); ++RemainingIndex)
+		{
+			FQueuedProcessor& QueuedProcessor = ProcessorQueue[InOutRemainingIndices[RemainingIndex]];
+			// the two contention checks in this order: a launched processor that takes its index in between has left the first check's list
+			// and is active by the time of the second; none returns its claim in between, which takes the lock held here
+			if (QueuedProcessor.State.load(std::memory_order_acquire) == FQueuedProcessor::EState::Ready
+				&& !ContendsWithLaunchedUnacquired(QueuedProcessor.ContentionIndex)
+				&& !ActiveContentionTracker.HasAnyActiveContention(QueuedProcessor.ContentionIndex))
+			{
+				MarkClaimed(QueuedProcessor, InOutRemainingIndices, RemainingIndex);
+				Claimed = &QueuedProcessor;
+			}
+		}
+		return Claimed;
+	}
+
+	void FProcessingQueue::ReturnTaskClaim(FQueuedProcessor& QueuedProcessor)
+	{
+		// ends after the lock is released: the runners it wakes take the lock to claim
+		FChangeScope QueueChange(QueueChangeTracker);
+		FScopeLock Lock(&SharedIndicesCriticalSection);
+
+		checkSlow(!QueuedProcessor.bRequiresGameThread);
+		TArray<int32>& RemainingIndices = QueuedProcessor.bIsMainThreadCritical
+			? RemainingMainThreadCriticalProcessorIndices
+			: RemainingProcessorIndices;
+		const int32 ProcessorIndex = GetProcessorIndex(QueuedProcessor);
+		RemainingIndices.Insert(ProcessorIndex, Algo::LowerBound(RemainingIndices, ProcessorIndex));
+
+		++PendingProcessorCount;
+		if (QueuedProcessor.bIsMainThreadCritical)
+		{
+			++PendingMainThreadCriticalProcessorCount;
+		}
+#if WITH_MASSENTITY_DEBUG
+		DebugNumTaskClaimsReturned.fetch_add(1, std::memory_order_relaxed);
+#endif // WITH_MASSENTITY_DEBUG
+		QueuedProcessor.bTaskAwaitsContentionIndex.store(false, std::memory_order_release);
+		QueuedProcessor.State.store(FQueuedProcessor::EState::Ready, std::memory_order_release);
 	}
 
 	void FProcessingQueue::ProcessorFinished(FQueuedProcessor& CompletedProcessor)
@@ -502,23 +623,53 @@ namespace UE::Mass
 		}
 		else
 		{
+			checkSlow(Private::GQueueRunOnThisThread == this);
+
 			const LowLevelTasks::ETaskPriority Priority = AssignedProcessor && AssignedProcessor->bIsMainThreadCritical
 				&& UE::Mass::Tweakables::bCriticalPathHighPriority
 				? LowLevelTasks::ETaskPriority::High
 				: LowLevelTasks::ETaskPriority::Normal;
 
-			UE::Tasks::FTask WorkerTask = UE::Tasks::Launch(TEXT("Mass Processor Worker Task"),
-				[this, &ExecutionContext, AssignedProcessor]()
+			if (AssignedProcessor)
+			{
+				AssignedProcessor->bTaskAwaitsContentionIndex.store(true, std::memory_order_relaxed);
+				LaunchedUnacquiredProcessorIndices.Add(GetProcessorIndex(*AssignedProcessor));
+			}
+
+			auto WorkerBody = [this, &ExecutionContext, AssignedProcessor]()
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("Mass Processor Worker Task");
-					FProcessorWorker ProcessorWorker(*this, ExecutionContext);
 					if (AssignedProcessor)
 					{
+#if WITH_MASSENTITY_DEBUG
+						if (DebugOnTaskAboutToReserve)
+						{
+							DebugOnTaskAboutToReserve(*AssignedProcessor->Processor);
+						}
+#endif // WITH_MASSENTITY_DEBUG
+						// one try: a contender that took its index after the claim would keep a waiting task's thread for as long as it runs.
+						// Such a contender is a processor the main-thread runner claimed, one back from its queries,
+						// or one that entered a query whose ChunkGlobalContentionIndex excludes this processor
+						if (!TryReserve(AssignedProcessor->ContentionIndex))
+						{
+							ReturnTaskClaim(*AssignedProcessor);
+							return;
+						}
+						// before FProcessorWorker::ExecuteProcessor, whose every path releases the index through ProcessorFinished
+						AssignedProcessor->bTaskAwaitsContentionIndex.store(false, std::memory_order_release);
+						NoteProcessorActive();
+
+						FProcessorWorker ProcessorWorker(*this, ExecutionContext);
 						ProcessorWorker.AssignProcessor(AssignedProcessor);
 						ProcessorWorker.ExecuteProcessor();
 					}
-				},
-				Priority);
+				};
+#if WITH_MASSENTITY_DEBUG
+			// before the launch, so that a thread that sees the task run sees it counted
+			DebugNumProcessorTasksLaunched.store(LaunchedProcessorTasks.Num() + 1, std::memory_order_relaxed);
+#endif // WITH_MASSENTITY_DEBUG
+			UE::Tasks::FTask WorkerTask = UE::Tasks::Launch(TEXT("Mass Processor Worker Task"), MoveTemp(WorkerBody), Priority);
+			LaunchedProcessorTasks.Add(WorkerTask);
 
 			// Nest the worker under the currently-executing task
 			UE::Tasks::AddNested(WorkerTask);
@@ -616,7 +767,8 @@ namespace UE::Mass
 			if (!bMainThreadWorkRemaining && PendingProcessorCount.load() == 0)
 			{
 				// Blocking, and every processor in the queue is claimed.
-				// With the async runner, the ones still executing are waited on by the caller through it.
+				// With the async runner, the ones still executing are waited on by the caller through it,
+				// and a task can still return its processor, which the async runner then dispatches.
 				// In FProcessingQueue::RunInline nothing is still executing: every claim above runs with bInLine set, so claimed equals completed.
 				return;
 			}
@@ -649,6 +801,16 @@ namespace UE::Mass
 		// Leaving the list alone is all it takes: the main-thread runner drains the list itself.
 		const bool bClaimCriticalPath = !UE::Mass::Tweakables::bCriticalPathMainThreadOnly;
 
+		// restores the previous queue on exit: task retraction can run this on a thread that is in the middle of another queue's Run
+		const TGuardValue<const FProcessingQueue*> RunnerMark(Private::GQueueRunOnThisThread, this);
+		LaunchedProcessorTasks.Reset();
+		NextLaunchedProcessorTaskToHelp = 0;
+		LaunchedUnacquiredProcessorIndices.Reset();
+#if WITH_MASSENTITY_DEBUG
+		DebugNumProcessorTasksLaunched.store(0, std::memory_order_relaxed);
+		DebugNumTaskClaimsReturned.store(0, std::memory_order_relaxed);
+#endif // WITH_MASSENTITY_DEBUG
+
 		FChangeListener ChangeListener(QueueChangeTracker);
 		for (;;)
 		{
@@ -658,11 +820,11 @@ namespace UE::Mass
 				// Critical-path processors first: the main thread can't finish until they do, so they gate the
 				// whole queue's completion in a way the rest of the async work doesn't.
 				FQueuedProcessor* QueuedProcessor = bClaimCriticalPath
-					? GetNextReadySharedProcessor(RemainingMainThreadCriticalProcessorIndices)
+					? GetNextReadySharedProcessorForTask(RemainingMainThreadCriticalProcessorIndices)
 					: nullptr;
 				if (!QueuedProcessor)
 				{
-					QueuedProcessor = GetNextReadySharedProcessor(RemainingProcessorIndices);
+					QueuedProcessor = GetNextReadySharedProcessorForTask(RemainingProcessorIndices);
 				}
 				if (!QueuedProcessor)
 				{
@@ -675,8 +837,12 @@ namespace UE::Mass
 			{
 				break;
 			}
-			ChangeListener.WaitForChange();
+			WaitForChangeOrHelp(ChangeListener);
 		}
+
+		// releases the task handles, which the queue would otherwise keep until its next Run
+		// every processor has finished, so no task is left to help; one can still be returning from its body
+		LaunchedProcessorTasks.Reset();
 	}
 
 	bool FProcessingQueue::IsComplete() const
@@ -1004,6 +1170,33 @@ namespace UE::Mass
 	}
 
 #if WITH_MASSENTITY_DEBUG
+	bool FProcessingQueue::DebugHoldsAnyReservation()
+	{
+		for (int32 ContentionIndex = 0; ContentionIndex < ContentionMatrix.GetSize(); ++ContentionIndex)
+		{
+			if (ActiveContentionTracker.GetActiveContentionCount(ContentionIndex) != 0)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	int32 FProcessingQueue::DebugGetNumProcessorTasksLaunched() const
+	{
+		return DebugNumProcessorTasksLaunched.load(std::memory_order_relaxed);
+	}
+
+	int32 FProcessingQueue::DebugGetNumTaskClaimsReturned() const
+	{
+		return DebugNumTaskClaimsReturned.load(std::memory_order_relaxed);
+	}
+
+	void FProcessingQueue::DebugSetOnTaskAboutToReserve(TFunction<void(const UMassProcessor&)> InFunction)
+	{
+		DebugOnTaskAboutToReserve = MoveTemp(InFunction);
+	}
+
 	bool FProcessingQueue::DebugHasGlobalContention(TNotNull<const UMassProcessor*> ProcessorA, const int32 QueryIndexA
 		, TNotNull<const UMassProcessor*> ProcessorB, const int32 QueryIndexB) const
 	{
