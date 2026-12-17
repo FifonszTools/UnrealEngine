@@ -2340,7 +2340,7 @@ bool FMaterial::CacheShaders(const FMaterialShaderMapId& ShaderMapId, EMaterialS
 					*GetFriendlyName(), *LexToString(GetShaderPlatform()));
 				bFLSwitchHandledNonFatally = true;
 				// If we are in PreInit, we are still able to cancel RFLS.
-				if (GRuntimeFeatureLevelOverride != ERHIFeatureLevel::Num && !UE::Materials::GetMaterialHost().IsEngineInitialized())
+				if (GRuntimeFeatureLevelOverride != ERHIFeatureLevel::Num && !FRuntimeFeatureLevelOverrideState::IsLocked())
 				{
 					UE_LOGF(LogMaterial, Warning, "FLSwitch: clearing the pending boot feature-level override - the secondary platform is missing required-complete material shaders");
 					GRuntimeFeatureLevelOverride = ERHIFeatureLevel::Num;

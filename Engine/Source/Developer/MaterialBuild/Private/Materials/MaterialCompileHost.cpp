@@ -14,7 +14,6 @@
 #include "MaterialShaderQualitySettings.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialCompileHost.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "MeshMaterialShaderType.h"
@@ -23,6 +22,7 @@
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "RenderUtils.h"
 #include "RenderingThread.h"
+#include "RHIFeatureLevel.h"
 #include "Serialization/MemoryImageWriter.h"
 #include "ShaderCompileJobManager.h"
 #include "ShaderCompilerCore.h"
@@ -1002,7 +1002,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 							*MaterialPtr->GetFriendlyName(), *LexToString(MaterialPtr->GetShaderPlatform()));
 						bFLSwitchHandledNonFatally = true;
 						// If we are in PreInit, we are still able to cancel RFLS.
-						if (GRuntimeFeatureLevelOverride != ERHIFeatureLevel::Num && !UE::Materials::GetMaterialHost().IsEngineInitialized())
+						if (GRuntimeFeatureLevelOverride != ERHIFeatureLevel::Num && !FRuntimeFeatureLevelOverrideState::IsLocked())
 						{
 							UE_LOGF(LogMaterial, Warning, "FLSwitch: clearing the pending boot feature-level override - the secondary platform is missing required-complete material shaders");
 							GRuntimeFeatureLevelOverride = ERHIFeatureLevel::Num;

@@ -86,7 +86,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		CHECK_FALSE(bCalled);
 
 		// The engine state of a process that has none.
-		CHECK_FALSE(Host.IsEngineInitialized());
 		Host.OnAllMaterialRenderStateInvalidated();
 
 		// Without Engine the extension partial keeps its defaults: no render trace outputs and no extension overrides.

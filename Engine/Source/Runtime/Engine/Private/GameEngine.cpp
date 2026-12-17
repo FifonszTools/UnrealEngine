@@ -18,6 +18,7 @@
 #include "EngineStats.h"
 #include "Rendering/SlateRenderer.h"
 #include "RenderingThread.h"
+#include "RHIFeatureLevel.h"
 #include "Engine/EngineConsoleCommandExecutor.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LevelStreaming.h"
@@ -952,6 +953,12 @@ UEngine::UEngine(const FObjectInitializer& ObjectInitializer)
 	SelectionHighlightIntensityBillboards = 0.25f;
 
 	bIsInitialized = false;
+
+	// An engine draws at the feature level the boot override picked, so from here on that override can no longer be dropped.
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		FRuntimeFeatureLevelOverrideState::Lock();
+	}
 
 	BeginStreamingPauseDelegate = NULL;
 	EndStreamingPauseDelegate = NULL;

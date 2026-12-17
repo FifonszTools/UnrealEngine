@@ -4,6 +4,7 @@
 #include "Materials/MaterialInstance.h"
 
 #include "DataDrivenShaderPlatformInfo.h"
+#include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
@@ -1286,6 +1287,12 @@ struct FMaterialInstanceBuildAccess
 
 	static bool UpdateLightmassTextureTracking(UMaterialInstance& Instance)
 	{
+		// Instances loaded before the engine object exists keep their texture GUIDs until their next update.
+		if (!GEngine)
+		{
+			return false;
+		}
+
 		bool bTexturesHaveChanged = false;
 		TArray<UTexture*> UsedTextures;
 		TArray<FGuid>& ReferencedTextureGuids = Instance.GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids;

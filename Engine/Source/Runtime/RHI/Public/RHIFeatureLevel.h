@@ -6,6 +6,8 @@
 #include "Containers/EnumAsByte.h"
 #include "RHIDefinitions.h"
 
+#define UE_API RHI_API
+
 #ifndef USE_STATIC_FEATURE_LEVEL_ENUMS
 #define USE_STATIC_FEATURE_LEVEL_ENUMS 0
 #endif
@@ -107,12 +109,28 @@ using FStaticFeatureLevel = FGenericStaticFeatureLevel;
 #endif
 
 // The maximum feature level available on this system
-extern RHI_API ERHIFeatureLevel::Type GMaxRHIFeatureLevel;
+extern UE_API ERHIFeatureLevel::Type GMaxRHIFeatureLevel;
 
 // The feature level target used by RFLS when not using GMaxRHIFeatureLevel.
-extern RHI_API ERHIFeatureLevel::Type GRuntimeFeatureLevelOverride;
+extern UE_API ERHIFeatureLevel::Type GRuntimeFeatureLevelOverride;
+
+/**
+ * Whether GRuntimeFeatureLevelOverride can still be dropped during boot. It locks once an engine starts, because from then on
+ * the engine draws at the override's feature level. Locking is one-way and happens on the game thread.
+ */
+class FRuntimeFeatureLevelOverrideState
+{
+public:
+	/** True once an engine has started using the boot feature-level override. */
+	static UE_API bool IsLocked();
+
+	/** Locks the boot feature-level override. Called once by the engine as it starts. */
+	static UE_API void Lock();
+};
 
 #if WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 // Whether RFLS may promote the boot feature level; latched on first call because RHI selection runs before [ConsoleVariables] apply.
-extern RHI_API bool RHIIsRuntimeFeatureLevelSwitchAllowedAtBoot();
+extern UE_API bool RHIIsRuntimeFeatureLevelSwitchAllowedAtBoot();
 #endif
+
+#undef UE_API

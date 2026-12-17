@@ -73,7 +73,6 @@ public:
 	virtual void FreeMaterialCachePrimitiveTagOffset(uint32 TagOffset) = 0;
 
 	// 2. Engine Runtime State & Scene/Component Integration
-	virtual bool IsEngineInitialized() = 0;
 	/** Every material render state is stale, e.g. after a global material setting changed. */
 	virtual void OnAllMaterialRenderStateInvalidated() = 0;
 

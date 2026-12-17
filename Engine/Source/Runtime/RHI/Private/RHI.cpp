@@ -1211,6 +1211,19 @@ ERHIAccess GRHIMultiSubresourceDiscardIntermediateAccess = ERHIAccess::SRVComput
 EShaderPlatform GMaxRHIShaderPlatform = SP_PCD3D_SM5;
 ERHIFeatureLevel::Type GRuntimeFeatureLevelOverride = ERHIFeatureLevel::Num;
 
+static bool GRuntimeFeatureLevelOverrideLocked = false;
+
+bool FRuntimeFeatureLevelOverrideState::IsLocked()
+{
+	return GRuntimeFeatureLevelOverrideLocked;
+}
+
+void FRuntimeFeatureLevelOverrideState::Lock()
+{
+	check(IsInGameThread());
+	GRuntimeFeatureLevelOverrideLocked = true;
+}
+
 #if WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 bool RHIIsRuntimeFeatureLevelSwitchAllowedAtBoot()
 {

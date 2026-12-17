@@ -4475,7 +4475,7 @@ void UMaterialInstance::UpdateShaderMapDerivedData()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInstance::UpdateShaderMapDerivedData);
 
-	if (GIsEditor && UE::Materials::GetMaterialHost().IsEngineInitialized() && !IsTemplate() && Parent)
+	if (GIsEditor && !IsTemplate() && Parent)
 	{
 		// Ensure that the ReferencedTextureGuids array is up to date.
 		UpdateLightmassTextureTracking();

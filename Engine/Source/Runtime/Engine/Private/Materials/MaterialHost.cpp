@@ -191,11 +191,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		GetRendererModule().GetMaterialCacheTagProvider()->FreePrimitiveTagOffset(TagOffset);
 	}
 
-	virtual bool IsEngineInitialized() override
-	{
-		return GEngine != nullptr;
-	}
-
 	virtual void OnAllMaterialRenderStateInvalidated() override
 	{
 		if (GEngine)
