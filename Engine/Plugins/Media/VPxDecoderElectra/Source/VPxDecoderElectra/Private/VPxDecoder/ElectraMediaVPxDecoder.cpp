@@ -216,8 +216,8 @@ private:
 	Electra::FCodecTypeFormat InitialCodecFormat;
 	TMap<FString, FVariant> InitialCreationOptions;
 
-	TQueue<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>, EQueueMode::Spsc> PendingDecoderInput;
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TQueue<TSharedPtr<FDecoderInput>, EQueueMode::Spsc> PendingDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 	TSharedPtr<FVideoDecoderOutputVPxElectra, ESPMode::ThreadSafe> CurrentOutput;
 	IElectraDecoder::FError LastError;
 	EDecodeState DecodeState = EDecodeState::Decoding;
@@ -503,7 +503,7 @@ IElectraDecoder::EDecoderError FVideoDecoderVPxElectra::DecodeAccessUnit(const F
 
 IElectraDecoder::EDecoderError FVideoDecoderVPxElectra::DecodeNextPending()
 {
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	if (!PendingDecoderInput.Dequeue(In))
 	{
 		return IElectraDecoder::EDecoderError::None;
@@ -562,7 +562,7 @@ IElectraDecoder::EDecoderError FVideoDecoderVPxElectra::DecodeNextPending()
 
 	// Add to the list of inputs passed to the decoder.
 	InDecoderInput.Emplace(MoveTemp(In));
-	InDecoderInput.StableSort([](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& a, const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& b)
+	InDecoderInput.StableSort([](const TSharedPtr<FDecoderInput>& a, const TSharedPtr<FDecoderInput>& b)
 	{
 		return a->AccessUnit.PTS < b->AccessUnit.PTS;
 	});
@@ -582,7 +582,7 @@ IElectraDecoder::EDecoderError FVideoDecoderVPxElectra::DecodeNextPending()
 
 bool FVideoDecoderVPxElectra::PrepareSingleFrame(const FInputAccessUnit& InInputAccessUnit, const TMap<FString, FVariant>& InAdditionalOptions)
 {
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+	TSharedPtr<FDecoderInput> In(new FDecoderInput);
 	In->SuperFrameIndexPlusOne = 0;
 	In->AdditionalOptions = InAdditionalOptions;
 	In->AccessUnit = InInputAccessUnit;
@@ -619,7 +619,7 @@ bool FVideoDecoderVPxElectra::DecomposeSuperFrame(const FInputAccessUnit& InInpu
 	for(int32 i=0; i<FrameSizes.Num(); ++i)
 	{
 		// Add to the list of inputs passed to the decoder.
-		TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+		TSharedPtr<FDecoderInput> In(new FDecoderInput);
 		In->SuperFrameIndexPlusOne = FrameSizes.Num()>1 ? i+1 : 0;
 		In->AdditionalOptions = InAdditionalOptions;
 		In->AccessUnit = InInputAccessUnit;
@@ -858,7 +858,7 @@ FVideoDecoderVPxElectra::EConvertResult FVideoDecoderVPxElectra::ConvertDecoderO
 	SCOPE_CYCLE_COUNTER(STAT_ElectraDecoder_ConvertOutputVpx);
 
 	// Find the input corresponding to this output.
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (InDecoderInput[nInDec].Get() == reinterpret_cast<FDecoderInput*>(InDecodedImage->user_priv))
@@ -874,7 +874,7 @@ FVideoDecoderVPxElectra::EConvertResult FVideoDecoderVPxElectra::ConvertDecoderO
 		return EConvertResult::Failure;
 	}
 	// Remove outdated entries.
-	InDecoderInput.RemoveAll([FramePTS=In->AccessUnit.PTS](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e)
+	InDecoderInput.RemoveAll([FramePTS=In->AccessUnit.PTS](const TSharedPtr<FDecoderInput>& e)
 	{
 		return e->AccessUnit.PTS < FramePTS;
 	});

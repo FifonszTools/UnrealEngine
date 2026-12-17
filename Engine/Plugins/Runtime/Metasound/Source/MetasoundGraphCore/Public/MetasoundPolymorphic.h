@@ -48,7 +48,7 @@ namespace Metasound
 	template<typename DataType, typename... ArgTypes>
 	concept CHasFactoryFunction = requires(ArgTypes&&... Args)
 	{
-		{ DataType::CreateNew(Forward<ArgTypes>(Args)...) } -> UE::CDerivedFrom<TSharedRef<DataType, ESPMode::NotThreadSafe>>;
+		{ DataType::CreateNew(Forward<ArgTypes>(Args)...) } -> UE::CDerivedFrom<TSharedRef<DataType>>;
 	};
 
 	// Checks if the Constructor is public and accessible (std::is_constructable does not do that).

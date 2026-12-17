@@ -51,7 +51,7 @@ PACKAGE_SCOPE:
 		ESteamAuthStatus Status;
 	};
 
-	typedef TSharedPtr<FSteamAuthUser, ESPMode::NotThreadSafe> SharedAuthUserSteamPtr;
+	typedef TSharedPtr<FSteamAuthUser> SharedAuthUserSteamPtr;
 
 	SharedAuthUserSteamPtr GetUser(const FUniqueNetId& InUserId);
 	SharedAuthUserSteamPtr GetOrCreateUser(const FUniqueNetId& InUserId);

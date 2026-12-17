@@ -37,7 +37,7 @@ namespace HarmonixMetasound
 		Clock.Reset();
 	}
 
-	TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> FMidiStream::GetClock() const
+	TSharedPtr<const FMidiClock> FMidiStream::GetClock() const
 	{
 		return Clock.Pin();
 	}
@@ -111,7 +111,7 @@ namespace HarmonixMetasound
 	void FMidiStream::Copy(const FMidiStream& From, FMidiStream& To, const FEventFilter& Filter, const FEventTransformer& Transformer)
 	{
 		// Copy the clock from the other stream
-		if (const TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> FromClock = From.GetClock())
+		if (const TSharedPtr<const FMidiClock> FromClock = From.GetClock())
 		{
 			To.SetClock(*FromClock);
 		}

@@ -165,7 +165,7 @@ private:
 
 	IElectraDecoder::FError LastError;
 
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 	TSharedPtr<FElectraVideoDecoderOutputVPx_Linux, ESPMode::ThreadSafe> CurrentOutput;
 
 	TSharedPtr<ILibavDecoderVideoCommon, ESPMode::ThreadSafe> DecoderInstance;
@@ -325,7 +325,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderVPx_Linux::DecodeAccessUnit(c
 		if (Result == ILibavDecoder::EDecoderError::None)
 		{
 			// Add to the list of inputs passed to the decoder.
-			TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+			TSharedPtr<FDecoderInput> In(new FDecoderInput);
 			In->AdditionalOptions = InAdditionalOptions;
 			In->AccessUnit = InInputAccessUnit;
 			In->bDropOutput = (InInputAccessUnit.Flags & EElectraDecoderFlags::DoNotOutput) == EElectraDecoderFlags::DoNotOutput;
@@ -335,7 +335,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderVPx_Linux::DecodeAccessUnit(c
 			In->AccessUnit.Data = nullptr;
 			In->AccessUnit.DataSize = 0;
 			InDecoderInput.Emplace(MoveTemp(In));
-			InDecoderInput.Sort([](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e1, const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e2)
+			InDecoderInput.Sort([](const TSharedPtr<FDecoderInput>& e1, const TSharedPtr<FDecoderInput>& e2)
 			{
 				return e1->AccessUnit.PTS < e2->AccessUnit.PTS;
 			});
@@ -505,7 +505,7 @@ FElectraVideoDecoderVPx_Linux::EConvertResult FElectraVideoDecoderVPx_Linux::Con
 	}
 
 	// Find the input corresponding to this output.
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (InDecoderInput[nInDec]->AccessUnit.PTS.GetTicks() == OutInfo.UserValue)

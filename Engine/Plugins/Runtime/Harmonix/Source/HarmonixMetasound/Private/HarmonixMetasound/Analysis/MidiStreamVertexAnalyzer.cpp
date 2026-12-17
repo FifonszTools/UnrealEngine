@@ -44,7 +44,7 @@ namespace HarmonixMetasound::Analysis
 		for (const FMidiStreamEvent& Event : MidiStreamIn.GetEventsInBlock())
 		{
 			FMidiEventInfo EventOut;
-			if (const TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> Clock = MidiStreamIn.GetClock())
+			if (const TSharedPtr<const FMidiClock> Clock = MidiStreamIn.GetClock())
 			{
 				EventOut.Timestamp = Clock->GetSongMapEvaluator().TickToMusicTimestamp(Event.CurrentMidiTick);
 			}

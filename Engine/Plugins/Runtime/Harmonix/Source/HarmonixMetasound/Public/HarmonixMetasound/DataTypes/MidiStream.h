@@ -43,7 +43,7 @@ namespace HarmonixMetasound
 	public:
 		HARMONIXMETASOUND_API void SetClock(const FMidiClock& InClock);
 		HARMONIXMETASOUND_API void ResetClock();
-		HARMONIXMETASOUND_API TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> GetClock() const;
+		HARMONIXMETASOUND_API TSharedPtr<const FMidiClock> GetClock() const;
 
 		HARMONIXMETASOUND_API void PrepareBlock();
 
@@ -97,7 +97,7 @@ namespace HarmonixMetasound
 
 		TArray<FMidiStreamEvent> EventsInBlock;
 
-		TWeakPtr<const FMidiClock, ESPMode::NotThreadSafe> Clock;
+		TWeakPtr<const FMidiClock> Clock;
 
 		// Map to handle re-mapping merged MIDI events, which helps to disambiguate split/transposed notes
 		TMap<uint32, FMidiVoiceGeneratorBase> GeneratorMap;

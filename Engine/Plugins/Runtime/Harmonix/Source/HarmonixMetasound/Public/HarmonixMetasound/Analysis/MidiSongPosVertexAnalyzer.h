@@ -55,7 +55,7 @@ namespace HarmonixMetasound::Analysis
 		UE_API virtual void Execute() override;
 
 	private:
-		TWeakPtr<const FMidiClock, ESPMode::NotThreadSafe> LastClock;
+		TWeakPtr<const FMidiClock> LastClock;
 		FMidiClockSongPositionWriteRef LastMidiClockSongPos;
 		TSharedPtr<FMidiClockSongPositionHistory> History;
 		float SampleRate {0.0f};

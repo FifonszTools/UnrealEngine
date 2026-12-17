@@ -41,7 +41,7 @@ namespace Metasound
 		{}
 		virtual ~FMyExampleBaseType() = default;
 		virtual void DoSomething() const = 0;
-		static TSharedRef<FMyExampleBaseType, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings&);
+		static TSharedRef<FMyExampleBaseType> CreateNew(const FOperatorSettings&);
 	};
 
 	// 1a. A simple concrete type deriving from the base.
@@ -77,10 +77,10 @@ namespace Metasound
 	const uint8 FConcreteTypeA::Token = 0;
 	const uint8 FConcreteTypeB::Token = 1;
 	
-	TSharedRef<FMyExampleBaseType, ESPMode::NotThreadSafe> FMyExampleBaseType::CreateNew(const FOperatorSettings& InSettings)
+	TSharedRef<FMyExampleBaseType> FMyExampleBaseType::CreateNew(const FOperatorSettings& InSettings)
 	{
 		// Need to make one of the concrete children. The "default" one.
-		return MakeShared<FConcreteTypeA, ESPMode::NotThreadSafe>(InSettings);
+		return MakeShared<FConcreteTypeA>(InSettings);
 	}
 
 	// Declare the types using the metasound type macros.

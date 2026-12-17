@@ -591,7 +591,7 @@ private:
 	FDecoderStruct Decoder;
 	Electra::FCodecTypeFormat InitialCodecFormat;
 	TMap<FString, FVariant> InitialCreationOptions;
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 	TMap<int, FPendingInput> PendingInput;
 	TArray<TSharedPtr<FVideoDecoderOutputNVDECElectra, ESPMode::ThreadSafe>> PendingOutput;
 	IElectraDecoder::FError LastError;
@@ -1051,7 +1051,7 @@ IElectraDecoder::EDecoderError FVideoDecoderNVDECElectra::DecodeAccessUnit(const
 	// Decode data.
 	if (InInputAccessUnit.Data && InInputAccessUnit.DataSize)
 	{
-		TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+		TSharedPtr<FDecoderInput> In(new FDecoderInput);
 		In->AdditionalOptions = InAdditionalOptions;
 		In->bDropOutput = (InInputAccessUnit.Flags & EElectraDecoderFlags::DoNotOutput) == EElectraDecoderFlags::DoNotOutput;
 		In->AccessUnit = InInputAccessUnit;
@@ -1080,7 +1080,7 @@ IElectraDecoder::EDecoderError FVideoDecoderNVDECElectra::DecodeAccessUnit(const
 		}
 
 		InDecoderInput.Emplace(MoveTemp(In));
-		InDecoderInput.StableSort([](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& a, const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& b)
+		InDecoderInput.StableSort([](const TSharedPtr<FDecoderInput>& a, const TSharedPtr<FDecoderInput>& b)
 		{
 			return a->AccessUnit.PTS < b->AccessUnit.PTS;
 		});
@@ -1527,7 +1527,7 @@ FVideoDecoderNVDECElectra::EConvertResult FVideoDecoderNVDECElectra::ConvertDeco
 
 	// Find the input corresponding to this output.
 	FTimespan FramePTS((int64)InOutputInfo.DispInfo.timestamp);
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (InDecoderInput[nInDec]->AccessUnit.PTS == FramePTS)
@@ -1556,7 +1556,7 @@ FVideoDecoderNVDECElectra::EConvertResult FVideoDecoderNVDECElectra::ConvertDeco
 	if (DecodeState != EDecodeState::Draining)
 	{
 		FramePTS -= FTimespan::FromSeconds(1.0);
-		InDecoderInput.RemoveAll([&](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e)
+		InDecoderInput.RemoveAll([&](const TSharedPtr<FDecoderInput>& e)
 		{
 			return e->AccessUnit.PTS < FramePTS;
 		});

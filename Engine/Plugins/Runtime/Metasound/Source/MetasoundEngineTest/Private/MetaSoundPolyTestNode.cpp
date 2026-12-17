@@ -39,7 +39,7 @@ namespace Metasound
 		virtual void Identify() const = 0;
 
 		// Abstract poly types must provide a factory that yields a concrete default.
-		static TSharedRef<FMetaSoundPolyTestBase, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings&);
+		static TSharedRef<FMetaSoundPolyTestBase> CreateNew(const FOperatorSettings&);
 	};
 
 	struct FMetaSoundPolyTestDerivedA final : FMetaSoundPolyTestBase
@@ -66,9 +66,9 @@ namespace Metasound
 	const uint8 FMetaSoundPolyTestDerivedA::Token = 0;
 	const uint8 FMetaSoundPolyTestDerivedB::Token = 1;
 
-	TSharedRef<FMetaSoundPolyTestBase, ESPMode::NotThreadSafe> FMetaSoundPolyTestBase::CreateNew(const FOperatorSettings& InSettings)
+	TSharedRef<FMetaSoundPolyTestBase> FMetaSoundPolyTestBase::CreateNew(const FOperatorSettings& InSettings)
 	{
-		return MakeShared<FMetaSoundPolyTestDerivedA, ESPMode::NotThreadSafe>(InSettings);
+		return MakeShared<FMetaSoundPolyTestDerivedA>(InSettings);
 	}
 
 	template<> struct TEnableAutoArrayTypeRegistration<FMetaSoundPolyTestBase>     { static constexpr bool Value = false; };

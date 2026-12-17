@@ -22,7 +22,7 @@ const int32 MaxSectionArraySize = 64;
 struct FResources;
 struct FIntermediateResources;
 struct FNaniteMeshDataStats;
-using FAssemblyPartResourceRef = TSharedPtr<FIntermediateResources, ESPMode::NotThreadSafe>;
+using FAssemblyPartResourceRef = TSharedPtr<FIntermediateResources>;
 using FMaterialRemapTable = TStaticArray<uint32, MaxSectionArraySize>;
 
 struct FInputAssemblyData

@@ -78,7 +78,7 @@ namespace HarmonixMetasound
 	}
 
 	FMidiClock::FMidiClock(const FMidiClock& Other)
-		: TSharedFromThis<FMidiClock, ESPMode::NotThreadSafe>(Other)
+		: TSharedFromThis<FMidiClock>(Other)
 		, SongMapEvaluator(MakeShared<FSongMapsWithAlternateTempoSource>(Other.SongMapEvaluator))
 		, CurrentTempoInfoPointIndex(Other.CurrentTempoInfoPointIndex)
 		, CurrentTimeSignaturePointIndex(Other.CurrentTimeSignaturePointIndex)

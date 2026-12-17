@@ -215,7 +215,7 @@ private:
 	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> ConfigRecord;
 	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> CurrentSPS;
 	TSharedPtr<FElectraVideoDecoderOutputH265_Android, ESPMode::ThreadSafe> CurrentOutput;
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 
 	TSharedPtr<IElectraH265VideoDecoderAndroidJava, ESPMode::ThreadSafe> DecoderInstance;
 	IElectraH265VideoDecoderAndroidJava::FDecoderInformation DecoderInfo;
@@ -544,7 +544,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderH265_Android::DecodeAccessUni
 				LastPushedPresentationTime = PTSTicks;
 
 				// Add to the list of inputs passed to the decoder.
-				TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+				TSharedPtr<FDecoderInput> In(new FDecoderInput);
 				In->AdditionalOptions = InAdditionalOptions;
 				In->AccessUnit = InInputAccessUnit;
 				In->SPS = CurrentSPS;
@@ -555,7 +555,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderH265_Android::DecodeAccessUni
 				In->AccessUnit.Data = nullptr;
 				In->AccessUnit.DataSize = 0;
 				InDecoderInput.Emplace(MoveTemp(In));
-				InDecoderInput.Sort([](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e1, const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e2)
+				InDecoderInput.Sort([](const TSharedPtr<FDecoderInput>& e1, const TSharedPtr<FDecoderInput>& e2)
 				{
 					return e1->AccessUnit.PTS < e2->AccessUnit.PTS;
 				});
@@ -969,7 +969,7 @@ FElectraVideoDecoderH265_Android::EConvertResult FElectraVideoDecoderH265_Androi
 	}
 
 	// Find the input corresponding to this output.
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (InDecoderInput[nInDec]->DecoderPTS == InInfo.PresentationTimestamp)

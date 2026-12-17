@@ -21,7 +21,7 @@ namespace Harmonix::Midi::Ops::Tests
 		constexpr float Tempo = 123;
 		constexpr uint8 TimeSigNumerator = 4;
 		constexpr uint8 TimeSigDenominator = 4;
-		const auto Clock = MakeShared<HarmonixMetasound::FMidiClock, ESPMode::NotThreadSafe>(OperatorSettings);
+		const auto Clock = MakeShared<HarmonixMetasound::FMidiClock>(OperatorSettings);
 		Clock->AttachToSongMapEvaluator(MakeShared<FSongMaps>(Tempo, TimeSigNumerator, TimeSigDenominator));
 		
 		HarmonixMetasound::FMidiStream OutputStream;
@@ -137,7 +137,7 @@ namespace Harmonix::Midi::Ops::Tests
 
 		constexpr float Tempo = 123;
 		const FTimeSignature TimeSignature(4, 4);
-		const auto Clock = MakeShared<HarmonixMetasound::FMidiClock, ESPMode::NotThreadSafe>(OperatorSettings);
+		const auto Clock = MakeShared<HarmonixMetasound::FMidiClock>(OperatorSettings);
 		Clock->AttachToSongMapEvaluator(MakeShared<FSongMaps>(Tempo, TimeSignature.Numerator, TimeSignature.Denominator));
 
 		// Advance forward a few pulses, then seek back and ensure we keep getting notes

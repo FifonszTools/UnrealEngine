@@ -289,11 +289,11 @@ namespace HarmonixMetasound::MidiStream::Tests
 		FMidiStream FromB;
 		FMidiStream To;
 
-		TSharedRef<const FMidiClock, ESPMode::NotThreadSafe> ClockA = MakeShared<FMidiClock, ESPMode::NotThreadSafe>(OperatorSettings);
+		TSharedRef<const FMidiClock> ClockA = MakeShared<FMidiClock>(OperatorSettings);
 		FromA.SetClock(*ClockA);
 
 		FMidiStream::Merge(FromA, FromB, To);
-		TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> ToClock = To.GetClock();
+		TSharedPtr<const FMidiClock> ToClock = To.GetClock();
 		UTEST_EQUAL("Output clock is clock A", ClockA.ToSharedPtr(), ToClock);
 		
 		return true;

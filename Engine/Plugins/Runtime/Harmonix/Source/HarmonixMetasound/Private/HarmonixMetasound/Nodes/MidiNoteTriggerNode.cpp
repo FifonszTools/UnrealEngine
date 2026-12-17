@@ -166,7 +166,7 @@ namespace HarmonixMetasound::Nodes::MidiNoteTriggerNode
 			// Note off if the transport has stopped and we have a sounding note
 			if (SoundingNote >= 0)
 			{
-				const TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> Clock = MidiStreamInPin->GetClock();
+				const TSharedPtr<const FMidiClock> Clock = MidiStreamInPin->GetClock();
 				if (Clock.IsValid() && Clock->GetTransportStateAtEndOfBlock() != EMusicPlayerTransportState::Playing)
 				{
 					TriggerNoteOff(0);

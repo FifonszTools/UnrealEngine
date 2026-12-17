@@ -224,7 +224,7 @@ inline void TestAsyncOpContinuationSyntax(FOnlineServicesCommon& Services)
 
 #if TEST_CONSTRUCT_DELEGATE_SYNTAX
 
-class FSPTest : public TSharedFromThis<FSPTest, ESPMode::NotThreadSafe>
+class FSPTest : public TSharedFromThis<FSPTest>
 {
 public:
 	void FN(int, const FString&) {}
@@ -302,12 +302,12 @@ inline void DelegateTest()
 {
 	using UE::Online::Private::ConstructDelegate;
 
-	TSharedRef<FSPTest, ESPMode::NotThreadSafe> SP = MakeShared<FSPTest, ESPMode::NotThreadSafe>();
-	TSharedRef<const FSPTest, ESPMode::NotThreadSafe> ConstSP = ConstCastSharedRef<const FSPTest>(SP);
+	TSharedRef<FSPTest> SP = MakeShared<FSPTest>();
+	TSharedRef<const FSPTest> ConstSP = ConstCastSharedRef<const FSPTest>(SP);
 	TSharedRef<FTSSPTest, ESPMode::ThreadSafe> TSSP = MakeShared<FTSSPTest, ESPMode::ThreadSafe>();
 	TSharedRef<const FTSSPTest, ESPMode::ThreadSafe> ConstTSSP = ConstCastSharedRef<const FTSSPTest>(TSSP);
-	TSharedRef<FRawTest, ESPMode::NotThreadSafe> SPRaw = MakeShared<FRawTest, ESPMode::NotThreadSafe>();
-	TSharedRef<const FRawTest, ESPMode::NotThreadSafe> ConstSPRaw = ConstCastSharedRef<const FRawTest>(SPRaw);
+	TSharedRef<FRawTest> SPRaw = MakeShared<FRawTest>();
+	TSharedRef<const FRawTest> ConstSPRaw = ConstCastSharedRef<const FRawTest>(SPRaw);
 	TSharedRef<FRawTest, ESPMode::ThreadSafe> TSSPRaw = MakeShared<FRawTest, ESPMode::ThreadSafe>();
 	TSharedRef<const FRawTest, ESPMode::ThreadSafe> ConstTSSPRaw = ConstCastSharedRef<const FRawTest>(TSSPRaw);
 	FRawTest* Raw = &SPRaw.Get();

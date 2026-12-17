@@ -230,8 +230,8 @@ private:
 	Electra::FCodecTypeFormat InitialCodecFormat;
 	TMap<FString, FVariant> InitialCreationOptions;
 
-	TQueue<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>, EQueueMode::Spsc> PendingDecoderInput;
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TQueue<TSharedPtr<FDecoderInput>, EQueueMode::Spsc> PendingDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 	TSharedPtr<FVideoDecoderOutputAV1Electra, ESPMode::ThreadSafe> CurrentOutput;
 	IElectraDecoder::FError LastError;
 	EDecodeState DecodeState = EDecodeState::Decoding;
@@ -463,7 +463,7 @@ IElectraDecoder::EDecoderError FVideoDecoderAV1Electra::DecodeAccessUnit(const F
 	// Decode data. This immediately produces a new output frame.
 	if (InInputAccessUnit.Data && InInputAccessUnit.DataSize)
 	{
-		TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+		TSharedPtr<FDecoderInput> In(new FDecoderInput);
 		In->AdditionalOptions = InAdditionalOptions;
 		In->AccessUnit = InInputAccessUnit;
 		In->InputDataSize = InInputAccessUnit.DataSize;
@@ -479,7 +479,7 @@ IElectraDecoder::EDecoderError FVideoDecoderAV1Electra::DecodeAccessUnit(const F
 
 IElectraDecoder::EDecoderError FVideoDecoderAV1Electra::DecodeNextPending()
 {
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	if (!PendingDecoderInput.Dequeue(In))
 	{
 		return IElectraDecoder::EDecoderError::None;
@@ -686,7 +686,7 @@ FVideoDecoderAV1Electra::EConvertResult FVideoDecoderAV1Electra::ConvertDecoderO
 	SCOPE_CYCLE_COUNTER(STAT_ElectraDecoder_ConvertOutputDav1d);
 
 	// Find the input corresponding to this output.
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (reinterpret_cast<const uint8_t *>(InDecoderInput[nInDec].Get()) == InDecodedImage->m.user_data.data)

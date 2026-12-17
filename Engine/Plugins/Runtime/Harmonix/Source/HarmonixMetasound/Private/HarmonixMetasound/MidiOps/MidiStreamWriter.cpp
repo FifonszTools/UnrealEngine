@@ -15,7 +15,7 @@ namespace Harmonix::Midi::Ops
 	void FMidiStreamWriter::Process(const FMidiStream& InStream)
 	{
 		ensureMsgf(InStream.GetClock(), TEXT("Midi stream must have a midi clock for the MidiStreamWriter to process it"));
-		if (TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> MidiClock = InStream.GetClock())
+		if (TSharedPtr<const FMidiClock> MidiClock = InStream.GetClock())
 		{
 			using namespace MidiClockMessageTypes;
 			for (const FMidiClockEvent& ClockEvent : MidiClock->GetMidiClockEventsInBlock())

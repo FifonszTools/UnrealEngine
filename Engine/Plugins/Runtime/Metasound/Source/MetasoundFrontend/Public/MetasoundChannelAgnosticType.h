@@ -114,7 +114,7 @@ namespace Metasound
 
 		// Throwing factory: routes through Audio::GetChannelRegistry().FindConcreteChannelChecked
 		// and asserts on miss. Skips the frontend data type registry entirely.
-		UE_API static TSharedRef<FChannelAgnosticType, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetCatDefaultCatFormat());
+		UE_API static TSharedRef<FChannelAgnosticType> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetCatDefaultCatFormat());
 public:
 		// No FOperatorSettings here to read the table from.
 		UE_API FChannelAgnosticType(const int32 InNumFramesPerBlock, const FName& InChannelTypeName, Audio::FAudioBufferTable* InTable = nullptr);
@@ -144,7 +144,7 @@ public:
 		UE_API static FName GetDefaultStereoCatFormatName();
 		
 		// Factory function for the default case.
-		UE_API static TSharedRef<FDiscreteChannelAgnosticType, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
+		UE_API static TSharedRef<FDiscreteChannelAgnosticType> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
 		
 	public:
 		FDiscreteChannelAgnosticType(const FOperatorSettings& InSettings, const FName InDerivedType)
@@ -164,7 +164,7 @@ public:
 		
 		UE_API static FName GetDefaultCatFormat();
 		UE_API static FName GetDefaultCatFormatName();
-		UE_API static TSharedRef<FSoundfieldChannelAgnosticType, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
+		UE_API static TSharedRef<FSoundfieldChannelAgnosticType> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
 		
 	public:
 		FSoundfieldChannelAgnosticType(const FOperatorSettings& InSettings, const FName InDerivedType)
@@ -185,7 +185,7 @@ public:
 		
 		UE_API static FName GetDefaultCatFormat();
 		UE_API static FName GetDefaultCatFormatName();
-		UE_API static TSharedRef<FCompositeChannelAgnosticType, ESPMode::NotThreadSafe> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
+		UE_API static TSharedRef<FCompositeChannelAgnosticType> CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType=GetDefaultCatFormat());
 	public:
 		FCompositeChannelAgnosticType(const FOperatorSettings& InSettings, const FName InDerivedType)
 			: Super(InSettings, InDerivedType) 

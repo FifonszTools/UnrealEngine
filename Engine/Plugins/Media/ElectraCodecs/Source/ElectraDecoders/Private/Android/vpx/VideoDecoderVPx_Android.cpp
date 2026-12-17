@@ -218,7 +218,7 @@ private:
 	FElectraDecodersPlatformResources::IDecoderResourceInstance* ResourceInstance = nullptr;
 
 	TSharedPtr<FElectraVideoDecoderOutputVPx_Android, ESPMode::ThreadSafe> CurrentOutput;
-	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
+	TArray<TSharedPtr<FDecoderInput>> InDecoderInput;
 
 	TSharedPtr<IElectraVPxVideoDecoderAndroidJava, ESPMode::ThreadSafe> DecoderInstance;
 	IElectraVPxVideoDecoderAndroidJava::FDecoderInformation DecoderInfo;
@@ -493,7 +493,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderVPx_Android::DecodeAccessUnit
 				LastPushedPresentationTime = PTSTicks;
 
 				// Add to the list of inputs passed to the decoder.
-				TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In(new FDecoderInput);
+				TSharedPtr<FDecoderInput> In(new FDecoderInput);
 				In->AdditionalOptions = InAdditionalOptions;
 				In->AccessUnit = InInputAccessUnit;
 				In->HdrVP8 = HdrVP8;
@@ -504,7 +504,7 @@ IElectraDecoder::EDecoderError FElectraVideoDecoderVPx_Android::DecodeAccessUnit
 				In->AccessUnit.Data = nullptr;
 				In->AccessUnit.DataSize = 0;
 				InDecoderInput.Emplace(MoveTemp(In));
-				InDecoderInput.Sort([](const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e1, const TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>& e2)
+				InDecoderInput.Sort([](const TSharedPtr<FDecoderInput>& e1, const TSharedPtr<FDecoderInput>& e2)
 				{
 					return e1->AccessUnit.PTS < e2->AccessUnit.PTS;
 				});
@@ -896,7 +896,7 @@ FElectraVideoDecoderVPx_Android::EConvertResult FElectraVideoDecoderVPx_Android:
 	}
 
 	// Find the input corresponding to this output.
-	TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe> In;
+	TSharedPtr<FDecoderInput> In;
 	for(int32 nInDec=0; nInDec<InDecoderInput.Num(); ++nInDec)
 	{
 		if (InDecoderInput[nInDec]->DecoderPTS == InInfo.PresentationTimestamp)

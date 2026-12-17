@@ -240,7 +240,7 @@ namespace HarmonixMetasound
 		EAudioBufferChannelLayout OutputChannelLayout = EAudioBufferChannelLayout::Mono;
 		Harmonix::Midi::Ops::FStuckNoteGuard StuckNoteGuard;
 
-		TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> MidiClock;
+		TSharedPtr<const FMidiClock> MidiClock;
 
 		void SetPatchAndOverrides(FFusionPatchDataProxy::NodePtr NewPatch)
 		{

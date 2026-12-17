@@ -16,7 +16,7 @@ namespace HarmonixMetasoundTests::MidiClock
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 	TUniquePtr<FMidiClock> TestClock;
-	TSharedPtr<FMidiClock, ESPMode::NotThreadSafe> DrivingClock;
+	TSharedPtr<FMidiClock> DrivingClock;
 	TSharedPtr<FSongMaps> SongMaps;
 	Metasound::FOperatorSettings OperatorSettings {48000, 100};
 
@@ -301,7 +301,7 @@ namespace HarmonixMetasoundTests::MidiClock
 		{
 			BeforeEach([&, this]
 			{
-				DrivingClock = MakeShared<FMidiClock, ESPMode::NotThreadSafe>(OperatorSettings);
+				DrivingClock = MakeShared<FMidiClock>(OperatorSettings);
 				TestClock->SetDrivingClock(DrivingClock);
 			});
 

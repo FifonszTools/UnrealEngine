@@ -36,10 +36,10 @@ namespace Metasound
 namespace HarmonixMetasound
 {
 	class FMidiClock;
-	using FConstSharedMidiClockPtr = TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe>;
+	using FConstSharedMidiClockPtr = TSharedPtr<const FMidiClock>;
 	using FMidiClockEvents = TArray<FMidiClockEvent>;
 
-	class FMidiClock : public TSharedFromThis<FMidiClock, ESPMode::NotThreadSafe>
+	class FMidiClock : public TSharedFromThis<FMidiClock>
 	{
 	public:
 		static constexpr int32 kMidiGranularity = 128;

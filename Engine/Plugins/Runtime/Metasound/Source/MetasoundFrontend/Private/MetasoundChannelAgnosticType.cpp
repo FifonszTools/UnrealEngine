@@ -20,7 +20,7 @@ namespace Metasound
 	}
 
 	// Abstract factories.
-	TSharedRef<FChannelAgnosticType, ESPMode::NotThreadSafe> FChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
+	TSharedRef<FChannelAgnosticType> FChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
 	{
 		// Clunky, but for now keep it simple.
 		using namespace Audio;
@@ -36,17 +36,17 @@ namespace Metasound
 		check(Type.Cast<FDiscreteChannelTypeFamily>());
 		return FDiscreteChannelAgnosticType::CreateNew(InSettings, InDerivedType);
 	}
-	TSharedRef<FDiscreteChannelAgnosticType, ESPMode::NotThreadSafe> FDiscreteChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
+	TSharedRef<FDiscreteChannelAgnosticType> FDiscreteChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
 	{
-		return MakeShared<FDiscreteChannelAgnosticType, ESPMode::NotThreadSafe>(InSettings, InDerivedType);
+		return MakeShared<FDiscreteChannelAgnosticType>(InSettings, InDerivedType);
 	}
-	TSharedRef<FCompositeChannelAgnosticType, ESPMode::NotThreadSafe> FCompositeChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
+	TSharedRef<FCompositeChannelAgnosticType> FCompositeChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
 	{
-		return MakeShared<FCompositeChannelAgnosticType, ESPMode::NotThreadSafe>(InSettings, InDerivedType); 	
+		return MakeShared<FCompositeChannelAgnosticType>(InSettings, InDerivedType); 	
 	}
-	TSharedRef<FSoundfieldChannelAgnosticType, ESPMode::NotThreadSafe> FSoundfieldChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
+	TSharedRef<FSoundfieldChannelAgnosticType> FSoundfieldChannelAgnosticType::CreateNew(const FOperatorSettings& InSettings, const FName InDerivedType)
 	{
-		return MakeShared<FSoundfieldChannelAgnosticType, ESPMode::NotThreadSafe>(InSettings, InDerivedType); 	
+		return MakeShared<FSoundfieldChannelAgnosticType>(InSettings, InDerivedType); 	
 	}		
 
 	FName FSoundfieldChannelAgnosticType::GetDefaultCatFormatName()

@@ -89,7 +89,7 @@ namespace HarmonixMetasound::Nodes::MetronomeNode
 		FMidiClockWriteRef MidiClockOutPin;
 
 		//** DATA
-		TSharedPtr<FMidiClock, ESPMode::NotThreadSafe> MonotonicallyIncreasingClock;
+		TSharedPtr<FMidiClock> MonotonicallyIncreasingClock;
 		TSharedPtr<FSongMaps> SongMaps;
 		FSampleCount BlockSize;
 		float        SampleRate;

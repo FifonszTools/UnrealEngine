@@ -170,22 +170,22 @@ namespace Metasound
 	{
 		template <typename Base, typename Derived, typename... ArgTypes>
 		UE_EXPERIMENTAL(5.7, "Polymorphic API is under development")
-		TSharedRef<Base, ESPMode::NotThreadSafe> MakeRefOf(ArgTypes&&... Args)
+		TSharedRef<Base> MakeRefOf(ArgTypes&&... Args)
 		{
 			static_assert(std::is_base_of_v<Base, Derived>, "Target must derive from Base (or be Base)");
 			static_assert(std::is_constructible_v<Derived, ArgTypes...>, "Args do not match Target's constructor");
 
-			TSharedRef<Derived, ESPMode::NotThreadSafe> DerivedRef = MakeShared<Derived, ESPMode::NotThreadSafe>(Forward<ArgTypes>(Args)...);
+			TSharedRef<Derived> DerivedRef = MakeShared<Derived>(Forward<ArgTypes>(Args)...);
 
 			return StaticCastSharedRef<Base>(DerivedRef);
 		}
 
 		template <typename Base, typename Derived, typename... ArgTypes>
 		UE_EXPERIMENTAL(5.7, "Polymorphic API is under development")
-		TSharedRef<Base, ESPMode::NotThreadSafe> MakeRefOf(ArgTypes&&... Args) requires CHasFactoryFunction<Derived, ArgTypes...>
+		TSharedRef<Base> MakeRefOf(ArgTypes&&... Args) requires CHasFactoryFunction<Derived, ArgTypes...>
 		{
 			static_assert(std::is_base_of_v<Base, Derived>, "Target must derive from Base (or be Base)");
-			TSharedRef<Derived, ESPMode::NotThreadSafe> DerivedRef = Derived::CreateNew(Forward<ArgTypes>(Args)...);
+			TSharedRef<Derived> DerivedRef = Derived::CreateNew(Forward<ArgTypes>(Args)...);
  			return StaticCastSharedRef<Base>(DerivedRef);
 		}
 	}
@@ -245,7 +245,7 @@ namespace Metasound
 		 */
 		template <typename... ArgTypes>
 		TDataReference(EDataRefShouldConstruct InToken, ArgTypes&&... Args)
-			: ObjectReference(MakeShared<DataType, ESPMode::NotThreadSafe>(Forward<ArgTypes>(Args)...))
+			: ObjectReference(MakeShared<DataType>(Forward<ArgTypes>(Args)...))
 		{
 		}
 
@@ -256,7 +256,7 @@ namespace Metasound
 			static_assert(CHasFactoryFunction<DataType, ArgTypes...>);
 		}
 
-		typedef TSharedRef<DataType, ESPMode::NotThreadSafe> FRefType;
+		typedef TSharedRef<DataType> FRefType;
 
 		explicit TDataReference(EDataRefShouldConstruct /*InToken*/, FRefType InRef)
 			: ObjectReference(MoveTemp(InRef))
@@ -405,7 +405,7 @@ namespace Metasound
 
 		template <typename CastType>
 		UE_EXPERIMENTAL(5.7, "Polymorphic API is under development")
-		TOptional<TSharedRef<CastType, ESPMode::NotThreadSafe>> TryCast() const
+		TOptional<TSharedRef<CastType>> TryCast() const
 		{
 			if (IsA<CastType>())
 			{

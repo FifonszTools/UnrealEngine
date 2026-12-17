@@ -959,7 +959,7 @@ FAssemblyPartResourceRef FBuilderModule::BuildAssemblyPart(
 	TRACE_CPUPROFILER_EVENT_SCOPE(Nanite::BuildData);
 	NANITE_BUILD_TIME_LOG_SCOPE(BuildAssemblyPart);
 
-	FAssemblyPartResourceRef Intermediate = MakeShared<FIntermediateResources, ESPMode::NotThreadSafe>();
+	FAssemblyPartResourceRef Intermediate = MakeShared<FIntermediateResources>();
 
 	if (!BuildIntermediateResources(*Intermediate, InputMeshData, nullptr, Settings, true, true))
 	{
