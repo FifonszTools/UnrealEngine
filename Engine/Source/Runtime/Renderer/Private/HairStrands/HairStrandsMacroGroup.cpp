@@ -164,6 +164,15 @@ void CreateHairStrandsMacroGroups(
 		return;
 	}
 
+	FHairTransientResources* TransientResources = HairStrandsExtension.GetTransientResources();
+	check(TransientResources);
+
+	// Interpolation did not run this frame: GroupAABB is unwritten and hair data is stale.
+	if (bBuildGPUAABB && !TransientResources->ClusterAABBBuffer)
+	{
+		return;
+	}
+
 	TArray<FHairStrandsMacroGroupData, SceneRenderingAllocator>& MacroGroups = OutHairStrandsViewData.MacroGroupDatas;
 
 	int32 MaterialId = 0;
@@ -283,8 +292,6 @@ void CreateHairStrandsMacroGroups(
 	}
 	// Sanity check
 	check(MacroGroups.Num() <= FHairStrandsMacroGroupData::MaxMacroGroupCount);
-	FHairTransientResources* TransientResources = HairStrandsExtension.GetTransientResources();
-	check(TransientResources);
 
 	// Build hair macro group AABBB
 	FHairStrandsMacroGroupResources& MacroGroupResources = OutHairStrandsViewData.MacroGroupResources;
