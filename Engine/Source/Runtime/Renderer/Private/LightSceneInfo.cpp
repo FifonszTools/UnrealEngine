@@ -322,7 +322,7 @@ uint32 FLightSceneInfo::PackExtraData(bool bAllowStaticLighting, bool bLightFunc
 	uint32 HasLightFunction = bLightFunction ? 1 : 0;
 	Result |= HasLightFunction << LIGHT_EXTRA_DATA_BIT_OFFSET_HAS_LIGHT_FUNCTION;
 
-	Result |= Proxy->LightFunctionAtlasLightIndex << LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHT_FUNCTION_ATLAS_LIGHT_INDEX;
+	Result |= uint32(Proxy->GetLightFunctionAtlasLightIndex()) << LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHT_FUNCTION_ATLAS_LIGHT_INDEX;
 
 	uint32 AffectsTranslucentLighting = Proxy->AffectsTranslucentLighting() ? 1 : 0;
 	Result |= AffectsTranslucentLighting << LIGHT_EXTRA_DATA_BIT_OFFSET_AFFECT_TRANSLUCENT_LIGHTING;

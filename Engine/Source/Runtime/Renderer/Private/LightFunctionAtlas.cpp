@@ -255,7 +255,7 @@ void FLightFunctionAtlas::UpdateRegisterLightSceneInfo(FLightSceneInfo* LightSce
 	}
 	else
 	{
-		LightSceneInfo->Proxy->SetLightFunctionAtlasIndices(0);
+		FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, 0);
 	}
 }
 
@@ -477,12 +477,12 @@ void FLightFunctionAtlas::AllocateAtlasSlots(TConstArrayView<FViewInfo> Views)
 	// Add the default invalid light slot at the beginning. This is done so that we always allocate buffer with at least one element.
 	AddLightSlot(nullptr, 0);
 
-	using FLightFunctionAtlasLightIndex = decltype(DeclVal<FLightSceneProxy>().GetLightFunctionAtlasLightIndex());
+	using FLightFunctionAtlasLightIndex = FLightFunctionAtlasSceneExtension::FLightIndex;
 	// Slot zero is reserved, so the allocation count includes one more slot than the maximum valid light index.
 	constexpr int32 MaxSupportedLightCount = int32(TNumericLimits<FLightFunctionAtlasLightIndex>::Max()) + 1;
 
 	// The light index is also packed in the light extra data sent to the GPU (UnpackLightFunctionAtlasIndex in LightData.ush).
-	// Widening the proxy index type requires widening that bit field as well.
+	// Widening the index type requires widening that bit field as well.
 	constexpr int32 LightIndexPackedBitCount = LIGHT_EXTRA_DATA_BIT_OFFSET_AFFECT_TRANSLUCENT_LIGHTING - LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHT_FUNCTION_ATLAS_LIGHT_INDEX;
 	static_assert(MaxSupportedLightCount == (1 << LightIndexPackedBitCount), "Light function atlas light index type does not match its packed GPU bit field width.");
 
@@ -502,13 +502,12 @@ void FLightFunctionAtlas::AllocateAtlasSlots(TConstArrayView<FViewInfo> Views)
 	for (FSortedRegisteredLights& SortedRegisteredLight : SortedRegisteredLights)
 	{
 		FLightSceneInfo* LightSceneInfo = RegisteredLights[SortedRegisteredLight.RegisteredLightIndex];
-		FLightSceneProxy* Proxy = LightSceneInfo->Proxy;
 		const FMaterialRenderProxy* LightFunctionMaterial = LightSceneInfo->Proxy->GetLightFunctionMaterial();
 
 		if ((MaxLightCount >= 0 && int32(LocalLightWithLightFunctionCount) >= MaxLightCount) || LightFunctionMaterial == nullptr)
 		{
 			// We cannot register anymore light, so set them to no light function
-			Proxy->SetLightFunctionAtlasIndices(0);
+			FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, 0);
 			continue;
 		}
 
@@ -525,7 +524,7 @@ void FLightFunctionAtlas::AllocateAtlasSlots(TConstArrayView<FViewInfo> Views)
 				}
 				LightCountWithLFMaterialsNotSamplingAtlas++;
 			#endif
-				Proxy->SetLightFunctionAtlasIndices(0);
+				FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, 0);
 				continue;
 			}
 		}
@@ -546,18 +545,18 @@ void FLightFunctionAtlas::AllocateAtlasSlots(TConstArrayView<FViewInfo> Views)
 		if (ExistingKey == nullptr && (uint32(LightFunctionsSet.Num()) < AtlasMaxLightFunctionCount))
 		{
 			// Allocate slots for the light and views
-			Proxy->SetLightFunctionAtlasIndices(AddLightSlot(LightSceneInfo, AddAtlasSlot(NewKey, LightFunctionMaterial)));
+			FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, AddLightSlot(LightSceneInfo, AddAtlasSlot(NewKey, LightFunctionMaterial)));
 
 		}
 		else if (ExistingKey != nullptr)
 		{
 			// The key already exist, make the light point to the existing light function slot
-			Proxy->SetLightFunctionAtlasIndices(AddLightSlot(LightSceneInfo, ExistingKey->EffectiveLightFunctionSlotIndex));
+			FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, AddLightSlot(LightSceneInfo, ExistingKey->EffectiveLightFunctionSlotIndex));
 		}
 		else
 		{
 			// The key does not exist, or there is no space to allocate a new slot. Disable light function on that light
-			Proxy->SetLightFunctionAtlasIndices(0);
+			FLightFunctionAtlasSceneExtension::SetLightIndex(*LightSceneInfo, 0);
 		}
 	}
 
@@ -987,6 +986,42 @@ FLightFunctionAtlasGlobalParameters* GetGlobalParametersStruct(FRDGBuilder& Grap
 } // namespace LightFunctionAtlas
 
 IMPLEMENT_SCENE_EXTENSION(FLightFunctionAtlasSceneExtension);
+
+ISceneExtensionUpdater* FLightFunctionAtlasSceneExtension::CreateUpdater()
+{
+	return new FUpdater(*this);
+}
+
+void FLightFunctionAtlasSceneExtension::FUpdater::PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+{
+	if (Extension.LightIndices.Num() < LightSceneChangeSet.PostUpdateMaxIndex)
+	{
+		Extension.LightIndices.SetNumZeroed(LightSceneChangeSet.PostUpdateMaxIndex);
+	}
+	// A reused id starts without an atlas slot, as a new proxy did.
+	for (SceneData::FLightId SceneLightId : LightSceneChangeSet.AddedLightIds)
+	{
+		Extension.LightIndices[SceneLightId] = 0;
+	}
+}
+
+FLightFunctionAtlasSceneExtension::FLightIndex FLightFunctionAtlasSceneExtension::GetLightIndex(const FLightSceneInfo* LightSceneInfo)
+{
+	if (LightSceneInfo)
+	{
+		const FLightFunctionAtlasSceneExtension& Extension = LightSceneInfo->Scene->GetExtension<FLightFunctionAtlasSceneExtension>();
+		if (Extension.LightIndices.IsValidIndex(LightSceneInfo->Id))
+		{
+			return Extension.LightIndices[LightSceneInfo->Id];
+		}
+	}
+	return 0;
+}
+
+void FLightFunctionAtlasSceneExtension::SetLightIndex(const FLightSceneInfo& LightSceneInfo, FLightIndex Index)
+{
+	LightSceneInfo.Scene->GetExtension<FLightFunctionAtlasSceneExtension>().LightIndices[LightSceneInfo.Id] = Index;
+}
 
 ISceneExtensionRenderer* FLightFunctionAtlasSceneExtension::CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags)
 {

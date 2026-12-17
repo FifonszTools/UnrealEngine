@@ -8,6 +8,7 @@
 #include "RenderGraphFwd.h"
 #include "ShaderParameterMacros.h"
 #include "SceneExtensions.h"
+#include "ScenePrivateBase.h"
 
 class FSceneRenderer;
 class FViewFamilyInfo;
@@ -234,15 +235,39 @@ FLightFunctionAtlasGlobalParameters* GetGlobalParametersStruct(FRDGBuilder& Grap
 
 } // namespace LightFunctionAtlas
 
-/** The light function atlas has no scene data; the extension creates one atlas per scene renderer. */
+/** Holds each light's atlas light index; creates one atlas per scene renderer, which writes the indices each frame. */
 class FLightFunctionAtlasSceneExtension final : public ISceneExtension
 {
 	DECLARE_SCENE_EXTENSION(RENDERER_API, FLightFunctionAtlasSceneExtension);
 
 public:
+	/** Index of a light's slot in the atlas light array; 0 is the reserved no-light-function slot. Packed in the GPU light data. */
+	using FLightIndex = uint8;
+
 	using ISceneExtension::ISceneExtension;
 
+	virtual ISceneExtensionUpdater* CreateUpdater() override;
 	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) override;
+
+	/** The light's index as last written by a scene renderer; 0 when null or not written since it was added. */
+	static FLightIndex GetLightIndex(const FLightSceneInfo* LightSceneInfo);
+	static void SetLightIndex(const FLightSceneInfo& LightSceneInfo, FLightIndex Index);
+
+private:
+	class FUpdater : public ISceneExtensionUpdater
+	{
+	public:
+		DECLARE_SCENE_EXTENSION_UPDATER(FUpdater, FLightFunctionAtlasSceneExtension);
+
+		FUpdater(FLightFunctionAtlasSceneExtension& InExtension) : Extension(InExtension) {}
+
+		virtual void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
+
+		FLightFunctionAtlasSceneExtension& Extension;
+	};
+
+	/** By light id. Sized and reset for added lights at PostLightsUpdate, so the atlas tasks write in range without reallocating. */
+	TScenePeristentLightArray<FLightIndex> LightIndices;
 };
 
 /** Owns the light function atlas of the scene renderer it is attached to. */

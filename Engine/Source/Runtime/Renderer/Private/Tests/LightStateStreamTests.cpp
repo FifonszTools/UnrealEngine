@@ -10,8 +10,10 @@
 #include "Lights/DirectionalLightSceneProxy.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/MapBuildDataRegistry.h"
+#include "Engine/PointLight.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "LightFunctionAtlas.h"
 #include "LightSceneInfo.h"
 #include "Lights/LightSceneProxy.h"
 #include "Lights/LocalLightSceneProxy.h"
@@ -22,8 +24,10 @@
 #include "Misc/ScopeExit.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"
+#include "RenderUtils.h"
 #include "RHI.h"
 #include "ScenePrivate.h"
+#include "SceneSystemTestUtils.h"
 #include "Shadows/ShadowSceneExtension.h"
 #include "ShadowDepthCaptureView.h"
 #include "StateStream/StateStreamGameInterface.h"
@@ -267,6 +271,140 @@ bool FLightStateStreamShadowHistoryTest::RunTest(const FString& Parameters)
 	Added->UnregisterComponent();
 	LightWorld.UpdateScene();
 	TestFalse(TEXT("The removal frees the light's shadow history"), ShadowSceneExtension.HasPersistentShadowHistory(AddedId));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamLightFunctionAtlasIndexTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".ReusedIdStartsWithoutLightFunctionAtlasIndex", LightStateStreamTests::TestFlags)
+bool FLightStateStreamLightFunctionAtlasIndexTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	struct FAtlasRead
+	{
+		uint8 ProxyIndex = 0xFF;
+		bool bProxyHasSlot = false;
+		uint32 ShaderIndex = 0xFF;
+	};
+	const auto ReadAtlasIndex = [](const UPointLightComponent& Light)
+	{
+		FAtlasRead Read;
+		const FLightSceneProxy* Proxy = Light.SceneProxy;
+		ENQUEUE_RENDER_COMMAND(ReadLightFunctionAtlasIndex)([&Read, Proxy](FRHICommandListImmediate&)
+		{
+			Read.ProxyIndex = Proxy->GetLightFunctionAtlasLightIndex();
+			Read.bProxyHasSlot = Proxy->HasValidLightFunctionAtlasSlot();
+			FLightRenderParameters LightParameters;
+			Proxy->GetLightShaderParameters(LightParameters);
+			Read.ShaderIndex = LightParameters.LightFunctionAtlasLightIndex;
+		});
+		FlushRenderingCommands();
+		return Read;
+	};
+
+	UPointLightComponent* Removed = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+	Removed->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Removed));
+
+	// What a scene renderer's atlas update writes.
+	const FLightSceneInfo* RemovedInfo = Removed->SceneProxy->GetLightSceneInfo();
+	const SceneData::FLightId RemovedId = RemovedInfo->Id;
+	ENQUEUE_RENDER_COMMAND(SetLightFunctionAtlasIndex)([RemovedInfo](FRHICommandListImmediate&)
+	{
+		FLightFunctionAtlasSceneExtension::SetLightIndex(*RemovedInfo, 5);
+	});
+	const FAtlasRead Seeded = ReadAtlasIndex(*Removed);
+	TestEqual(TEXT("The proxy reads the renderer's atlas index"), Seeded.ProxyIndex, uint8(5));
+	TestTrue(TEXT("The proxy has an atlas slot"), Seeded.bProxyHasSlot);
+	TestEqual(TEXT("The shader parameters carry the atlas index"), Seeded.ShaderIndex, 5u);
+
+	// Removed and added in one scene update: the added light takes the freed id.
+	Removed->UnregisterComponent();
+	UPointLightComponent* Added = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+	Added->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*Added));
+	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), Added->SceneProxy->GetLightSceneInfo()->Id, RemovedId);
+	const FAtlasRead Reused = ReadAtlasIndex(*Added);
+	TestEqual(TEXT("The reused id has no atlas slot"), Reused.ProxyIndex, uint8(0));
+	TestFalse(TEXT("The reused id reports no atlas slot"), Reused.bProxyHasSlot);
+	TestEqual(TEXT("The reused id's shader parameters have no atlas index"), Reused.ShaderIndex, 0u);
+	return true;
+}
+
+// The render's atlas update writes the index: a light function light gets a slot, which its id's next owner does not inherit.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamLightFunctionAtlasRenderTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".RenderAssignsLightFunctionAtlasIndex", LightStateStreamTests::TestFlags)
+bool FLightStateStreamLightFunctionAtlasRenderTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Renderer::Tests;
+	if (!CanRunSceneSystemTests(*this))
+	{
+		return true;
+	}
+	FSceneSystemTestWorld World(*this);
+	UTEST_TRUE(TEXT("The test world is valid"), World.IsValid());
+	const FSceneInterface* Scene = World.GetWorld()->Scene;
+	if (Scene->GetShadingPath() == EShadingPath::Mobile && !IsMobileDeferredShadingEnabled(GetFeatureLevelShaderPlatform(Scene->GetFeatureLevel())))
+	{
+		AddInfo(TEXT("Mobile forward shading has no light function atlas: skipped."));
+		return true;
+	}
+
+	const auto SpawnLightFunctionLight = [&World]()
+	{
+		APointLight* Actor = World.GetWorld()->SpawnActor<APointLight>(FVector(500.0, 0.0, 0.0), FRotator::ZeroRotator);
+		UPointLightComponent* Light = Actor ? CastChecked<UPointLightComponent>(Actor->GetLightComponent()) : nullptr;
+		if (Light)
+		{
+			Light->SetMobility(EComponentMobility::Movable);
+			Light->SetCastShadows(false);
+			Light->SetLightRenderingQuality(ELightRenderingQuality::High);
+			Light->SetLightFunctionMaterial(UMaterial::GetDefaultMaterial(MD_LightFunction));
+		}
+		return Light;
+	};
+	const auto ReadAtlasIndex = [&World](const UPointLightComponent& Light)
+	{
+		uint8 Index = 0xFF;
+		const FLightSceneProxy* Proxy = Light.SceneProxy;
+		World.ReadRenderThread([&Index, Proxy](FScene&)
+		{
+			Index = Proxy ? Proxy->GetLightFunctionAtlasLightIndex() : 0xFF;
+		});
+		return Index;
+	};
+
+	UPointLightComponent* Removed = SpawnLightFunctionLight();
+	UTEST_NOT_NULL(TEXT("The light spawns"), Removed);
+	World.FinishCompilation();
+	World.UpdateScene();
+	UTEST_NOT_NULL(TEXT("The light has a proxy"), Removed->SceneProxy);
+	TestEqual(TEXT("Before a render the light has no atlas slot"), ReadAtlasIndex(*Removed), uint8(0));
+
+	FFrameCaptureSettings Settings;
+	Settings.Size = FIntPoint(32, 18);
+	Settings.NumWarmupFrames = 0;
+	FSceneFrameCapture Capture(World, Settings);
+	Capture.PinCVar(TEXT("r.LightFunctionAtlas"), 1);
+	Capture.PinCVar(TEXT("r.Deferred.UsesLightFunctionAtlas"), 1);
+	Capture.PinCVar(TEXT("r.LightFunctionAtlas.MaxLightCount"), -1);
+	Capture.Capture();
+	UTEST_NOT_EQUAL(TEXT("The render gives the light function light an atlas slot"), ReadAtlasIndex(*Removed), uint8(0));
+
+	const SceneData::FLightId RemovedId = Removed->SceneProxy->GetLightSceneInfo()->Id;
+	World.GetWorld()->DestroyActor(Removed->GetOwner());
+	UPointLightComponent* Added = SpawnLightFunctionLight();
+	UTEST_NOT_NULL(TEXT("The new light spawns"), Added);
+	World.UpdateScene();
+	UTEST_NOT_NULL(TEXT("The new light has a proxy"), Added->SceneProxy);
+	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), Added->SceneProxy->GetLightSceneInfo()->Id, RemovedId);
+	TestEqual(TEXT("Before a render the reused id has no atlas slot"), ReadAtlasIndex(*Added), uint8(0));
 	return true;
 }
 

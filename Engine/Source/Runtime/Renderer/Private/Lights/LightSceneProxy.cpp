@@ -9,6 +9,7 @@
 #include "Engine/MapBuildDataRegistry.h"
 #include "Engine/TextureLightProfile.h"
 #include "EngineDefines.h"
+#include "LightFunctionAtlas.h"
 #include "LightSceneProxyDesc.h"
 #include "RenderUtils.h"
 #include "SceneInterface.h"
@@ -98,7 +99,6 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	, BloomMaxBrightness(InLightDesc.BloomMaxBrightness)
 	, BloomTint(InLightDesc.BloomTint)
 	, MegaLightsShadowMethod(InLightDesc.MegaLightsShadowMethod)
-	, LightFunctionAtlasLightIndex(0)
 	, AtmosphereSunLightIndex(InLightDesc.AtmosphereSunLightIndex)
 	, AtmosphereSunDiskColorScale(InLightDesc.AtmosphereSunDiskColorScale)
 	, LightType(InLightDesc.LightType)
@@ -171,6 +171,16 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 }
 
 FLightSceneProxy::~FLightSceneProxy() = default;
+
+bool FLightSceneProxy::HasValidLightFunctionAtlasSlot() const
+{
+	return GetLightFunctionAtlasLightIndex() != 0;
+}
+
+uint8 FLightSceneProxy::GetLightFunctionAtlasLightIndex() const
+{
+	return FLightFunctionAtlasSceneExtension::GetLightIndex(GetLightSceneInfo());
+}
 
 bool FLightSceneProxy::ShouldCreatePerObjectShadowsForDynamicObjects() const
 {

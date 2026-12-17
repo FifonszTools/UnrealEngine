@@ -331,9 +331,11 @@ public:
 	virtual FLinearColor GetCloudScatteredLuminanceScale() const { return FLinearColor::White; }
 	virtual bool GetUsePerPixelAtmosphereTransmittance() const { return false; }
 
-	inline void  SetLightFunctionAtlasIndices(uint8 LightIndex) { LightFunctionAtlasLightIndex = LightIndex; }
-	inline bool  HasValidLightFunctionAtlasSlot() const { return LightFunctionAtlasLightIndex != 0; }
-	inline uint8 GetLightFunctionAtlasLightIndex() const { return LightFunctionAtlasLightIndex; }
+	UE_DEPRECATED(6.0, "The renderer owns the light function atlas light index (FLightFunctionAtlasSceneExtension): this does nothing.")
+	inline void  SetLightFunctionAtlasIndices(uint8 LightIndex) {}
+	/** Reads the renderer's light function atlas light index (FLightFunctionAtlasSceneExtension). 0 means no atlas slot. */
+	RENDERER_API bool  HasValidLightFunctionAtlasSlot() const;
+	RENDERER_API uint8 GetLightFunctionAtlasLightIndex() const;
 
 protected:
 
@@ -520,12 +522,6 @@ protected:
 
 	/** Whether the light shadows are computed with shadow-mapping or ray-tracing (when available). */
 	const TEnumAsByte<EMegaLightsShadowMethod::Type> MegaLightsShadowMethod;
-
-	/**
-	* The light index in order to be able to read matrix and parameters when reading the light function atlas for that light.
-	* A value of 0 means this is the default identity light function and no light function sampling will be done in shader.
-	*/
-	uint8 LightFunctionAtlasLightIndex;
 
 	/** The index of the atmospheric light. Multiple lights can be considered when computing the sky/atmospheric scattering. */
 	const uint8 AtmosphereSunLightIndex;
