@@ -12,6 +12,7 @@
 #include "Engine/Engine.h"
 #include "IFieldNotificationClassDescriptor.h"
 #include "INotifyFieldValueChanged.h"
+#include "MVVMBlueprintPin.h"
 #include "MVVMBlueprintView.h"
 #include "MVVMBlueprintViewBinding.h"
 #include "MVVMBlueprintViewConversionFunction.h"
@@ -21,6 +22,7 @@
 #include "MVVMSubsystem.h"
 #include "MVVMViewModelBase.h"
 #include "Templates/ValueOrError.h"
+#include "Types/MVVMConversionFunctionValue.h"
 #include "Types/MVVMFieldVariant.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
@@ -173,21 +175,26 @@ namespace
 		}
 
 		const UMVVMEditorSubsystem* MVVMEditorSubsystem = GEditor ? GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>() : nullptr;
-		const int32 NumConversionFunctions = MVVMEditorSubsystem
-			? MVVMEditorSubsystem->GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty).Num()
-			: 0;
+		FMVVMBlueprintPinId SourceArgumentPin;
+		const UE::MVVM::FConversionFunctionValue ConversionFunctionToAssign = MVVMEditorSubsystem
+			? MVVMEditorSubsystem->FindAutoConversionFunction(WidgetBlueprint, SourceProperty, DestinationProperty, SourceArgumentPin)
+			: UE::MVVM::FConversionFunctionValue();
 
-		if (NumConversionFunctions > 0)
+		if (ConversionFunctionToAssign.IsValid())
 		{
+			// Two libraries can define a conversion of the same name (Conv_IntToText), so a function names its class.
+			const FString ConversionName = ConversionFunctionToAssign.IsFunction()
+				? FString::Printf(TEXT("%s::%s"), *ConversionFunctionToAssign.GetFunction()->GetOuterUClass()->GetName(), *ConversionFunctionToAssign.GetName())
+				: ConversionFunctionToAssign.GetName();
 			Entry.Fixability = EWidgetConnectionFixability::Fixable;
-			Entry.Fix = FString::Printf(TEXT("Assign a conversion function to bridge '%s' (%s) to '%s' (%s). %d candidate(s) available."),
-				*SourceProperty->GetName(), *SourceProperty->GetCPPType(), *DestinationProperty->GetName(), *DestinationProperty->GetCPPType(), NumConversionFunctions);
+			Entry.Fix = FString::Printf(TEXT("Assign conversion function '%s' to bridge '%s' (%s) to '%s' (%s)."),
+				*ConversionName, *SourceProperty->GetName(), *SourceProperty->GetCPPType(), *DestinationProperty->GetName(), *DestinationProperty->GetCPPType());
 		}
 		else
 		{
 			Entry.Fixability = EWidgetConnectionFixability::Unbridgeable;
 			// The allowlist is project-specific; may be a false negative elsewhere.
-			Entry.Fix = FString::Printf(TEXT("No conversion function available in this project's allowlist to bridge '%s' (%s) to '%s' (%s)."),
+			Entry.Fix = FString::Printf(TEXT("No conversion function in this project's allowlist converts '%s' (%s) to '%s' (%s) from that value alone."),
 				*SourceProperty->GetName(), *SourceProperty->GetCPPType(), *DestinationProperty->GetName(), *DestinationProperty->GetCPPType());
 		}
 	}

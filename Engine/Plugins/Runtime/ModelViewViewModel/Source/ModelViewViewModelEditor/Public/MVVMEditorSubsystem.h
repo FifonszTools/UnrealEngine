@@ -109,10 +109,7 @@ public:
 	 * Assigns a source-to-destination conversion function to Binding.
 	 * If ConversionName is given, that conversion function is used if it is valid for the binding's types, even if
 	 * the source and destination types are already compatible (e.g. a FText -> FText formatting function).
-	 * Otherwise, if the types are incompatible, a conversion function whose one input without a default takes the
-	 * source (an enum input counts as defaulted), or a node with one input that takes it, is picked, preferring a
-	 * function to a node, then Conv_ functions, then an input of the source's own type, then a result of the
-	 * destination's own type, then the lowest name.
+	 * Otherwise, if the types are incompatible, the conversion function FindAutoConversionFunction picks is assigned.
 	 * No-op if the types are compatible and no ConversionName is given, or if no matching conversion function exists.
 	 * @return true if a conversion function was assigned.
 	 */
@@ -187,6 +184,14 @@ public:
 
 	UE_API TArray<UE::MVVM::FConversionFunctionValue> GetConversionFunctions(const UWidgetBlueprint* WidgetBlueprint, const FProperty* ExpectedArgumentType, const FProperty* ExptectedReturnType) const;
 	UE_API TArray<FMVVMBlueprintPinId> GetConversionFunctionPins(const UWidgetBlueprint* WidgetBlueprint, const UE::MVVM::FConversionFunctionValue& Function, const FProperty* ExpectedArgumentType) const;
+	/**
+	 * The conversion function TryAutoConvertBinding assigns between these types when no ConversionName is given: a function
+	 * whose one input without a default takes the source (an enum input counts as defaulted), or a node with one input that
+	 * takes it, preferring a function to a node, then Conv_ functions, then an input of the source's own type, then a result
+	 * of the destination's own type, then the lowest name.
+	 * @return an invalid value if none fits; otherwise OutSourceArgumentPin is the input that takes the source.
+	 */
+	UE_API UE::MVVM::FConversionFunctionValue FindAutoConversionFunction(const UWidgetBlueprint* WidgetBlueprint, const FProperty* SourceProperty, const FProperty* DestinationProperty, FMVVMBlueprintPinId& OutSourceArgumentPin) const;
 
 	UE_API FMVVMBlueprintPropertyPath GetPathForConversionFunctionArgument(const UWidgetBlueprint* WidgetBlueprint, const FMVVMBlueprintViewBinding& Binding, const FMVVMBlueprintPinId& PinId, bool bSourceToDestination) const;
 	UE_API void SetPathForConversionFunctionArgument(UWidgetBlueprint* WidgetBlueprint, FMVVMBlueprintViewBinding& Binding, const FMVVMBlueprintPinId& PinId, const FMVVMBlueprintPropertyPath& Path, bool bSourceToDestination) const;

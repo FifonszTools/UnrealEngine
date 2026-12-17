@@ -631,7 +631,7 @@ void FWidgetConnectionMapperMVVMTest::Define()
 			}
 			TestTrue(TEXT("status is Misconfigured"), Row->Status == EWidgetConnectionStatus::Misconfigured);
 			TestTrue(TEXT("fixability is Fixable"), Row->Fixability == EWidgetConnectionFixability::Fixable);
-			TestTrue(TEXT("fix names a conversion function"), Row->Fix.Contains(TEXT("conversion function")));
+			TestTrue(TEXT("fix names the conversion function the editor would assign"), Row->Fix.Contains(TEXT("'KismetTextLibrary::Conv_IntToText'")));
 		});
 
 		It("a VM field bound through a conversion function reports one Connected row naming its ViewModel and source field", [this]()
@@ -720,6 +720,53 @@ void FWidgetConnectionMapperMVVMTest::Define()
 			TestTrue(TEXT("status is Misconfigured"), Row->Status == EWidgetConnectionStatus::Misconfigured);
 			TestTrue(TEXT("fixability is Unbridgeable"), Row->Fixability == EWidgetConnectionFixability::Unbridgeable);
 			TestTrue(TEXT("fix carries the allowlist caveat"), Row->Fix.Contains(TEXT("allowlist")));
+		});
+
+		It("a mismatched-type VM field binding whose only conversion functions need more inputs reports Misconfigured/Unbridgeable", [this]()
+		{
+			TestBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			UWidgetConnectionMapperTestWidget* Widget = TestBP->WidgetTree->ConstructWidget<UWidgetConnectionMapperTestWidget>(UWidgetConnectionMapperTestWidget::StaticClass(), TEXT("Solo"));
+			TestBP->WidgetTree->RootWidget = Widget;
+
+			UMVVMEditorSubsystem* Subsystem = GetMVVMSubsystem();
+			TestNotNull(TEXT("MVVM editor subsystem available"), Subsystem);
+			if (!Subsystem)
+			{
+				return;
+			}
+			Subsystem->RequestView(TestBP);
+			const FGuid ViewModelId = Subsystem->AddViewModel(TestBP, UWidgetConnectionMapperTestNameViewModel::StaticClass());
+
+			FProperty* NameFieldProperty = UWidgetConnectionMapperTestNameViewModel::StaticClass()->FindPropertyByName(TEXT("NameField"));
+			FProperty* FloatDestinationProperty = UWidgetConnectionMapperTestWidget::StaticClass()->FindPropertyByName(TEXT("FloatDestination"));
+			if (!NameFieldProperty || !FloatDestinationProperty)
+			{
+				return;
+			}
+			TestTrue(TEXT("precondition: the allowlist has functions that take a Name and return a float"),
+				Subsystem->GetConversionFunctions(TestBP, NameFieldProperty, FloatDestinationProperty).Num() > 0);
+
+			FMVVMBlueprintViewBinding& Binding = Subsystem->AddBinding(TestBP);
+			Binding.BindingType = EMVVMBindingMode::OneWayToDestination;
+			Binding.SourcePath.SetViewModelId(ViewModelId);
+			Binding.SourcePath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(NameFieldProperty));
+			Binding.DestinationPath.SetWidgetName(TEXT("Solo"));
+			Binding.DestinationPath.AppendPropertyPath(TestBP, UE::MVVM::FMVVMConstFieldVariant(FloatDestinationProperty));
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			const FWidgetConnectionEntry* Row = Result.Connections.FindByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Kind == EWidgetConnectionKind::VMFieldBinding && Entry.ConnectionName == TEXT("NameField");
+			});
+			TestNotNull(TEXT("NameField row found"), Row);
+			if (!Row)
+			{
+				return;
+			}
+			TestTrue(TEXT("status is Misconfigured"), Row->Status == EWidgetConnectionStatus::Misconfigured);
+			TestTrue(TEXT("fixability is Unbridgeable"), Row->Fixability == EWidgetConnectionFixability::Unbridgeable);
+			TestTrue(TEXT("fix says no function converts from the source alone"), Row->Fix.Contains(TEXT("from that value alone")));
 		});
 
 		It("a type-compatible VM field binding IsBindingValid still rejects for a non-type reason reports Misconfigured/Unknown", [this]()

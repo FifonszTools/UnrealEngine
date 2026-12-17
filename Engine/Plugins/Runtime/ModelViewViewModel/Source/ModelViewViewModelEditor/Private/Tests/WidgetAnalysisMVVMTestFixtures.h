@@ -39,6 +39,17 @@ public:
 	}
 };
 
+/** Test-only ViewModel with an FName source; separate from UWidgetConnectionMapperTestViewModel, whose fields the row-count tests enumerate. */
+UCLASS(Hidden, hidedropdown)
+class UWidgetConnectionMapperTestNameViewModel : public UMVVMViewModelBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintReadWrite, FieldNotify, Category = "Test")
+	FName NameField;
+};
+
 /** Struct with no conversion function to bridge to it, so bindings targeting it are Unbridgeable.
  *  A struct rather than a UObject because object pin compatibility is too permissive. */
 USTRUCT(BlueprintType)
@@ -53,7 +64,8 @@ struct FWidgetConnectionMapperTestExoticStruct
 /** Test-only widget exposing MVVM destination properties for the misconfiguration-detection tests:
  *  IntDestination is type-compatible with TestField (Connected case); TextDestination is
  *  mismatched but has a real conversion function (Fixable); ExoticDestination is mismatched with
- *  no conversion function anywhere (Unbridgeable); ReadOnlyIntDestination is type-compatible but
+ *  no conversion function anywhere (Unbridgeable); FloatDestination only has functions that need
+ *  more inputs than NameField (Unbridgeable); ReadOnlyIntDestination is type-compatible but
  *  BlueprintReadOnly, which IsBindingValid rejects outright regardless of type (Unknown). */
 UCLASS(Hidden, hidedropdown)
 class UWidgetConnectionMapperTestWidget : public UUserWidget
@@ -69,6 +81,9 @@ public:
 
 	UPROPERTY(BlueprintReadWrite, Category = "Test")
 	FWidgetConnectionMapperTestExoticStruct ExoticDestination;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Test")
+	float FloatDestination = 0.0f;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Test")
 	int32 ReadOnlyIntDestination = 0;

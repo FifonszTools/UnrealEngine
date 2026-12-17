@@ -1975,6 +1975,116 @@ void UMVVMEditorSubsystem::SetConversionFunctionForConversionFunctionArgument(UW
 	UE::MVVM::Private::OnBindingPostEditChange(View, NAME_Conversion);
 }
 
+UE::MVVM::FConversionFunctionValue UMVVMEditorSubsystem::FindAutoConversionFunction(const UWidgetBlueprint* WidgetBlueprint, const FProperty* SourceProperty, const FProperty* DestinationProperty, FMVVMBlueprintPinId& OutSourceArgumentPin) const
+{
+	UE::MVVM::FConversionFunctionValue SourceConversionFunction;
+	const TArray<UE::MVVM::FConversionFunctionValue> ConversionFunctions = GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty);
+
+	// Only a function whose one input without a default takes the source, or a node with one input that takes it: the
+	// other inputs of a function like TextFromStringTable or Multiply_IntFloat would be left empty. The candidates come
+	// in no particular order, so prefer a function to a node, then the Conv_ type conversions (Conv_DoubleToText over
+	// AsCurrency_Float for a float), then an input of the source's own type (an input can take the source through a
+	// narrowing implicit conversion, an int as a byte), then a result of the destination's own type (Conv_StringToInt64
+	// over Conv_StringToInt for an int64), then the lowest name, then the lowest owner path (the same name in two
+	// libraries).
+	struct FCandidate
+	{
+		FName Name;
+		const UObject* Owner = nullptr;
+		bool bIsFunction = false;
+		bool bIsConv = false;
+		bool bIsSameType = false;
+		bool bIsSameReturnType = false;
+	};
+	auto IsPreferred = [](const FCandidate& Candidate, const FCandidate& Other)
+	{
+		if (Candidate.bIsFunction != Other.bIsFunction)
+		{
+			return Candidate.bIsFunction;
+		}
+		if (Candidate.bIsConv != Other.bIsConv)
+		{
+			return Candidate.bIsConv;
+		}
+		if (Candidate.bIsSameType != Other.bIsSameType)
+		{
+			return Candidate.bIsSameType;
+		}
+		if (Candidate.bIsSameReturnType != Other.bIsSameReturnType)
+		{
+			return Candidate.bIsSameReturnType;
+		}
+		if (Candidate.Name != Other.Name)
+		{
+			return Candidate.Name.LexicalLess(Other.Name);
+		}
+		return Candidate.Owner->GetPathName() < Other.Owner->GetPathName();
+	};
+
+	FCandidate SourceCandidate;
+	for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : ConversionFunctions)
+	{
+		FCandidate Candidate;
+		FMVVMBlueprintPinId ArgumentPin;
+		if (ConversionFunction.IsFunction())
+		{
+			const UFunction* Function = ConversionFunction.GetFunction();
+			TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(Function);
+			if (ArgumentsResult.HasError())
+			{
+				continue;
+			}
+
+			const FProperty* RequiredArgument = nullptr;
+			int32 NumRequiredArguments = 0;
+			for (const FProperty* Argument : ArgumentsResult.GetValue())
+			{
+				// An unconnected enum pin takes the enum's first value (Conv_DoubleToText's RoundingMode), unless it is what takes the source.
+				const FByteProperty* ByteArgument = CastField<FByteProperty>(Argument);
+				const bool bIsEnum = Argument->IsA<FEnumProperty>() || (ByteArgument && ByteArgument->Enum);
+				FString DefaultValue;
+				if ((!bIsEnum || Argument->SameType(SourceProperty)) && !UEdGraphSchema_K2::FindFunctionParameterDefaultValue(Function, Argument, DefaultValue))
+				{
+					RequiredArgument = Argument;
+					++NumRequiredArguments;
+				}
+			}
+			if (NumRequiredArguments != 1 || !UE::MVVM::BindingHelper::ArePropertiesCompatible(SourceProperty, RequiredArgument))
+			{
+				continue;
+			}
+
+			ArgumentPin = FMVVMBlueprintPinId(TArray<FName>{ RequiredArgument->GetFName() });
+			Candidate.Owner = Function->GetOuterUClass();
+			Candidate.bIsFunction = true;
+			Candidate.bIsSameType = RequiredArgument->SameType(SourceProperty);
+			const FProperty* ReturnProperty = Function->GetReturnProperty();
+			Candidate.bIsSameReturnType = ReturnProperty && ReturnProperty->SameType(DestinationProperty);
+		}
+		else
+		{
+			// A node's pins carry no defaults to tell its optional inputs apart.
+			const TArray<FMVVMBlueprintPinId> ArgumentPins = GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty);
+			if (ArgumentPins.Num() != 1)
+			{
+				continue;
+			}
+			ArgumentPin = ArgumentPins[0];
+			Candidate.Owner = ConversionFunction.GetNode().Get();
+		}
+
+		Candidate.Name = ConversionFunction.GetFName();
+		Candidate.bIsConv = FNameBuilder(Candidate.Name).ToView().StartsWith(TEXT("Conv_"));
+		if (!SourceConversionFunction.IsValid() || IsPreferred(Candidate, SourceCandidate))
+		{
+			SourceConversionFunction = ConversionFunction;
+			OutSourceArgumentPin = MoveTemp(ArgumentPin);
+			SourceCandidate = Candidate;
+		}
+	}
+	return SourceConversionFunction;
+}
+
 bool UMVVMEditorSubsystem::TryAutoConvertBinding(UWidgetBlueprint* WidgetBlueprint, FMVVMBlueprintViewBinding& Binding, FName ConversionName)
 {
 	const FMVVMBlueprintPropertyPath SourcePath = Binding.SourcePath;
@@ -2015,10 +2125,9 @@ bool UMVVMEditorSubsystem::TryAutoConvertBinding(UWidgetBlueprint* WidgetBluepri
 	UE::MVVM::FConversionFunctionValue SourceConversionFunction;
 	FMVVMBlueprintPinId SourceArgumentPin;
 
-	const TArray<UE::MVVM::FConversionFunctionValue> ConversionFunctions = GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty);
 	if (!ConversionName.IsNone())
 	{
-		for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : ConversionFunctions)
+		for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty))
 		{
 			if (ConversionName == ConversionFunction.GetFName())
 			{
@@ -2034,108 +2143,7 @@ bool UMVVMEditorSubsystem::TryAutoConvertBinding(UWidgetBlueprint* WidgetBluepri
 	}
 	else
 	{
-		// Only a function whose one input without a default takes the source, or a node with one input that takes it: the
-		// other inputs of a function like TextFromStringTable or Multiply_IntFloat would be left empty. The candidates come
-		// in no particular order, so prefer a function to a node, then the Conv_ type conversions (Conv_DoubleToText over
-		// AsCurrency_Float for a float), then an input of the source's own type (an input can take the source through a
-		// narrowing implicit conversion, an int as a byte), then a result of the destination's own type (Conv_StringToInt64
-		// over Conv_StringToInt for an int64), then the lowest name, then the lowest owner path (the same name in two
-		// libraries).
-		struct FCandidate
-		{
-			FName Name;
-			const UObject* Owner = nullptr;
-			bool bIsFunction = false;
-			bool bIsConv = false;
-			bool bIsSameType = false;
-			bool bIsSameReturnType = false;
-		};
-		auto IsPreferred = [](const FCandidate& Candidate, const FCandidate& Other)
-		{
-			if (Candidate.bIsFunction != Other.bIsFunction)
-			{
-				return Candidate.bIsFunction;
-			}
-			if (Candidate.bIsConv != Other.bIsConv)
-			{
-				return Candidate.bIsConv;
-			}
-			if (Candidate.bIsSameType != Other.bIsSameType)
-			{
-				return Candidate.bIsSameType;
-			}
-			if (Candidate.bIsSameReturnType != Other.bIsSameReturnType)
-			{
-				return Candidate.bIsSameReturnType;
-			}
-			if (Candidate.Name != Other.Name)
-			{
-				return Candidate.Name.LexicalLess(Other.Name);
-			}
-			return Candidate.Owner->GetPathName() < Other.Owner->GetPathName();
-		};
-
-		FCandidate SourceCandidate;
-		for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : ConversionFunctions)
-		{
-			FCandidate Candidate;
-			FMVVMBlueprintPinId ArgumentPin;
-			if (ConversionFunction.IsFunction())
-			{
-				const UFunction* Function = ConversionFunction.GetFunction();
-				TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(Function);
-				if (ArgumentsResult.HasError())
-				{
-					continue;
-				}
-
-				const FProperty* RequiredArgument = nullptr;
-				int32 NumRequiredArguments = 0;
-				for (const FProperty* Argument : ArgumentsResult.GetValue())
-				{
-					// An unconnected enum pin takes the enum's first value (Conv_DoubleToText's RoundingMode), unless it is what takes the source.
-					const FByteProperty* ByteArgument = CastField<FByteProperty>(Argument);
-					const bool bIsEnum = Argument->IsA<FEnumProperty>() || (ByteArgument && ByteArgument->Enum);
-					FString DefaultValue;
-					if ((!bIsEnum || Argument->SameType(SourceProperty)) && !UEdGraphSchema_K2::FindFunctionParameterDefaultValue(Function, Argument, DefaultValue))
-					{
-						RequiredArgument = Argument;
-						++NumRequiredArguments;
-					}
-				}
-				if (NumRequiredArguments != 1 || !UE::MVVM::BindingHelper::ArePropertiesCompatible(SourceProperty, RequiredArgument))
-				{
-					continue;
-				}
-
-				ArgumentPin = FMVVMBlueprintPinId(TArray<FName>{ RequiredArgument->GetFName() });
-				Candidate.Owner = Function->GetOuterUClass();
-				Candidate.bIsFunction = true;
-				Candidate.bIsSameType = RequiredArgument->SameType(SourceProperty);
-				const FProperty* ReturnProperty = Function->GetReturnProperty();
-				Candidate.bIsSameReturnType = ReturnProperty && ReturnProperty->SameType(DestinationProperty);
-			}
-			else
-			{
-				// A node's pins carry no defaults to tell its optional inputs apart.
-				const TArray<FMVVMBlueprintPinId> ArgumentPins = GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty);
-				if (ArgumentPins.Num() != 1)
-				{
-					continue;
-				}
-				ArgumentPin = ArgumentPins[0];
-				Candidate.Owner = ConversionFunction.GetNode().Get();
-			}
-
-			Candidate.Name = ConversionFunction.GetFName();
-			Candidate.bIsConv = FNameBuilder(Candidate.Name).ToView().StartsWith(TEXT("Conv_"));
-			if (!SourceConversionFunction.IsValid() || IsPreferred(Candidate, SourceCandidate))
-			{
-				SourceConversionFunction = ConversionFunction;
-				SourceArgumentPin = MoveTemp(ArgumentPin);
-				SourceCandidate = Candidate;
-			}
-		}
+		SourceConversionFunction = FindAutoConversionFunction(WidgetBlueprint, SourceProperty, DestinationProperty, SourceArgumentPin);
 	}
 
 	if (!SourceConversionFunction.IsValid())
