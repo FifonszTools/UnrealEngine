@@ -15,6 +15,8 @@
 #include "DataStorage/Handles.h"
 #include "Elements/Framework/TypedElementRowHandleArrayView.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Engine/Texture.h"
+#include "Engine/Texture2D.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "TedsQueryStackExecutor.h"
@@ -125,8 +127,9 @@ namespace UE::Editor::AssetData::AssetClassRowNode::Tests
 		};
 
 		// Fake classes have no derived classes in the asset registry, so this uses a native pair it always knows.
-		const FTopLevelAssetPath RootClass(TEXT("/Script/Engine.Texture"));
-		const RowHandle DerivedRow = AddAssetRow(*Storage, Table, Rows, FTopLevelAssetPath(TEXT("/Script/Engine.Texture2D")), TEXT("AssetClassRowNodeDerived"));
+		// The class paths come from the classes, so moving them to another module cannot break the test.
+		const FTopLevelAssetPath RootClass = UTexture::StaticClass()->GetClassPathName();
+		const RowHandle DerivedRow = AddAssetRow(*Storage, Table, Rows, UTexture2D::StaticClass()->GetClassPathName(), TEXT("AssetClassRowNodeDerived"));
 
 		const TSharedRef<FAssetClassRowNode> Node = MakeShared<FAssetClassRowNode>(*Storage, TArray<FTopLevelAssetPath>{ RootClass });
 		CheckRowsBeforeAndAfterUpdate(Node, [this, DerivedRow](FRowHandleArrayView ListedRows, const TCHAR* Stage)
