@@ -4,6 +4,7 @@
 #if UE_HTTP_SUPPORT_LOCAL_SERVER
 
 #include "CoreMinimal.h"
+#include "Algo/AllOf.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HttpConnection.h"
@@ -17,12 +18,22 @@
 #include "IPAddress.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/ScopedCVar.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "SslServer.h"
 #include "SslServerChannel.h"
 #include "TestHarness.h"
 #include "WebTestFixtures.h"
+#include "catch2/generators/catch_generators.hpp"
+
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <winsock2.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#else
+#include <cerrno>
+#endif
 
 /**
  *  HTTP Local Server TLS Tests
@@ -45,10 +56,10 @@ namespace HttpServerTlsTestHelpers
 	constexpr uint8 ClientHello = 'C';
 	/** What the server answers to ClientHello. */
 	constexpr uint8 ServerHello = 'S';
-	/** Standing in for close_notify. Encodes a byte that HTTP text never contains, so it cannot be confused with data. */
-	constexpr uint8 CloseNotify = 0xFF;
 	/** Every byte after the handshake is combined with this, standing in for encryption. */
 	constexpr uint8 CipherKey = 0x5A;
+	// The UTF-8 fixtures cannot contain the plaintext byte 0xFF.
+	constexpr uint8 CloseNotify = 0xFF ^ CipherKey;
 	/** The most one write takes, as a TLS record holds no more. */
 	constexpr int32 MaxRecordSize = 16 * 1024;
 
@@ -59,6 +70,10 @@ namespace HttpServerTlsTestHelpers
 	class FStandInTlsChannel final : public ISslServerChannel
 	{
 	public:
+		explicit FStandInTlsChannel(int32 InCloseNotifySize) : CloseNotifySize(InCloseNotifySize)
+		{
+		}
+
 		virtual void ReceiveCiphertext(TConstArrayView<uint8> Ciphertext) override
 		{
 			Inbound.Append(Ciphertext);
@@ -71,12 +86,17 @@ namespace HttpServerTlsTestHelpers
 
 		virtual TConstArrayView<uint8> GetOutboundCiphertext() const override
 		{
-			return Outbound;
+			return MakeArrayView(Outbound).Slice(OutboundOffset, Outbound.Num() - OutboundOffset);
 		}
 
 		virtual void ConsumeOutboundCiphertext(int32 Count) override
 		{
-			Outbound.RemoveAt(0, Count, EAllowShrinking::No);
+			OutboundOffset += Count;
+			if (OutboundOffset == Outbound.Num())
+			{
+				Outbound.Reset();
+				OutboundOffset = 0;
+			}
 		}
 
 		virtual ESslChannelResult Handshake() override
@@ -165,7 +185,8 @@ namespace HttpServerTlsTestHelpers
 			if (bHandshakeComplete && !bFailed && !bShutdownSent)
 			{
 				bShutdownSent = true;
-				Outbound.Add(CloseNotify);
+				Outbound.AddUninitialized(CloseNotifySize);
+				FMemory::Memset(Outbound.GetData() + Outbound.Num() - CloseNotifySize, CloseNotify, CloseNotifySize);
 			}
 		}
 
@@ -192,19 +213,24 @@ namespace HttpServerTlsTestHelpers
 	private:
 		TArray<uint8> Inbound;
 		TArray<uint8> Outbound;
+		int32 OutboundOffset = 0;
 		FString ErrorString;
 		bool bHandshakeComplete = false;
 		bool bFailed = false;
 		bool bShutdownSent = false;
+		const int32 CloseNotifySize;
 	};
 
 	class FStandInTlsContext final : public ISslServerContext
 	{
 	public:
+		explicit FStandInTlsContext(int32 InCloseNotifySize = 1) : CloseNotifySize(InCloseNotifySize)
+		{
+		}
 		UE_INTERNAL_OVERRIDE
 		virtual TUniquePtr<ISslServerChannel> CreateChannel() const override
 		{
-			return MakeUnique<FStandInTlsChannel>();
+			return MakeUnique<FStandInTlsChannel>(CloseNotifySize);
 		}
 
 		UE_INTERNAL_OVERRIDE
@@ -213,6 +239,9 @@ namespace HttpServerTlsTestHelpers
 			OutError = TEXT("the stand-in has no TLS settings");
 			return false;
 		}
+
+	private:
+		const int32 CloseNotifySize;
 	};
 
 	/** What a client received from the server, split the way FStandInTlsChannel sends it. */
@@ -234,7 +263,12 @@ namespace HttpServerTlsTestHelpers
 		FString DecodeResponse() const
 		{
 			TArray<uint8> Plaintext;
-			for (int32 Index = 1; Index < Wire.Num() - (EndsWithCloseNotify() ? 1 : 0); ++Index)
+			int32 ResponseEnd = Wire.Num();
+			while (ResponseEnd > 1 && Wire[ResponseEnd - 1] == CloseNotify)
+			{
+				--ResponseEnd;
+			}
+			for (int32 Index = 1; Index < ResponseEnd; ++Index)
 			{
 				Plaintext.Add(Wire[Index] ^ CipherKey);
 			}
@@ -309,20 +343,39 @@ namespace HttpServerTlsTestHelpers
 		TArray<FString> ExistingOverrides;
 	};
 
-	/** Returns false once the server closed the connection. */
-	static bool ReceiveAvailable(FSocket& Socket, FReceivedStream& Received)
+	enum class EReceiveState { Open, CleanEof, Error };
+
+	static EReceiveState ReceiveAvailable(FSocket& Socket, FReceivedStream& Received)
 	{
+		ISocketSubsystem* const SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+		REQUIRE(SocketSubsystem != nullptr);
 		uint8 Buffer[16 * 1024];
 		while (true)
 		{
 			int32 BytesRead = 0;
+			// FSocketBSD leaves the native error untouched at stream EOF.
+#if PLATFORM_WINDOWS
+			::WSASetLastError(0);
+#else
+			errno = 0;
+#endif
 			if (!Socket.Recv(Buffer, sizeof(Buffer), BytesRead))
 			{
-				return false;
+				const ESocketErrors Error = SocketSubsystem->GetLastErrorCode();
+				if (Error == SE_EINTR || Error == SE_EWOULDBLOCK || Error == SE_TRY_AGAIN)
+				{
+					return EReceiveState::Open;
+				}
+				if (Error == SE_NO_ERROR)
+				{
+					return EReceiveState::CleanEof;
+				}
+				UNSCOPED_INFO("Terminal receive error " << static_cast<int32>(Error));
+				return EReceiveState::Error;
 			}
 			if (BytesRead <= 0)
 			{
-				return true;
+				return EReceiveState::Open;
 			}
 			Received.Wire.Append(Buffer, BytesRead);
 		}
@@ -440,17 +493,19 @@ public:
 		return false;
 	}
 
-	/** Ticks the server and receives on the client until the server closes the connection. Returns false if it does not. */
-	bool ReceiveUntilServerCloses(FSocket& Socket, HttpServerTlsTestHelpers::FReceivedStream& Received)
+	/** Ticks and receives until clean EOF, unless the test explicitly allows abrupt termination. */
+	bool ReceiveUntilServerCloses(FSocket& Socket, HttpServerTlsTestHelpers::FReceivedStream& Received, bool bRequireCleanEof = true)
 	{
+		using namespace HttpServerTlsTestHelpers;
 		constexpr int32 MaxTicks = 2000;
 		for (int32 TickIndex = 0; TickIndex < MaxTicks; ++TickIndex)
 		{
 			TickServerOnce();
 			Socket.Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(TickSeconds));
-			if (!HttpServerTlsTestHelpers::ReceiveAvailable(Socket, Received))
+			const EReceiveState State = ReceiveAvailable(Socket, Received);
+			if (State != EReceiveState::Open)
 			{
-				return true;
+				return State == EReceiveState::CleanEof || !bRequireCleanEof;
 			}
 		}
 		UNSCOPED_INFO("The server kept the connection open for " << MaxTicks << " ticks, after sending " << Received.Wire.Num() << " bytes");
@@ -474,25 +529,45 @@ TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server answers a request
 {
 	using namespace HttpServerTlsTestHelpers;
 
+	int32 HandlerCalls = 0;
 	bool bRequestWasSecure = false;
-	StartTlsServerWithHandler(FHttpPath(TEXT("/secure")), FHttpRequestHandler::CreateLambda([&bRequestWasSecure](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+	FString RoutedAuthority;
+	StartTlsServerWithHandler(FHttpPath(TEXT("/secure")), FHttpRequestHandler::CreateLambda([&HandlerCalls, &bRequestWasSecure, &RoutedAuthority](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 	{
+		++HandlerCalls;
 		bRequestWasSecure = Request.bIsSecure;
+		const TArray<FString>* Host = Request.Headers.Find(TEXT("Host"));
+		REQUIRE(Host != nullptr);
+		REQUIRE(Host->Num() == 1);
+		RoutedAuthority = (*Host)[0];
 		OnComplete(FHttpServerResponse::Create(FString(TEXT("confidential-body")), TEXT("text/plain")));
 		return true;
 	}));
 
+	const int32 Form = GENERATE(0, 1, 2, 3);
+	CAPTURE(Form);
+	const TCHAR* Target = Form == 0 ? TEXT("/secure") : Form == 1 ? TEXT("http://localhost/secure") : TEXT("https://localhost/secure");
+	const TCHAR* Host = Form == 0 || Form == 2 ? TEXT("localhost") : TEXT("other.example");
 	FUniqueSocket ClientSocket = ConnectClient();
-	Send(*ClientSocket, EncodeRequest(TEXT("GET /secure HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")));
+	Send(*ClientSocket, EncodeRequest(*FString::Printf(TEXT("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n"), Target, Host)));
 
 	FReceivedStream Received;
 	REQUIRE(ReceiveUntilServerCloses(*ClientSocket, Received));
-
-	CHECK(bRequestWasSecure);
 	CHECK(Received.StartsWithServerHello());
 	const FString Response = Received.DecodeResponse();
-	CHECK(Response.StartsWith(TEXT("HTTP/1.1 200")));
-	CHECK(Response.EndsWith(TEXT("confidential-body")));
+	if (Form == 1)
+	{
+		CHECK(HandlerCalls == 0);
+		CHECK(Response.StartsWith(TEXT("HTTP/1.1 421")));
+	}
+	else
+	{
+		CHECK(HandlerCalls == 1);
+		CHECK(bRequestWasSecure);
+		CHECK(RoutedAuthority == TEXT("localhost"));
+		CHECK(Response.StartsWith(TEXT("HTTP/1.1 200")));
+		CHECK(Response.EndsWith(TEXT("confidential-body")));
+	}
 	CHECK(!Received.WireAsText().Contains(TEXT("confidential-body")));
 	// RFC 9112 section 9.8: the closure alert is what tells the client the response is complete.
 	CHECK(Received.EndsWithCloseNotify());
@@ -516,7 +591,7 @@ TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server serves several re
 	for (int32 TickIndex = 0; TickIndex < 2000 && !Received.DecodeResponse().EndsWith(TEXT("response-1;")); ++TickIndex)
 	{
 		TickServer(1);
-		REQUIRE(ReceiveAvailable(*ClientSocket, Received));
+		REQUIRE(ReceiveAvailable(*ClientSocket, Received) == EReceiveState::Open);
 	}
 	REQUIRE(Received.DecodeResponse().EndsWith(TEXT("response-1;")));
 
@@ -670,7 +745,7 @@ TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server closes a connecti
 	Send(*ClientSocket, MakeConstArrayView(reinterpret_cast<const uint8*>(PlaintextRequest.Get()), PlaintextRequest.Length()));
 
 	FReceivedStream Received;
-	REQUIRE(ReceiveUntilServerCloses(*ClientSocket, Received));
+	REQUIRE(ReceiveUntilServerCloses(*ClientSocket, Received, /*bRequireCleanEof=*/false));
 
 	CHECK(!bHandlerInvoked);
 	CHECK(Received.Wire.IsEmpty());
@@ -793,7 +868,7 @@ TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server ends a response i
 	HttpServerModule->Tick(100000.0f);
 
 	FReceivedStream Received;
-	REQUIRE(ReceiveUntilServerCloses(*ClientSocket, Received));
+	REQUIRE(ReceiveUntilServerCloses(*ClientSocket, Received, /*bRequireCleanEof=*/false));
 	CHECK(Received.Wire.Num() > 0);
 	CHECK(Received.Wire.Num() < BodySize);
 	// RFC 9112 section 9.8: the closure alert would tell the client that the response is complete.
@@ -825,10 +900,103 @@ TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server closes a late-rea
 	FUniqueSocket StoppingClient = ConnectClient();
 	Send(*StoppingClient, EncodeRequest(TEXT("POST /large HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")));
 
-	// A stopped listener ticks nothing, so a connection it kept open would stay open for good.
+	// This handler requests immediate closure, so deferred response draining must not keep the socket open.
 	FReceivedStream Received;
-	REQUIRE(ReceiveUntilServerCloses(*LateClient, Received));
+	REQUIRE(ReceiveUntilServerCloses(*LateClient, Received, /*bRequireCleanEof=*/false));
 	CHECK(!Received.EndsWithCloseNotify());
+}
+
+TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local https server drains pending closure bytes after deferred listener stop", HTTP_TAG)
+{
+	using namespace HttpServerTlsTestHelpers;
+
+	bool bStopBeforeResponse = false;
+	bool bImmediateStop = false;
+	SECTION("Deferred stop before response completion")
+	{
+		bStopBeforeResponse = true;
+	}
+	SECTION("Deferred stop after response completion")
+	{
+	}
+	SECTION("Immediate stop after response completion")
+	{
+		bImmediateStop = true;
+	}
+
+	FScopedCVar<float> CloseTimeout(TEXT("HTTPServer.Tls.CloseTimeoutSeconds"), 5.0f);
+	// EngineTests exercises the secure stream with scripted write allowances.
+	// Here the real loopback socket observes the response, marker bytes and clean EOF.
+	constexpr int32 CloseNotifySize = 8;
+	FHttpResultCallback CompleteResponse;
+	int32 HandlerCalls = 0;
+	HttpServerModule->SetListenerTlsContext(LocalHttpsServerPort, MakeShared<FStandInTlsContext>(CloseNotifySize));
+	StartPlainServerWithHandler(FHttpPath(TEXT("/deferred-stop")), FHttpRequestHandler::CreateLambda([&CompleteResponse, &HandlerCalls](const FHttpServerRequest&, const FHttpResultCallback& OnComplete)
+	{
+		++HandlerCalls;
+		CompleteResponse = OnComplete;
+		return true;
+	}));
+	FUniqueSocket ClientSocket = ConnectClient();
+	Send(*ClientSocket, EncodeRequest(TEXT("GET /deferred-stop HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")));
+	for (int32 TickIndex = 0; TickIndex < 2000 && !CompleteResponse; ++TickIndex)
+	{
+		TickServerOnce();
+	}
+	REQUIRE(CompleteResponse);
+	if (bStopBeforeResponse)
+	{
+		// Queue a second ordinary request on the established session while the first handler owns the response.
+		// The server must close without dispatching the unread request.
+		const TArray<uint8> PendingRequest = EncodeRequest(TEXT("GET /deferred-stop HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+		Send(*ClientSocket, MakeConstArrayView(PendingRequest).RightChop(1));
+		HttpServerModule->StopAllListeners();
+	}
+	CompleteResponse(FHttpServerResponse::Create(FString(TEXT("complete-response")), TEXT("text/plain")));
+	FReceivedStream Received;
+	EReceiveState State = EReceiveState::Open;
+	for (int32 TickIndex = 0; TickIndex < 2000 && State == EReceiveState::Open && !Received.DecodeResponse().EndsWith(TEXT("\r\n\r\ncomplete-response"), ESearchCase::CaseSensitive); ++TickIndex)
+	{
+		TickServerOnce();
+		ClientSocket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(TickSeconds));
+		State = ReceiveAvailable(*ClientSocket, Received);
+	}
+	REQUIRE(State != EReceiveState::Error);
+	REQUIRE(Received.DecodeResponse().EndsWith(TEXT("\r\n\r\ncomplete-response"), ESearchCase::CaseSensitive));
+
+	if (bImmediateStop)
+	{
+		HttpServerModule->StopListener(LocalHttpsServerPort);
+		CHECK(!HttpServerModule->HasPendingListeners());
+	}
+	else
+	{
+		HttpServerModule->StopAllListeners();
+		REQUIRE(ClientSocket->Shutdown(ESocketShutdownMode::Write));
+	}
+	CHECK(!HttpServerModule->IsListening(LocalHttpsServerPort, HttpRouter));
+
+	REQUIRE((State == EReceiveState::CleanEof || ReceiveUntilServerCloses(*ClientSocket, Received)));
+	const int32 ResponseEnd = Received.Wire.IndexOfByKey(CloseNotify);
+	const int32 ReceivedCloseBytes = ResponseEnd == INDEX_NONE ? 0 : Received.Wire.Num() - ResponseEnd;
+	if (ReceivedCloseBytes > 0)
+	{
+		CHECK(Algo::AllOf(MakeArrayView(Received.Wire).Slice(ResponseEnd, ReceivedCloseBytes),
+			[](uint8 Byte) { return Byte == CloseNotify; }));
+	}
+	if (bImmediateStop)
+	{
+		CHECK(ReceivedCloseBytes <= CloseNotifySize);
+	}
+	else
+	{
+		CHECK(ReceivedCloseBytes == CloseNotifySize);
+	}
+	CHECK(Received.StartsWithServerHello());
+	CHECK(Received.DecodeResponse().EndsWith(TEXT("\r\n\r\ncomplete-response"), ESearchCase::CaseSensitive));
+	CHECK(HandlerCalls == 1);
+	TickServerOnce();
+	CHECK(!HttpServerModule->HasPendingListeners());
 }
 
 TEST_CASE_METHOD(FLocalHttpsServerFixture, "Local http server refuses request bodies it cannot delimit instead of reading them as the next request", HTTP_TAG)

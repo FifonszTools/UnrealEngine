@@ -47,18 +47,40 @@ public:
 	}
 
 	/**
+	 * Whether the request line of the current read named the HEAD method, even if a later step rejected the request.
+	 */
+	FORCEINLINE bool IsHeadRequest() const
+	{
+		return bIsHeadRequest;
+	}
+
+	bool HasOnlyEmptyLines() const
+	{
+		return HeaderBytes.IsEmpty() && !bParseHeaderComplete;
+	}
+
+	FORCEINLINE bool HasPartialInterimResponse() const
+	{
+		return InterimResponseBytesSent > 0 && (InterimResponseBytesSent < InterimResponseBytes.Num() || Stream.GetPendingSendSize() > 0);
+	}
+
+	/** Removes complete leading empty lines before deciding whether retained bytes can start a request. */
+	void DiscardRetainedLeadingEmptyLines();
+
+	/**
 	 * Resets the internal state, keeping the bytes of a pipelined request.
 	 * Should be called for every read.
 	 */
 	void ResetContext();
+	void AbandonRequest();
 
 	/**
-	 * Determines whether the start of the next request was received together with the last one, so that it can be
-	 * read without the connection having anything to deliver.
+	 * Whether bytes received after the previous request are waiting to be parsed.
+	 * These bytes can begin the next request without another socket read.
 	 */
-	bool HasPipelinedBytes() const
+	FORCEINLINE bool HasRetainedRequestBytes() const
 	{
-		return PipelinedBytes.Num() > 0;
+		return RetainedBytesOffset < RetainedBytes.Num();
 	}
 
 	/**
@@ -87,6 +109,17 @@ public:
 
 private:
 
+	/** Scans new request-line bytes and checks the target's length in octets. */
+	bool ValidateIncrementalRequestTargetLength(int32 MaxRequestTargetBytes);
+
+	/**
+	 * Validates comma-separated list fields against the empty-element limit.
+	 *
+	 * @param InRequest The request to validate
+	 * @return true if within limits, false if rejected with 400
+	 */
+	bool ValidateCommaSeparatedListFields(const FHttpServerRequest& InRequest);
+
 	/**
 	 * Parses the request header
 	 *
@@ -94,16 +127,50 @@ private:
 	 * @param  BufferLen The length of the supplied byte buffer
 	 * @return true if no error was encountered, false otherwise 
 	 */
-	bool ParseHeader(uint8* ByteBuffer, int32 BufferLen);
+	bool ParseHeader(const uint8* ByteBuffer, int32 BufferLen, int32& OutBytesConsumed);
 
 	/**
 	 * Parses the request body
 	 *
 	 * @param  ByteBuffer The bytes to parse
 	 * @param  BufferLen The length of the supplied byte buffer
+	 * @param  OutBytesConsumed The number of bytes that belong to this request body
 	 * @return true if no error was encountered, false otherwise
 	 */
-	bool ParseBody(uint8* ByteBuffer, int32 BufferLen);
+	bool ParseBody(const uint8* ByteBuffer, int32 BufferLen, int32& OutBytesConsumed);
+
+	/**
+	 * Parses received bytes up to the end of the current request
+	 *
+	 * @param  ByteBuffer The bytes to parse
+	 * @param  BufferLen The length of the supplied byte buffer
+	 * @param  OutBytesConsumed The number of bytes that belong to this request
+	 * @return true if no error was encountered, false otherwise
+	 */
+	bool ParseBytes(const uint8* ByteBuffer, int32 BufferLen, int32& OutBytesConsumed);
+
+	/**
+	 * Decodes chunked transfer coding (RFC 9112 Section 7.1) as its bytes arrive
+	 *
+	 * @param  ByteBuffer The bytes to decode
+	 * @param  BufferLen The length of the supplied byte buffer
+	 * @param  OutBytesConsumed The number of bytes that belong to this request body
+	 * @return true if no error was encountered, false otherwise
+	 */
+	bool ParseChunkedBody(const uint8* ByteBuffer, int32 BufferLen, int32& OutBytesConsumed);
+
+	/**
+	 * Replaces the chunked framing fields with the decoded length (RFC 9112 Section 7.1.3)
+	 */
+	void CompleteChunkedBody();
+
+	/**
+	 * Determines the request body framing from Transfer-Encoding (RFC 9112 Sections 6.1 and 6.3)
+	 *
+	 * @param InRequest The request to read
+	 * @return true if the framing is supported, false otherwise
+	 */
+	bool ParseTransferEncoding(const FHttpServerRequest& InRequest);
 
 	/**
 	 * Determines whether InRequest is valid
@@ -156,14 +223,71 @@ private:
 	bool bParseHeaderComplete = false;
 	/** Whether the body has been fully parsed */
 	bool bParseBodyComplete = false;
+	bool bStrictParsing = true;
+	/** Whether the request line named HEAD, kept after the request object is discarded so an error response sends no content */
+	bool bIsHeadRequest = false;
 	/** State variable which stores incoming header bytes */
 	TArray<uint8> HeaderBytes;
-	/** Bytes received after the end of the request being read, which start the next one */
-	TArray<uint8> PipelinedBytes;
+	int32 RequestLineStart = 0;
+	int32 RequestLineScanOffset = 0;
+	int32 RequestTargetStart = INDEX_NONE;
+	int32 RequestTargetEnd = INDEX_NONE;
 	/** State variable which tracks bytes read for an incoming request */
 	int32 IncomingRequestBodyBytesToRead = 0;
-	/** Bytes of the terminator of an empty chunked body still expected, for a request that announced a chunked body */
-	int32 ChunkedTerminatorBytesToRead = 0;
+	/** Bytes received after a complete request, which begin the next request on this connection */
+	TArray<uint8> RetainedBytes;
+	int32 RetainedBytesOffset = 0;
+
+	/** The position of the chunked body decoder within the chunked-body grammar */
+	enum class EChunkedBodyState : uint8
+	{
+		ChunkSize,
+		ChunkExtension,
+		ChunkSizeLineFeed,
+		ChunkData,
+		ChunkDataCarriageReturn,
+		ChunkDataLineFeed,
+		TrailerLineStart,
+		TrailerLine,
+		TrailerLineFeed,
+		FinalLineFeed,
+		Complete
+	};
+
+	/** Whether the request body uses the chunked transfer coding */
+	bool bChunkedRequestBody = false;
+	/** The chunked body decoder state */
+	EChunkedBodyState ChunkedBodyState = EChunkedBodyState::ChunkSize;
+	/** The size, or the remaining data bytes, of the current chunk */
+	int64 ChunkBytesRemaining = 0;
+	/** The number of hexadecimal digits in the current chunk-size */
+	int32 ChunkSizeDigits = 0;
+	/** The number of bytes in the current chunk-size line */
+	int32 ChunkLineBytes = 0;
+	TArray<uint8> ChunkExtensionBytes;
+	/** The number of bytes in the trailer section */
+	int32 TrailerSectionBytes = 0;
+	/** Whether the current trailer field line has reached its colon */
+	bool bTrailerFieldNameComplete = false;
+	/** The number of bytes in the current trailer field name */
+	int32 TrailerFieldNameBytes = 0;
+
+	/** A 100 (Continue) response that is not yet fully written */
+	TArray<uint8> InterimResponseBytes;
+	/** The number of InterimResponseBytes already written */
+	int32 InterimResponseBytesSent = 0;
+
+	/**
+	 * Writes any pending 100 (Continue) response
+	 *
+	 * @return false if the socket failed, true otherwise
+	 */
+	bool FlushInterimResponse();
+
+	/**
+	 * Prepares a 100 (Continue) response for a request whose complete header section expects one (RFC 9110 Section 10.1.1)
+	 */
+	void QueueContinueResponse();
 	/** The time spent waiting for the socket to be readable. */
 	float SecondsWaitingForReadableSocket = 0.f;
 };

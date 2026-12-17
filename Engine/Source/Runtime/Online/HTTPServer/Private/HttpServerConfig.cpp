@@ -141,6 +141,38 @@ const FHttpServerConnectionConfig FHttpServerConfig::GetConnectionConfig()
 					ConnectionTimeoutSeconds, *IniSectionNameHTTPServerConnections, CacheConnectionConfig.ConnectionTimeoutSeconds);
 			}
 		}
+
+		const auto ReadByteLimit = [](const TCHAR* Key, int32& Limit)
+		{
+			FString Value;
+			if (!GConfig->GetString(*IniSectionNameHTTPServerConnections, Key, Value, GEngineIni))
+			{
+				return;
+			}
+			Value.TrimStartAndEndInline();
+			int32 Parsed = 0;
+			const int32 Start = Value.StartsWith(TEXT("+")) ? 1 : 0;
+			for (int32 Index = Start; Index < Value.Len(); ++Index)
+			{
+				const int32 Digit = Value[Index] - TEXT('0');
+				if (Digit < 0 || Digit > 9 || Parsed > (MAX_int32 - Digit) / 10)
+				{
+					Parsed = -1;
+					break;
+				}
+				Parsed = Parsed * 10 + Digit;
+			}
+			if (Start < Value.Len() && Parsed >= 0)
+			{
+				Limit = Parsed;
+			}
+			else
+			{
+				UE_LOGF(LogHttpServerConfig, Warning, "Ignoring %ls=%ls in [%ls]. Expected a nonnegative int32. Using %d.", Key, *Value, *IniSectionNameHTTPServerConnections, Limit);
+			}
+		};
+		ReadByteLimit(TEXT("MaxRequestTargetBytes"), CacheConnectionConfig.MaxRequestTargetBytes);
+		ReadByteLimit(TEXT("MaxRequestHeaderBytes"), CacheConnectionConfig.MaxRequestHeaderBytes);
 		bConnectionsCacheDirty = false;
 	}
 

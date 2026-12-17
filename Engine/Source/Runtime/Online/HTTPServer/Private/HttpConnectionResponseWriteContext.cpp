@@ -5,6 +5,10 @@
 #include "HttpServerResponse.h"
 #include "HttpServerHttpVersion.h"
 #include "HttpServerConstantsPrivate.h"
+#include "HttpServerFieldSyntax.h"
+#include "HttpServerRequest.h"
+#include "Algo/AnyOf.h"
+#include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "Math/UnrealMathUtility.h"
 #include "Serialization/Archive.h"
@@ -181,6 +185,85 @@ bool FHttpConnectionResponseWriteContext::IsBodyStreamCombinedWithOtherBody(cons
 {
 	return InResponse.BodyStream.IsValid()
 		&& (!InResponse.Body.IsEmpty() || InResponse.Flags != EHttpServerResponseFlags::None || InResponse.StreamingBodyQueue.IsValid());
+}
+
+static bool HasValidUpgradeProtocolList(TConstArrayView<FString> Values)
+{
+	for (const FString& Value : Values)
+	{
+		const TArray<FString> Protocols = HttpRequestHeaderUtils::ParseCommaSeparatedMembers(Value);
+		int32 MemberCount = 1;
+		for (const TCHAR Character : Value)
+		{
+			MemberCount += Character == TEXT(',');
+		}
+		if (Protocols.Num() != MemberCount)
+		{
+			return false;
+		}
+		for (const FString& Protocol : Protocols)
+		{
+			const FStringView ProtocolView(Protocol);
+			int32 Separator;
+			if (ProtocolView.FindChar(TEXT('/'), Separator))
+			{
+				if (!UE::HttpServer::FieldSyntax::IsFieldName(ProtocolView.Left(Separator)) || !UE::HttpServer::FieldSyntax::IsFieldName(ProtocolView.Mid(Separator + 1)))
+				{
+					return false;
+				}
+			}
+			else if (!UE::HttpServer::FieldSyntax::IsFieldName(ProtocolView))
+			{
+				return false;
+			}
+		}
+	}
+	return !Values.IsEmpty();
+}
+
+bool FHttpConnectionResponseWriteContext::HasOnlyValidFields(const FHttpServerResponse& InResponse, FString& OutError)
+{
+	OutError.Reset();
+	static constexpr const TCHAR* SingletonFields[] = {
+		TEXT("age"), TEXT("content-disposition"), TEXT("content-length"), TEXT("content-location"), TEXT("content-range"), TEXT("content-type"), TEXT("date"),
+		TEXT("etag"), TEXT("expires"), TEXT("last-modified"), TEXT("location"), TEXT("retry-after"), TEXT("server"),
+	};
+	for (const TPair<FString, TArray<FString>>& KeyValuePair : InResponse.Headers)
+	{
+		if (KeyValuePair.Value.Num() > 1 && Algo::AnyOf(SingletonFields, [&KeyValuePair](const TCHAR* Field) { return KeyValuePair.Key.Equals(Field, ESearchCase::IgnoreCase); }))
+		{
+			OutError = FString::Printf(TEXT("Duplicate singleton field %s"), *KeyValuePair.Key);
+			return false;
+		}
+		if (!KeyValuePair.Value.IsEmpty() && !UE::HttpServer::FieldSyntax::IsFieldName(KeyValuePair.Key))
+		{
+			OutError = TEXT("Invalid field name");
+			return false;
+		}
+		for (const FString& HeaderValue : KeyValuePair.Value)
+		{
+			if (!UE::HttpServer::FieldSyntax::IsFieldValue(HeaderValue))
+			{
+				OutError = FString::Printf(TEXT("Invalid value for %s"), *KeyValuePair.Key);
+				return false;
+			}
+		}
+	}
+	const TArray<FString>* UpgradeProtocols = InResponse.Headers.Find(UE_HTTP_SERVER_HEADER_KEYS_UPGRADE);
+	if (UpgradeProtocols && !UpgradeProtocols->IsEmpty())
+	{
+		if (!HasValidUpgradeProtocolList(*UpgradeProtocols))
+		{
+			OutError = TEXT("Invalid Upgrade protocol list");
+			return false;
+		}
+	}
+	else if (InResponse.Code == UE::HttpServer::Private::UpgradeRequired)
+	{
+		OutError = TEXT("Missing Upgrade field for HTTP 426");
+		return false;
+	}
+	return true;
 }
 
 bool FHttpConnectionResponseWriteContext::HasAdditionalWrites(const FHttpServerResponse& InResponse, bool bIsHeadRequest)
@@ -490,7 +573,8 @@ bool FHttpConnectionResponseWriteContext::IsWriteBodyComplete() const
 
 TArray<uint8> FHttpConnectionResponseWriteContext::SerializeHeadersUtf8(HttpVersion::EHttpServerHttpVersion HttpVersion, EHttpServerResponseCodes ResponseCode, const TMap<FString, TArray<FString>>& HeadersMap)
 {
-	FString ResponseHeaderStr = FString::Printf(TEXT("%s %d\r\n"),  *HttpVersion::ToString(HttpVersion), static_cast<int16>(ResponseCode));
+	// RFC 9112 section 4 requires the second space even when the reason phrase is empty.
+	FString ResponseHeaderStr = FString::Printf(TEXT("%s %d \r\n"), *HttpVersion::ToString(HttpVersion), static_cast<int16>(ResponseCode));
 
 	for (const auto& KeyValuePair : HeadersMap)
 	{
@@ -498,6 +582,12 @@ TArray<uint8> FHttpConnectionResponseWriteContext::SerializeHeadersUtf8(HttpVers
 		const TArray<FString>& HeaderValues = KeyValuePair.Value;
 		for (const auto& HeaderValue : HeaderValues)
 		{
+			// RFC 9112 section 11.1: CR or LF in a field line would start another field line or end the header section.
+			if (!ensureMsgf(UE::HttpServer::FieldSyntax::IsFieldName(HeaderKey) && UE::HttpServer::FieldSyntax::IsFieldValue(HeaderValue),
+				TEXT("Omitting a response field line outside the RFC 9110 section 5 field syntax")))
+			{
+				continue;
+			}
 			const FString HeaderItem = FString::Printf(TEXT("%s: %s\r\n"), *HeaderKey, *HeaderValue);
 			ResponseHeaderStr.Append(HeaderItem);
 		}

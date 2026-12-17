@@ -27,6 +27,7 @@ enum class EHttpConnectionState
 	AwaitingProcessing,
 	// Writing response to client
 	Writing,
+	Closing,
 	// Awaiting destruction via listener
 	Destroyed,
 };

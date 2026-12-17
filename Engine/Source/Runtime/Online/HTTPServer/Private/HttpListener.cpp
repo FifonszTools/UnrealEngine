@@ -30,9 +30,10 @@ static TAutoConsoleVariable<bool> CVarHttpServerTlsSessionResumptionEnabled(
 	TEXT("Whether clients of listeners configured with TlsCertificateChainFile may resume a TLS session instead of performing a full handshake. Read when a listener starts.")
 );
 
+static constexpr float DefaultTlsCloseTimeoutSeconds = 5.0f;
 static TAutoConsoleVariable<float> CVarHttpServerTlsCloseTimeoutSeconds(
 	TEXT("HTTPServer.Tls.CloseTimeoutSeconds"),
-	5.0f,
+	DefaultTlsCloseTimeoutSeconds,
 	TEXT("How long a closed TLS connection keeps its socket for the client to take the end of the response and the TLS closure alert.")
 );
 
@@ -191,6 +192,7 @@ bool FHttpListener::StartListening()
 	}
 
 	bIsListening = true;
+	bCloseStreamsImmediately = false;
 	ListenSocket = MoveTemp(NewSocket);
 	UE_LOGF(LogHttpListener, Log, 
 		"Created new HttpListener on %ls%ls", 
@@ -214,6 +216,7 @@ void FHttpListener::StopListening(bool bDeferActiveConnectionClose)
 		ListenSocket.Reset();
 	}
 	bIsListening = false;
+	bCloseStreamsImmediately = bCloseStreamsImmediately || !bDeferActiveConnectionClose;
 
 	for (const auto& Connection : Connections)
 	{
@@ -223,37 +226,55 @@ void FHttpListener::StopListening(bool bDeferActiveConnectionClose)
 	{
 		Connections.Empty();
 	}
-	// Nothing ticks these while stopped, so they close without sending the rest.
-	DropClosingStreams();
+	if (bCloseStreamsImmediately)
+	{
+		DropClosingStreams();
+	}
 }
 
 void FHttpListener::Tick(float DeltaTime)
 {
-	if (!bIsListening)
-	{
-		return;
-	}
-
 	TGuardValue<int32> TickDepthGuard(TickDepth, TickDepth + 1);
 
 	// Accept new connections
-	AcceptConnections();
+	if (bIsListening)
+	{
+		AcceptConnections();
+	}
 
-	// Tick Connections
+	// Graceful shutdown leaves active connections to finish after the listening socket closes.
 	TickConnections(DeltaTime);
 
 	// Only the outermost frame may delete. The pool holds the sole strong reference, so a nested reap frees a connection whose own Tick may be on the stack, and its swap-remove would also move an untested element behind the outer walk's cursor.
 	if (TickDepth == 1)
 	{
-		RemoveDestroyedConnections();
-		if (bIsListening)
+		if (!bCloseStreamsImmediately)
 		{
+			// Only streams already handed off are old enough to charge this tick's elapsed time.
 			TickClosingStreams(DeltaTime);
 		}
-		else
+		RemoveDestroyedConnections();
+		if (bCloseStreamsImmediately)
 		{
-			// A handler stopped the listener during this tick, after which the sweep above can still hand over streams.
+			// A handler can request immediate closure before the sweep hands over streams.
 			DropClosingStreams();
+		}
+	}
+}
+
+void FHttpListener::TickClosingConnections(float DeltaTime)
+{
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpListener_TickClosingConnections);
+	TGuardValue<int32> TickDepthGuard(TickDepth, TickDepth + 1);
+
+	for (int32 ConnectionIndex = 0; ConnectionIndex < Connections.Num(); ++ConnectionIndex)
+	{
+		FHttpConnection* Connection = Connections[ConnectionIndex].Get();
+		check(Connection != nullptr);
+
+		if (Connection->GetState() == EHttpConnectionState::Closing)
+		{
+			Connection->Tick(DeltaTime);
 		}
 	}
 }
@@ -267,10 +288,19 @@ bool FHttpListener::HasPendingConnections() const
 		case EHttpConnectionState::Reading:
 		case EHttpConnectionState::AwaitingProcessing:
 		case EHttpConnectionState::Writing:
+		case EHttpConnectionState::Closing:
 			return true;
+		case EHttpConnectionState::Destroyed:
+			if (Connection->HasPendingCloseOutput())
+			{
+				return true;
+			}
+			break;
+		case EHttpConnectionState::AwaitingRead:
+			break;
 		}
 	}
-	return false;
+	return !ClosingStreams.IsEmpty();
 }
 
 // --------------------------------------------------------------------------------------------
@@ -399,7 +429,8 @@ void FHttpListener::RemoveDestroyedConnections()
 
 void FHttpListener::TickClosingStreams(float DeltaTime)
 {
-	const float CloseTimeoutSeconds = CVarHttpServerTlsCloseTimeoutSeconds.GetValueOnGameThread();
+	const float ConfiguredTimeout = CVarHttpServerTlsCloseTimeoutSeconds.GetValueOnGameThread();
+	const float CloseTimeoutSeconds = FMath::IsFinite(ConfiguredTimeout) ? ConfiguredTimeout : DefaultTlsCloseTimeoutSeconds;
 	for (int32 StreamIndex = ClosingStreams.Num() - 1; StreamIndex >= 0; --StreamIndex)
 	{
 		FClosingStream& ClosingStream = ClosingStreams[StreamIndex];

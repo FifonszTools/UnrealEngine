@@ -272,6 +272,12 @@ bool FHttpServerModule::Tick(float DeltaTime)
 		ListenersToTick.Add(Listener.Value);
 	}
 
+	// Handlers can close connections on any listener, so closing progress must precede every listener's request dispatch.
+	for (const TSharedPtr<FHttpListener>& Listener : ListenersToTick)
+	{
+		Listener->TickClosingConnections(DeltaTime);
+	}
+
 	for (const TSharedPtr<FHttpListener>& Listener : ListenersToTick)
 	{
 		Listener->Tick(DeltaTime);
@@ -289,6 +295,7 @@ void FHttpServerModule::TickListener(uint32 Port, float DeltaTime)
 	if (const TSharedPtr<FHttpListener>* Listener = Impl->Listeners.Find(Port))
 	{
 		const TSharedPtr<FHttpListener> ListenerToTick = *Listener;
+		ListenerToTick->TickClosingConnections(DeltaTime);
 		ListenerToTick->Tick(DeltaTime);
 	}
 }

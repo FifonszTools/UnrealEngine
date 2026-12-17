@@ -10,7 +10,16 @@
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Sockets.h"
+#include "SocketSubsystem.h"
 #include "SslServerChannel.h"
+
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <winsock2.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#else
+#include <cerrno>
+#endif
 
 namespace UE::HttpServer::Private
 {
@@ -22,6 +31,38 @@ namespace UE::HttpServer::Private
 
 	/** Socket reads per call, so one fast peer cannot hold the tick. */
 	constexpr int32 MaxReceivesPerCall = 4;
+
+	enum class EReceiveResult : uint8
+	{
+		Data,
+		Retry,
+		EndOfFile,
+		Error
+	};
+
+	static EReceiveResult ReceiveNonBlocking(FSocket& Socket, uint8* Data, int32 Count, int32& OutBytesRead,
+		ESocketReceiveFlags::Type Flags = ESocketReceiveFlags::None)
+	{
+		ISocketSubsystem* const SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+		OutBytesRead = 0;
+		// FSocketBSD (also used by Windows) returns false at stream EOF without changing the native error.
+#if PLATFORM_WINDOWS
+		::WSASetLastError(0);
+#else
+		errno = 0;
+#endif
+		if (Socket.Recv(Data, Count, OutBytesRead, Flags))
+		{
+			return OutBytesRead > 0 ? EReceiveResult::Data : EReceiveResult::Retry;
+		}
+		OutBytesRead = 0;
+		const ESocketErrors Error = SocketSubsystem ? SocketSubsystem->GetLastErrorCode() : SE_NO_ERROR;
+		if (Error == SE_EINTR || Error == SE_EWOULDBLOCK || Error == SE_TRY_AGAIN)
+		{
+			return EReceiveResult::Retry;
+		}
+		return Error == SE_NO_ERROR ? EReceiveResult::EndOfFile : EReceiveResult::Error;
+	}
 
 	/** Sends on a non-blocking socket, reporting a full send buffer as success with no bytes sent. */
 	static bool SendNonBlocking(FSocket& Socket, const uint8* Data, int32 Count, int32& OutBytesSent)
@@ -74,7 +115,13 @@ EHttpConnectionStreamReadState FHttpSocketConnectionStream::PollRead(FTimespan W
 bool FHttpSocketConnectionStream::Recv(uint8* Data, int32 BufferSize, int32& OutBytesRead)
 {
 	OutBytesRead = 0;
-	return Socket != nullptr && Socket->Recv(Data, BufferSize, OutBytesRead, ESocketReceiveFlags::None);
+	if (Socket == nullptr)
+	{
+		return false;
+	}
+	using namespace UE::HttpServer::Private;
+	const EReceiveResult Result = ReceiveNonBlocking(*Socket, Data, BufferSize, OutBytesRead);
+	return Result == EReceiveResult::Data || Result == EReceiveResult::Retry;
 }
 
 bool FHttpSocketConnectionStream::Send(const uint8* Data, int32 Count, int32& OutBytesSent)
@@ -108,7 +155,9 @@ bool FHttpSocketConnectionStream::HasPeerClosed()
 	// A peer that sends neither FIN nor RST can look idle indefinitely, so this probe cannot guarantee reachability.
 	uint8 PeekedByte = 0;
 	int32 PeekedBytesRead = 0;
-	return !Socket->Recv(&PeekedByte, 1, PeekedBytesRead, ESocketReceiveFlags::Peek);
+	using namespace UE::HttpServer::Private;
+	const EReceiveResult Result = ReceiveNonBlocking(*Socket, &PeekedByte, 1, PeekedBytesRead, ESocketReceiveFlags::Peek);
+	return Result == EReceiveResult::EndOfFile || Result == EReceiveResult::Error;
 }
 
 bool FHttpSocketConnectionStream::GetPeerAddress(FInternetAddr& OutAddress) const
@@ -116,9 +165,24 @@ bool FHttpSocketConnectionStream::GetPeerAddress(FInternetAddr& OutAddress) cons
 	return Socket != nullptr && Socket->GetPeerAddress(OutAddress);
 }
 
+bool FHttpSocketConnectionStream::GetLocalAddress(FInternetAddr& OutAddress) const
+{
+	if (!Socket)
+	{
+		return false;
+	}
+	Socket->GetAddress(OutAddress);
+	return OutAddress.IsValid();
+}
+
 bool FHttpSocketConnectionStream::IsSecure() const
 {
 	return false;
+}
+
+bool FHttpSocketConnectionStream::ShutdownWrite()
+{
+	return Socket != nullptr && Socket->Shutdown(ESocketShutdownMode::Write);
 }
 
 void FHttpSocketConnectionStream::Close()
@@ -273,7 +337,13 @@ bool FHttpSecureConnectionStream::Flush()
 		const TConstArrayView<uint8> Ciphertext = Channel->GetOutboundCiphertext();
 		if (Ciphertext.IsEmpty())
 		{
-			return true;
+			// TCP FIN must follow the TLS closure alert, including when the alert needed multiple ticks to send.
+			if (bWriteShutdownStarted && !bSocketWriteShutdown)
+			{
+				bSocketWriteShutdown = Socket->Shutdown(ESocketShutdownMode::Write);
+				bSocketSendFailed = !bSocketWriteShutdown;
+			}
+			return !bSocketSendFailed;
 		}
 
 		int32 BytesSent = 0;
@@ -313,9 +383,57 @@ bool FHttpSecureConnectionStream::GetPeerAddress(FInternetAddr& OutAddress) cons
 	return Socket.IsValid() && Socket->GetPeerAddress(OutAddress);
 }
 
+bool FHttpSecureConnectionStream::GetLocalAddress(FInternetAddr& OutAddress) const
+{
+	if (!Socket)
+	{
+		return false;
+	}
+	Socket->GetAddress(OutAddress);
+	return OutAddress.IsValid();
+}
+
 bool FHttpSecureConnectionStream::IsSecure() const
 {
 	return true;
+}
+
+bool FHttpSecureConnectionStream::ShutdownWrite()
+{
+	if (!Socket.IsValid())
+	{
+		return false;
+	}
+
+	// RFC 8446 section 6.1 and RFC 9112 section 9.8: close_notify ends the TLS write side.
+	Channel->Shutdown();
+	bWriteShutdownStarted = true;
+	return Flush();
+}
+
+bool FHttpSecureConnectionStream::DiscardInbound(uint8* Buffer, int32 BufferSize, int32& OutBytesRead)
+{
+	OutBytesRead = 0;
+	if (!Flush())
+	{
+		return false;
+	}
+
+	// HTTP has ended. Drain the TCP receive queue without feeding more records into the TLS channel.
+	// Even after the peer's FIN, keep flushing any close_notify bytes that are still pending.
+	using namespace UE::HttpServer::Private;
+	if (!bSocketReceiveClosed)
+	{
+		const EReceiveResult Result = ReceiveNonBlocking(*Socket, Buffer, BufferSize, OutBytesRead);
+		if (Result == EReceiveResult::Error)
+		{
+			// A failed transport cannot deliver a retained TLS alert.
+			Abort();
+			return false;
+		}
+		bSocketReceiveClosed = Result == EReceiveResult::EndOfFile;
+	}
+	return !bSocketReceiveClosed || !bSocketWriteShutdown;
 }
 
 void FHttpSecureConnectionStream::Close()
@@ -326,7 +444,10 @@ void FHttpSecureConnectionStream::Close()
 	}
 
 	// RFC 8446 section 6.1 and RFC 9112 section 9.8: close_notify tells the peer the response was not cut short.
-	Channel->Shutdown();
+	if (!bWriteShutdownStarted)
+	{
+		Channel->Shutdown();
+	}
 	if (!Flush() || GetPendingSendSize() == 0)
 	{
 		Socket.Reset();
@@ -347,13 +468,10 @@ void FHttpSecureConnectionStream::ReceiveCiphertext()
 	for (int32 ReceiveIndex = 0; ReceiveIndex < MaxReceivesPerCall && !bSocketReceiveClosed && Channel->GetBufferedInboundSize() < MaxBufferedCiphertext; ++ReceiveIndex)
 	{
 		int32 BytesRead = 0;
-		if (!Socket->Recv(Buffer, IoChunkSize, BytesRead))
+		const EReceiveResult Result = ReceiveNonBlocking(*Socket, Buffer, IoChunkSize, BytesRead);
+		if (Result != EReceiveResult::Data)
 		{
-			bSocketReceiveClosed = true;
-			return;
-		}
-		if (BytesRead <= 0)
-		{
+			bSocketReceiveClosed = Result == EReceiveResult::EndOfFile || Result == EReceiveResult::Error;
 			return;
 		}
 		Channel->ReceiveCiphertext(MakeConstArrayView(Buffer, BytesRead));

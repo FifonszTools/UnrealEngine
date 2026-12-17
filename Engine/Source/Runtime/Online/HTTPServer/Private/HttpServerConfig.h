@@ -34,6 +34,10 @@ struct FHttpServerConnectionConfig
 	float BeginReadWaitTimeMS = 1;
 	/** Time in seconds a connection may wait on its socket to read more of a request, or to take pending response bytes, before it is closed. A streaming response waiting on its producer does not count. Must be finite and above zero. */
 	float ConnectionTimeoutSeconds = 30.0f;
+	/** Maximum length in octets of a request-target before rejecting with 414 (URI Too Long). Zero disables this limit. */
+	int32 MaxRequestTargetBytes = 8192;
+	/** Maximum length in octets of a request header section before rejecting with 431 (Request Header Fields Too Large). Zero disables this limit. */
+	int32 MaxRequestHeaderBytes = 65536;
 };
 
 struct FHttpServerConfig

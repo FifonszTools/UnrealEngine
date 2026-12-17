@@ -43,7 +43,7 @@ public:
 	 * Stops listening for and accepting incoming connections
 	 *
 	 * @param bDeferActiveConnectionClose True requests deferred closure of active connections. False closes their sockets immediately, with object cleanup deferred while a listener tick is active.
-	 * A stopped listener does not tick deferred connections. A late response can complete its write synchronously, restarting resumes ticks, and destruction closes any remaining connections immediately.
+	 * A stopped listener continues to tick deferred connections until they finish. Destruction closes any remaining connections immediately.
 	 */
 	void StopListening(bool bDeferActiveConnectionClose = true);
 
@@ -53,6 +53,9 @@ public:
 	 * @param DeltaTime The elapsed time since the last tick
 	 */
 	void Tick(float DeltaTime);
+
+	// Call before Tick because Tick skips closing connections and can start new closures.
+	void TickClosingConnections(float DeltaTime);
 
 	/**
 	 * Determines whether this listener has pending connections in-flight
@@ -89,6 +92,11 @@ public:
 	void SetTlsContext(const TSharedPtr<ISslServerContext>& InTlsContext);
 
 private:
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FHttpListenerTestAccess;
+	friend class FHttpServerSecureCloseTest;
+#endif
 
 	/**
 	 * Accepts available connection(s)
@@ -128,6 +136,8 @@ private:
 	
 	/** Whether this listeners has begun listening */
 	bool bIsListening = false;
+
+	bool bCloseStreamsImmediately = false;
 
 	/** Depth of the current `Tick`, so a nested one defers deleting connections to the outermost frame. */
 	int32 TickDepth = 0;

@@ -82,6 +82,7 @@ public:
 	 * @return The stream, or nullptr if nothing is pending
 	 */
 	TUniquePtr<IHttpConnectionStream> ReleaseStreamForLingeringClose();
+	bool HasPendingCloseOutput() const;
 
 	FORCEINLINE bool operator==(const FHttpConnection& Other) const
 	{
@@ -94,6 +95,10 @@ public:
 	}
 
 private:
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FHttpServerSecureCloseTest;
+#endif
 	/**
 	 * The reason why the connection was destroyed.
 	 */
@@ -107,7 +112,9 @@ private:
         WriteComplete,
         DestroyRequest,
         ClientDisconnect,
-        ClientClosed
+        ClientClosed,
+        CloseTimeout,
+        DeferredCloseTimeout
     };
 
 private:
@@ -126,6 +133,8 @@ private:
 	 * @param NextState    The next state
 	 */
 	void TransferState(EHttpConnectionState CurrentState, EHttpConnectionState NextState);
+
+	bool HasDeferredCloseTimedOut() const;
 
 	/**
      * Begins a read operation
@@ -175,6 +184,10 @@ private:
 	 * Completes a previously begun write operation
 	 */
 	void CompleteWrite();
+
+	void BeginClose();
+
+	void ContinueClose();
 
 	/**
 	 * Completes the write operation once the stream has sent every byte of the response
@@ -268,6 +281,10 @@ private:
 		    	return TEXT("Client disconnect");
 		    case EConnectionDestroyReason::ClientClosed:
 		    	return TEXT("Client closed");
+		    case EConnectionDestroyReason::CloseTimeout:
+				return TEXT("Close timeout");
+			case EConnectionDestroyReason::DeferredCloseTimeout:
+				return TEXT("Deferred close timeout");
 			default:
 			{
 				checkNoEntry();
@@ -304,6 +321,7 @@ private:
 
 	/** Whether to gracefully close pending current operations */
 	bool bGracefulDestroyRequested = false;
+	double GracefulDestroyStartTime = 0.0;
 
 	/** Whether the response is written but the stream still holds bytes of it, which a TLS stream does until the socket accepts its records. */
 	bool bAwaitingStreamFlush = false;
@@ -338,8 +356,14 @@ private:
 	/** Whether the request being answered is a HEAD request, whose BodyStream responses send their Content-Length but no body. */
 	bool bIsHeadRequest = false;
 
+	double ClosingStartTime = 0.0;
+	float ClosingTimeoutSeconds = 0.0f;
+
 	/** The duration (seconds) at which idle keep-alive connections are forcefully timed out */
 	static constexpr float ConnectionKeepAliveTimeout = 15.0f;
+
+	// Limit work on the game thread, so the drain rate depends on the tick rate.
+	static constexpr int32 ClosingDiscardBytesPerTick = 64 * 1024;
 
 	/** Connection configuration data */
 	FHttpServerConnectionConfig Config;

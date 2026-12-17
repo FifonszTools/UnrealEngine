@@ -17,10 +17,15 @@
 #include "HttpRequestHandlerIterator.h"
 #include "HttpConnectionResponseWriteContext.h"
 #include "HttpConnection.h"
+#include "HttpListener.h"
 #include "HttpServerConfig.h"
 #include "HttpRouter.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/ScopedCVar.h"
+#include <limits>
+#include "SslServerChannel.h"
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHttpServerIntegrationTest, "System.Online.HttpServer.Integration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -344,6 +349,65 @@ bool FHttpServerWriteContextFlagQueriesTest::RunTest(const FString& Parameters)
 
 namespace HttpServerTestHelpers
 {
+#if WITH_DEV_AUTOMATION_TESTS
+	struct FSecureCloseOutput
+	{
+		TArray<uint8> Sent;
+		int32 ChannelShutdownCalls = 0;
+		int32 SocketWriteShutdownCalls = 0;
+		bool bReleased = false;
+	};
+
+	class FSecureCloseTestChannel final : public ISslServerChannel
+	{
+	public:
+		FSecureCloseTestChannel(FSecureCloseOutput& InOutput, TConstArrayView<uint8> InAlert)
+			: Output(InOutput), Alert(InAlert)
+		{
+		}
+
+		virtual ~FSecureCloseTestChannel() override { Output.bReleased = true; }
+		virtual void ReceiveCiphertext(TConstArrayView<uint8>) override { checkNoEntry(); }
+		virtual int32 GetBufferedInboundSize() const override { return 0; }
+		virtual TConstArrayView<uint8> GetOutboundCiphertext() const override { return Pending; }
+		virtual ESslChannelResult Handshake() override { return ESslChannelResult::Ok; }
+		virtual bool IsHandshakeComplete() const override { return true; }
+		virtual ESslChannelResult Poll() override { return ESslChannelResult::WouldBlock; }
+		virtual ESslChannelResult ReadPlaintext(TArrayView<uint8>, int32& OutCount) override
+		{
+			OutCount = 0;
+			return ESslChannelResult::WouldBlock;
+		}
+		virtual ESslChannelResult WritePlaintext(TConstArrayView<uint8>, int32& OutCount) override
+		{
+			OutCount = 0;
+			return ESslChannelResult::Error;
+		}
+		virtual const FString& GetErrorString() const override { return Empty; }
+		virtual FString GetProtocolName() const override { return {}; }
+		virtual FString GetCipherName() const override { return {}; }
+		virtual FString GetAlpnProtocol() const override { return {}; }
+
+		virtual void ConsumeOutboundCiphertext(int32 Count) override
+		{
+			Output.Sent.Append(Pending.GetData(), Count);
+			Pending = Pending.RightChop(Count);
+		}
+
+		virtual void Shutdown() override
+		{
+			++Output.ChannelShutdownCalls;
+			Pending = Alert;
+		}
+
+	private:
+		FSecureCloseOutput& Output;
+		const TConstArrayView<uint8> Alert;
+		TConstArrayView<uint8> Pending;
+		FString Empty;
+	};
+#endif
+
 	class FHttpServerTestSocket : public FSocket
 	{
 	public:
@@ -356,12 +420,17 @@ namespace HttpServerTestHelpers
 		virtual bool Send(const uint8* Data, int32 Count, int32& BytesSent) override
 		{
 			// Loopback buffers can drain without a client read, so hold writes until the test releases them.
-			if (bWritesBlocked)
+			if (bWritesBlocked || WriteAllowance == 0)
 			{
 				BytesSent = 0;
 				return true;
 			}
-			return Socket->Send(Data, Count, BytesSent);
+			const bool bSent = Socket->Send(Data, FMath::Min(Count, WriteAllowance), BytesSent);
+			if (bSent && BytesSent > 0)
+			{
+				WriteAllowance -= BytesSent;
+			}
+			return bSent;
 		}
 
 		virtual bool Shutdown(ESocketShutdownMode Mode) override { return Socket->Shutdown(Mode); }
@@ -373,7 +442,16 @@ namespace HttpServerTestHelpers
 		virtual bool HasPendingData(uint32& PendingDataSize) override { return Socket->HasPendingData(PendingDataSize); }
 		virtual FSocket* Accept(const FString& Description) override { return Socket->Accept(Description); }
 		virtual FSocket* Accept(FInternetAddr& Address, const FString& Description) override { return Socket->Accept(Address, Description); }
-		virtual bool Recv(uint8* Data, int32 BufferSize, int32& BytesRead, ESocketReceiveFlags::Type Flags = ESocketReceiveFlags::None) override { return Socket->Recv(Data, BufferSize, BytesRead, Flags); }
+		virtual bool Recv(uint8* Data, int32 BufferSize, int32& BytesRead, ESocketReceiveFlags::Type Flags = ESocketReceiveFlags::None) override
+		{
+			++ReadCalls;
+			const bool bReceived = Socket->Recv(Data, BufferSize, BytesRead, Flags);
+			if (bReceived && Flags == ESocketReceiveFlags::None)
+			{
+				ConsumedBytes += BytesRead;
+			}
+			return bReceived;
+		}
 		virtual bool Wait(ESocketWaitConditions::Type Condition, FTimespan WaitTime) override { return Socket->Wait(Condition, WaitTime); }
 		virtual ESocketConnectionState GetConnectionState() override { return Socket->GetConnectionState(); }
 		virtual void GetAddress(FInternetAddr& Address) override { Socket->GetAddress(Address); }
@@ -398,10 +476,35 @@ namespace HttpServerTestHelpers
 		virtual int32 GetPortNo() override { return Socket->GetPortNo(); }
 
 		bool bWritesBlocked = false;
+		int32 WriteAllowance = MAX_int32;
+		int32 ReadCalls = 0;
+		int32 ConsumedBytes = 0;
 
 	private:
 		FUniqueSocket Socket;
 	};
+
+#if WITH_DEV_AUTOMATION_TESTS
+	class FSecureCloseTestSocket final : public FHttpServerTestSocket
+	{
+	public:
+		FSecureCloseTestSocket(FUniqueSocket InSocket, FSecureCloseOutput& InOutput)
+			: FHttpServerTestSocket(MoveTemp(InSocket)), Output(InOutput)
+		{
+			WriteAllowance = 0;
+		}
+
+		virtual bool Shutdown(ESocketShutdownMode Mode) override
+		{
+			check(Mode == ESocketShutdownMode::Write);
+			++Output.SocketWriteShutdownCalls;
+			return FHttpServerTestSocket::Shutdown(Mode);
+		}
+
+	private:
+		FSecureCloseOutput& Output;
+	};
+#endif
 
 	// Helper: create a loopback TCP socket pair for integration testing
 	struct FLoopbackSocketPair
@@ -883,6 +986,174 @@ bool FHttpServerWriteContextStreamingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHttpServerSecureCloseTest, "System.Online.HttpServer.SecureClose", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FHttpServerSecureCloseTest::RunTest(const FString& Parameters)
+{
+	using namespace HttpServerTestHelpers;
+	constexpr float CloseSeconds = 5.0f;
+	FScopedCVar<float> CloseTimeout(TEXT("HTTPServer.Tls.CloseTimeoutSeconds"), CloseSeconds);
+	constexpr float DrainSeconds = 5.0f;
+	const uint8 Alert[] = {10, 20, 30, 40};
+	const TConstArrayView<uint8> Expected = MakeConstArrayView(Alert);
+	constexpr int32 PrefixSize = 2;
+	enum class EFinish { Release, Expire, ImmediateStop };
+
+	for (const EFinish Finish : { EFinish::Release, EFinish::Expire, EFinish::ImmediateStop })
+	{
+		FSecureCloseOutput Output;
+		FLoopbackSocketPair Sockets;
+		if (!TestTrue(TEXT("The socket pair opens"), Sockets.Create()))
+		{
+			return false;
+		}
+		FSecureCloseTestSocket* Socket = new FSecureCloseTestSocket(
+			FUniqueSocket(Sockets.ServerSocket, FSocketDeleter(Sockets.SocketSubsystem)), Output);
+		Sockets.ServerSocket = nullptr;
+		auto Stream = MakeUnique<FHttpSecureConnectionStream>(
+			FUniqueSocket(Socket, FSocketDeleter(Sockets.SocketSubsystem)), MakeUnique<FSecureCloseTestChannel>(Output, Expected));
+		const FHttpSecureConnectionStream* SecureStream = Stream.Get();
+		FHttpListener Listener(1); // This fixture never binds a listening socket.
+		auto Connection = MakeShared<FHttpConnection>(MoveTemp(Stream), MakeShared<FHttpRouter>(), 0, 0);
+		Listener.Connections.Add(Connection);
+
+		const uint8 UnreadBytes[] = { 1, 2, 3, 4 };
+		int32 BytesSent = 0;
+		if (!TestTrue(TEXT("The peer sends unread bytes"), Sockets.ClientSocket->Send(UnreadBytes, UE_ARRAY_COUNT(UnreadBytes), BytesSent) && BytesSent == UE_ARRAY_COUNT(UnreadBytes)) || !TestTrue(TEXT("Unread bytes reach the socket before shutdown"), Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(1))))
+		{
+			return false;
+		}
+		const float InvalidTimeout = Finish == EFinish::Release ? 0.0f : Finish == EFinish::Expire ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN();
+		FScopedCVar<float> DrainTimeout(TEXT("HTTPServer.ClosingTimeoutSeconds"), InvalidTimeout);
+		Listener.StopListening(true);
+		TestEqual(TEXT("Invalid drain timeouts use the default"), Connection->ClosingTimeoutSeconds, DrainSeconds);
+		if (!TestTrue(TEXT("Graceful stop enters secure Closing"), Connection->GetState() == EHttpConnectionState::Closing))
+		{
+			return false;
+		}
+		TestEqual(TEXT("Secure shutdown queued one alert"), Output.ChannelShutdownCalls, 1);
+		TestEqual(TEXT("The whole alert is blocked"), SecureStream->GetPendingSendSize(), Expected.Num());
+		TestEqual(TEXT("Closing drains the unread bytes while the alert is blocked"), Socket->ConsumedBytes, BytesSent);
+		TestTrue(TEXT("No closure bytes were accepted"), Output.Sent.IsEmpty());
+		TestEqual(TEXT("No FIN while the alert is blocked"), Output.SocketWriteShutdownCalls, 0);
+
+		if (!TestTrue(TEXT("The peer half-closes"), Sockets.ClientSocket->Shutdown(ESocketShutdownMode::Write))
+			|| !TestTrue(TEXT("The closing socket becomes readable"), Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(1.0))))
+		{
+			return false;
+		}
+		const int32 ReadsBeforeEof = Socket->ReadCalls;
+		Listener.TickClosingConnections(0.0f);
+		if (!TestTrue(TEXT("The blocked alert survives the peer FIN"), Connection->GetState() == EHttpConnectionState::Closing))
+		{
+			return false;
+		}
+		TestTrue(TEXT("Closing consumed the readable event"), Socket->ReadCalls > ReadsBeforeEof);
+		const int32 ReadsAfterEof = Socket->ReadCalls;
+		Socket->WriteAllowance = PrefixSize;
+		Listener.TickClosingConnections(0.0f);
+		if (!TestTrue(TEXT("Partial progress leaves the connection Closing"), Connection->GetState() == EHttpConnectionState::Closing))
+		{
+			return false;
+		}
+		TestEqual(TEXT("Closing no longer reads after peer EOF"), Socket->ReadCalls, ReadsAfterEof);
+		TestTrue(TEXT("Only the allowed prefix was sent"),
+			Output.Sent.Num() == PrefixSize && FMemory::Memcmp(Output.Sent.GetData(), Expected.GetData(), PrefixSize) == 0);
+		TestEqual(TEXT("The suffix remains queued"), SecureStream->GetPendingSendSize(), Expected.Num() - PrefixSize);
+		TestEqual(TEXT("No FIN after partial progress"), Output.SocketWriteShutdownCalls, 0);
+
+		// Exercise both sides of the monotonic Closing deadline without waiting for wall time.
+		Connection->ClosingStartTime = FPlatformTime::Seconds() - DrainSeconds / 2.0;
+		Listener.TickClosingConnections(0.0f);
+		TestTrue(TEXT("The connection remains Closing before its deadline"), Connection->GetState() == EHttpConnectionState::Closing);
+		Connection->ClosingStartTime = FPlatformTime::Seconds() - DrainSeconds - 1.0;
+		Listener.TickClosingConnections(0.0f);
+		TestTrue(TEXT("The connection timed out with pending secure output"), Connection->HasPendingCloseOutput());
+		Listener.Tick(2.0f * CloseSeconds);
+		if (!TestTrue(TEXT("The handoff starts a new linger budget"), Listener.ClosingStreams.Num() == 1 && !Output.bReleased))
+		{
+			return false;
+		}
+		TestEqual(TEXT("The handoff frame contributes no age"), Listener.ClosingStreams[0].ElapsedSeconds, 0.0f);
+
+		if (Finish == EFinish::ImmediateStop)
+		{
+			Listener.StopListening(false);
+		}
+		else
+		{
+			Listener.Tick(4.0f);
+			if (!TestTrue(TEXT("Blocked output remains pending before expiry"), Listener.ClosingStreams.Num() == 1 && Listener.HasPendingConnections() && !Output.bReleased))
+			{
+				return false;
+			}
+			TestEqual(TEXT("The blocked stream accumulated positive age"), Listener.ClosingStreams[0].ElapsedSeconds, 4.0f);
+			if (Finish == EFinish::Release)
+			{
+				Socket->WriteAllowance = Expected.Num() - PrefixSize;
+				Listener.Tick(0.5f);
+			}
+			else
+			{
+				Listener.Tick(1.25f);
+			}
+		}
+
+		TestTrue(TEXT("The listener released the secure stream"), Output.bReleased);
+		TestFalse(TEXT("The listener has no remaining closure"), Listener.HasPendingConnections());
+		TestEqual(TEXT("Close did not queue the alert again"), Output.ChannelShutdownCalls, 1);
+		const bool bReleasedForSend = Finish == EFinish::Release;
+		const int32 ExpectedSent = bReleasedForSend ? Expected.Num() : PrefixSize;
+		TestTrue(TEXT("The emitted alert bytes exactly match the allowed range"),
+			Output.Sent.Num() == ExpectedSent && FMemory::Memcmp(Output.Sent.GetData(), Expected.GetData(), ExpectedSent) == 0);
+		TestEqual(TEXT("Orderly write shutdown follows only the complete alert"), Output.SocketWriteShutdownCalls, bReleasedForSend ? 1 : 0);
+	}
+
+	return true;
+}
+#endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHttpServerPartialContinueTest, "System.Online.HttpServer.PartialContinue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+bool FHttpServerPartialContinueTest::RunTest(const FString& Parameters)
+{
+	using namespace HttpServerTestHelpers;
+	FLoopbackSocketPair Sockets;
+	if (!TestTrue(TEXT("The socket pair opens"), Sockets.Create()))
+	{
+		return false;
+	}
+	FHttpServerTestSocket ServerSocket(FUniqueSocket(Sockets.ServerSocket, FSocketDeleter(Sockets.SocketSubsystem)));
+	Sockets.ServerSocket = nullptr;
+	FHttpConnectionRequestReadContext ReadContext(&ServerSocket);
+	const ANSICHAR RequestHead[] = "POST /ready HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nExpect: example=\"x, y\", 100-continue\r\n\r\n";
+	int32 BytesSent = 0;
+	if (!TestTrue(TEXT("The client sends the request head"), Sockets.ClientSocket->Send(reinterpret_cast<const uint8*>(RequestHead), UE_ARRAY_COUNT(RequestHead) - 1, BytesSent) && BytesSent == UE_ARRAY_COUNT(RequestHead) - 1))
+	{
+		return false;
+	}
+	ServerSocket.WriteAllowance = 8;
+	for (int32 Attempt = 0; Attempt < 100 && !ReadContext.HasPartialInterimResponse(); ++Attempt)
+	{
+		ServerSocket.Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(10));
+		if (ReadContext.ReadStream(0.f) != EHttpConnectionContextState::Continue)
+		{
+			break;
+		}
+	}
+	if (!TestTrue(TEXT("The interim response is partly written"), ReadContext.HasPartialInterimResponse()))
+	{
+		return false;
+	}
+
+	const int32 ReadCalls = ServerSocket.ReadCalls;
+	TestEqual(TEXT("A blocked interim response remains pending"), ReadContext.ReadStream(0.f), EHttpConnectionContextState::Continue);
+	TestEqual(TEXT("The server waits for the interim response before reading again"), ServerSocket.ReadCalls, ReadCalls);
+	ServerSocket.WriteAllowance = MAX_int32;
+	TestEqual(TEXT("The server resumes the request read"), ReadContext.ReadStream(0.f), EHttpConnectionContextState::Continue);
+	TestTrue(TEXT("The client receives the complete interim response"), ReadAllFromSocket(Sockets.ClientSocket, 0.5f, TEXT("\r\n\r\n")).Equals(TEXT("HTTP/1.1 100 Continue\r\n\r\n"), ESearchCase::CaseSensitive));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHttpServerReadErrorDisconnectOptionTest, "System.Online.HttpServer.ReadErrorDisconnectOption", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FHttpServerReadErrorDisconnectOptionTest::RunTest(const FString& Parameters)
 {
@@ -980,7 +1251,7 @@ bool FHttpServerStreamingQueueInitialBodyTest::RunTest(const FString& Parameters
 		WriteContext.ResetContext(MoveTemp(Response));
 		TestEqual(TEXT("The initial body writes while the producer waits"), WriteContext.WriteStream(0.016f), EHttpConnectionContextState::Continue);
 		const FString InitialOutput = ReadAllFromSocket(Sockets.ClientSocket, 0.5f, *InitialEvent);
-		TestTrue(TEXT("The response headers arrive before any queued chunk"), InitialOutput.StartsWith(FString::Printf(TEXT("%s 200\r\n"), *HttpVersion::ToString(Version))));
+		TestTrue(TEXT("The response headers arrive before any queued chunk"), InitialOutput.StartsWith(FString::Printf(TEXT("%s 200 \r\n"), *HttpVersion::ToString(Version))));
 		TestTrue(TEXT("The initial body arrives before any queued chunk"), InitialOutput.Contains(InitialEvent));
 
 		const FString QueuedEvent = TEXT("data: queued\n\n");
@@ -1085,7 +1356,7 @@ bool FHttpServerStreamingQueueBackpressureTest::RunTest(const FString& Parameter
 	Queue->Enqueue(TArray<uint8>{ 'i' });
 	TestEqual(TEXT("The initial queue chunk writes before backpressure"), WriteContext.WriteStream(0.0f), EHttpConnectionContextState::Continue);
 	const FString InitialOutput = ReadAllFromSocket(Sockets.ClientSocket, 0.5f, TEXT("1\r\ni\r\n"));
-	TestTrue(TEXT("Response headers arrive before body writes are blocked"), InitialOutput.StartsWith(TEXT("HTTP/1.1 200\r\n")));
+	TestTrue(TEXT("Response headers arrive before body writes are blocked"), InitialOutput.StartsWith(TEXT("HTTP/1.1 200 \r\n")));
 	TestTrue(TEXT("The initial queue chunk reaches the client"), InitialOutput.EndsWith(TEXT("1\r\ni\r\n")));
 	ServerSocket.bWritesBlocked = true;
 	constexpr int32 ChunkSize = 64 * 1024;
@@ -1312,7 +1583,7 @@ bool FHttpServerStreamingQueueConnectionLifetimeTest::RunTest(const FString& Par
 			TestEqual(TEXT("A half-closed client receives its completed response"), Connection->GetState(), EHttpConnectionState::AwaitingRead);
 			const FString Output = ReadAllFromSocket(Sockets.ClientSocket, 0.5f, TEXT("1\r\nh\r\n0\r\n\r\n"));
 			const int32 HeaderEnd = Output.Find(TEXT("\r\n\r\n"), ESearchCase::CaseSensitive);
-			TestTrue(TEXT("The half-closed client receives a valid status line"), Output.StartsWith(TEXT("HTTP/1.1 200\r\n"), ESearchCase::CaseSensitive));
+			TestTrue(TEXT("The half-closed client receives a valid status line"), Output.StartsWith(TEXT("HTTP/1.1 200 \r\n"), ESearchCase::CaseSensitive));
 			TestTrue(TEXT("The half-closed client receives response headers"), HeaderEnd != INDEX_NONE);
 			TestTrue(TEXT("The final response reaches the half-closed client with one terminator"), HeaderEnd != INDEX_NONE && Output.Mid(HeaderEnd + 4).Equals(TEXT("1\r\nh\r\n0\r\n\r\n"), ESearchCase::CaseSensitive));
 			TestTrue(TEXT("Response completion preserves liveness until the next idle read"), Liveness.IsValid());

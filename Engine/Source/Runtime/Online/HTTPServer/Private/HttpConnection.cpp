@@ -16,8 +16,16 @@
 #include "SocketSubsystem.h"
 #include "Stats/Stats.h"
 #include "Containers/Array.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/DateTime.h"
 
 DEFINE_LOG_CATEGORY(LogHttpConnection)
+
+static TAutoConsoleVariable<bool> CVarHttpServerClosingEnabled(TEXT("HTTPServer.ClosingEnabled"), true, TEXT("Drain unread input after the final response. Disable to skip the drain. The listener can still flush pending TLS output."));
+
+static constexpr float DefaultClosingTimeoutSeconds = 5.0f;
+static TAutoConsoleVariable<float> CVarHttpServerClosingTimeoutSeconds(TEXT("HTTPServer.ClosingTimeoutSeconds"), DefaultClosingTimeoutSeconds, TEXT("Maximum time in seconds to drain input after the final response. Nonpositive or nonfinite values use the default."));
 
 namespace HttpConnectionUtils
 {
@@ -34,6 +42,27 @@ namespace HttpConnectionUtils
 	{
 		check(Stream.IsValid());
 		return Stream;
+	}
+
+	static bool ContainsConnectionOption(const TArray<FString>& ConnectionHeaders, const TCHAR* ConnectionOption);
+	static void RemoveConnectionOption(TArray<FString>& ConnectionHeaders, const TCHAR* ConnectionOption);
+
+	static bool IsValidResponseDate(const FString& Date)
+	{
+		if (Date.Len() != 29)
+		{
+			return false;
+		}
+		// FDateTime cannot represent a leap second, so validate the same calendar date at second 59.
+		if (FStringView(Date).Mid(17, 8).Equals(TEXT("23:59:60"), ESearchCase::CaseSensitive))
+		{
+			FString AdjustedDate = Date;
+			AdjustedDate[23] = TEXT('5');
+			AdjustedDate[24] = TEXT('9');
+			return IsValidResponseDate(AdjustedDate);
+		}
+		FDateTime Parsed;
+		return FDateTime::ParseHttpDate(Date, Parsed) && Parsed.GetYear() >= 1900 && Date.Equals(Parsed.ToHttpDate(), ESearchCase::CaseSensitive);
 	}
 }
 
@@ -59,13 +88,24 @@ FHttpConnection::~FHttpConnection()
 	check(EHttpConnectionState::Destroyed == State);
 }
 
+bool FHttpConnection::HasDeferredCloseTimedOut() const
+{
+	return bGracefulDestroyRequested && (State == EHttpConnectionState::AwaitingProcessing || State == EHttpConnectionState::Writing) && FPlatformTime::Seconds() - GracefulDestroyStartTime > Config.ConnectionTimeoutSeconds;
+}
+
 void FHttpConnection::Tick(float DeltaTime)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_Tick);
 	const float AwaitReadTimeout = bKeepAlive ?
 		ConnectionKeepAliveTimeout : Config.ConnectionTimeoutSeconds;
 
-	// Each state makes progress before it checks its timeout, because the idle clocks only advance inside that progress, so a check made first acts one tick late and closes a connection that became ready during that extra tick, with a reset when request bytes were already buffered.
+	if (HasDeferredCloseTimedOut())
+	{
+		Destroy(EConnectionDestroyReason::DeferredCloseTimeout);
+		return;
+	}
+
+	// Progress before timeout checks preserves bytes that become ready during the final interval.
 	switch (State)
 	{
 	case EHttpConnectionState::AwaitingRead:
@@ -100,6 +140,14 @@ void FHttpConnection::Tick(float DeltaTime)
 		}
 		break;
 
+	case EHttpConnectionState::Closing:
+		ContinueClose();
+		if (State == EHttpConnectionState::Closing && FPlatformTime::Seconds() - ClosingStartTime > ClosingTimeoutSeconds)
+		{
+			Destroy(EConnectionDestroyReason::CloseTimeout);
+		}
+		break;
+
 	case EHttpConnectionState::Destroyed:
 		ensure(false);
 		break;
@@ -126,9 +174,12 @@ void FHttpConnection::TransferState(EHttpConnectionState CurrentState, EHttpConn
 void FHttpConnection::BeginRead(float DeltaTime)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_BeginRead);
+
+	// A client can send its next request before the previous response (RFC 9112 Section 9.3.2). Those bytes were
+	// already received with the previous request, so the socket will not report them as readable again.
+	ReadContext.DiscardRetainedLeadingEmptyLines();
 	const FTimespan WaitTime = FTimespan::FromMilliseconds(Config.BeginReadWaitTimeMS);
-	// A pipelined request is already in memory, where the stream cannot report it.
-	const EHttpConnectionStreamReadState ReadState = ReadContext.HasPipelinedBytes() ? EHttpConnectionStreamReadState::DataAvailable : Stream->PollRead(WaitTime);
+	const EHttpConnectionStreamReadState ReadState = ReadContext.HasRetainedRequestBytes() ? EHttpConnectionStreamReadState::DataAvailable : Stream->PollRead(WaitTime);
 	if (ReadState == EHttpConnectionStreamReadState::NotReady)
 	{
 		const float SecondsPollingSocketThisFrame = WaitTime.GetTotalSeconds();
@@ -177,6 +228,10 @@ void FHttpConnection::ContinueRead(float DeltaTime)
 	switch (ReaderState)
 	{
 	case EHttpConnectionContextState::Continue:
+		if (ReadContext.HasOnlyEmptyLines())
+		{
+			TransferState(EHttpConnectionState::Reading, EHttpConnectionState::AwaitingRead);
+		}
 		break;
 
 	case EHttpConnectionContextState::Done:
@@ -184,7 +239,14 @@ void FHttpConnection::ContinueRead(float DeltaTime)
 		break;
 
 	case EHttpConnectionContextState::Error:
-		HandleReadError(ReadContext.GetErrorCode(), *ReadContext.GetErrorStr());
+		if (ReadContext.HasPartialInterimResponse())
+		{
+			HandleWriteError(*ReadContext.GetErrorStr());
+		}
+		else
+		{
+			HandleReadError(ReadContext.GetErrorCode(), *ReadContext.GetErrorStr());
+		}
 		break;
 	}
 }
@@ -208,6 +270,7 @@ void FHttpConnection::CompleteRead(const TSharedPtr<FHttpServerRequest>& Request
 		ConnectionIdCapture = ConnectionId,
 		LastRequestNumberCapture = LastRequestNumber,
 		ResponseVersionCapture = Request->HttpVersion,
+		bIsConnectRequest = (Request->Verb == EHttpServerRequestVerbs::VERB_CONNECT),
 		bIsHeadRequest = (Request->Verb == EHttpServerRequestVerbs::VERB_HEAD)]
 	(TUniquePtr<FHttpServerResponse>&& Response)
 	{
@@ -224,6 +287,12 @@ void FHttpConnection::CompleteRead(const TSharedPtr<FHttpServerRequest>& Request
 				UE_LOGF(LogHttpConnection, Verbose,
 					"EndProcessRequest dropped (connection destroyed)\t [%d][%u]-%u : %u",
 							 OriginPortCapture, ConnectionIdCapture, LastRequestNumberCapture, int(Response->Code));
+				return;
+			}
+
+			if (SharedThisPtr->HasDeferredCloseTimedOut())
+			{
+				SharedThisPtr->Destroy(EConnectionDestroyReason::DeferredCloseTimeout);
 				return;
 			}
 
@@ -248,9 +317,15 @@ void FHttpConnection::CompleteRead(const TSharedPtr<FHttpServerRequest>& Request
 				return;
 			}
 
-			// A continuation never sends its status line, so only a response that writes headers can be an informational response.
 			const uint16 ResponseCode = static_cast<uint16>(Response->Code);
-			if (ResponseVersionCapture != HttpVersion::EHttpServerHttpVersion::HTTP_VERSION_1_1 && ResponseCode >= 100 && ResponseCode < 200 && !bIsContinuation)
+			// The response API cannot transfer the connection to a tunnel or an upgraded protocol.
+			if (!bIsContinuation && (Response->Code == EHttpServerResponseCodes::SwitchProtocol || (bIsConnectRequest && ResponseCode >= 200 && ResponseCode < 300)))
+			{
+				UE_LOGF(LogHttpConnection, Error, "%ls\t [%d][%u]-%u", UE_HTTP_SERVER_ERROR_STR_UNSUPPORTED_PROTOCOL_TRANSITION, OriginPortCapture, ConnectionIdCapture, LastRequestNumberCapture);
+				Response = FHttpServerResponse::Error(EHttpServerResponseCodes::ServerError, UE_HTTP_SERVER_ERROR_STR_UNSUPPORTED_PROTOCOL_TRANSITION);
+			}
+			// A continuation never sends its status line.
+			else if (ResponseVersionCapture != HttpVersion::EHttpServerHttpVersion::HTTP_VERSION_1_1 && ResponseCode >= 100 && ResponseCode < 200 && !bIsContinuation)
 			{
 				UE_LOGF(LogHttpConnection, Verbose, "EndProcessRequest dropped (informational responses need HTTP/1.1)\t [%d][%u]-%u : %u", OriginPortCapture, ConnectionIdCapture, LastRequestNumberCapture, int(Response->Code));
 				return;
@@ -338,6 +413,23 @@ void FHttpConnection::BeginWrite(TUniquePtr<FHttpServerResponse>&& Response, uin
 
 	ChangeState(EHttpConnectionState::Writing);
 
+	const auto ReplaceWithServerError = [this, &Response](const TCHAR* ErrorCode)
+	{
+		// The replacement is a final response, so callbacks queued after the replaced response, such as stream continuations, cannot follow it.
+		PendingResponses.Empty();
+		PendingInheritedFramingBodyless.Reset();
+		const HttpVersion::EHttpServerHttpVersion ResponseHttpVersion = Response->HttpVersion;
+		Response = FHttpServerResponse::Error(EHttpServerResponseCodes::ServerError, ErrorCode);
+		Response->HttpVersion = ResponseHttpVersion;
+	};
+
+	const uint16 ResponseCode = static_cast<uint16>(Response->Code);
+	if (!EnumHasAnyFlags(Response->Flags, EHttpServerResponseFlags::SkipHeaderWrite) && (ResponseCode < 100 || ResponseCode > 599))
+	{
+		UE_LOGF(LogHttpConnection, Error, "%ls (%u)\t [%d][%u]-%u", UE_HTTP_SERVER_ERROR_STR_INVALID_RESPONSE_STATUS, static_cast<uint32>(ResponseCode), OriginPort, ConnectionId, LastRequestNumber);
+		ReplaceWithServerError(UE_HTTP_SERVER_ERROR_STR_INVALID_RESPONSE_STATUS);
+	}
+
 	if (FHttpConnectionResponseWriteContext::IsBodyStreamCombinedWithOtherBody(*Response))
 	{
 		// The response may open or continue a stream that later callbacks write to. Only closing the
@@ -354,27 +446,94 @@ void FHttpConnection::BeginWrite(TUniquePtr<FHttpServerResponse>&& Response, uin
 		UE_LOGF(LogHttpConnection, Error, "%ls (%ls); sending a 500	 [%d][%u]-%u",
 			UE_HTTP_SERVER_ERROR_STR_INVALID_BODY_STREAM, *FHttpConnectionResponseWriteContext::DescribeBodyStream(*Response->BodyStream),
 			OriginPort, ConnectionId, LastRequestNumber);
-		// The replacement is a final response, so callbacks queued after the original informational response cannot follow it.
-		PendingResponses.Empty();
-		PendingInheritedFramingBodyless.Reset();
-		const HttpVersion::EHttpServerHttpVersion ResponseHttpVersion = Response->HttpVersion;
-		Response = FHttpServerResponse::Error(EHttpServerResponseCodes::ServerError, UE_HTTP_SERVER_ERROR_STR_INVALID_BODY_STREAM);
-		Response->HttpVersion = ResponseHttpVersion;
+		ReplaceWithServerError(UE_HTTP_SERVER_ERROR_STR_INVALID_BODY_STREAM);
+	}
+	// RFC 9110 section 5 and RFC 9112 section 11.1: invalid or repeated singleton fields can change how recipients interpret the response.
+	// None of this response is on the wire, so a 500 keeps the message framed. A continuation sends no field lines, so it is not checked.
+	FString FieldError;
+	if (!EnumHasAnyFlags(Response->Flags, EHttpServerResponseFlags::SkipHeaderWrite) && !FHttpConnectionResponseWriteContext::HasOnlyValidFields(*Response, FieldError))
+	{
+		UE_LOGF(LogHttpConnection, Error, "%ls (%ls). Sending a 500\t [%d][%u]-%u", UE_HTTP_SERVER_ERROR_STR_INVALID_RESPONSE_FIELD, *FieldError, OriginPort, ConnectionId, LastRequestNumber);
+		ReplaceWithServerError(UE_HTTP_SERVER_ERROR_STR_INVALID_RESPONSE_FIELD);
 	}
 
-	// Couple framing to connection lifecycle: a close-delimited response (streaming on a peer below
-	// HTTP/1.1, under RFC 9112 section 6.1) requires the connection to close at end-of-stream so the client
-	// sees an EOF that delineates end-of-message. Override `bKeepAlive` here, before the `Keep-Alive`
-	// header would otherwise be added below, and emit the matching `Connection: close` response header
-	// so the wire promise and the server-side state machine agree.
-	if (FHttpConnectionResponseWriteContext::ResponseForcesConnectionClose(*Response, bIsHeadRequest))
+	// Close-delimited content needs EOF to mark the end of the message.
+	if (bGracefulDestroyRequested || FHttpConnectionResponseWriteContext::ResponseForcesConnectionClose(*Response, bIsHeadRequest))
 	{
 		bKeepAlive = false;
-		Response->Headers.Add(UE_HTTP_SERVER_HEADER_KEYS_CONNECTION, { TEXT("close") });
+	}
+
+	// Only a final response head ends the exchange. An interim response precedes the final response on this connection, and a continuation writes no fields.
+	const bool bWritesResponseHead = !EnumHasAnyFlags(Response->Flags, EHttpServerResponseFlags::SkipHeaderWrite);
+	const bool bWritesFinalResponseHead = bWritesResponseHead && static_cast<uint16>(Response->Code) >= 200;
+	if (bWritesResponseHead)
+	{
+		TArray<FString>* ResponseConnectionHeaders = Response->Headers.Find(UE_HTTP_SERVER_HEADER_KEYS_CONNECTION);
+		if (ResponseConnectionHeaders)
+		{
+			// RFC 9110 section 5.6.1.2: strip any empty list elements from handler-supplied Connection fields.
+			HttpConnectionUtils::RemoveConnectionOption(*ResponseConnectionHeaders, TEXT(""));
+		}
+		if (ResponseConnectionHeaders && HttpConnectionUtils::ContainsConnectionOption(*ResponseConnectionHeaders, TEXT("close")))
+		{
+			bKeepAlive = false;
+			if (!bWritesFinalResponseHead)
+			{
+				// RFC 9112 section 9.6 requires the client to close after the response that carries the option.
+				HttpConnectionUtils::RemoveConnectionOption(*ResponseConnectionHeaders, TEXT("close"));
+			}
+		}
+
+		if (!bKeepAlive)
+		{
+			if (ResponseConnectionHeaders)
+			{
+				HttpConnectionUtils::RemoveConnectionOption(*ResponseConnectionHeaders, TEXT("keep-alive"));
+			}
+			Response->Headers.Remove(UE_HTTP_SERVER_HEADER_KEYS_KEEP_ALIVE);
+			if (bWritesFinalResponseHead)
+			{
+				TArray<FString>& ConnectionHeaders = Response->Headers.FindOrAdd(UE_HTTP_SERVER_HEADER_KEYS_CONNECTION);
+				if (!HttpConnectionUtils::ContainsConnectionOption(ConnectionHeaders, TEXT("close")))
+				{
+					ConnectionHeaders.Add(TEXT("close"));
+				}
+			}
+		}
+
+		const TArray<FString>* UpgradeProtocols = Response->Headers.Find(UE_HTTP_SERVER_HEADER_KEYS_UPGRADE);
+		if (UpgradeProtocols && !UpgradeProtocols->IsEmpty())
+		{
+			TArray<FString>& ConnectionHeaders = Response->Headers.FindOrAdd(UE_HTTP_SERVER_HEADER_KEYS_CONNECTION);
+			if (!HttpConnectionUtils::ContainsConnectionOption(ConnectionHeaders, TEXT("upgrade")))
+			{
+				ConnectionHeaders.Add(TEXT("upgrade"));
+			}
+		}
+
+		TArray<FString>* DateValues = Response->Headers.Find(UE_HTTP_SERVER_HEADER_KEYS_DATE);
+		FString Date = DateValues && DateValues->Num() == 1 ? (*DateValues)[0].TrimStartAndEnd() : FString();
+		if (HttpConnectionUtils::IsValidResponseDate(Date))
+		{
+			(*DateValues)[0] = MoveTemp(Date);
+		}
+		else if (bWritesFinalResponseHead)
+		{
+			Response->Headers.Add(UE_HTTP_SERVER_HEADER_KEYS_DATE, { FDateTime::UtcNow().ToHttpDate() });
+		}
+		else if (DateValues)
+		{
+			Response->Headers.Remove(UE_HTTP_SERVER_HEADER_KEYS_DATE);
+		}
 	}
 
 	if (bKeepAlive)
 	{
+		TArray<FString>& ConnectionHeaders = Response->Headers.FindOrAdd(UE_HTTP_SERVER_HEADER_KEYS_CONNECTION);
+		if (!HttpConnectionUtils::ContainsConnectionOption(ConnectionHeaders, TEXT("keep-alive")))
+		{
+			ConnectionHeaders.Add(TEXT("keep-alive"));
+		}
 		FString KeepAliveTimeoutStr = FString::Printf(TEXT("timeout=%f"), ConnectionKeepAliveTimeout);
 		TArray<FString> KeepAliveTimeoutValue = { MoveTemp(KeepAliveTimeoutStr) };
 		Response->Headers.Add(UE_HTTP_SERVER_HEADER_KEYS_KEEP_ALIVE, MoveTemp(KeepAliveTimeoutValue));
@@ -462,12 +621,6 @@ void FHttpConnection::CompleteWrite()
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_CompleteWrite);
 	check(EHttpConnectionState::Writing == State);
 
-	if (bGracefulDestroyRequested)
-	{
-		Destroy(EConnectionDestroyReason::WriteComplete);
-		return;
-	}
-
 	// Drain a response queued by `OnProcessingComplete` while we were mid-`Writing`. Transition
 	// through `AwaitingProcessing` so `BeginWrite` can re-enter `Writing` cleanly. `LastRequestNumber`
 	// is reused as-is: the queued response was produced for the same request as the
@@ -507,13 +660,63 @@ void FHttpConnection::CompleteWrite()
 	{
 		ChangeState(EHttpConnectionState::AwaitingProcessing);
 	}
-	else if (bKeepAlive)
+	else if (bKeepAlive && !bGracefulDestroyRequested)
 	{
 		ChangeState(EHttpConnectionState::AwaitingRead);
 	}
 	else
 	{
+		BeginClose();
+	}
+}
+
+void FHttpConnection::BeginClose()
+{
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_BeginClose);
+	if (!CVarHttpServerClosingEnabled.GetValueOnAnyThread())
+	{
 		Destroy(EConnectionDestroyReason::WriteComplete);
+		return;
+	}
+	ChangeState(EHttpConnectionState::Closing);
+	const float ConfiguredTimeout = CVarHttpServerClosingTimeoutSeconds.GetValueOnAnyThread();
+	ClosingTimeoutSeconds = FMath::IsFinite(ConfiguredTimeout) && ConfiguredTimeout > 0.0f ? ConfiguredTimeout : DefaultClosingTimeoutSeconds;
+	ClosingStartTime = FPlatformTime::Seconds();
+
+	// No response can follow, so observers learn the exchange ended without waiting for the client to close.
+	ConnectionLiveness.Reset();
+	WriteContext.ResetContext(nullptr);
+	ReadContext.AbandonRequest();
+
+	// RFC 9112 section 9.6: closing both directions while request bytes remain unread can cause a reset that discards unread response bytes.
+	if (!Stream->ShutdownWrite())
+	{
+		Destroy(EConnectionDestroyReason::WriteComplete);
+		return;
+	}
+	ContinueClose();
+}
+
+void FHttpConnection::ContinueClose()
+{
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_ContinueClose);
+	check(State == EHttpConnectionState::Closing);
+
+	uint8 DiscardBuffer[4096];
+	for (int32 BytesDiscarded = 0; BytesDiscarded < ClosingDiscardBytesPerTick;)
+	{
+		const int32 ReadSize = FMath::Min(static_cast<int32>(sizeof(DiscardBuffer)), ClosingDiscardBytesPerTick - BytesDiscarded);
+		int32 BytesRead = 0;
+		if (!Stream->DiscardInbound(DiscardBuffer, ReadSize, BytesRead))
+		{
+			Destroy(EConnectionDestroyReason::ClientClosed);
+			return;
+		}
+		if (BytesRead == 0)
+		{
+			return;
+		}
+		BytesDiscarded += BytesRead;
 	}
 }
 
@@ -554,20 +757,27 @@ void FHttpConnection::RequestDestroy(bool bGraceful)
 		return;
 	}
 
+	if (bGraceful && !bGracefulDestroyRequested)
+	{
+		GracefulDestroyStartTime = FPlatformTime::Seconds();
+	}
 	bGracefulDestroyRequested = bGraceful;
 
-	// If we aren't gracefully destroying, or we are otherwise already 
-	// awaiting a read operation (not started yet), destroy() immediately.
-	if (!bGracefulDestroyRequested || State == EHttpConnectionState::AwaitingRead)
+	if (!bGracefulDestroyRequested)
 	{
 		Destroy(EConnectionDestroyReason::DestroyRequest);
+	}
+	else if (State == EHttpConnectionState::AwaitingRead || State == EHttpConnectionState::Reading)
+	{
+		// Deferred stop may finish a dispatched request, but must not dispatch a new one.
+		BeginClose();
 	}
 }
 
 void FHttpConnection::Destroy(EConnectionDestroyReason Reason)
 {
 	check(State != EHttpConnectionState::Destroyed);
-	const bool bResponseCutShort = State == EHttpConnectionState::Writing && Reason != EConnectionDestroyReason::WriteComplete;
+	const bool bResponseCutShort = (State == EHttpConnectionState::Writing && Reason != EConnectionDestroyReason::WriteComplete) || (Reason == EConnectionDestroyReason::DeferredCloseTimeout && WriteContext.HasAdditionalWrites());
 	ChangeState(EHttpConnectionState::Destroyed);
 
 	// Unconditional: a socketless connection carries a response no better than one still holding a socket.
@@ -592,7 +802,7 @@ void FHttpConnection::Destroy(EConnectionDestroyReason Reason)
 		Stream->Close();
 	}
 
-	if (Reason == EConnectionDestroyReason::ClientDisconnect || Reason == EConnectionDestroyReason::ReadTimeout || Reason == EConnectionDestroyReason::WriteTimeout)
+	if (Reason == EConnectionDestroyReason::ClientDisconnect || Reason == EConnectionDestroyReason::ReadTimeout || Reason == EConnectionDestroyReason::WriteTimeout || Reason == EConnectionDestroyReason::DeferredCloseTimeout)
 	{
 		// Handler authors need to identify disconnects that abandon an outstanding response, and a timeout that cuts a request or response short is otherwise invisible on the server.
 		UE_LOGF(LogHttpConnection, Log, "ConnectionDestroyed, Reason: %ls\t [%d][%u]-%u", LexToString(Reason), OriginPort, ConnectionId, LastRequestNumber);
@@ -603,10 +813,15 @@ void FHttpConnection::Destroy(EConnectionDestroyReason Reason)
 	}
 }
 
+bool FHttpConnection::HasPendingCloseOutput() const
+{
+	return State == EHttpConnectionState::Destroyed && Stream.IsValid() && Stream->GetPendingSendSize() > 0;
+}
+
 TUniquePtr<IHttpConnectionStream> FHttpConnection::ReleaseStreamForLingeringClose()
 {
 	check(EHttpConnectionState::Destroyed == State);
-	if (Stream.IsValid() && Stream->GetPendingSendSize() > 0)
+	if (HasPendingCloseOutput())
 	{
 		return MoveTemp(Stream);
 	}
@@ -615,21 +830,30 @@ TUniquePtr<IHttpConnectionStream> FHttpConnection::ReleaseStreamForLingeringClos
 
 void FHttpConnection::HandleReadError(EHttpServerResponseCodes ErrorCode, const TCHAR* ErrorCodeStr)
 {
-	UE_LOGF(LogHttpConnection, Error, "%ls", ErrorCodeStr);
+	if (ErrorCode == EHttpServerResponseCodes::ServerError)
+	{
+		UE_LOGF(LogHttpConnection, Error, "%ls", ErrorCodeStr);
+	}
+	else
+	{
+		UE_LOGF(LogHttpConnection, Warning, "%ls", ErrorCodeStr);
+	}
 
 	// Forcibly Reply
 	bKeepAlive = false;
-	bIsHeadRequest = false;
-	TUniquePtr<FHttpServerResponse> Response = FHttpServerResponse::Error(ErrorCode, ErrorCodeStr);
+	// RFC 9110 section 9.3.2: a response to a recognized HEAD request has no content, including this error response.
+	bIsHeadRequest = ReadContext.IsHeadRequest();
+	TUniquePtr<FHttpServerResponse> Response = FHttpServerResponse::Error(ErrorCode == EHttpServerResponseCodes::Unknown ? EHttpServerResponseCodes::BadRequest : ErrorCode, ErrorCodeStr);
 	TSharedPtr<FHttpServerRequest> Request = ReadContext.GetRequest();
-	if (Request.IsValid())
+	if (Request.IsValid() && Request->HttpVersion != HttpVersion::EHttpServerHttpVersion::HTTP_VERSION_UNKNOWN)
 	{
 		Response->HttpVersion = Request->HttpVersion;
 	}
 	else
 	{
-		UE_LOGF(LogHttpConnection, Verbose, "Http Request is null, unable to parse version.");
-		Response->HttpVersion = HttpVersion::EHttpServerHttpVersion::HTTP_VERSION_UNKNOWN;
+		// RFC 9112 sections 2.3 and 4 require a valid HTTP-version in the status line. RFC 9110 section 6.2 permits HTTP/1.1 for any HTTP/1.x request.
+		UE_LOGF(LogHttpConnection, Verbose, "Request version unavailable. Responding with HTTP/1.1.");
+		Response->HttpVersion = HttpVersion::EHttpServerHttpVersion::HTTP_VERSION_1_1;
 	}
 
 	BeginWrite(MoveTemp(Response), LastRequestNumber);
@@ -671,6 +895,20 @@ namespace HttpConnectionUtils
 		}
 
 		return false;
+	}
+
+	static void RemoveConnectionOption(TArray<FString>& ConnectionHeaders, const TCHAR* ConnectionOption)
+	{
+		for (FString& FieldLineValue : ConnectionHeaders)
+		{
+			TArray<FString> Members = HttpRequestHeaderUtils::ParseCommaSeparatedMembers(FieldLineValue);
+			Members.RemoveAll([ConnectionOption](const FString& Member)
+			{
+				return Member.IsEmpty() || (ConnectionOption && ConnectionOption[0] != TEXT('\0') && Member.Equals(ConnectionOption, ESearchCase::IgnoreCase));
+			});
+			FieldLineValue = FString::Join(Members, TEXT(", "));
+		}
+		ConnectionHeaders.RemoveAll([](const FString& FieldLineValue) { return FieldLineValue.IsEmpty(); });
 	}
 }
 

@@ -70,6 +70,11 @@ public:
 	static bool IsBodyStreamCombinedWithOtherBody(const FHttpServerResponse& InResponse);
 
 	/**
+	 * Checks field-line syntax, singleton fields, and the protocol list required by HTTP 426.
+	 */
+	static bool HasOnlyValidFields(const FHttpServerResponse& InResponse, FString& OutError);
+
+	/**
 	 * Determines whether the response uses repeated FHttpResultCallback invocations before the next read or close.
 	 *
 	 * @return true if there are multiple writes expected
@@ -164,7 +169,8 @@ private:
 	bool IsWriteBodyComplete() const;
 
 	/**
-	 * Creates a UTF8-serialized HTTP header in byte representation
+	 * Creates a UTF8-serialized HTTP header in byte representation.
+	 * Omits field lines with invalid syntax; `FHttpConnection::BeginWrite` rejects invalid response fields before serialization.
 	 *
 	 * @param  HttpVersion  The HTTP version
 	 * @param  ResponseCode The HTTP response code

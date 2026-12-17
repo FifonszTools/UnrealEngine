@@ -61,9 +61,19 @@ public:
 	virtual bool HasPeerClosed() = 0;
 
 	virtual bool GetPeerAddress(FInternetAddr& OutAddress) const = 0;
+	virtual bool GetLocalAddress(FInternetAddr& OutAddress) const { return false; }
 
 	/** Whether the peer is talking TLS to this stream. */
 	virtual bool IsSecure() const = 0;
+
+	/** Begins a write-side shutdown. A successful call may leave bytes for Flush. */
+	virtual bool ShutdownWrite() { return false; }
+
+	/** During Closing, consumes up to BufferSize incoming bytes without handling another request. */
+	virtual bool DiscardInbound(uint8* Buffer, int32 BufferSize, int32& OutBytesRead)
+	{
+		return Recv(Buffer, BufferSize, OutBytesRead);
+	}
 
 	/**
 	 * Ends the stream. The socket is closed immediately unless GetPendingSendSize is above zero afterwards, which means
@@ -91,7 +101,9 @@ public:
 	virtual int32 GetPendingSendSize() const override;
 	virtual bool HasPeerClosed() override;
 	virtual bool GetPeerAddress(FInternetAddr& OutAddress) const override;
+	virtual bool GetLocalAddress(FInternetAddr& OutAddress) const override;
 	virtual bool IsSecure() const override;
+	virtual bool ShutdownWrite() override;
 	virtual void Close() override;
 	virtual void Abort() override;
 
@@ -120,7 +132,10 @@ public:
 	virtual int32 GetPendingSendSize() const override;
 	virtual bool HasPeerClosed() override;
 	virtual bool GetPeerAddress(FInternetAddr& OutAddress) const override;
+	virtual bool GetLocalAddress(FInternetAddr& OutAddress) const override;
 	virtual bool IsSecure() const override;
+	virtual bool ShutdownWrite() override;
+	virtual bool DiscardInbound(uint8* Buffer, int32 BufferSize, int32& OutBytesRead) override;
 	virtual void Close() override;
 	virtual void Abort() override;
 
@@ -140,5 +155,7 @@ private:
 	/** The socket reported end of stream or an error. Everything it delivered before is in the channel. */
 	bool bSocketReceiveClosed = false;
 	bool bSocketSendFailed = false;
+	bool bWriteShutdownStarted = false;
+	bool bSocketWriteShutdown = false;
 	bool bHandshakeLogged = false;
 };
