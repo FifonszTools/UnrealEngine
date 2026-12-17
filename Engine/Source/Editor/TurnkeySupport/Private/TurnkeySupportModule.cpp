@@ -3536,7 +3536,7 @@ void FTurnkeySupportModule::UpdateSdkInfo()
 
 	// block the game thread on exit while TurnkeyProcess being cancelled
 	struct FEventDeleter { void operator()(FEvent* Event) { FPlatformProcess::ReturnSynchEventToPool(Event); } };
-	TSharedPtr<FEvent, ESPMode::ThreadSafe> Barrier{ FPlatformProcess::GetSynchEventFromPool(), FEventDeleter{} };
+	TSharedPtr<FEvent> Barrier{ FPlatformProcess::GetSynchEventFromPool(), FEventDeleter{} };
 
 	TurnkeyProcess->OnCanceled().BindLambda([Barrier] { Barrier->Trigger(); });
 	FDelegateHandle OnExitHandle = FCoreDelegates::OnExit.AddLambda([TurnkeyProcess, Barrier] { TurnkeyProcess->Cancel(); Barrier->Wait(); });

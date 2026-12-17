@@ -869,7 +869,7 @@ public:
 	 * @param	bSilent			if false (default) then write out any error info to the Log. Any error text can be retrieved by LastErrorMsg() regardless.
 	 * @return	true if succeeded, false if failed and can call LastErrorMsg() for more info.
 	 */
-	static UE_API bool GetFileHistoryInDateRange(const TArray<FString>& InFiles, const FDateTime& InStartDate, const FDateTime& InEndDate, TMap<FString, TArray<TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>>>& OutRevisions, bool bSilent = false);
+	static UE_API bool GetFileHistoryInDateRange(const TArray<FString>& InFiles, const FDateTime& InStartDate, const FDateTime& InEndDate, TMap<FString, TArray<TSharedRef<ISourceControlRevision>>>& OutRevisions, bool bSilent = false);
 
 	/**
 	 * Connects to source control again, for example when QueryProvider reports Connected as No after the connection was lost.

@@ -148,7 +148,7 @@ TEST_CASE("StateStream::RecreatedEntitiesKeepTheirIds", "[StateStream]")
 
 	TEntityStateStream<FIdReuseTestEntity>* StateStreamPtr = new TEntityStateStream<FIdReuseTestEntity>();
 	TEntityStateStream<FIdReuseTestEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());

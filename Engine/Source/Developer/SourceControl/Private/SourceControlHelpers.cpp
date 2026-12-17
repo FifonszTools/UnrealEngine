@@ -379,7 +379,7 @@ void RunQueryFileStates(TConstArrayView<FString> InFiles, EConcurrency::Type InC
 	{
 		// Make sure we update the modified state of the files (Perforce requires this
 		// since can be a more expensive test).
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetUpdateModifiedState(true);
 
 		ISourceControlModule::Get().GetProvider().Execute(
@@ -1889,7 +1889,7 @@ bool USourceControlHelpers::CheckInFile(const FString& InFile, const FString& In
 		return false;
 	}
 
-	TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
+	TSharedRef<FCheckIn> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
 	CheckInOp->SetDescription(FText::FromString(InDescription));
 
 	CheckInOp->SetKeepCheckedOut(bKeepCheckedOut);
@@ -1922,7 +1922,7 @@ bool USourceControlHelpers::CheckInFiles(const TArray<FString>& InFiles, const F
 
 	// Less error checking and info is made for multiple files than the single file version.
 	// This multi-file version could be made similarly more sophisticated.
-	TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
+	TSharedRef<FCheckIn> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
 	CheckInOp->SetDescription(FText::FromString(InDescription));
 
 	CheckInOp->SetKeepCheckedOut(bKeepCheckedOut);
@@ -1960,7 +1960,7 @@ bool USourceControlHelpers::CopyFile(const FString& InSourcePath, const FString&
 		return false;
 	}
 
-	TSharedRef<FCopy, ESPMode::ThreadSafe> CopyOp = ISourceControlOperation::Create<FCopy>();
+	TSharedRef<FCopy> CopyOp = ISourceControlOperation::Create<FCopy>();
 	CopyOp->SetDestination(SCDest);
 
 	ECommandResult::Type Result = Provider->Execute(CopyOp, SCSource);
@@ -2013,12 +2013,12 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 {
 	OutRevisions.Reset();
 
-	TMap<FString, TArray<TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>>> RevisionsPerFile;
+	TMap<FString, TArray<TSharedRef<ISourceControlRevision>>> RevisionsPerFile;
 	const bool bSuccess = GetFileHistoryInDateRange(InFiles, InStartDate, InEndDate, RevisionsPerFile, bSilent);
 
-	for (const TPair<FString, TArray<TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>>>& FileRevisions : RevisionsPerFile)
+	for (const TPair<FString, TArray<TSharedRef<ISourceControlRevision>>>& FileRevisions : RevisionsPerFile)
 	{
-		for (const TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>& Revision : FileRevisions.Value)
+		for (const TSharedRef<ISourceControlRevision>& Revision : FileRevisions.Value)
 		{
 			OutRevisions.Emplace(*Revision, FileRevisions.Key);
 		}
@@ -2027,7 +2027,7 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 	return bSuccess;
 }
 
-bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InFiles, const FDateTime& InStartDate, const FDateTime& InEndDate, TMap<FString, TArray<TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>>>& OutRevisions, bool bSilent)
+bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InFiles, const FDateTime& InStartDate, const FDateTime& InEndDate, TMap<FString, TArray<TSharedRef<ISourceControlRevision>>>& OutRevisions, bool bSilent)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(USourceControlHelpers::GetFileHistoryInDateRange);
 
@@ -2070,7 +2070,7 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 	SlowTaskScoped.EnterProgressFrame(1.f);
 	SlowTaskScoped.ForceRefresh();
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 
 	if (Provider->Execute(UpdateStatusOperation, SCFiles, EConcurrency::Synchronous) != ECommandResult::Succeeded)
@@ -2088,7 +2088,7 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 			continue;
 		}
 
-		TArray<TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>>& FileRevisions = OutRevisions.Add(SCFile);
+		TArray<TSharedRef<ISourceControlRevision>>& FileRevisions = OutRevisions.Add(SCFile);
 
 		// Follow the file back through the branches it originated from, as the history window does
 		TSet<FString> VisitedFiles;
@@ -2116,7 +2116,7 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 
 			for (int32 Index = 0; Index < HistorySize; Index++)
 			{
-				const TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SCState->GetHistoryItem(Index);
+				const TSharedPtr<ISourceControlRevision> Revision = SCState->GetHistoryItem(Index);
 
 				// Revisions of a branch source made after the branch occurred are not part of this file's history
 				if (Revision.IsValid() && Revision->GetDate() <= BranchDate && Revision->GetDate() >= InStartDate && Revision->GetDate() <= InEndDate)
@@ -2126,10 +2126,10 @@ bool USourceControlHelpers::GetFileHistoryInDateRange(const TArray<FString>& InF
 			}
 
 			// Check to see if the origin of this file is a branch, and continue with the history from the branch point
-			const TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> InitialRevision = SCState->GetHistoryItem(HistorySize - 1);
+			const TSharedPtr<ISourceControlRevision> InitialRevision = SCState->GetHistoryItem(HistorySize - 1);
 			if (InitialRevision.IsValid() && InitialRevision->GetDate() > InStartDate)
 			{
-				const TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> BranchSource = InitialRevision->GetBranchSource();
+				const TSharedPtr<ISourceControlRevision> BranchSource = InitialRevision->GetBranchSource();
 				if (BranchSource.IsValid())
 				{
 					FileToQuery = BranchSource->GetFilename();
@@ -2207,7 +2207,7 @@ namespace
 	void ExecuteAsync(
 		ResultType& Result,
 		ISourceControlProvider& Provider,
-		const TSharedRef<OperationType, ESPMode::ThreadSafe>& Operation,
+		const TSharedRef<OperationType>& Operation,
 		FSourceControlChangelistPtr Changelist,
 		const TArray<FString>& Files,
 		const FString& FailureMessage,
@@ -2310,7 +2310,7 @@ namespace
 			return false;
 		}
 
-		TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdateOp =
+		TSharedRef<FUpdatePendingChangelistsStatus> UpdateOp =
 			ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
 		UpdateOp->SetUpdateAllChangelists(true);
 		UpdateOp->SetUpdateFilesStates(true);
@@ -2444,7 +2444,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Connect()
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FConnect>(), nullptr, TArray<FString>(),
 		TEXT("failed to connect to source control"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FConnect, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FConnect>&)
 		{
 			// A provider can report the connect as succeeded while it stays offline, so check what it reports now.
 			if (!ISourceControlModule::Get().GetProvider().IsAvailable())
@@ -2515,12 +2515,12 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::ListAssetRevi
 
 	UAsyncFunctionResultSourceControlRevisions* AsyncResult = NewObject<UAsyncFunctionResultSourceControlRevisions>();
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateHistory(true);
 
 	ExecuteAsync(*AsyncResult, Provider, UpdateOp, nullptr, TArray<FString>{ LocalFilePath },
 		FString::Printf(TEXT("failed to query source control history for %s"), *AssetPath),
-		RefuseCompletionWhileSaving(TEXT("The asset revision list"), [AssetPath, LocalFilePath](UAsyncFunctionResultSourceControlRevisions& Result, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+		RefuseCompletionWhileSaving(TEXT("The asset revision list"), [AssetPath, LocalFilePath](UAsyncFunctionResultSourceControlRevisions& Result, const TSharedRef<FUpdateStatus>&)
 		{
 			FSourceControlStatePtr State = ISourceControlModule::Get().GetProvider().GetState(LocalFilePath, EStateCacheUsage::Use);
 			if (!State.IsValid() || State->GetHistorySize() == 0)
@@ -2534,7 +2534,7 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::ListAssetRevi
 			Revisions.Reserve(Count);
 			for (int32 Index = 0; Index < Count; ++Index)
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Item = State->GetHistoryItem(Index);
+				TSharedPtr<ISourceControlRevision> Item = State->GetHistoryItem(Index);
 				if (!Item.IsValid())
 				{
 					continue;
@@ -2572,7 +2572,7 @@ TArray<FString> USourceControlHelpers::GetCheckedOutAssets()
 	}
 
 	// A failed refresh leaves a cache that looks up to date, so fail instead of reporting a possibly stale set.
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetGetOpenedOnly(true);
 	if (Provider.Execute(UpdateOp, EConcurrency::Synchronous) != ECommandResult::Succeeded)
 	{
@@ -2705,11 +2705,11 @@ UAsyncFunctionResultString* USourceControlHelpers::CreateChangelist(const TArray
 
 	UAsyncFunctionResultString* AsyncResult = NewObject<UAsyncFunctionResultString>();
 
-	TSharedRef<FNewChangelist, ESPMode::ThreadSafe> NewOp = ISourceControlOperation::Create<FNewChangelist>();
+	TSharedRef<FNewChangelist> NewOp = ISourceControlOperation::Create<FNewChangelist>();
 	NewOp->SetDescription(FText::FromString(Description));
 
 	ExecuteAsync(*AsyncResult, *Provider, NewOp, nullptr, TArray<FString>(), TEXT("failed to create new changelist"),
-		[LocalFiles](UAsyncFunctionResultString& Result, const TSharedRef<FNewChangelist, ESPMode::ThreadSafe>& CreatedOp)
+		[LocalFiles](UAsyncFunctionResultString& Result, const TSharedRef<FNewChangelist>& CreatedOp)
 		{
 			FSourceControlChangelistPtr NewChangelist = CreatedOp->GetNewChangelist();
 			if (!NewChangelist.IsValid())
@@ -2728,7 +2728,7 @@ UAsyncFunctionResultString* USourceControlHelpers::CreateChangelist(const TArray
 			ExecuteAsync(Result, ISourceControlModule::Get().GetProvider(), ISourceControlOperation::Create<FMoveToChangelist>(),
 				NewChangelist, LocalFiles,
 				FString::Printf(TEXT("failed to move files into new changelist %s, which was created and is still empty"), *ChangelistId),
-				[ChangelistId](UAsyncFunctionResultString& MoveResult, const TSharedRef<FMoveToChangelist, ESPMode::ThreadSafe>&)
+				[ChangelistId](UAsyncFunctionResultString& MoveResult, const TSharedRef<FMoveToChangelist>&)
 				{
 					MoveResult.SetValue(ChangelistId);
 				});
@@ -2764,7 +2764,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::MoveFilesToChangelist(const FSt
 	ExecuteAsync(*AsyncResult, *Pending.GetValue().Provider, ISourceControlOperation::Create<FMoveToChangelist>(),
 		Pending.GetValue().Changelist, LocalFiles,
 		FString::Printf(TEXT("failed to move files into changelist %s"), *ChangelistId),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FMoveToChangelist, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FMoveToChangelist>&)
 		{
 			Result.SetCompleted();
 		});
@@ -2799,12 +2799,12 @@ UAsyncFunctionResultVoid* USourceControlHelpers::EditChangelistDescription(const
 
 	UAsyncFunctionResultVoid* AsyncResult = NewObject<UAsyncFunctionResultVoid>();
 
-	TSharedRef<FEditChangelist, ESPMode::ThreadSafe> EditOp = ISourceControlOperation::Create<FEditChangelist>();
+	TSharedRef<FEditChangelist> EditOp = ISourceControlOperation::Create<FEditChangelist>();
 	EditOp->SetDescription(FText::FromString(Description));
 
 	ExecuteAsync(*AsyncResult, *Pending.GetValue().Provider, EditOp, Pending.GetValue().Changelist, TArray<FString>(),
 		FString::Printf(TEXT("failed to update the description of changelist %s"), *ChangelistId),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FEditChangelist, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FEditChangelist>&)
 		{
 			Result.SetCompleted();
 		});
@@ -2953,12 +2953,12 @@ UAsyncFunctionResultStringArray* USourceControlHelpers::ListSubmittedChangelists
 
 	UAsyncFunctionResultStringArray* AsyncResult = NewObject<UAsyncFunctionResultStringArray>();
 
-	TSharedRef<FGetSubmittedChangelists, ESPMode::ThreadSafe> ListOp = ISourceControlOperation::Create<FGetSubmittedChangelists>();
+	TSharedRef<FGetSubmittedChangelists> ListOp = ISourceControlOperation::Create<FGetSubmittedChangelists>();
 	ListOp->SetPaginationRevisionOffset(Revision);
 	ListOp->SetPaginationLimit(Length);
 
 	ExecuteAsync(*AsyncResult, Provider, ListOp, nullptr, RepositoryFiles, TEXT("failed to list the submitted changelists"),
-		[](UAsyncFunctionResultStringArray& Result, const TSharedRef<FGetSubmittedChangelists, ESPMode::ThreadSafe>& CompletedListOp)
+		[](UAsyncFunctionResultStringArray& Result, const TSharedRef<FGetSubmittedChangelists>& CompletedListOp)
 		{
 			TArray<FString> Identifiers;
 			Identifiers.Reserve(CompletedListOp->GetSubmittedChangelists().Num());
@@ -2996,10 +2996,10 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryChangeli
 
 	UAsyncFunctionResultSourceControlStringMap* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStringMap>();
 
-	TSharedRef<FGetChangelistDetails, ESPMode::ThreadSafe> DetailsOp = ISourceControlOperation::Create<FGetChangelistDetails>(FStringView(Revision));
+	TSharedRef<FGetChangelistDetails> DetailsOp = ISourceControlOperation::Create<FGetChangelistDetails>(FStringView(Revision));
 
 	ExecuteAsync(*AsyncResult, Provider, DetailsOp, nullptr, RepositoryFiles, FString::Printf(TEXT("failed to query the details of %s"), *Revision),
-		[Revision](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FGetChangelistDetails, ESPMode::ThreadSafe>& CompletedDetailsOp)
+		[Revision](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FGetChangelistDetails>& CompletedDetailsOp)
 		{
 			// Providers report one record per changelist.
 			const TArray<TMap<FString, FString>>& Records = CompletedDetailsOp->GetChangelistDetails();
@@ -3035,7 +3035,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Add(const TArray<FString>& File
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FMarkForAdd>(), nullptr, LocalFiles,
 		TEXT("failed to add the files"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FMarkForAdd, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FMarkForAdd>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3064,7 +3064,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::CheckOut(const TArray<FString>&
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FCheckOut>(), nullptr, LocalFiles,
 		TEXT("failed to check out the files"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FCheckOut, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FCheckOut>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3093,7 +3093,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Resolve(const TArray<FString>& 
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FResolve>(), nullptr, LocalFiles,
 		TEXT("failed to mark the files resolved"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FResolve, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FResolve>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3121,7 +3121,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::ResolveComplete(const TArray<FS
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FResolveComplete>(), nullptr, LocalFilesOrError.GetValue(),
 		TEXT("failed to complete the resolution of the conflicts"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FResolveComplete, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FResolveComplete>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3153,11 +3153,11 @@ UAsyncFunctionResultVoid* USourceControlHelpers::CreateBranch(const FString& Bra
 
 	UAsyncFunctionResultVoid* AsyncResult = NewObject<UAsyncFunctionResultVoid>();
 
-	TSharedRef<FBranchCreate, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FBranchCreate>();
+	TSharedRef<FBranchCreate> Operation = ISourceControlOperation::Create<FBranchCreate>();
 	Operation->SetBranchName(BranchName);
 
 	ExecuteAsync(*AsyncResult, Provider, Operation, nullptr, RepositoryFiles, TEXT("failed to create the branch"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchCreate, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchCreate>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3189,11 +3189,11 @@ UAsyncFunctionResultVoid* USourceControlHelpers::DeleteBranch(const FString& Bra
 
 	UAsyncFunctionResultVoid* AsyncResult = NewObject<UAsyncFunctionResultVoid>();
 
-	TSharedRef<FBranchDelete, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FBranchDelete>();
+	TSharedRef<FBranchDelete> Operation = ISourceControlOperation::Create<FBranchDelete>();
 	Operation->SetBranch(Branch);
 
 	ExecuteAsync(*AsyncResult, Provider, Operation, nullptr, RepositoryFiles, TEXT("failed to delete the branch"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchDelete, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchDelete>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3225,11 +3225,11 @@ UAsyncFunctionResultVoid* USourceControlHelpers::RestoreBranch(const FString& Br
 
 	UAsyncFunctionResultVoid* AsyncResult = NewObject<UAsyncFunctionResultVoid>();
 
-	TSharedRef<FBranchRestore, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FBranchRestore>();
+	TSharedRef<FBranchRestore> Operation = ISourceControlOperation::Create<FBranchRestore>();
 	Operation->SetBranch(Branch);
 
 	ExecuteAsync(*AsyncResult, Provider, Operation, nullptr, RepositoryFiles, TEXT("failed to restore the branch"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchRestore, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchRestore>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3256,11 +3256,11 @@ UAsyncFunctionResultVoid* USourceControlHelpers::PushBranch(const FString& Branc
 
 	UAsyncFunctionResultVoid* AsyncResult = NewObject<UAsyncFunctionResultVoid>();
 
-	TSharedRef<FBranchPush, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FBranchPush>();
+	TSharedRef<FBranchPush> Operation = ISourceControlOperation::Create<FBranchPush>();
 	Operation->SetBranch(Branch);
 
 	ExecuteAsync(*AsyncResult, Provider, Operation, nullptr, RepositoryFiles, TEXT("failed to push the branch"),
-		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchPush, ESPMode::ThreadSafe>&)
+		[](UAsyncFunctionResultVoid& Result, const TSharedRef<FBranchPush>&)
 		{
 			Result.SetCompleted();
 		});
@@ -3288,7 +3288,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::ListBranches(
 	UAsyncFunctionResultSourceControlStringMap* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStringMap>();
 
 	ExecuteAsync(*AsyncResult, Provider, ISourceControlOperation::Create<FBranchList>(), nullptr, RepositoryFiles, TEXT("failed to list the branches"),
-		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FBranchList, ESPMode::ThreadSafe>& CompletedListOp)
+		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FBranchList>& CompletedListOp)
 		{
 			Result.SetValue(CompletedListOp->GetBranches());
 		});
@@ -3315,11 +3315,11 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryBranch(c
 
 	UAsyncFunctionResultSourceControlStringMap* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStringMap>();
 
-	TSharedRef<FBranchInfo, ESPMode::ThreadSafe> InfoOp = ISourceControlOperation::Create<FBranchInfo>();
+	TSharedRef<FBranchInfo> InfoOp = ISourceControlOperation::Create<FBranchInfo>();
 	InfoOp->SetBranch(Branch);
 
 	ExecuteAsync(*AsyncResult, Provider, InfoOp, nullptr, RepositoryFiles, TEXT("failed to query the branch"),
-		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FBranchInfo, ESPMode::ThreadSafe>& CompletedInfoOp)
+		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FBranchInfo>& CompletedInfoOp)
 		{
 			Result.SetValue(CompletedInfoOp->GetBranchInfo());
 		});
@@ -3347,12 +3347,12 @@ UAsyncFunctionResultSourceControlStates* USourceControlHelpers::QueryStates(cons
 	UAsyncFunctionResultSourceControlStates* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStates>();
 
 	// Like QueryFileStates; Perforce only reports whether a checked out file is modified when asked.
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateModifiedState(true);
 
 	ExecuteAsync(*AsyncResult, Provider, UpdateOp, nullptr, LocalFiles,
 		TEXT("failed to update the status of the files"),
-		RefuseCompletionWhileSaving(TEXT("The file states"), [LocalFiles](UAsyncFunctionResultSourceControlStates& Result, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+		RefuseCompletionWhileSaving(TEXT("The file states"), [LocalFiles](UAsyncFunctionResultSourceControlStates& Result, const TSharedRef<FUpdateStatus>&)
 		{
 			TArray<FSourceControlStateRef> ProviderStates;
 			if (ISourceControlModule::Get().GetProvider().GetState(LocalFiles, ProviderStates, EStateCacheUsage::Use) != ECommandResult::Succeeded)
@@ -3469,11 +3469,11 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryChangedF
 
 	UAsyncFunctionResultSourceControlStringMap* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStringMap>();
 
-	TSharedRef<FGetChangedFiles, ESPMode::ThreadSafe> ChangedFilesOp = ISourceControlOperation::Create<FGetChangedFiles>();
+	TSharedRef<FGetChangedFiles> ChangedFilesOp = ISourceControlOperation::Create<FGetChangedFiles>();
 	ChangedFilesOp->SetRevisions(BaseRevision, TargetRevision);
 
 	ExecuteAsync(*AsyncResult, Provider, ChangedFilesOp, nullptr, LocalFiles, FString::Printf(TEXT("failed to query the files changed from %s to %s"), *BaseRevision, *TargetRevision),
-		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FGetChangedFiles, ESPMode::ThreadSafe>& CompletedChangedFilesOp)
+		[](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FGetChangedFiles>& CompletedChangedFilesOp)
 		{
 			TMap<FString, FString> ActionByFile;
 			for (const FGetChangedFiles::FChangedFile& ChangedFile : CompletedChangedFilesOp->GetChangedFiles())
@@ -3516,10 +3516,10 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryFileLoca
 
 	UAsyncFunctionResultSourceControlStringMap* AsyncResult = NewObject<UAsyncFunctionResultSourceControlStringMap>();
 
-	TSharedRef<FWhere, ESPMode::ThreadSafe> WhereOp = ISourceControlOperation::Create<FWhere>();
+	TSharedRef<FWhere> WhereOp = ISourceControlOperation::Create<FWhere>();
 
 	ExecuteAsync(*AsyncResult, Provider, WhereOp, nullptr, LocalFiles, TEXT("failed to locate the files in revision control"),
-		[LocalFiles](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FWhere, ESPMode::ThreadSafe>& CompletedWhereOp)
+		[LocalFiles](UAsyncFunctionResultSourceControlStringMap& Result, const TSharedRef<FWhere>& CompletedWhereOp)
 		{
 			TMap<FString, FString> RemotePathByFile;
 			for (const FWhere::FileInfo& FileInfo : CompletedWhereOp->GetFiles())
@@ -3569,10 +3569,10 @@ UAsyncFunctionResultString* USourceControlHelpers::QueryWorkspaceRevision(const 
 
 	UAsyncFunctionResultString* AsyncResult = NewObject<UAsyncFunctionResultString>();
 
-	TSharedRef<FGetWorkspaceRevision, ESPMode::ThreadSafe> RevisionOp = ISourceControlOperation::Create<FGetWorkspaceRevision>();
+	TSharedRef<FGetWorkspaceRevision> RevisionOp = ISourceControlOperation::Create<FGetWorkspaceRevision>();
 
 	ExecuteAsync(*AsyncResult, Provider, RevisionOp, nullptr, RepositoryFiles, TEXT("failed to query the workspace revision"),
-		[](UAsyncFunctionResultString& Result, const TSharedRef<FGetWorkspaceRevision, ESPMode::ThreadSafe>& CompletedRevisionOp)
+		[](UAsyncFunctionResultString& Result, const TSharedRef<FGetWorkspaceRevision>& CompletedRevisionOp)
 		{
 			Result.SetValue(CompletedRevisionOp->GetRevision());
 		});
@@ -3604,11 +3604,11 @@ UAsyncFunctionResultString* USourceControlHelpers::QueryRevisionOrder(const FStr
 
 	UAsyncFunctionResultString* AsyncResult = NewObject<UAsyncFunctionResultString>();
 
-	TSharedRef<FCompareRevisions, ESPMode::ThreadSafe> CompareOp = ISourceControlOperation::Create<FCompareRevisions>();
+	TSharedRef<FCompareRevisions> CompareOp = ISourceControlOperation::Create<FCompareRevisions>();
 	CompareOp->SetRevisions(Revision, OtherRevision);
 
 	ExecuteAsync(*AsyncResult, Provider, CompareOp, nullptr, RepositoryFiles, FString::Printf(TEXT("failed to compare %s to %s"), *Revision, *OtherRevision),
-		[](UAsyncFunctionResultString& Result, const TSharedRef<FCompareRevisions, ESPMode::ThreadSafe>& CompletedCompareOp)
+		[](UAsyncFunctionResultString& Result, const TSharedRef<FCompareRevisions>& CompletedCompareOp)
 		{
 			switch (CompletedCompareOp->GetOrder())
 			{
@@ -3645,11 +3645,11 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::QueryHistory(
 
 	UAsyncFunctionResultSourceControlRevisions* AsyncResult = NewObject<UAsyncFunctionResultSourceControlRevisions>();
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateHistory(true);
 
 	ExecuteAsync(*AsyncResult, Provider, UpdateOp, nullptr, TArray<FString>{ LocalFile }, FString::Printf(TEXT("failed to query the history of %s"), *LocalFile),
-		RefuseCompletionWhileSaving(TEXT("The file history"), [LocalFile](UAsyncFunctionResultSourceControlRevisions& Result, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+		RefuseCompletionWhileSaving(TEXT("The file history"), [LocalFile](UAsyncFunctionResultSourceControlRevisions& Result, const TSharedRef<FUpdateStatus>&)
 		{
 			const FSourceControlStatePtr State = ISourceControlModule::Get().GetProvider().GetState(LocalFile, EStateCacheUsage::Use);
 			// A provider can report a deleted file's state as unknown while still having its history.
@@ -3659,7 +3659,7 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::QueryHistory(
 				Revisions.Reserve(State->GetHistorySize());
 				for (int32 Index = 0; Index < State->GetHistorySize(); ++Index)
 				{
-					const TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Item = State->GetHistoryItem(Index);
+					const TSharedPtr<ISourceControlRevision> Item = State->GetHistoryItem(Index);
 					if (Item.IsValid())
 					{
 						FSourceControlRevisionInfo& Info = Revisions.AddDefaulted_GetRef();
@@ -3719,15 +3719,15 @@ UAsyncFunctionResultString* USourceControlHelpers::Download(const FString& File,
 
 	UAsyncFunctionResultString* AsyncResult = NewObject<UAsyncFunctionResultString>();
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateHistory(true);
 
 	ExecuteAsync(*AsyncResult, Provider, UpdateOp, nullptr, TArray<FString>{ LocalFile }, FString::Printf(TEXT("failed to query the history of %s"), *LocalFile),
-		[LocalFile, Revision, DestinationFile](UAsyncFunctionResultString& Result, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+		[LocalFile, Revision, DestinationFile](UAsyncFunctionResultString& Result, const TSharedRef<FUpdateStatus>&)
 		{
 			const FSourceControlStatePtr State = ISourceControlModule::Get().GetProvider().GetState(LocalFile, EStateCacheUsage::Use);
 			const FString RevisionLabel = Revision.IsEmpty() ? FString(TEXT("latest")) : Revision;
-			TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> TargetRevision;
+			TSharedPtr<ISourceControlRevision> TargetRevision;
 			if (State.IsValid() && State->GetHistorySize() > 0)
 			{
 				TargetRevision = Revision.IsEmpty() ? State->GetHistoryItem(0) : State->FindHistoryRevision(Revision);
@@ -3766,7 +3766,7 @@ namespace
 		const TArray<FString> Locations = USourceControlHelpers::GetSourceControlLocations();
 		ExecuteAsync(Result, ISourceControlModule::Get().GetProvider(), ISourceControlOperation::Create<FUpdateStatus>(), nullptr, Locations,
 			TEXT("failed to update the status of the source control locations"),
-			RefuseCompletionWhileSaving(TEXT("Change validation"), [Locations](UAsyncFunctionResultSourceControlChangelistValidation& UpdatedResult, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+			RefuseCompletionWhileSaving(TEXT("Change validation"), [Locations](UAsyncFunctionResultSourceControlChangelistValidation& UpdatedResult, const TSharedRef<FUpdateStatus>&)
 			{
 				TArray<FSourceControlStateRef> FileStates = ISourceControlModule::Get().GetProvider().GetCachedStateByPredicate(
 					[&Locations](const FSourceControlStateRef& State)
@@ -3847,7 +3847,7 @@ FString USourceControlHelpers::SubmitChanges(const FString& Description)
 	}
 
 	const TArray<FString> Locations = GetSourceControlLocations();
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	if (Provider.Execute(UpdateOp, Locations) != ECommandResult::Succeeded)
 	{
 		RaiseScriptError(WithOperationErrors(TEXT("failed to update the status of the source control locations"), UpdateOp));
@@ -3906,7 +3906,7 @@ FString USourceControlHelpers::SubmitChanges(const FString& Description)
 		return FString();
 	}
 
-	TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
+	TSharedRef<FCheckIn> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
 	CheckInOp->SetDescription(SubmitDescription);
 	if (Provider.Execute(CheckInOp, FilesToSubmit) != ECommandResult::Succeeded)
 	{
@@ -3945,12 +3945,12 @@ namespace
 			return;
 		}
 
-		TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
+		TSharedRef<FCheckIn> CheckInOp = ISourceControlOperation::Create<FCheckIn>();
 		CheckInOp->SetDescription(SubmitDescription);
 
 		ExecuteAsync(Result, Provider, CheckInOp, Changelist, TArray<FString>(),
 			FString::Printf(TEXT("failed to submit changelist %s"), *ChangelistId),
-			[ChangelistId](UAsyncFunctionResultString& SubmitResult, const TSharedRef<FCheckIn, ESPMode::ThreadSafe>& SubmittedOp)
+			[ChangelistId](UAsyncFunctionResultString& SubmitResult, const TSharedRef<FCheckIn>& SubmittedOp)
 			{
 				SubmitResult.SetValue(FString::Printf(
 					TEXT("Submitted changelist %s. %s"), *ChangelistId, *SubmittedOp->GetSuccessMessage().ToString()));
@@ -4078,7 +4078,7 @@ TArray<FString> USourceControlHelpers::Sync(const FString& Revision, const FStri
 	}
 	const TArray<FString>& RepositoryFiles = RepositoryFilesOrError.GetValue();
 
-	TSharedRef<FSyncPreview, ESPMode::ThreadSafe> PreviewOp = ISourceControlOperation::Create<FSyncPreview>();
+	TSharedRef<FSyncPreview> PreviewOp = ISourceControlOperation::Create<FSyncPreview>();
 	PreviewOp->SetRevision(Revision);
 	PreviewOp->SetHeadRevisionFlag(Revision.IsEmpty());
 	if (Provider.Execute(PreviewOp, RepositoryFiles) != ECommandResult::Succeeded)
@@ -4095,7 +4095,7 @@ TArray<FString> USourceControlHelpers::Sync(const FString& Revision, const FStri
 		return {};
 	}
 
-	TSharedRef<FSync, ESPMode::ThreadSafe> SyncOp = ISourceControlOperation::Create<FSync>();
+	TSharedRef<FSync> SyncOp = ISourceControlOperation::Create<FSync>();
 	SyncOp->SetRevision(Revision);
 	SyncOp->SetHeadRevisionFlag(Revision.IsEmpty());
 
@@ -4136,7 +4136,7 @@ TArray<FString> USourceControlHelpers::Revert(const TArray<FString>& Files)
 	LocalFiles.Append(LocalFilesOrError.GetValue());
 	LocalFiles.Append(SourceControlHelpersInternal::CollectDependentPackagesForRevert(LocalFiles));
 
-	TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOp = ISourceControlOperation::Create<FRevert>();
+	TSharedRef<FRevert> RevertOp = ISourceControlOperation::Create<FRevert>();
 	const bool bReverted = ApplyOperationAndReloadPackages(LocalFiles,
 		[&Provider, &RevertOp, &LocalFiles](const TArray<FString>&)
 		{
@@ -4172,7 +4172,7 @@ TArray<FString> USourceControlHelpers::RevertUnchanged(const TArray<FString>& Fi
 	const TArray<FString>& LocalFiles = LocalFilesOrError.GetValue();
 
 	// Generic rather than FRevertUnchanged, which not every provider supports.
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateModifiedState(true);
 	if (Provider.Execute(UpdateOp, LocalFiles) != ECommandResult::Succeeded)
 	{
@@ -4201,7 +4201,7 @@ TArray<FString> USourceControlHelpers::RevertUnchanged(const TArray<FString>& Fi
 	}
 
 	// A soft revert only releases the checkout, so the files on disk and their loaded packages stay as they are.
-	TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOp = ISourceControlOperation::Create<FRevert>();
+	TSharedRef<FRevert> RevertOp = ISourceControlOperation::Create<FRevert>();
 	RevertOp->SetSoftRevert(true);
 	if (Provider.Execute(RevertOp, UnchangedFiles) != ECommandResult::Succeeded)
 	{
@@ -4238,7 +4238,7 @@ TArray<FString> USourceControlHelpers::ResolveMine(const TArray<FString>& Files)
 		return {};
 	}
 
-	TSharedRef<FResolveMine, ESPMode::ThreadSafe> ResolveOp = ISourceControlOperation::Create<FResolveMine>();
+	TSharedRef<FResolveMine> ResolveOp = ISourceControlOperation::Create<FResolveMine>();
 	const bool bResolved = ApplyOperationAndReloadPackages(LocalFiles,
 		[&Provider, &ResolveOp, &LocalFiles](const TArray<FString>&)
 		{
@@ -4280,7 +4280,7 @@ TArray<FString> USourceControlHelpers::ResolveTheirs(const TArray<FString>& File
 		return {};
 	}
 
-	TSharedRef<FResolveTheirs, ESPMode::ThreadSafe> ResolveOp = ISourceControlOperation::Create<FResolveTheirs>();
+	TSharedRef<FResolveTheirs> ResolveOp = ISourceControlOperation::Create<FResolveTheirs>();
 	const bool bResolved = ApplyOperationAndReloadPackages(LocalFiles,
 		[&Provider, &ResolveOp, &LocalFiles](const TArray<FString>&)
 		{
@@ -4337,7 +4337,7 @@ TArray<FString> USourceControlHelpers::Delete(const TArray<FString>& Files)
 		return {};
 	}
 
-	TSharedRef<FDelete, ESPMode::ThreadSafe> DeleteOp = ISourceControlOperation::Create<FDelete>();
+	TSharedRef<FDelete> DeleteOp = ISourceControlOperation::Create<FDelete>();
 	const bool bDeleted = ApplyOperationAndReloadPackages(LocalFiles,
 		[&Provider, &DeleteOp, &LocalFiles](const TArray<FString>&)
 		{
@@ -4378,7 +4378,7 @@ TArray<FString> USourceControlHelpers::SwitchBranch(const FString& Branch, const
 	}
 	const TArray<FString>& RepositoryFiles = RepositoryFilesOrError.GetValue();
 
-	TSharedRef<FBranchSwitchPreview, ESPMode::ThreadSafe> PreviewOp = ISourceControlOperation::Create<FBranchSwitchPreview>();
+	TSharedRef<FBranchSwitchPreview> PreviewOp = ISourceControlOperation::Create<FBranchSwitchPreview>();
 	PreviewOp->SetBranch(Branch);
 	if (Provider.Execute(PreviewOp, RepositoryFiles) != ECommandResult::Succeeded)
 	{
@@ -4394,7 +4394,7 @@ TArray<FString> USourceControlHelpers::SwitchBranch(const FString& Branch, const
 		return {};
 	}
 
-	TSharedRef<FBranchSwitch, ESPMode::ThreadSafe> SwitchOp = ISourceControlOperation::Create<FBranchSwitch>();
+	TSharedRef<FBranchSwitch> SwitchOp = ISourceControlOperation::Create<FBranchSwitch>();
 	SwitchOp->SetBranch(Branch);
 
 	const bool bSwitched = ApplyOperationAndReloadPackages(AffectedFiles,
@@ -4437,7 +4437,7 @@ TArray<FString> USourceControlHelpers::MergeBranch(const FString& Branch, const 
 	}
 	const TArray<FString>& RepositoryFiles = RepositoryFilesOrError.GetValue();
 
-	TSharedRef<FBranchMergePreview, ESPMode::ThreadSafe> PreviewOp = ISourceControlOperation::Create<FBranchMergePreview>();
+	TSharedRef<FBranchMergePreview> PreviewOp = ISourceControlOperation::Create<FBranchMergePreview>();
 	PreviewOp->SetBranch(Branch);
 	if (Provider.Execute(PreviewOp, RepositoryFiles) != ECommandResult::Succeeded)
 	{
@@ -4458,7 +4458,7 @@ TArray<FString> USourceControlHelpers::MergeBranch(const FString& Branch, const 
 		return {};
 	}
 
-	TSharedRef<FBranchMerge, ESPMode::ThreadSafe> MergeOp = ISourceControlOperation::Create<FBranchMerge>();
+	TSharedRef<FBranchMerge> MergeOp = ISourceControlOperation::Create<FBranchMerge>();
 	MergeOp->SetBranch(Branch);
 
 	const bool bMerged = ApplyOperationAndReloadPackages(AffectedFiles,
@@ -4502,7 +4502,7 @@ void USourceControlHelpers::RestoreAsLatest(const FString& Description, const FS
 		return;
 	}
 
-	TSharedRef<FRestore, ESPMode::ThreadSafe> RestoreOp = ISourceControlOperation::Create<FRestore>();
+	TSharedRef<FRestore> RestoreOp = ISourceControlOperation::Create<FRestore>();
 	RestoreOp->SetDescription(Description);
 	if (Provider.Execute(RestoreOp, RepositoryFilesOrError.GetValue()) != ECommandResult::Succeeded)
 	{
@@ -4517,7 +4517,7 @@ void USourceControlHelpers::RestoreAsLatest(const FString& Description, const FS
 
 namespace
 {
-	TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> FindRevision(const FSourceControlStatePtr& State, const FString& Revision)
+	TSharedPtr<ISourceControlRevision> FindRevision(const FSourceControlStatePtr& State, const FString& Revision)
 	{
 		if (!State.IsValid() || State->GetHistorySize() == 0)
 		{
@@ -4529,7 +4529,7 @@ namespace
 		}
 		for (int32 Index = 0; Index < State->GetHistorySize(); ++Index)
 		{
-			TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Item = State->GetHistoryItem(Index);
+			TSharedPtr<ISourceControlRevision> Item = State->GetHistoryItem(Index);
 			if (Item.IsValid() && Item->GetRevision() == Revision)
 			{
 				return Item;
@@ -4551,7 +4551,7 @@ namespace
 			return;
 		}
 
-		TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> TargetRevision = FindRevision(State, Revision);
+		TSharedPtr<ISourceControlRevision> TargetRevision = FindRevision(State, Revision);
 		if (!TargetRevision.IsValid())
 		{
 			Result.SetError(FString::Printf(
@@ -4610,12 +4610,12 @@ UAsyncFunctionResultString* USourceControlHelpers::LoadAssetRevision(const FStri
 
 	UAsyncFunctionResultString* AsyncResult = NewObject<UAsyncFunctionResultString>();
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOp = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOp->SetUpdateHistory(true);
 
 	ExecuteAsync(*AsyncResult, Provider, UpdateOp, nullptr, TArray<FString>{ LocalFilePath },
 		FString::Printf(TEXT("failed to query source control history for %s"), *AssetPath),
-		[AssetPath, Revision, LocalFilePath](UAsyncFunctionResultString& Result, const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe>&)
+		[AssetPath, Revision, LocalFilePath](UAsyncFunctionResultString& Result, const TSharedRef<FUpdateStatus>&)
 		{
 			LoadAssetRevisionWhenHistoryReady(Result, AssetPath, Revision, LocalFilePath);
 		});
@@ -4703,7 +4703,7 @@ bool USourceControlHelpers::GetFilesInDepotAtPaths(const TArray<FString>& Paths,
 				PathsToQuery.Add(RelativePath);
 			}
 
-			TSharedRef<FGetFileList, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FGetFileList>();
+			TSharedRef<FGetFileList> Operation = ISourceControlOperation::Create<FGetFileList>();
 			Operation->SetIncludeDeleted(bIncludeDeleted);
 			Operation->SetQuiet(bSilent);
 			Operation->SetSearchPattern(PathsToQuery);
@@ -4837,17 +4837,17 @@ TArray<FString> USourceControlHelpers::AbsoluteFilenames( const TArray<FString>&
 void USourceControlHelpers::RevertUnchangedFiles( ISourceControlProvider& InProvider, const TArray<FString>& InFiles )
 {
 	// Make sure we update the modified state of the files
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateModifiedState(true);
 	InProvider.Execute(UpdateStatusOperation, InFiles);
 
 	TArray<FString> UnchangedFiles;
-	TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe> > OutStates;
+	TArray< TSharedRef<ISourceControlState> > OutStates;
 	InProvider.GetState(InFiles, OutStates, EStateCacheUsage::Use);
 
-	for(TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe> >::TConstIterator It(OutStates); It; It++)
+	for(TArray< TSharedRef<ISourceControlState> >::TConstIterator It(OutStates); It; It++)
 	{
-		TSharedRef<ISourceControlState, ESPMode::ThreadSafe> SourceControlState = *It;
+		TSharedRef<ISourceControlState> SourceControlState = *It;
 		if(SourceControlState->IsCheckedOut() && !SourceControlState->IsModified())
 		{
 			UnchangedFiles.Add(SourceControlState->GetFilename());
@@ -4867,11 +4867,11 @@ bool USourceControlHelpers::AnnotateFile( ISourceControlProvider& InProvider, co
 	if(Labels.Num() > 0)
 	{
 		TSharedRef<ISourceControlLabel> Label = Labels[0];
-		TArray< TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe> > Revisions;
+		TArray< TSharedRef<ISourceControlRevision> > Revisions;
 		Label->GetFileRevisions(InFile, Revisions);
 		if(Revisions.Num() > 0)
 		{
-			TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe> Revision = Revisions[0];
+			TSharedRef<ISourceControlRevision> Revision = Revisions[0];
 			if(Revision->GetAnnotated(OutLines))
 			{
 				return true;
@@ -4884,7 +4884,7 @@ bool USourceControlHelpers::AnnotateFile( ISourceControlProvider& InProvider, co
 
 bool USourceControlHelpers::AnnotateFile( ISourceControlProvider& InProvider, int32 InCheckInIdentifier, const FString& InFile, TArray<FAnnotationLine>& OutLines )
 {
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	if(InProvider.Execute(UpdateStatusOperation, InFile) == ECommandResult::Succeeded)
 	{
@@ -4894,7 +4894,7 @@ bool USourceControlHelpers::AnnotateFile( ISourceControlProvider& InProvider, in
 			for(int32 HistoryIndex = State->GetHistorySize() - 1; HistoryIndex >= 0; HistoryIndex--)
 			{
 				// check that the changelist corresponds to this revision - we assume history is in latest-first order
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = State->GetHistoryItem(HistoryIndex);
+				TSharedPtr<ISourceControlRevision> Revision = State->GetHistoryItem(HistoryIndex);
 				if(Revision.IsValid() && Revision->GetCheckInIdentifier() >= InCheckInIdentifier)
 				{
 					if(Revision->GetAnnotated(OutLines))
@@ -4999,7 +4999,7 @@ namespace
 			{
 				FString DestinationPath = USourceControlHelpers::PackageFilename(DestPackage);
 				FSourceControlStatePtr DestinationState = SourceControlProvider.GetState(DestinationPath, StateCacheUsage);
-				TSharedRef<FCopy, ESPMode::ThreadSafe> CopyOperation = ISourceControlOperation::Create<FCopy>();
+				TSharedRef<FCopy> CopyOperation = ISourceControlOperation::Create<FCopy>();
 				CopyOperation->SetDestination(DestinationPath);
 				CopyOperation->CopyMethod = CopyMethod;
 				CopyOperation->ResolveMethod = (DestinationState.IsValid() && !DestinationState->CanRevert() && !IFileManager::Get().FileExists(*DestinationPath)) ? FCopy::EResolveMethod::AcceptSource : FCopy::EResolveMethod::AcceptTarget;
@@ -5162,7 +5162,7 @@ bool USourceControlHelpers::GetAssetDataFromFileHistory(FSourceControlStatePtr I
 	if (InSourceControlState->GetHistorySize() == 0)
 	{
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetUpdateHistory(true);
 		UpdateStatusOperation->SetQuiet(true);
 		SourceControlProvider.Execute(UpdateStatusOperation, InSourceControlState->GetFilename());
@@ -5170,7 +5170,7 @@ bool USourceControlHelpers::GetAssetDataFromFileHistory(FSourceControlStatePtr I
 
 	if (InSourceControlState->GetHistorySize() > 0)
 	{
-		TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = InSourceControlState->GetHistoryItem(0);
+		TSharedPtr<ISourceControlRevision> Revision = InSourceControlState->GetHistoryItem(0);
 		check(Revision.IsValid());
 
 		const bool bShouldGetFile = (MaxFetchSize < 0 || MaxFetchSize >(int64)Revision->GetFileSize());

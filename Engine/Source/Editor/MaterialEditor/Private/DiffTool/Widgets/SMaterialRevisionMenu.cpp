@@ -139,7 +139,7 @@ static void OnDiffRevisionPicked(const FRevisionInfo& RevisionInfo, TWeakObjectP
 
 	for (int32 HistoryIndex = 0; HistoryIndex != SourceControlState->GetHistorySize(); ++HistoryIndex)
 	{
-		TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
+		TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
 
 		if (!Revision.IsValid() || Revision->GetRevision() != RevisionInfo.Revision)
 		{
@@ -282,7 +282,7 @@ void SMaterialRevisionMenu::OnSourceControlQueryComplete(const FSourceControlOpe
 			int32 LatestRevision = 0;
 			for (int32 HistoryIndex = 0; HistoryIndex != SourceControlState->GetHistorySize(); ++HistoryIndex)
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
+				TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
 				if (Revision.IsValid() && Revision->GetRevisionNumber() > LatestRevision)
 				{
 					LatestRevision = Revision->GetRevisionNumber();
@@ -291,7 +291,7 @@ void SMaterialRevisionMenu::OnSourceControlQueryComplete(const FSourceControlOpe
 
 			for (int32 HistoryIndex = 0; HistoryIndex != SourceControlState->GetHistorySize(); ++HistoryIndex)
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
+				TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
 				if (Revision.IsValid())
 				{
 					FInternationalization& I18N = FInternationalization::Get();

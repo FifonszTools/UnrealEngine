@@ -68,10 +68,10 @@ protected:
 private:
 	
 	/** Handles FTargetDeviceServicePong messages. */
-	void HandlePongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandlePongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Add or update the proxy from the FTargetDeviceServicePong message */
-	void AddProxyFromPongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context, bool InIsAggregated);
+	void AddProxyFromPongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context, bool InIsAggregated);
 
 	/** Handles ticks from the ticker. */
 	bool HandleTicker(float DeltaTime);
@@ -89,7 +89,7 @@ private:
 private:
 
 	/** Holds the message endpoint. */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Holds the collection of proxies. */
 	TMap<FString, TSharedPtr<FTargetDeviceProxy>> Proxies;

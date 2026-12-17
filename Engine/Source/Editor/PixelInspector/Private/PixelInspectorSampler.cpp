@@ -125,7 +125,7 @@ END_SHADER_PARAMETER_STRUCT()
 /** AddEnqueueCopyPass, except the pass shares ownership of the readback so releasing the sampler is always safe. */
 static void AddSharedReadbackCopyPass(
 	FRDGBuilder& Graph,
-	TSharedPtr<FRHIGPUTextureReadback, ESPMode::ThreadSafe> Readback,
+	TSharedPtr<FRHIGPUTextureReadback> Readback,
 	FRDGTextureRef Texture,
 	FResolveRect Rect)
 {
@@ -146,7 +146,7 @@ END_SHADER_PARAMETER_STRUCT()
 /** Buffer variant of AddSharedReadbackCopyPass. */
 static void AddSharedReadbackCopyPass(
 	FRDGBuilder& Graph,
-	TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> Readback,
+	TSharedPtr<FRHIGPUBufferReadback> Readback,
 	FRDGBufferRef Buffer)
 {
 	FPixelInspectorBufferCopyPassParameters* Parameters = Graph.AllocParameters<FPixelInspectorBufferCopyPassParameters>();
@@ -172,7 +172,7 @@ public:
 	std::atomic<bool> bHasWork{false};
 
 	/** Queue replacement work, draining any canceled batch before reusing its resources. */
-	void Queue(TSharedPtr<FPixelSampleBatch, ESPMode::ThreadSafe> InBatch)
+	void Queue(TSharedPtr<FPixelSampleBatch> InBatch)
 	{
 		check(IsInRenderingThread());
 
@@ -269,7 +269,7 @@ public:
 	virtual void PreRenderView_RenderThread(FRDGBuilder& Graph, FSceneView& View) override
 	{
 		// Track whether either batch's view renders, even with minimal post-processing.
-		for (const TSharedPtr<FPixelSampleBatch, ESPMode::ThreadSafe>& Request : { ActiveBatch, QueuedBatch })
+		for (const TSharedPtr<FPixelSampleBatch>& Request : { ActiveBatch, QueuedBatch })
 		{
 			if (Request && !Request->bCanceled.load()
 				&& View.State && static_cast<int32>(View.State->GetViewKey()) == Request->ViewportId)
@@ -326,7 +326,7 @@ private:
 	struct FChannel
 	{
 		/** Shared with the copy pass that fills it, which can execute after this extension is released. */
-		TSharedPtr<FRHIGPUTextureReadback, ESPMode::ThreadSafe> Readback;
+		TSharedPtr<FRHIGPUTextureReadback> Readback;
 		EPixelFormat Format = PF_Unknown;
 
 		/** Recreate the readback when the source format changes. */
@@ -343,13 +343,13 @@ private:
 	FChannel Channels[static_cast<int32>(EChannel::Count)];
 
 	/** Substrate samples, one per coordinate; shared with the copy pass like channel readbacks. */
-	TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> SubstrateReadback;
+	TSharedPtr<FRHIGPUBufferReadback> SubstrateReadback;
 	bool bSubstrateCopyQueued = false;
 
 	/** Valid only while Decode holds the readback lock. */
 	const Substrate::FMaterialSample* SubstrateData = nullptr;
-	TSharedPtr<FPixelSampleBatch, ESPMode::ThreadSafe> ActiveBatch;
-	TSharedPtr<FPixelSampleBatch, ESPMode::ThreadSafe> QueuedBatch;
+	TSharedPtr<FPixelSampleBatch> ActiveBatch;
+	TSharedPtr<FPixelSampleBatch> QueuedBatch;
 
 	/** Viewport-space rendered rectangle; accounts for letterboxing and resolution scaling. */
 	FIntRect UnscaledRect;
@@ -486,7 +486,7 @@ private:
 		// Read back the packed texture in a single copy.
 		if (!Channel.Readback || Channel.ReadbackFormat != Channel.Format)
 		{
-			Channel.Readback = MakeShared<FRHIGPUTextureReadback, ESPMode::ThreadSafe>(TEXT("PixelInspectorBatch"));
+			Channel.Readback = MakeShared<FRHIGPUTextureReadback>(TEXT("PixelInspectorBatch"));
 			Channel.ReadbackFormat = Channel.Format;
 		}
 
@@ -521,7 +521,7 @@ private:
 
 		if (!SubstrateReadback)
 		{
-			SubstrateReadback = MakeShared<FRHIGPUBufferReadback, ESPMode::ThreadSafe>(TEXT("PixelInspectorSubstrate"));
+			SubstrateReadback = MakeShared<FRHIGPUBufferReadback>(TEXT("PixelInspectorSubstrate"));
 		}
 		SubstrateReadback->ResetReady();
 		AddSharedReadbackCopyPass(Graph, SubstrateReadback, Output);
@@ -893,7 +893,7 @@ private:
 namespace PixelInspector
 {
 /** Release a retired client's staging resources synchronously; only valid during engine shutdown. */
-static void ReleaseSamplerAtExit(TSharedPtr<FPixelSamplerExtension, ESPMode::ThreadSafe> Extension)
+static void ReleaseSamplerAtExit(TSharedPtr<FPixelSamplerExtension> Extension)
 {
 	ENQUEUE_RENDER_COMMAND(ShutdownPixelSampler)(
 		[KeepAlive = MoveTemp(Extension)](FRHICommandListImmediate& RHICmdList)
@@ -977,7 +977,7 @@ FString FPixelSampler::Start(int32 ViewportId, const TArray<FIntPoint>& Coordina
 	}
 
 	// Snapshot the request before handing it to the render thread.
-	Batch = MakeShared<FPixelSampleBatch, ESPMode::ThreadSafe>();
+	Batch = MakeShared<FPixelSampleBatch>();
 	Batch->ViewportId = ViewportId;
 	Batch->ViewportSize = Size;
 	Batch->Coordinates = Coordinates;

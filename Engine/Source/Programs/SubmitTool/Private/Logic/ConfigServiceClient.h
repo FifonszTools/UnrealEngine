@@ -138,10 +138,10 @@ private:
 		FConfigServiceCacheEntry Entry;
 	};
 
-	TSharedRef<FRequestState, ESPMode::ThreadSafe> SendRequest(const FString& InStream, float InTimeoutSeconds);
-	bool IsRequestDone(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest) const;
-	void CancelRequest(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest) const;
-	bool TryNetworkDocument(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest, FDocument& OutDocument, FString& OutReason) const;
+	TSharedRef<FRequestState> SendRequest(const FString& InStream, float InTimeoutSeconds);
+	bool IsRequestDone(const TSharedPtr<FRequestState>& InRequest) const;
+	void CancelRequest(const TSharedPtr<FRequestState>& InRequest) const;
+	bool TryNetworkDocument(const TSharedPtr<FRequestState>& InRequest, FDocument& OutDocument, FString& OutReason) const;
 	bool TryLastGoodDocument(const FString& InStream, FDocument& OutDocument) const;
 	void ResolveDocuments();
 	void WriteSessionLayers();
@@ -163,8 +163,8 @@ private:
 	FString VerifiedStream;
 	bool bVerifiedKnown = false;
 	TOptional<UE::Tasks::TTask<FString>> VerifiedStreamTask;
-	TSharedPtr<FRequestState, ESPMode::ThreadSafe> FirstRequest;
-	TSharedPtr<FRequestState, ESPMode::ThreadSafe> CorrectedRequest;
+	TSharedPtr<FRequestState> FirstRequest;
+	TSharedPtr<FRequestState> CorrectedRequest;
 
 	FString ProviderLayerText;
 	FString StreamLayerText;

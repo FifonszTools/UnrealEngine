@@ -69,7 +69,7 @@ public:
 		int Order;
 	};
 
-	UE_API TMap<FString,TSharedRef<FBuildType, ESPMode::ThreadSafe>> GenerateBuildTypesMap() const;
+	UE_API TMap<FString,TSharedRef<FBuildType>> GenerateBuildTypesMap() const;
 
 
 	struct FBucketInfo
@@ -86,7 +86,7 @@ private:
 	void IssueBuildQueries(bool bIsGroupQuery);
 	void ExtractBuildsFromQueryResult(FListBuildsState& ListBuildsState);
 	TArray<TSharedRef<FBuildGroup>> ExtractBuildGroupsFromQueryResult(FListBuildsState& ListBuildsState);
-	TSharedRef<FBuildType, ESPMode::ThreadSafe> MakeBuildType(const FString& InBuildTypeName) const;
+	TSharedRef<FBuildType> MakeBuildType(const FString& InBuildTypeName) const;
 
 
 	FString ProjectName;

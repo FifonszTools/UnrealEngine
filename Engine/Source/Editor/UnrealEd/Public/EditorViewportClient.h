@@ -1844,7 +1844,7 @@ public:
 	/** Whether view modifiers should be called and applied. */
 	bool bShouldApplyViewModifiers;
 
-	TSharedPtr<UE::RenderViewportFeedback::FReceiver, ESPMode::ThreadSafe> RenderViewportFeedback = nullptr;
+	TSharedPtr<UE::RenderViewportFeedback::FReceiver> RenderViewportFeedback = nullptr;
 
 protected:
 	/** Editor mode tools provided to this instance. */

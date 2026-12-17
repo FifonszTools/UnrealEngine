@@ -817,7 +817,7 @@ bool FCookDirector::BroadcastFileserverPresence( const FGuid &InstanceId )
 		}
 	}
 
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint = FMessageEndpoint::Builder("FCookDirector").Build();
+	TSharedPtr<FMessageEndpoint> MessageEndpoint = FMessageEndpoint::Builder("FCookDirector").Build();
 
 	if (MessageEndpoint.IsValid())
 	{

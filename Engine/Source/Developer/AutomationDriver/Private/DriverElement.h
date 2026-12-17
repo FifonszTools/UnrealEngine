@@ -15,18 +15,18 @@ class FAsyncDriverElementCollectionFactory
 {
 public:
 
-	static TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static TSharedRef<IAsyncDriverElementCollection> Create(
+		const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+		const TSharedRef<IElementLocator>& ElementLocator);
 };
 
 class FAsyncDriverElementFactory
 {
 public:
 
-	static TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static TSharedRef<IAsyncDriverElement> Create(
+		const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+		const TSharedRef<IElementLocator>& ElementLocator);
 };
 
 
@@ -39,16 +39,16 @@ class FDriverElementCollectionFactory
 {
 public:
 
-	static TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static TSharedRef<IDriverElementCollection> Create(
+		const TSharedRef<FAutomationDriver>& Driver,
+		const TSharedRef<IElementLocator>& ElementLocator);
 };
 
 class FDriverElementFactory
 {
 public:
 
-	static TSharedRef<IDriverElement, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static TSharedRef<IDriverElement> Create(
+		const TSharedRef<FAutomationDriver>& Driver,
+		const TSharedRef<IElementLocator>& ElementLocator);
 };

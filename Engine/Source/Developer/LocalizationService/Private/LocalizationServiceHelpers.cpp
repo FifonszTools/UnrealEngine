@@ -67,8 +67,8 @@ namespace LocalizationServiceHelpers
 	//	bool bSuccessfullyCheckedOut = false;
 
 	//	ILocalizationServiceProvider& Provider = ILocalizationServiceModule::Get().GetProvider();
-	//	//TArray<TSharedRef<ILocalizationServiceState, ESPMode::ThreadSafe>> TranslationStates;
-	//	TSharedPtr<ILocalizationServiceState, ESPMode::ThreadSafe> LocalizationServiceState = Provider.GetState(FLocalizationServiceTranslationIdentifier(Culture, Namespace, Source), ELocalizationServiceCacheUsage::ForceUpdate);
+	//	//TArray<TSharedRef<ILocalizationServiceState>> TranslationStates;
+	//	TSharedPtr<ILocalizationServiceState> LocalizationServiceState = Provider.GetState(FLocalizationServiceTranslationIdentifier(Culture, Namespace, Source), ELocalizationServiceCacheUsage::ForceUpdate);
 
 	//	if (LocalizationServiceState.IsValid())
 	//	{

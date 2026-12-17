@@ -1137,7 +1137,7 @@ bool FCollection::CheckinCollection(const TArray<FText>& AdditionalChangelistTex
 	FText ChangelistDesc = ChangelistDescBuilder.ToText();
 
 	// Finally check in the file
-	TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+	TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 	CheckInOperation->SetDescription( ChangelistDesc );
 	if ( SourceControlProvider.Execute( CheckInOperation, AbsoluteFilename ) )
 	{
@@ -1289,7 +1289,7 @@ bool FCollection::DeleteFromSourceControl(FText& OutError)
 			{
 				// Now check in the delete
 				const FText ChangelistDesc = FText::Format( LOCTEXT("CollectionDeletedDesc", "Deleted collection: {CollectionName}"), Args );
-				TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+				TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 				CheckInOperation->SetDescription(ChangelistDesc);
 				if ( SourceControlProvider.Execute( CheckInOperation, AbsoluteFilename ) )
 				{

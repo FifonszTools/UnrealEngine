@@ -114,7 +114,7 @@ private:
 	uint32 DemandHostMaxCores = 0; // 0 if the host did not say
 	uba::DemandState Demand;
 	TFuture<bool> DemandInFlight;
-	TSharedPtr<class IHttpRequest, ESPMode::ThreadSafe> DemandInFlightRequest;
+	TSharedPtr<class IHttpRequest> DemandInFlightRequest;
 	int64 DemandSequence = 0;
 	FCriticalSection RequestIndicesLock;
 	uba::RequestIndexPool RequestIndices; // protected by RequestIndicesLock

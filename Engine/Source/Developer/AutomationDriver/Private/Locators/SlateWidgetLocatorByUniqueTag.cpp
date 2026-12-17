@@ -98,7 +98,7 @@ private:
 };
 
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FSlateWidgetLocatorByUniqueTagFactory::Create(
+TSharedRef<IElementLocator> FSlateWidgetLocatorByUniqueTagFactory::Create(
 	const TSharedRef<FDriverUniqueTagMetaData>& UniqueMetaData)
 {
 	return MakeShareable(new FSlateWidgetLocatorByUniqueTag(UniqueMetaData));

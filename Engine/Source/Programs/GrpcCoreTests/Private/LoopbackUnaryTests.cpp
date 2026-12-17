@@ -525,7 +525,7 @@ TEST_CASE("GrpcCore::Loopback::Channel WaitForReady without a timeout resolves f
 TEST_CASE("GrpcCore::Loopback::Channel WaitForReady without a timeout resolves false when the channel and transport are released", "[GrpcCore][Loopback][Connectivity][MustPass]")
 {
 	TFuture<bool> Ready;
-	TWeakPtr<IGrpcTransport, ESPMode::ThreadSafe> WeakTransport;
+	TWeakPtr<IGrpcTransport> WeakTransport;
 	{
 		TSharedRef<FNotReadyTransport> Transport = MakeShared<FNotReadyTransport>();
 		WeakTransport = Transport;

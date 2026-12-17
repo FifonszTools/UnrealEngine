@@ -23,12 +23,12 @@ struct FProcHandle;
 /**
  * Type definition for shared pointers to instances of FLinuxTargetDevice.
  */
-typedef TSharedPtr<class FLinuxTargetDevice, ESPMode::ThreadSafe> FLinuxTargetDevicePtr;
+typedef TSharedPtr<class FLinuxTargetDevice> FLinuxTargetDevicePtr;
 
 /**
  * Type definition for shared references to instances of FLinuxTargetDevice.
  */
-typedef TSharedRef<class FLinuxTargetDevice, ESPMode::ThreadSafe> FLinuxTargetDeviceRef;
+typedef TSharedRef<class FLinuxTargetDevice> FLinuxTargetDeviceRef;
 
 
 /**

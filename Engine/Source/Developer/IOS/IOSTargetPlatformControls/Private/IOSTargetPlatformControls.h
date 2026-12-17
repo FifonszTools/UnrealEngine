@@ -88,7 +88,7 @@ public:
 private:
 
 	// Handles received pong messages from the LauncherDaemon.
-	void HandlePongMessage( const FIOSLaunchDaemonPong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandlePongMessage( const FIOSLaunchDaemonPong& Message, const TSharedRef<IMessageContext>& Context );
 
     void HandleDeviceConnected( const FIOSLaunchDaemonPong& Message );
     void HandleDeviceDisconnected( const FIOSLaunchDaemonPong& Message );
@@ -103,7 +103,7 @@ private:
 	TMap<FTargetDeviceId, FIOSTargetDevicePtr> Devices;
 
 	// Holds the message endpoint used for communicating with the LaunchDaemon.
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
     // holds usb device helper
 	FIOSDeviceHelper DeviceHelper;

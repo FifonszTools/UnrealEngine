@@ -62,7 +62,7 @@ class SBuildSelection : public SCompoundWidget
 	SLATE_ARGUMENT(FText, FailureSupportMessage)
 	SLATE_END_ARGS()
 
-	struct FBuildGroup : public TSharedFromThis<FBuildGroup, ESPMode::ThreadSafe>
+	struct FBuildGroup : public TSharedFromThis<FBuildGroup>
 	{
 		FString Namespace;
 		FString DisplayName;
@@ -267,7 +267,7 @@ private:
 
 	TArray<TPair<FRegexPattern, FKnownBuildType>> KnownBuildTypePatterns;
 
-	TSharedPtr<SListView<TSharedPtr<SBuildSelection::FBuildGroup, ESPMode::ThreadSafe>>> BuildGroupListView;
+	TSharedPtr<SListView<TSharedPtr<SBuildSelection::FBuildGroup>>> BuildGroupListView;
 	FName BuildGroupSortByColumn;
 	EColumnSortMode::Type BuildGroupSortMode;
 
@@ -303,8 +303,8 @@ private:
 	// hyperlink). Set once from the FailureSupportMessage Slate arg in Construct.
 	FText FailureSupportMessage;
 
-	TArray<TSharedPtr<SBuildSelection::FBuildGroup, ESPMode::ThreadSafe>> BuildGroups;
-	TArray<TSharedPtr<SBuildSelection::FBuildGroup, ESPMode::ThreadSafe>> PresentedBuildGroups;
+	TArray<TSharedPtr<SBuildSelection::FBuildGroup>> BuildGroups;
+	TArray<TSharedPtr<SBuildSelection::FBuildGroup>> PresentedBuildGroups;
 
 	TAttribute<TSharedPtr<UE::Zen::FZenServiceInstance>> ZenServiceInstance;
 	TAttribute<TSharedPtr<UE::Zen::Build::FBuildServiceInstance>> BuildServiceInstance;
@@ -313,7 +313,7 @@ private:
 	FOnBuildTransferStarted OnBuildTransferStarted;
 };
 
-typedef TSharedPtr<SBuildSelection::FBuildGroup, ESPMode::ThreadSafe> FBuildSelectionBuildGroupPtr;
+typedef TSharedPtr<SBuildSelection::FBuildGroup> FBuildSelectionBuildGroupPtr;
 
 class SBuildGroupTableRow : public SMultiColumnTableRow<FBuildSelectionBuildGroupPtr>
 {

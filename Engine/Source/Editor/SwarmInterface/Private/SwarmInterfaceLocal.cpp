@@ -60,17 +60,17 @@ private:
 	void PrepareTasksList();
 
 #if USE_LOCAL_SWARM_INTERFACE
-	void HandlePingMessage( const FSwarmPingMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandlePongMessage( const FSwarmPongMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleInfoMessage( const FSwarmInfoMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleAlertMessage( const FSwarmAlertMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleTimingMessage( const FSwarmTimingMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleTaskRequestReleaseMessage( const FSwarmTaskRequestReleaseMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleTaskRequestReservationMessage( const FSwarmTaskRequestReservationMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleTaskRequestSpecificationMessage( const FSwarmTaskRequestSpecificationMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleJobStateMessage( const FSwarmJobStateMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleTaskStateMessage( const FSwarmTaskStateMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
-	void HandleQuitMessage( const FSwarmQuitMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandlePingMessage( const FSwarmPingMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandlePongMessage( const FSwarmPongMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleInfoMessage( const FSwarmInfoMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleAlertMessage( const FSwarmAlertMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleTimingMessage( const FSwarmTimingMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleTaskRequestReleaseMessage( const FSwarmTaskRequestReleaseMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleTaskRequestReservationMessage( const FSwarmTaskRequestReservationMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleTaskRequestSpecificationMessage( const FSwarmTaskRequestSpecificationMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleJobStateMessage( const FSwarmJobStateMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleTaskStateMessage( const FSwarmTaskStateMessage& Message, const TSharedRef<IMessageContext>& Context );
+	void HandleQuitMessage( const FSwarmQuitMessage& Message, const TSharedRef<IMessageContext>& Context );
 #endif
 
 	FString JobFolder;
@@ -81,7 +81,7 @@ private:
 	FConnectionCallback CallbackFunc;
 	void* CallbackData;
 #if USE_LOCAL_SWARM_INTERFACE
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 	FMessageAddress Recipient;
 	bool bIsConnected;
 	bool bIsEditor;
@@ -326,12 +326,12 @@ int32 FSwarmInterfaceLocalImpl::SendMessage( const FMessage& Message )
 }
 
 #if USE_LOCAL_SWARM_INTERFACE
-void FSwarmInterfaceLocalImpl::HandlePingMessage( const FSwarmPingMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandlePingMessage( const FSwarmPingMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	MessageSendReliable(FMessageEndpoint::MakeMessage<FSwarmPongMessage>(bIsEditor, FPlatformProcess::ComputerName()), Context->GetSender());
 }
 
-void FSwarmInterfaceLocalImpl::HandlePongMessage( const FSwarmPongMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandlePongMessage( const FSwarmPongMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if (!Recipient.IsValid() && Message.bIsEditor != bIsEditor && Message.ComputerName == FPlatformProcess::ComputerName())
 	{
@@ -339,7 +339,7 @@ void FSwarmInterfaceLocalImpl::HandlePongMessage( const FSwarmPongMessage& Messa
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleInfoMessage( const FSwarmInfoMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleInfoMessage( const FSwarmInfoMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -348,7 +348,7 @@ void FSwarmInterfaceLocalImpl::HandleInfoMessage( const FSwarmInfoMessage& Messa
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleAlertMessage( const FSwarmAlertMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleAlertMessage( const FSwarmAlertMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -357,7 +357,7 @@ void FSwarmInterfaceLocalImpl::HandleAlertMessage( const FSwarmAlertMessage& Mes
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleTimingMessage( const FSwarmTimingMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleTimingMessage( const FSwarmTimingMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -366,7 +366,7 @@ void FSwarmInterfaceLocalImpl::HandleTimingMessage( const FSwarmTimingMessage& M
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleTaskRequestReleaseMessage( const FSwarmTaskRequestReleaseMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleTaskRequestReleaseMessage( const FSwarmTaskRequestReleaseMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -375,7 +375,7 @@ void FSwarmInterfaceLocalImpl::HandleTaskRequestReleaseMessage( const FSwarmTask
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleTaskRequestReservationMessage( const FSwarmTaskRequestReservationMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleTaskRequestReservationMessage( const FSwarmTaskRequestReservationMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -384,7 +384,7 @@ void FSwarmInterfaceLocalImpl::HandleTaskRequestReservationMessage( const FSwarm
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleTaskRequestSpecificationMessage( const FSwarmTaskRequestSpecificationMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleTaskRequestSpecificationMessage( const FSwarmTaskRequestSpecificationMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -407,7 +407,7 @@ void FSwarmInterfaceLocalImpl::HandleTaskRequestSpecificationMessage( const FSwa
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleJobStateMessage( const FSwarmJobStateMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleJobStateMessage( const FSwarmJobStateMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -416,7 +416,7 @@ void FSwarmInterfaceLocalImpl::HandleJobStateMessage( const FSwarmJobStateMessag
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleTaskStateMessage( const FSwarmTaskStateMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleTaskStateMessage( const FSwarmTaskStateMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{
@@ -425,7 +425,7 @@ void FSwarmInterfaceLocalImpl::HandleTaskStateMessage( const FSwarmTaskStateMess
 	}
 }
 
-void FSwarmInterfaceLocalImpl::HandleQuitMessage( const FSwarmQuitMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FSwarmInterfaceLocalImpl::HandleQuitMessage( const FSwarmQuitMessage& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if( CallbackFunc )
 	{

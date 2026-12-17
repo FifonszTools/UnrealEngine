@@ -575,7 +575,7 @@ static void OnDiffRevisionPicked(FRevisionInfo const& RevisionInfo, TWeakObjectP
 		{
 			for (int32 HistoryIndex = 0; HistoryIndex < SourceControlState->GetHistorySize(); HistoryIndex++)
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
+				TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
 				check(Revision.IsValid());
 				if (Revision->GetRevision() == RevisionInfo.Revision)
 				{

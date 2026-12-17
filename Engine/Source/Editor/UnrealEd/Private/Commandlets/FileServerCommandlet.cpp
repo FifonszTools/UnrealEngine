@@ -90,7 +90,7 @@ int32 UFileServerCommandlet::Main( const FString& Params )
 			AddressStringList.Add(AddressList[AddressIndex]->ToString(true));
 		}
 
-		TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint = FMessageEndpoint::Builder("UFileServerCommandlet").Build();
+		TSharedPtr<FMessageEndpoint> MessageEndpoint = FMessageEndpoint::Builder("UFileServerCommandlet").Build();
 
 		if (MessageEndpoint.IsValid())
 		{

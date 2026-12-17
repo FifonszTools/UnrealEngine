@@ -22,22 +22,22 @@ public:
 	/**
 	 * @return a new automation driver that can be used to simulate input
 	 */
-	virtual TSharedRef<IAutomationDriver, ESPMode::ThreadSafe> CreateDriver() const = 0;
+	virtual TSharedRef<IAutomationDriver> CreateDriver() const = 0;
 
 	/**
 	 * @return a new automation driver that can be used to simulate input; using the specified configuration
 	 */
-	virtual TSharedRef<IAutomationDriver, ESPMode::ThreadSafe> CreateDriver(const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration) const = 0;
+	virtual TSharedRef<IAutomationDriver> CreateDriver(const TSharedRef<FDriverConfiguration>& Configuration) const = 0;
 
 	/**
 	 * @return a new async automation driver that can be used to simulate input
 	 */
-	virtual TSharedRef<IAsyncAutomationDriver, ESPMode::ThreadSafe> CreateAsyncDriver() const = 0;
+	virtual TSharedRef<IAsyncAutomationDriver> CreateAsyncDriver() const = 0;
 
 	/**
 	 * @return a new async automation driver that can be used to simulate input; using the specified configuration
 	 */
-	virtual TSharedRef<IAsyncAutomationDriver, ESPMode::ThreadSafe> CreateAsyncDriver(const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration) const = 0;
+	virtual TSharedRef<IAsyncAutomationDriver> CreateAsyncDriver(const TSharedRef<FDriverConfiguration>& Configuration) const = 0;
 
 	/**
 	 * @return whether the automation driver module is actively enabled

@@ -156,7 +156,7 @@ private:
 
 	TSharedRef<FSharedViewResult> SharedViewResult = MakeShared<FSharedViewResult>();
 
-	TSharedRef<FTexelProbeState, ESPMode::ThreadSafe> TexelProbe = MakeShared<FTexelProbeState, ESPMode::ThreadSafe>();
+	TSharedRef<FTexelProbeState> TexelProbe = MakeShared<FTexelProbeState>();
 };
 
 class SMaterialCacheDebugViewer : public SCompoundWidget

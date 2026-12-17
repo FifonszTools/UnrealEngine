@@ -34,7 +34,7 @@ void FLaunchDaemonMessageHandler::Shutdown()
 }
 
 
-void FLaunchDaemonMessageHandler::HandlePingMessage(const FIOSLaunchDaemonPing& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FLaunchDaemonMessageHandler::HandlePingMessage(const FIOSLaunchDaemonPing& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (MessageEndpoint.IsValid())
 	{
@@ -52,7 +52,7 @@ void FLaunchDaemonMessageHandler::HandlePingMessage(const FIOSLaunchDaemonPing& 
 }
 
 
-void FLaunchDaemonMessageHandler::HandleLaunchRequest(const FIOSLaunchDaemonLaunchApp& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FLaunchDaemonMessageHandler::HandleLaunchRequest(const FIOSLaunchDaemonLaunchApp& Message, const TSharedRef<IMessageContext>& Context)
 {
 	FString Error;
 	// Leaving in extra variable in case text debugging needs to be injected.

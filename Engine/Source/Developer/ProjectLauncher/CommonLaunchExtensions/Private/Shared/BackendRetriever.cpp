@@ -43,7 +43,7 @@ void FBackendRetriever::GetBackendsAsync(FOnBackendRetrievalComplete&& InOnCompl
 
 	// build the backend query request
 	FString Stream = FEngineVersion::Current().GetBranch();
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = FHttpModule::Get().CreateRequest();
+	TSharedRef<IHttpRequest> HttpRequest = FHttpModule::Get().CreateRequest();
 	HttpRequest->SetVerb(TEXT("POST"));
 	HttpRequest->SetURL(BackendQueryUrl);
 	HttpRequest->SetHeader(TEXT("Content-Type"), TEXT("application/json"));

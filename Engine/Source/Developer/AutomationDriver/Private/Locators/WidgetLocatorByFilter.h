@@ -22,7 +22,7 @@ public:
 	* @param Filter - The function applied to the elements found by the root locator to determine which should be saved as a result.
 	* @return a locator which uses the specified root locator and a filter function to discover appropriate elements
 	*/
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Create(
+	static TSharedRef<IElementLocator> Create(
 		const FString& DebugString,
 		const FElementLocatorRef& RootLocator,
 		FFilterFunction Filter

@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-class ILocalizationServiceOperation : public TSharedFromThis<ILocalizationServiceOperation, ESPMode::ThreadSafe>
+class ILocalizationServiceOperation : public TSharedFromThis<ILocalizationServiceOperation>
 {
 public:
 	/**
@@ -24,10 +24,10 @@ public:
 
 	/** Factory method for easier operation creation */
 	template<typename Type>
-	static TSharedRef<Type, ESPMode::ThreadSafe> Create()
+	static TSharedRef<Type> Create()
 	{
 		return MakeShareable( new Type() );
 	}
 };
 
-typedef TSharedRef<class ILocalizationServiceOperation, ESPMode::ThreadSafe> FLocalizationServiceOperationRef;
+typedef TSharedRef<class ILocalizationServiceOperation> FLocalizationServiceOperationRef;

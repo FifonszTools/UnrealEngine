@@ -23,7 +23,7 @@ class FDatasmithDirectLinkImpl
 {
 public:
 	FDatasmithDirectLinkImpl()
-		: Endpoint(MakeShared<DirectLink::FEndpoint, ESPMode::ThreadSafe>(TEXT("DatasmithExporter")))
+		: Endpoint(MakeShared<DirectLink::FEndpoint>(TEXT("DatasmithExporter")))
 	{
 		check(DirectLink::ValidateCommunicationStatus() == DirectLink::ECommunicationStatus::NoIssue);
 		Endpoint->SetVerbose();
@@ -66,13 +66,13 @@ public:
 		CurrentScene.Reset();
 	}
 
-	TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe> GetEnpoint() const
+	TSharedRef<DirectLink::FEndpoint> GetEnpoint() const
 	{
 		return Endpoint;
 	}
 
 private:
-	TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe> Endpoint;
+	TSharedRef<DirectLink::FEndpoint> Endpoint;
 	DirectLink::FSourceHandle Source;
 	TSharedPtr<IDatasmithScene> CurrentScene;
 };
@@ -109,7 +109,7 @@ void FDatasmithDirectLink::CloseCurrentSource()
 	DirectLinkImpl->CloseCurrentSource();
 }
 
-TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe> FDatasmithDirectLink::GetEnpoint()
+TSharedRef<DirectLink::FEndpoint> FDatasmithDirectLink::GetEnpoint()
 {
 	if (!DirectLinkImpl)
 	{

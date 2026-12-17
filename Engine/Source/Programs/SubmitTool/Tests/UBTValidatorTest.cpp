@@ -899,8 +899,8 @@ GROUP_TEST_CASE("UBTValidatorTest", "SubmitTool::Logic::Validators::FUBTValidato
 	const FUBTTargetLine PlatformLine = UBTValidatorTest::MakeDiscoveredLine(TEXT("FakeConsole"));
 	Helper.SetPendingLines({ PlatformLine });
 	Helper.SetFilteredFiles({
-		MakeShared<FSCFile, ESPMode::ThreadSafe>(PlatformLine.Files[0], TEXT("//depot/FakeConsole/alpha.cpp"), ESCFileState::Edit),
-		MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/d/root/Engine/Source/gamma.cpp"), TEXT("//depot/Engine/Source/gamma.cpp"), ESCFileState::Edit),
+		MakeShared<FSCFile>(PlatformLine.Files[0], TEXT("//depot/FakeConsole/alpha.cpp"), ESCFileState::Edit),
+		MakeShared<FSCFile>(TEXT("/d/root/Engine/Source/gamma.cpp"), TEXT("//depot/Engine/Source/gamma.cpp"), ESCFileState::Edit),
 	});
 	Helper.SetRunningWithPendingSDKCheck();
 
@@ -1011,9 +1011,9 @@ GROUP_TEST_CASE("UBTValidatorTest", "SubmitTool::Logic::Validators::FUBTValidato
 	Helper.MarkUncompiled(TEXT("/d/root/Other/beta.cpp"));
 
 	TArray<FSCFileRef> Files = {
-		MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/d/root/Engine/Platforms/FakeConsole/alpha.cpp"), TEXT("//depot/Engine/Platforms/FakeConsole/alpha.cpp"), ESCFileState::Edit),
-		MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/d/root/Other/beta.cpp"), TEXT("//depot/Other/beta.cpp"), ESCFileState::Edit),
-		MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/d/root/Engine/Source/gamma.cpp"), TEXT("//depot/Engine/Source/gamma.cpp"), ESCFileState::Edit),
+		MakeShared<FSCFile>(TEXT("/d/root/Engine/Platforms/FakeConsole/alpha.cpp"), TEXT("//depot/Engine/Platforms/FakeConsole/alpha.cpp"), ESCFileState::Edit),
+		MakeShared<FSCFile>(TEXT("/d/root/Other/beta.cpp"), TEXT("//depot/Other/beta.cpp"), ESCFileState::Edit),
+		MakeShared<FSCFile>(TEXT("/d/root/Engine/Source/gamma.cpp"), TEXT("//depot/Engine/Source/gamma.cpp"), ESCFileState::Edit),
 	};
 	Helper.TestExcludeUncompiledFiles(Files);
 

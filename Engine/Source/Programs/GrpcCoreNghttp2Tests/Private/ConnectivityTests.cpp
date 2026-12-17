@@ -152,10 +152,10 @@ TEST_CASE("GrpcCoreNghttp2::Failed connections retry with exponential ticker bac
 	FTransportThreadLockstep Lockstep(*Transport);
 	std::atomic<int32> Attempts{0};
 	Transport->SetByteTransportFactory([&Attempts](const FString&, uint16, const FString&)
-		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 	{
 		++Attempts;
-		return MakeShared<FFailingByteTransport, ESPMode::ThreadSafe>();
+		return MakeShared<FFailingByteTransport>();
 	});
 	TArray<EGrpcConnectivityState> Observed;
 	FDelegateHandle StateHandle = Transport->OnConnectivityStateChanged().AddLambda([&Observed](EGrpcConnectivityState State) { Observed.Add(State); });
@@ -191,10 +191,10 @@ TEST_CASE("GrpcCoreNghttp2::Scheme and plaintext policy mismatch fails the call 
 	FTransportThreadLockstep Lockstep(*Transport);
 	std::atomic<int32> Attempts{0};
 	Transport->SetByteTransportFactory([&Attempts](const FString&, uint16, const FString&)
-		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 	{
 		++Attempts;
-		return MakeShared<FFailingByteTransport, ESPMode::ThreadSafe>();
+		return MakeShared<FFailingByteTransport>();
 	});
 	TSharedRef<IGrpcClientStream> Stream = Transport->StartStream(TEXT("nghttp2.test"), TEXT("https"), TEXT("/test"), FGrpcMetadata());
 	int32 Closed = 0;
@@ -270,10 +270,10 @@ TEST_CASE("GrpcCoreNghttp2::WaitForReady timeout removes its binding and a schem
 	FTransportThreadLockstep Lockstep(*Transport);
 	std::atomic<int32> Attempts{0};
 	Transport->SetByteTransportFactory([&Attempts](const FString&, uint16, const FString&)
-		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 	{
 		++Attempts;
-		return MakeShared<FFailingByteTransport, ESPMode::ThreadSafe>();
+		return MakeShared<FFailingByteTransport>();
 	});
 
 	// A scheme the policy forbids (TLS policy, http scheme) is rejected without pinning or connecting.
@@ -303,10 +303,10 @@ TEST_CASE("GrpcCoreNghttp2::WaitForReady resolves false at once when the transpo
 	FTransportThreadLockstep Lockstep(*Transport);
 	std::atomic<int32> Attempts{0};
 	Transport->SetByteTransportFactory([&Attempts](const FString&, uint16, const FString&)
-		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 	{
 		++Attempts;
-		return MakeShared<FFailingByteTransport, ESPMode::ThreadSafe>();
+		return MakeShared<FFailingByteTransport>();
 	});
 
 	FGrpcChannelParams Params;

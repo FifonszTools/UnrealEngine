@@ -414,14 +414,14 @@ void FTranslationDataManager::GetHistoryForTranslationUnits()
 
 	// Force history update
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory( true );
 	ECommandResult::Type Result = SourceControlProvider.Execute(UpdateStatusOperation, InManifestFilePath);
 	bool bGetHistoryFromSourceControlSucceeded = Result == ECommandResult::Succeeded;
 
 	// Now we can get information about the file's history from the source control state, retrieve that
 	TArray<FString> Files;
-	TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe> > States;
+	TArray< TSharedRef<ISourceControlState> > States;
 	Files.Add(InManifestFilePath);
 	Result = SourceControlProvider.GetState( Files,  States, EStateCacheUsage::ForceUpdate );
 	bGetHistoryFromSourceControlSucceeded = bGetHistoryFromSourceControlSucceeded && (Result == ECommandResult::Succeeded);
@@ -440,7 +440,7 @@ void FTranslationDataManager::GetHistoryForTranslationUnits()
 		{
 			GWarn->StatusUpdate(HistorySize - HistoryItemIndex, HistorySize, FText::Format(LOCTEXT("LoadingOldManifestRevisionNumber", "Loading Translation History from Manifest Revision {0} of {1} from Revision Control..."), FText::AsNumber(HistorySize - HistoryItemIndex), FText::AsNumber(HistorySize)));
 
-			TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryItemIndex);
+			TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryItemIndex);
 			if(Revision.IsValid())
 			{
 				FString ManifestFullPath = FPaths::ConvertRelativePathToFull(InManifestFilePath);
@@ -959,7 +959,7 @@ bool FTranslationDataManager::SaveSelectedTranslations(TArray<UTranslationUnit*>
 					FGuid LocalizationTargetGuid = LocalizationTarget->Settings.Guid;
 
 					ILocalizationServiceProvider& Provider = ILocalizationServiceModule::Get().GetProvider();
-					TSharedRef<FUploadLocalizationTargetFile, ESPMode::ThreadSafe> UploadTargetFileOp = ILocalizationServiceOperation::Create<FUploadLocalizationTargetFile>();
+					TSharedRef<FUploadLocalizationTargetFile> UploadTargetFileOp = ILocalizationServiceOperation::Create<FUploadLocalizationTargetFile>();
 					UploadTargetFileOp->SetInTargetGuid(LocalizationTargetGuid);
 					UploadTargetFileOp->SetInLocale(CultureName);
 					FPaths::MakePathRelativeTo(UploadFilePath, *FPaths::ProjectDir());
@@ -990,7 +990,7 @@ bool FTranslationDataManager::SaveSelectedTranslations(TArray<UTranslationUnit*>
 
 void FTranslationDataManager::SaveSelectedTranslationsToTranslationServiceCallback(const FLocalizationServiceOperationRef& Operation, ELocalizationServiceOperationCommandResult::Type Result)
 {
-	TSharedPtr<FUploadLocalizationTargetFile, ESPMode::ThreadSafe> UploadLocalizationTargetOp = StaticCastSharedRef<FUploadLocalizationTargetFile>(Operation);
+	TSharedPtr<FUploadLocalizationTargetFile> UploadLocalizationTargetOp = StaticCastSharedRef<FUploadLocalizationTargetFile>(Operation);
 	bool bError = !(Result == ELocalizationServiceOperationCommandResult::Succeeded);
 	FText ErrorText = FText::GetEmpty();
 	FGuid InTargetGuid;

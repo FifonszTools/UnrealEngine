@@ -85,13 +85,13 @@ public:
 	const FString SelectedProjectIdentifier;
 	const FString TelemetryProjectPath;
 
-	TFunction<void(TSharedRef<FWorkspaceUpdateContext, ESPMode::ThreadSafe>, EWorkspaceUpdateResult, const FString&)> OnUpdateComplete;
+	TFunction<void(TSharedRef<FWorkspaceUpdateContext>, EWorkspaceUpdateResult, const FString&)> OnUpdateComplete;
 
 	FWorkspace(TSharedRef<FPerforceConnection> InPerforce, const FString& InLocalRootPath, const FString& InSelectedLocalFileName, const FString& InClientRootPath, const FString& InSelectedClientFileName, const FString& InSelectedProjectIdentifier, int InInitialChangeNumber, int InLastBuiltChangeNumber, const FString& InTelemetryProjectPath, TSharedRef<FLineBasedTextWriter> InLog);
 	~FWorkspace();
 
 	TMap<FGuid, FWorkspaceSyncCategory> GetSyncCategories() const;
-	TSharedPtr<FCustomConfigFile, ESPMode::ThreadSafe> GetProjectConfigFile() const;
+	TSharedPtr<FCustomConfigFile> GetProjectConfigFile() const;
 	void GetProjectStreamFilter(TArray<FString>& Filter);
 	bool IsBusy() const;
 	TTuple<FString, float> GetCurrentProgress() const;
@@ -100,7 +100,7 @@ public:
 	int GetLastBuiltChangeNumber() const;
 	FString GetClientName() const;
 
-	void Update(const TSharedRef<FWorkspaceUpdateContext, ESPMode::ThreadSafe>& Context);
+	void Update(const TSharedRef<FWorkspaceUpdateContext>& Context);
 	void CancelUpdate();
 
 	FString GetPanelColor() const;
@@ -119,9 +119,9 @@ private:
 	TSharedRef<FLineBasedTextWriter> Log;
 	bool bSyncing;
 	mutable FCriticalSection CriticalSection;
-	TSharedRef<FCustomConfigFile, ESPMode::ThreadSafe> ProjectConfigFile;
+	TSharedRef<FCustomConfigFile> ProjectConfigFile;
 	TArray<FString> ProjectStreamFilter;
-	TSharedPtr<FWorkspaceUpdateContext, ESPMode::ThreadSafe> WorkerThreadContext;
+	TSharedPtr<FWorkspaceUpdateContext> WorkerThreadContext;
 	FEvent* AbortEvent;
 	FRunnableThread* WorkerThread;
 	FProgressValue Progress;
@@ -136,7 +136,7 @@ private:
 	EWorkspaceUpdateResult UpdateWorkspaceInternal(FWorkspaceUpdateContext& Context, FString& OutStatusMessage);
 
 	static TArray<FString> GetSyncPaths(const FString& ClientRootPath, const FString& SelectedClientFileName);
-	static TSharedRef<FCustomConfigFile, ESPMode::ThreadSafe> ReadProjectConfigFile(const FString& LocalRootPath, const FString& SelectedLocalFileName, FLineBasedTextWriter& Log);
+	static TSharedRef<FCustomConfigFile> ReadProjectConfigFile(const FString& LocalRootPath, const FString& SelectedLocalFileName, FLineBasedTextWriter& Log);
 	static TArray<FString> ReadProjectStreamFilter(FPerforceConnection& Perforce, const FCustomConfigFile& ProjectConfigFile, FEvent* AbortEvent, FLineBasedTextWriter& Log);
 	static FString FormatTime(long Seconds);
 

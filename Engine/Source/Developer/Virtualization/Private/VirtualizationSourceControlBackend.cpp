@@ -277,7 +277,7 @@ static void CreateDescription(const FString& ProjectName, TArrayView<const FPush
 
 [[nodiscard]] static ECommandResult::Type GetDepotPathStates(ISourceControlProvider& SCCProvider, const TArray<FString>& DepotPaths, TArray<FSourceControlStateRef>& OutStates)
 {
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateOperation->SetRequireDirPathEndWithSeparator(true);
 
 	ECommandResult::Type Result = SCCProvider.Execute(UpdateOperation, DepotPaths);
@@ -528,11 +528,11 @@ IVirtualizationBackend::EConnectionStatus FSourceControlBackend::OnConnectIntern
 	FSharedBuffer MetaInfoBuffer;
 
 #if IS_SOURCE_CONTROL_THREAD_SAFE
-	TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>();
+	TSharedRef<FDownloadFile> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>();
 	if (SCCProvider->Execute(DownloadCommand, PayloadMetaInfoPath, EConcurrency::Synchronous) != ECommandResult::Succeeded)
 	{
 #else
-	TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>();
+	TSharedRef<FDownloadFile> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>();
 	if (SCCProvider->TryToDownloadFileFromBackgroundThread(DownloadCommand, PayloadMetaInfoPath))
 	{
 #endif //IS_SOURCE_CONTROL_THREAD_SAFE
@@ -984,7 +984,7 @@ bool FSourceControlBackend::PushData(TArrayView<FPushRequest> Requests, EPushFla
 
 			UE_LOGF(LogVirtualization, Log, "[%ls]     Submitting payload(s)...", *GetDebugName());
 
-			TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+			TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 
 			TStringBuilder<512> Description;
 			CreateDescription(ProjectName, RequestBatch, Description);

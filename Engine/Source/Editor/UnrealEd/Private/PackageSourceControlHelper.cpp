@@ -159,7 +159,7 @@ bool FPackageSourceControlHelper::Delete(const TArray<FString>& PackageNames, bo
 	// First, revert files from SCC
 	if (FilesToRevert.Num() > 0)
 	{
-		TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+		TSharedRef<FRevert> RevertOperation = ISourceControlOperation::Create<FRevert>();
 		RevertOperation->SetSoftRevert(GetSourceControlProvider().UsesSoftRevertOnDelete());
 
 		if (GetSourceControlProvider().Execute(RevertOperation, FilesToRevert) != ECommandResult::Succeeded)
@@ -176,7 +176,7 @@ bool FPackageSourceControlHelper::Delete(const TArray<FString>& PackageNames, bo
 	// Then delete files from SCC
 	if (FilesToDeleteFromSCC.Num() > 0)
 	{
-		TSharedRef<FDelete, ESPMode::ThreadSafe> DeleteOperation = ISourceControlOperation::Create<FDelete>();
+		TSharedRef<FDelete> DeleteOperation = ISourceControlOperation::Create<FDelete>();
 
 		if (GetSourceControlProvider().Execute(DeleteOperation, FilesToDeleteFromSCC) != ECommandResult::Succeeded)
 		{
@@ -424,7 +424,7 @@ bool FPackageSourceControlHelper::Checkout(const TArray<FString>& PackageNames, 
 	{
 		if (!PackagesToRevert.IsEmpty())
 		{
-			TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+			TSharedRef<FRevert> RevertOperation = ISourceControlOperation::Create<FRevert>();
 			
 			// Avoid losing local changes
 			RevertOperation->SetSoftRevert(true);

@@ -41,17 +41,17 @@ TEST_CASE("GrpcCoreNghttp2::Failure streak logs one Warning per streak, includin
 	TSharedRef<UE::Grpc::Nghttp2::FNghttp2Transport> Transport = UE::Grpc::Nghttp2::FNghttp2Transport::Create(Policy);
 	FTransportThreadLockstep Lockstep(*Transport);
 	// Attempts 1 and 2 fail to connect; attempt 3 reaches a server that never acks PINGs (keepalive then fails it).
-	TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> Pipe = MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>();
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = FTestGrpcServer::Create(Pipe, 100, /*bInAutoPingAck*/ false);
+	TSharedRef<FInMemoryBytePipe> Pipe = MakeShared<FInMemoryBytePipe>();
+	TSharedRef<FTestGrpcServer> Server = FTestGrpcServer::Create(Pipe, 100, /*bInAutoPingAck*/ false);
 	std::atomic<int32> Attempts{0};
 	Transport->SetByteTransportFactory([&Attempts, Pipe, Server](const FString&, uint16, const FString&)
-		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+		-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 	{
 		if (Attempts.fetch_add(1) < 2)
 		{
-			return MakeShared<FFailingByteTransport, ESPMode::ThreadSafe>();
+			return MakeShared<FFailingByteTransport>();
 		}
-		return MakeShared<FInMemoryByteTransport, ESPMode::ThreadSafe>(Pipe, Server);
+		return MakeShared<FInMemoryByteTransport>(Pipe, Server);
 	});
 
 	FScopedLogCapture Logs;

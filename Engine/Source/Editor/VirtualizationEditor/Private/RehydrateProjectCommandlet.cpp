@@ -52,7 +52,7 @@ int32 URehydrateProjectCommandlet::Main(const FString& Params)
 
 			const FText FinalDescription = FText::FromString(TEXT("Rehydrating project packages - automated submit from the RehydrateProject commandlet"));
 
-			TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+			TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 			CheckInOperation->SetDescription(FinalDescription);
 
 			ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();

@@ -59,7 +59,7 @@ private:
 	TSharedPtr<SVerticalBox> MenuBox;
 
 	/** The source control operation in progress */
-	TSharedPtr<FUpdateStatus, ESPMode::ThreadSafe> SourceControlQueryOp;
+	TSharedPtr<FUpdateStatus> SourceControlQueryOp;
 
 	/** The state of the SCC query */
 	uint32 SourceControlQueryState;

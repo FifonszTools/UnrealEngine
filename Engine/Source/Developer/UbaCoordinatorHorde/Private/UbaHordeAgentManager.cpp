@@ -245,7 +245,7 @@ bool FUbaHordeAgentManager::SendDemandNoLock(const uba::DemandReport& Report)
 {
 	const FString Body = UbaHordeDemand::BuildResourceNeedsBody(SessionId, FUbaHordeConfig::Get().GetHordePool(), Report, ++DemandSequence);
 	// Not under BundleRefPathsLock: an agent thread can hold it for a helper's lifetime
-	TSharedPtr<FUbaHordeMetaClient::HordeResourceNeedsPromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->DeclareResourceNeeds(*DemandClusterId, Body, DemandInFlightRequest);
+	TSharedPtr<FUbaHordeMetaClient::HordeResourceNeedsPromise> Promise = HordeMetaClient->DeclareResourceNeeds(*DemandClusterId, Body, DemandInFlightRequest);
 	if (!Promise)
 	{
 		return false;
@@ -391,7 +391,7 @@ bool FUbaHordeAgentManager::RequestCacheServer(FString& OutCacheEndpoint, FStrin
 			false, // not exclusive for cache lookup
 			Config.bHordeAllowWine
 		);
-		TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise, ESPMode::ThreadSafe> ClusterPromise = HordeMetaClient->RequestClusterId(HordeRequestJsonBody);
+		TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise> ClusterPromise = HordeMetaClient->RequestClusterId(HordeRequestJsonBody);
 		if (!ClusterPromise)
 		{
 			Log(ELogVerbosity::Warning, TEXT("Failed to resolve Horde cluster ID for cache server request"));
@@ -410,7 +410,7 @@ bool FUbaHordeAgentManager::RequestCacheServer(FString& OutCacheEndpoint, FStrin
 		ClusterInfo.ClusterId = Config.HordeCluster;
 	}
 
-	TSharedPtr<FUbaHordeMetaClient::HordeCacheServerPromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestCacheServer(*ClusterInfo.ClusterId);
+	TSharedPtr<FUbaHordeMetaClient::HordeCacheServerPromise> Promise = HordeMetaClient->RequestCacheServer(*ClusterInfo.ClusterId);
 	if (!Promise)
 	{
 		Log(ELogVerbosity::Warning, TEXT("Failed to request Horde cache server from cluster: %ls"), *ClusterInfo.ClusterId);
@@ -764,7 +764,7 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 		bool bClusterResolved = true;
 		if (Config.HordeCluster == FUbaHordeConfig::ClusterAuto)
 		{
-			TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestClusterId(HordeRequestJsonBody);
+			TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise> Promise = HordeMetaClient->RequestClusterId(HordeRequestJsonBody);
 			if (!Promise)
 			{
 				Log(ELogVerbosity::Display, TEXT("Failed to resolve Horde cluster ID with HTTP/Json request: %ls"), *HordeRequestJsonBody);
@@ -805,7 +805,7 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 		}
 
 		// Request Horde machine for UBA agent
-		TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestMachine(HordeRequestJsonBody, *ClusterInfo.ClusterId);
+		TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise> Promise = HordeMetaClient->RequestMachine(HordeRequestJsonBody, *ClusterInfo.ClusterId);
 		if (!Promise)
 		{
 			Log(ELogVerbosity::Display, TEXT("Failed to request Horde machine from cluster: %ls"), *ClusterInfo.ClusterId);

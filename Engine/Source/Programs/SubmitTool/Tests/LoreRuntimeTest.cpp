@@ -609,7 +609,7 @@ GROUP_TEST_CASE("LoreRuntime", "SubmitTool::Headless::result.files is capped", "
 	TArray<FSCFileRef> Files;
 	for (int32 Index = 0; Index < 1005; ++Index)
 	{
-		Files.Add(MakeShared<FSCFile, ESPMode::ThreadSafe>(FString::Printf(TEXT("/ws/f%d.txt"), Index), FString::Printf(TEXT("//d/f%d.txt"), Index), ESCFileState::Edit, FString(), FString()));
+		Files.Add(MakeShared<FSCFile>(FString::Printf(TEXT("/ws/f%d.txt"), Index), FString::Printf(TEXT("//d/f%d.txt"), Index), ESCFileState::Edit, FString(), FString()));
 	}
 	TArray<TSharedPtr<FJsonValue>> Json;
 	CHECK_EQUALS(TEXT("truncated"), FHeadlessSubmitOutcomeMapper::BuildResultFiles(Files, 1000, Json), true);

@@ -29,7 +29,7 @@ namespace LeaderboardsNullUnsupportedTests
 
 	FOnlineLeaderboardReadRef MakeRead(const FString& LeaderboardName)
 	{
-		FOnlineLeaderboardReadRef ReadObject = MakeShared<FOnlineLeaderboardRead, ESPMode::ThreadSafe>();
+		FOnlineLeaderboardReadRef ReadObject = MakeShared<FOnlineLeaderboardRead>();
 		ReadObject->LeaderboardName = LeaderboardName;
 		ReadObject->SortedColumn = ScoreStat;
 		ReadObject->ColumnMetadata.Add(FColumnMetaData(ScoreStat, EOnlineKeyValuePairDataType::Int32));

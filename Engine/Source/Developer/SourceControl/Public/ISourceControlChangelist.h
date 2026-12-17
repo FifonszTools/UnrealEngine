@@ -7,13 +7,13 @@
 
 class ISourceControlChangelist;
 
-typedef TSharedRef<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistRef;
-typedef TSharedPtr<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistPtr;
+typedef TSharedRef<class ISourceControlChangelist> FSourceControlChangelistRef;
+typedef TSharedPtr<class ISourceControlChangelist> FSourceControlChangelistPtr;
 
 /**
  * An abstraction of a changelist under source control
  */
-class ISourceControlChangelist : public TSharedFromThis<ISourceControlChangelist, ESPMode::ThreadSafe>
+class ISourceControlChangelist : public TSharedFromThis<ISourceControlChangelist>
 {
 public:
 	/**

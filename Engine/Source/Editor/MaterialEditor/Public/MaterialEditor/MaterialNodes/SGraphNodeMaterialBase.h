@@ -29,7 +29,7 @@ class UMaterialGraphNode;
 struct FGeometry;
 struct FSlateBrush;
 
-typedef TSharedPtr<class FPreviewElement, ESPMode::ThreadSafe> FThreadSafePreviewPtr;
+typedef TSharedPtr<class FPreviewElement> FThreadSafePreviewPtr;
 
 class FPreviewViewport : public ISlateViewport
 {

@@ -40,7 +40,7 @@ struct FVariantSortCallback
 /* FTargetDeviceService structors
  *****************************************************************************/
 
-FTargetDeviceService::FTargetDeviceService(const FString& InDeviceName, const TSharedRef<IMessageBus, ESPMode::ThreadSafe>& InMessageBus)
+FTargetDeviceService::FTargetDeviceService(const FString& InDeviceName, const TSharedRef<IMessageBus>& InMessageBus)
 	: DeviceName(InDeviceName)
 	, Running(false)
 	, Shared(false)
@@ -75,7 +75,7 @@ FTargetDeviceService::~FTargetDeviceService()
 /* ITargetDeviceService interface
  *****************************************************************************/
 
-void FTargetDeviceService::AddTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice)
+void FTargetDeviceService::AddTargetDevice(TSharedPtr<ITargetDevice> InDevice)
 {
 	if (!InDevice.IsValid())
 	{
@@ -207,7 +207,7 @@ int32 FTargetDeviceService::NumTargetDevices()
 }
 
 
-void FTargetDeviceService::RemoveTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice)
+void FTargetDeviceService::RemoveTargetDevice(TSharedPtr<ITargetDevice> InDevice)
 {
 	if (!InDevice.IsValid())
 	{
@@ -329,7 +329,7 @@ bool FTargetDeviceService::StoreDeployedFile(FArchive* FileReader, const FString
 /* FTargetDeviceService callbacks
  *****************************************************************************/
 
-void FTargetDeviceService::HandleClaimDeniedMessage(const FTargetDeviceClaimDenied& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceService::HandleClaimDeniedMessage(const FTargetDeviceClaimDenied& Message, const TSharedRef<IMessageContext>& Context)
 {
 // HACK: Disabling claim denied message. Allows the editor to always claim a device and should prevent cases where instances of the
 // editor running on other machines can steal a device from us - which is undesirable on some platforms.
@@ -347,7 +347,7 @@ void FTargetDeviceService::HandleClaimDeniedMessage(const FTargetDeviceClaimDeni
 }
 
 
-void FTargetDeviceService::HandleClaimedMessage(const FTargetDeviceClaimed& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceService::HandleClaimedMessage(const FTargetDeviceClaimed& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (Message.DeviceName != DeviceName)
 	{
@@ -370,7 +370,7 @@ void FTargetDeviceService::HandleClaimedMessage(const FTargetDeviceClaimed& Mess
 }
 
 
-void FTargetDeviceService::HandleUnclaimedMessage(const FTargetDeviceUnclaimed& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceService::HandleUnclaimedMessage(const FTargetDeviceUnclaimed& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (Message.DeviceName == DeviceName)
 	{
@@ -384,7 +384,7 @@ void FTargetDeviceService::HandleUnclaimedMessage(const FTargetDeviceUnclaimed& 
 }
 
 
-void FTargetDeviceService::HandleTerminateLaunchedProcessMessage(const FTargetDeviceServiceTerminateLaunchedProcess& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceService::HandleTerminateLaunchedProcessMessage(const FTargetDeviceServiceTerminateLaunchedProcess& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (!Running)
 	{
@@ -399,7 +399,7 @@ void FTargetDeviceService::HandleTerminateLaunchedProcessMessage(const FTargetDe
 	}
 }
 
-void FTargetDeviceService::HandlePingMessage(const FTargetDeviceServicePing& InMessage, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceService::HandlePingMessage(const FTargetDeviceServicePing& InMessage, const TSharedRef<IMessageContext>& Context)
 {
 	if (!Running)
 	{
@@ -471,7 +471,7 @@ void FTargetDeviceService::HandlePingMessage(const FTargetDeviceServicePing& InM
 }
 
 
-void FTargetDeviceService::HandlePowerOffMessage( const FTargetDeviceServicePowerOff& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FTargetDeviceService::HandlePowerOffMessage( const FTargetDeviceServicePowerOff& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if (!Running)
 	{
@@ -487,7 +487,7 @@ void FTargetDeviceService::HandlePowerOffMessage( const FTargetDeviceServicePowe
 }
 
 
-void FTargetDeviceService::HandlePowerOnMessage( const FTargetDeviceServicePowerOn& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FTargetDeviceService::HandlePowerOnMessage( const FTargetDeviceServicePowerOn& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if (!Running)
 	{
@@ -503,7 +503,7 @@ void FTargetDeviceService::HandlePowerOnMessage( const FTargetDeviceServicePower
 }
 
 
-void FTargetDeviceService::HandleRebootMessage( const FTargetDeviceServiceReboot& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FTargetDeviceService::HandleRebootMessage( const FTargetDeviceServiceReboot& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if (!Running)
 	{

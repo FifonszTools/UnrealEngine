@@ -596,9 +596,9 @@ TEST_CASE_METHOD(FLocalHttpServerFixture, "Local http server streams a response 
 	static constexpr int64 StartOffset = 100;
 	static constexpr int64 ExpectedBodySize = ArchiveSize - StartOffset;
 
-	TSharedPtr<FPatternArchive, ESPMode::ThreadSafe> Archive;
+	TSharedPtr<FPatternArchive> Archive;
 	StartServerWithHandler(FHttpPath(TEXT("/archive")), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([&Archive](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete) {
-		Archive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(ArchiveSize);
+		Archive = MakeShared<FPatternArchive>(ArchiveSize);
 		Archive->Seek(StartOffset);
 		OnComplete(FHttpServerResponse::Create(Archive.ToSharedRef(), TEXT("application/octet-stream")));
 		return true;
@@ -666,9 +666,9 @@ TEST_CASE_METHOD(FLocalHttpServerFixture, "Local http server bounds archive read
 	static constexpr int64 ArchiveSize = 1024LL * 1024 * 1024;
 	static constexpr int32 StalledTicks = 30;
 
-	TSharedPtr<FPatternArchive, ESPMode::ThreadSafe> Archive;
+	TSharedPtr<FPatternArchive> Archive;
 	StartServerWithHandler(FHttpPath(TEXT("/archive")), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([&Archive](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete) {
-		Archive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(ArchiveSize);
+		Archive = MakeShared<FPatternArchive>(ArchiveSize);
 		OnComplete(FHttpServerResponse::Create(Archive.ToSharedRef(), TEXT("application/octet-stream")));
 		return true;
 	}));
@@ -722,9 +722,9 @@ TEST_CASE_METHOD(FLocalHttpServerFixture, "Local http server closes the connecti
 		bMoveInsteadOfFail = true;
 	}
 
-	TSharedPtr<FPatternArchive, ESPMode::ThreadSafe> Archive;
+	TSharedPtr<FPatternArchive> Archive;
 	StartServerWithHandler(FHttpPath(TEXT("/failing_archive")), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([&Archive, bMoveInsteadOfFail](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete) {
-		Archive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(ArchiveSize);
+		Archive = MakeShared<FPatternArchive>(ArchiveSize);
 		if (bMoveInsteadOfFail)
 		{
 			Archive->MoveAtOffset = FailAtOffset;
@@ -770,7 +770,7 @@ TEST_CASE_METHOD(FLocalHttpServerFixture, "Local http server frames an archive r
 
 	StartServerWithHandler(FHttpPath(TEXT("/archive")), EHttpServerRequestVerbs::VERB_GET | EHttpServerRequestVerbs::VERB_HEAD, FHttpRequestHandler::CreateLambda([&BodyBytes, &EmptyBytes](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete) {
 		const bool bEmptyBody = Request.Headers.Contains(TEXT("x-empty-body"));
-		OnComplete(FHttpServerResponse::Create(MakeShared<FMemoryReader, ESPMode::ThreadSafe>(bEmptyBody ? EmptyBytes : BodyBytes), TEXT("text/plain")));
+		OnComplete(FHttpServerResponse::Create(MakeShared<FMemoryReader>(bEmptyBody ? EmptyBytes : BodyBytes), TEXT("text/plain")));
 		return true;
 	}));
 
@@ -856,7 +856,7 @@ TEST_CASE_METHOD(FLocalHttpServerFixture, "Local http server rejects an archive 
 		const TArray<FString>* CaseValues = Request.Headers.Find(TEXT("x-case"));
 		const FString Case = CaseValues && !CaseValues->IsEmpty() ? (*CaseValues)[0] : FString();
 
-		TSharedRef<FPatternArchive, ESPMode::ThreadSafe> Archive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(16);
+		TSharedRef<FPatternArchive> Archive = MakeShared<FPatternArchive>(16);
 		TUniquePtr<FHttpServerResponse> Response = MakeUnique<FHttpServerResponse>();
 		Response->Code = EHttpServerResponseCodes::Ok;
 		if (Case == TEXT("past-end"))
@@ -953,19 +953,19 @@ TEST_CASE("Http server response rejects an archive it cannot stream", HTTP_TAG)
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogHttpConnectionResponseWriteContext, ELogVerbosity::Fatal);
 	TArray<uint8> Bytes;
 
-	TUniquePtr<FHttpServerResponse> SavingArchiveResponse = FHttpServerResponse::Create(MakeShared<FMemoryWriter, ESPMode::ThreadSafe>(Bytes), TEXT("application/octet-stream"));
+	TUniquePtr<FHttpServerResponse> SavingArchiveResponse = FHttpServerResponse::Create(MakeShared<FMemoryWriter>(Bytes), TEXT("application/octet-stream"));
 	REQUIRE(SavingArchiveResponse.IsValid());
 	CHECK(SavingArchiveResponse->Code == EHttpServerResponseCodes::ServerError);
 	CHECK(!SavingArchiveResponse->BodyStream.IsValid());
 
-	TSharedRef<FMemoryReader, ESPMode::ThreadSafe> ErrorArchive = MakeShared<FMemoryReader, ESPMode::ThreadSafe>(Bytes);
+	TSharedRef<FMemoryReader> ErrorArchive = MakeShared<FMemoryReader>(Bytes);
 	ErrorArchive->SetError();
 	TUniquePtr<FHttpServerResponse> ErrorArchiveResponse = FHttpServerResponse::Create(ErrorArchive, TEXT("application/octet-stream"));
 	REQUIRE(ErrorArchiveResponse.IsValid());
 	CHECK(ErrorArchiveResponse->Code == EHttpServerResponseCodes::ServerError);
 	CHECK(!ErrorArchiveResponse->BodyStream.IsValid());
 
-	TUniquePtr<FHttpServerResponse> ReaderResponse = FHttpServerResponse::Create(MakeShared<FMemoryReader, ESPMode::ThreadSafe>(Bytes), TEXT("application/octet-stream"));
+	TUniquePtr<FHttpServerResponse> ReaderResponse = FHttpServerResponse::Create(MakeShared<FMemoryReader>(Bytes), TEXT("application/octet-stream"));
 	REQUIRE(ReaderResponse.IsValid());
 	CHECK(ReaderResponse->Code == EHttpServerResponseCodes::Ok);
 	CHECK(ReaderResponse->BodyStream.IsValid());
@@ -3639,9 +3639,9 @@ TEST_CASE_METHOD(FHttpConnectionFixture, "Local http server holds archive reads 
 
 	static constexpr int64 ArchiveSize = 1024LL * 1024 * 1024;
 
-	TSharedPtr<FPatternArchive, ESPMode::ThreadSafe> Archive;
+	TSharedPtr<FPatternArchive> Archive;
 	const FHttpRouteHandle Route = Router->BindRoute(FHttpPath(TEXT("/archive")), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([&Archive](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete) {
-		Archive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(ArchiveSize);
+		Archive = MakeShared<FPatternArchive>(ArchiveSize);
 		OnComplete(FHttpServerResponse::Create(Archive.ToSharedRef(), TEXT("application/octet-stream")));
 		return true;
 	}));
@@ -4447,7 +4447,7 @@ TEST_CASE_METHOD(FHttpConnectionFixture, "Local http server replaces invalid que
 	REQUIRE(Connection->GetState() == EHttpConnectionState::Writing);
 	TUniquePtr<FHttpServerResponse> InvalidInformational = MakeUnique<FHttpServerResponse>();
 	InvalidInformational->Code = static_cast<EHttpServerResponseCodes>(103);
-	TSharedRef<FPatternArchive, ESPMode::ThreadSafe> InvalidArchive = MakeShared<FPatternArchive, ESPMode::ThreadSafe>(4);
+	TSharedRef<FPatternArchive> InvalidArchive = MakeShared<FPatternArchive>(4);
 	InvalidArchive->SetError();
 	InvalidInformational->BodyStream = InvalidArchive;
 	Callback(MoveTemp(InvalidInformational));

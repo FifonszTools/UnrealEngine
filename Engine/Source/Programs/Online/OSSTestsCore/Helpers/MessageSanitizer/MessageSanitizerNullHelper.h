@@ -124,7 +124,7 @@ protected:
 
 	FString DisplayName;
 	TFunction<void(bool, const FString&)> StateSaver;
-	TSharedRef<FResult, ESPMode::ThreadSafe> Result = MakeShared<FResult, ESPMode::ThreadSafe>();
+	TSharedRef<FResult> Result = MakeShared<FResult>();
 };
 
 /** Calls SanitizeDisplayNames(DisplayNames) and passes (bSuccess, SanitizedMessages) to the callback. */
@@ -160,7 +160,7 @@ protected:
 
 	TArray<FString> DisplayNames;
 	TFunction<void(bool, const TArray<FString>&)> StateSaver;
-	TSharedRef<FResult, ESPMode::ThreadSafe> Result = MakeShared<FResult, ESPMode::ThreadSafe>();
+	TSharedRef<FResult> Result = MakeShared<FResult>();
 };
 
 /** Calls QueryBlockedUser(LocalUserNum, FromUserId, FromPlatform) and passes the query result to the callback. */
@@ -196,5 +196,5 @@ protected:
 	FString FromUserId;
 	FString FromPlatform;
 	TFunction<void(const FBlockedQueryResult&)> StateSaver;
-	TSharedRef<FResult, ESPMode::ThreadSafe> Result = MakeShared<FResult, ESPMode::ThreadSafe>();
+	TSharedRef<FResult> Result = MakeShared<FResult>();
 };

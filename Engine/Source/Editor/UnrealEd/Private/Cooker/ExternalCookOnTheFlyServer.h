@@ -27,7 +27,7 @@ class FExternalCookOnTheFlyServer
 public:
 	FExternalCookOnTheFlyServer();
 	~FExternalCookOnTheFlyServer();
-	void HandleRegisterServiceMessage(const FZenCookOnTheFlyRegisterServiceMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleRegisterServiceMessage(const FZenCookOnTheFlyRegisterServiceMessage& Message, const TSharedRef<IMessageContext>& Context);
 
 private:
 	virtual void Tick(float DeltaSeconds) override;
@@ -38,7 +38,7 @@ private:
 
 	UE::Cook::ICookOnTheFlyModule& CookOnTheFlyModule;
 	IAssetRegistry& AssetRegistry;
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 	const FString ServiceId;
 	TUniquePtr<UE::Cook::ICookOnTheFlyServerConnection> CookOnTheFlyServerConnection;
 	FCriticalSection AllPackagesToRecookCritical;

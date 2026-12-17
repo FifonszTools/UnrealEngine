@@ -23,7 +23,7 @@ public:
 	 *
 	 * @return The selected device service.
 	 */
-	TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> GetSelectedDeviceService() const
+	TSharedPtr<ITargetDeviceService> GetSelectedDeviceService() const
 	{
 		return SelectedDeviceService;
 	}
@@ -33,7 +33,7 @@ public:
 	 *
 	 * @param DeviceService The device service to select.
 	 */
-	void SelectDeviceService(const TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>& DeviceService)
+	void SelectDeviceService(const TSharedPtr<ITargetDeviceService>& DeviceService)
 	{
 		if (SelectedDeviceService != DeviceService)
 		{
@@ -58,7 +58,7 @@ public:
 private:
 
 	/** The currently selected target device service. */
-	TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> SelectedDeviceService;
+	TSharedPtr<ITargetDeviceService> SelectedDeviceService;
 
 	/** An event delegate that is invoked when the selected message has changed. */
 	FOnSelectedDeviceServiceChanged SelectedDeviceServiceChangedEvent;

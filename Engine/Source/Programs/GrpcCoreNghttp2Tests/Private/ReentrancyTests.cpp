@@ -147,7 +147,7 @@ namespace
 	// continuation, which runs on the transport thread inside the nghttp2 callback that closed the stream. Chain
 	// state is touched only on the transport thread (the first StartNext runs in a transport-thread command); the
 	// test thread reads only the atomics.
-	struct FTransportChain : TSharedFromThis<FTransportChain, ESPMode::ThreadSafe>
+	struct FTransportChain : TSharedFromThis<FTransportChain>
 	{
 		TSharedPtr<FGrpcChannel> Channel;
 		TSharedPtr<IGrpcExecutionContext> TransportContext;
@@ -172,7 +172,7 @@ namespace
 			}
 			const FString Expected = FString::Printf(TEXT("t%d-%d"), Id, Started);
 			++Started;
-			TSharedRef<FTransportChain, ESPMode::ThreadSafe> Self = AsShared();
+			TSharedRef<FTransportChain> Self = AsShared();
 			MakeUnaryCall<FEchoRequest, FEchoResponse>(Channel.ToSharedRef(), EchoPath, MakeRequest(Expected), MakeTransportCompletionOptions())
 				.Next([Self, Expected](const FGrpcResult<FEchoResponse>& Result)
 				{
@@ -192,10 +192,10 @@ namespace
 		TSharedRef<IGrpcExecutionContext> Context = Harness.GetTransport()->GetCompletionContext(EGrpcCompletionThread::TransportThread);
 		REQUIRE_FALSE(Context->IsCurrent());
 
-		TArray<TSharedRef<FTransportChain, ESPMode::ThreadSafe>> Chains;
+		TArray<TSharedRef<FTransportChain>> Chains;
 		for (int32 i = 0; i < NumChains; ++i)
 		{
-			TSharedRef<FTransportChain, ESPMode::ThreadSafe> Chain = MakeShared<FTransportChain, ESPMode::ThreadSafe>();
+			TSharedRef<FTransportChain> Chain = MakeShared<FTransportChain>();
 			Chain->Channel = Harness.GetChannel();
 			Chain->TransportContext = Context;
 			Chain->Id = i;
@@ -206,26 +206,26 @@ namespace
 		// transport thread so no new call starts and the cycle ends.
 		TFailureGuard StopChains([Chains, Context]()
 		{
-			for (const TSharedRef<FTransportChain, ESPMode::ThreadSafe>& Chain : Chains)
+			for (const TSharedRef<FTransportChain>& Chain : Chains)
 			{
 				Context->Post([Chain]() { Chain->Total = 0; Chain->Channel.Reset(); });
 			}
 		});
-		for (const TSharedRef<FTransportChain, ESPMode::ThreadSafe>& Chain : Chains)
+		for (const TSharedRef<FTransportChain>& Chain : Chains)
 		{
 			Context->Post([Chain]() { Chain->StartNext(); });
 		}
 
 		REQUIRE(PumpUntil([&]()
 		{
-			for (const TSharedRef<FTransportChain, ESPMode::ThreadSafe>& Chain : Chains) { if (!Chain->bDone.load()) { return false; } }
+			for (const TSharedRef<FTransportChain>& Chain : Chains) { if (!Chain->bDone.load()) { return false; } }
 			return true;
 		}, 20000));
 
 		int32 Succeeded = 0;
 		int32 Failed = 0;
 		int32 OffTransportThread = 0;
-		for (const TSharedRef<FTransportChain, ESPMode::ThreadSafe>& Chain : Chains)
+		for (const TSharedRef<FTransportChain>& Chain : Chains)
 		{
 			Succeeded += Chain->Succeeded.load();
 			Failed += Chain->Failed.load();
@@ -623,14 +623,14 @@ TEST_CASE("Nghttp2::Transport-thread completion: releasing the channel and trans
 		// Never responds: those streams stay in flight until the shutdown closes them.
 		Harness.SetHandler(HangPath, [](const FString&, const FGrpcMetadata&, const TArray<TArray<uint8>>&, FServerResponder&) {});
 
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		TSharedRef<IGrpcExecutionContext> Context = Harness.GetTransport()->GetCompletionContext(EGrpcCompletionThread::TransportThread);
 
-		TArray<TSharedRef<FHungCall, ESPMode::ThreadSafe>> Hung;
+		TArray<TSharedRef<FHungCall>> Hung;
 		for (int32 i = 0; i < NumHung; ++i)
 		{
-			Hung.Add(MakeShared<FHungCall, ESPMode::ThreadSafe>());
+			Hung.Add(MakeShared<FHungCall>());
 		}
 		{
 			FGrpcMetadata Headers;
@@ -639,7 +639,7 @@ TEST_CASE("Nghttp2::Transport-thread completion: releasing the channel and trans
 			TSharedRef<IGrpcTransport> Transport = Harness.GetTransport();
 			Thread->Post([Transport, Hung, Headers, Framed, Context]()
 			{
-				for (const TSharedRef<FHungCall, ESPMode::ThreadSafe>& Call : Hung)
+				for (const TSharedRef<FHungCall>& Call : Hung)
 				{
 					TSharedRef<IGrpcClientStream> Stream = Transport->StartStream(TestAuthority, TEXT("https"), HangPath, Headers, EGrpcCompletionThread::TransportThread);
 					Stream->OnClosed().BindLambda([Call, Context](EGrpcStatus Status, const FGrpcMetadata& /*Trailers*/)
@@ -657,13 +657,13 @@ TEST_CASE("Nghttp2::Transport-thread completion: releasing the channel and trans
 		// Failure path: break the Call <-> proxy delegate cycle on the transport thread.
 		TFailureGuard ReleaseStreams([Hung, Context]()
 		{
-			Context->Post([Hung]() { for (const TSharedRef<FHungCall, ESPMode::ThreadSafe>& Call : Hung) { Call->Stream.Reset(); } });
+			Context->Post([Hung]() { for (const TSharedRef<FHungCall>& Call : Hung) { Call->Stream.Reset(); } });
 		});
 		REQUIRE(PumpUntil([&]() { return Harness.Server->GetSeenStreamIds().Num() >= NumHung; }));
 
 		// Hand the last references over, then start the trigger call on the transport thread (inline: its
 		// completion context is current there), so the test thread holds nothing when it completes.
-		TSharedRef<FReleaseState, ESPMode::ThreadSafe> Release = MakeShared<FReleaseState, ESPMode::ThreadSafe>();
+		TSharedRef<FReleaseState> Release = MakeShared<FReleaseState>();
 		Release->Channel = Harness.Channel;
 		Release->Transport = Harness.Transport;
 		Release->WeakTransport = Harness.Transport;
@@ -693,7 +693,7 @@ TEST_CASE("Nghttp2::Transport-thread completion: releasing the channel and trans
 		REQUIRE(PumpUntil([&]()
 		{
 			if (Release->TriggerCompletions.load() < 1) { return false; }
-			for (const TSharedRef<FHungCall, ESPMode::ThreadSafe>& Call : Hung) { if (Call->Closes.load() < 1) { return false; } }
+			for (const TSharedRef<FHungCall>& Call : Hung) { if (Call->Closes.load() < 1) { return false; } }
 			return true;
 		}, 2000));
 		// Once the thread is gone nothing else can be delivered, so a wrong second close would show up now.
@@ -707,7 +707,7 @@ TEST_CASE("Nghttp2::Transport-thread completion: releasing the channel and trans
 		CHECK(Release->bTransportDestroyedInline.load()); // the destructor ran inside the completion
 		int32 WrongCloseCount = 0;
 		int32 NotCancelled = 0;
-		for (const TSharedRef<FHungCall, ESPMode::ThreadSafe>& Call : Hung)
+		for (const TSharedRef<FHungCall>& Call : Hung)
 		{
 			WrongCloseCount += (Call->Closes.load() != 1) ? 1 : 0;
 			NotCancelled += (Call->Status.load() != (int32)EGrpcStatus::Cancelled) ? 1 : 0;
@@ -747,7 +747,7 @@ TEST_CASE("Nghttp2::Transport-thread completion: cancel another call and start a
 	for (int32 Round = 0; Round < Rounds; ++Round)
 	{
 		const int32 SeenBefore = Harness.Server->GetSeenStreamIds().Num();
-		TSharedRef<FRound, ESPMode::ThreadSafe> State = MakeShared<FRound, ESPMode::ThreadSafe>();
+		TSharedRef<FRound> State = MakeShared<FRound>();
 		State->Hung = MakeServerStreamCall<FEchoRequest, FEchoResponse>(Channel, HangPath, MakeRequest(TEXT("hang")), MakeTransportCompletionOptions());
 		REQUIRE(State->Hung.IsValid());
 		TFuture<FGrpcError> HungComplete = State->Hung->OnComplete();

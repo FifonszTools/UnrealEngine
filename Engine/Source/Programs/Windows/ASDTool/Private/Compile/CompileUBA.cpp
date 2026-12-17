@@ -392,7 +392,7 @@ UE::Tasks::TTask<FCompileDispatchResult> CompileUBA(IDistributedBuildController&
 	// Dispatch only: batch preparation, request serialization and enqueue. The compile itself runs
 	// remotely and is accounted for under CompileUBA_Collect, which waits on the batch results.
 	TRACE_CPUPROFILER_EVENT_SCOPE(CompileUBA_Submit);
-	TSharedRef<FUbaDispatchState, ESPMode::ThreadSafe> State = MakeShared<FUbaDispatchState, ESPMode::ThreadSafe>();
+	TSharedRef<FUbaDispatchState> State = MakeShared<FUbaDispatchState>();
 	State->Controller = &Controller;
 	State->RequestId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	State->ReportPath = MakeCompileReportPath(Job.OutputPath, Options.PassName);

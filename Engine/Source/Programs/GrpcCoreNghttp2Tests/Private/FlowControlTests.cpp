@@ -100,8 +100,8 @@ TEST_CASE("GrpcCoreNghttp2::Flow control: a 256 KiB request under a 16 KiB serve
 		ConstrainFlowControl(Harness);
 
 		// The handler runs on the pumping thread: publish what it saw atomically.
-		const TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> SeenRequestChars = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(-1);
-		const TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> bSeenRequestIntact = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(false);
+		const TSharedRef<std::atomic<int32>> SeenRequestChars = MakeShared<std::atomic<int32>>(-1);
+		const TSharedRef<std::atomic<bool>> bSeenRequestIntact = MakeShared<std::atomic<bool>>(false);
 		Harness.SetHandler(TEXT("/grpc.test.v1.EchoService/Echo"),
 			[SeenRequestChars, bSeenRequestIntact](const FString& /*Path*/, const FGrpcMetadata& /*Headers*/,
 				const TArray<TArray<uint8>>& RequestMessages, FServerResponder& Responder)
@@ -150,7 +150,7 @@ TEST_CASE("GrpcCoreNghttp2::Flow control: interleaved bidi ping-pong under a sma
 		ConstrainFlowControl(Harness);
 
 		// Reply-per-message: each request is answered as soon as it is complete; the half-close finishes with OK.
-		const TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> MessagesSeen = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+		const TSharedRef<std::atomic<int32>> MessagesSeen = MakeShared<std::atomic<int32>>(0);
 		Harness.SetMessageHandler(TEXT("/grpc.test.v1.EchoService/Pipe"),
 			[MessagesSeen](const TArray<uint8>& RequestMessage, int32 MessageIndex, FServerResponder& Responder)
 			{

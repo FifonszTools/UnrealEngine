@@ -25,17 +25,17 @@ enum class ETargetDeviceTypes;
 /**
  * Type definition for shared pointers to instances of FAndroidTargetDevice.
  */
-typedef TSharedPtr<class FAndroidTargetDevice, ESPMode::ThreadSafe> FAndroidTargetDevicePtr;
+typedef TSharedPtr<class FAndroidTargetDevice> FAndroidTargetDevicePtr;
 
 /**
  * Type definition for shared references to instances of FAndroidTargetDevice.
  */
-typedef TSharedRef<class FAndroidTargetDevice, ESPMode::ThreadSafe> FAndroidTargetDeviceRef;
+typedef TSharedRef<class FAndroidTargetDevice> FAndroidTargetDeviceRef;
 
 /**
  * Type definition for shared references to instances of FAndroidTargetDevice.
  */
-typedef TSharedPtr<class FAndroidTargetDeviceOutput, ESPMode::ThreadSafe> FAndroidTargetDeviceOutputPtr;
+typedef TSharedPtr<class FAndroidTargetDeviceOutput> FAndroidTargetDeviceOutputPtr;
 
 /**
  * Implements a Android target device.

@@ -167,7 +167,7 @@ void DiffFiles(const TArray<FSourceControlStateRef>& InFileStates, EDiffFilesMod
 		SlowTask.MakeDialogDelayed(0.5f);
 		SlowTask.EnterProgressFrame();
 
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetUpdateHistory(true);
 		ISourceControlModule::Get().GetProvider().Execute(UpdateStatusOperation, TextFilesToUpdate);
 	}
@@ -991,7 +991,7 @@ void SSourceControlChangelistsWidget::RequestChangelistsRefresh()
 		bAnyProviderAvailable = true;
 		StartRefreshStatus();
 
-		TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdatePendingChangelistsOperation = MakeRefreshAllChangelistsOperation();
+		TSharedRef<FUpdatePendingChangelistsStatus> UpdatePendingChangelistsOperation = MakeRefreshAllChangelistsOperation();
 
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 		SourceControlProvider.Execute(UpdatePendingChangelistsOperation, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateSP(this, &SSourceControlChangelistsWidget::OnChangelistsStatusUpdated));

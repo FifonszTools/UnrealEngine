@@ -41,7 +41,7 @@ namespace LoreSafetyPolicyTestHelpers
 
 	FSCFileRef MakeFile(const FString& InPath, ESCFileState InState = ESCFileState::Edit, const FString& InMovedFrom = FString())
 	{
-		return MakeShared<FSCFile, ESPMode::ThreadSafe>(InPath, InPath, InState, FString(), InMovedFrom);
+		return MakeShared<FSCFile>(InPath, InPath, InState, FString(), InMovedFrom);
 	}
 
 	FLoreCommittedEntry MakeEntry(const FString& InPath, ESCFileState InState = ESCFileState::Edit, bool bInIsFile = true, const FString& InMovedFrom = FString())

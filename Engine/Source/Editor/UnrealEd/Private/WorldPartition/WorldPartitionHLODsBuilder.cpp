@@ -2119,7 +2119,7 @@ EHLODRebuildPolicyDecision UWorldPartitionHLODsBuilder::EvaluateHLODBuildConditi
 	UE_LOGF(LogWorldPartitionHLODsBuilder, VeryVerbose, "Local File Path: %ls", *LocalFilePathCurrent);
 
 	// Depot File Path (Current Branch)
-	const TSharedRef<FWhere, ESPMode::ThreadSafe> WhereOperation = ISourceControlOperation::Create<FWhere>();
+	const TSharedRef<FWhere> WhereOperation = ISourceControlOperation::Create<FWhere>();
 	ECommandResult::Type WhereResult = ISourceControlModule::Get().GetProvider().Execute(WhereOperation, LocalFilePathCurrent, EConcurrency::Synchronous);
 	if (WhereResult != ECommandResult::Succeeded || WhereOperation->GetFiles().IsEmpty())
 	{
@@ -2147,7 +2147,7 @@ EHLODRebuildPolicyDecision UWorldPartitionHLODsBuilder::EvaluateHLODBuildConditi
 	const FString LocalFilePathParent = FPaths::ConvertRelativePathToFull(TempFolder / FileName);
 	{
 		FScopedDurationTimer TimerSync(EvaluationStats.TimeSyncParent);
-		TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>(TempFolder);
+		TSharedRef<FDownloadFile> DownloadCommand = ISourceControlOperation::Create<FDownloadFile>(TempFolder);
 		DownloadCommand->SetEnableErrorLogging(false);
 		DownloadCommand->SetEnableInfoLogging(false);
 		if (ISourceControlModule::Get().GetProvider().Execute(DownloadCommand, DepotFilePathParent, EConcurrency::Synchronous) != ECommandResult::Succeeded)

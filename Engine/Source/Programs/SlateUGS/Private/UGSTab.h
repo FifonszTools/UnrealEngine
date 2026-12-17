@@ -84,7 +84,7 @@ public:
 
 private:
 	void OnWorkspaceSyncComplete(
-		TSharedRef<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe> WorkspaceContext,
+		TSharedRef<UGSCore::FWorkspaceUpdateContext> WorkspaceContext,
 		UGSCore::EWorkspaceUpdateResult SyncResult,
 		const FString& StatusMessage);
 

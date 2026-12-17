@@ -320,9 +320,9 @@ TEST_CASE("GrpcCoreNghttp2::Cancel while the connection is connecting completes 
 	FTransportThreadStopCheck StopCheck;
 	TSharedRef<FNghttp2Transport> Transport = FNghttp2Transport::Create(Policy);
 	FTransportThreadLockstep Lockstep(*Transport);
-	Transport->SetByteTransportFactory([](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport, ESPMode::ThreadSafe>
+	Transport->SetByteTransportFactory([](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport>
 	{
-		return MakeShared<FStuckConnectingByteTransport, ESPMode::ThreadSafe>();
+		return MakeShared<FStuckConnectingByteTransport>();
 	});
 	TSharedRef<FGrpcChannel> Channel = FGrpcChannel::CreateWithTransport(TEXT("nghttp2.test"), Transport);
 
@@ -451,13 +451,13 @@ TEST_CASE("GrpcCoreNghttp2::A flooding connection yields its pump so another con
 			Responder.PushRepeated(Frame(MakeResponse(PayloadChars)), Count);
 			Responder.Finish((int32)EGrpcStatus::Ok);
 		});
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> FloodServer = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> FloodServer = Harness.GetServer();
 
 	std::atomic<int64> FloodSentAtOtherDispatch{-1};
 	{
 		// The other connection: its own transport (same transport thread in TransportThread mode) and server.
-		TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> OtherPipe = MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>();
-		TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> OtherServer = FTestGrpcServer::Create(OtherPipe);
+		TSharedRef<FInMemoryBytePipe> OtherPipe = MakeShared<FInMemoryBytePipe>();
+		TSharedRef<FTestGrpcServer> OtherServer = FTestGrpcServer::Create(OtherPipe);
 		OtherServer->SetHandler(EchoPath,
 			[FloodServer, &FloodSentAtOtherDispatch](const FString& /*Path*/, const FGrpcMetadata& /*Headers*/,
 				const TArray<TArray<uint8>>& /*RequestMessages*/, FServerResponder& Responder)
@@ -469,9 +469,9 @@ TEST_CASE("GrpcCoreNghttp2::A flooding connection yields its pump so another con
 				Responder.Finish((int32)EGrpcStatus::Ok);
 			});
 		TSharedRef<FNghttp2Transport> OtherTransport = FNghttp2Transport::Create(FGrpcConnectionPolicy());
-		OtherTransport->SetByteTransportFactory([OtherPipe, OtherServer](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport, ESPMode::ThreadSafe>
+		OtherTransport->SetByteTransportFactory([OtherPipe, OtherServer](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport>
 		{
-			return MakeShared<FInMemoryByteTransport, ESPMode::ThreadSafe>(OtherPipe, OtherServer);
+			return MakeShared<FInMemoryByteTransport>(OtherPipe, OtherServer);
 		});
 		TSharedRef<FGrpcChannel> OtherChannel = FGrpcChannel::CreateWithTransport(TEXT("nghttp2.other"), OtherTransport);
 

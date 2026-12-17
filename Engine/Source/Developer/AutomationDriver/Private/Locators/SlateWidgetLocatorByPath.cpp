@@ -320,13 +320,13 @@ private:
 	friend FSlateWidgetLocatorByPathFactory;
 };
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FSlateWidgetLocatorByPathFactory::Create(
+TSharedRef<IElementLocator> FSlateWidgetLocatorByPathFactory::Create(
 	const FString& Path)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(nullptr, Path);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FSlateWidgetLocatorByPathFactory::Create(
+TSharedRef<IElementLocator> FSlateWidgetLocatorByPathFactory::Create(
 	const FDriverElementPtr& Root,
 	const FString& Path)
 {

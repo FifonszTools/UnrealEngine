@@ -53,7 +53,7 @@ namespace TextureShareInterfaceHelpers
 		return TextureShareCoreAPISingleton;
 	}
 
-	static TMap<FString, TSharedPtr<FTextureShareSDKObject, ESPMode::ThreadSafe>> SDKObjects;
+	static TMap<FString, TSharedPtr<FTextureShareSDKObject>> SDKObjects;
 };
 using namespace TextureShareInterfaceHelpers;
 
@@ -85,13 +85,13 @@ ITextureShareSDKObject* ITextureShareSDK::GetOrCreateObject(const wchar_t* InSha
 {
 	const FString ShareNameLwr = FString(InShareName).ToLower();
 
-	TSharedPtr<FTextureShareSDKObject, ESPMode::ThreadSafe> const* ExistRef = SDKObjects.Find(ShareNameLwr);
+	TSharedPtr<FTextureShareSDKObject> const* ExistRef = SDKObjects.Find(ShareNameLwr);
 	if (ExistRef)
 	{
 		return ExistRef->Get();
 	}
 
-	TSharedPtr<ITextureShareCoreObject, ESPMode::ThreadSafe> ShareObject = TextureShareCoreAPI().GetOrCreateCoreObject(InShareName);
+	TSharedPtr<ITextureShareCoreObject> ShareObject = TextureShareCoreAPI().GetOrCreateCoreObject(InShareName);
 	if (ShareObject.IsValid())
 	{
 		TSharedPtr<FTextureShareSDKObject> NewObjectInterface = MakeShared<FTextureShareSDKObject>(ShareObject);

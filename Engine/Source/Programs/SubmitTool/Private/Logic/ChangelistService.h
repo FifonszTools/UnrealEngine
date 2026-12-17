@@ -11,7 +11,7 @@
 #include "Tasks/Task.h"
 
 class FSubmitToolServiceProvider;
-using FSourceControlOperationRef = TSharedRef<class ISourceControlOperation, ESPMode::ThreadSafe>;
+using FSourceControlOperationRef = TSharedRef<class ISourceControlOperation>;
 
 
 DECLARE_DELEGATE(FOnP4OperationCompleteDelegate)

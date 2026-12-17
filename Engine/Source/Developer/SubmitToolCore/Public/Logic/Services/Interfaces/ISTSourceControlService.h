@@ -135,7 +135,7 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnUsersAndGroupsGet, TArray<TSharedPtr<FUs
 
 using FOnSCCCommandComplete = TDelegate<void(const FSCCommand&)>;
 
-class ISTSourceControlService : public ISubmitToolService, public TSharedFromThis<ISTSourceControlService, ESPMode::ThreadSafe>
+class ISTSourceControlService : public ISubmitToolService, public TSharedFromThis<ISTSourceControlService>
 {
 public:
 	virtual void InitializeParameters(const FSubmitToolParameters& InParameters) = 0;
@@ -177,7 +177,7 @@ public:
 	virtual bool CanCancel() const = 0;
 	virtual bool IsBusy() const = 0;
 
-	TSharedPtr<ISTSourceControlService, ESPMode::ThreadSafe> KeepAliveWhileRunning()
+	TSharedPtr<ISTSourceControlService> KeepAliveWhileRunning()
 	{
 		return DoesSharedInstanceExist() ? AsShared().ToSharedPtr() : nullptr;
 	}

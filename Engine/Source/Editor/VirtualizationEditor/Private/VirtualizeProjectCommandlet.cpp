@@ -59,7 +59,7 @@ int32 UVirtualizeProjectCommandlet::Main(const FString& Params)
 
 			const FText CheckInDescription = DescriptionBuilder.ToText();
 
-			TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+			TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 			CheckInOperation->SetDescription(CheckInDescription);
 
 			ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();

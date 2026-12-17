@@ -253,16 +253,16 @@ struct FTargetDeviceProcessInfo
 
 
 /** Type definition for shared pointers to instances of ITargetDevice. */
-typedef TSharedPtr<class ITargetDevice, ESPMode::ThreadSafe> ITargetDevicePtr;
+typedef TSharedPtr<class ITargetDevice> ITargetDevicePtr;
 
 /** Type definition for shared references to instances of ITargetDevice. */
-typedef TSharedRef<class ITargetDevice, ESPMode::ThreadSafe> ITargetDeviceRef;
+typedef TSharedRef<class ITargetDevice> ITargetDeviceRef;
 
 /** Type definition for weak pointers to instances of ITargetDevice. */
-typedef TWeakPtr<class ITargetDevice, ESPMode::ThreadSafe> ITargetDeviceWeakPtr;
+typedef TWeakPtr<class ITargetDevice> ITargetDeviceWeakPtr;
 
 /** Type definition for shared pointers to instances of ITargetDeviceOutput. */
-typedef TSharedPtr<class ITargetDeviceOutput, ESPMode::ThreadSafe> ITargetDeviceOutputPtr;
+typedef TSharedPtr<class ITargetDeviceOutput> ITargetDeviceOutputPtr;
 
 /**
  * Interface for target devices.

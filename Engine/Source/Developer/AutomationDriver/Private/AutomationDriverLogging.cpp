@@ -18,7 +18,7 @@ void FAutomationDriverLogging::TooManyElementsFound(const TArray<TSharedRef<IApp
 	}
 }
 
-void FAutomationDriverLogging::CannotFindElement(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+void FAutomationDriverLogging::CannotFindElement(const TSharedPtr<IElementLocator>& ElementLocator)
 {
 	UE_LOGF(LogAutomationDriver, Error, "Failed to locate element");
 
@@ -28,7 +28,7 @@ void FAutomationDriverLogging::CannotFindElement(const TSharedPtr<IElementLocato
 	}
 }
 
-void FAutomationDriverLogging::ElementNotVisible(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+void FAutomationDriverLogging::ElementNotVisible(const TSharedPtr<IElementLocator>& ElementLocator)
 {
 	UE_LOGF(LogAutomationDriver, Error, "Failed to locate visible element");
 
@@ -42,7 +42,7 @@ void FAutomationDriverLogging::ElementNotVisible(const TSharedPtr<IElementLocato
 	}
 }
 
-void FAutomationDriverLogging::ElementNotInteractable(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+void FAutomationDriverLogging::ElementNotInteractable(const TSharedPtr<IElementLocator>& ElementLocator)
 {
 	UE_LOGF(LogAutomationDriver, Error, "Failed to locate interactable element");
 
@@ -56,7 +56,7 @@ void FAutomationDriverLogging::ElementNotInteractable(const TSharedPtr<IElementL
 	}
 }
 
-void FAutomationDriverLogging::ElementHasNoWindow(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+void FAutomationDriverLogging::ElementHasNoWindow(const TSharedPtr<IElementLocator>& ElementLocator)
 {
 	UE_LOGF(LogAutomationDriver, Error, "Failed to locate window hosting element");
 
@@ -70,7 +70,7 @@ void FAutomationDriverLogging::ElementHasNoWindow(const TSharedPtr<IElementLocat
 	}
 }
 
-void FAutomationDriverLogging::CannotClickUnhoveredElement(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+void FAutomationDriverLogging::CannotClickUnhoveredElement(const TSharedPtr<IElementLocator>& ElementLocator)
 {
 	UE_LOGF(LogAutomationDriver, Error, "Failed to click element");
 

@@ -1158,7 +1158,7 @@ void FTranslationEditor::ImportLatestFromLocalizationService_Execute()
 {
 	check(AssociatedLocalizationTarget.IsValid());
 	ILocalizationServiceProvider& Provider = ILocalizationServiceModule::Get().GetProvider();
-	TSharedRef<FDownloadLocalizationTargetFile, ESPMode::ThreadSafe> DownloadTargetFileOp = ILocalizationServiceOperation::Create<FDownloadLocalizationTargetFile>();
+	TSharedRef<FDownloadLocalizationTargetFile> DownloadTargetFileOp = ILocalizationServiceOperation::Create<FDownloadLocalizationTargetFile>();
 	DownloadTargetFileOp->SetInTargetGuid(AssociatedLocalizationTarget->Settings.Guid);
 	DownloadTargetFileOp->SetInLocale(FPaths::GetBaseFilename(FPaths::GetPath(ArchiveFilePath)));
 	FString Path = FPaths::ProjectSavedDir() / "Temp" / "LastImportFromLocService.po";
@@ -1173,7 +1173,7 @@ void FTranslationEditor::ImportLatestFromLocalizationService_Execute()
 void FTranslationEditor::DownloadLatestFromLocalizationServiceComplete(const FLocalizationServiceOperationRef& Operation, ELocalizationServiceOperationCommandResult::Type Result)
 {
 	check(AssociatedLocalizationTarget.IsValid());
-	TSharedPtr<FDownloadLocalizationTargetFile, ESPMode::ThreadSafe> DownloadLocalizationTargetOp = StaticCastSharedRef<FDownloadLocalizationTargetFile>(Operation);
+	TSharedPtr<FDownloadLocalizationTargetFile> DownloadLocalizationTargetOp = StaticCastSharedRef<FDownloadLocalizationTargetFile>(Operation);
 	bool bError = !(Result == ELocalizationServiceOperationCommandResult::Succeeded);
 	FText ErrorText = FText::GetEmpty();
 	if (DownloadLocalizationTargetOp.IsValid())

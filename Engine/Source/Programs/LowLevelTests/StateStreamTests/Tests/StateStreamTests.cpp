@@ -573,7 +573,7 @@ TEST_CASE("StateStream::EntitySetup", "[StateStream]")
 {
 	UE::StateStream::TEntityStateStream<UE::StateStream::FStateStreamBaseEntity>* StateStreamPtr = new UE::StateStream::TEntityStateStream<UE::StateStream::FStateStreamBaseEntity>();
 	UE::StateStream::TEntityStateStream<UE::StateStream::FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<UE::StateStream::FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<UE::StateStream::FStateStreamManager>();
+	TSharedPtr<UE::StateStream::FStateStreamManager> ManagerPtr = MakeShared<UE::StateStream::FStateStreamManager>();
 	UE::StateStream::FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -916,7 +916,7 @@ TEST_CASE("StateStream::FilteredEntities", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1060,7 +1060,7 @@ TEST_CASE("StateStream::ConsumerPublication", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
 	// Producers and consumers share the manager and outlive no part of it, so it is held shared.
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -1117,7 +1117,7 @@ TEST_CASE("StateStream::SnappedComponentShowsTickValue", "[StateStream]")
 	static_assert(CSnapsValues<FSnappedArrayValue> && CSnapsValues<TArray<int32>> && CSnapsValues<uint32>);
 	static_assert(!CSnapsValues<FCompA> && !CSnapsValues<float> && !CSnapsValues<TArray<float>> && !CSnapsValues<FTransform>);
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1179,7 +1179,7 @@ TEST_CASE("StateStream::SnappedComponentDirtyOnce", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1252,7 +1252,7 @@ TEST_CASE("StateStream::FrameOnTickShowsTick", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1301,7 +1301,7 @@ TEST_CASE("StateStream::KeptValuesRecycled", "[StateStream]")
 {
 	using namespace UE::StateStream;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1362,7 +1362,7 @@ TEST_CASE("StateStream::ConsumerLaneHandover", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -1415,7 +1415,7 @@ TEST_CASE("StateStream::ConsumerLaneReservation", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -1466,7 +1466,7 @@ TEST_CASE("StateStream::ReservationOverlapsHolder", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -1521,7 +1521,7 @@ TEST_CASE("StateStream::LeftConsumerTypeLetsLaneClose", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1625,7 +1625,7 @@ TEST_CASE("StateStream::UnconsumedStreamRetiresTicks", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1680,7 +1680,7 @@ TEST_CASE("StateStream::StalledConsumerKeepsTicks", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1742,7 +1742,7 @@ TEST_CASE("StateStream::QuietSealDropsGoneConsumer", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1812,7 +1812,7 @@ TEST_CASE("StateStream::LateConsumerTypeJoins", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1895,7 +1895,7 @@ TEST_CASE("StateStream::LogPageCloses", "[StateStream]")
 		GLog->RemoveOutputDevice(&CapturedLines);
 	};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -1943,7 +1943,7 @@ TEST_CASE("StateStream::QuietPagesKeepBlocks", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -2079,7 +2079,7 @@ TEST_CASE("StateStream::StatTimings", "[StateStream]")
 	Timings.DrawDebugTimings(FirstDraw);
 	Timings.MarkActive();
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	ManagerPtr->RegisterStateStream<FTimingsTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTimingsTestProducerType());
@@ -2157,7 +2157,7 @@ TEST_CASE("StateStream::DebugSnapshotFromProducerThread", "[StateStream]")
 		TArray<TArray<FString>> Rows;
 	};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -2255,7 +2255,7 @@ TEST_CASE("StateStream::MultipleConsumerTypes", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	const uint32 SecondTypeId = GetConsumerTypeId<FTestSecondConsumerType>();
@@ -2335,7 +2335,7 @@ TEST_CASE("StateStream::ReleasedConsumerTypeKeepsItsProxy", "[StateStream]")
 	using namespace UE::StateStream;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	const uint32 SecondTypeId = GetConsumerTypeId<FTestSecondConsumerType>();
@@ -2405,7 +2405,7 @@ TEST_CASE("StateStream::LaneThreadValidatorWrite", "[StateStream]")
 	// may write only once it tags itself EParallelGameThread, as the engine's parallel GT paths do.
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -2487,7 +2487,7 @@ TEST_CASE("StateStream::ParallelWritersTickUpdates", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2590,7 +2590,7 @@ TEST_CASE("StateStream::SuccessivePassesWriteOneEntity", "[StateStream]")
 	// one in a page holding values and new ones in a page holding none.
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2699,7 +2699,7 @@ TEST_CASE("StateStream::UnvalidatedLaneProducerThread", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FUnvalidatedTestProducerType>(StateStreamPtr);
@@ -2748,7 +2748,7 @@ TEST_CASE("StateStream::WriteScopeFromUntaggedThread", "[StateStream]")
 	// nested scope, and releases in a later tick
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2799,7 +2799,7 @@ TEST_CASE("StateStream::SealWaitsForWriteScope", "[StateStream]")
 	// A seal waits for the open write scope: the writes the scope makes while the seal waits still land in the sealed tick
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2869,7 +2869,7 @@ TEST_CASE("StateStream::StreamWriteScope", "[StateStream]")
 	// allow, which then writes and releases the entity the producer thread created
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2936,7 +2936,7 @@ TEST_CASE("StateStream::SealHeldTickLock", "[StateStream]")
 	// update it enqueues) comes before any write to that tick from another thread
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2988,7 +2988,7 @@ TEST_CASE("StateStream::SealHolderOpensNoScope", "[StateStream]")
 	// A lane without a thread validator: the thread holding the lock a seal returns opens no write scope, which would wait on its own lock
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FOtherTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FOtherTestProducerType());
@@ -3024,7 +3024,7 @@ TEST_CASE("StateStream::ProducerTickLockMoves", "[StateStream]")
 
 	// The tick lock a seal returns moves with its holder and is let go once, by release or destruction
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 
@@ -3058,7 +3058,7 @@ TEST_CASE("StateStream::StreamWriteScopeAfterTeardown", "[StateStream]")
 	// Once the producer is gone and handle access is off (world teardown), a late release off the producer thread finds no stream, opens no
 	// scope and only detaches its handle
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	TOptional<FStateStreamProducer> Producer;
@@ -3132,7 +3132,7 @@ TEST_CASE("StateStream::WriteScopesStress", "[StateStream]")
 	// Untagged workers write in scopes, some nested, while the game thread seals as fast as it can: each scope's two counts show
 	// in the same tick. Meanwhile the workers create and release entities, growing and reusing the pages.
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3288,7 +3288,7 @@ TEST_CASE("StateStream::ValidatedConsumerThread", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -3333,7 +3333,7 @@ TEST_CASE("StateStream::EqualTimeTicks", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -3388,7 +3388,7 @@ TEST_CASE("StateStream::EmptyEntityType", "[StateStream]")
 
 	TEntityStateStream<FStateStreamEmptyEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamEmptyEntity>();
 	TEntityStateStream<FStateStreamEmptyEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -3447,7 +3447,7 @@ TEST_CASE("StateStream::ProducerReadComponent", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -3507,7 +3507,7 @@ TEST_CASE("StateStream::HandleOutlivesManager", "[StateStream]")
 	// Without handles, releasing the manager frees its streams
 	bool bUnusedDestroyed = false;
 	{
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		ManagerPtr->RegisterStateStream<FTestProducerType>(new FTrackedStream(bUnusedDestroyed));
 	}
 	CHECK(bUnusedDestroyed);
@@ -3517,7 +3517,7 @@ TEST_CASE("StateStream::HandleOutlivesManager", "[StateStream]")
 	TStateStreamHandle<FStateStreamBaseEntity> Entity;
 	{
 		FTrackedStream* StateStreamPtr = new FTrackedStream(bDestroyed);
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 		FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 
@@ -3545,7 +3545,7 @@ TEST_CASE("StateStream::HandleAccessDisabledWhileConsumerHoldsManager", "[StateS
 	// World teardown: the producer is gone and its last tick closed, but the scene's consumer still holds the
 	// manager, so the stream is alive. A handle released then must no-op rather than write outside a tick.
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
 	Consumer.AddStateStream(StateStreamPtr);
@@ -3583,7 +3583,7 @@ TEST_CASE("StateStream::TickChainReleased", "[StateStream]")
 	TRefCountPtr<Private::TProducerPublishedTick<FStateStreamBaseEntity>> FirstTick;
 	{
 		TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 		FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 
@@ -3612,7 +3612,7 @@ TEST_CASE("StateStream::ProducerReclaimsRetiredTicks", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3668,7 +3668,7 @@ TEST_CASE("StateStream::RepeatFrameAfterExactLanding", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3722,7 +3722,7 @@ TEST_CASE("StateStream::MidFrameConsumerWindows", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3830,7 +3830,7 @@ TEST_CASE("StateStream::SameTimeTicksInterpolation", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3904,7 +3904,7 @@ TEST_CASE("StateStream::BlendStartsAfterQuietTimes", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -3969,7 +3969,7 @@ TEST_CASE("StateStream::AppliedTickHoldsNothing", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -4097,7 +4097,7 @@ TEST_CASE("StateStream::ConsumerStartsFromJoinTick", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -4142,7 +4142,7 @@ TEST_CASE("StateStream::SameTimeTicksDeletion", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -4198,7 +4198,7 @@ TEST_CASE("StateStream::SameTimeTicksDeletionThreeSeals", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -4254,7 +4254,7 @@ TEST_CASE("StateStream::OneSystemPerPayload", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -4303,7 +4303,7 @@ TEST_CASE("StateStream::DynamicTags", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	ManagerImpl.RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -4404,7 +4404,7 @@ TEST_CASE("StateStream::ConsumerQueries", "[StateStream]")
 		using FStateStreamConsumer::FStateStreamConsumer;
 	};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -4536,7 +4536,7 @@ TEST_CASE("StateStream::NestedAndConcurrentCounts", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 	using FCompB = TStateStreamBaseComponent<float, 6>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -4651,7 +4651,7 @@ TEST_CASE("StateStream::MultipleProducerLanes", "[StateStream]")
 	struct FFastProducerType {};
 	struct FSlowProducerType {};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamManager& ManagerImpl = *ManagerPtr;
 
 	const uint32 FastLane = GetProducerTypeId<FFastProducerType>();
@@ -4761,7 +4761,7 @@ TEST_CASE("StateStream::ConsumerTargetFollowsOldestLane", "[StateStream]")
 	struct FLeadProducerType {};
 	struct FLagProducerType {};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	TEntityStateStream<FStateStreamBaseEntity>* LeadStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamSecondEntity>* LagStreamPtr = new TEntityStateStream<FStateStreamSecondEntity>();
@@ -4852,7 +4852,7 @@ TEST_CASE("StateStream::PartialInterpolation", "[StateStream]")
 	struct FFirstProducerType {};
 	struct FSecondProducerType {};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	TEntityStateStream<FStateStreamBaseEntity>* FirstStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamSecondEntity>* SecondStreamPtr = new TEntityStateStream<FStateStreamSecondEntity>();
@@ -4955,7 +4955,7 @@ TEST_CASE("StateStream::DeclaredStreamCreatedOnSubscribe", "[StateStream]")
 	Private::FStateStreamCreator SecondCreator(SecondId, TestLane,
 		[&SecondCreates]() -> IStateStream* { ++SecondCreates; return new TEntityStateStream<FStateStreamSecondEntity>(); });
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	const uint32 LaneId = TestLane();
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 
@@ -5017,7 +5017,7 @@ TEST_CASE("StateStream::ReservedStreamOpensInTick", "[StateStream]")
 	Private::FStateStreamCreator SecondCreator(SecondId, TestLane,
 		[]() -> IStateStream* { return new TEntityStateStream<FStateStreamSecondEntity>(); });
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
 
@@ -5058,7 +5058,7 @@ TEST_CASE("StateStream::ConsumerTypesReadDifferentStreams", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 	using FCompSecond = TStateStreamBaseComponent<float, 102>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	const uint32 SecondTypeId = GetConsumerTypeId<FTestSecondConsumerType>();
 
 	TEntityStateStream<FStateStreamBaseEntity>* BaseStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
@@ -5111,7 +5111,7 @@ TEST_CASE("StateStream::SameTypeConsumersSplitLane", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 	using FCompSecond = TStateStreamBaseComponent<float, 102>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	TEntityStateStream<FStateStreamBaseEntity>* BaseStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamSecondEntity>* SecondStreamPtr = new TEntityStateStream<FStateStreamSecondEntity>();
@@ -5171,7 +5171,7 @@ TEST_CASE("StateStream::AddStateStreamsAcrossLanes", "[StateStream]")
 	struct FFirstProducerType {};
 	struct FSecondProducerType {};
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	const uint32 BaseId = TEntityStateStream<FStateStreamBaseEntity>::Id;
 	const uint32 SecondId = TEntityStateStream<FStateStreamSecondEntity>::Id;
 
@@ -5227,7 +5227,7 @@ TEST_CASE("StateStream::RemoveStateStreamKeepsLane", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 	using FCompSecond = TStateStreamBaseComponent<float, 102>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	TEntityStateStream<FStateStreamBaseEntity>* BaseStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamSecondEntity>* SecondStreamPtr = new TEntityStateStream<FStateStreamSecondEntity>();
@@ -5293,7 +5293,7 @@ TEST_CASE("StateStream::EventsFireOnceAcrossFrames", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5409,7 +5409,7 @@ TEST_CASE("StateStream::SkippedKeyframesValues", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5468,7 +5468,7 @@ TEST_CASE("StateStream::LerpSetSnapsWhenLerpStartMoves", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5543,7 +5543,7 @@ TEST_CASE("StateStream::SnapComponentDataUntilTick", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5645,7 +5645,7 @@ TEST_CASE("StateStream::BlendTaggedEntities", "[StateStream]")
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5726,7 +5726,7 @@ TEST_CASE("StateStream::SameTimeTicksAcrossFrames", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5793,7 +5793,7 @@ TEST_CASE("StateStream::DeletedEntityValues", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -5853,7 +5853,7 @@ TEST_CASE("StateStream::SharedWholePages", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -5972,7 +5972,7 @@ TEST_CASE("StateStream::StaticWorldHoldsNoTickUpdates", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -6031,7 +6031,7 @@ TEST_CASE("StateStream::WriteAfterDeletionDropped", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -6084,7 +6084,7 @@ TEST_CASE("StateStream::ReservedEntityPublishedLater", "[StateStream]")
 	using namespace UE::StateStream::Private;
 	using FCompA = TStateStreamBaseComponent<float, 3>;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -6176,7 +6176,7 @@ TEST_CASE("StateStream::BatchWrites", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -6254,7 +6254,7 @@ TEST_CASE("StateStream::BatchSpawn", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -6313,7 +6313,7 @@ TEST_CASE("StateStream::EntityIdBatches", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -6492,7 +6492,7 @@ TEST_CASE("StateStream::ProducerConsumersStress", "[StateStream][Stress][.]")
 	constexpr int32 NumTicks = 1500;
 	constexpr int32 MaxTicksAhead = 150;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -6693,7 +6693,7 @@ namespace UE::StateStream
 TEST_CASE("StateStream::ReleasedReferences", "[StateStream]")
 {
 	using namespace UE::StateStream;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -6805,7 +6805,7 @@ TEST_CASE("StateStream::ReleasedReferences", "[StateStream]")
 TEST_CASE("StateStream::DroppedWriteReleasesReference", "[StateStream]")
 {
 	using namespace UE::StateStream;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
@@ -6879,7 +6879,7 @@ TEST_CASE("StateStream::QuietSealPublishesNothing", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -6995,7 +6995,7 @@ TEST_CASE("StateStream::QuietSealFreesReplacedValues", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -7055,7 +7055,7 @@ TEST_CASE("StateStream::SealFreesReplacedValues", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -7129,7 +7129,7 @@ TEST_CASE("StateStream::SlowConsumerKeepsReplacedValues", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer FastConsumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -7198,7 +7198,7 @@ TEST_CASE("StateStream::SealSkipsQuietStream", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -7294,7 +7294,7 @@ TEST_CASE("StateStream::ConsumerSkipsQuietFrames", "[StateStream]")
 
 	TEntityStateStream<FStateStreamBaseEntity>* StateStreamPtr = new TEntityStateStream<FStateStreamBaseEntity>();
 	TEntityStateStream<FStateStreamBaseEntity>& StateStream = *StateStreamPtr;
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FStateStreamConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());

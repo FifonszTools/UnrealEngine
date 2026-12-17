@@ -1801,7 +1801,7 @@ int32 FWidgetBlueprintEditorUtils::UpdateHittestGrid(FHittestGrid& HitTestGrid, 
 
 	// Get the free buffer & add our virtual window
 	bool bUseGammaSpace = false;
-	TSharedPtr<ISlate3DRenderer, ESPMode::ThreadSafe> Renderer = FModuleManager::Get().LoadModuleChecked<ISlateRHIRendererModule>("SlateRHIRenderer")
+	TSharedPtr<ISlate3DRenderer> Renderer = FModuleManager::Get().LoadModuleChecked<ISlateRHIRendererModule>("SlateRHIRenderer")
 		.CreateSlate3DRenderer(bUseGammaSpace);
 
 	int32 MaxLayerId = 0;

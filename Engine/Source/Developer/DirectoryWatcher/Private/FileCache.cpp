@@ -92,12 +92,12 @@ static ECustomVersionSerializationFormat GetCustomVersionFormatForFileCache(uint
 /** Single runnable thread used to parse file cache directories without blocking the main thread */
 struct FAsyncTaskThread : public FRunnable
 {
-	typedef TArray<TWeakPtr<IAsyncFileCacheTask, ESPMode::ThreadSafe>> FTaskArray;
+	typedef TArray<TWeakPtr<IAsyncFileCacheTask>> FTaskArray;
 
 	FAsyncTaskThread() : Thread(nullptr) {}
 
 	/** Add a reader to this thread which will get ticked periodically until complete */
-	void AddTask(TSharedPtr<IAsyncFileCacheTask, ESPMode::ThreadSafe> InTask)
+	void AddTask(TSharedPtr<IAsyncFileCacheTask> InTask)
 	{
 		FScopeLock Lock(&TaskArrayMutex);
 		Tasks.Add(InTask);

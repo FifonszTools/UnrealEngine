@@ -51,7 +51,7 @@ namespace LoreChangelistServicePrivate
 		const FString LocalPath = FPaths::Combine(InRootDir, InRelativePath);
 		const FString MovedFrom = InAction == LORE_FILE_ACTION_MOVE && !InFromPath.IsEmpty() ? FPaths::Combine(InRootDir, InFromPath) : FString();
 		const FString DepotPath = FLoreChangelistService::MakeDepotPath(InParameters.DepotPathPrefix, InRelativePath, LocalPath);
-		return MakeShared<FSCFile, ESPMode::ThreadSafe>(LocalPath, DepotPath, ToFileState(InAction), FString(), MovedFrom);
+		return MakeShared<FSCFile>(LocalPath, DepotPath, ToFileState(InAction), FString(), MovedFrom);
 	}
 
 	void AppendResultErrors(const TCHAR* InOperation, FLoreResult& InResult, TArray<FString>& OutErrors)

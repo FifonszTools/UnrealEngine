@@ -335,7 +335,7 @@ bool FLocalizationSCC::CheckinFiles(const FText& InChangeDescription, FText& Out
 
 	if (CheckedOutFiles.Num() > 0)
 	{
-		TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+		TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 		CheckInOperation->SetDescription(InChangeDescription);
 		if (!SourceControlProvider.Execute(CheckInOperation, CheckedOutFiles.Array()))
 		{

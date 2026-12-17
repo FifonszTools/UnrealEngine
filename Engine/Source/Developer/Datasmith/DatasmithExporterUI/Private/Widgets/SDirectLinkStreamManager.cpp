@@ -195,7 +195,7 @@ public:
 	}
 };
 
-void SDirectLinkStreamManager::Construct(const FArguments& InArgs, const TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe>& InEndpoint)
+void SDirectLinkStreamManager::Construct(const FArguments& InArgs, const TSharedRef<DirectLink::FEndpoint>& InEndpoint)
 {
 	bShowingAdavancedSetting = false;
 	SortedColumn = SDirectLinkStreamManagerUtils::SourceColumnId;

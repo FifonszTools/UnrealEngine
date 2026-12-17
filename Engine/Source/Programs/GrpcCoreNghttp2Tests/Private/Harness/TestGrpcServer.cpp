@@ -54,15 +54,15 @@ void FServerResponder::SendInformational(int32 HttpStatus, const FGrpcMetadata& 
 // Construction
 // ---------------------------------------------------------------------------------------------------
 
-TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> FTestGrpcServer::Create(
-	const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck)
+TSharedRef<FTestGrpcServer> FTestGrpcServer::Create(
+	const TSharedRef<FInMemoryBytePipe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck)
 {
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = MakeShareable(new FTestGrpcServer(InPipe, InMaxConcurrentStreams, bInAutoPingAck));
+	TSharedRef<FTestGrpcServer> Server = MakeShareable(new FTestGrpcServer(InPipe, InMaxConcurrentStreams, bInAutoPingAck));
 	Server->Initialize();
 	return Server;
 }
 
-FTestGrpcServer::FTestGrpcServer(const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck)
+FTestGrpcServer::FTestGrpcServer(const TSharedRef<FInMemoryBytePipe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck)
 	: Pipe(InPipe)
 	, MaxConcurrentStreams(InMaxConcurrentStreams)
 	, bAutoPingAck(bInAutoPingAck)

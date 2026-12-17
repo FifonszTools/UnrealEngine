@@ -24,7 +24,7 @@ namespace UE::SourceControl::Testing
 	/// passed around (the upstream SourceControl module defines the equivalent
 	/// FSourceControlStatePtr for ISourceControlState but never added one for
 	/// revisions). Test-only.
-	using FSourceControlRevisionPtr = TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe>;
+	using FSourceControlRevisionPtr = TSharedPtr<ISourceControlRevision>;
 
 	/// One entry in a fake file's revision history. The fake provider hands these
 	/// out wrapped in FFakeSourceControlRevision when GetHistoryItem is called.

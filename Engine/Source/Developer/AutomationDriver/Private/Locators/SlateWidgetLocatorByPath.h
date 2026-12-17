@@ -11,10 +11,10 @@ class FSlateWidgetLocatorByPathFactory
 {
 public:
 
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Create(
+	static TSharedRef<IElementLocator> Create(
 		const FString& Path);
 
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Create(
+	static TSharedRef<IElementLocator> Create(
 		const FDriverElementPtr& Root,
 		const FString& Path);
 };

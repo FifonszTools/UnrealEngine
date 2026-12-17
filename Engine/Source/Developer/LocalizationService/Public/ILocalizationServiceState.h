@@ -9,10 +9,10 @@
 class ILocalizationServiceRevision;
 class ILocalizationServiceState;
 
-typedef TSharedRef<class ILocalizationServiceState, ESPMode::ThreadSafe> FLocalizationServiceStateRef;
-typedef TSharedPtr<class ILocalizationServiceState, ESPMode::ThreadSafe> FLocalizationServiceStatePtr;
+typedef TSharedRef<class ILocalizationServiceState> FLocalizationServiceStateRef;
+typedef TSharedPtr<class ILocalizationServiceState> FLocalizationServiceStatePtr;
 
-struct FLocalizationServiceTranslationIdentifier //: TSharedFromThis<FLocalizationServiceTranslationIdentifier, ESPMode::ThreadSafe>
+struct FLocalizationServiceTranslationIdentifier //: TSharedFromThis<FLocalizationServiceTranslationIdentifier>
 {
 	FLocalizationServiceTranslationIdentifier()
 		: Culture(nullptr), Namespace(""), Source("")
@@ -36,7 +36,7 @@ struct FLocalizationServiceTranslationIdentifier //: TSharedFromThis<FLocalizati
 /**
  * An abstraction of the state of a file under localization service
  */
-class ILocalizationServiceState : public TSharedFromThis<ILocalizationServiceState, ESPMode::ThreadSafe>
+class ILocalizationServiceState : public TSharedFromThis<ILocalizationServiceState>
 {
 public:
 	enum { INVALID_REVISION = -1 };
@@ -74,7 +74,7 @@ public:
 	 * @param	HistoryIndex	the index of the history item
 	 * @returns a history item or NULL if none exist
 	 */
-	virtual TSharedPtr<class ILocalizationServiceRevision, ESPMode::ThreadSafe> GetHistoryItem( int32 HistoryIndex ) const = 0;
+	virtual TSharedPtr<class ILocalizationServiceRevision> GetHistoryItem( int32 HistoryIndex ) const = 0;
 
 	/**
 	* Get the name of the icon graphic we should use to display the state in a UI.

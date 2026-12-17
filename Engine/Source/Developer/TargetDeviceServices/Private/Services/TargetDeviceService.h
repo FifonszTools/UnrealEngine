@@ -45,7 +45,7 @@ public:
 	 * @param InDeviceName The name of the device to expose.
 	 * @param InMessageBus The message bus to listen on for clients.
 	 */
-	FTargetDeviceService(const FString& InDeviceName, const TSharedRef<IMessageBus, ESPMode::ThreadSafe>& InMessageBus);
+	FTargetDeviceService(const FString& InDeviceName, const TSharedRef<IMessageBus>& InMessageBus);
 
 	/** Destructor. */
 	~FTargetDeviceService();
@@ -54,7 +54,7 @@ public:
 
 	//~ ITargetDeviceService interface
 
-	virtual void AddTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice) override;
+	virtual void AddTargetDevice(TSharedPtr<ITargetDevice> InDevice) override;
 	virtual bool CanStart(FName InFlavor = NAME_None) const override;
 	virtual const FString& GetClaimHost() override;
 	virtual const FString& GetClaimUser() override;
@@ -65,7 +65,7 @@ public:
 	virtual bool IsRunning() const override;
 	virtual bool IsShared() const override;
 	virtual int32 NumTargetDevices() override;
-	virtual void RemoveTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice) override;
+	virtual void RemoveTargetDevice(TSharedPtr<ITargetDevice> InDevice) override;
 	virtual void SetShared(bool InShared) override;
 	virtual bool Start() override;
 	virtual void Stop() override;
@@ -83,33 +83,33 @@ protected:
 private:
 
 	/** Callback for FTargetDeviceClaimDenied messages. */
-	void HandleClaimDeniedMessage(const FTargetDeviceClaimDenied& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleClaimDeniedMessage(const FTargetDeviceClaimDenied& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Callback for FTargetDeviceClaimDenied messages. */
-	void HandleClaimedMessage( const FTargetDeviceClaimed& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleClaimedMessage( const FTargetDeviceClaimed& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Callback for FTargetDeviceClaimDropped messages. */
-	void HandleUnclaimedMessage(const FTargetDeviceUnclaimed& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleUnclaimedMessage(const FTargetDeviceUnclaimed& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Callback for FTargetDeviceServiceTerminateLaunchedProcess messages. */
-	void HandleTerminateLaunchedProcessMessage(const FTargetDeviceServiceTerminateLaunchedProcess& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleTerminateLaunchedProcessMessage(const FTargetDeviceServiceTerminateLaunchedProcess& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Callback for FTargetDeviceServicePing messages. */
-	void HandlePingMessage(const FTargetDeviceServicePing& InMessage, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandlePingMessage(const FTargetDeviceServicePing& InMessage, const TSharedRef<IMessageContext>& Context);
 
 	 /** Callback for FTargetDeviceServicePowerOff messages. */
-	void HandlePowerOffMessage(const FTargetDeviceServicePowerOff& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandlePowerOffMessage(const FTargetDeviceServicePowerOff& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Callback for FTargetDeviceServicePowerOn messages. */
-	void HandlePowerOnMessage(const FTargetDeviceServicePowerOn& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandlePowerOnMessage(const FTargetDeviceServicePowerOn& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Callback for FTargetDeviceServiceReboot messages. */
-	void HandleRebootMessage(const FTargetDeviceServiceReboot& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleRebootMessage(const FTargetDeviceServiceReboot& Message, const TSharedRef<IMessageContext>& Context);
 
 private:
 
 	/** Default target device used when no flavor is specified. */
-	TWeakPtr<ITargetDevice, ESPMode::ThreadSafe> DefaultDevicePtr;
+	TWeakPtr<ITargetDevice> DefaultDevicePtr;
 
 	/** Caches the name of the device name that this services exposes. */
 	FString DeviceName;
@@ -130,7 +130,7 @@ private:
 	FString ClaimUser;
 
 	/** Holds the message endpoint. */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Holds a flag indicating whether this service is currently running. */
 	bool Running;
@@ -139,5 +139,5 @@ private:
 	bool Shared;
 	
 	/** Map of all the Flavors for this Service */
-	TMap<FName, TWeakPtr<ITargetDevice, ESPMode::ThreadSafe>> TargetDevicePtrs;
+	TMap<FName, TWeakPtr<ITargetDevice>> TargetDevicePtrs;
 };

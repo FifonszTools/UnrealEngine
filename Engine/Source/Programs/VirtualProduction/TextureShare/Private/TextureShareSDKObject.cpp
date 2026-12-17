@@ -22,7 +22,7 @@ using namespace TextureShareSDKObjectHelpers;
 //////////////////////////////////////////////////////////////////////////////////////////////
 // FTextureShareSDKObject
 //////////////////////////////////////////////////////////////////////////////////////////////
-FTextureShareSDKObject::FTextureShareSDKObject(const TSharedPtr<ITextureShareCoreObject, ESPMode::ThreadSafe>& InCoreObject)
+FTextureShareSDKObject::FTextureShareSDKObject(const TSharedPtr<ITextureShareCoreObject>& InCoreObject)
 	: CoreObject(InCoreObject)
 {
 	check(CoreObject.IsValid());
@@ -257,7 +257,7 @@ void FTextureShareSDKObject::GetReceivedProxyData_RenderThread(TDataOutput<TArra
 //////////////////////////////////////////////////////////
 ID3D11Texture2D* FTextureShareSDKObject::OpenSharedResourceD3D11(ID3D11Device* pD3D11Device, const TDataInput<FTextureShareCoreResourceDesc>& InResourceDesc)
 {
-	TSharedPtr<ITextureShareCoreD3D11ResourcesCache, ESPMode::ThreadSafe> D3D11Resources = GetTextureShareCoreAPI().GetD3D11ResourcesCache();
+	TSharedPtr<ITextureShareCoreD3D11ResourcesCache> D3D11Resources = GetTextureShareCoreAPI().GetD3D11ResourcesCache();
 	if (CoreObject.IsValid() && D3D11Resources.IsValid())
 	{
 		FTextureShareCoreResourceDesc ResourceDesc(*TDataVariable<FTextureShareCoreResourceDesc>(InResourceDesc));
@@ -273,7 +273,7 @@ ID3D11Texture2D* FTextureShareSDKObject::OpenSharedResourceD3D11(ID3D11Device* p
 
 ID3D12Resource* FTextureShareSDKObject::OpenSharedResourceD3D12(ID3D12Device* pD3D12Device, const TDataInput<FTextureShareCoreResourceDesc>& InResourceDesc)
 {
-	TSharedPtr<ITextureShareCoreD3D12ResourcesCache, ESPMode::ThreadSafe> D3D12Resources = GetTextureShareCoreAPI().GetD3D12ResourcesCache();
+	TSharedPtr<ITextureShareCoreD3D12ResourcesCache> D3D12Resources = GetTextureShareCoreAPI().GetD3D12ResourcesCache();
 	if (CoreObject.IsValid() && D3D12Resources.IsValid())
 	{
 		FTextureShareCoreResourceDesc ResourceDesc(*TDataVariable<FTextureShareCoreResourceDesc>(InResourceDesc));
@@ -289,7 +289,7 @@ ID3D12Resource* FTextureShareSDKObject::OpenSharedResourceD3D12(ID3D12Device* pD
 
 bool FTextureShareSDKObject::OpenSharedResourceVulkan(const TDataInput<FTextureShareDeviceVulkanContext>& InDeviceVulkanContext, const TDataInput<FTextureShareCoreResourceDesc>& InResourceDesc, TDataOutput<FTextureShareDeviceVulkanResource>& OutVulkanResource)
 {
-	TSharedPtr<ITextureShareCoreVulkanResourcesCache, ESPMode::ThreadSafe> VulkanResources = GetTextureShareCoreAPI().GetVulkanResourcesCache();
+	TSharedPtr<ITextureShareCoreVulkanResourcesCache> VulkanResources = GetTextureShareCoreAPI().GetVulkanResourcesCache();
 	if (CoreObject.IsValid() && VulkanResources.IsValid())
 	{
 		FTextureShareCoreResourceDesc ResourceDesc(*TDataVariable<FTextureShareCoreResourceDesc>(InResourceDesc));

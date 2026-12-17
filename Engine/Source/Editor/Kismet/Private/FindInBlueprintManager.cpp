@@ -2863,7 +2863,7 @@ void FFindInBlueprintSearchManager::BeginSearchQuery(const FStreamSearch* InSear
 	FScopeLock ScopeLock(&PauseThreadsCriticalSection);
 	FScopeLock ScopeLock2(&SafeQueryModifyCriticalSection);
 
-	FActiveSearchQueryPtr NewSearchQuery = MakeShared<FActiveSearchQuery, ESPMode::ThreadSafe>();
+	FActiveSearchQueryPtr NewSearchQuery = MakeShared<FActiveSearchQuery>();
 	check(NewSearchQuery.IsValid());
 
 	ActiveSearchCounter.Increment();

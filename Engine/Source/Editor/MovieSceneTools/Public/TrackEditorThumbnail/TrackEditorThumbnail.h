@@ -50,7 +50,7 @@ public:
 	/**
 	 * Assign this thumbnail from a slate texture.
 	 */
-	UE_API void AssignFrom(TSharedRef<FSlateTextureData, ESPMode::ThreadSafe> InTextureData);
+	UE_API void AssignFrom(TSharedRef<FSlateTextureData> InTextureData);
 
 	/**
 	 * Ensure that this thumbnail has a render target of the specified size

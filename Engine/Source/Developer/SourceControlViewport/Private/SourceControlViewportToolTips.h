@@ -13,7 +13,7 @@ class SToolTip;
 struct FTypedElementHandle;
 
 // Adds a tooltip widget to the viewport.
-class FSourceControlViewportToolTips : public TSharedFromThis<FSourceControlViewportToolTips, ESPMode::ThreadSafe>
+class FSourceControlViewportToolTips : public TSharedFromThis<FSourceControlViewportToolTips>
 {
 public:
 	FSourceControlViewportToolTips();

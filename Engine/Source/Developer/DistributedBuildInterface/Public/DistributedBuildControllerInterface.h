@@ -137,7 +137,7 @@ struct FTaskCommandData
 	uint32 DispatcherPID = 0;
 	FSharedBuffer InputFileData; 							// Optional contents of the input file, shared so task copies stay lightweight; only used if the controller supports virtual files
 	TArray<FTaskVirtualSourceFile> VirtualSourceFiles;					// Optional in-memory files registered for the task; only used if the controller supports virtual files
-	TSharedPtr<void, ESPMode::ThreadSafe> VirtualSourceFilesOwner;	// Optional shared pointer to opaque data keeping the memory referenced by VirtualSourceFiles alive
+	TSharedPtr<void> VirtualSourceFilesOwner;	// Optional shared pointer to opaque data keeping the memory referenced by VirtualSourceFiles alive
 	TArray<FSharedInputDescriptor> SharedInputs;			// Optional externalized shared inputs referenced by this task; only used if the controller provides a shared input virtual file root
 	TArray<FString> AdditionalOutputFolders; 				// Optional additional folder(s) which task may write artifacts to
 	FString ProcessReuseKey;								// Non-empty key shared by tasks that use the same process-reuse protocol.

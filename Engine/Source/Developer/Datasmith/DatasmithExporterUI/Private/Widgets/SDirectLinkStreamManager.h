@@ -40,7 +40,7 @@ public:
 		SLATE_ARGUMENT( FString, DefaultCacheDirectory )
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs, const TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe>& InEndpoint);
+	void Construct(const FArguments& InArgs, const TSharedRef<DirectLink::FEndpoint>& InEndpoint);
 
 	virtual ~SDirectLinkStreamManager();
 
@@ -86,7 +86,7 @@ private:
 	TMap<FStreamID, TSharedRef<FStreamData>> StreamMap;
 
 	// The endpoint managed by this widget
-	TSharedPtr<DirectLink::FEndpoint, ESPMode::ThreadSafe> Endpoint;
+	TSharedPtr<DirectLink::FEndpoint> Endpoint;
 
 	// The registered observer to the endpoint
 	TSharedPtr<FEndpointObserver> Observer;

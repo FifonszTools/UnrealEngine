@@ -6,7 +6,7 @@
 #include "CoreMinimal.h"
 #include "SourceControlResultInfo.h"
 
-class ISourceControlOperation : public TSharedFromThis<ISourceControlOperation, ESPMode::ThreadSafe>
+class ISourceControlOperation : public TSharedFromThis<ISourceControlOperation>
 {
 public:
 	/**
@@ -104,10 +104,10 @@ public:
 
 	/** Factory method for easier operation creation */
 	template<typename Type, typename... TArgs>
-	static TSharedRef<Type, ESPMode::ThreadSafe> Create(TArgs&&... Args)
+	static TSharedRef<Type> Create(TArgs&&... Args)
 	{
 		return MakeShareable( new Type(Forward<TArgs>(Args)...));
 	}
 };
 
-typedef TSharedRef<class ISourceControlOperation, ESPMode::ThreadSafe> FSourceControlOperationRef;
+typedef TSharedRef<class ISourceControlOperation> FSourceControlOperationRef;

@@ -16,9 +16,9 @@ class FSourceControlAssetDataCache;
 class FSourceControlInitSettings;
 struct FSourceControlSubmitOverrides;
 
-typedef TSharedPtr<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistPtr;
-typedef TSharedRef<class ISourceControlState, ESPMode::ThreadSafe> FSourceControlStateRef;
-typedef TSharedPtr<class ISourceControlState, ESPMode::ThreadSafe> FSourceControlStatePtr;
+typedef TSharedPtr<class ISourceControlChangelist> FSourceControlChangelistPtr;
+typedef TSharedRef<class ISourceControlState> FSourceControlStateRef;
+typedef TSharedPtr<class ISourceControlState> FSourceControlStatePtr;
 
 class UObject;
 class UPackage;

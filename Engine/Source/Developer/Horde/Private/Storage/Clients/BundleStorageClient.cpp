@@ -11,7 +11,7 @@
 
 // ---------------------------------------------------------------------------------
 
-class FBundleStorageClient::FBundleHandleData : public FBlobHandleData, public TSharedFromThis<FBundleStorageClient::FBundleHandleData, ESPMode::ThreadSafe>
+class FBundleStorageClient::FBundleHandleData : public FBlobHandleData, public TSharedFromThis<FBundleStorageClient::FBundleHandleData>
 {
 public:
 	FBundleStorageClient* StorageClient;

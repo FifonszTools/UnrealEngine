@@ -200,7 +200,7 @@ inline bool RunOnTransportThreadAndWait(FGrpcTransportThread& Thread, TFunction<
 		bool bAbandoned = false; // guarded by Lock
 		std::atomic<bool> bDone{false};
 	};
-	const TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	const TSharedRef<FState> State = MakeShared<FState>();
 	TUniqueFunction<void()> Command = [Fn = MoveTemp(Fn), State]()
 	{
 		FScopeLock Lock(&State->Lock);
@@ -234,7 +234,7 @@ namespace LockstepDetail
 	struct FLockstepState
 	{
 		int32 Users = 0;
-		TWeakPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread;
+		TWeakPtr<FGrpcTransportThread> Thread;
 		// Set by the first RunTransportThreadPass timeout: later passes return at once, so a stuck transport thread
 		// fails the test once instead of costing every tick the full timeout. Cleared when the last lockstep ends.
 		bool bBroken = false;
@@ -261,12 +261,12 @@ inline bool IsTransportThreadLockstepActive()
 inline bool RunTransportThreadPass(double TimeoutSeconds = 10.0)
 {
 	LockstepDetail::FLockstepState& State = LockstepDetail::GetLockstepState();
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = State.Thread.Pin();
+	TSharedPtr<FGrpcTransportThread> Thread = State.Thread.Pin();
 	if (!Thread.IsValid() || State.bBroken)
 	{
 		return false;
 	}
-	TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> bPassDone = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(false);
+	TSharedRef<std::atomic<bool>> bPassDone = MakeShared<std::atomic<bool>>(false);
 	FGrpcTransportThread* Raw = Thread.Get(); // the command runs on that thread, so the object is alive there
 	TUniqueFunction<void()> Command = [Raw, bPassDone]()
 	{
@@ -397,7 +397,7 @@ private:
 	FEvent* Event;
 };
 
-using FGateEventRef = TSharedRef<FGateEvent, ESPMode::ThreadSafe>;
+using FGateEventRef = TSharedRef<FGateEvent>;
 
 // Gate for a command that blocks the transport thread until the test releases it. The command captures Get() by
 // value and calls Wait() (bounded). The destructor triggers the gate, so a REQUIRE that throws before the test's
@@ -406,7 +406,7 @@ using FGateEventRef = TSharedRef<FGateEvent, ESPMode::ThreadSafe>;
 class FTestGate
 {
 public:
-	FTestGate() : Event(MakeShared<FGateEvent, ESPMode::ThreadSafe>()) {}
+	FTestGate() : Event(MakeShared<FGateEvent>()) {}
 	~FTestGate() { Event->Trigger(); }
 
 	// The shared event; capture it by value in gated commands.
@@ -430,14 +430,14 @@ class FTransportThreadHold
 public:
 	FTransportThreadHold()
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = LockstepDetail::GetLockstepState().Thread.Pin();
+		TSharedPtr<FGrpcTransportThread> Thread = LockstepDetail::GetLockstepState().Thread.Pin();
 		if (!IsTransportThreadLockstepActive() || !Thread.IsValid())
 		{
 			return;
 		}
 		Gate = FPlatformProcess::GetSynchEventFromPool(true);
 		FEvent* LocalGate = Gate;
-		TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> LocalStage = Stage;
+		TSharedRef<std::atomic<int32>> LocalStage = Stage;
 		TUniqueFunction<void()> Command = [LocalGate, LocalStage]()
 		{
 			LocalStage->store(1);
@@ -484,7 +484,7 @@ public:
 
 private:
 	FEvent* Gate = nullptr;
-	TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> Stage = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+	TSharedRef<std::atomic<int32>> Stage = MakeShared<std::atomic<int32>>(0);
 };
 
 // One tick. GameThread mode: advances the FTSTicker once (the connection pump runs there; it pulls
@@ -594,7 +594,7 @@ public:
 		// Eagerly create the first pipe + server so single-connection tests can register handlers via
 		// `Harness.Server->SetHandler(...)` before the first RPC. Subsequent connections (idle-recreate,
 		// GOAWAY reconnect, pool growth) get a FRESH pipe + server from the factory.
-		Pipes.Add(MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>());
+		Pipes.Add(MakeShared<FInMemoryBytePipe>());
 		Servers.Add(FTestGrpcServer::Create(Pipes[0].ToSharedRef(), ServerMaxConcurrentStreams, bServerAutoPingAck));
 		Server = Servers[0]; // back-compat: single-connection tests use Harness.Server->SetHandler(...)
 
@@ -604,14 +604,14 @@ public:
 		// Runs on the owning thread of the transport (the transport thread in TransportThread mode).
 		Transport->SetByteTransportFactory(
 			[this](const FString& /*Host*/, uint16 /*Port*/, const FString& /*Authority*/)
-				-> TSharedRef<IGrpcByteTransport, ESPMode::ThreadSafe>
+				-> TSharedRef<IGrpcByteTransport>
 			{
 				const int32 Index = ConnectionsCreated.fetch_add(1);
 				FScopeLock Lock(&Mutex);
-				TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> P = (Index == 0)
+				TSharedRef<FInMemoryBytePipe> P = (Index == 0)
 					? Pipes[0].ToSharedRef()
-					: MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>();
-				TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> S = (Index == 0)
+					: MakeShared<FInMemoryBytePipe>();
+				TSharedRef<FTestGrpcServer> S = (Index == 0)
 					? Servers[0].ToSharedRef()
 					: FTestGrpcServer::Create(P, ServerMaxConcurrentStreams, bServerAutoPingAck);
 				if (Index != 0)
@@ -621,7 +621,7 @@ public:
 					Pipes.Add(P);
 					Servers.Add(S);
 				}
-				return MakeShared<FInMemoryByteTransport, ESPMode::ThreadSafe>(P, S);
+				return MakeShared<FInMemoryByteTransport>(P, S);
 			});
 
 		Channel = FGrpcChannel::CreateWithTransport(TEXT("nghttp2.test"), Transport.ToSharedRef());
@@ -648,7 +648,7 @@ public:
 		FScopeLock Lock(&Mutex);
 		for (int32 Index = 0; Index < Servers.Num(); ++Index)
 		{
-			const TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe>& S = Servers[Index];
+			const TSharedPtr<FTestGrpcServer>& S = Servers[Index];
 			if (bServerProtocolErrorsExpected || S->AreProtocolErrorsExpected())
 			{
 				continue;
@@ -672,7 +672,7 @@ public:
 	{
 		FScopeLock Lock(&Mutex);
 		ServerInitialWindowSize = Bytes;
-		for (const TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe>& S : Servers)
+		for (const TSharedPtr<FTestGrpcServer>& S : Servers)
 		{
 			S->SetInitialWindowSize(Bytes);
 		}
@@ -685,7 +685,7 @@ public:
 		FScopeLock Lock(&Mutex);
 		ClientMaxWriteBytes = MaxBytesPerWrite;
 		bClientAlternateWaiting = bAlternateWaiting;
-		for (const TSharedPtr<FInMemoryBytePipe, ESPMode::ThreadSafe>& P : Pipes)
+		for (const TSharedPtr<FInMemoryBytePipe>& P : Pipes)
 		{
 			P->MaxClientWriteBytes.store(MaxBytesPerWrite);
 			P->bClientWriteAlternateWaiting.store(bAlternateWaiting);
@@ -697,7 +697,7 @@ public:
 	{
 		FScopeLock Lock(&Mutex);
 		int32 Total = 0;
-		for (const TSharedPtr<FInMemoryBytePipe, ESPMode::ThreadSafe>& P : Pipes)
+		for (const TSharedPtr<FInMemoryBytePipe>& P : Pipes)
 		{
 			Total += P->ClientShortWrites.load();
 		}
@@ -707,7 +707,7 @@ public:
 	{
 		FScopeLock Lock(&Mutex);
 		int32 Total = 0;
-		for (const TSharedPtr<FInMemoryBytePipe, ESPMode::ThreadSafe>& P : Pipes)
+		for (const TSharedPtr<FInMemoryBytePipe>& P : Pipes)
 		{
 			Total += P->ClientWaitingWrites.load();
 		}
@@ -719,7 +719,7 @@ public:
 	{
 		FScopeLock Lock(&Mutex);
 		MessageHandlerRegistry.Add({ Path, Handler });
-		for (const TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe>& S : Servers)
+		for (const TSharedPtr<FTestGrpcServer>& S : Servers)
 		{
 			S->SetMessageHandler(Path, Handler);
 		}
@@ -731,14 +731,14 @@ public:
 	{
 		FScopeLock Lock(&Mutex);
 		HandlerRegistry.Add({ Path, Handler });
-		for (const TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe>& S : Servers)
+		for (const TSharedPtr<FTestGrpcServer>& S : Servers)
 		{
 			S->SetHandler(Path, Handler);
 		}
 	}
 
 	TSharedRef<FGrpcChannel> GetChannel() const { return Channel.ToSharedRef(); }
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> GetServer() const { return GetServer(0); }
+	TSharedRef<FTestGrpcServer> GetServer() const { return GetServer(0); }
 	TSharedRef<FNghttp2Transport> GetTransport() const { return Transport.ToSharedRef(); }
 
 	// Whether the transport runs on the transport thread (fixed at construction).
@@ -751,20 +751,20 @@ public:
 		FScopeLock Lock(&Mutex);
 		return Servers.Num();
 	}
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> GetServer(int32 Index) const
+	TSharedRef<FTestGrpcServer> GetServer(int32 Index) const
 	{
 		FScopeLock Lock(&Mutex);
 		return Servers[Index].ToSharedRef();
 	}
 
 	// The first (eagerly-created) server: back-compat for single-connection tests.
-	TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe> Server;
+	TSharedPtr<FTestGrpcServer> Server;
 	TSharedPtr<FNghttp2Transport> Transport;
 	TSharedPtr<FGrpcChannel> Channel;
 
 private:
 	// Called with Mutex held.
-	void ApplyHandlers(const TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe>& S)
+	void ApplyHandlers(const TSharedRef<FTestGrpcServer>& S)
 	{
 		for (const TPair<FString, FServerHandler>& Entry : HandlerRegistry)
 		{
@@ -777,7 +777,7 @@ private:
 	}
 
 	// Called with Mutex held: the options set so far apply to a new connection's pipe and server too.
-	void ApplyPipeAndServerOptions(const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& P, const TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe>& S)
+	void ApplyPipeAndServerOptions(const TSharedRef<FInMemoryBytePipe>& P, const TSharedRef<FTestGrpcServer>& S)
 	{
 		if (ServerInitialWindowSize > 0)
 		{
@@ -789,8 +789,8 @@ private:
 
 	// Guards Pipes, Servers and HandlerRegistry (the factory runs on the transport thread in TransportThread mode).
 	mutable FCriticalSection Mutex;
-	TArray<TSharedPtr<FInMemoryBytePipe, ESPMode::ThreadSafe>> Pipes;
-	TArray<TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe>> Servers;
+	TArray<TSharedPtr<FInMemoryBytePipe>> Pipes;
+	TArray<TSharedPtr<FTestGrpcServer>> Servers;
 	TArray<TPair<FString, FServerHandler>> HandlerRegistry;
 	TArray<TPair<FString, FServerMessageHandler>> MessageHandlerRegistry;
 	int32 ServerInitialWindowSize = 0; // 0: the server default

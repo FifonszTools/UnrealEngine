@@ -27,7 +27,7 @@ public:
 	 * @param	InFile			The file/directory to get
 	 * @param	OutRevisions	The revisions retrieved by the operation
 	 */
-	virtual bool GetFileRevisions( const FString& InFile, TArray< TSharedRef<class ISourceControlRevision, ESPMode::ThreadSafe> >& OutRevisions ) const
+	virtual bool GetFileRevisions( const FString& InFile, TArray< TSharedRef<class ISourceControlRevision> >& OutRevisions ) const
 	{
 		TArray<FString> Files;
 		Files.Add(InFile);
@@ -39,7 +39,7 @@ public:
 	 * @param	InFiles			The files/directories to get
 	 * @param	OutRevisions	The revisions retrieved by the operation
 	 */
-	virtual bool GetFileRevisions( const TArray<FString>& InFiles, TArray< TSharedRef<class ISourceControlRevision, ESPMode::ThreadSafe> >& OutRevisions ) const = 0;
+	virtual bool GetFileRevisions( const TArray<FString>& InFiles, TArray< TSharedRef<class ISourceControlRevision> >& OutRevisions ) const = 0;
 
 	/**
 	 * Sync a path/filename to this label

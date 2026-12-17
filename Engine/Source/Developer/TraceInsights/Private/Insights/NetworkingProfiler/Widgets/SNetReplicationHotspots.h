@@ -51,7 +51,7 @@ private:
 
 	TSharedPtr<const TraceServices::IAnalysisSession> Session;
 	TFuture<FNetReplicationHotspotResult> PendingResult;
-	TSharedPtr<FThreadSafeBool, ESPMode::ThreadSafe> Cancelled;
+	TSharedPtr<FThreadSafeBool> Cancelled;
 	FNetReplicationHotspotResult Result;
 	TArray<FNetReplicationHotspotPtr> Items[PanelCount];
 	TSharedPtr<STreeView<FNetReplicationHotspotPtr>> Tables[PanelCount];

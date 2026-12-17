@@ -99,7 +99,7 @@ struct FConfigServiceClient::FRequestState
 	std::atomic<bool> bComplete = false;
 	FString Stream;
 	TOptional<FConfigServiceCacheEntry> Cached;
-	TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> Request;
+	TSharedPtr<IHttpRequest> Request;
 };
 
 FConfigServiceClient::FConfigServiceClient(const FConfigServiceParameters& InParameters, const FConfigServiceEnvironment& InEnvironment)
@@ -256,7 +256,7 @@ void FConfigServiceClient::WaitForResult(const FTimespan& InRemaining)
 
 		// Short slices so the verification task is polled while a request is outstanding.
 		const uint32 SliceMs = static_cast<uint32>(FMath::Clamp((Deadline - Now) * 1000.0, 1.0, 10.0));
-		const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& Outstanding = (CorrectedRequest.IsValid() && !IsRequestDone(CorrectedRequest)) ? CorrectedRequest : FirstRequest;
+		const TSharedPtr<FRequestState>& Outstanding = (CorrectedRequest.IsValid() && !IsRequestDone(CorrectedRequest)) ? CorrectedRequest : FirstRequest;
 		if (!IsRequestDone(Outstanding))
 		{
 			Outstanding->Done->Wait(SliceMs);
@@ -1153,9 +1153,9 @@ bool FConfigServiceClient::WriteFileAtomic(const FString& InPath, TConstArrayVie
 	return true;
 }
 
-TSharedRef<FConfigServiceClient::FRequestState, ESPMode::ThreadSafe> FConfigServiceClient::SendRequest(const FString& InStream, float InTimeoutSeconds)
+TSharedRef<FConfigServiceClient::FRequestState> FConfigServiceClient::SendRequest(const FString& InStream, float InTimeoutSeconds)
 {
-	TSharedRef<FRequestState, ESPMode::ThreadSafe> State = MakeShared<FRequestState, ESPMode::ThreadSafe>();
+	TSharedRef<FRequestState> State = MakeShared<FRequestState>();
 	State->Stream = InStream;
 	FConfigServiceCacheEntry Cached;
 	// Revalidate whatever age the entry has: a 304 makes it current again.
@@ -1165,7 +1165,7 @@ TSharedRef<FConfigServiceClient::FRequestState, ESPMode::ThreadSafe> FConfigServ
 	}
 
 	const FString Url = BuildRequestUrl(Channel, InStream);
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
+	TSharedRef<IHttpRequest> Request = FHttpModule::Get().CreateRequest();
 	Request->SetURL(Url);
 	Request->SetVerb(TEXT("GET"));
 	Request->SetHeader(TEXT("Accept"), TEXT("text/plain"));
@@ -1179,10 +1179,10 @@ TSharedRef<FConfigServiceClient::FRequestState, ESPMode::ThreadSafe> FConfigServ
 	Request->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
 	Request->SetTimeout(FMath::Max(InTimeoutSeconds, 0.001f));
 
-	TWeakPtr<FRequestState, ESPMode::ThreadSafe> WeakState = State;
+	TWeakPtr<FRequestState> WeakState = State;
 	Request->OnProcessRequestComplete().BindLambda([WeakState](FHttpRequestPtr InRequest, FHttpResponsePtr InResponse, bool bInConnected)
 	{
-		TSharedPtr<FRequestState, ESPMode::ThreadSafe> PinnedState = WeakState.Pin();
+		TSharedPtr<FRequestState> PinnedState = WeakState.Pin();
 		if (!PinnedState.IsValid())
 		{
 			return;
@@ -1234,12 +1234,12 @@ TSharedRef<FConfigServiceClient::FRequestState, ESPMode::ThreadSafe> FConfigServ
 	return State;
 }
 
-bool FConfigServiceClient::IsRequestDone(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest) const
+bool FConfigServiceClient::IsRequestDone(const TSharedPtr<FRequestState>& InRequest) const
 {
 	return !InRequest.IsValid() || InRequest->bComplete;
 }
 
-void FConfigServiceClient::CancelRequest(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest) const
+void FConfigServiceClient::CancelRequest(const TSharedPtr<FRequestState>& InRequest) const
 {
 	if (InRequest.IsValid() && !InRequest->bComplete && InRequest->Request.IsValid())
 	{
@@ -1247,7 +1247,7 @@ void FConfigServiceClient::CancelRequest(const TSharedPtr<FRequestState, ESPMode
 	}
 }
 
-bool FConfigServiceClient::TryNetworkDocument(const TSharedPtr<FRequestState, ESPMode::ThreadSafe>& InRequest, FDocument& OutDocument, FString& OutReason) const
+bool FConfigServiceClient::TryNetworkDocument(const TSharedPtr<FRequestState>& InRequest, FDocument& OutDocument, FString& OutReason) const
 {
 	if (!InRequest.IsValid())
 	{

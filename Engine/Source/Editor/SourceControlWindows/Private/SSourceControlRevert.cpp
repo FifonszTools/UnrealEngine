@@ -509,7 +509,7 @@ private:
 		TArray<FString> PackageFilenames = SourceControlHelpers::PackageFilenames(PackagesToRevert);
 
 		// Make sure we update the modified state of the files
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetUpdateModifiedState(true);
 		ISourceControlModule::Get().GetProvider().Execute(UpdateStatusOperation, PackageFilenames);
 

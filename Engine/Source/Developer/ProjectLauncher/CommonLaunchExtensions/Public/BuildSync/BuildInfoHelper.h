@@ -19,7 +19,7 @@ public:
 	UE_API FBuildInfoHelper();
 	UE_API ~FBuildInfoHelper();
 
-	struct FBuildInfo : public TSharedFromThis<FBuildInfo, ESPMode::ThreadSafe>
+	struct FBuildInfo : public TSharedFromThis<FBuildInfo>
 	{
 		TSharedPtr<UE::Zen::Build::FBuildListRetriever::FBuildGroup> Group;
 
@@ -59,9 +59,9 @@ public:
 
 	UE_API TSharedRef<UE::Zen::Build::FBuildServiceInstance> GetServiceInstance() const;
 
-	UE_API const TArray<TSharedPtr<FBuildInfo, ESPMode::ThreadSafe>>& GetBuildInfos() const;
+	UE_API const TArray<TSharedPtr<FBuildInfo>>& GetBuildInfos() const;
 
-	UE_API const TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>>& GetBuildTypesMap() const;
+	UE_API const TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType>>& GetBuildTypesMap() const;
 
 	UE_API const TSet<FString>& GetAllKnownNamedArtifacts() const;
 
@@ -102,8 +102,8 @@ private:
 	std::atomic<bool> bIsRefreshing = false;
 	void CheckRefreshComplete();
 	void RebuildBuildInfos();
-	TArray<TSharedPtr<FBuildInfo, ESPMode::ThreadSafe>> BuildInfos;
-	TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>> BuildTypesMap;
+	TArray<TSharedPtr<FBuildInfo>> BuildInfos;
+	TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType>> BuildTypesMap;
 	TSet<FString> AllKnownNamedArtifacts;
 
 

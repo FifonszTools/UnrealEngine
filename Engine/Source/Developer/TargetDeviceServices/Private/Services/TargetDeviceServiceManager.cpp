@@ -22,7 +22,7 @@
 
 FTargetDeviceServiceManager::FTargetDeviceServiceManager()
 {
-	TSharedPtr<IMessageBus, ESPMode::ThreadSafe> MessageBus = IMessagingModule::Get().GetDefaultBus();
+	TSharedPtr<IMessageBus> MessageBus = IMessagingModule::Get().GetDefaultBus();
 
 	if (MessageBus.IsValid())
 	{

@@ -22,7 +22,7 @@
 FSourceControlStatePtr FMergeToolUtils::GetSourceControlState(const FString& PackageName)
 {
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	SourceControlProvider.Execute(UpdateStatusOperation, SourceControlHelpers::PackageFilename(PackageName));
 
@@ -95,7 +95,7 @@ UObject const* FMergeToolUtils::LoadRevision(const UObject* AssetObject, const F
 		FSourceControlStatePtr SourceControlState = GetSourceControlState(PackageName);
 		if (SourceControlState.IsValid())
 		{
-			TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->FindHistoryRevision(DesiredRevision.Revision);
+			TSharedPtr<ISourceControlRevision> Revision = SourceControlState->FindHistoryRevision(DesiredRevision.Revision);
 			if (Revision.IsValid())
 			{
 				FString const AssetName = AssetObject->GetName();

@@ -733,7 +733,7 @@ static UE::Tasks::TTask<FFetchResult> LaunchFetch(const FCompilePlan& Plan)
 		std::atomic<int32> NumDecodeFailed{0};
 		std::atomic<bool>  bTimedOut{false};
 	};
-	TSharedRef<FFetchState, ESPMode::ThreadSafe> State = MakeShared<FFetchState, ESPMode::ThreadSafe>();
+	TSharedRef<FFetchState> State = MakeShared<FFetchState>();
 	State->bDecoded.SetNumZeroed(Plan.CachedKeys.Num());
 
 	TUniquePtr<FRequestOwner> Owner = MakeUnique<FRequestOwner>(EPriority::Normal);

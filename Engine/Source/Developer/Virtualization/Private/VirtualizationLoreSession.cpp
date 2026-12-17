@@ -823,7 +823,7 @@ bool FLoreService::LoginInteractive(const FString& RemoteUrl, FString& OutError)
 	ON_SCOPE_EXIT { --State->LoginCallers; };
 
 	// Heap-held: lore_shutdown drops a pending async call, so the callback may run after this returns, or never.
-	const TSharedRef<FCallOutcome, ESPMode::ThreadSafe> Outcome = MakeShared<FCallOutcome, ESPMode::ThreadSafe>();
+	const TSharedRef<FCallOutcome> Outcome = MakeShared<FCallOutcome>();
 	TFuture<FLoreResult> Login;
 	{
 		// Only the start runs under the gate, so the call cannot start once Shutdown has returned and lore_shutdown may run.

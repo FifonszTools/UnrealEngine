@@ -102,14 +102,14 @@ using FServerMessageHandler = TFunction<void(
 	int32 MessageIndex,
 	FServerResponder& Responder)>;
 
-class FTestGrpcServer : public TSharedFromThis<FTestGrpcServer, ESPMode::ThreadSafe>
+class FTestGrpcServer : public TSharedFromThis<FTestGrpcServer>
 {
 public:
 	// InMaxConcurrentStreams is advertised via SETTINGS_MAX_CONCURRENT_STREAMS (a low value drives the
 	// client's subchannel-pool growth). bInAutoPingAck=false suppresses nghttp2's automatic PING ack so a
 	// test can exercise the client's keepalive-PONG-timeout path.
-	static TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& InPipe,
+	static TSharedRef<FTestGrpcServer> Create(
+		const TSharedRef<FInMemoryBytePipe>& InPipe,
 		int32 InMaxConcurrentStreams = 100, bool bInAutoPingAck = true);
 	~FTestGrpcServer();
 
@@ -213,7 +213,7 @@ public:
 	void QueueRepeatedResponseMessage(int32 StreamId, const TArray<uint8>& Framed, int32 Count);
 
 private:
-	FTestGrpcServer(const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck);
+	FTestGrpcServer(const TSharedRef<FInMemoryBytePipe>& InPipe, int32 InMaxConcurrentStreams, bool bInAutoPingAck);
 	void Initialize();
 
 	void PumpRecv();
@@ -247,7 +247,7 @@ private:
 	// Guards everything below (and Pump). Recursive: handlers call back into the server from inside Pump.
 	mutable FCriticalSection Mutex;
 
-	TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> Pipe;
+	TSharedRef<FInMemoryBytePipe> Pipe;
 	nghttp2_session* Session = nullptr;
 	nghttp2_session_callbacks* Callbacks = nullptr;
 

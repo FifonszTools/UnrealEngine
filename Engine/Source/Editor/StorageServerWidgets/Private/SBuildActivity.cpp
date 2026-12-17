@@ -118,7 +118,7 @@ TSharedRef<SWidget> SBuildActivity::GetGridPanel()
 	return Panel;
 }
 
-void SBuildActivity::OnItemDoubleClicked(TSharedPtr<FBuildActivity, ESPMode::ThreadSafe> Item)
+void SBuildActivity::OnItemDoubleClicked(TSharedPtr<FBuildActivity> Item)
 {
 	OpenDestinationForBuildActivity(BuildServiceInstance.Get(), Item);
 }

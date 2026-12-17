@@ -8,13 +8,13 @@
 #include "ISourceControlState.h"
 #include "ISourceControlChangelist.h"
 
-typedef TSharedRef<class ISourceControlChangelistState, ESPMode::ThreadSafe> FSourceControlChangelistStateRef;
-typedef TSharedPtr<class ISourceControlChangelistState, ESPMode::ThreadSafe> FSourceControlChangelistStatePtr;
+typedef TSharedRef<class ISourceControlChangelistState> FSourceControlChangelistStateRef;
+typedef TSharedPtr<class ISourceControlChangelistState> FSourceControlChangelistStatePtr;
 
 /**
  * An abstraction of the state of a pending changelist under source control
  */
-class ISourceControlChangelistState : public TSharedFromThis<ISourceControlChangelistState, ESPMode::ThreadSafe>
+class ISourceControlChangelistState : public TSharedFromThis<ISourceControlChangelistState>
 {
 public:
 	/**

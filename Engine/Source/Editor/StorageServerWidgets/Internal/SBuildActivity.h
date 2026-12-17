@@ -31,7 +31,7 @@ class SBuildActivity : public SCompoundWidget
 
 	SLATE_END_ARGS()
 
-	struct FBuildActivity : public TSharedFromThis<FBuildActivity, ESPMode::ThreadSafe>
+	struct FBuildActivity : public TSharedFromThis<FBuildActivity>
 	{
 		FString Name;
 		FString Platform;
@@ -43,7 +43,7 @@ class SBuildActivity : public SCompoundWidget
 
 	void AddBuildTransfer(UE::Zen::Build::FBuildServiceInstance::FBuildTransfer Transfer, FStringView Name, FStringView Platform, FStringView CommitIdentifier = FStringView())
 	{
-		TSharedPtr<SBuildActivity::FBuildActivity, ESPMode::ThreadSafe> NewActivity = MakeShared<FBuildActivity>();
+		TSharedPtr<SBuildActivity::FBuildActivity> NewActivity = MakeShared<FBuildActivity>();
 		NewActivity->Name = Name;
 		NewActivity->Platform = Platform;
 		NewActivity->CommitIdentifier = CommitIdentifier;
@@ -70,7 +70,7 @@ private:
 
 	TSharedRef<ITableRow> GenerateBuildActivityRow(TSharedPtr<FBuildActivity> InItem, const TSharedRef<STableViewBase>& InOwningTable);
 	TSharedRef<SWidget> GetGridPanel();
-	void OnItemDoubleClicked(TSharedPtr<FBuildActivity, ESPMode::ThreadSafe> Item);
+	void OnItemDoubleClicked(TSharedPtr<FBuildActivity> Item);
 	TSharedPtr<SWidget> OnGetBuildActivityContextMenuContent();
 
 	bool CanCancelBuildActivity() const;
@@ -88,15 +88,15 @@ private:
 	void ViewLogForBuildActivity() const;
 	void ClearAllCompleted();
 
-	TSharedPtr<SListView<TSharedPtr<SBuildActivity::FBuildActivity, ESPMode::ThreadSafe>>> BuildActivityListView;
-	TArray<TSharedPtr<SBuildActivity::FBuildActivity, ESPMode::ThreadSafe>> BuildActivities;
+	TSharedPtr<SListView<TSharedPtr<SBuildActivity::FBuildActivity>>> BuildActivityListView;
+	TArray<TSharedPtr<SBuildActivity::FBuildActivity>> BuildActivities;
 
 	SVerticalBox::FSlot* GridSlot = nullptr;
 	TAttribute<TSharedPtr<UE::Zen::FZenServiceInstance>> ZenServiceInstance;
 	TAttribute<TSharedPtr<UE::Zen::Build::FBuildServiceInstance>> BuildServiceInstance;
 };
 
-typedef TSharedPtr<SBuildActivity::FBuildActivity, ESPMode::ThreadSafe> FBuildActivityPtr;
+typedef TSharedPtr<SBuildActivity::FBuildActivity> FBuildActivityPtr;
 
 class SBuildActivityTableRow : public SMultiColumnTableRow<FBuildActivityPtr>
 {

@@ -14,10 +14,10 @@ class ITargetDeviceService;
 
 
 /** Type definition for shared pointers to instances of ITargetDeviceService. */
-typedef TSharedPtr<class ITargetDeviceService, ESPMode::ThreadSafe> ITargetDeviceServicePtr;
+typedef TSharedPtr<class ITargetDeviceService> ITargetDeviceServicePtr;
 
 /** Type definition for shared references to instances of ITargetDeviceService. */
-typedef TSharedRef<class ITargetDeviceService, ESPMode::ThreadSafe> ITargetDeviceServiceRef;
+typedef TSharedRef<class ITargetDeviceService> ITargetDeviceServiceRef;
 
 
 /**
@@ -38,7 +38,7 @@ public:
 	 *
 	 * @return true if the service can start, false otherwise.
 	 */
-	virtual void AddTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice) = 0;
+	virtual void AddTargetDevice(TSharedPtr<ITargetDevice> InDevice) = 0;
 
 	/**
 	 * Checks whether this service can start.
@@ -69,7 +69,7 @@ public:
 	 *
 	 * @return A pointer to the target device.
 	 */
-	virtual TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> GetDevice(FName InFlavor = NAME_None) const = 0;
+	virtual TSharedPtr<ITargetDevice> GetDevice(FName InFlavor = NAME_None) const = 0;
 
 	/**
 	 * Gets the name of the device that this service exposes.
@@ -122,7 +122,7 @@ public:
 	 *
 	 * @return true if the service can start, false otherwise.
 	 */
-	virtual void RemoveTargetDevice(TSharedPtr<ITargetDevice, ESPMode::ThreadSafe> InDevice) = 0;
+	virtual void RemoveTargetDevice(TSharedPtr<ITargetDevice> InDevice) = 0;
 
 	/**
 	 * Sets whether the device should be shared with other users.

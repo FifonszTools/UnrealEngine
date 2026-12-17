@@ -156,7 +156,7 @@ bool TTreeDiffSpecification<TWeakPtr<FDetailTreeNode>>::ShouldMatchByValue(const
 	return ParentArrayProperty && ArrayIndex != INDEX_NONE;
 }
 
-bool TTreeDiffSpecification<TWeakPtr<FDetailTreeNode, ESPMode::ThreadSafe>>::ShouldInheritEqualFromChildren(
+bool TTreeDiffSpecification<TWeakPtr<FDetailTreeNode>>::ShouldInheritEqualFromChildren(
 	const TWeakPtr<FDetailTreeNode>& TreeNodeA, const TWeakPtr<FDetailTreeNode>& TreeNodeB) const
 {
 	return false; // this theoretically could return true, but leaving it off has helped find false positives and false negatives

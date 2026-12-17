@@ -9,107 +9,107 @@
 #include "Framework/Application/SlateApplication.h"
 #include "IApplicationElement.h"
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName)
+TSharedRef<IElementLocator> By::Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName)
 {
 	return FSlateWidgetLocatorByDelegateFactory::Create(Value, DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName)
+TSharedRef<IElementLocator> By::Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName)
 {
 	return FSlateWidgetLocatorByDelegateFactory::Create(Value, DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName)
+TSharedRef<IElementLocator> By::WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName)
 {
 	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetElementDelegate::CreateLambda(Value), DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName)
+TSharedRef<IElementLocator> By::WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName)
 {
 	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetPathElementDelegate::CreateLambda(Value), DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FString& Value)
+TSharedRef<IElementLocator> By::Id(const FString& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(TEXT("#") + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FDriverElementRef& Root, const FString& Value)
+TSharedRef<IElementLocator> By::Id(const FDriverElementRef& Root, const FString& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, TEXT("#") + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FName& Value)
+TSharedRef<IElementLocator> By::Id(const FName& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(TEXT("#") + Value.ToString());
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FDriverElementRef& Root, const FName& Value)
+TSharedRef<IElementLocator> By::Id(const FDriverElementRef& Root, const FName& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, TEXT("#") + Value.ToString());
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const TCHAR* Value)
+TSharedRef<IElementLocator> By::Id(const TCHAR* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(FString(TEXT("#")) + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FDriverElementRef& Root, const TCHAR* Value)
+TSharedRef<IElementLocator> By::Id(const FDriverElementRef& Root, const TCHAR* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, FString(TEXT("#")) + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const char* Value)
+TSharedRef<IElementLocator> By::Id(const char* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(FString(TEXT("#")) + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FDriverElementRef& Root, const char* Value)
+TSharedRef<IElementLocator> By::Id(const FDriverElementRef& Root, const char* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, FString(TEXT("#")) + Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FString& Value)
+TSharedRef<IElementLocator> By::Path(const FString& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FDriverElementRef& Root, const FString& Value)
+TSharedRef<IElementLocator> By::Path(const FDriverElementRef& Root, const FString& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FName& Value)
+TSharedRef<IElementLocator> By::Path(const FName& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Value.ToString());
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FDriverElementRef& Root, const FName& Value)
+TSharedRef<IElementLocator> By::Path(const FDriverElementRef& Root, const FName& Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, Value.ToString());
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const TCHAR* Value)
+TSharedRef<IElementLocator> By::Path(const TCHAR* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FDriverElementRef& Root, const TCHAR* Value)
+TSharedRef<IElementLocator> By::Path(const FDriverElementRef& Root, const TCHAR* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const char* Value)
+TSharedRef<IElementLocator> By::Path(const char* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Path(const FDriverElementRef& Root, const char* Value)
+TSharedRef<IElementLocator> By::Path(const FDriverElementRef& Root, const char* Value)
 {
 	return FSlateWidgetLocatorByPathFactory::Create(Root, Value);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Cursor()
+TSharedRef<IElementLocator> By::Cursor()
 {
 	return By::WidgetPathLambda([](TArray<FWidgetPath>& OutWidgetPaths) -> void {
 		TArray<TSharedRef<SWindow>> Windows;
@@ -123,7 +123,7 @@ TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Cursor()
 	});
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::KeyboardFocus()
+TSharedRef<IElementLocator> By::KeyboardFocus()
 {
 	return WidgetLambda([](TArray<TSharedRef<SWidget>>& OutWidgets) -> void {
 		if (const TSharedPtr<SWidget> Widget = FSlateApplication::Get().GetKeyboardFocusedWidget())
@@ -133,7 +133,7 @@ TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::KeyboardFocus()
 	});
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::UserFocus(uint32 UserIndex)
+TSharedRef<IElementLocator> By::UserFocus(uint32 UserIndex)
 {
 	return WidgetLambda([UserIndex](TArray<TSharedRef<SWidget>>& OutWidgets) -> void {
 		if (const TSharedPtr<SWidget> Widget = FSlateApplication::Get().GetUserFocusedWidget(UserIndex))
@@ -143,7 +143,7 @@ TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::UserFocus(uint32 UserIndex)
 	});
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::TextFilter::Contains(
+TSharedRef<IElementLocator> By::TextFilter::Contains(
 	const FElementLocatorRef& RootLocator,
 	const FString& Value,
 	ESearchCase::Type SearchCase,
@@ -159,7 +159,7 @@ TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::TextFilter::Contains(
 	);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::TextFilter::Equals(
+TSharedRef<IElementLocator> By::TextFilter::Equals(
 	const FElementLocatorRef& RootLocator,
 	const FString& Value,
 	ESearchCase::Type SearchCase)

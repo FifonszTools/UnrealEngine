@@ -86,7 +86,7 @@ TEST_CASE("TransportThread::Commands from 4 producers all run on the transport t
 	constexpr int32 NumProducers = 4;
 	constexpr int32 PerProducer = 1000;
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get(); // the commands run on that thread, so it is alive there
 
@@ -100,7 +100,7 @@ TEST_CASE("TransportThread::Commands from 4 producers all run on the transport t
 		bool bOutOfOrder = false;
 		TAtomic<int32> Done{0};
 	};
-	const TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	const TSharedRef<FState> State = MakeShared<FState>();
 	State->Next.Init(0, NumProducers);
 
 	TArray<TFuture<void>> Producers;
@@ -136,11 +136,11 @@ TEST_CASE("TransportThread::Commands from 4 producers all run on the transport t
 TEST_CASE("TransportThread::A pump runs repeatedly and is removed when it returns false",
 	"[GrpcCoreNghttp2][TransportThread][MustPass]")
 {
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get();
 
-	const TSharedRef<TAtomic<int32>, ESPMode::ThreadSafe> Calls = MakeShared<TAtomic<int32>, ESPMode::ThreadSafe>(0);
+	const TSharedRef<TAtomic<int32>> Calls = MakeShared<TAtomic<int32>>(0);
 	Thread->Post([Raw, Calls]()
 	{
 		// MarkActive: a pump with no readiness interest otherwise only runs on events or the 1 s safety net.
@@ -153,7 +153,7 @@ TEST_CASE("TransportThread::A pump runs repeatedly and is removed when it return
 
 TEST_CASE("TransportThread::RemovePump stops a pump", "[GrpcCoreNghttp2][TransportThread][MustPass]")
 {
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get();
 
@@ -163,7 +163,7 @@ TEST_CASE("TransportThread::RemovePump stops a pump", "[GrpcCoreNghttp2][Transpo
 		TAtomic<bool> bRemoved{false};
 		FDelegateHandle Handle; // transport thread only
 	};
-	const TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	const TSharedRef<FState> State = MakeShared<FState>();
 	Thread->Post([Raw, State]()
 	{
 		State->Handle = Raw->AddPump([Raw, State](double) { ++State->Calls; Raw->MarkActive(); return true; });
@@ -180,7 +180,7 @@ TEST_CASE("TransportThread::RemovePump stops a pump", "[GrpcCoreNghttp2][Transpo
 TEST_CASE("TransportThread::A 20 ms timer fires once and a cancelled timer never fires",
 	"[GrpcCoreNghttp2][TransportThread][MustPass]")
 {
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get();
 
@@ -191,7 +191,7 @@ TEST_CASE("TransportThread::A 20 ms timer fires once and a cancelled timer never
 		TAtomic<double> FiredAt{0.0};
 		TAtomic<bool> bCancelIssued{false};
 	};
-	const TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	const TSharedRef<FState> State = MakeShared<FState>();
 	const double Start = FPlatformTime::Seconds();
 
 	// Add and cancel in ONE transport-thread command: the timer cannot fire between them, however late the command
@@ -218,17 +218,17 @@ TEST_CASE("TransportThread::A 20 ms timer fires once and a cancelled timer never
 TEST_CASE("TransportThread::Execution context maps Post/AddTimer/IsCurrent to the thread",
 	"[GrpcCoreNghttp2][TransportThread][MustPass]")
 {
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
 
 	CHECK_FALSE(Context->IsCurrent());
-	const TSharedRef<TAtomic<int32>, ESPMode::ThreadSafe> State = MakeShared<TAtomic<int32>, ESPMode::ThreadSafe>(0);
+	const TSharedRef<TAtomic<int32>> State = MakeShared<TAtomic<int32>>(0);
 	Context->Post([State, Context]() { *State = Context->IsCurrent() ? 1 : -1; });
 	REQUIRE(WaitUntil([&State]() { return State->Load() != 0; }));
 	CHECK(State->Load() == 1);
 
-	const TSharedRef<TAtomic<int32>, ESPMode::ThreadSafe> TimerFired = MakeShared<TAtomic<int32>, ESPMode::ThreadSafe>(0);
+	const TSharedRef<TAtomic<int32>> TimerFired = MakeShared<TAtomic<int32>>(0);
 	Context->AddTimer(0.01, [TimerFired]() { ++(*TimerFired); });
 	REQUIRE(WaitUntil([&TimerFired]() { return TimerFired->Load() == 1; }));
 }
@@ -238,7 +238,7 @@ TEST_CASE("TransportThread::Stop runs queued commands, including ones they post"
 {
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 
 	FGrpcTransportThread* Raw = Thread.Get(); // the commands must not own the last reference
@@ -264,11 +264,11 @@ TEST_CASE("TransportThread::Releasing the last reference joins the thread and Ac
 {
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TWeakPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Weak;
+	TWeakPtr<FGrpcTransportThread> Weak;
 	TAtomic<uint32> FirstId{0};
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> A = FGrpcTransportThread::Acquire();
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> B = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> A = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> B = FGrpcTransportThread::Acquire();
 		REQUIRE(A.IsValid());
 		CHECK(A == B); // one thread per process
 		Weak = A;
@@ -279,7 +279,7 @@ TEST_CASE("TransportThread::Releasing the last reference joins the thread and Ac
 	}
 	CHECK_FALSE(Weak.IsValid());
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> C = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> C = FGrpcTransportThread::Acquire();
 	REQUIRE(C.IsValid());
 	TAtomic<int32> Ran{0};
 	C->Post([&]() { ++Ran; });
@@ -291,12 +291,12 @@ TEST_CASE("TransportThread::Releasing the last reference from a transport-thread
 {
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TWeakPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Weak;
+	TWeakPtr<FGrpcTransportThread> Weak;
 	TAtomic<int32> Ran{0};
 	FTestGate GateOwner;
 	const UE::Grpc::Nghttp2::Test::FGateEventRef Gate = GateOwner.Get();
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		Weak = Thread;
 		// The command owns a strong reference; once the test drops its own, the command's closure
@@ -314,7 +314,7 @@ TEST_CASE("TransportThread::Releasing the last reference from a transport-thread
 	CHECK_FALSE(Weak.IsValid());
 
 	// A fresh thread works afterwards.
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Fresh = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Fresh = FGrpcTransportThread::Acquire();
 	REQUIRE(Fresh.IsValid());
 	TAtomic<int32> FreshRan{0};
 	Fresh->Post([&]() { ++FreshRan; });
@@ -333,7 +333,7 @@ TEST_CASE("TransportThread::Commands behind the self-releasing command still pos
 	FTestGate GateOwner;
 	const UE::Grpc::Nghttp2::Test::FGateEventRef Gate = GateOwner.Get();
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		FGrpcTransportThread* Raw = Thread.Get();
 		TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
@@ -367,13 +367,13 @@ TEST_CASE("TransportThread::A stale execution context is inert after the join an
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
 	TSharedPtr<IGrpcExecutionContext> Old;
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> First = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> First = FGrpcTransportThread::Acquire();
 		REQUIRE(First.IsValid());
 		Old = First->AsExecutionContext();
 	}
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting()); // released + joined inline
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Second = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Second = FGrpcTransportThread::Acquire();
 	REQUIRE(Second.IsValid());
 	TAtomic<int32> OldIsCurrent{-1};
 	TAtomic<int32> NewIsCurrent{-1};
@@ -403,7 +403,7 @@ TEST_CASE("TransportThread::WaitForAllInstancesStopped returns after the last re
 	FTestGate GateOwner;
 	const UE::Grpc::Nghttp2::Test::FGateEventRef Gate = GateOwner.Get();
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		Thread->Post([Held = Thread, Gate]() mutable { FTestGate::Wait(Gate); });
 		Thread.Reset();
@@ -429,7 +429,7 @@ TEST_CASE("TransportThread::A last release on the transport thread starts no hel
 	TAtomic<int32> Ran{0};
 	int32 AsyncIndexBefore = 0;
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		// Every engine async thread helper takes the next index for its name ("TAsync <n>").
 		AsyncIndexBefore = FAsyncThreadIndex::GetNext();
@@ -469,14 +469,14 @@ TEST_CASE("TransportThread::Concurrent Acquire and release never yields a dead t
 		{
 			for (int32 I = 0; I < 25; ++I)
 			{
-				TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> T = FGrpcTransportThread::Acquire();
+				TSharedPtr<FGrpcTransportThread> T = FGrpcTransportThread::Acquire();
 				if (!T.IsValid())
 				{
 					++Failures;
 					continue;
 				}
 				// Shared: a command that runs after a timed-out wait still holds the event.
-				const UE::Grpc::Nghttp2::Test::FGateEventRef Ran = MakeShared<UE::Grpc::Nghttp2::Test::FGateEvent, ESPMode::ThreadSafe>();
+				const UE::Grpc::Nghttp2::Test::FGateEventRef Ran = MakeShared<UE::Grpc::Nghttp2::Test::FGateEvent>();
 				T->Post([Ran]() { Ran->Trigger(); });
 				if (!Ran->Wait(5.0))
 				{
@@ -499,7 +499,7 @@ TEST_CASE("TransportThread::Contexts survive the last release racing with concur
 	for (int32 Round = 0; Round < 50; ++Round)
 	{
 		REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
 
@@ -558,7 +558,7 @@ TEST_CASE("TransportThread::Once stopping, posts from other threads are refused 
 	TAtomic<int32> Late{0};
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get();
 	FTestGate GateOwner;
@@ -601,8 +601,8 @@ TEST_CASE("TransportThread::A last release stops the thread while other threads 
 		TAtomic<int32> Posted{0};
 		TAtomic<int32> Released{0};
 	};
-	const TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	const TSharedRef<FState> State = MakeShared<FState>();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	const TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
 	FTestGate GateOwner;
@@ -651,7 +651,7 @@ TEST_CASE("TransportThread::Cancelling a timer that holds the last reference doe
 {
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
 
@@ -674,7 +674,7 @@ TEST_CASE("TransportThread::Cancelling a timer that holds the last reference doe
 
 	// Cancelling from another thread destroys the closure: last release, delete + join on that thread.
 	// Shared, not on the stack: the worker may still run after a failed REQUIRE below.
-	const TSharedRef<TAtomic<bool>, ESPMode::ThreadSafe> bCancelled = MakeShared<TAtomic<bool>, ESPMode::ThreadSafe>(false);
+	const TSharedRef<TAtomic<bool>> bCancelled = MakeShared<TAtomic<bool>>(false);
 	UE::Grpc::TestThreads::RunOnTestThread([Context, Handle, bCancelled]()
 	{
 		Context->CancelTimer(Handle);
@@ -691,7 +691,7 @@ TEST_CASE("TransportThread::After an explicit Stop, AddTimer is rejected and rej
 	UE::Grpc::Nghttp2::Test::FScopedLogSuppression QuietDroppedCommands(LogGrpcNghttp2); // the race drops posts after the stop on purpose
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	TSharedRef<IGrpcExecutionContext> Context = Thread->AsExecutionContext();
 	TAtomic<int32> Ran{0};
@@ -707,7 +707,7 @@ TEST_CASE("TransportThread::After an explicit Stop, AddTimer is rejected and rej
 	// The old context is still alive (Thread is held), so only bRunning and the thread id gate IsCurrent.
 	// Ask from a command on a fresh transport thread: it must not match the stopped thread's context.
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Fresh = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Fresh = FGrpcTransportThread::Acquire();
 		REQUIRE(Fresh.IsValid());
 		REQUIRE(Fresh != Thread); // the stopped instance is never handed out again
 		TSharedRef<IGrpcExecutionContext> FreshContext = Fresh->AsExecutionContext();
@@ -727,10 +727,10 @@ TEST_CASE("TransportThread::After an explicit Stop, AddTimer is rejected and rej
 
 	// Rejected closures own the last reference: they are destroyed outside the context lock, so the
 	// delete + join on this thread completes.
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Second = Thread;
+	TSharedPtr<FGrpcTransportThread> Second = Thread;
 	CHECK_FALSE(Context->AddTimer(0.0, [Held = MoveTemp(Second)]() {}).IsValid());
 	// Shared, not on the stack: the worker may still run after a failed REQUIRE below.
-	const TSharedRef<TAtomic<bool>, ESPMode::ThreadSafe> bPosted = MakeShared<TAtomic<bool>, ESPMode::ThreadSafe>(false);
+	const TSharedRef<TAtomic<bool>> bPosted = MakeShared<TAtomic<bool>>(false);
 	UE::Grpc::TestThreads::RunOnTestThread([Context, Held = MoveTemp(Thread), bPosted]() mutable
 	{
 		Context->Post([Inner = MoveTemp(Held)]() {});
@@ -747,7 +747,7 @@ TEST_CASE("TransportThread::Raw Post of a closure holding the last reference aft
 	UE::Grpc::Nghttp2::Test::FScopedLogSuppression QuietDroppedCommands(LogGrpcNghttp2); // the race drops posts after the stop on purpose
 	INFO("A previous test leaked a reference to the transport thread (a holder is still alive)");
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FGrpcTransportThread* Raw = Thread.Get();
 	Thread->Stop();
@@ -847,7 +847,7 @@ TEST_CASE("TransportThread::A TransportThread-policy transport pumps on the tran
 	REQUIRE_FALSE(FGrpcTransportThread::HasLiveInstanceForTesting());
 	{
 		// Host level: a registered pump runs on the transport thread, and removal stops it.
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		TSharedRef<IGrpcPumpHost> Host = MakeTransportThreadPumpHost(Thread.ToSharedRef());
 		TAtomic<int32> OnThread{0};

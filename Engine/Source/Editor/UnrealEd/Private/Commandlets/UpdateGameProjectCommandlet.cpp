@@ -125,7 +125,7 @@ int32 UUpdateGameProjectCommandlet::Main( const FString& InParams )
 			FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(AbsoluteFilename, EStateCacheUsage::ForceUpdate);
 			if ( SourceControlState.IsValid() && SourceControlState->IsCheckedOut() )
 			{
-				TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+				TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 				CheckInOperation->SetDescription(ChangelistDescription);
 				SourceControlProvider.Execute(CheckInOperation, AbsoluteFilename);
 			}

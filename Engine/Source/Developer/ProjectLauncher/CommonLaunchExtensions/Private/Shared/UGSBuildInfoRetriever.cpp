@@ -66,7 +66,7 @@ void FUGSBuildInfoRetriever::GetUGSBuildInfoAsync( const FString& InProjectName,
 	}
 
 	// build the UGS query request
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = FHttpModule::Get().CreateRequest();
+	TSharedRef<IHttpRequest> HttpRequest = FHttpModule::Get().CreateRequest();
 	HttpRequest->SetVerb(TEXT("GET"));
 	HttpRequest->SetURL(URL);
 	HttpRequest->OnProcessRequestComplete().BindLambda(

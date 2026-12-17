@@ -151,7 +151,7 @@ namespace UE::Navigation::RaycastStraighteningTest
 		return FVector(Point, Environment.NavMeshOrigin.Z);
 	}
 
-	using FNavMeshPathSharedPtr = TSharedPtr<FNavMeshPath, ESPMode::ThreadSafe>;
+	using FNavMeshPathSharedPtr = TSharedPtr<FNavMeshPath>;
 
 	/**
 	 * Searches synchronously from Start to Goal on the environment's navmesh and returns the navmesh path, or null when the search fails;

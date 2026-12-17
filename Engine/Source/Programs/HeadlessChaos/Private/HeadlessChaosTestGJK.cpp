@@ -1505,7 +1505,7 @@ namespace ChaosTest
 			ConvexParticles[14] ={-32.9052925f,194.240204f,194.534958f};
 			ConvexParticles[15] ={108.595482f,199.020599f,160.910309f};
 
-			auto Convex = MakeShared<FConvex, ESPMode::ThreadSafe>(ConvexParticles, 0.0f);
+			auto Convex = MakeShared<FConvex>(ConvexParticles, 0.0f);
 			const auto& A = *Convex;
 			//const TImplicitObjectInstanced<FConvex> A(Convex);
 

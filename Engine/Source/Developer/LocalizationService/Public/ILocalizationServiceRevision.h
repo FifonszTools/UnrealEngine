@@ -8,7 +8,7 @@
 /** 
  * Abstraction of a localization revision from a localization service provider.
  */
-class ILocalizationServiceRevision : public TSharedFromThis<ILocalizationServiceRevision, ESPMode::ThreadSafe>
+class ILocalizationServiceRevision : public TSharedFromThis<ILocalizationServiceRevision>
 {
 public:
 	/**

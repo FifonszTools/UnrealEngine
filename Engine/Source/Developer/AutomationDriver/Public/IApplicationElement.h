@@ -37,7 +37,7 @@ public:
 	virtual FText GetText() const = 0;
 
 	// @return a special element locator that can be used to recall this specific element
-	virtual TSharedRef<IElementLocator, ESPMode::ThreadSafe> CreateLocator() const = 0;
+	virtual TSharedRef<IElementLocator> CreateLocator() const = 0;
 
 	// @return whether this element can be focused
 	virtual bool CanFocus() const = 0;

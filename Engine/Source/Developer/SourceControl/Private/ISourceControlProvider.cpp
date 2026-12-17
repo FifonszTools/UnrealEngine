@@ -23,7 +23,7 @@ ISourceControlProvider::FInitResult ISourceControlProvider::Init(EInitFlags Flag
 
 ECommandResult::Type ISourceControlProvider::Login(const FString& InPassword, EConcurrency::Type InConcurrency, const FSourceControlOperationComplete& InOperationCompleteDelegate)
 {
-	TSharedRef<FConnect, ESPMode::ThreadSafe> ConnectOperation = ISourceControlOperation::Create<FConnect>();
+	TSharedRef<FConnect> ConnectOperation = ISourceControlOperation::Create<FConnect>();
 	ConnectOperation->SetPassword(InPassword);
 	return Execute(ConnectOperation, InConcurrency, InOperationCompleteDelegate);
 }

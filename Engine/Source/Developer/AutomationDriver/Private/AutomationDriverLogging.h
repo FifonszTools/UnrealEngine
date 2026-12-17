@@ -15,15 +15,15 @@ public:
 
 	static void TooManyElementsFound(const TArray<TSharedRef<IApplicationElement>>& Elements);
 
-	static void CannotFindElement(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static void CannotFindElement(const TSharedPtr<IElementLocator>& ElementLocator);
 
-	static void ElementNotVisible(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static void ElementNotVisible(const TSharedPtr<IElementLocator>& ElementLocator);
 
-	static void ElementNotInteractable(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static void ElementNotInteractable(const TSharedPtr<IElementLocator>& ElementLocator);
 
-	static void ElementHasNoWindow(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static void ElementHasNoWindow(const TSharedPtr<IElementLocator>& ElementLocator);
 
-	static void CannotClickUnhoveredElement(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator);
+	static void CannotClickUnhoveredElement(const TSharedPtr<IElementLocator>& ElementLocator);
 	
 	static void CannotExecuteMultipleActionSequencesInParallel();
 

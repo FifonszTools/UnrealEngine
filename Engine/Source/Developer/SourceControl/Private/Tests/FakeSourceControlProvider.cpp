@@ -44,7 +44,7 @@ namespace UE::SourceControl::Testing
 		{
 			return nullptr;
 		}
-		return MakeShared<FFakeSourceControlRevision, ESPMode::ThreadSafe>(Data.History[Index]);
+		return MakeShared<FFakeSourceControlRevision>(Data.History[Index]);
 	}
 
 	FSourceControlRevisionPtr FFakeSourceControlState::FindHistoryRevision(int32 InRevisionNumber) const
@@ -53,7 +53,7 @@ namespace UE::SourceControl::Testing
 		{
 			if (Item.RevisionNumber == InRevisionNumber)
 			{
-				return MakeShared<FFakeSourceControlRevision, ESPMode::ThreadSafe>(Item);
+				return MakeShared<FFakeSourceControlRevision>(Item);
 			}
 		}
 		return nullptr;
@@ -65,7 +65,7 @@ namespace UE::SourceControl::Testing
 		{
 			if (Item.Revision == InRevision)
 			{
-				return MakeShared<FFakeSourceControlRevision, ESPMode::ThreadSafe>(Item);
+				return MakeShared<FFakeSourceControlRevision>(Item);
 			}
 		}
 		return nullptr;
@@ -77,7 +77,7 @@ namespace UE::SourceControl::Testing
 		{
 			return nullptr;
 		}
-		return MakeShared<FFakeSourceControlRevision, ESPMode::ThreadSafe>(Data.History[0]);
+		return MakeShared<FFakeSourceControlRevision>(Data.History[0]);
 	}
 
 	//
@@ -98,13 +98,13 @@ namespace UE::SourceControl::Testing
 				FFakeSourceControlStateData FileData;
 				FileData.Filename = File;
 				FileData.bIsCheckedOut = true;
-				States.Add(MakeShared<FFakeSourceControlState, ESPMode::ThreadSafe>(MoveTemp(FileData)));
+				States.Add(MakeShared<FFakeSourceControlState>(MoveTemp(FileData)));
 			}
 			return States;
 		}
 		for (int32 Index = 0; Index < Data.NumFiles; ++Index)
 		{
-			States.Add(MakeShared<FFakeSourceControlState, ESPMode::ThreadSafe>(FFakeSourceControlStateData{}));
+			States.Add(MakeShared<FFakeSourceControlState>(FFakeSourceControlStateData{}));
 		}
 		return States;
 	}
@@ -159,7 +159,7 @@ namespace UE::SourceControl::Testing
 			const FFakeSourceControlStateData* Found = StateByFile.Find(File);
 			FFakeSourceControlStateData FoundData = Found ? *Found : FFakeSourceControlStateData{};
 			FoundData.Filename = File;
-			OutState.Add(MakeShared<FFakeSourceControlState, ESPMode::ThreadSafe>(MoveTemp(FoundData)));
+			OutState.Add(MakeShared<FFakeSourceControlState>(MoveTemp(FoundData)));
 		}
 		return ECommandResult::Succeeded;
 	}
@@ -170,7 +170,7 @@ namespace UE::SourceControl::Testing
 		TArray<FSourceControlStateRef> States;
 		for (const TPair<FString, FFakeSourceControlStateData>& Entry : StateByFile)
 		{
-			const FSourceControlStateRef State = MakeShared<FFakeSourceControlState, ESPMode::ThreadSafe>(Entry.Value);
+			const FSourceControlStateRef State = MakeShared<FFakeSourceControlState>(Entry.Value);
 			if (Predicate(State))
 			{
 				States.Add(State);
@@ -234,7 +234,7 @@ namespace UE::SourceControl::Testing
 		TArray<FSourceControlChangelistRef> Changelists;
 		for (const FFakeChangelistData& Data : ChangelistData)
 		{
-			Changelists.Add(MakeShared<FFakeSourceControlChangelist, ESPMode::ThreadSafe>(Data.Identifier, Data.bIsDefault));
+			Changelists.Add(MakeShared<FFakeSourceControlChangelist>(Data.Identifier, Data.bIsDefault));
 		}
 		return Changelists;
 	}
@@ -262,7 +262,7 @@ namespace UE::SourceControl::Testing
 			{
 				return ECommandResult::Failed;
 			}
-			OutState.Add(MakeShared<FFakeSourceControlChangelistState, ESPMode::ThreadSafe>(*Found, Changelist, bChangelistFilesLoaded));
+			OutState.Add(MakeShared<FFakeSourceControlChangelistState>(*Found, Changelist, bChangelistFilesLoaded));
 		}
 		return ECommandResult::Succeeded;
 	}
@@ -312,7 +312,7 @@ namespace UE::SourceControl::Testing
 			: ECommandResult::Succeeded;
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("UpdateChangelistsStatus"))
 		{
-			const TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdateOp =
+			const TSharedRef<FUpdatePendingChangelistsStatus> UpdateOp =
 				StaticCastSharedRef<FUpdatePendingChangelistsStatus>(InOperation);
 			bChangelistFilesLoaded = UpdateOp->ShouldUpdateFilesStates();
 			bLastChangelistsUpdateRequestedFiles = UpdateOp->ShouldUpdateFilesStates();
@@ -338,9 +338,9 @@ namespace UE::SourceControl::Testing
 		// FFakeSourceControlChangelist with the test-controlled identifier.
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("NewChangelist"))
 		{
-			TSharedRef<FNewChangelist, ESPMode::ThreadSafe> NewOp =
+			TSharedRef<FNewChangelist> NewOp =
 				StaticCastSharedRef<FNewChangelist>(InOperation);
-			NewOp->SetNewChangelist(MakeShared<FFakeSourceControlChangelist, ESPMode::ThreadSafe>(
+			NewOp->SetNewChangelist(MakeShared<FFakeSourceControlChangelist>(
 				NextChangelistIdentifier));
 		}
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("EditChangelist") && InChangelist.IsValid())
@@ -426,7 +426,7 @@ namespace UE::SourceControl::Testing
 		}
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("BranchInfo"))
 		{
-			const TSharedRef<FBranchInfo, ESPMode::ThreadSafe> InfoOp = StaticCastSharedRef<FBranchInfo>(InOperation);
+			const TSharedRef<FBranchInfo> InfoOp = StaticCastSharedRef<FBranchInfo>(InOperation);
 			LastQueriedBranch = InfoOp->GetBranch();
 			LastBranchInfoFiles = InFiles;
 			InfoOp->SetBranchInfo(TMap<FString, FString>(BranchInfoResult));
@@ -465,7 +465,7 @@ namespace UE::SourceControl::Testing
 		}
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("GetSubmittedChangelists"))
 		{
-			const TSharedRef<FGetSubmittedChangelists, ESPMode::ThreadSafe> ListOp = StaticCastSharedRef<FGetSubmittedChangelists>(InOperation);
+			const TSharedRef<FGetSubmittedChangelists> ListOp = StaticCastSharedRef<FGetSubmittedChangelists>(InOperation);
 			LastSubmittedPaginationRevision.Reset();
 			ListOp->ShouldUsePaginationRevisionOffset(LastSubmittedPaginationRevision);
 			LastSubmittedPaginationLimit = -1;
@@ -473,12 +473,12 @@ namespace UE::SourceControl::Testing
 			LastSubmittedChangelistsFiles = InFiles;
 			for (const FString& Identifier : SubmittedChangelistIds)
 			{
-				ListOp->AddSubmittedChangelist(MakeShared<FFakeSourceControlChangelist, ESPMode::ThreadSafe>(Identifier));
+				ListOp->AddSubmittedChangelist(MakeShared<FFakeSourceControlChangelist>(Identifier));
 			}
 		}
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("GetChangelistDetails"))
 		{
-			const TSharedRef<FGetChangelistDetails, ESPMode::ThreadSafe> DetailsOp = StaticCastSharedRef<FGetChangelistDetails>(InOperation);
+			const TSharedRef<FGetChangelistDetails> DetailsOp = StaticCastSharedRef<FGetChangelistDetails>(InOperation);
 			LastChangelistDetailsNumber = DetailsOp->GetChangelistNumber();
 			LastChangelistDetailsFiles = InFiles;
 			DetailsOp->SetChangelistDetails(TArray<TMap<FString, FString>>(ChangelistDetailsResult));

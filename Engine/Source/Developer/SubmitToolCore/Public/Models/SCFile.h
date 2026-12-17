@@ -17,7 +17,7 @@ enum ESCFileState : int64
 	Unknown
 };
 
-class FSCFile final : public TSharedFromThis<class FSCFile, ESPMode::ThreadSafe>
+class FSCFile final : public TSharedFromThis<class FSCFile>
 {
 public:
 	FSCFile(const FString& InFilename, const FString& InDepotPath, ESCFileState InState, const FString& InFileType = FString(), const FString& InMovedFile = FString(), const FString& InShelvedDigest = FString())
@@ -81,4 +81,4 @@ private:
 	ESCFileState State;
 };
 
-using FSCFileRef = TSharedRef<FSCFile, ESPMode::ThreadSafe>;
+using FSCFileRef = TSharedRef<FSCFile>;

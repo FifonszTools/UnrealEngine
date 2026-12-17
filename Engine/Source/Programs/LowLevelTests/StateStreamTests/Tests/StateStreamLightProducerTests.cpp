@@ -88,7 +88,7 @@ TEST_CASE("StateStream::ParallelEntityCreateAndRelease", "[StateStream]")
 	using FContext = TEntityConsumerContext<FLightProducerTestEntity>;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FLightProducerTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -197,7 +197,7 @@ TEST_CASE("StateStream::CreatedAndDeletedInOneWindowReadable", "[StateStream]")
 	using FContext = TEntityConsumerContext<FLightProducerTestEntity>;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FLightProducerTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -260,7 +260,7 @@ TEST_CASE("StateStream::CommandListsLastOneFrame", "[StateStream]")
 	using namespace UE::StateStream;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FLightProducerTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -335,7 +335,7 @@ TEST_CASE("StateStream::RetiredDeletionKeepsPageValues", "[StateStream]")
 	using FIterator = TComponentIterator<FLightProducerTestEntity>;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FLightProducerTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -428,7 +428,7 @@ TEST_CASE("StateStream::CreatedAndDeletedShowsWrite", "[StateStream]")
 	for (int32 Seed = 150; Seed <= 200; ++Seed)
 	{
 		FRandomStream Random(Seed);
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
 		ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 		FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -524,7 +524,7 @@ TEST_CASE("StateStream::EntityCreationScopeCounts", "[StateStream]")
 	using namespace UE::StateStream;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FLightProducerTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -583,7 +583,7 @@ TEST_CASE("StateStream::DeletedWalksAskDeletedGate", "[StateStream]")
 	using FIterator = TComponentIterator<FLightProducerTestEntity>;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 	FGateStateTestConsumer Consumer(ManagerPtr, GetConsumerTypeId<FTestConsumerType>());
@@ -646,7 +646,7 @@ TEST_CASE("StateStream::CreateEntityDataNeedsSubscription", "[StateStream]")
 	using namespace UE::StateStream;
 
 	TEntityStateStream<FLightProducerTestEntity>* StateStreamPtr = new TEntityStateStream<FLightProducerTestEntity>();
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);
 	FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
 

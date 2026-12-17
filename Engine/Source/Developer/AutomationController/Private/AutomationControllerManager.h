@@ -406,28 +406,28 @@ protected:
 private:
 
 	/** Handles FAutomationWorkerFindWorkersResponse messages. */
-	void HandleFindWorkersResponseMessage( const FAutomationWorkerFindWorkersResponse& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleFindWorkersResponseMessage( const FAutomationWorkerFindWorkersResponse& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerPong messages. */
-	void HandlePongMessage( const FAutomationWorkerPong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandlePongMessage( const FAutomationWorkerPong& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerScreenImage messages. */
-	void HandleReceivedScreenShot( const FAutomationWorkerScreenImage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleReceivedScreenShot( const FAutomationWorkerScreenImage& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerScreenshotComparisonResult messages. */
-	void HandleReceivedComparisonResult( const FAutomationWorkerImageComparisonResults& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleReceivedComparisonResult( const FAutomationWorkerImageComparisonResults& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerTestDataRequest messages. */
-	void HandleTestDataRequest(const FAutomationWorkerTestDataRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleTestDataRequest(const FAutomationWorkerTestDataRequest& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Handles FAutomationWorkerPerformanceDataRequest messages. */
-	void HandlePerformanceDataRequest(const FAutomationWorkerPerformanceDataRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandlePerformanceDataRequest(const FAutomationWorkerPerformanceDataRequest& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Handles FAutomationWorkerRequestNextNetworkCommand messages. */
-	void HandleRequestNextNetworkCommandMessage( const FAutomationWorkerRequestNextNetworkCommand& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleRequestNextNetworkCommandMessage( const FAutomationWorkerRequestNextNetworkCommand& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerRequestTestsReplyComplete messages. */
-	void HandleRequestTestsReplyCompleteMessage(const FAutomationWorkerRequestTestsReplyComplete& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleRequestTestsReplyCompleteMessage(const FAutomationWorkerRequestTestsReplyComplete& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Pings devices retired by a timeout, so one that starts answering again can be returned to service. */
 	void ProbeRetiredDevices( const double DeltaSeconds );
@@ -436,13 +436,13 @@ private:
 	bool IsDistributingTests() const { return ClusterDistributionMask != 0; }
 
 	/** Handles FAutomationWorkerRunTestsReply messages. */
-	void HandleRunTestsReplyMessage( const FAutomationWorkerRunTestsReply& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleRunTestsReplyMessage( const FAutomationWorkerRunTestsReply& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerWorkerOffline messages. */
-	void HandleWorkerOfflineMessage( const FAutomationWorkerWorkerOffline& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context );
+	void HandleWorkerOfflineMessage( const FAutomationWorkerWorkerOffline& Message, const TSharedRef<IMessageContext>& Context );
 
 	/** Handles FAutomationWorkerTelemetryData messages. */
-	void HandleReceivedTelemetryData(const FAutomationWorkerTelemetryData& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleReceivedTelemetryData(const FAutomationWorkerTelemetryData& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Writes out this automation result to the log */
 	void ReportAutomationResult(const TSharedPtr<IAutomationReport> InReport, int32 ClusterIndex, int32 PassIndex);
@@ -535,7 +535,7 @@ private:
 	double LastTimeUpdateTicked = 0;
 
 	/** Holds the messaging endpoint. */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Counter for number of workers we have received responses from for Refreshing the Test List */
 	uint32 RefreshTestResponses = 0;

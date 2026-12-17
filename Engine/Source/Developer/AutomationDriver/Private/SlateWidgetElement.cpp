@@ -288,7 +288,7 @@ public:
 		return FText::Join(FText::FromString(LINE_TERMINATOR), WidgetsText);
 	}
 
-	virtual TSharedRef<IElementLocator, ESPMode::ThreadSafe> CreateLocator() const override
+	virtual TSharedRef<IElementLocator> CreateLocator() const override
 	{
 		const TSharedRef<SWidget> Widget = WidgetPath.Widgets.Last().Widget;
 

@@ -349,7 +349,7 @@ PURCHASE_NULL_BILLING_TEST_CASE("Null billing: Checkout, RedeemCode and Finalize
 	const FString OfferId = KnownOfferId();
 	const FString Code = FString::Printf(TEXT("PurchaseNullBillingCode-%s"), *FGuid::NewGuid().ToString());
 	TSharedRef<int32> NumUnexpectedReceipts = MakeShared<int32>(0);
-	TWeakPtr<IOnlinePurchase, ESPMode::ThreadSafe> WeakPurchase;
+	TWeakPtr<IOnlinePurchase> WeakPurchase;
 	FDelegateHandle UnexpectedReceiptHandle;
 	bool bCheckoutSucceeded = false;
 	bool bRedeemSucceeded = false;
@@ -359,7 +359,7 @@ PURCHASE_NULL_BILLING_TEST_CASE("Null billing: Checkout, RedeemCode and Finalize
 	{
 		if (UnexpectedReceiptHandle.IsValid())
 		{
-			if (TSharedPtr<IOnlinePurchase, ESPMode::ThreadSafe> Purchase = WeakPurchase.Pin())
+			if (TSharedPtr<IOnlinePurchase> Purchase = WeakPurchase.Pin())
 			{
 				Purchase->ClearOnUnexpectedPurchaseReceiptDelegate_Handle(UnexpectedReceiptHandle);
 			}

@@ -894,7 +894,7 @@ void UAssetEditorSubsystem::RemoveReadOnlyAssetFilter(const FName& Owner)
 }
 
 
-void UAssetEditorSubsystem::HandleRequestOpenAssetMessage(const FAssetEditorRequestOpenAsset& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void UAssetEditorSubsystem::HandleRequestOpenAssetMessage(const FAssetEditorRequestOpenAsset& Message, const TSharedRef<IMessageContext>& Context)
 {
 	OpenEditorForAsset(Message.AssetName);
 }

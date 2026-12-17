@@ -5607,7 +5607,7 @@ void FEditorFileUtils::FindAllConfigFiles(TArray<FString>& OutConfigFiles)
 	FindAllConfigFilesRecursive(OutConfigFiles, FString());
 }
 
-void FEditorFileUtils::FindAllSubmittableConfigFiles(TMap<FString, TSharedPtr<ISourceControlState, ESPMode::ThreadSafe> >& OutConfigFiles, const bool bIncludeDeleted /* = false */)
+void FEditorFileUtils::FindAllSubmittableConfigFiles(TMap<FString, TSharedPtr<ISourceControlState> >& OutConfigFiles, const bool bIncludeDeleted /* = false */)
 {
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 

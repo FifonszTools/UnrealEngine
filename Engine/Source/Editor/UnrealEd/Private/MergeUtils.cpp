@@ -82,7 +82,7 @@ UPackage* MergeUtils::LoadPackageForMerge(const FString& SCFile, const FString& 
 FString MergeUtils::LoadSCFileForMerge(const FString& SCFile, const FString& Revision)
 {
 	const FString FileWithRevision = SCFile + TEXT("#") + Revision;
-	const TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadFileOperation = ISourceControlOperation::Create<FDownloadFile>(FPaths::DiffDir());
+	const TSharedRef<FDownloadFile> DownloadFileOperation = ISourceControlOperation::Create<FDownloadFile>(FPaths::DiffDir());
 	ISourceControlModule::Get().GetProvider().Execute(DownloadFileOperation, FileWithRevision, EConcurrency::Synchronous);
 	const FString DownloadPath = FPaths::ConvertRelativePathToFull(FPaths::DiffDir() / FPaths::GetCleanFilename(FileWithRevision));
 
@@ -113,7 +113,7 @@ void UUndoableResolveHandler::SetManagedObject(UObject* Object)
 	const FSourceControlStatePtr SourceControlState = Provider.GetState(Package, EStateCacheUsage::Use);
 	const ISourceControlState::FResolveInfo ResolveInfo = SourceControlState->GetResolveInfo();
 	BaseRevisionNumber = SourceControlState->GetResolveInfo().BaseRevision;
-	if (const TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> CurrentRevision = SourceControlState->GetCurrentRevision())
+	if (const TSharedPtr<class ISourceControlRevision> CurrentRevision = SourceControlState->GetCurrentRevision())
 	{
 		CurrentRevisionNumber = FString::FromInt(CurrentRevision->GetRevisionNumber());
 	}
@@ -1054,7 +1054,7 @@ EAssetCommandResult MergeUtils::Merge(const FAssetAutomaticMergeArgs& MergeArgs)
 	
 	
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	const TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	const TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	SourceControlProvider.Execute(UpdateStatusOperation, LocalPackage);
 	

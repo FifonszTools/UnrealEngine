@@ -266,7 +266,7 @@ void SSourceControlLogin::SourceControlOperationComplete(const FSourceControlOpe
 	else
 	{
 		ConnectionState = ELoginConnectionState::Disconnected;
-		TSharedRef<FConnect, ESPMode::ThreadSafe> ConnectOperation = StaticCastSharedRef<FConnect>(InOperation);
+		TSharedRef<FConnect> ConnectOperation = StaticCastSharedRef<FConnect>(InOperation);
 		DisplayConnectionError(ConnectOperation->GetErrorText());
 	}
 

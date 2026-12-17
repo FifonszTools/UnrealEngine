@@ -32,7 +32,7 @@ namespace
 
 FTestTlsServer::FTestTlsServer()
 {
-	Pipe = MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>();
+	Pipe = MakeShared<FInMemoryBytePipe>();
 	GrpcServer = FTestGrpcServer::Create(Pipe.ToSharedRef());
 }
 

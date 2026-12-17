@@ -114,7 +114,7 @@ void FDirectLinkUI::OpenDirectLinkStreamWindow()
 {
 	FSimpleDelegate RunOnUIThread;
 
-	TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe> Enpoint = FDatasmithDirectLink::GetEnpoint();
+	TSharedRef<DirectLink::FEndpoint> Enpoint = FDatasmithDirectLink::GetEnpoint();
 
 	RunOnUIThread.BindLambda( [this, Enpoint]()
 	{

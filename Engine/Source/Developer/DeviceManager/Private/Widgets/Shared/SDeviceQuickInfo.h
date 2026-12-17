@@ -180,7 +180,7 @@ public:
 	 *
 	 * @param InDeviceService The device service to show.
 	 */
-	void SetDeviceService(const TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>& InDeviceService)
+	void SetDeviceService(const TSharedPtr<ITargetDeviceService>& InDeviceService)
 	{
 		DeviceService = InDeviceService;
 	}
@@ -314,7 +314,7 @@ private:
 private:
 
 	/** The service for the device whose details are being shown. */
-	TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> DeviceService;
+	TSharedPtr<ITargetDeviceService> DeviceService;
 };
 
 

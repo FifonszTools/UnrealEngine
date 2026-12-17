@@ -64,8 +64,8 @@ class SFindInBlueprints;
 struct FAssetData;
 
 // Shared pointers to cached imaginary data (must be declared as thread-safe).
-typedef TWeakPtr<FImaginaryFiBData, ESPMode::ThreadSafe> FImaginaryFiBDataWeakPtr;
-typedef TSharedPtr<FImaginaryFiBData, ESPMode::ThreadSafe> FImaginaryFiBDataSharedPtr;
+typedef TWeakPtr<FImaginaryFiBData> FImaginaryFiBDataWeakPtr;
+typedef TSharedPtr<FImaginaryFiBData> FImaginaryFiBDataSharedPtr;
 
 #define MAX_GLOBAL_FIND_RESULTS 4
 
@@ -716,7 +716,7 @@ protected:
 		}
 	};
 
-	typedef TSharedPtr<FActiveSearchQuery, ESPMode::ThreadSafe> FActiveSearchQueryPtr;
+	typedef TSharedPtr<FActiveSearchQuery> FActiveSearchQueryPtr;
 
 	/** Thread-safe access to the active search query that's mapped to the given stream search */
 	UE_API FActiveSearchQueryPtr FindSearchQuery(const class FStreamSearch* InSearchOriginator) const;

@@ -62,7 +62,7 @@ public:
 };
 
 // Type definition for shared references to instances of IPlatformHostSocket.
-typedef TSharedRef<ITargetDeviceSocket, ESPMode::ThreadSafe> ITargetDeviceSocketRef;
+typedef TSharedRef<ITargetDeviceSocket> ITargetDeviceSocketRef;
 
 // Type definition for shared pointers to instances of IPlatformHostSocket.
-typedef TSharedPtr<ITargetDeviceSocket, ESPMode::ThreadSafe> ITargetDeviceSocketPtr;
+typedef TSharedPtr<ITargetDeviceSocket> ITargetDeviceSocketPtr;

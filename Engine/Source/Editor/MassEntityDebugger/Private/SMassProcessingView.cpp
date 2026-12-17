@@ -11,7 +11,7 @@
 //----------------------------------------------------------------------//
 // SMassProcessingGraphListTableRow
 //----------------------------------------------------------------------//
-using FMassDebuggerProcessingGraphPtr = TSharedPtr<FMassDebuggerProcessingGraph, ESPMode::ThreadSafe>;
+using FMassDebuggerProcessingGraphPtr = TSharedPtr<FMassDebuggerProcessingGraph>;
 
 class SMassProcessingGraphListTableRow : public STableRow<FMassDebuggerProcessingGraphPtr>
 {

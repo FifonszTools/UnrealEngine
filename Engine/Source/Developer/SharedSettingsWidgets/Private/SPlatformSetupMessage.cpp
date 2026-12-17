@@ -162,7 +162,7 @@ SPlatformSetupMessage::ESetupState SPlatformSetupMessage::GetSetupStateBasedOnFi
 
 			if (bInitStatus)
 			{
-				TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+				TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 				if (Provider.Execute(UpdateStatusOperation, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateSP(this, &SPlatformSetupMessage::OnSourceControlOperationComplete)) == ECommandResult::Succeeded)
 				{
 					return GettingStatus;

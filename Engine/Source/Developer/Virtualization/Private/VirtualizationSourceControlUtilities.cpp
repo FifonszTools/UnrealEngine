@@ -74,7 +74,7 @@ bool FVirtualizationSourceControlUtilities::SyncPayloadSidecarFileInternal(const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPayloadSideCarFunctionality::SyncPayloadSidecarGameThread::UpdateStatus);
 
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetUpdateHistory(true);
 		if (SCCProvider.Execute(UpdateStatusOperation, AssetFilePath) != ECommandResult::Succeeded)
 		{
@@ -110,7 +110,7 @@ bool FVirtualizationSourceControlUtilities::SyncPayloadSidecarFileInternal(const
 	}
 
 	// Now we can access the history for the revision that the .uasset is currently synced to
-	TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = State->FindHistoryRevision(LocalRevision);
+	TSharedPtr<ISourceControlRevision> Revision = State->FindHistoryRevision(LocalRevision);
 	if (!Revision)
 	{
 		UE_LOGF(LogVirtualization, Error, "Failed to find the revision (%d) history for '%ls'", LocalRevision, *PackagePath.GetDebugName());
@@ -131,7 +131,7 @@ bool FVirtualizationSourceControlUtilities::SyncPayloadSidecarFileInternal(const
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPayloadSideCarFunctionality::SyncPayloadSidecarGameThread::Sync);
 	
-		TSharedRef<FSync, ESPMode::ThreadSafe> SyncCommand = ISourceControlOperation::Create<FSync>();
+		TSharedRef<FSync> SyncCommand = ISourceControlOperation::Create<FSync>();
 		SyncCommand->SetRevision(FString::Printf(TEXT("%d"), ChangelistNumber));
 
 		if (SCCProvider.Execute(SyncCommand, SidecarFilePath, EConcurrency::Asynchronous) == ECommandResult::Succeeded)

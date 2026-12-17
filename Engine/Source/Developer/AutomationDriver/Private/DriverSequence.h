@@ -16,17 +16,17 @@ class FAsyncActionSequenceFactory
 {
 public:
 
-	static TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application);
+	static TSharedRef<FAsyncActionSequence> Create(
+		const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+		const TSharedRef<FAutomatedApplication>& Application);
 };
 
 class FAsyncDriverSequenceFactory
 {
 public:
 
-	static TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe>& ActionSequence);
+	static TSharedRef<IAsyncDriverSequence> Create(
+		const TSharedRef<FAsyncActionSequence>& ActionSequence);
 };
 
 
@@ -39,16 +39,16 @@ class FActionSequenceFactory
 {
 public:
 
-	static TSharedRef<FActionSequence, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application);
+	static TSharedRef<FActionSequence> Create(
+		const TSharedRef<FAutomationDriver>& Driver,
+		const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+		const TSharedRef<FAutomatedApplication>& Application);
 };
 
 class FDriverSequenceFactory
 {
 public:
 
-	static TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FActionSequence, ESPMode::ThreadSafe>& ActionSequence);
+	static TSharedRef<IDriverSequence> Create(
+		const TSharedRef<FActionSequence>& ActionSequence);
 };

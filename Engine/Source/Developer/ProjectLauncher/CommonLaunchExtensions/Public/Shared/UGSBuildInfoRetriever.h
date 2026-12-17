@@ -32,7 +32,7 @@ public:
 		EState State;
 	};
 
-	struct FUGSBuildInfo : public TSharedFromThis<FUGSBuildInfo, ESPMode::ThreadSafe>
+	struct FUGSBuildInfo : public TSharedFromThis<FUGSBuildInfo>
 	{
 		int32 NumUsers = 0;
 		int32 NumSuccess = 0;

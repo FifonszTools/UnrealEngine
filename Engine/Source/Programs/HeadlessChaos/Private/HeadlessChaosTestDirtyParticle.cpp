@@ -27,7 +27,7 @@ namespace ChaosTest
 
 		Chaos::FImplicitObjectPtr Ptr(new TSphere<FReal,3>(FVec3(0),0));
 		const auto RawPtr = Ptr.Get();
-		TWeakPtr<FImplicitObject,ESPMode::ThreadSafe> WeakPtr(Ptr);
+		TWeakPtr<FImplicitObject> WeakPtr(Ptr);
 		FDirtyPropertiesManager Manager;
 
 		{

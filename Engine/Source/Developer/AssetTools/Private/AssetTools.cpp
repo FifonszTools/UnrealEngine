@@ -4023,7 +4023,7 @@ void UAssetToolsImpl::DiffAgainstDepot( UObject* InObject, const FString& InPack
 
 	// Make sure our history is up to date
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	SourceControlProvider.Execute(UpdateStatusOperation, SourceControlHelpers::PackageFilename(InPackagePath));
 
@@ -4044,7 +4044,7 @@ void UAssetToolsImpl::DiffAgainstDepot( UObject* InObject, const FString& InPack
 			}
 			else if(SourceControlState->GetHistorySize() > 0)
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(0);
+				TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(0);
 				check(Revision.IsValid());
 
 				// Get the head revision of this package from source control
@@ -4623,7 +4623,7 @@ TArray<UObject*> UAssetToolsImpl::ImportAssetsInternal(const TArray<FString>& Fi
 		std::atomic<int32> ImportCount;
 	};
 
-	TSharedPtr<FInterchangeImportStatus, ESPMode::ThreadSafe> ImportStatus = MakeShared<FInterchangeImportStatus>(Imports.Num());
+	TSharedPtr<FInterchangeImportStatus> ImportStatus = MakeShared<FInterchangeImportStatus>(Imports.Num());
 
 	// Now iterate over the input files and use the same factory object for each file with the same extension
 	for(int32 FileIdx = 0; FileIdx < Imports.Num() && !bImportWasCancelled; ++FileIdx)

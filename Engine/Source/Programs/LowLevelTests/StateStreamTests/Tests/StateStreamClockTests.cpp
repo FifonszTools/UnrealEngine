@@ -94,7 +94,7 @@ TEST_CASE("StateStream::RewoundClockStartsTicksOver", "[StateStream]")
 {
 	using namespace UE::StateStream;
 
-	TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+	TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 	TEntityStateStream<FClockTestEntity>* StateStreamPtr = new TEntityStateStream<FClockTestEntity>();
 	TEntityStateStream<FClockTestEntity>& StateStream = *StateStreamPtr;
 	ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);

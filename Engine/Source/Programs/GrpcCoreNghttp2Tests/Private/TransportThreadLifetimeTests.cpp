@@ -176,9 +176,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread destroying the channel on the game t
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEndless(Harness);
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 
 	// Raw streams, so OnClosed itself is counted. Declared after the harness: destroyed (and the proxies
 	// released) before the harness checks that the transport thread stopped. Shared, not stack state: a posted start
@@ -190,11 +190,11 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread destroying the channel on the game t
 		std::atomic<int32> Closed{0};
 		std::atomic<int32> Status{-1};
 	};
-	using FRecordRef = TSharedRef<FRecord, ESPMode::ThreadSafe>;
+	using FRecordRef = TSharedRef<FRecord>;
 	TArray<FRecordRef> Records;
 	for (int32 Index = 0; Index < NumCalls; ++Index)
 	{
-		Records.Add(MakeShared<FRecord, ESPMode::ThreadSafe>());
+		Records.Add(MakeShared<FRecord>());
 	}
 
 	{
@@ -204,10 +204,10 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread destroying the channel on the game t
 			FGrpcCallOptions Options;
 			Options.CompletionThread = CompletionThread;
 			Record->Stream = Channel->StartCall(StreamPath, Options);
-			TWeakPtr<FRecord, ESPMode::ThreadSafe> WeakRecord = Record;
+			TWeakPtr<FRecord> WeakRecord = Record;
 			Record->Stream->OnClosed().BindLambda([WeakRecord](EGrpcStatus Status, const FGrpcMetadata& /*Trailers*/)
 			{
-				if (TSharedPtr<FRecord, ESPMode::ThreadSafe> Pinned = WeakRecord.Pin())
+				if (TSharedPtr<FRecord> Pinned = WeakRecord.Pin())
 				{
 					Pinned->Status = (int32)Status;
 					++Pinned->Closed;
@@ -293,9 +293,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread module shutdown with 32 calls in fli
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEndless(Harness);
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 	TSharedRef<IGrpcExecutionContext> TransportContext = Harness.GetTransport()->GetCompletionContext(EGrpcCompletionThread::TransportThread);
 
 	TArray<TUniquePtr<FStreamCallRecord>> Records;
@@ -368,14 +368,14 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread module shutdown does not wait for a 
 	FNghttp2Harness Harness(MakeTransportThreadPolicy());
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEndless(Harness);
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 
 	// A stream in flight, so a client nghttp2 session (with its copy of the callbacks) exists at shutdown.
 	TSharedPtr<FGrpcServerStreamCall<FEchoRequest, FEchoResponse>> Call =
 		MakeServerStreamCall<FEchoRequest, FEchoResponse>(Harness.GetChannel(), StreamPath, MakeRequest(TEXT("endless")), FGrpcCallOptions());
 	TFuture<FGrpcError> Done = Call->OnComplete();
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		REQUIRE(PumpUntilWallClock([&Thread, &Server]() { return GetOpenStreamsOnTransportThread(*Thread, *Server) == 1; }));
 	}
@@ -477,9 +477,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread a Cancel dropped by the stopped cont
 	FNghttp2Harness Harness(MakeTransportThreadPolicy());
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEndless(Harness);
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 
 	// Transport-thread completion, in flight on the server.
 	FGrpcCallOptions Options;
@@ -521,9 +521,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread a cancelled call whose close cannot 
 	FNghttp2Harness Harness(MakeTransportThreadPolicy());
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEndless(Harness);
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 
 	// Game-thread completion, started on the game thread (inline start), in flight on the server.
 	TSharedPtr<FGrpcServerStreamCall<FEchoRequest, FEchoResponse>> Call =
@@ -589,7 +589,7 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread releasing an active server-stream or
 		TUniquePtr<FNghttp2Harness> HarnessOwner = MakeUnique<FNghttp2Harness>(bTransportThread ? MakeTransportThreadPolicy() : MakeGameThreadTestPolicy());
 		FNghttp2Harness& Harness = *HarnessOwner;
 		RegisterEndless(Harness);
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread;
+		TSharedPtr<FGrpcTransportThread> Thread;
 		if (bTransportThread)
 		{
 			REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
@@ -600,7 +600,7 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread releasing an active server-stream or
 		{
 			REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::GameThread);
 		}
-		TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+		TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 		auto Pump = [bTransportThread](TFunctionRef<bool()> Predicate)
 		{
 			return bTransportThread ? PumpUntilWallClock(Predicate) : PumpUntil(Predicate, 512);
@@ -667,7 +667,7 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread repeated acquire and release of the 
 
 	for (int32 Round = 0; Round < 100; ++Round)
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		REQUIRE(RunOnTransportThreadAndWait(*Thread, []() {}));
 		Thread.Reset();

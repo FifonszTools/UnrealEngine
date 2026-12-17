@@ -27,7 +27,7 @@ public:
 	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified delegate to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName = { });
+	static UE_API TSharedRef<IElementLocator> Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of FWidgetPaths returned from the FLocateSlateWidgetElementDelegate
@@ -36,7 +36,7 @@ public:
 	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified delegate to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName = { });
+	static UE_API TSharedRef<IElementLocator> Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of SWidgets returned from the lambda
@@ -45,7 +45,7 @@ public:
 	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified lambda to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName = { });
+	static UE_API TSharedRef<IElementLocator> WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of FWidgetPaths returned from the lambda
@@ -54,14 +54,14 @@ public:
 	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified lambda to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName = { });
+	static UE_API TSharedRef<IElementLocator> WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FString& Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FString& Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id,
@@ -70,14 +70,14 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FDriverElementRef& Root, const FString& Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FDriverElementRef& Root, const FString& Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FName& Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FName& Value);
 	
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id,
@@ -86,7 +86,7 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FDriverElementRef& Root, const FName& Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FDriverElementRef& Root, const FName& Value);
 
 
 	/**
@@ -94,7 +94,7 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const TCHAR* Value);
+	static UE_API TSharedRef<IElementLocator> Id(const TCHAR* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id,
@@ -103,7 +103,7 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FDriverElementRef& Root, const TCHAR* Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FDriverElementRef& Root, const TCHAR* Value);
 
 
 	/**
@@ -111,7 +111,7 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const char* Value);
+	static UE_API TSharedRef<IElementLocator> Id(const char* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id,
@@ -120,7 +120,7 @@ public:
 	 * @param Value - The MetaData ID of the element to find
 	 * @return a locator which uses the specified Id to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Id(const FDriverElementRef& Root, const char* Value);
+	static UE_API TSharedRef<IElementLocator> Id(const FDriverElementRef& Root, const char* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path"
@@ -143,7 +143,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FString& Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FString& Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path",
@@ -168,7 +168,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FDriverElementRef& Root, const FString& Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FDriverElementRef& Root, const FString& Value);
 
 	
 	/**
@@ -192,7 +192,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FName& Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FName& Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path",
@@ -217,7 +217,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FDriverElementRef& Root, const FName& Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FDriverElementRef& Root, const FName& Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path"
@@ -240,7 +240,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const TCHAR* Value);
+	static UE_API TSharedRef<IElementLocator> Path(const TCHAR* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path",
@@ -265,7 +265,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FDriverElementRef& Root, const TCHAR* Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FDriverElementRef& Root, const TCHAR* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path"
@@ -288,7 +288,7 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const char* Value);
+	static UE_API TSharedRef<IElementLocator> Path(const char* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones matching the specified "path",
@@ -313,25 +313,25 @@ public:
 	 * @param Value - The path to use
 	 * @return a locator which uses the specified path to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Path(const FDriverElementRef& Root, const char* Value);
+	static UE_API TSharedRef<IElementLocator> Path(const FDriverElementRef& Root, const char* Value);
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to the one under the cursors current position
 	 * @return a locator which uses the cursor position to discover appropriate elements
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Cursor();
+	static UE_API TSharedRef<IElementLocator> Cursor();
 	
 	/**
 	 * Creates a new element locator that limits its discovered element to the one that's currently in keyboard focus
 	 * @return a locator which uses the keyboard focus to discover the appropriate element
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> KeyboardFocus();
+	static UE_API TSharedRef<IElementLocator> KeyboardFocus();
 
 	/**
 	 * Creates a new element locator that limits its discovered element to the one that's currently in user focus
 	 * @return a locator which uses the user focus to discover the appropriate element
 	 */
-	static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> UserFocus(uint32 UserIndex = 0);
+	static UE_API TSharedRef<IElementLocator> UserFocus(uint32 UserIndex = 0);
 
 	class TextFilter
 	{
@@ -347,7 +347,7 @@ public:
 		 * @param SearchDir - Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
 		 * @return a locator which uses the specified root locator and a text string to discover appropriate elements
 		 */
-		static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Contains(
+		static UE_API TSharedRef<IElementLocator> Contains(
 			const FElementLocatorRef& RootLocator,
 			const FString& Value,
 			ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
@@ -363,7 +363,7 @@ public:
 		 * @param SearchCase - Indicates whether the search is case sensitive or not ( defaults to ESearchCase::CaseSensitive )
 		 * @return a locator which uses the specified root locator and a text string to discover appropriate elements
 		 */
-		static UE_API TSharedRef<IElementLocator, ESPMode::ThreadSafe> Equals(
+		static UE_API TSharedRef<IElementLocator> Equals(
 			const FElementLocatorRef& RootLocator,
 			const FString& Value,
 			ESearchCase::Type SearchCase = ESearchCase::CaseSensitive

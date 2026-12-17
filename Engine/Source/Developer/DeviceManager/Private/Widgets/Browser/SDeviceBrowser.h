@@ -66,10 +66,10 @@ protected:
 private:
 
 	/** Holds the list of all available target device services. */
-	TArray<TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>> AvailableDeviceServices;
+	TArray<TSharedPtr<ITargetDeviceService>> AvailableDeviceServices;
 
 	/** Holds the list of filtered target device services for display. */
-	TArray<TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>> DeviceServiceList;
+	TArray<TSharedPtr<ITargetDeviceService>> DeviceServiceList;
 
 	/** Holds the list view for filtered target device services. */
 	TSharedPtr<SListView<ITargetDeviceServicePtr>> DeviceServiceListView;

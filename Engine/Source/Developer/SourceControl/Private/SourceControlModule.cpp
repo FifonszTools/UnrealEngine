@@ -395,7 +395,7 @@ void FSourceControlModule::QueueStatusUpdate(const FString& InFilename)
 {
 	if (IsEnabled())
 	{
-		TSharedPtr<ISourceControlState, ESPMode::ThreadSafe> SourceControlState = GetProvider().GetState(InFilename, EStateCacheUsage::Use);
+		TSharedPtr<ISourceControlState> SourceControlState = GetProvider().GetState(InFilename, EStateCacheUsage::Use);
 		if (SourceControlState.IsValid())
 		{
 			FTimespan TimeSinceLastUpdate = FDateTime::Now() - SourceControlState->GetTimeStamp();

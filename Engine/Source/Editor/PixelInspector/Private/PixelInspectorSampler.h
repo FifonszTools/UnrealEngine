@@ -67,10 +67,10 @@ public:
 
 private:
 	/** Render-thread-owned readbacks for this client; allocated lazily. */
-	TSharedPtr<FPixelSamplerExtension, ESPMode::ThreadSafe> Extension;
+	TSharedPtr<FPixelSamplerExtension> Extension;
 
 	/** Current request, with render-thread results published atomically. */
-	TSharedPtr<FPixelSampleBatch, ESPMode::ThreadSafe> Batch;
+	TSharedPtr<FPixelSampleBatch> Batch;
 
 	double StartTime = 0;
 	bool bDrawIfNeeded = false;

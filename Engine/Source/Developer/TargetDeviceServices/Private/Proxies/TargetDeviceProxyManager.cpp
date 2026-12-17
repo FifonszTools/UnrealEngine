@@ -159,7 +159,7 @@ void FTargetDeviceProxyManager::SendPing()
 /* FTargetDeviceProxyManager callbacks
  *****************************************************************************/
 
-void FTargetDeviceProxyManager::HandlePongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FTargetDeviceProxyManager::HandlePongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context)
 {
 	// Another HACK: Ignore devices from other machines. See FTargetDeviceService::HandleClaimDeniedMessage()
 	if (Message.HostName != FPlatformProcess::ComputerName())
@@ -180,7 +180,7 @@ void FTargetDeviceProxyManager::HandlePongMessage(const FTargetDeviceServicePong
 }
 
 /** Add or update the proxy from the FTargetDeviceServicePong message */
-void FTargetDeviceProxyManager::AddProxyFromPongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context, bool InIsAggregated)
+void FTargetDeviceProxyManager::AddProxyFromPongMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context, bool InIsAggregated)
 {
 	FString ProxyName = InIsAggregated ? Message.AllDevicesName : Message.Name;
 	TSharedPtr<FTargetDeviceProxy>& Proxy = Proxies.FindOrAdd(ProxyName);

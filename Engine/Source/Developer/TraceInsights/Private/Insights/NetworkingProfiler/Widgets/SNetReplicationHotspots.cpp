@@ -356,7 +356,7 @@ void SNetReplicationHotspots::Tick(const FGeometry& AllottedGeometry, double InC
 			bQueryWasComplete = Session->IsAnalysisComplete();
 			QueriedChangeCount = GetScopeChangeCount();
 			LastLiveCheckTime = InCurrentTime;
-			Cancelled = MakeShared<FThreadSafeBool, ESPMode::ThreadSafe>(false);
+			Cancelled = MakeShared<FThreadSafeBool>(false);
 
 			PendingResult = Async(EAsyncExecution::ThreadPool,
 				[AnalysisSession = Session, Query = Scope, Cancellation = Cancelled]

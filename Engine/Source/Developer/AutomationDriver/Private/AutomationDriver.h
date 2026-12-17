@@ -20,7 +20,7 @@ class FAsyncAutomationDriverFactory;
 
 class FAsyncAutomationDriver
 	: public IAsyncAutomationDriver
-	, public TSharedFromThis<FAsyncAutomationDriver, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FAsyncAutomationDriver>
 {
 public:
 
@@ -29,31 +29,31 @@ public:
 	virtual TAsyncResult<bool> Wait(FTimespan Timespan) override;
 	virtual TAsyncResult<bool> Wait(const FDriverWaitDelegate& Delegate) override;
 
-	virtual TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> CreateSequence() override;
+	virtual TSharedRef<IAsyncDriverSequence> CreateSequence() override;
 
 	virtual TAsyncResult<FVector2D> GetCursorPosition() const override;
 
 	virtual TAsyncResult<FModifierKeysState> GetModifierKeys() const override;
 
-	virtual TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override;
+	virtual TSharedRef<IAsyncDriverElement> FindElement(const TSharedRef<IElementLocator>& ElementLocator) override;
 
-	virtual TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override;
+	virtual TSharedRef<IAsyncDriverElementCollection> FindElements(const TSharedRef<IElementLocator>& ElementLocator) override;
 
-	virtual TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> GetConfiguration() const override;
+	virtual TSharedRef<FDriverConfiguration> GetConfiguration() const override;
 
 	/**
 	 * Saves a shared pointer to the action sequence object to ensure it remains in memory until execution is complete.
 	 * @param Sequence shared pointer to the action sequence.
 	 * @return true if the pointer has been saved successfully; false if another pinned sequence is currently being executed.
 	 */
-	bool PinActionSequence(const TSharedPtr<IAsyncActionSequence, ESPMode::ThreadSafe>& Sequence);
+	bool PinActionSequence(const TSharedPtr<IAsyncActionSequence>& Sequence);
 	
 	/**
 	 * Resets an internally stored shared pointer to the previously pinned action sequence object so that it can be deleted.
 	 * @param Sequence shared pointer to the action sequence.
 	 * @return true if the pointer has been reset successfully; false if the provided sequence hasn't been pinned previously or if it is still executing
 	 */
-	bool UnpinActionSequence(const TSharedPtr<IAsyncActionSequence, ESPMode::ThreadSafe>& Sequence);
+	bool UnpinActionSequence(const TSharedPtr<IAsyncActionSequence>& Sequence);
 
 public:
 
@@ -71,8 +71,8 @@ public:
 private:
 
 	FAsyncAutomationDriver(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& InApplication,
-		const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& InConfiguration)
+		const TSharedRef<FAutomatedApplication>& InApplication,
+		const TSharedRef<FDriverConfiguration>& InConfiguration)
 		: Application(InApplication)
 		, Configuration(InConfiguration)
 	{ }
@@ -81,9 +81,9 @@ private:
 
 private:
 
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe> Application;
-	const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> Configuration;
-	TSharedPtr<IAsyncActionSequence, ESPMode::ThreadSafe> PinnedSequence;
+	const TSharedRef<FAutomatedApplication> Application;
+	const TSharedRef<FDriverConfiguration> Configuration;
+	TSharedPtr<IAsyncActionSequence> PinnedSequence;
 
 	TSet<FKey> PressedModifiers;
 	TSet<int32> PressedKeys;
@@ -98,12 +98,12 @@ class FAsyncAutomationDriverFactory
 {
 public:
 
-	static TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication);
+	static TSharedRef<FAsyncAutomationDriver> Create(
+		const TSharedRef<FAutomatedApplication>& AutomatedApplication);
 
-	static TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication,
-		const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration);
+	static TSharedRef<FAsyncAutomationDriver> Create(
+		const TSharedRef<FAutomatedApplication>& AutomatedApplication,
+		const TSharedRef<FDriverConfiguration>& Configuration);
 };
 
 
@@ -111,7 +111,7 @@ class FAutomationDriverFactory;
 
 class FAutomationDriver
 	: public IAutomationDriver
-	, public TSharedFromThis<FAutomationDriver, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FAutomationDriver>
 {
 public:
 
@@ -120,17 +120,17 @@ public:
 	virtual bool Wait(FTimespan Timespan) override;
 	virtual bool Wait(const FDriverWaitDelegate& Delegate) override;
 
-	virtual TSharedRef<IDriverSequence, ESPMode::ThreadSafe> CreateSequence() override;
+	virtual TSharedRef<IDriverSequence> CreateSequence() override;
 
 	virtual FVector2D GetCursorPosition() const override;
 
 	virtual FModifierKeysState GetModifierKeys() const override;
 
-	virtual TSharedRef<IDriverElement, ESPMode::ThreadSafe> FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override;
+	virtual TSharedRef<IDriverElement> FindElement(const TSharedRef<IElementLocator>& ElementLocator) override;
 
-	virtual TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override;
+	virtual TSharedRef<IDriverElementCollection> FindElements(const TSharedRef<IElementLocator>& ElementLocator) override;
 
-	virtual TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> GetConfiguration() const override;
+	virtual TSharedRef<FDriverConfiguration> GetConfiguration() const override;
 
 public:
 
@@ -146,16 +146,16 @@ public:
 private:
 
 	FAutomationDriver(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& InApplication,
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& InAsyncDriver)
+		const TSharedRef<FAutomatedApplication>& InApplication,
+		const TSharedRef<FAsyncAutomationDriver>& InAsyncDriver)
 		: Application(InApplication)
 		, AsyncDriver(InAsyncDriver)
 	{ }
 
 private:
 
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe> Application;
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> AsyncDriver;
+	const TSharedRef<FAutomatedApplication> Application;
+	const TSharedRef<FAsyncAutomationDriver> AsyncDriver;
 
 	friend FAutomationDriverFactory;
 };
@@ -164,10 +164,10 @@ class FAutomationDriverFactory
 {
 public:
 
-	static TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication);
+	static TSharedRef<FAutomationDriver> Create(
+		const TSharedRef<FAutomatedApplication>& AutomatedApplication);
 
-	static TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication,
-		const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration);
+	static TSharedRef<FAutomationDriver> Create(
+		const TSharedRef<FAutomatedApplication>& AutomatedApplication,
+		const TSharedRef<FDriverConfiguration>& Configuration);
 };

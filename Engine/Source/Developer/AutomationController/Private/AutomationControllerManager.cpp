@@ -2271,7 +2271,7 @@ bool FAutomationControllerManager::IsTestRunnable(IAutomationReportPtr InReport)
 /* FAutomationControllerModule callbacks
  *****************************************************************************/
 
-void FAutomationControllerManager::HandleFindWorkersResponseMessage(const FAutomationWorkerFindWorkersResponse& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleFindWorkersResponseMessage(const FAutomationWorkerFindWorkersResponse& Message, const TSharedRef<IMessageContext>& Context)
 {
 	UE_LOGF(LogAutomationController, Log, "Received FindWorkersResponseMessage from %ls", *Context->GetSender().ToString());
 
@@ -2320,7 +2320,7 @@ void FAutomationControllerManager::ProbeRetiredDevices( const double DeltaSecond
 	}
 }
 
-void FAutomationControllerManager::HandlePongMessage( const FAutomationWorkerPong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FAutomationControllerManager::HandlePongMessage( const FAutomationWorkerPong& Message, const TSharedRef<IMessageContext>& Context )
 {
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
 	AddPingResult(Message.InstanceId);
@@ -2419,7 +2419,7 @@ void FAutomationControllerManager::HandlePongMessage( const FAutomationWorkerPon
 	}
 }
 
-void FAutomationControllerManager::HandleReceivedScreenShot(const FAutomationWorkerScreenImage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleReceivedScreenShot(const FAutomationWorkerScreenImage& Message, const TSharedRef<IMessageContext>& Context)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(AutomationController_ReceivedScreenShot);
 	UE_LOGF(LogAutomationController, Log, "ReceivedScreenShot for %ls (%dx%d) from %ls", *Message.Metadata.TestName, Message.Metadata.Width, Message.Metadata.Height, *Context->GetSender().ToString());
@@ -2481,13 +2481,13 @@ void FAutomationControllerManager::HandleReceivedScreenShot(const FAutomationWor
 	ComparisonQueue.Enqueue(Comparison);
 }
 
-void FAutomationControllerManager::HandleReceivedComparisonResult(const FAutomationWorkerImageComparisonResults& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleReceivedComparisonResult(const FAutomationWorkerImageComparisonResults& Message, const TSharedRef<IMessageContext>& Context)
 {
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
 	ReportImageComparisonResult(Message);
 }
 
-void FAutomationControllerManager::HandleTestDataRequest(const FAutomationWorkerTestDataRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleTestDataRequest(const FAutomationWorkerTestDataRequest& Message, const TSharedRef<IMessageContext>& Context)
 {
 	UE_LOGF(LogAutomationController, Log, "Received TestDataRequest from %ls", *Context->GetSender().ToString());
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
@@ -2537,7 +2537,7 @@ void FAutomationControllerManager::HandleTestDataRequest(const FAutomationWorker
 	SendMessage(ResponseMessage, ResponseMessage->StaticStruct(), Context->GetSender());
 }
 
-void FAutomationControllerManager::HandlePerformanceDataRequest(const FAutomationWorkerPerformanceDataRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandlePerformanceDataRequest(const FAutomationWorkerPerformanceDataRequest& Message, const TSharedRef<IMessageContext>& Context)
 {
 	//TODO Read/Performance data.
 	UE_LOGF(LogAutomationController, Log, "Received PerformanceDataRequest from %ls", *Context->GetSender().ToString());
@@ -2549,7 +2549,7 @@ void FAutomationControllerManager::HandlePerformanceDataRequest(const FAutomatio
 	SendMessage(ResponseMessage, ResponseMessage->StaticStruct(), Context->GetSender());
 }
 
-void FAutomationControllerManager::HandleRequestNextNetworkCommandMessage(const FAutomationWorkerRequestNextNetworkCommand& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleRequestNextNetworkCommandMessage(const FAutomationWorkerRequestNextNetworkCommand& Message, const TSharedRef<IMessageContext>& Context)
 {
 	UE_LOGF(LogAutomationController, Log, "Received RequestNextNetworkCommandMessage from %ls", *Context->GetSender().ToString());
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
@@ -2609,7 +2609,7 @@ void FAutomationControllerManager::HandleRequestNextNetworkCommandMessage(const 
 	}
 }
 
-void FAutomationControllerManager::HandleRequestTestsReplyCompleteMessage(const FAutomationWorkerRequestTestsReplyComplete& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleRequestTestsReplyCompleteMessage(const FAutomationWorkerRequestTestsReplyComplete& Message, const TSharedRef<IMessageContext>& Context)
 {
 	UE_LOGF(LogAutomationController, Log, "Received RequestTestsReplyCompleteMessage from %ls", *Context->GetSender().ToString());
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
@@ -2628,7 +2628,7 @@ void FAutomationControllerManager::HandleRequestTestsReplyCompleteMessage(const 
 	SetTestNames(Message.InstanceId, TestInfo);
 }
 
-void FAutomationControllerManager::HandleReceivedTelemetryData(const FAutomationWorkerTelemetryData& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleReceivedTelemetryData(const FAutomationWorkerTelemetryData& Message, const TSharedRef<IMessageContext>& Context)
 {
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
 	FAutomationTelemetry::HandleAddTelemetry(Message);
@@ -2720,7 +2720,7 @@ void FAutomationControllerManager::ReportAutomationResult(const TSharedPtr<IAuto
 }
 
 
-void FAutomationControllerManager::HandleRunTestsReplyMessage(const FAutomationWorkerRunTestsReply& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FAutomationControllerManager::HandleRunTestsReplyMessage(const FAutomationWorkerRunTestsReply& Message, const TSharedRef<IMessageContext>& Context)
 {
 	DeviceClusterManager.UpdateDeviceFromMessage(Context->GetSender(), Message);
 
@@ -2787,7 +2787,7 @@ void FAutomationControllerManager::HandleRunTestsReplyMessage(const FAutomationW
 	}
 }
 
-void FAutomationControllerManager::HandleWorkerOfflineMessage( const FAutomationWorkerWorkerOffline& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FAutomationControllerManager::HandleWorkerOfflineMessage( const FAutomationWorkerWorkerOffline& Message, const TSharedRef<IMessageContext>& Context )
 {
 	// Failed before the device goes, so a request never outlives its device: nothing can answer them any more, and a run would
 	// otherwise wait on them for the lost-instance timeout, or for ever in a local session, which never times a request out.

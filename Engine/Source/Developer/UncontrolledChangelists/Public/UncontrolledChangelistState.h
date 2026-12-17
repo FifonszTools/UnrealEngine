@@ -23,7 +23,7 @@
 
 class FJsonObject;
 
-class FUncontrolledChangelistState : public TSharedFromThis<FUncontrolledChangelistState, ESPMode::ThreadSafe>
+class FUncontrolledChangelistState : public TSharedFromThis<FUncontrolledChangelistState>
 {
 public:
 	static constexpr const TCHAR* FILES_NAME = TEXT("files");
@@ -199,7 +199,7 @@ public:
 };
 
 ENUM_CLASS_FLAGS(FUncontrolledChangelistState::ECheckFlags);
-typedef TSharedPtr<FUncontrolledChangelistState, ESPMode::ThreadSafe> FUncontrolledChangelistStatePtr;
-typedef TSharedRef<FUncontrolledChangelistState, ESPMode::ThreadSafe> FUncontrolledChangelistStateRef;
+typedef TSharedPtr<FUncontrolledChangelistState> FUncontrolledChangelistStatePtr;
+typedef TSharedRef<FUncontrolledChangelistState> FUncontrolledChangelistStateRef;
 
 #undef UE_API

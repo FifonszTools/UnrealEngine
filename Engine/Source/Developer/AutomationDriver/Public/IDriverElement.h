@@ -76,7 +76,7 @@ public:
 	 * is locates the desired element or the beginning is reached
 	 * @return whether the scroll to beginning until was successful
 	 */
-	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) = 0;
+	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) = 0;
 
 	/**
 	 * Moves the cursor over the element, then triggers the series of events to invoke a mouse wheel scroll, scrolling the element until
@@ -97,7 +97,7 @@ public:
 	 * is locates the desired element or the end is reached
 	 * @return whether the scroll to end until was successful
 	 */
-	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) = 0;
+	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) = 0;
 
 	/**
 	 * Moves focus to the element, then triggers the series of events to invoke keyboard input for each character specified.
@@ -364,13 +364,13 @@ public:
 	/**
 	 * @return the elements discovered by the locator at this current moment; calling this multiple times may return different elements
 	 */
-	virtual TAsyncResult<TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>>> GetElements() = 0;
+	virtual TAsyncResult<TArray<TSharedRef<IAsyncDriverElement>>> GetElements() = 0;
 };
 
 class FEmptyAsyncDriverElementFactory
 {
 public:
-	static TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> Create();
+	static TSharedRef<IAsyncDriverElement> Create();
 };
 
 /**
@@ -442,7 +442,7 @@ public:
 	 * is locates the desired element or the beginning is reached
 	 * @return whether the scroll to beginning until was successful
 	 */
-	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) = 0;
+	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) = 0;
 
 	/**
 	 * Moves the cursor over the element, then triggers the series of events to invoke a mouse wheel scroll, scrolling the element until
@@ -463,7 +463,7 @@ public:
 	 * is locates the desired element or the end is reached
 	 * @return whether the scroll to end until was successful
 	 */
-	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) = 0;
+	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) = 0;
 
 	/**
 	 * Moves focus to the element, then triggers the series of events to invoke keyboard input for each character specified.
@@ -729,11 +729,11 @@ public:
 	/**
 	 * @return the elements discovered by the locator at this current moment; calling this multiple times may return different elements
 	 */
-	virtual TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>> GetElements() = 0;
+	virtual TArray<TSharedRef<IDriverElement>> GetElements() = 0;
 };
 
 class FEmptyDriverElementFactory
 {
 public:
-	static TSharedRef<IDriverElement, ESPMode::ThreadSafe> Create();
+	static TSharedRef<IDriverElement> Create();
 };

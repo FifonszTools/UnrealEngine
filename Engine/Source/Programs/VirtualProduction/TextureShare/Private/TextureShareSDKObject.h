@@ -13,7 +13,7 @@ class TEXTURESHARESDK_API FTextureShareSDKObject
 	: public ITextureShareSDKObject
 {
 public:
-	FTextureShareSDKObject(const TSharedPtr<ITextureShareCoreObject, ESPMode::ThreadSafe>& InCoreObject);
+	FTextureShareSDKObject(const TSharedPtr<ITextureShareCoreObject>& InCoreObject);
 	virtual ~FTextureShareSDKObject();
 
 public:
@@ -84,6 +84,6 @@ private:
 	bool ImplFindResource(const struct FTextureShareCoreResourceDesc& InResourceDesc, struct FTextureShareCoreResourceHandle& OutResourceHandle) const;
 
 private:
-	TSharedPtr<ITextureShareCoreObject, ESPMode::ThreadSafe> const CoreObject;
+	TSharedPtr<ITextureShareCoreObject> const CoreObject;
 };
 

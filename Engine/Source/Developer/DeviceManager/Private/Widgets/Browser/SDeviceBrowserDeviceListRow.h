@@ -222,7 +222,7 @@ private:
 private:
 
 	// Holds the target device service used to populate this row.
-	TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> DeviceService;
+	TSharedPtr<ITargetDeviceService> DeviceService;
 
 	// Holds the highlight text for the log message.
 	TAttribute<FText> HighlightText;

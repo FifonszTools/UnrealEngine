@@ -276,7 +276,7 @@ TEST_CASE_METHOD(FHttpAndWebSocketsFixture, "WebSockets works correctly when Htt
 	};
 
 	// Fire an HTTP request via FHttpModule while WebSockets is also active.
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = HttpModule->CreateRequest();
+	TSharedRef<IHttpRequest> HttpRequest = HttpModule->CreateRequest();
 	HttpRequest->SetURL(FString::Format(TEXT("{0}/methods"), { *Settings.UrlHttpTests() }));
 	HttpRequest->SetVerb(TEXT("GET"));
 	HttpRequest->OnProcessRequestComplete().BindLambda([bHttpDone, TryFinish](FHttpRequestPtr /* Request */, FHttpResponsePtr /* Response */, bool bProcessedSuccessfully)
@@ -382,7 +382,7 @@ TEST_CASE_METHOD(FHttpFirstThenWebSocketsFixture, "WebSockets works correctly wh
 	};
 
 	// Fire an HTTP request via FHttpModule while WebSockets is also active.
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = HttpModule->CreateRequest();
+	TSharedRef<IHttpRequest> HttpRequest = HttpModule->CreateRequest();
 	HttpRequest->SetURL(FString::Format(TEXT("{0}/methods"), { *Settings.UrlHttpTests() }));
 	HttpRequest->SetVerb(TEXT("GET"));
 	HttpRequest->OnProcessRequestComplete().BindLambda([bHttpDone, TryFinish](FHttpRequestPtr /* Request */, FHttpResponsePtr /* Response */, bool bProcessedSuccessfully)

@@ -850,7 +850,7 @@ void FFrontendFilter_CheckedOut::RequestStatus()
 	if ( ISourceControlModule::Get().IsEnabled() )
 	{
 		// Request the opened files at filter construction time to make sure checked out files have the correct state for the filter
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 		UpdateStatusOperation->SetGetOpenedOnly(true);
 		SourceControlProvider.Execute(UpdateStatusOperation, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateSP(this, &FFrontendFilter_CheckedOut::SourceControlOperationComplete) );
 	}
@@ -939,7 +939,7 @@ void FFrontendFilter_NotSourceControlled::RequestStatus()
 		bIsRequestStatusRunning = true;
 
 		// Request the state of files at filter construction time to make sure files have the correct state for the filter
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 
 		TArray<FString> Filenames = SourceControlHelpers::GetSourceControlLocations(/*bContentOnly*/true);
 

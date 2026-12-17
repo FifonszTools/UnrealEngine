@@ -191,7 +191,7 @@ struct FScriptedState
 class FScriptedByteTransport final : public IGrpcByteTransport
 {
 public:
-	explicit FScriptedByteTransport(TSharedRef<FScriptedState, ESPMode::ThreadSafe> InShared) : Shared(MoveTemp(InShared)) {}
+	explicit FScriptedByteTransport(TSharedRef<FScriptedState> InShared) : Shared(MoveTemp(InShared)) {}
 
 	virtual void Connect(const FString&, uint16, const FString&) override
 	{
@@ -270,7 +270,7 @@ public:
 	}
 
 private:
-	TSharedRef<FScriptedState, ESPMode::ThreadSafe> Shared;
+	TSharedRef<FScriptedState> Shared;
 	EGrpcByteConnState State = EGrpcByteConnState::Idle;
 	bool bReadThisPump = false;
 };
@@ -280,10 +280,10 @@ private:
 struct FScriptedConnection
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedRef<FScriptedState, ESPMode::ThreadSafe> Shared = MakeShared<FScriptedState, ESPMode::ThreadSafe>();
+	TSharedRef<FScriptedState> Shared = MakeShared<FScriptedState>();
 	TSharedPtr<FNghttp2Transport> Transport;
 	TSharedPtr<IGrpcClientStream> Stream;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread;
+	TSharedPtr<FGrpcTransportThread> Thread;
 
 	explicit FScriptedConnection(bool bResolvedAtStart = true)
 	{
@@ -291,10 +291,10 @@ struct FScriptedConnection
 		FGrpcConnectionPolicy Policy;
 		Policy.ThreadPolicy = EGrpcThreadPolicy::TransportThread;
 		Transport = FNghttp2Transport::Create(Policy);
-		TSharedRef<FScriptedState, ESPMode::ThreadSafe> LocalShared = Shared;
-		Transport->SetByteTransportFactory([LocalShared](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport, ESPMode::ThreadSafe>
+		TSharedRef<FScriptedState> LocalShared = Shared;
+		Transport->SetByteTransportFactory([LocalShared](const FString&, uint16, const FString&) -> TSharedRef<IGrpcByteTransport>
 		{
-			return MakeShared<FScriptedByteTransport, ESPMode::ThreadSafe>(LocalShared);
+			return MakeShared<FScriptedByteTransport>(LocalShared);
 		});
 		if (Transport->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread)
 		{
@@ -365,7 +365,7 @@ TEST_CASE("Readiness::A posted command runs promptly (median within 20 ms) while
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	FPlatformProcess::Sleep(0.1f);
 
@@ -410,8 +410,8 @@ TEST_CASE("Readiness::Data on a socketless transport wakes the loop promptly (me
 TEST_CASE("Readiness::The in-memory harness pipe wakes the client and reports unread bytes as ready",
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
-	TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> Pipe = MakeShared<FInMemoryBytePipe, ESPMode::ThreadSafe>();
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = FTestGrpcServer::Create(Pipe);
+	TSharedRef<FInMemoryBytePipe> Pipe = MakeShared<FInMemoryBytePipe>();
+	TSharedRef<FTestGrpcServer> Server = FTestGrpcServer::Create(Pipe);
 	FInMemoryByteTransport Transport(Pipe, Server);
 	std::atomic<int32> Wakes{0};
 	Transport.SetWakeCallback([&Wakes]() { ++Wakes; });
@@ -490,7 +490,7 @@ TEST_CASE("Readiness::Async DNS completion on a worker wakes the loop",
 	REQUIRE(Conn.Shared->ConnectedSeconds.load() == 0.0);
 
 	std::atomic<double> ResolvedAt{0.0};
-	TSharedRef<FScriptedState, ESPMode::ThreadSafe> Shared = Conn.Shared;
+	TSharedRef<FScriptedState> Shared = Conn.Shared;
 	TFuture<void> Worker = UE::Grpc::TestThreads::RunOnTestThread([Shared, &ResolvedAt]()
 	{
 		ResolvedAt.store(FPlatformTime::Seconds());
@@ -522,7 +522,7 @@ TEST_CASE("Readiness::Socket byte transport wakes on DNS completion and reports 
 	FGrpcConnectionPolicy Policy;
 	Policy.bUsePlaintext = true;
 	TSharedRef<IGrpcByteTransport> Transport = FSocketByteTransport::Create(TEXT("127.0.0.1"), uint16(Listener->GetPortNo()), TEXT("127.0.0.1"), Policy);
-	TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> Wakes = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+	TSharedRef<std::atomic<int32>> Wakes = MakeShared<std::atomic<int32>>(0);
 	Transport->SetWakeCallback([Wakes]() { ++(*Wakes); });
 	CHECK(Transport->GetSocketInterest().Socket == nullptr);
 	Transport->Connect(TEXT("127.0.0.1"), uint16(Listener->GetPortNo()), TEXT("127.0.0.1"));
@@ -558,7 +558,7 @@ TEST_CASE("Readiness::10000 posts from 4 threads all run, wakes coalesce and the
 	constexpr int32 NumProducers = 4;
 	constexpr int32 PerProducer = 2500;
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -606,7 +606,7 @@ TEST_CASE("Readiness::A command and a timer posted from a pump on the transport 
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FPlatformProcess::Sleep(0.05f);
@@ -641,9 +641,9 @@ TEST_CASE("Readiness::A command and a timer posted from a pump on the transport 
 namespace
 {
 // Re-arms itself every few milliseconds until Stop is set. Holds the thread weakly so it cannot keep it alive.
-void ArmTickTimer(const TWeakPtr<FGrpcTransportThread, ESPMode::ThreadSafe>& WeakThread, const TSharedRef<std::atomic<int32>>& Count, const TSharedRef<std::atomic<bool>>& bStop, double Period)
+void ArmTickTimer(const TWeakPtr<FGrpcTransportThread>& WeakThread, const TSharedRef<std::atomic<int32>>& Count, const TSharedRef<std::atomic<bool>>& bStop, double Period)
 {
-	if (TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Pinned = WeakThread.Pin())
+	if (TSharedPtr<FGrpcTransportThread> Pinned = WeakThread.Pin())
 	{
 		Pinned->AddTimer(Period, [WeakThread, Count, bStop, Period]()
 		{
@@ -661,7 +661,7 @@ TEST_CASE("Readiness::Short timer waits that end early are not treated as wake s
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -685,7 +685,7 @@ TEST_CASE("Readiness::A lost wake datagram delays a command by at most the safet
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -717,7 +717,7 @@ TEST_CASE("Readiness::A wake datagram lost after it was sent delays one command 
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -757,7 +757,7 @@ TEST_CASE("Readiness::A wake socket in error is recreated without spinning and t
 	"[GrpcCoreNghttp2][TransportThread][Readiness][MustPass]")
 {
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -807,7 +807,7 @@ TEST_CASE("Readiness::A wake socket that cannot be recreated switches the thread
 	REQUIRE(FGrpcTransportThread::WaitForAllInstancesStopped(10.0));
 	std::atomic<bool> bFired{false};
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	READINESS_REQUIRE_MODE(Thread.IsValid(), Thread->UsesReadinessWait());
 	FGrpcWakeSocket* Wake = Thread->GetWakeSocketForTesting();
@@ -860,7 +860,7 @@ TEST_CASE("Readiness::Forced polling fallback still runs commands, pumps, timers
 		std::atomic<bool> bSynced{false};
 		std::atomic<bool> bFired{false};
 		FTransportThreadStopCheck StopCheck;
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		CHECK_FALSE(Thread->UsesReadinessWait());
 		CHECK(Thread->GetWakeSocketForTesting() == nullptr);
@@ -888,7 +888,7 @@ TEST_CASE("Readiness::Forced polling fallback still runs commands, pumps, timers
 		SKIP("TransportThread mode unavailable in this process; the RPC part needs it");
 	}
 	{
-		TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+		TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		CHECK_FALSE(Thread->UsesReadinessWait());
 	}
@@ -977,7 +977,7 @@ TEST_CASE("Readiness::The readiness wait is used only where the platform has pol
 	// This build: without the readiness wait an instance has no wake socket and polls, the state the forced-polling
 	// seam produces (covered end to end by "Forced polling fallback still runs commands, pumps, timers and an RPC").
 	FTransportThreadStopCheck StopCheck;
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 	ISocketSubsystem* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
 	const bool bSubsystemWait = Subsystem != nullptr && Subsystem->IsSocketWaitSupported();
@@ -1014,7 +1014,7 @@ TEST_CASE("Readiness::Real plaintext socket: server bytes wake the loop and an i
 	Policy.ThreadPolicy = EGrpcThreadPolicy::TransportThread;
 	Policy.bUsePlaintext = true;
 	TSharedPtr<FNghttp2Transport> Transport = FNghttp2Transport::Create(Policy);
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread;
+	TSharedPtr<FGrpcTransportThread> Thread;
 	if (Transport->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread)
 	{
 		Thread = FGrpcTransportThread::Acquire();
@@ -1155,7 +1155,7 @@ TEST_CASE("Readiness::TLS: the handshake starts right after the TCP connect, wit
 	FGrpcConnectionPolicy Policy = MakeTlsPolicy();
 	Policy.ThreadPolicy = EGrpcThreadPolicy::TransportThread;
 	TSharedPtr<FNghttp2Transport> Transport = FNghttp2Transport::Create(Policy);
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread;
+	TSharedPtr<FGrpcTransportThread> Thread;
 	if (Transport->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread)
 	{
 		Thread = FGrpcTransportThread::Acquire();

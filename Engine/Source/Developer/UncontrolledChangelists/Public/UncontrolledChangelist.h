@@ -14,7 +14,7 @@
 
 class FText;
 
-class FUncontrolledChangelist : public TSharedFromThis<FUncontrolledChangelist, ESPMode::ThreadSafe>
+class FUncontrolledChangelist : public TSharedFromThis<FUncontrolledChangelist>
 {
 public:
 	static constexpr const TCHAR* GUID_NAME = TEXT("guid");
@@ -67,7 +67,7 @@ private:
 	FGuid		Guid;
 };
 
-typedef TSharedPtr<FUncontrolledChangelist, ESPMode::ThreadSafe> FUncontrolledChangelistPtr;
-typedef TSharedRef<FUncontrolledChangelist, ESPMode::ThreadSafe> FUncontrolledChangelistRef;
+typedef TSharedPtr<FUncontrolledChangelist> FUncontrolledChangelistPtr;
+typedef TSharedRef<FUncontrolledChangelist> FUncontrolledChangelistRef;
 
 #undef UE_API

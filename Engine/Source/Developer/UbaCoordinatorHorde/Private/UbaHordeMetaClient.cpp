@@ -224,9 +224,9 @@ FString FUbaHordeMetaClient::BuildHordeRequestJsonBody(const FString& PoolId, EU
 	return JsonContent;
 }
 
-TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise, ESPMode::ThreadSafe> FUbaHordeMetaClient::RequestClusterId(const FString& HordeRequestJsonBody)
+TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise> FUbaHordeMetaClient::RequestClusterId(const FString& HordeRequestJsonBody)
 {
-	TSharedPtr<HordeClusterPromise> Promise = MakeShared<HordeClusterPromise, ESPMode::ThreadSafe>();
+	TSharedPtr<HordeClusterPromise> Promise = MakeShared<HordeClusterPromise>();
 
 	FHttpRequestPtr Request = CreateRequest(TEXT("POST"), TEXT("api/v2/compute/_cluster"));
 
@@ -289,9 +289,9 @@ TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise, ESPMode::ThreadSafe> FUbaHo
 	return Promise;
 }
 
-TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise, ESPMode::ThreadSafe> FUbaHordeMetaClient::RequestMachine(const FString& HordeRequestJsonBody, const TCHAR* ClusterId)
+TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise> FUbaHordeMetaClient::RequestMachine(const FString& HordeRequestJsonBody, const TCHAR* ClusterId)
 {
-	TSharedPtr<HordeMachinePromise> Promise = MakeShared<HordeMachinePromise, ESPMode::ThreadSafe>();
+	TSharedPtr<HordeMachinePromise> Promise = MakeShared<HordeMachinePromise>();
 	FString RequestServerUrl;
 
 	const FString ResourcePath = FString::Format(TEXT("api/v2/compute/{0}"), { ClusterId != nullptr && *ClusterId != TEXT('\0') ? ClusterId : TEXT("default")});
@@ -499,9 +499,9 @@ TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise, ESPMode::ThreadSafe> FUbaHo
 	return Promise;
 }
 
-TSharedPtr<FUbaHordeMetaClient::HordeCacheServerPromise, ESPMode::ThreadSafe> FUbaHordeMetaClient::RequestCacheServer(const TCHAR* ClusterId)
+TSharedPtr<FUbaHordeMetaClient::HordeCacheServerPromise> FUbaHordeMetaClient::RequestCacheServer(const TCHAR* ClusterId)
 {
-	TSharedPtr<HordeCacheServerPromise> Promise = MakeShared<HordeCacheServerPromise, ESPMode::ThreadSafe>();
+	TSharedPtr<HordeCacheServerPromise> Promise = MakeShared<HordeCacheServerPromise>();
 
 	const FString ResourcePath = FString::Format(TEXT("api/v2/compute/{0}/uba-cache"), { ClusterId != nullptr && *ClusterId != TEXT('\0') ? ClusterId : TEXT("default") });
 	FHttpRequestPtr Request = CreateRequest(TEXT("POST"), *ResourcePath);
@@ -589,9 +589,9 @@ TSharedPtr<FUbaHordeMetaClient::HordeCacheServerPromise, ESPMode::ThreadSafe> FU
 	return Promise;
 }
 
-TSharedPtr<FUbaHordeMetaClient::HordeResourceNeedsPromise, ESPMode::ThreadSafe> FUbaHordeMetaClient::DeclareResourceNeeds(const TCHAR* ClusterId, const FString& JsonBody, FHttpRequestPtr& OutRequest)
+TSharedPtr<FUbaHordeMetaClient::HordeResourceNeedsPromise> FUbaHordeMetaClient::DeclareResourceNeeds(const TCHAR* ClusterId, const FString& JsonBody, FHttpRequestPtr& OutRequest)
 {
-	TSharedPtr<HordeResourceNeedsPromise> Promise = MakeShared<HordeResourceNeedsPromise, ESPMode::ThreadSafe>();
+	TSharedPtr<HordeResourceNeedsPromise> Promise = MakeShared<HordeResourceNeedsPromise>();
 
 	FHttpRequestPtr Request = CreateRequestWithoutLogin(TEXT("POST"), *FString::Printf(TEXT("api/v2/compute/%s/resource-needs"), ClusterId));
 	if (!Request)

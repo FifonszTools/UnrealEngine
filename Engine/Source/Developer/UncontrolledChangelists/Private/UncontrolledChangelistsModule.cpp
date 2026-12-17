@@ -690,7 +690,7 @@ void FUncontrolledChangelistsModule::MoveFilesToUncontrolledChangelist(const TAr
 		Algo::Transform(InControlledFileStates, Filenames, [](const FSourceControlStateRef& State) { return State->GetFilename(); });
 
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-		TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+		TSharedRef<FRevert> RevertOperation = ISourceControlOperation::Create<FRevert>();
 
 		// Revert controlled files
 		RevertOperation->SetSoftRevert(true);
@@ -734,7 +734,7 @@ void FUncontrolledChangelistsModule::MoveFilesToUncontrolledChangelist(const TAr
 	const TArray<FString>& Filenames = InControlledFiles;
 
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+	TSharedRef<FRevert> RevertOperation = ISourceControlOperation::Create<FRevert>();
 
 	// Revert controlled files
 	RevertOperation->SetSoftRevert(true);

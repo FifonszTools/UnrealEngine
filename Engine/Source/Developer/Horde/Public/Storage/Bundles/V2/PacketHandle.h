@@ -19,7 +19,7 @@ class FPacketHandleData;
 typedef TBlobHandle<FPacketHandleData> FPacketHandle;
 
 // Data for FPacketHandle
-class FPacketHandleData final : public FBlobHandleData, public TSharedFromThis<FPacketHandleData, ESPMode::ThreadSafe>
+class FPacketHandleData final : public FBlobHandleData, public TSharedFromThis<FPacketHandleData>
 {
 public:
 	static UE_API const char Type[];

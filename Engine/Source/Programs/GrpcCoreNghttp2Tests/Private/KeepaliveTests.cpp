@@ -182,7 +182,7 @@ TEST_CASE("GrpcCoreNghttp2::Keepalive interval doubles after GOAWAY too_many_pin
 		REQUIRE(PumpUntilReady(Future));
 		REQUIRE(Future.Get().IsOk());
 		REQUIRE(Harness.GetConnectionsCreated() == ConnIndex + 1);
-		const TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer(ConnIndex);
+		const TSharedRef<FTestGrpcServer> Server = Harness.GetServer(ConnIndex);
 		CHECK(Server->GetPingsReceived() == 0);
 
 		TickOnce(ExpectedInterval - 0.5f);

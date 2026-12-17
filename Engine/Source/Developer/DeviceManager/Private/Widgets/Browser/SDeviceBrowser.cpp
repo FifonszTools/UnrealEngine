@@ -36,7 +36,7 @@ void SDeviceBrowser::Construct(const FArguments& InArgs, const TSharedRef<FDevic
 	UICommandList = InUICommandList;
 
 	auto DeviceServiceListViewContextMenuOpening = [this]() -> TSharedPtr<SWidget> {
-		TArray<TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>> SelectedDeviceServices = DeviceServiceListView->GetSelectedItems();
+		TArray<TSharedPtr<ITargetDeviceService>> SelectedDeviceServices = DeviceServiceListView->GetSelectedItems();
 
 		if (SelectedDeviceServices.Num() > 0)
 		{
@@ -50,14 +50,14 @@ void SDeviceBrowser::Construct(const FArguments& InArgs, const TSharedRef<FDevic
 		return Filter->GetDeviceSearchText();
 	};
 
-	auto DeviceServiceListViewGenerateRow = [=](TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> DeviceService, const TSharedRef<STableViewBase>& OwnerTable) -> TSharedRef<ITableRow> {
+	auto DeviceServiceListViewGenerateRow = [=](TSharedPtr<ITargetDeviceService> DeviceService, const TSharedRef<STableViewBase>& OwnerTable) -> TSharedRef<ITableRow> {
 		return SNew(SDeviceBrowserDeviceListRow, OwnerTable)
 			.DeviceService(DeviceService)
 			.HighlightText_Lambda(DeviceServiceListViewHighlightText)
 			.ToolTip(SNew(SDeviceBrowserTooltip, DeviceService.ToSharedRef()));
 	};
 
-	auto DeviceServiceListViewSelectionChanged = [this](TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> Selection, ESelectInfo::Type SelectInfo) {
+	auto DeviceServiceListViewSelectionChanged = [this](TSharedPtr<ITargetDeviceService> Selection, ESelectInfo::Type SelectInfo) {
 		Model->SelectDeviceService(Selection);
 	};
 
@@ -141,8 +141,8 @@ void SDeviceBrowser::Construct(const FArguments& InArgs, const TSharedRef<FDevic
 			]
 	];
 
-	DeviceServiceManager->OnServiceAdded().AddSPLambda(this, [this](const TSharedRef<ITargetDeviceService, ESPMode::ThreadSafe>& AddedService) { NeedsServiceListRefresh = true; });
-	DeviceServiceManager->OnServiceRemoved().AddSPLambda(this, [this](const TSharedRef<ITargetDeviceService, ESPMode::ThreadSafe>& RemovedService) { NeedsServiceListRefresh = true; });
+	DeviceServiceManager->OnServiceAdded().AddSPLambda(this, [this](const TSharedRef<ITargetDeviceService>& AddedService) { NeedsServiceListRefresh = true; });
+	DeviceServiceManager->OnServiceRemoved().AddSPLambda(this, [this](const TSharedRef<ITargetDeviceService>& RemovedService) { NeedsServiceListRefresh = true; });
 	
 	Filter->OnFilterChanged().AddLambda([this]() { ReloadDeviceServiceList(false); });
 }
@@ -179,7 +179,7 @@ void SDeviceBrowser::ReloadDeviceServiceList(bool FullyReload)
 
 	for (int32 DeviceServiceIndex = 0; DeviceServiceIndex < AvailableDeviceServices.Num(); ++DeviceServiceIndex)
 	{
-		const TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>& DeviceService = AvailableDeviceServices[DeviceServiceIndex];
+		const TSharedPtr<ITargetDeviceService>& DeviceService = AvailableDeviceServices[DeviceServiceIndex];
 
 		if (Filter->FilterDeviceService(DeviceService.ToSharedRef()))
 		{

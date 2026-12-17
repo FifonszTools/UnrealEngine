@@ -431,7 +431,7 @@ void SMaterialCacheDebugView::Tick(const FGeometry& AllottedGeometry, const doub
 
 void SMaterialCacheDebugView::ProbeCursorTexel()
 {
-	TSharedRef<FTexelProbeState, ESPMode::ThreadSafe> Probe = TexelProbe;
+	TSharedRef<FTexelProbeState> Probe = TexelProbe;
 
 	if (Probe->bInFlight.load())
 	{

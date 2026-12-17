@@ -382,7 +382,7 @@ void FSceneOutlinerSCCHandler::ExecuteSCCRefresh()
 	TArray<FString> PackageNames;
 	GetSelectedPackageNames(PackageNames);
 
-	TSharedPtr<FUpdateStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedPtr<FUpdateStatus> Operation = ISourceControlOperation::Create<FUpdateStatus>();
 	Operation->SetForceUpdate(true);
 
 	ISourceControlModule::Get().GetProvider().Execute(Operation.ToSharedRef(), SourceControlHelpers::PackageFilenames(PackageNames), EConcurrency::Asynchronous);

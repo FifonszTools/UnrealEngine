@@ -77,7 +77,7 @@ FTrackEditorThumbnail::~FTrackEditorThumbnail()
 }
 
 
-void FTrackEditorThumbnail::AssignFrom(TSharedRef<FSlateTextureData, ESPMode::ThreadSafe> InTextureData)
+void FTrackEditorThumbnail::AssignFrom(TSharedRef<FSlateTextureData> InTextureData)
 {
 	if (!ThumbnailTexture)
 	{

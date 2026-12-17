@@ -20,7 +20,7 @@ FAsyncAutomationDriver::~FAsyncAutomationDriver()
 	Application->SetFakeModifierKeys(FModifierKeysState());
 }
 
-bool FAsyncAutomationDriver::PinActionSequence(const TSharedPtr<IAsyncActionSequence, ESPMode::ThreadSafe>& Sequence)
+bool FAsyncAutomationDriver::PinActionSequence(const TSharedPtr<IAsyncActionSequence>& Sequence)
 {
 	if (PinnedSequence && PinnedSequence->IsExecuting())
 	{
@@ -32,7 +32,7 @@ bool FAsyncAutomationDriver::PinActionSequence(const TSharedPtr<IAsyncActionSequ
 	return true;
 }
 
-bool FAsyncAutomationDriver::UnpinActionSequence(const TSharedPtr<IAsyncActionSequence, ESPMode::ThreadSafe>& Sequence)
+bool FAsyncAutomationDriver::UnpinActionSequence(const TSharedPtr<IAsyncActionSequence>& Sequence)
 {
 	if (PinnedSequence != Sequence)
 	{
@@ -52,19 +52,19 @@ bool FAsyncAutomationDriver::UnpinActionSequence(const TSharedPtr<IAsyncActionSe
 
 TAsyncResult<bool> FAsyncAutomationDriver::Wait(FTimespan Timespan)
 {
-	TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = CreateSequence();
+	TSharedRef<IAsyncDriverSequence> Sequence = CreateSequence();
 	Sequence->Actions().Wait(Timespan);
 	return Sequence->Perform();
 }
 
 TAsyncResult<bool> FAsyncAutomationDriver::Wait(const FDriverWaitDelegate& Delegate)
 {
-	TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = CreateSequence();
+	TSharedRef<IAsyncDriverSequence> Sequence = CreateSequence();
 	Sequence->Actions().Wait(Delegate);
 	return Sequence->Perform();
 }
 
-TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> FAsyncAutomationDriver::CreateSequence()
+TSharedRef<IAsyncDriverSequence> FAsyncAutomationDriver::CreateSequence()
 {
 	return FAsyncDriverSequenceFactory::Create(FAsyncActionSequenceFactory::Create(
 		SharedThis(this),
@@ -73,7 +73,7 @@ TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> FAsyncAutomationDriver::Cr
 
 TAsyncResult<FVector2D> FAsyncAutomationDriver::GetCursorPosition() const
 {
-	const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
+	const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
 
 	AsyncTask(
 		ENamedThreads::GameThread,
@@ -88,7 +88,7 @@ TAsyncResult<FVector2D> FAsyncAutomationDriver::GetCursorPosition() const
 
 TAsyncResult<FModifierKeysState> FAsyncAutomationDriver::GetModifierKeys() const
 {
-	const TSharedRef<TPromise<FModifierKeysState>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FModifierKeysState>());
+	const TSharedRef<TPromise<FModifierKeysState>> Promise = MakeShareable(new TPromise<FModifierKeysState>());
 
 	AsyncTask(
 		ENamedThreads::GameThread,
@@ -101,21 +101,21 @@ TAsyncResult<FModifierKeysState> FAsyncAutomationDriver::GetModifierKeys() const
 	return TAsyncResult<FModifierKeysState>(Promise->GetFuture(), nullptr, nullptr);
 }
 
-TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FAsyncAutomationDriver::FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IAsyncDriverElement> FAsyncAutomationDriver::FindElement(const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return FAsyncDriverElementFactory::Create(
 		SharedThis(this),
 		ElementLocator);
 }
 
-TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> FAsyncAutomationDriver::FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IAsyncDriverElementCollection> FAsyncAutomationDriver::FindElements(const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return FAsyncDriverElementCollectionFactory::Create(
 		SharedThis(this),
 		ElementLocator);
 }
 
-TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> FAsyncAutomationDriver::GetConfiguration() const
+TSharedRef<FDriverConfiguration> FAsyncAutomationDriver::GetConfiguration() const
 {
 	return Configuration;
 }
@@ -286,10 +286,10 @@ void FAsyncAutomationDriver::Initialize()
 #undef AddControlCode
 }
 
-TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> FAsyncAutomationDriverFactory::Create(
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication)
+TSharedRef<FAsyncAutomationDriver> FAsyncAutomationDriverFactory::Create(
+	const TSharedRef<FAutomatedApplication>& AutomatedApplication)
 {
-	TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> Instance = MakeShareable(new FAsyncAutomationDriver(
+	TSharedRef<FAsyncAutomationDriver> Instance = MakeShareable(new FAsyncAutomationDriver(
 		AutomatedApplication,
 		MakeShareable(new FDriverConfiguration())));
 
@@ -297,9 +297,9 @@ TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> FAsyncAutomationDriverFa
 	return Instance;
 }
 
-TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> FAsyncAutomationDriverFactory::Create(
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication,
-	const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration)
+TSharedRef<FAsyncAutomationDriver> FAsyncAutomationDriverFactory::Create(
+	const TSharedRef<FAutomatedApplication>& AutomatedApplication,
+	const TSharedRef<FDriverConfiguration>& Configuration)
 {
 	return MakeShareable(new FAsyncAutomationDriver(
 		AutomatedApplication,
@@ -314,19 +314,19 @@ FAutomationDriver::~FAutomationDriver()
 
 bool FAutomationDriver::Wait(FTimespan Timespan)
 {
-	TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = CreateSequence();
+	TSharedRef<IDriverSequence> Sequence = CreateSequence();
 	Sequence->Actions().Wait(MoveTemp(Timespan));
 	return Sequence->Perform();
 }
 
 bool FAutomationDriver::Wait(const FDriverWaitDelegate& Delegate)
 {
-	TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = CreateSequence();
+	TSharedRef<IDriverSequence> Sequence = CreateSequence();
 	Sequence->Actions().Wait(Delegate);
 	return Sequence->Perform();
 }
 
-TSharedRef<IDriverSequence, ESPMode::ThreadSafe> FAutomationDriver::CreateSequence()
+TSharedRef<IDriverSequence> FAutomationDriver::CreateSequence()
 {
 	return FDriverSequenceFactory::Create(FActionSequenceFactory::Create(
 		SharedThis(this),
@@ -336,7 +336,7 @@ TSharedRef<IDriverSequence, ESPMode::ThreadSafe> FAutomationDriver::CreateSequen
 
 FVector2D FAutomationDriver::GetCursorPosition() const
 {
-	const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
+	const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
 
 	AsyncTask(
 		ENamedThreads::GameThread,
@@ -351,7 +351,7 @@ FVector2D FAutomationDriver::GetCursorPosition() const
 
 FModifierKeysState FAutomationDriver::GetModifierKeys() const
 {
-	const TSharedRef<TPromise<FModifierKeysState>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FModifierKeysState>());
+	const TSharedRef<TPromise<FModifierKeysState>> Promise = MakeShareable(new TPromise<FModifierKeysState>());
 
 	AsyncTask(
 		ENamedThreads::GameThread,
@@ -364,21 +364,21 @@ FModifierKeysState FAutomationDriver::GetModifierKeys() const
 	return Promise->GetFuture().Get();
 }
 
-TSharedRef<IDriverElement, ESPMode::ThreadSafe> FAutomationDriver::FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IDriverElement> FAutomationDriver::FindElement(const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return FDriverElementFactory::Create(
 		SharedThis(this),
 		ElementLocator);
 }
 
-TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> FAutomationDriver::FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IDriverElementCollection> FAutomationDriver::FindElements(const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return FDriverElementCollectionFactory::Create(
 		SharedThis(this),
 		ElementLocator);
 }
 
-TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> FAutomationDriver::GetConfiguration() const
+TSharedRef<FDriverConfiguration> FAutomationDriver::GetConfiguration() const
 {
 	return AsyncDriver->GetConfiguration();
 }
@@ -413,17 +413,17 @@ bool FAutomationDriver::IsPressed(EMouseButtons::Type Button) const
 	return AsyncDriver->IsPressed(Button);
 }
 
-TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> FAutomationDriverFactory::Create(
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication)
+TSharedRef<FAutomationDriver> FAutomationDriverFactory::Create(
+	const TSharedRef<FAutomatedApplication>& AutomatedApplication)
 {
 	return MakeShareable(new FAutomationDriver(
 		AutomatedApplication,
 		FAsyncAutomationDriverFactory::Create(AutomatedApplication)));
 }
 
-TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> FAutomationDriverFactory::Create(
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& AutomatedApplication,
-	const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration)
+TSharedRef<FAutomationDriver> FAutomationDriverFactory::Create(
+	const TSharedRef<FAutomatedApplication>& AutomatedApplication,
+	const TSharedRef<FDriverConfiguration>& Configuration)
 {
 	return MakeShareable(new FAutomationDriver(
 		AutomatedApplication,

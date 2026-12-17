@@ -106,7 +106,7 @@ public:
 
 	static FString BuildHordeRequestJsonBody(const FString& PoolId, EUbaHordeConnectionMode ConnectionMode, EUbaHordeEncryption Encryption, const TCHAR* ConditionSuffix = nullptr, bool bExclusiveAccess = true, bool bAllowWine = true, const TCHAR* RequestId = nullptr);
 
-	TSharedPtr<HordeClusterPromise, ESPMode::ThreadSafe> RequestClusterId(const FString& HordeRequestJsonBody);
+	TSharedPtr<HordeClusterPromise> RequestClusterId(const FString& HordeRequestJsonBody);
 
 	// This will make a request to Horde for a remote machine to do work on.
 	// Example of actually getting the FHordeRemoteMachineInfo struct:
@@ -116,14 +116,14 @@ public:
 	// ... // Can to asynchronous work
 	// auto Future.Wait(); // Wait for the response to arrive
 	// FHordeRemoteMachineInfo MachineInfo = Future.Get().Value;
-	TSharedPtr<HordeMachinePromise, ESPMode::ThreadSafe> RequestMachine(const FString& HordeRequestJsonBody, const TCHAR* ClusterId = nullptr);
+	TSharedPtr<HordeMachinePromise> RequestMachine(const FString& HordeRequestJsonBody, const TCHAR* ClusterId = nullptr);
 
-	TSharedPtr<HordeCacheServerPromise, ESPMode::ThreadSafe> RequestCacheServer(const TCHAR* ClusterId = nullptr);
+	TSharedPtr<HordeCacheServerPromise> RequestCacheServer(const TCHAR* ClusterId = nullptr);
 
 	// True once Horde answered a report with 404, so it holds no demand
 	bool IsResourceNeedsUnsupported() const { return RequestState->bResourceNeedsUnsupported.load(); }
 	// Replaces the session's previous declaration; true if Horde accepted it
-	TSharedPtr<HordeResourceNeedsPromise, ESPMode::ThreadSafe> DeclareResourceNeeds(const TCHAR* ClusterId, const FString& JsonBody, FHttpRequestPtr& OutRequest);
+	TSharedPtr<HordeResourceNeedsPromise> DeclareResourceNeeds(const TCHAR* ClusterId, const FString& JsonBody, FHttpRequestPtr& OutRequest);
 
 private:
 	struct FRequestState
@@ -143,7 +143,7 @@ private:
 	// Caller holds RefreshLock
 	bool RefreshHttpClientLocked(bool bTimeLimited = false);
 
-	TSharedRef<FRequestState, ESPMode::ThreadSafe> RequestState = MakeShared<FRequestState, ESPMode::ThreadSafe>();
+	TSharedRef<FRequestState> RequestState = MakeShared<FRequestState>();
 	FCriticalSection RefreshLock; // Held for a whole login
 	FCriticalSection HttpClientLock; // Held only to swap or use HttpClient
 	std::atomic<bool> bHasLoggedIn{ false };

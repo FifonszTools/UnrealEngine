@@ -100,7 +100,7 @@ public:
 		return bSuccess;
 	}
 
-	static FStepResult LocateElement(const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver, const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
+	static FStepResult LocateElement(const TSharedRef<FAsyncAutomationDriver>& AsyncDriver, const TSharedPtr<IElementLocator>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
 	{
 		TArray<TSharedRef<IApplicationElement>> Elements;
 		ElementLocator->Locate(Elements);
@@ -126,7 +126,7 @@ public:
 		return FStep::Done();
 	}
 
-	static FStepResult LocateVisibleElement(const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver, const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
+	static FStepResult LocateVisibleElement(const TSharedRef<FAsyncAutomationDriver>& AsyncDriver, const TSharedPtr<IElementLocator>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
 	{
 		TSharedPtr<IApplicationElement> Element;
 		FStepResult Result = LocateElement(AsyncDriver, ElementLocator, TotalProcessTime, Element);
@@ -151,7 +151,7 @@ public:
 		return FStep::Done();
 	}
 
-	static FStepResult LocateVisibleInteractableElement(const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver, const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
+	static FStepResult LocateVisibleInteractableElement(const TSharedRef<FAsyncAutomationDriver>& AsyncDriver, const TSharedPtr<IElementLocator>& ElementLocator, const FTimespan& TotalProcessTime, TSharedPtr<IApplicationElement>& OutElement)
 	{
 		TSharedPtr<IApplicationElement> Element;
 		FStepResult Result = LocateVisibleElement(AsyncDriver, ElementLocator, TotalProcessTime, Element);
@@ -179,7 +179,7 @@ public:
 
 class FAsyncActionSequence
 	: public IAsyncActionSequence
-	, public TSharedFromThis<FAsyncActionSequence, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FAsyncActionSequence>
 {
 public:
 
@@ -218,13 +218,13 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& MoveToElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, int32 XOffset, int32 YOffset) override
+	virtual IAsyncActionSequence& MoveToElement(const TSharedRef<IElementLocator>& ElementLocator, int32 XOffset, int32 YOffset) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, XOffset, YOffset);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& MoveToElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& MoveToElement(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		return *this;
@@ -248,75 +248,75 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollBy(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Delta) override
+	virtual IAsyncActionSequence& ScrollBy(const TSharedRef<IElementLocator>& ElementLocator, float Delta) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollBy(Delta);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollToBeginning(ElementLocator, 999999);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Amount) override
+	virtual IAsyncActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator>& ElementLocator, float Amount) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollToBeginning(ElementLocator, FMath::Abs(Amount));
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalScrollUntil(By::Cursor(), ElementLocator, 1);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ScrollableElementLocator, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator>& ScrollableElementLocator, const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ScrollableElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollUntil(ScrollableElementLocator, ElementLocator, 1);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToEnd(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollToEnd(ElementLocator, -999999);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Amount) override
+	virtual IAsyncActionSequence& ScrollToEnd(const TSharedRef<IElementLocator>& ElementLocator, float Amount) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollToEnd(ElementLocator, FMath::Abs(Amount) * -1);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalScrollUntil(By::Cursor(), ElementLocator, -1);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ScrollableElementLocator, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator>& ScrollableElementLocator, const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ScrollableElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalScrollUntil(ScrollableElementLocator, ElementLocator, -1);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Click(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& Click(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalClick(ElementLocator, EMouseButtons::Left);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Click(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IAsyncActionSequence& Click(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalClick(ElementLocator, MouseButton);
@@ -335,14 +335,14 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& DoubleClick(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& DoubleClick(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalDoubleClick(ElementLocator, EMouseButtons::Left);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& DoubleClick(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IAsyncActionSequence& DoubleClick(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalDoubleClick(ElementLocator, MouseButton);
@@ -410,35 +410,35 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const TCHAR* Text) override
+	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, const TCHAR* Text) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		Type(Text);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FString Text) override
+	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, FString Text) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		Type(MoveTemp(Text));
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key)  override
+	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, FKey Key)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		Type(Key);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character)  override
+	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		Type(Character);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const TArray<FKey>& Keys)  override
+	virtual IAsyncActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, const TArray<FKey>& Keys)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		Type(Keys);
@@ -485,28 +485,28 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2)  override
+	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		TypeChord(Key1, Key2);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character)  override
+	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		TypeChord(Key1, Character);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3)  override
+	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		TypeChord(Key1, Key2, Key3);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character)  override
+	virtual IAsyncActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character)  override
 	{
 		InternalEnsureFocus(ElementLocator);
 		TypeChord(Key1, Key2, Character);
@@ -531,21 +531,21 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character) override
+	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Character);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key) override
+	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, FKey Key) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Key, 0);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IAsyncActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalPress(ElementLocator, MouseButton);
@@ -582,7 +582,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2) override
+	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Key1, 0);
@@ -590,7 +590,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character) override
+	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Key1, 0);
@@ -598,7 +598,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
+	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Key1, 0);
@@ -607,7 +607,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
+	virtual IAsyncActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalPress(Key1, 0);
@@ -634,21 +634,21 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character) override
+	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Character);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key) override
+	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, FKey Key) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Key, 0);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IAsyncActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		InternalMoveToElement(ElementLocator, EElementAnchor::CENTER, 0, 0);
 		InternalRelease(MouseButton);
@@ -685,7 +685,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2) override
+	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Key2, 0);
@@ -693,7 +693,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character) override
+	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Character);
@@ -701,7 +701,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
+	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Key3, 0);
@@ -710,7 +710,7 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
+	virtual IAsyncActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
 	{
 		InternalEnsureFocus(ElementLocator);
 		InternalRelease(Character);
@@ -719,13 +719,13 @@ public:
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Focus(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IAsyncActionSequence& Focus(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		InternalFocus(ElementLocator);
 		return *this;
 	}
 
-	virtual IAsyncActionSequence& Focus(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, uint32 UserFocus) override
+	virtual IAsyncActionSequence& Focus(const TSharedRef<IElementLocator>& ElementLocator, uint32 UserFocus) override
 	{
 		InternalFocus(ElementLocator, UserFocus);
 		return *this;
@@ -743,10 +743,10 @@ public:
 			return false;
 		}
 
-		TWeakPtr<FAsyncActionSequence, ESPMode::ThreadSafe> LocalWeakThis(SharedThis(this));
+		TWeakPtr<FAsyncActionSequence> LocalWeakThis(SharedThis(this));
 		StepsExecutor->OnCompleted([LocalWeakThis]()
 		{
-			if (TSharedPtr<FAsyncActionSequence, ESPMode::ThreadSafe> Sequence = LocalWeakThis.Pin())
+			if (TSharedPtr<FAsyncActionSequence> Sequence = LocalWeakThis.Pin())
 			{
 				Sequence->AsyncDriver->UnpinActionSequence(Sequence);
 			}
@@ -758,9 +758,9 @@ public:
 private:
 
 	FAsyncActionSequence(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& InAsyncDriver,
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& InApplication,
-		const TSharedRef<IStepExecutor, ESPMode::ThreadSafe>& InStepsExecutor)
+		const TSharedRef<FAsyncAutomationDriver>& InAsyncDriver,
+		const TSharedRef<FAutomatedApplication>& InApplication,
+		const TSharedRef<IStepExecutor>& InStepsExecutor)
 		: AsyncDriver(InAsyncDriver)
 		, Application(InApplication)
 		, StepsExecutor(InStepsExecutor)
@@ -788,7 +788,7 @@ private:
 		});
 	}
 
-	void InternalMoveToElement(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EElementAnchor Anchor, float XOffset, float YOffset)
+	void InternalMoveToElement(const TSharedPtr<IElementLocator>& ElementLocator, EElementAnchor Anchor, float XOffset, float YOffset)
 	{
 		StepsExecutor->Add([this, ElementLocator, Anchor, XOffset, YOffset](const FTimespan& EnsureElementTotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -805,7 +805,7 @@ private:
 
 				if (ParentElement.IsValid())
 				{
-					const TSharedRef<IElementLocator, ESPMode::ThreadSafe> ParentElementLocator = ParentElement->CreateLocator();
+					const TSharedRef<IElementLocator> ParentElementLocator = ParentElement->CreateLocator();
 					StepsExecutor->InsertNext([this, ElementLocator, ParentElementLocator, Anchor, XOffset, YOffset](const FTimespan& ScrollToElementTotalProcessTime) -> FStepResult {
 						TSharedPtr<IApplicationElement> ScrollableParentElement;
 						FStepResult ParentResult = FActionSequenceExtensions::LocateElement(AsyncDriver, ParentElementLocator, ScrollToElementTotalProcessTime, ScrollableParentElement);
@@ -950,7 +950,7 @@ private:
 		});
 	}
 
-	void InternalScrollToBeginning(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Delta)
+	void InternalScrollToBeginning(const TSharedPtr<IElementLocator>& ElementLocator, float Delta)
 	{
 		StepsExecutor->Add([this, ElementLocator, Delta](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -971,7 +971,7 @@ private:
 		});
 	}
 
-	void InternalScrollToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Delta)
+	void InternalScrollToEnd(const TSharedRef<IElementLocator>& ElementLocator, float Delta)
 	{
 		StepsExecutor->Add([this, ElementLocator, Delta](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -992,7 +992,7 @@ private:
 		});
 	}
 
-	void InternalScrollUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ScrollableElementLocator, const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Delta)
+	void InternalScrollUntil(const TSharedRef<IElementLocator>& ScrollableElementLocator, const TSharedPtr<IElementLocator>& ElementLocator, float Delta)
 	{
 		const TFunction<FStepResult(const FTimespan&)> Step = [this, ScrollableElementLocator, ElementLocator, Delta](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -1067,13 +1067,13 @@ private:
 		Application->GetRealMessageHandler()->OnMouseMove();
 	}
 
-	void InternalClick(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton)
+	void InternalClick(const TSharedPtr<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton)
 	{
 		InternalPress(ElementLocator, MouseButton);
 		InternalRelease(MouseButton);
 	}
 
-	void InternalDoubleClick(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton)
+	void InternalDoubleClick(const TSharedPtr<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton)
 	{
 		InternalActivateWindow(ElementLocator);
 
@@ -1162,7 +1162,7 @@ private:
 		InternalRelease(KeyCode, CharCode);
 	}
 
-	void InternalActivateWindow(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	void InternalActivateWindow(const TSharedPtr<IElementLocator>& ElementLocator)
 	{
 		// Activate the window
 		StepsExecutor->Add([this, ElementLocator](const FTimespan& TotalProcessTime) -> FStepResult {
@@ -1232,7 +1232,7 @@ private:
 		}
 	}
 
-	void InternalPress(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton)
+	void InternalPress(const TSharedPtr<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton)
 	{
 		InternalActivateWindow(ElementLocator);
 
@@ -1334,7 +1334,7 @@ private:
 		});
 	}
 
-	void InternalEnsureFocus(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	void InternalEnsureFocus(const TSharedPtr<IElementLocator>& ElementLocator)
 	{
 		StepsExecutor->Add([this, ElementLocator](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -1354,7 +1354,7 @@ private:
 		});
 	}
 
-	void InternalFocus(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	void InternalFocus(const TSharedPtr<IElementLocator>& ElementLocator)
 	{
 		StepsExecutor->Add([this, ElementLocator](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -1374,7 +1374,7 @@ private:
 		});
 	}
 
-	void InternalFocus(const TSharedPtr<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, uint32 UserIndex)
+	void InternalFocus(const TSharedPtr<IElementLocator>& ElementLocator, uint32 UserIndex)
 	{
 		StepsExecutor->Add([this, ElementLocator, UserIndex](const FTimespan& TotalProcessTime) -> FStepResult {
 			TSharedPtr<IApplicationElement> Element;
@@ -1396,16 +1396,16 @@ private:
 
 private:
 
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> AsyncDriver;
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe> Application;
-	const TSharedRef<IStepExecutor, ESPMode::ThreadSafe> StepsExecutor;
+	const TSharedRef<FAsyncAutomationDriver> AsyncDriver;
+	const TSharedRef<FAutomatedApplication> Application;
+	const TSharedRef<IStepExecutor> StepsExecutor;
 
 	friend FAsyncActionSequenceFactory;
 };
 
-TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe> FAsyncActionSequenceFactory::Create(
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application)
+TSharedRef<FAsyncActionSequence> FAsyncActionSequenceFactory::Create(
+	const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+	const TSharedRef<FAutomatedApplication>& Application)
 {
 	return MakeShareable(new FAsyncActionSequence(
 		AsyncDriver,
@@ -1432,19 +1432,19 @@ public:
 	}
 
 	FAsyncDriverSequence(
-		const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe>& InActionSequence)
+		const TSharedRef<FAsyncActionSequence>& InActionSequence)
 		: ActionSequence(InActionSequence)
 	{ }
 
 private:
 
-	const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe> ActionSequence;
+	const TSharedRef<FAsyncActionSequence> ActionSequence;
 
 	friend FAsyncDriverSequenceFactory;
 };
 
-TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> FAsyncDriverSequenceFactory::Create(
-	const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe>& ActionSequence)
+TSharedRef<IAsyncDriverSequence> FAsyncDriverSequenceFactory::Create(
+	const TSharedRef<FAsyncActionSequence>& ActionSequence)
 {
 	return MakeShareable(new FAsyncDriverSequence(
 		ActionSequence));
@@ -1454,7 +1454,7 @@ TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> FAsyncDriverSequenceFactor
 
 class FActionSequence
 	: public IActionSequence
-	, public TSharedFromThis<FActionSequence, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FActionSequence>
 {
 public:
 
@@ -1473,13 +1473,13 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& MoveToElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, int32 XOffset, int32 YOffset) override
+	virtual IActionSequence& MoveToElement(const TSharedRef<IElementLocator>& ElementLocator, int32 XOffset, int32 YOffset) override
 	{
 		ActionSequence->MoveToElement(ElementLocator, XOffset, YOffset);
 		return *this;
 	}
 
-	virtual IActionSequence& MoveToElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& MoveToElement(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->MoveToElement(ElementLocator);
 		return *this;
@@ -1503,67 +1503,67 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollBy(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Delta) override
+	virtual IActionSequence& ScrollBy(const TSharedRef<IElementLocator>& ElementLocator, float Delta) override
 	{
 		ActionSequence->ScrollBy(ElementLocator, Delta);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToBeginning(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Amount) override
+	virtual IActionSequence& ScrollToBeginning(const TSharedRef<IElementLocator>& ElementLocator, float Amount) override
 	{
 		ActionSequence->ScrollToBeginning(ElementLocator, Amount);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToBeginningUntil(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ScrollableElementLocator, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToBeginningUntil(const TSharedRef<IElementLocator>& ScrollableElementLocator, const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToBeginningUntil(ScrollableElementLocator, ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToEnd(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToEnd(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, float Amount) override
+	virtual IActionSequence& ScrollToEnd(const TSharedRef<IElementLocator>& ElementLocator, float Amount) override
 	{
 		ActionSequence->ScrollToEnd(ElementLocator, Amount);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToEndUntil(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ScrollableElementLocator, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& ScrollToEndUntil(const TSharedRef<IElementLocator>& ScrollableElementLocator, const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->ScrollToEndUntil(ScrollableElementLocator, ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& Click(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& Click(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->Click(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& Click(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IActionSequence& Click(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		ActionSequence->Click(ElementLocator, MouseButton);
 		return *this;
@@ -1581,13 +1581,13 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& DoubleClick(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& DoubleClick(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->DoubleClick(ElementLocator);
 		return *this;
 	}
 	
-	virtual IActionSequence& DoubleClick(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IActionSequence& DoubleClick(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		ActionSequence->DoubleClick(ElementLocator, MouseButton);
 		return *this;
@@ -1635,31 +1635,31 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const TCHAR* Text) override
+	virtual IActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, const TCHAR* Text) override
 	{
 		ActionSequence->Type(ElementLocator, Text);
 		return *this;
 	}
 
-	virtual IActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FString Text) override
+	virtual IActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, FString Text) override
 	{
 		ActionSequence->Type(ElementLocator, MoveTemp(Text));
 		return *this;
 	}
 
-	virtual IActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key)  override
+	virtual IActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, FKey Key)  override
 	{
 		ActionSequence->Type(ElementLocator, Key);
 		return *this;
 	}
 
-	virtual IActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character)  override
+	virtual IActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character)  override
 	{
 		ActionSequence->Type(ElementLocator, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& Type(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, const TArray<FKey>& Keys)  override
+	virtual IActionSequence& Type(const TSharedRef<IElementLocator>& ElementLocator, const TArray<FKey>& Keys)  override
 	{
 		ActionSequence->Type(ElementLocator, Keys);
 		return *this;
@@ -1689,25 +1689,25 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2)  override
+	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2)  override
 	{
 		ActionSequence->TypeChord(ElementLocator, Key1, Key2);
 		return *this;
 	}
 
-	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character)  override
+	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character)  override
 	{
 		ActionSequence->TypeChord(ElementLocator, Key1, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3)  override
+	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3)  override
 	{
 		ActionSequence->TypeChord(ElementLocator, Key1, Key2, Key3);
 		return *this;
 	}
 
-	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character)  override
+	virtual IActionSequence& TypeChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character)  override
 	{
 		ActionSequence->TypeChord(ElementLocator, Key1, Key2, Character);
 		return *this;
@@ -1731,19 +1731,19 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character) override
+	virtual IActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character) override
 	{
 		ActionSequence->Press(ElementLocator, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key) override
+	virtual IActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, FKey Key) override
 	{
 		ActionSequence->Press(ElementLocator, Key);
 		return *this;
 	}
 
-	virtual IActionSequence& Press(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IActionSequence& Press(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		ActionSequence->Press(ElementLocator, MouseButton);
 		return *this;
@@ -1773,25 +1773,25 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2) override
+	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2) override
 	{
 		ActionSequence->PressChord(ElementLocator, Key1, Key2);
 		return *this;
 	}
 
-	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character) override
+	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character) override
 	{
 		ActionSequence->PressChord(ElementLocator, Key1, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
+	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
 	{
 		ActionSequence->PressChord(ElementLocator, Key1, Key2, Key3);
 		return *this;
 	}
 
-	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
+	virtual IActionSequence& PressChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
 	{
 		ActionSequence->PressChord(ElementLocator, Key1, Key2, Character);
 		return *this;
@@ -1815,19 +1815,19 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, TCHAR Character) override
+	virtual IActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, TCHAR Character) override
 	{
 		ActionSequence->Release(ElementLocator, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key) override
+	virtual IActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, FKey Key) override
 	{
 		ActionSequence->Release(ElementLocator, Key);
 		return *this;
 	}
 
-	virtual IActionSequence& Release(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, EMouseButtons::Type MouseButton) override
+	virtual IActionSequence& Release(const TSharedRef<IElementLocator>& ElementLocator, EMouseButtons::Type MouseButton) override
 	{
 		ActionSequence->Release(ElementLocator, MouseButton);
 		return *this;
@@ -1857,37 +1857,37 @@ public:
 		return *this;
 	}
 
-	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2) override
+	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2) override
 	{
 		ActionSequence->ReleaseChord(ElementLocator, Key1, Key2);
 		return *this;
 	}
 
-	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, TCHAR Character) override
+	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, TCHAR Character) override
 	{
 		ActionSequence->ReleaseChord(ElementLocator, Key1, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
+	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, FKey Key3) override
 	{
 		ActionSequence->ReleaseChord(ElementLocator, Key1, Key2, Key3);
 		return *this;
 	}
 
-	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
+	virtual IActionSequence& ReleaseChord(const TSharedRef<IElementLocator>& ElementLocator, FKey Key1, FKey Key2, TCHAR Character) override
 	{
 		ActionSequence->ReleaseChord(ElementLocator, Key1, Key2, Character);
 		return *this;
 	}
 
-	virtual IActionSequence& Focus(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) override
+	virtual IActionSequence& Focus(const TSharedRef<IElementLocator>& ElementLocator) override
 	{
 		ActionSequence->Focus(ElementLocator);
 		return *this;
 	}
 
-	virtual IActionSequence& Focus(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, uint32 UserFocus) override
+	virtual IActionSequence& Focus(const TSharedRef<IElementLocator>& ElementLocator, uint32 UserFocus) override
 	{
 		ActionSequence->Focus(ElementLocator, UserFocus);
 		return *this;
@@ -1901,8 +1901,8 @@ public:
 private:
 
 	FActionSequence(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& InDriver,
-		const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe>& InActionSequence)
+		const TSharedRef<FAutomationDriver>& InDriver,
+		const TSharedRef<FAsyncActionSequence>& InActionSequence)
 		: Driver(InDriver)
 		, ActionSequence(InActionSequence)
 	{ }
@@ -1910,16 +1910,16 @@ private:
 
 private:
 
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> Driver;
-	const TSharedRef<FAsyncActionSequence, ESPMode::ThreadSafe> ActionSequence;
+	const TSharedRef<FAutomationDriver> Driver;
+	const TSharedRef<FAsyncActionSequence> ActionSequence;
 
 	friend FActionSequenceFactory;
 };
 
-TSharedRef<FActionSequence, ESPMode::ThreadSafe> FActionSequenceFactory::Create(
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application)
+TSharedRef<FActionSequence> FActionSequenceFactory::Create(
+	const TSharedRef<FAutomationDriver>& Driver,
+	const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+	const TSharedRef<FAutomatedApplication>& Application)
 {
 	return MakeShareable(new FActionSequence(
 		Driver,
@@ -1945,19 +1945,19 @@ public:
 	}
 
 	FDriverSequence(
-		const TSharedRef<FActionSequence, ESPMode::ThreadSafe>& InActionSequence)
+		const TSharedRef<FActionSequence>& InActionSequence)
 		: ActionSequence(InActionSequence)
 	{ }
 
 private:
 
-	const TSharedRef<FActionSequence, ESPMode::ThreadSafe> ActionSequence;
+	const TSharedRef<FActionSequence> ActionSequence;
 
 	friend FDriverSequenceFactory;
 };
 
-TSharedRef<IDriverSequence, ESPMode::ThreadSafe> FDriverSequenceFactory::Create(
-	const TSharedRef<FActionSequence, ESPMode::ThreadSafe>& ActionSequence)
+TSharedRef<IDriverSequence> FDriverSequenceFactory::Create(
+	const TSharedRef<FActionSequence>& ActionSequence)
 {
 	return MakeShareable(new FDriverSequence(
 		ActionSequence));

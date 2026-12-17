@@ -22,22 +22,22 @@ public:
 
 	}
 
-	virtual TSharedRef<IAutomationDriver, ESPMode::ThreadSafe> CreateDriver() const override
+	virtual TSharedRef<IAutomationDriver> CreateDriver() const override
 	{
 		return FAutomationDriverFactory::Create(AutomatedApplication.ToSharedRef());
 	}
 
-	virtual TSharedRef<IAutomationDriver, ESPMode::ThreadSafe> CreateDriver(const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration) const override
+	virtual TSharedRef<IAutomationDriver> CreateDriver(const TSharedRef<FDriverConfiguration>& Configuration) const override
 	{
 		return FAutomationDriverFactory::Create(AutomatedApplication.ToSharedRef(), Configuration);
 	}
 
-	virtual TSharedRef<IAsyncAutomationDriver, ESPMode::ThreadSafe> CreateAsyncDriver() const override
+	virtual TSharedRef<IAsyncAutomationDriver> CreateAsyncDriver() const override
 	{
 		return FAsyncAutomationDriverFactory::Create(AutomatedApplication.ToSharedRef());
 	}
 
-	virtual TSharedRef<IAsyncAutomationDriver, ESPMode::ThreadSafe> CreateAsyncDriver(const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration) const override
+	virtual TSharedRef<IAsyncAutomationDriver> CreateAsyncDriver(const TSharedRef<FDriverConfiguration>& Configuration) const override
 	{
 		return FAsyncAutomationDriverFactory::Create(AutomatedApplication.ToSharedRef(), Configuration);
 	}

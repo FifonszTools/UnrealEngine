@@ -50,7 +50,7 @@ const FName& FDefaultSourceControlProvider::GetName(void) const
 	return ProviderName; 
 }
 
-ECommandResult::Type FDefaultSourceControlProvider::GetState( const TArray<FString>& InFiles, TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe> >& OutState, EStateCacheUsage::Type InStateCacheUsage )
+ECommandResult::Type FDefaultSourceControlProvider::GetState( const TArray<FString>& InFiles, TArray< TSharedRef<ISourceControlState> >& OutState, EStateCacheUsage::Type InStateCacheUsage )
 {
 	return ECommandResult::Failed;
 }

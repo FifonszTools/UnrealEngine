@@ -80,7 +80,7 @@ private:
 
 // The duplex pipe: two channels shared by the client transport and the server. The client writes to
 // ClientToServer and reads from ServerToClient; the server does the reverse.
-class FInMemoryBytePipe : public TSharedFromThis<FInMemoryBytePipe, ESPMode::ThreadSafe>
+class FInMemoryBytePipe : public TSharedFromThis<FInMemoryBytePipe>
 {
 public:
 	FByteChannel ClientToServer; // client mem_send2 -> server mem_recv2

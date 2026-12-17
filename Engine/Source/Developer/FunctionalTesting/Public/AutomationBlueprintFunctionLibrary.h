@@ -310,7 +310,7 @@ private:
 #endif
 
 	TWeakObjectPtr<UWorld> WorldPtr;
-	TSharedPtr< class FAutomationViewExtension, ESPMode::ThreadSafe > AutomationViewExtension;
+	TSharedPtr< class FAutomationViewExtension > AutomationViewExtension;
 };
 
 #endif

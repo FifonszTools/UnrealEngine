@@ -71,7 +71,7 @@ namespace ELocalizationServiceOperationCommandResult
 DECLARE_DELEGATE_TwoParams(FLocalizationServiceOperationComplete, const FLocalizationServiceOperationRef&, ELocalizationServiceOperationCommandResult::Type);
 
 /** Delegate used by providers to create localization service operations */
-typedef TSharedRef<class ILocalizationServiceOperation, ESPMode::ThreadSafe> FLocalizationServiceOperationSharedRef;
+typedef TSharedRef<class ILocalizationServiceOperation> FLocalizationServiceOperationSharedRef;
 DECLARE_DELEGATE_RetVal(FLocalizationServiceOperationSharedRef, FGetLocalizationServiceOperation);
 
 /**
@@ -126,7 +126,7 @@ public:
 	 */
 	virtual ELocalizationServiceOperationCommandResult::Type Login(const FString& InPassword = FString(), ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete())
 	{
-		TSharedRef<FConnectToProvider, ESPMode::ThreadSafe> ConnectOperation = ILocalizationServiceOperation::Create<FConnectToProvider>();
+		TSharedRef<FConnectToProvider> ConnectOperation = ILocalizationServiceOperation::Create<FConnectToProvider>();
 		ConnectOperation->SetPassword(InPassword);
 		return Execute(ConnectOperation, FLocalizationServiceTranslationIdentifier(), InConcurrency, InOperationCompleteDelegate);
 	}
@@ -138,19 +138,19 @@ public:
 	* @param	InStateCacheUsage	Whether to use the state cache or to force a (synchronous) state retrieval.
 	* @return the result of the operation.
 	*/
-	virtual ELocalizationServiceOperationCommandResult::Type GetState(const TArray<FLocalizationServiceTranslationIdentifier>& InTranslationIds, TArray< TSharedRef<ILocalizationServiceState, ESPMode::ThreadSafe> >& OutState, ELocalizationServiceCacheUsage::Type InStateCacheUsage) = 0;
+	virtual ELocalizationServiceOperationCommandResult::Type GetState(const TArray<FLocalizationServiceTranslationIdentifier>& InTranslationIds, TArray< TSharedRef<ILocalizationServiceState> >& OutState, ELocalizationServiceCacheUsage::Type InStateCacheUsage) = 0;
 
 	/**
 	* Helper overload for state retrieval, see GetState().
 	*/
-	virtual TSharedPtr<ILocalizationServiceState, ESPMode::ThreadSafe> GetState(const FLocalizationServiceTranslationIdentifier& InTranslationId, ELocalizationServiceCacheUsage::Type InStateCacheUsage)
+	virtual TSharedPtr<ILocalizationServiceState> GetState(const FLocalizationServiceTranslationIdentifier& InTranslationId, ELocalizationServiceCacheUsage::Type InStateCacheUsage)
 	{
 		TArray<FLocalizationServiceTranslationIdentifier> TranslationIds;
-		TArray< TSharedRef<ILocalizationServiceState, ESPMode::ThreadSafe> > States;
+		TArray< TSharedRef<ILocalizationServiceState> > States;
 		TranslationIds.Add(InTranslationId);
 		if (GetState(TranslationIds, States, InStateCacheUsage) == ELocalizationServiceOperationCommandResult::Succeeded)
 		{
-			TSharedRef<ILocalizationServiceState, ESPMode::ThreadSafe> State = States[0];
+			TSharedRef<ILocalizationServiceState> State = States[0];
 			return State;
 		}
 		return NULL;
@@ -164,12 +164,12 @@ public:
 	 * @param	InOperationCompleteDelegate		Delegate to call when the operation is completed. This is called back internal to this call when executed on the main thread, or from Tick() when queued for asynchronous execution.
 	 * @return the result of the operation.
 	 */
-	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation, ESPMode::ThreadSafe>& InOperation, const TArray<FLocalizationServiceTranslationIdentifier>& InTranslationIds, ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete()) = 0;
+	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation>& InOperation, const TArray<FLocalizationServiceTranslationIdentifier>& InTranslationIds, ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete()) = 0;
 
 	/**
 	 * Helper overload for operation execution, see Execute().
 	 */
-	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation, ESPMode::ThreadSafe>& InOperation, const ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete())
+	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation>& InOperation, const ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete())
 	{
 		return Execute(InOperation, TArray<FLocalizationServiceTranslationIdentifier>(), InConcurrency, InOperationCompleteDelegate);
 	}
@@ -177,7 +177,7 @@ public:
 	/**
 	 * Helper overload for operation execution, see Execute().
 	 */
-	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation, ESPMode::ThreadSafe>& InOperation, const FLocalizationServiceTranslationIdentifier& InTranslationId, const ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete())
+	virtual ELocalizationServiceOperationCommandResult::Type Execute(const TSharedRef<ILocalizationServiceOperation>& InOperation, const FLocalizationServiceTranslationIdentifier& InTranslationId, const ELocalizationServiceOperationConcurrency::Type InConcurrency = ELocalizationServiceOperationConcurrency::Synchronous, const FLocalizationServiceOperationComplete& InOperationCompleteDelegate = FLocalizationServiceOperationComplete())
 	{
 		TArray<FLocalizationServiceTranslationIdentifier> TranslationIds;
 		TranslationIds.Add(InTranslationId);
@@ -189,13 +189,13 @@ public:
 	 * @param	InOperation		The operation to check.
 	 * @return true if the operation was cancelled.
 	 */
-	virtual bool CanCancelOperation( const TSharedRef<ILocalizationServiceOperation, ESPMode::ThreadSafe>& InOperation ) const = 0;
+	virtual bool CanCancelOperation( const TSharedRef<ILocalizationServiceOperation>& InOperation ) const = 0;
 
 	/**
 	 * Attempt to cancel an operation in progress.
 	 * @param	InOperation		The operation to attempt to cancel.
 	 */
-	virtual void CancelOperation( const TSharedRef<ILocalizationServiceOperation, ESPMode::ThreadSafe>& InOperation ) = 0;
+	virtual void CancelOperation( const TSharedRef<ILocalizationServiceOperation>& InOperation ) = 0;
 
 	/**
 	 * Called every update.

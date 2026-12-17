@@ -28,13 +28,13 @@ public:
 
 private:
 	/** Handles FWidgetSnapshotRequest messages */
-	void HandleWidgetSnapshotRequestMessage(const FWidgetSnapshotRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleWidgetSnapshotRequestMessage(const FWidgetSnapshotRequest& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Handles FWidgetSnapshotResponse messages */
-	void HandleWidgetSnapshotResponseMessage(const FWidgetSnapshotResponse& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void HandleWidgetSnapshotResponseMessage(const FWidgetSnapshotResponse& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Holds the message endpoint */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Handlers awaiting their resultant snapshot data */
 	TMap<FGuid, FOnWidgetSnapshotResponse> PendingSnapshotResponseHandlers;

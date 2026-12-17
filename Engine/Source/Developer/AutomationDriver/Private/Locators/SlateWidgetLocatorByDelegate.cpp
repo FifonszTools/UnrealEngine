@@ -63,7 +63,7 @@ private:
 };
 
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FSlateWidgetLocatorByDelegateFactory::Create(
+TSharedRef<IElementLocator> FSlateWidgetLocatorByDelegateFactory::Create(
 	const FLocateSlateWidgetElementDelegate& Delegate, FStringView DebugName)
 {
 	return MakeShareable(new FSlateWidgetLocatorByWidgetDelegate(Delegate, DebugName));
@@ -119,7 +119,7 @@ private:
 };
 
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FSlateWidgetLocatorByDelegateFactory::Create(
+TSharedRef<IElementLocator> FSlateWidgetLocatorByDelegateFactory::Create(
 	const FLocateSlateWidgetPathElementDelegate& Delegate, FStringView DebugName)
 {
 	return MakeShareable(new FSlateWidgetLocatorByWidgetPathDelegate(Delegate, DebugName));

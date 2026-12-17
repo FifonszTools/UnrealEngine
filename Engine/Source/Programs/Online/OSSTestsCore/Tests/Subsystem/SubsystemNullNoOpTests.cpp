@@ -374,7 +374,7 @@ namespace SubsystemNullNoOpTests
 		}
 
 		TSharedRef<FTitleFileRecord> Record;
-		TWeakPtr<IOnlineTitleFile, ESPMode::ThreadSafe> WeakTitleFile;
+		TWeakPtr<IOnlineTitleFile> WeakTitleFile;
 		FDelegateHandle ReadHandle;
 	};
 }

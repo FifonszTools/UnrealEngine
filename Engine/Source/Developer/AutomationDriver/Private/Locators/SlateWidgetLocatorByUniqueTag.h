@@ -11,6 +11,6 @@ class FSlateWidgetLocatorByUniqueTagFactory
 {
 public:
 
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Create(
+	static TSharedRef<IElementLocator> Create(
 		const TSharedRef<FDriverUniqueTagMetaData>& UniqueMetaData);
 };

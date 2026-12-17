@@ -47,7 +47,7 @@ public:
 	* @param Context The message context.
 	* @param InIsAggregated Indicates if the proxy is of type "All Devices".
 	*/
-	FTargetDeviceProxy(const FString& InName, const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context, bool InIsAggregated);
+	FTargetDeviceProxy(const FString& InName, const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context, bool InIsAggregated);
 
 public:
 
@@ -76,7 +76,7 @@ public:
 	 * @param Message The message containing the response.
 	 * @param Context The message context.
 	 */
-	void UpdateFromMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	void UpdateFromMessage(const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context);
 
 public:
 
@@ -237,7 +237,7 @@ private:
 	FMessageAddress MessageAddress;
 
 	/** Holds the local message bus endpoint. */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Holds the remote device's model. */
 	FString Model;

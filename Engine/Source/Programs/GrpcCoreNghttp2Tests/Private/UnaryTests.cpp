@@ -139,7 +139,7 @@ TEST_CASE("GrpcCoreNghttp2::Unary locally enforces the deadline and cancels the 
 		FString Timeout; // guarded by Lock
 		std::atomic<bool> bHandlerRan{false};
 	};
-	const TSharedRef<FSeen, ESPMode::ThreadSafe> Seen = MakeShared<FSeen, ESPMode::ThreadSafe>();
+	const TSharedRef<FSeen> Seen = MakeShared<FSeen>();
 	Harness.Server->SetHandler(TEXT("/grpc.test.v1.EchoService/Echo"),
 		[Seen](const FString&, const FGrpcMetadata& Headers,
 			const TArray<TArray<uint8>>&, FServerResponder&)

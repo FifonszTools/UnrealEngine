@@ -189,7 +189,7 @@ FTlsEchoResult RunEchoOverTls(const FTestTlsServerConfig& ServerConfig, FGrpcCon
 	TSharedPtr<FNghttp2Transport> Transport = FNghttp2Transport::Create(Policy);
 	REQUIRE(Transport->GetThreadPolicy() == ThreadPolicy);
 	// TransportThread mode: the transport holds the running transport thread, so Acquire returns it.
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> IoThread;
+	TSharedPtr<FGrpcTransportThread> IoThread;
 	if (ThreadPolicy == EGrpcThreadPolicy::TransportThread)
 	{
 		IoThread = FGrpcTransportThread::Acquire();

@@ -342,7 +342,7 @@ int32 FIOSTargetPlatformControls::CheckRequirements(bool bProjectHasCode, EBuild
 /* FIOSTargetPlatformControls callbacks
  *****************************************************************************/
 
-void FIOSTargetPlatformControls::HandlePongMessage( const FIOSLaunchDaemonPong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FIOSTargetPlatformControls::HandlePongMessage( const FIOSLaunchDaemonPong& Message, const TSharedRef<IMessageContext>& Context )
 {
 	FTargetDeviceId DeviceId;
 	FTargetDeviceId::Parse(Message.DeviceID, DeviceId);

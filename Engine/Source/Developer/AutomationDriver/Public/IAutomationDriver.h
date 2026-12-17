@@ -37,7 +37,7 @@ public:
 	/**
 	 * @return a new async driver sequence which can be used to issue a serious of commands to the driver
 	 */
-	virtual TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> CreateSequence() = 0;
+	virtual TSharedRef<IAsyncDriverSequence> CreateSequence() = 0;
 
 	/**
 	 * @return the current position of the cursor
@@ -55,7 +55,7 @@ public:
 	 *
 	 * @return a driver element representing a single element located by the specified locator
 	 */
-	virtual TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) = 0;
+	virtual TSharedRef<IAsyncDriverElement> FindElement(const TSharedRef<IElementLocator>& ElementLocator) = 0;
 
 	/**
 	 * This is a non-blocking call and doesn't invoke the locator until some action is performed on the element. You will need to
@@ -63,12 +63,12 @@ public:
 	 *
 	 * @return a driver element collection representing multiple elements potentially located by the specified locator
 	 */
-	virtual TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) = 0;
+	virtual TSharedRef<IAsyncDriverElementCollection> FindElements(const TSharedRef<IElementLocator>& ElementLocator) = 0;
 
 	/**
 	 * @return the driver's configuration details
 	 */
-	virtual TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> GetConfiguration() const = 0;
+	virtual TSharedRef<FDriverConfiguration> GetConfiguration() const = 0;
 };
 
 
@@ -99,7 +99,7 @@ public:
 	/**
 	 * @return a new driver sequence which can be used to issue a series of commands to the driver
 	 */
-	virtual TSharedRef<IDriverSequence, ESPMode::ThreadSafe> CreateSequence() = 0;
+	virtual TSharedRef<IDriverSequence> CreateSequence() = 0;
 
 	/**
 	 * @return the current position of the cursor
@@ -117,7 +117,7 @@ public:
 	 *
 	 * @return a driver element representing a single element located by the specified locator
 	 */
-	virtual TSharedRef<IDriverElement, ESPMode::ThreadSafe> FindElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) = 0;
+	virtual TSharedRef<IDriverElement> FindElement(const TSharedRef<IElementLocator>& ElementLocator) = 0;
 
 	/**
 	 * This doesn't invoke the locator until some action is performed on the element. You will need to
@@ -125,10 +125,10 @@ public:
 	 *
 	 * @return a driver element collection representing multiple elements potentially located by the specified locator
 	 */
-	virtual TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> FindElements(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator) = 0;
+	virtual TSharedRef<IDriverElementCollection> FindElements(const TSharedRef<IElementLocator>& ElementLocator) = 0;
 
 	/**
 	 * @return the driver's configuration details
 	 */
-	virtual TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> GetConfiguration() const = 0;
+	virtual TSharedRef<FDriverConfiguration> GetConfiguration() const = 0;
 };

@@ -29,7 +29,7 @@ namespace UE::Mass::Debugger::UI::Private
 
 }
 
-using FMassDebuggerArchetypeDataPtr = TSharedPtr<FMassDebuggerArchetypeData, ESPMode::ThreadSafe>;
+using FMassDebuggerArchetypeDataPtr = TSharedPtr<FMassDebuggerArchetypeData>;
 
 //----------------------------------------------------------------------//
 // SMassArchetypeTableRow

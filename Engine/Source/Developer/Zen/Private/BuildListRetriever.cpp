@@ -478,7 +478,7 @@ bool FBuildListRetriever::GetBucketInfo( const FString& BucketId, FBucketInfo& O
 
 
 
-TMap<FString,TSharedRef<FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>> FBuildListRetriever::GenerateBuildTypesMap() const
+TMap<FString,TSharedRef<FBuildListRetriever::FBuildType>> FBuildListRetriever::GenerateBuildTypesMap() const
 {
 	// gather all build type names
 	TSet<FString> BuildTypeNames;
@@ -519,7 +519,7 @@ TMap<FString,TSharedRef<FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>> F
 
 
 
-TSharedRef<FBuildListRetriever::FBuildType, ESPMode::ThreadSafe> FBuildListRetriever::MakeBuildType(const FString& InBuildTypeName) const
+TSharedRef<FBuildListRetriever::FBuildType> FBuildListRetriever::MakeBuildType(const FString& InBuildTypeName) const
 {
 	struct FKnownBuildType
 	{
@@ -538,7 +538,7 @@ TSharedRef<FBuildListRetriever::FBuildType, ESPMode::ThreadSafe> FBuildListRetri
 	};
 
 
-	TSharedRef<FBuildType, ESPMode::ThreadSafe> Result = MakeShared<FBuildType, ESPMode::ThreadSafe>();
+	TSharedRef<FBuildType> Result = MakeShared<FBuildType>();
 
 	for (int32 Index = 0; Index < UE_ARRAY_COUNT(KnownBuildTypes); Index++)
 	{

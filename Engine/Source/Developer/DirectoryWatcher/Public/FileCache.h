@@ -174,7 +174,7 @@ enum EPathType
 	Absolute
 };
 
-struct IAsyncFileCacheTask : public TSharedFromThis<IAsyncFileCacheTask, ESPMode::ThreadSafe>
+struct IAsyncFileCacheTask : public TSharedFromThis<IAsyncFileCacheTask>
 {
 	enum class EProgressResult
 	{
@@ -524,11 +524,11 @@ private:
 	FFileCacheConfig Config;
 
 	/** Asynchronous directory reader responsible for gathering all file/timestamp information recursively from our cache directory */
-	TSharedPtr<FAsyncDirectoryReader, ESPMode::ThreadSafe> DirectoryReader;
+	TSharedPtr<FAsyncDirectoryReader> DirectoryReader;
 	/** Asynchronous task used to harvest the MD5 hashes of a set of filenames */
-	TSharedPtr<FAsyncFileHasher, ESPMode::ThreadSafe> AsyncFileHasher;
+	TSharedPtr<FAsyncFileHasher> AsyncFileHasher;
 	/** Asynchronous task used to harvest the MD5 hashes of a set of recently changed filenames */
-	TSharedPtr<FAsyncFileHasher, ESPMode::ThreadSafe> DirtyFileHasher;
+	TSharedPtr<FAsyncFileHasher> DirtyFileHasher;
 
 	/** A map of dirty files that we will use to report changes to the user. Timestamp value of FFileData here pertains to the *time of the change* not the timestamp of the file. */
 	TMap<FImmutableString, FFileData> DirtyFiles;

@@ -15,7 +15,7 @@
 
 class FStepExecutor
 	: public IStepExecutor
-	, public TSharedFromThis<FStepExecutor, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FStepExecutor>
 {
 public:
 
@@ -71,12 +71,12 @@ public:
 		TFuture<bool> Future = Promise->GetFuture();
 
 		// Queue result back on main thread
-		TWeakPtr<FStepExecutor, ESPMode::ThreadSafe> LocalWeakThis(SharedThis(this));
+		TWeakPtr<FStepExecutor> LocalWeakThis(SharedThis(this));
 		AsyncTask(
 			ENamedThreads::GameThread,
 			[LocalWeakThis]()
 			{
-				TSharedPtr<FStepExecutor, ESPMode::ThreadSafe> Executor = LocalWeakThis.Pin();
+				TSharedPtr<FStepExecutor> Executor = LocalWeakThis.Pin();
 
 				if (Executor.IsValid())
 				{
@@ -102,8 +102,8 @@ public:
 private:
 
 	FStepExecutor(
-		const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& InConfiguration,
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& InApplication)
+		const TSharedRef<FDriverConfiguration>& InConfiguration,
+		const TSharedRef<FAutomatedApplication>& InApplication)
 		: Configuration(InConfiguration)
 		, Application(InApplication)
 		, Steps()
@@ -189,8 +189,8 @@ private:
 
 private:
 
-	const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe> Configuration;
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application;
+	const TSharedRef<FDriverConfiguration> Configuration;
+	const TSharedRef<FAutomatedApplication>& Application;
 
 	TArray<TSharedRef<FExecuteStepDelegate>> Steps;
 	int32 CurrentStepIndex;
@@ -204,9 +204,9 @@ private:
 	friend FStepExecutorFactory;
 };
 
-TSharedRef<IStepExecutor, ESPMode::ThreadSafe> FStepExecutorFactory::Create(
-	const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration,
-	const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application)
+TSharedRef<IStepExecutor> FStepExecutorFactory::Create(
+	const TSharedRef<FDriverConfiguration>& Configuration,
+	const TSharedRef<FAutomatedApplication>& Application)
 {
 	return MakeShareable(new FStepExecutor(Configuration, Application));
 }

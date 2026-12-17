@@ -134,7 +134,7 @@ namespace UE::AdvancedPreviewScene::Private
 		};
 		TMap<const FSceneInterface*, FEntry> Scenes;
 
-		static inline TSharedPtr<FPreviewSceneMeshEdgesExtension, ESPMode::ThreadSafe> Instance;
+		static inline TSharedPtr<FPreviewSceneMeshEdgesExtension> Instance;
 	};
 }
 

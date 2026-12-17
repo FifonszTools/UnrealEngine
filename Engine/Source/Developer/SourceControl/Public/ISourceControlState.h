@@ -12,18 +12,18 @@
 class ISourceControlRevision;
 class ISourceControlState;
 
-typedef TSharedRef<class ISourceControlState, ESPMode::ThreadSafe> FSourceControlStateRef;
-typedef TSharedPtr<class ISourceControlState, ESPMode::ThreadSafe> FSourceControlStatePtr;
+typedef TSharedRef<class ISourceControlState> FSourceControlStateRef;
+typedef TSharedPtr<class ISourceControlState> FSourceControlStatePtr;
 
 class ISourceControlChangelist;
 
-typedef TSharedRef<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistRef;
-typedef TSharedPtr<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistPtr;
+typedef TSharedRef<class ISourceControlChangelist> FSourceControlChangelistRef;
+typedef TSharedPtr<class ISourceControlChangelist> FSourceControlChangelistPtr;
 
 /**
  * An abstraction of the state of a file under source control
  */
-class ISourceControlState : public TSharedFromThis<ISourceControlState, ESPMode::ThreadSafe>
+class ISourceControlState : public TSharedFromThis<ISourceControlState>
 {
 public:
 	enum { INVALID_REVISION = -1 };
@@ -64,28 +64,28 @@ public:
 	 * @param	HistoryIndex	the index of the history item
 	 * @returns a history item or NULL if none exist
 	 */
-	virtual TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> GetHistoryItem( int32 HistoryIndex ) const = 0;
+	virtual TSharedPtr<class ISourceControlRevision> GetHistoryItem( int32 HistoryIndex ) const = 0;
 
 	/**
 	 * Find an item from the history with the specified revision number.
 	 * @param	RevisionNumber	the revision number to look for
 	 * @returns a history item or NULL if the item could not be found
 	 */
-	virtual TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> FindHistoryRevision( int32 RevisionNumber ) const = 0;
+	virtual TSharedPtr<class ISourceControlRevision> FindHistoryRevision( int32 RevisionNumber ) const = 0;
 	
 	/**
 	 * Find an item from the history with the specified revision.
 	 * @param	InRevision	the revision identifier to look for
 	 * @returns a history item or NULL if the item could not be found
 	 */
-	virtual TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> FindHistoryRevision( const FString& InRevision ) const = 0;
+	virtual TSharedPtr<class ISourceControlRevision> FindHistoryRevision( const FString& InRevision ) const = 0;
 
 	/**
 	 * Get the revision that we should use as a base when performing a three way merge, does not refresh source control state
 	 * @returns a revision identifier or NULL if none exist
 	 */
 	UE_DEPRECATED(5.3, "Use GetResolveInfo() and FindHistoryRevision() instead")
-	virtual TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> GetBaseRevForMerge() const final { return FindHistoryRevision(GetResolveInfo().BaseRevision); }
+	virtual TSharedPtr<class ISourceControlRevision> GetBaseRevForMerge() const final { return FindHistoryRevision(GetResolveInfo().BaseRevision); }
 
 	/**
 	 * Get the file and revision number of the base and remote assets considered in a merge resolve
@@ -97,7 +97,7 @@ public:
 	 * Get the revision that we are currently synced to
 	 * @returns a revision identifier or NULL if none exist
 	 */
-	virtual TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> GetCurrentRevision() const = 0;
+	virtual TSharedPtr<class ISourceControlRevision> GetCurrentRevision() const = 0;
 
 #if SOURCE_CONTROL_WITH_SLATE
 	/**

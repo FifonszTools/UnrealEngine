@@ -28,7 +28,7 @@ public:
 /** 
  * Abstraction of a source control revision.
  */
-class ISourceControlRevision : public TSharedFromThis<ISourceControlRevision, ESPMode::ThreadSafe>
+class ISourceControlRevision : public TSharedFromThis<ISourceControlRevision>
 {
 public:
 	/**
@@ -80,7 +80,7 @@ public:
 	virtual const FString& GetAction() const = 0;
 
 	/** Source of branch, if any */
-	virtual TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> GetBranchSource() const = 0;
+	virtual TSharedPtr<ISourceControlRevision> GetBranchSource() const = 0;
 
 	/** Date of the revision */
 	virtual const FDateTime& GetDate() const = 0;

@@ -324,12 +324,12 @@ TSharedRef<UE::Zen::Build::FBuildServiceInstance> FBuildInfoHelper::GetServiceIn
 
 
 
-const TArray<TSharedPtr<FBuildInfoHelper::FBuildInfo, ESPMode::ThreadSafe>>& FBuildInfoHelper::GetBuildInfos() const
+const TArray<TSharedPtr<FBuildInfoHelper::FBuildInfo>>& FBuildInfoHelper::GetBuildInfos() const
 {
 	return BuildInfos;
 }
 
-const TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>>& FBuildInfoHelper::GetBuildTypesMap() const
+const TMap<FString,TSharedRef<UE::Zen::Build::FBuildListRetriever::FBuildType>>& FBuildInfoHelper::GetBuildTypesMap() const
 {
 	return BuildTypesMap;
 }

@@ -990,7 +990,7 @@ void FAssetRenameManager::LoadReferencingPackages(TArray<FAssetRenameDataWithRef
 
 		if (AllPackagesToUpdateSCCStatus.Num() > 0)
 		{
-			TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe>> States;
+			TArray< TSharedRef<ISourceControlState>> States;
 			SourceControlProvider.GetState(AllPackagesToUpdateSCCStatus, States, EStateCacheUsage::ForceUpdate);
 		}
 	}
@@ -2005,7 +2005,7 @@ void FAssetRenameManager::PerformAssetRename(TArray<FAssetRenameDataWithReferenc
 
 		if (AllSourceFilenamesToCheck.Num() > 0)
 		{
-			TArray< TSharedRef<ISourceControlState, ESPMode::ThreadSafe>> States;
+			TArray< TSharedRef<ISourceControlState>> States;
 			SourceControlProvider.GetState(AllSourceFilenamesToCheck, States, EStateCacheUsage::ForceUpdate);
 		}
 	}

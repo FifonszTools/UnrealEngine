@@ -158,7 +158,7 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread unary call from a worker with transp
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEcho(Harness);
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 
 	// Hold the transport thread until the continuation is attached, so the call cannot complete first
@@ -289,7 +289,7 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread cancel racing completion yields exac
 	REQUIRE(Harness.GetTransport()->GetThreadPolicy() == EGrpcThreadPolicy::TransportThread);
 	RegisterEcho(Harness);
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
 
 	// Warm up: the channel pins the authority/scheme and the connection becomes Ready.
@@ -426,9 +426,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread 50 ms deadline with game-thread comp
 		{
 		});
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 
 	FGrpcCallOptions Options;
 	Options.Deadline = FTimespan::FromMilliseconds(50);
@@ -857,9 +857,9 @@ TEST_CASE("GrpcCoreNghttp2::TransportThread endless server stream cancelled and 
 			Responder.PushMessage(Frame(Resp));
 		});
 
-	TSharedPtr<FGrpcTransportThread, ESPMode::ThreadSafe> Thread = FGrpcTransportThread::Acquire();
+	TSharedPtr<FGrpcTransportThread> Thread = FGrpcTransportThread::Acquire();
 	REQUIRE(Thread.IsValid());
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server = Harness.GetServer();
+	TSharedRef<FTestGrpcServer> Server = Harness.GetServer();
 	TSharedRef<FGrpcChannel> Channel = Harness.GetChannel();
 
 	// Game-thread completion, started on the game thread (inline start).

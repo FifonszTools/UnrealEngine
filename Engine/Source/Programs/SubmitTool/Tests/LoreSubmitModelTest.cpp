@@ -106,7 +106,7 @@ namespace LoreSubmitModelTestHelpers
 			if (InScript->bHasPendingFile)
 			{
 				const FString Path = FPaths::Combine(InRootDir, TEXT("Source"), TEXT("Changed.txt"));
-				State.Files.Add(MakeShared<FSCFile, ESPMode::ThreadSafe>(Path, Path, ESCFileState::Edit, FString(), FString()));
+				State.Files.Add(MakeShared<FSCFile>(Path, Path, ESCFileState::Edit, FString(), FString()));
 			}
 			return State;
 		};
@@ -126,7 +126,7 @@ namespace LoreSubmitModelTestHelpers
 			State.Sync.RemoteHeadRevision = InScript->RemoteHead;
 			State.Sync.bLocalAhead = InScript->LocalHead != InScript->RemoteHead;
 			const FString Path = FPaths::Combine(InRootDir, TEXT("Source"), TEXT("Committed.txt"));
-			State.Files.Add(MakeShared<FSCFile, ESPMode::ThreadSafe>(Path, Path, ESCFileState::Edit, FString(), FString()));
+			State.Files.Add(MakeShared<FSCFile>(Path, Path, ESCFileState::Edit, FString(), FString()));
 			return State;
 		};
 		Backend->CommitAndPush = [InScript](const FString&, const FString&, const FLoreParameters&, const TArray<FSCFileRef>& InFiles, const FString& InMessage, const FLoreCommitOptions& InOptions)
@@ -191,7 +191,7 @@ namespace LoreSubmitModelTestHelpers
 			if (InOutState.Review.bActive && !InOutState.Review.IsHeadValidated() && InScript->bRangeHasFile)
 			{
 				const FString Path = FPaths::Combine(InRootDir, TEXT("Source"), TEXT("InRange.txt"));
-				InOutState.Files.Add(MakeShared<FSCFile, ESPMode::ThreadSafe>(Path, Path, ESCFileState::Edit, FString(), FString()));
+				InOutState.Files.Add(MakeShared<FSCFile>(Path, Path, ESCFileState::Edit, FString(), FString()));
 			}
 		};
 		Backend->RecordValidatedRevision = [InScript](const FString&, const FString&, const FString& InRevision)

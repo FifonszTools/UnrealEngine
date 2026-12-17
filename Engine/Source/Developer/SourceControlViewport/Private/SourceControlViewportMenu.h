@@ -13,7 +13,7 @@ class UToolMenu;
 class SWidget;
 
 // Adds an options menu to the Viewport's SHOW pill.
-class FSourceControlViewportMenu : public TSharedFromThis<FSourceControlViewportMenu, ESPMode::ThreadSafe>
+class FSourceControlViewportMenu : public TSharedFromThis<FSourceControlViewportMenu>
 {
 public:
 	FSourceControlViewportMenu();

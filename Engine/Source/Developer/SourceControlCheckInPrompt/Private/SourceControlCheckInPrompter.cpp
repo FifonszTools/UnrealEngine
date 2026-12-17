@@ -120,7 +120,7 @@ void FSourceControlCheckInPrompter::OnSourceControlOperationComplete(const FSour
 	{
 		if (InResult == ECommandResult::Succeeded)
 		{
-			TSharedRef<FGetSubmittedChangelists, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<FGetSubmittedChangelists>(InOperation);
+			TSharedRef<FGetSubmittedChangelists> Operation = StaticCastSharedRef<FGetSubmittedChangelists>(InOperation);
 
 			const TArray<FSourceControlChangelistRef> SubmittedChangelists = Operation->GetSubmittedChangelists();
 			if (SubmittedChangelists.Num() == 0)

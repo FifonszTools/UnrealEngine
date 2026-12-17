@@ -79,12 +79,12 @@ FWaitInterval FWaitInterval::InHours(double Value)
 	return FWaitInterval(FTimespan::FromHours(Value));
 }
 
-FDriverWaitDelegate Until::ElementExists(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementExists(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementExists(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementExists(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementExists(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime){
 		check(IsInGameThread());
@@ -106,12 +106,12 @@ FDriverWaitDelegate Until::ElementExists(const TSharedRef<IElementLocator, ESPMo
 	});
 }
 
-FDriverWaitDelegate Until::ElementIsVisible(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsVisible(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsVisible(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsVisible(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsVisible(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime) {
 		check(IsInGameThread());
@@ -146,12 +146,12 @@ FDriverWaitDelegate Until::ElementIsVisible(const TSharedRef<IElementLocator, ES
 	});
 }
 
-FDriverWaitDelegate Until::ElementIsHidden(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsHidden(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsHidden(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsHidden(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsHidden(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime) {
 		check(IsInGameThread());
@@ -186,12 +186,12 @@ FDriverWaitDelegate Until::ElementIsHidden(const TSharedRef<IElementLocator, ESP
 		});
 }
 
-FDriverWaitDelegate Until::ElementIsInteractable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsInteractable(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsInteractable(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsInteractable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsInteractable(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime) {
 		check(IsInGameThread());
@@ -226,12 +226,12 @@ FDriverWaitDelegate Until::ElementIsInteractable(const TSharedRef<IElementLocato
 	});
 }
 
-FDriverWaitDelegate Until::ElementIsScrolledToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsScrolledToBeginning(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsScrolledToBeginning(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsScrolledToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsScrolledToBeginning(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime) {
 		check(IsInGameThread());
@@ -266,12 +266,12 @@ FDriverWaitDelegate Until::ElementIsScrolledToBeginning(const TSharedRef<IElemen
 	});
 }
 
-FDriverWaitDelegate Until::ElementIsScrolledToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsScrolledToEnd(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsScrolledToEnd(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsScrolledToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+FDriverWaitDelegate Until::ElementIsScrolledToEnd(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Lambda([ElementLocator, Interval, Timeout](const FTimespan& TotalWaitTime) {
 		check(IsInGameThread());
@@ -306,13 +306,13 @@ FDriverWaitDelegate Until::ElementIsScrolledToEnd(const TSharedRef<IElementLocat
 	});
 }
 
-FDriverWaitDelegate Until::ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator,
+FDriverWaitDelegate Until::ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator>& ElementLocator,
 	FWaitTimeout Timeout)
 {
 	return Until::ElementIsFocusedByKeyboard(ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
-FDriverWaitDelegate Until::ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator,
+FDriverWaitDelegate Until::ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator>& ElementLocator,
 	FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Condition([ElementLocator]()
@@ -335,13 +335,13 @@ FDriverWaitDelegate Until::ElementIsFocusedByKeyboard(const TSharedRef<IElementL
 }
 
 FDriverWaitDelegate Until::ElementIsFocusedByUser(uint32 UserIndex,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout)
+	const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout)
 {
 	return Until::ElementIsFocusedByUser(UserIndex, ElementLocator, FWaitInterval::InSeconds(1.0), Timeout);
 }
 
 FDriverWaitDelegate Until::ElementIsFocusedByUser(uint32 UserIndex,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
+	const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout)
 {
 	return Until::Condition([ElementLocator, UserIndex]()
 	{

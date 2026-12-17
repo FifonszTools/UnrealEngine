@@ -265,7 +265,7 @@ TMap<FGuid, FWorkspaceSyncCategory> FWorkspace::GetSyncCategories() const
 	return UniqueIdToCategory;
 }
 
-TSharedPtr<FCustomConfigFile, ESPMode::ThreadSafe> FWorkspace::GetProjectConfigFile() const
+TSharedPtr<FCustomConfigFile> FWorkspace::GetProjectConfigFile() const
 {
 	FScopeLock Lock(&CriticalSection);
 	return ProjectConfigFile;
@@ -308,7 +308,7 @@ FString FWorkspace::GetClientName() const
 	return Perforce->ClientName;
 }
 
-void FWorkspace::Update(const TSharedRef<FWorkspaceUpdateContext, ESPMode::ThreadSafe>& Context)
+void FWorkspace::Update(const TSharedRef<FWorkspaceUpdateContext>& Context)
 {
 	// Kill any existing sync
 	CancelUpdate();
@@ -1061,7 +1061,7 @@ TArray<FString> FWorkspace::GetSyncPaths(const FString& ClientRootPath, const FS
 	return SyncPaths;
 }
 
-TSharedRef<FCustomConfigFile, ESPMode::ThreadSafe> FWorkspace::ReadProjectConfigFile(const FString& LocalRootPath, const FString& SelectedLocalFileName, FLineBasedTextWriter& Log)
+TSharedRef<FCustomConfigFile> FWorkspace::ReadProjectConfigFile(const FString& LocalRootPath, const FString& SelectedLocalFileName, FLineBasedTextWriter& Log)
 {
 	// Find the valid config file paths
 	TArray<FString> ProjectConfigFileNames;
@@ -1079,7 +1079,7 @@ TSharedRef<FCustomConfigFile, ESPMode::ThreadSafe> FWorkspace::ReadProjectConfig
 	}
 
 	// Read them in
-	TSharedRef<FCustomConfigFile, ESPMode::ThreadSafe> ProjectConfig(new FCustomConfigFile());
+	TSharedRef<FCustomConfigFile> ProjectConfig(new FCustomConfigFile());
 	for(const FString& ProjectConfigFileName : ProjectConfigFileNames)
 	{
 		if(IFileManager::Get().FileExists(*ProjectConfigFileName))

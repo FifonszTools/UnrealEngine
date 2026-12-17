@@ -46,7 +46,7 @@ namespace LoreSubmitGateTestHelpers
 
 	FSCFileRef MakeFile(const TCHAR* InPath, ESCFileState InState = ESCFileState::Edit)
 	{
-		return MakeShared<FSCFile, ESPMode::ThreadSafe>(InPath, InPath, InState);
+		return MakeShared<FSCFile>(InPath, InPath, InState);
 	}
 
 	FString PushedId() { return FString::ChrN(32, TEXT('c')); }
@@ -572,7 +572,7 @@ GROUP_TEST_CASE("LoreSubmitGate", "SubmitTool::Headless::A dry run whose shelf i
 
 GROUP_TEST_CASE("LoreSubmitGate", "SubmitTool::Headless::A shelf differs from the local files by depot path or action", "[SubmitTool][Lore]")
 {
-	const auto MakeFile = [](const TCHAR* InDepotPath, ESCFileState InState) { return FSCFileRef(MakeShared<FSCFile, ESPMode::ThreadSafe>(FString(), InDepotPath, InState)); };
+	const auto MakeFile = [](const TCHAR* InDepotPath, ESCFileState InState) { return FSCFileRef(MakeShared<FSCFile>(FString(), InDepotPath, InState)); };
 	const TArray<FSCFileRef> Local = { MakeFile(TEXT("//Depot/A.cpp"), ESCFileState::Edit), MakeFile(TEXT("//Depot/B.cpp"), ESCFileState::Add) };
 
 	CHECK_EQUALS(TEXT("same files and actions: no difference"), FModelInterface::DoesShelfFileListDiffer({ MakeFile(TEXT("//depot/a.cpp"), ESCFileState::Edit), MakeFile(TEXT("//Depot/B.cpp"), ESCFileState::Add) }, Local), false);

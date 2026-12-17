@@ -78,7 +78,7 @@ bool FClientApiWrapper::HasBeenIdleFor(double InSeconds) const
 	return UptimeIdleSeconds > InSeconds || WallClockIdleSeconds > InSeconds;
 }
 
-FP4Connection::FP4Connection(TSharedRef<FClientApiWrapper, ESPMode::ThreadSafe> InConnection, bool bInCanCancel)
+FP4Connection::FP4Connection(TSharedRef<FClientApiWrapper> InConnection, bool bInCanCancel)
 	: Connection(MoveTemp(InConnection))
 {
 	// Reset at lease rather than release because leasing holds FConnectionPool::Mutex, as does CancelCurrentRequests.
@@ -98,7 +98,7 @@ FConnectionPool::~FConnectionPool()
 {
 	FScopeLock Lock(&Mutex);
 
-	for(TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& ConWrapper : P4Connections)
+	for(TSharedPtr<FClientApiWrapper>& ConWrapper : P4Connections)
 	{
 		ConWrapper->bWantsCancel = true;
 	}
@@ -182,20 +182,20 @@ TUniquePtr<FP4Connection> FConnectionPool::AcquireConnection(bool bCanCancel, co
 TUniquePtr<FP4Connection> FConnectionPool::TryAcquireConnection(bool bCanCancel, bool bForGameThread)
 {
 	// Declared before the lock so the connections are closed after it is released.
-	TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>> ConnectionsToClose;
+	TArray<TSharedPtr<FClientApiWrapper>> ConnectionsToClose;
 	UE::TDynamicUniqueLock Lock(Mutex);
 
 	ExtractConnectionsToClose(EConnectionCloseFilter::ExpiredOrDropped, ConnectionsToClose);
 
 	if (bForGameThread)
 	{
-		if (TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>* Dedicated = P4Connections.FindByPredicate([](const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& InConnection) { return InConnection->bIsDedicated && InConnection->bIsReady; }))
+		if (TSharedPtr<FClientApiWrapper>* Dedicated = P4Connections.FindByPredicate([](const TSharedPtr<FClientApiWrapper>& InConnection) { return InConnection->bIsDedicated && InConnection->bIsReady; }))
 		{
 			return MakeUnique<FP4Connection>(Dedicated->ToSharedRef(), bCanCancel);
 		}
 	}
 
-	if (TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>* General = P4Connections.FindByPredicate([](const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& InConnection) { return !InConnection->bIsDedicated && InConnection->bIsReady; }))
+	if (TSharedPtr<FClientApiWrapper>* General = P4Connections.FindByPredicate([](const TSharedPtr<FClientApiWrapper>& InConnection) { return !InConnection->bIsDedicated && InConnection->bIsReady; }))
 	{
 		return MakeUnique<FP4Connection>(General->ToSharedRef(), bCanCancel);
 	}
@@ -208,7 +208,7 @@ TUniquePtr<FP4Connection> FConnectionPool::TryAcquireConnection(bool bCanCancel,
 	if (bForGameThread)
 	{
 		// Init can block for the OS connect timeout, so the game thread never connects itself.
-		const bool bHasDedicated = P4Connections.ContainsByPredicate([](const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& InConnection) { return InConnection->bIsDedicated; });
+		const bool bHasDedicated = P4Connections.ContainsByPredicate([](const TSharedPtr<FClientApiWrapper>& InConnection) { return InConnection->bIsDedicated; });
 		if (!bHasDedicated && !bDedicatedCreatePending)
 		{
 			StartBackgroundConnectionCreate(true);
@@ -216,7 +216,7 @@ TUniquePtr<FP4Connection> FConnectionPool::TryAcquireConnection(bool bCanCancel,
 		return nullptr;
 	}
 
-	const int32 NumGeneralConnections = static_cast<int32>(Algo::CountIf(P4Connections, [](const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& InConnection) { return !InConnection->bIsDedicated; }));
+	const int32 NumGeneralConnections = static_cast<int32>(Algo::CountIf(P4Connections, [](const TSharedPtr<FClientApiWrapper>& InConnection) { return !InConnection->bIsDedicated; }));
 	if (NumGeneralConnections + PendingGeneralCreates >= MaxGeneralConnections)
 	{
 		return nullptr;
@@ -231,7 +231,7 @@ TUniquePtr<FP4Connection> FConnectionPool::TryAcquireConnection(bool bCanCancel,
 
 	UE_LOGF(LogSubmitToolP4Debug, Log, "Creating new p4 connection %d/%d.", NumGeneralConnections + PendingGeneralCreates + 1, MaxGeneralConnections);
 	++PendingGeneralCreates;
-	TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe> NewConnection;
+	TSharedPtr<FClientApiWrapper> NewConnection;
 	Lock.Unlock();
 	{
 		LowLevelTasks::FOversubscriptionScope Oversubscription;
@@ -265,7 +265,7 @@ void FConnectionPool::StartBackgroundConnectionCreate(bool bDedicated)
 
 	UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = AsShared(), bDedicated]
 	{
-		TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe> NewConnection = Self->CreateConnection();
+		TSharedPtr<FClientApiWrapper> NewConnection = Self->CreateConnection();
 
 		FScopeLock Lock(&Self->Mutex);
 		if (bDedicated)
@@ -328,7 +328,7 @@ void FConnectionPool::MarkServerReachable()
 
 bool FConnectionPool::HasLeasedConnectionFor(bool bForGameThread) const
 {
-	return P4Connections.ContainsByPredicate([bForGameThread](const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& InConnection)
+	return P4Connections.ContainsByPredicate([bForGameThread](const TSharedPtr<FClientApiWrapper>& InConnection)
 	{
 		return InConnection->bIsDedicated == bForGameThread && !InConnection->bIsReady;
 	});
@@ -367,9 +367,9 @@ void FConnectionPool::MarkServerUnreachableIfConnectsFailed(bool bForGameThread,
 	}
 }
 
-void FConnectionPool::ExtractConnectionsToClose(EConnectionCloseFilter InFilter, TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>>& OutConnectionsToClose)
+void FConnectionPool::ExtractConnectionsToClose(EConnectionCloseFilter InFilter, TArray<TSharedPtr<FClientApiWrapper>>& OutConnectionsToClose)
 {
-	for (TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>>::TIterator It = P4Connections.CreateIterator(); It; ++It)
+	for (TArray<TSharedPtr<FClientApiWrapper>>::TIterator It = P4Connections.CreateIterator(); It; ++It)
 	{
 		FClientApiWrapper& ConWrapper = **It;
 		if (!ConWrapper.bIsReady)
@@ -393,7 +393,7 @@ void FConnectionPool::ExtractConnectionsToClose(EConnectionCloseFilter InFilter,
 
 void FConnectionPool::CloseIdleConnections(EConnectionCloseFilter InFilter)
 {
-	TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>> ConnectionsToClose;
+	TArray<TSharedPtr<FClientApiWrapper>> ConnectionsToClose;
 	FScopeLock Lock(&Mutex);
 	ExtractConnectionsToClose(InFilter, ConnectionsToClose);
 }
@@ -410,7 +410,7 @@ void FConnectionPool::CancelCurrentRequests()
 	++CancelRequestCount;
 	for (int32 I = 0; I < P4Connections.Num(); ++I)
 	{
-		const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& Connection = P4Connections[I];
+		const TSharedPtr<FClientApiWrapper>& Connection = P4Connections[I];
 		if (!Connection->bIsReady && Connection->bCanCancel)
 		{
 			UE_LOGF(LogSubmitToolP4Debug, Log, "Cancelling connection #%d.", I);
@@ -427,7 +427,7 @@ bool FConnectionPool::HasCancellableRequests() const
 	}
 
 	FScopeLock Lock(&Mutex);
-	for (const TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>& Connection : P4Connections)
+	for (const TSharedPtr<FClientApiWrapper>& Connection : P4Connections)
 	{
 		if (!Connection->bIsReady && Connection->bCanCancel)
 		{
@@ -438,7 +438,7 @@ bool FConnectionPool::HasCancellableRequests() const
 	return false;
 }
 
-TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe> FConnectionPool::CreateConnection()
+TSharedPtr<FClientApiWrapper> FConnectionPool::CreateConnection()
 {
 	TUniquePtr<ClientApi> P4Client = MakeUnique<ClientApi>();
 	FString Port;
@@ -474,7 +474,7 @@ TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe> FConnectionPool::CreateConnec
 		return nullptr;
 	}
 
-	return MakeShared<FClientApiWrapper, ESPMode::ThreadSafe>(MoveTemp(P4Client));
+	return MakeShared<FClientApiWrapper>(MoveTemp(P4Client));
 }
 
 FSubmitToolPerforce::FSubmitToolPerforce()

@@ -22,7 +22,7 @@ struct FChangeType
 class FPerforceMonitor : FRunnable
 {
 public:
-	typedef TSharedRef<FPerforceChangeSummary, ESPMode::ThreadSafe> FChangeSharedRef;
+	typedef TSharedRef<FPerforceChangeSummary> FChangeSharedRef;
 
 	TFunction<void()> OnUpdate;
 	TFunction<void()> OnUpdateMetadata;

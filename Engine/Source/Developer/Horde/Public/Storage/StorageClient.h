@@ -32,7 +32,7 @@ struct FRefCacheTime
 /**
  * Interface for the storage system.
  */
-class FStorageClient : public TSharedFromThis<FStorageClient, ESPMode::ThreadSafe>
+class FStorageClient : public TSharedFromThis<FStorageClient>
 {
 public:
 	UE_API virtual ~FStorageClient();

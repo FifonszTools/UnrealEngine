@@ -195,7 +195,7 @@ struct FSkinnedVertexCacheState
 };
 
 FSkinnedVertexCache::FSkinnedVertexCache()
-	: State(MakeShared<FSkinnedVertexCacheState, ESPMode::ThreadSafe>())
+	: State(MakeShared<FSkinnedVertexCacheState>())
 {
 }
 

@@ -292,7 +292,7 @@ bool FVirtualizeCommand::TrySubmitChangelist(const FSourceControlChangelistPtr& 
 
 	UE_LOGF(LogVirtualizationTool, Display, "Attempting to submit the changelist '%ls'", *ChangelistNumber);
 
-	TSharedRef<FCheckIn, ESPMode::ThreadSafe> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
+	TSharedRef<FCheckIn> CheckInOperation = ISourceControlOperation::Create<FCheckIn>();
 
 	// Grab the original changelist description then append our tags afterwards
 	TStringBuilder<512> Description;

@@ -138,7 +138,7 @@ void FInstallManifestToolMode::RequestManifestFile(const FString& ManifestUri)
 	if (bIsHttpRequest)
 	{
 		// Create a HTTP request.
-		TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = FHttpModule::Get().CreateRequest();
+		TSharedRef<IHttpRequest> HttpRequest = FHttpModule::Get().CreateRequest();
 		HttpRequest->OnProcessRequestComplete().BindRaw(this, &FInstallManifestToolMode::AppManifestHttpRequestComplete, ManifestUri);
 		HttpRequest->SetURL(ManifestUri);
 		HttpRequest->SetVerb(TEXT("GET"));

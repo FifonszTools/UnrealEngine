@@ -13,7 +13,7 @@ class FReimportHandler;
 namespace UE::Interchange
 {
 	class FImportResult;
-	using FAssetImportResultRef = TSharedRef< FImportResult, ESPMode::ThreadSafe >;
+	using FAssetImportResultRef = TSharedRef< FImportResult >;
 }
 
 

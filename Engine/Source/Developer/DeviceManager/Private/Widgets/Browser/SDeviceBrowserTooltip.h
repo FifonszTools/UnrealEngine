@@ -35,7 +35,7 @@ public:
 	 * @param InDeviceServiceManager The target device service manager to use.
 	 * @param InDeviceManagerState The optional device manager view state.
 	 */
-	void Construct(const FArguments& InArgs, const TSharedRef<ITargetDeviceService, ESPMode::ThreadSafe>& InDeviceService)
+	void Construct(const FArguments& InArgs, const TSharedRef<ITargetDeviceService>& InDeviceService)
 	{
 		SToolTip::Construct(
 			SToolTip::FArguments()

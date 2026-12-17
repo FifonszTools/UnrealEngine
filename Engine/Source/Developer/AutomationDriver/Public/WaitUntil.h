@@ -103,94 +103,94 @@ public:
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers elements or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementExists(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementExists(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers elements or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementExists(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementExists(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers visible elements or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsVisible(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsVisible(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers visible elements or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsVisible(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsVisible(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	* Creates a new wait delegate which completes it's wait only if the specified element locator discovers hidden elements or if the specified timeout timespan elapses
 	*/
-	static UE_API FDriverWaitDelegate ElementIsHidden(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsHidden(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers hidden elements or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsHidden(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsHidden(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers interactable elements or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsInteractable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsInteractable(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers interactable elements or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsInteractable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsInteractable(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers a scrollable element whose scroll position is at the beginning
 	 * or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsScrolledToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsScrolledToBeginning(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers a scrollable element whose scroll position is at the beginning
 	 * or if the specified timeout timespan elapses
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsScrolledToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsScrolledToBeginning(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers a scrollable element whose scroll position is at the end
 	 * or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsScrolledToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsScrolledToEnd(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 	
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers a scrollable element whose scroll position is at the end
 	 * or if the specified timeout timespan elapses
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsScrolledToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsScrolledToEnd(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes its wait only if the specified element locator discovers an element focused by the default user or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers an element focused by the default user or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsFocusedByKeyboard(const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes its wait only if the specified element locator discovers an element focused by the specified user or if the specified timeout timespan elapses
 	 */
-	static UE_API FDriverWaitDelegate ElementIsFocusedByUser(uint32 UserIndex, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsFocusedByUser(uint32 UserIndex, const TSharedRef<IElementLocator>& ElementLocator, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified element locator discovers an element focused by the specified user or if the specified timeout timespan elapses;
 	 * The element locator is only re-evaluated at the specified wait interval
 	 */
-	static UE_API FDriverWaitDelegate ElementIsFocusedByUser(uint32 UserIndex, const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
+	static UE_API FDriverWaitDelegate ElementIsFocusedByUser(uint32 UserIndex, const TSharedRef<IElementLocator>& ElementLocator, FWaitInterval Interval, FWaitTimeout Timeout);
 
 	/**
 	 * Creates a new wait delegate which completes it's wait only if the specified condition returns true or if the specified timeout timespan elapses

@@ -47,7 +47,7 @@ FExternalCookOnTheFlyServer::~FExternalCookOnTheFlyServer()
 	AssetRegistry.OnAssetUpdatedOnDisk().RemoveAll(this);
 }
 
-void FExternalCookOnTheFlyServer::HandleRegisterServiceMessage(const FZenCookOnTheFlyRegisterServiceMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FExternalCookOnTheFlyServer::HandleRegisterServiceMessage(const FZenCookOnTheFlyRegisterServiceMessage& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (Message.ServiceId != ServiceId)
 	{

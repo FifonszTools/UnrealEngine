@@ -229,7 +229,7 @@ public:
 private:
 
 	/** Handles FAssetEditorRequestOpenAsset messages. */
-	UNREALED_API void HandleRequestOpenAssetMessage(const FAssetEditorRequestOpenAsset& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	UNREALED_API void HandleRequestOpenAssetMessage(const FAssetEditorRequestOpenAsset& Message, const TSharedRef<IMessageContext>& Context);
 
 	/** Handles ticks from the ticker. */
 	UNREALED_API bool HandleTicker(float DeltaTime);

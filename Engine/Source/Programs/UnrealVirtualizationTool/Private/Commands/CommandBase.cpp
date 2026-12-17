@@ -222,7 +222,7 @@ bool FCommand::TryParseChangelist(FStringView ClientSpecName, FStringView Change
 
 		if (ChangelistNumber == DisplayText.ToString())
 		{
-			TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
+			TSharedRef<FUpdatePendingChangelistsStatus> Operation = ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
 
 			FSourceControlChangelistRef Changelist = ChangelistState->GetChangelist();
 			Operation->SetChangelistsToUpdate(MakeArrayView(&Changelist, 1));

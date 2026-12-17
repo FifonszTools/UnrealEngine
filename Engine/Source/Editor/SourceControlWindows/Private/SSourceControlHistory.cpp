@@ -96,7 +96,7 @@ public:
 	 *
 	 * @param	InRevision	File revision info. to populate this wrapper with
 	 */
-	FHistoryRevisionListViewItem( const TSharedRef<ISourceControlRevision, ESPMode::ThreadSafe>& InRevision )
+	FHistoryRevisionListViewItem( const TSharedRef<ISourceControlRevision>& InRevision )
 	{
 		Description = InRevision->GetDescription();
 		UserName = InRevision->GetUserName();
@@ -212,7 +212,7 @@ static UObject* GetAssetRevisionObject(TSharedPtr<FHistoryTreeItem> HistoryTreeI
 			if (FileSourceControlState.IsValid())
 			{
 				// lookup the specific revision we want
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> FileRevision = FileSourceControlState->FindHistoryRevision(RevisionListItem->Revision);
+				TSharedPtr<ISourceControlRevision> FileRevision = FileSourceControlState->FindHistoryRevision(RevisionListItem->Revision);
 
 				FString TempPackageName;
 				if (FileRevision.IsValid())
@@ -305,7 +305,7 @@ static FString GetRevisionLocalFile(TSharedPtr<FHistoryTreeItem> HistoryTreeItem
 		return FString();
 	}
 
-	TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> FileRevision = FileSourceControlState->FindHistoryRevision(RevisionListItem->Revision);
+	TSharedPtr<ISourceControlRevision> FileRevision = FileSourceControlState->FindHistoryRevision(RevisionListItem->Revision);
 	if (!FileRevision.IsValid())
 	{
 		return FString();
@@ -1190,7 +1190,7 @@ private:
 			// Add each file revision
 			for ( int32 HistoryIndex = 0; HistoryIndex < SourceControlState->GetHistorySize(); HistoryIndex++ )
 			{
-				TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
+				TSharedPtr<ISourceControlRevision> Revision = SourceControlState->GetHistoryItem(HistoryIndex);
 				check(Revision.IsValid());
 				TSharedPtr<FHistoryTreeItem> RevisionItem = MakeShareable(new FHistoryTreeItem());
 				RevisionItem->RevisionListItem = MakeShareable(new FHistoryRevisionListViewItem( Revision.ToSharedRef() ));
@@ -1713,7 +1713,7 @@ void FSourceControlWindows::DisplayRevisionHistory( const TArray<FString>& InPac
 
 	// Query for the file history for the provided packages
 	TArray<FString> PackageFilenames = SourceControlHelpers::PackageFilenames(InPackageNames);
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	if(SourceControlProvider.Execute(UpdateStatusOperation, PackageFilenames))
 	{
@@ -1737,8 +1737,8 @@ void FSourceControlWindows::DisplayRevisionHistory( const TArray<FString>& InPac
 					int32 HistorySize = SourceControlStates.Last()->GetHistorySize();
 					if( HistorySize > 0 )
 					{
-						TSharedPtr<class ISourceControlRevision, ESPMode::ThreadSafe> InitialHistory = SourceControlStates.Last()->GetHistoryItem(HistorySize - 1);
-						TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> BranchSource = InitialHistory->GetBranchSource();
+						TSharedPtr<class ISourceControlRevision> InitialHistory = SourceControlStates.Last()->GetHistoryItem(HistorySize - 1);
+						TSharedPtr<ISourceControlRevision> BranchSource = InitialHistory->GetBranchSource();
 						if( BranchSource.IsValid() )
 						{
 							RevisionName.Add(BranchSource->GetFilename());
@@ -1807,7 +1807,7 @@ static bool DiffAgainstWorkspaceImpl(const FString& InFileName, bool bRefreshTex
 
 		if (bRefreshTextFileState)
 		{
-			TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+			TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 			UpdateStatusOperation->SetUpdateHistory(true);
 			SourceControlProvider.Execute(UpdateStatusOperation, InFileName);
 		}
@@ -1815,7 +1815,7 @@ static bool DiffAgainstWorkspaceImpl(const FString& InFileName, bool bRefreshTex
 		FSourceControlStatePtr FileState = SourceControlProvider.GetState(InFileName, EStateCacheUsage::Use);
 		if (FileState.IsValid() && FileState->GetHistorySize() > 0)
 		{
-			TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = FileState->GetHistoryItem(0);
+			TSharedPtr<ISourceControlRevision> Revision = FileState->GetHistoryItem(0);
 			check(Revision.IsValid());
 
 			FString HeadRevisionFileName;
@@ -1849,7 +1849,7 @@ bool FSourceControlWindows::DiffAgainstShelvedFile(const FSourceControlStateRef&
 		return false;
 	}
 
-	TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = InFileState->GetHistoryItem(0);
+	TSharedPtr<ISourceControlRevision> Revision = InFileState->GetHistoryItem(0);
 	check(Revision.IsValid());
 
 	const FString FileName = InFileState->GetFilename();

@@ -17,7 +17,7 @@ typedef TBlobHandle<FExportHandleData> FExportHandle;
 /** 
  * Implementation of export handle data.
  */
-class FExportHandleData final : public FBlobHandleData, public TSharedFromThis<FExportHandleData, ESPMode::ThreadSafe>
+class FExportHandleData final : public FBlobHandleData, public TSharedFromThis<FExportHandleData>
 {
 public:
 	static UE_API const char Type[];

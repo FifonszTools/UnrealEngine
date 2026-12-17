@@ -18,7 +18,7 @@ class FDriverElementExtensions
 {
 private:
 
-	static TSharedPtr<IApplicationElement> LocateSingleElement(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static TSharedPtr<IApplicationElement> LocateSingleElement(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		check(IsInGameThread());
 
@@ -40,7 +40,7 @@ private:
 public:
 
 
-	static bool CanFocus(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool CanFocus(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -52,7 +52,7 @@ public:
 		return Element->CanFocus();
 	}
 
-	static bool IsFocused(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsFocused(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -64,7 +64,7 @@ public:
 		return Element->IsFocused();
 	}
 
-	static bool IsFocused(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, uint32 UserIndex)
+	static bool IsFocused(const TSharedRef<IElementLocator>& ElementLocator, uint32 UserIndex)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -76,7 +76,7 @@ public:
 		return Element->IsFocused(UserIndex);
 	}
 
-	static bool HasFocusedDescendants(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool HasFocusedDescendants(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -88,7 +88,7 @@ public:
 		return Element->HasFocusedDescendants();
 	}
 
-	static bool HasFocusedDescendants(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator, uint32 UserIndex)
+	static bool HasFocusedDescendants(const TSharedRef<IElementLocator>& ElementLocator, uint32 UserIndex)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -100,12 +100,12 @@ public:
 		return Element->HasFocusedDescendants(UserIndex);
 	}
 
-	static bool Exists(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool Exists(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		return LocateSingleElement(ElementLocator).IsValid();
 	}
 
-	static bool IsChecked(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsChecked(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -117,7 +117,7 @@ public:
 		return Element->IsChecked();
 	}
 
-	static bool IsInteractable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsInteractable(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -129,7 +129,7 @@ public:
 		return Element->IsInteractable();
 	}
 
-	static bool IsHovered(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsHovered(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -141,7 +141,7 @@ public:
 		return Element->IsHovered();
 	}
 
-	static bool IsVisible(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsVisible(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -153,7 +153,7 @@ public:
 		return Element->IsVisible();
 	}
 
-	static bool IsScrollable(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsScrollable(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -165,7 +165,7 @@ public:
 		return Element->IsScrollable();
 	}
 
-	static bool IsScrolledToBeginning(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsScrolledToBeginning(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -177,7 +177,7 @@ public:
 		return Element->IsScrolledToBeginning();
 	}
 
-	static bool IsScrolledToEnd(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static bool IsScrolledToEnd(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -189,7 +189,7 @@ public:
 		return Element->IsScrolledToEnd();
 	}
 
-	static FVector2D GetAbsolutePosition(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static FVector2D GetAbsolutePosition(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -201,7 +201,7 @@ public:
 		return Element->GetAbsolutePosition();
 	}
 
-	static FVector2D GetSize(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static FVector2D GetSize(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -213,7 +213,7 @@ public:
 		return Element->GetSize();
 	}
 
-	static FText GetText(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+	static FText GetText(const TSharedRef<IElementLocator>& ElementLocator)
 	{
 		const TSharedPtr<IApplicationElement> Element = LocateSingleElement(ElementLocator);
 
@@ -228,18 +228,18 @@ public:
 
 class FAsyncDriverElementCollection
 	: public IAsyncDriverElementCollection
-	, public TSharedFromThis<FAsyncDriverElementCollection, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FAsyncDriverElementCollection>
 {
 public:
 
 	virtual ~FAsyncDriverElementCollection()
 	{ }
 
-	virtual TAsyncResult<TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>>> GetElements() override
+	virtual TAsyncResult<TArray<TSharedRef<IAsyncDriverElement>>> GetElements() override
 	{
-		const TSharedRef<TPromise<TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>>>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>>>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> Driver = AsyncDriver;
+		const TSharedRef<TPromise<TArray<TSharedRef<IAsyncDriverElement>>>> Promise = MakeShareable(new TPromise<TArray<TSharedRef<IAsyncDriverElement>>>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
+		const TSharedRef<FAsyncAutomationDriver> Driver = AsyncDriver;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -248,7 +248,7 @@ public:
 				TArray<TSharedRef<IApplicationElement>> AppElements;
 				Locator->Locate(AppElements);
 
-				TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>> DriverElements;
+				TArray<TSharedRef<IAsyncDriverElement>> DriverElements;
 
 				for (int32 Index = 0; Index < AppElements.Num(); ++Index)
 				{
@@ -261,14 +261,14 @@ public:
 			}
 		);
 
-		return TAsyncResult<TArray<TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe>>>(Promise->GetFuture(), nullptr, nullptr);
+		return TAsyncResult<TArray<TSharedRef<IAsyncDriverElement>>>(Promise->GetFuture(), nullptr, nullptr);
 	}
 
 private:
 
 	FAsyncDriverElementCollection(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& InAsyncDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& InElementLocator)
+		const TSharedRef<FAsyncAutomationDriver>& InAsyncDriver,
+		const TSharedRef<IElementLocator>& InElementLocator)
 		: AsyncDriver(InAsyncDriver)
 		, ElementLocator(InElementLocator)
 	{ }
@@ -276,15 +276,15 @@ private:
 
 private:
 
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> AsyncDriver;
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe> ElementLocator;
+	const TSharedRef<FAsyncAutomationDriver> AsyncDriver;
+	const TSharedRef<IElementLocator> ElementLocator;
 
 	friend FAsyncDriverElementCollectionFactory;
 };
 
-TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> FAsyncDriverElementCollectionFactory::Create(
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IAsyncDriverElementCollection> FAsyncDriverElementCollectionFactory::Create(
+	const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+	const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return MakeShareable(new FAsyncDriverElementCollection(
 		AsyncDriver,
@@ -293,7 +293,7 @@ TSharedRef<IAsyncDriverElementCollection, ESPMode::ThreadSafe> FAsyncDriverEleme
 
 class FAsyncDriverElement
 	: public IAsyncDriverElement
-	, public TSharedFromThis<FAsyncDriverElement, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FAsyncDriverElement>
 {
 public:
 
@@ -302,267 +302,267 @@ public:
 
 	virtual TAsyncResult<bool> Hover() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().MoveToElement(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Click(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Click(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Click() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Click(SharedThis(this), EMouseButtons::Left);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> DoubleClick(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().DoubleClick(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> DoubleClick() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().DoubleClick(SharedThis(this), EMouseButtons::Left);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ScrollBy(float Delta) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollBy(SharedThis(this), Delta);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ScrollToBeginning() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToBeginning(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ScrollToBeginning(float Amount) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToBeginning(SharedThis(this), Amount);
 		return Sequence->Perform();
 	}
 
-	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToBeginningUntil(SharedThis(this), DesiredElementLocator);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ScrollToEnd() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToEnd(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ScrollToEnd(float Amount) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToEnd(SharedThis(this), Amount);
 		return Sequence->Perform();
 	}
 
-	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ScrollToEndUntil(SharedThis(this), DesiredElementLocator);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Type(const TCHAR* Text) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), FString(Text));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Type(FString Text) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), MoveTemp(Text));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Type(FKey Key) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Type(TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Type(const TArray<FKey>& Keys) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Keys);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> TypeChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> TypeChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> TypeChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> TypeChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Press(TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Press(FKey Key) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Press(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> PressChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> PressChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> PressChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> PressChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Release(TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Release(FKey Key) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Release(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ReleaseChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ReleaseChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ReleaseChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> ReleaseChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Focus() override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Focus(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> Focus(uint32 UserFocus) override
 	{
-		TSharedRef<IAsyncDriverSequence, ESPMode::ThreadSafe> Sequence = AsyncDriver->CreateSequence();
+		TSharedRef<IAsyncDriverSequence> Sequence = AsyncDriver->CreateSequence();
 		Sequence->Actions().Focus(SharedThis(this), UserFocus);
 		return Sequence->Perform();
 	}
 
 	virtual TAsyncResult<bool> CanFocus() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -577,8 +577,8 @@ public:
 
 	virtual TAsyncResult<bool> IsFocused() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -593,8 +593,8 @@ public:
 
 	virtual TAsyncResult<bool> IsFocused(uint32 UserIndex) const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -609,8 +609,8 @@ public:
 
 	virtual TAsyncResult<bool> HasFocusedDescendants() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -625,8 +625,8 @@ public:
 
 	virtual TAsyncResult<bool> HasFocusedDescendants(uint32 UserIndex) const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -641,8 +641,8 @@ public:
 
 	virtual TAsyncResult<bool> Exists() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -657,8 +657,8 @@ public:
 
 	virtual TAsyncResult<bool> IsVisible() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -673,8 +673,8 @@ public:
 
 	virtual TAsyncResult<bool> IsChecked() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -689,8 +689,8 @@ public:
 
 	virtual TAsyncResult<bool> IsInteractable() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -705,8 +705,8 @@ public:
 
 	virtual TAsyncResult<bool> IsScrollable() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -721,8 +721,8 @@ public:
 
 	virtual TAsyncResult<bool> IsScrolledToBeginning() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -737,8 +737,8 @@ public:
 
 	virtual TAsyncResult<bool> IsScrolledToEnd() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -753,8 +753,8 @@ public:
 
 	virtual TAsyncResult<bool> IsHovered() const override
 	{
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -769,8 +769,8 @@ public:
 
 	virtual TAsyncResult<FVector2D> GetAbsolutePosition() const override
 	{
-		const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -785,8 +785,8 @@ public:
 
 	virtual TAsyncResult<FVector2D> GetSize() const override
 	{
-		const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -801,8 +801,8 @@ public:
 
 	virtual TAsyncResult<FText> GetText() const override
 	{
-		const TSharedRef<TPromise<FText>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FText>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FText>> Promise = MakeShareable(new TPromise<FText>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -828,8 +828,8 @@ public:
 private:
 
 	FAsyncDriverElement(
-		const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& InAsyncDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& InElementLocator)
+		const TSharedRef<FAsyncAutomationDriver>& InAsyncDriver,
+		const TSharedRef<IElementLocator>& InElementLocator)
 		: AsyncDriver(InAsyncDriver)
 		, ElementLocator(InElementLocator)
 	{ }
@@ -837,15 +837,15 @@ private:
 
 private:
 
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe> AsyncDriver;
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe> ElementLocator;
+	const TSharedRef<FAsyncAutomationDriver> AsyncDriver;
+	const TSharedRef<IElementLocator> ElementLocator;
 
 	friend FAsyncDriverElementFactory;
 };
 
-TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FAsyncDriverElementFactory::Create(
-	const TSharedRef<FAsyncAutomationDriver, ESPMode::ThreadSafe>& AsyncDriver,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IAsyncDriverElement> FAsyncDriverElementFactory::Create(
+	const TSharedRef<FAsyncAutomationDriver>& AsyncDriver,
+	const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return MakeShareable(new FAsyncDriverElement(
 		AsyncDriver,
@@ -854,7 +854,7 @@ TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FAsyncDriverElementFactory:
 
 class FEmptyAsyncDriverElement
 	: public IAsyncDriverElement
-	, public TSharedFromThis<FEmptyAsyncDriverElement, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FEmptyAsyncDriverElement>
 {
 public:
 
@@ -901,7 +901,7 @@ public:
 		return TAsyncResult<bool>(false);
 	}
 
-	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual TAsyncResult<bool> ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
 		return TAsyncResult<bool>(false);
 	}
@@ -916,7 +916,7 @@ public:
 		return TAsyncResult<bool>(false);
 	}
 
-	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual TAsyncResult<bool> ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
 		return TAsyncResult<bool>(false);
 	}
@@ -1147,29 +1147,29 @@ private:
 	friend FEmptyAsyncDriverElementFactory;
 };
 
-TSharedRef<IAsyncDriverElement, ESPMode::ThreadSafe> FEmptyAsyncDriverElementFactory::Create()
+TSharedRef<IAsyncDriverElement> FEmptyAsyncDriverElementFactory::Create()
 {
 	return MakeShareable(new FEmptyAsyncDriverElement());
 }
 
 class FDriverElementCollection
 	: public IDriverElementCollection
-	, public TSharedFromThis<FDriverElementCollection, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FDriverElementCollection>
 {
 public:
 
 	virtual ~FDriverElementCollection()
 	{ }
 
-	virtual TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>> GetElements() override
+	virtual TArray<TSharedRef<IDriverElement>> GetElements() override
 	{
 		if (IsInGameThread())
 		{
 			return InternalGetElement();
 		}
 
-		const TSharedRef<FDriverElementCollection, ESPMode::ThreadSafe> LocalThis = SharedThis(this);
-		const TSharedRef<TPromise<TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>>>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>>>());
+		const TSharedRef<FDriverElementCollection> LocalThis = SharedThis(this);
+		const TSharedRef<TPromise<TArray<TSharedRef<IDriverElement>>>> Promise = MakeShareable(new TPromise<TArray<TSharedRef<IDriverElement>>>());
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1184,14 +1184,14 @@ public:
 
 private:
 
-	TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>> InternalGetElement()
+	TArray<TSharedRef<IDriverElement>> InternalGetElement()
 	{
 		check(IsInGameThread());
 
 		TArray<TSharedRef<IApplicationElement>> AppElements;
 		ElementLocator->Locate(AppElements);
 
-		TArray<TSharedRef<IDriverElement, ESPMode::ThreadSafe>> DriverElements;
+		TArray<TSharedRef<IDriverElement>> DriverElements;
 
 		for (int32 Index = 0; Index < AppElements.Num(); ++Index)
 		{
@@ -1206,23 +1206,23 @@ private:
 private:
 
 	FDriverElementCollection(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& InDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& InElementLocator)
+		const TSharedRef<FAutomationDriver>& InDriver,
+		const TSharedRef<IElementLocator>& InElementLocator)
 		: Driver(InDriver)
 		, ElementLocator(InElementLocator)
 	{ }
 
 private:
 
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> Driver;
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe> ElementLocator;
+	const TSharedRef<FAutomationDriver> Driver;
+	const TSharedRef<IElementLocator> ElementLocator;
 
 	friend FDriverElementCollectionFactory;
 };
 
-TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> FDriverElementCollectionFactory::Create(
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IDriverElementCollection> FDriverElementCollectionFactory::Create(
+	const TSharedRef<FAutomationDriver>& Driver,
+	const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return MakeShareable(new FDriverElementCollection(
 		Driver,
@@ -1231,7 +1231,7 @@ TSharedRef<IDriverElementCollection, ESPMode::ThreadSafe> FDriverElementCollecti
 
 class FDriverElement
 	: public IDriverElement
-	, public TSharedFromThis<FDriverElement, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FDriverElement>
 {
 public:
 
@@ -1240,259 +1240,259 @@ public:
 
 	virtual bool Hover() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().MoveToElement(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual bool Click(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Click(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual bool Click() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Click(SharedThis(this), EMouseButtons::Left);
 		return Sequence->Perform();
 	}
 
 	virtual bool DoubleClick() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().DoubleClick(SharedThis(this), EMouseButtons::Left);
 		return Sequence->Perform();
 	}
 
 	virtual bool DoubleClick(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().DoubleClick(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual bool ScrollBy(float Delta) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollBy(SharedThis(this), Delta);
 		return Sequence->Perform();
 	}
 
 	virtual bool ScrollToBeginning() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToBeginning(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual bool ScrollToBeginning(float Amount) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToBeginning(SharedThis(this), Amount);
 		return Sequence->Perform();
 	}
 
-	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToBeginningUntil(SharedThis(this), DesiredElementLocator);
 		return Sequence->Perform();
 	}
 
 	virtual bool ScrollToEnd() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToEnd(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual bool ScrollToEnd(float Amount) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToEnd(SharedThis(this), Amount);
 		return Sequence->Perform();
 	}
 
-	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ScrollToEndUntil(SharedThis(this), DesiredElementLocator);
 		return Sequence->Perform();
 	}
 
 	virtual bool Type(const TCHAR* Text) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), FString(Text));
 		return Sequence->Perform();
 	}
 
 	virtual bool Type(FString Text) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), MoveTemp(Text));
 		return Sequence->Perform();
 	}
 
 	virtual bool Type(FKey Key) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual bool Type(TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Type(const TArray<FKey>& Keys) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Type(SharedThis(this), Keys);
 		return Sequence->Perform();
 	}
 
 	virtual bool TypeChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual bool TypeChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool TypeChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual bool TypeChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().TypeChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Press(TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Press(FKey Key) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual bool Press(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Press(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual bool PressChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual bool PressChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool PressChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual bool PressChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().PressChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Release(TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Release(FKey Key) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), Key);
 		return Sequence->Perform();
 	}
 
 	virtual bool Release(EMouseButtons::Type MouseButton) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Release(SharedThis(this), MouseButton);
 		return Sequence->Perform();
 	}
 
 	virtual bool ReleaseChord(FKey Key1, FKey Key2) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2);
 		return Sequence->Perform();
 	}
 
 	virtual bool ReleaseChord(FKey Key1, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool ReleaseChord(FKey Key1, FKey Key2, FKey Key3) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2, Key3);
 		return Sequence->Perform();
 	}
 
 	virtual bool ReleaseChord(FKey Key1, FKey Key2, TCHAR Character) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().ReleaseChord(SharedThis(this), Key1, Key2, Character);
 		return Sequence->Perform();
 	}
 
 	virtual bool Focus() override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Focus(SharedThis(this));
 		return Sequence->Perform();
 	}
 
 	virtual bool Focus(uint32 UserIndex) override
 	{
-		TSharedRef<IDriverSequence, ESPMode::ThreadSafe> Sequence = Driver->CreateSequence();
+		TSharedRef<IDriverSequence> Sequence = Driver->CreateSequence();
 		Sequence->Actions().Focus(SharedThis(this), UserIndex);
 		return Sequence->Perform();
 	}
@@ -1504,8 +1504,8 @@ public:
 			return FDriverElementExtensions::CanFocus(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1525,8 +1525,8 @@ public:
 			return FDriverElementExtensions::IsFocused(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1546,8 +1546,8 @@ public:
 			return FDriverElementExtensions::IsFocused(ElementLocator, UserIndex);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1567,8 +1567,8 @@ public:
 			return FDriverElementExtensions::HasFocusedDescendants(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1588,8 +1588,8 @@ public:
 			return FDriverElementExtensions::HasFocusedDescendants(ElementLocator, UserIndex);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1609,8 +1609,8 @@ public:
 			return FDriverElementExtensions::Exists(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1630,8 +1630,8 @@ public:
 			return FDriverElementExtensions::IsVisible(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1651,8 +1651,8 @@ public:
 			return FDriverElementExtensions::IsChecked(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1672,8 +1672,8 @@ public:
 			return FDriverElementExtensions::IsInteractable(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1693,8 +1693,8 @@ public:
 			return FDriverElementExtensions::IsScrollable(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1714,8 +1714,8 @@ public:
 			return FDriverElementExtensions::IsScrolledToBeginning(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1735,8 +1735,8 @@ public:
 			return FDriverElementExtensions::IsScrolledToEnd(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1756,8 +1756,8 @@ public:
 			return FDriverElementExtensions::IsHovered(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<bool>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<bool>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<bool>> Promise = MakeShareable(new TPromise<bool>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1777,8 +1777,8 @@ public:
 			return FDriverElementExtensions::GetAbsolutePosition(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1798,8 +1798,8 @@ public:
 			return FDriverElementExtensions::GetSize(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<FVector2D>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FVector2D>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FVector2D>> Promise = MakeShareable(new TPromise<FVector2D>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1819,8 +1819,8 @@ public:
 			return FDriverElementExtensions::GetText(ElementLocator);
 		}
 
-		const TSharedRef<TPromise<FText>, ESPMode::ThreadSafe> Promise = MakeShareable(new TPromise<FText>());
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe> Locator = ElementLocator;
+		const TSharedRef<TPromise<FText>> Promise = MakeShareable(new TPromise<FText>());
+		const TSharedRef<IElementLocator> Locator = ElementLocator;
 
 		AsyncTask(
 			ENamedThreads::GameThread,
@@ -1846,23 +1846,23 @@ public:
 private:
 
 	FDriverElement(
-		const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& InDriver,
-		const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& InElementLocator)
+		const TSharedRef<FAutomationDriver>& InDriver,
+		const TSharedRef<IElementLocator>& InElementLocator)
 		: Driver(InDriver)
 		, ElementLocator(InElementLocator)
 	{ }
 
 private:
 
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe> Driver;
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe> ElementLocator;
+	const TSharedRef<FAutomationDriver> Driver;
+	const TSharedRef<IElementLocator> ElementLocator;
 
 	friend FDriverElementFactory;
 };
 
-TSharedRef<IDriverElement, ESPMode::ThreadSafe> FDriverElementFactory::Create(
-	const TSharedRef<FAutomationDriver, ESPMode::ThreadSafe>& Driver,
-	const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& ElementLocator)
+TSharedRef<IDriverElement> FDriverElementFactory::Create(
+	const TSharedRef<FAutomationDriver>& Driver,
+	const TSharedRef<IElementLocator>& ElementLocator)
 {
 	return MakeShareable(new FDriverElement(
 		Driver,
@@ -1871,7 +1871,7 @@ TSharedRef<IDriverElement, ESPMode::ThreadSafe> FDriverElementFactory::Create(
 
 class FEmptyDriverElement
 	: public IDriverElement
-	, public TSharedFromThis<FEmptyDriverElement, ESPMode::ThreadSafe>
+	, public TSharedFromThis<FEmptyDriverElement>
 {
 public:
 
@@ -1918,7 +1918,7 @@ public:
 		return false;
 	}
 
-	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual bool ScrollToBeginningUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
 		return false;
 	}
@@ -1933,7 +1933,7 @@ public:
 		return false;
 	}
 
-	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator, ESPMode::ThreadSafe>& DesiredElementLocator) override
+	virtual bool ScrollToEndUntil(const TSharedRef<IElementLocator>& DesiredElementLocator) override
 	{
 		return false;
 	}
@@ -2164,7 +2164,7 @@ private:
 	friend FEmptyDriverElementFactory;
 };
 
-TSharedRef<IDriverElement, ESPMode::ThreadSafe> FEmptyDriverElementFactory::Create()
+TSharedRef<IDriverElement> FEmptyDriverElementFactory::Create()
 {
 	return MakeShareable(new FEmptyDriverElement());
 }

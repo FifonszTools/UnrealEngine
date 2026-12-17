@@ -217,7 +217,7 @@ namespace
 		{
 			check(ThreadPolicy == EGrpcThreadPolicy::GameThread);
 			Transport->SetByteTransportFactory([Policy, OutByteTransports](const FString& Host, uint16 Port, const FString& Authority)
-				-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport, ESPMode::ThreadSafe>
+				-> TSharedRef<UE::Grpc::Nghttp2::IGrpcByteTransport>
 			{
 				TSharedRef<UE::Grpc::Nghttp2::FSocketByteTransport> ByteTransport = StaticCastSharedRef<UE::Grpc::Nghttp2::FSocketByteTransport>(
 					UE::Grpc::Nghttp2::FSocketByteTransport::Create(Host, Port, Authority, Policy));
@@ -305,7 +305,7 @@ TEST_CASE("GrpcCoreNghttp2Live::Health check from a background thread with trans
 	// The transport thread's id (the channel's transport holds the running thread, so Acquire returns it).
 	uint32 TransportThreadId = 0;
 	{
-		TSharedPtr<UE::Grpc::Nghttp2::FGrpcTransportThread, ESPMode::ThreadSafe> Thread = UE::Grpc::Nghttp2::FGrpcTransportThread::Acquire();
+		TSharedPtr<UE::Grpc::Nghttp2::FGrpcTransportThread> Thread = UE::Grpc::Nghttp2::FGrpcTransportThread::Acquire();
 		REQUIRE(Thread.IsValid());
 		TransportThreadId = Thread->GetThreadId();
 	}
@@ -321,7 +321,7 @@ TEST_CASE("GrpcCoreNghttp2Live::Health check from a background thread with trans
 		std::atomic<uint32> CompletedOnThreadId{0};
 		std::atomic<uint32> WorkerThreadId{0};
 	};
-	TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	TSharedRef<FState> State = MakeShared<FState>();
 	TFuture<void> Worker;
 	UE::Grpc::TestThreads::FJoinTestThreadsOnExit JoinWorker(Worker);
 	Worker = UE::Grpc::TestThreads::RunOnTestThread([&Channel, State]()

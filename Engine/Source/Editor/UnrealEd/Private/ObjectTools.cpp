@@ -2668,7 +2668,7 @@ namespace ObjectTools
 		TArray<UPackage*> PackagesToDelete = PotentialPackagesToDelete;
 		TArray<UPackage*> PackagesToUnload;
 		TArray<FString> PackageFilesToDelete;
-		TArray<TSharedRef<ISourceControlState, ESPMode::ThreadSafe> > PackageSCCStates;
+		TArray<TSharedRef<ISourceControlState> > PackageSCCStates;
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 
 		GWarn->BeginSlowTask( NSLOCTEXT("ObjectTools", "OldPackageCleanupSlowTask", "Cleaning Up Old Assets"), true );
@@ -2889,7 +2889,7 @@ namespace ObjectTools
 		{
 			if (SCCFilesToRevert.Num() > 0)
 			{
-				TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+				TSharedRef<FRevert> RevertOperation = ISourceControlOperation::Create<FRevert>();
 				RevertOperation->SetSoftRevert(SourceControlProvider.UsesSoftRevertOnDelete());
 
 				if (SourceControlProvider.Execute(RevertOperation, SCCFilesToRevert) == ECommandResult::Failed)
@@ -2900,7 +2900,7 @@ namespace ObjectTools
 
 			if (SCCFilesToDelete.Num() > 0)
 			{
-				TSharedRef<FDelete, ESPMode::ThreadSafe> DeleteOperation = ISourceControlOperation::Create<FDelete>();
+				TSharedRef<FDelete> DeleteOperation = ISourceControlOperation::Create<FDelete>();
 
 				if (SourceControlProvider.Execute(DeleteOperation, SCCFilesToDelete) == ECommandResult::Failed)
 				{

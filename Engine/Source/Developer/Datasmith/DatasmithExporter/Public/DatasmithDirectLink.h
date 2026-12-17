@@ -36,5 +36,5 @@ public:
 	 */
 	DATASMITHEXPORTER_API void CloseCurrentSource();
 
-	static DATASMITHEXPORTER_API TSharedRef<DirectLink::FEndpoint, ESPMode::ThreadSafe> GetEnpoint();
+	static DATASMITHEXPORTER_API TSharedRef<DirectLink::FEndpoint> GetEnpoint();
 };

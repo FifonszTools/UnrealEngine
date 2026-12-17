@@ -118,5 +118,5 @@ private:
 	 */
 	bool bIsTicking;
 
-	TSharedRef<FDeferredOperations, ESPMode::ThreadSafe> DeferredOperations;
+	TSharedRef<FDeferredOperations> DeferredOperations;
 };

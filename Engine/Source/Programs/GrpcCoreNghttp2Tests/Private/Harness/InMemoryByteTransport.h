@@ -39,8 +39,8 @@ class FInMemoryByteTransport : public IGrpcByteTransport
 {
 public:
 	FInMemoryByteTransport(
-		const TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe>& InPipe,
-		const TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe>& InServer)
+		const TSharedRef<FInMemoryBytePipe>& InPipe,
+		const TSharedRef<FTestGrpcServer>& InServer)
 		: Pipe(InPipe)
 		, Server(InServer)
 	{
@@ -155,8 +155,8 @@ public:
 	}
 
 private:
-	TSharedRef<FInMemoryBytePipe, ESPMode::ThreadSafe> Pipe;
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> Server;
+	TSharedRef<FInMemoryBytePipe> Pipe;
+	TSharedRef<FTestGrpcServer> Server;
 	EGrpcByteConnState State = EGrpcByteConnState::Idle;
 	bool bLastWriteWaited = false; // bClientWriteAlternateWaiting toggle (pump thread only)
 };

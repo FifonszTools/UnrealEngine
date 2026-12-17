@@ -115,7 +115,7 @@ struct FProgressState
 	float Bandwidth = 0.0f;
 };
 
-struct FBuildTransferState : public TSharedFromThis<FBuildTransferState, ESPMode::ThreadSafe>
+struct FBuildTransferState : public TSharedFromThis<FBuildTransferState>
 {
 	FBuildServiceInstance::FBuildTransfer::EType Type;
 	FCbObjectId BuildId;

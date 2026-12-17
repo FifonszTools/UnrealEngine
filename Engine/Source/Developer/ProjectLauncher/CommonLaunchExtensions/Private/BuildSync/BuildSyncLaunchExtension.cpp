@@ -332,7 +332,7 @@ TSharedRef<SWidget> FBuildSyncLaunchExtensionInstance::CreateBuildTypeSelectionW
 
 	auto GetDisplayName = [this](const FString& BuildTypeName)
 	{
-		const TSharedRef<FBuildListRetriever::FBuildType, ESPMode::ThreadSafe>* BuildTypePtr = BuildInfo->GetBuildTypesMap().Find(BuildTypeName);
+		const TSharedRef<FBuildListRetriever::FBuildType>* BuildTypePtr = BuildInfo->GetBuildTypesMap().Find(BuildTypeName);
 		if (BuildTypePtr != nullptr)
 		{
 			return (*BuildTypePtr)->DisplayName;

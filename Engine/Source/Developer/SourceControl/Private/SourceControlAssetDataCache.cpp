@@ -222,7 +222,7 @@ void FSourceControlAssetDataCache::DispatchDownloadFile()
 
 	bIsDownloadFileInFlight = true;
 
-	TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadOperation = ISourceControlOperation::Create<FDownloadFile>(TargetDirectory);
+	TSharedRef<FDownloadFile> DownloadOperation = ISourceControlOperation::Create<FDownloadFile>(TargetDirectory);
 	DownloadOperation->SetEnableErrorLogging(false);
 
 	ISourceControlModule::Get().GetProvider().Execute(DownloadOperation, FilesToDispatch, EConcurrency::Asynchronous,
@@ -239,7 +239,7 @@ void FSourceControlAssetDataCache::OnDownloadFileComplete(const TArray<FString>&
 {
 	bIsDownloadFileInFlight = false;
 
-	TSharedRef<FDownloadFile, ESPMode::ThreadSafe> DownloadOperation = StaticCastSharedRef<FDownloadFile>(InOperation);
+	TSharedRef<FDownloadFile> DownloadOperation = StaticCastSharedRef<FDownloadFile>(InOperation);
 
 	const FString DiffDirectory = FPaths::DiffDir();
 	const FString TargetDirectory = DownloadOperation->GetTargetDirectory();
@@ -299,7 +299,7 @@ void FSourceControlAssetDataCache::DispatchUpdateHistory()
 
 	bIsUpdateHistoryInFlight = true;
 
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	TSharedRef<FUpdateStatus> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
 	UpdateStatusOperation->SetUpdateHistory(true);
 	UpdateStatusOperation->SetQuiet(true);
 
@@ -387,7 +387,7 @@ void FSourceControlAssetDataCache::FetchAssetData(FSourceControlStateRef InFileS
 
 		if (InFileState->GetHistorySize() > 0)
 		{
-			if (TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = InFileState->GetHistoryItem(0))
+			if (TSharedPtr<ISourceControlRevision> Revision = InFileState->GetHistoryItem(0))
 			{
 				const int64 MaxFetchSize = (1 << 20); // 1MB
 				const bool bShouldGetFile = (MaxFetchSize < 0 || MaxFetchSize > static_cast<int64>(Revision->GetFileSize()));

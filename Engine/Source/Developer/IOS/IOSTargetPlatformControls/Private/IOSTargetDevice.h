@@ -16,13 +16,13 @@ class ITargetPlatformControls;
 
 
 /** Type definition for shared pointers to instances of FIOSTargetDevice. */
-typedef TSharedPtr<class FIOSTargetDevice, ESPMode::ThreadSafe> FIOSTargetDevicePtr;
+typedef TSharedPtr<class FIOSTargetDevice> FIOSTargetDevicePtr;
 
 /** Type definition for shared references to instances of FIOSTargetDevice. */
-typedef TSharedRef<class FIOSTargetDevice, ESPMode::ThreadSafe> FIOSTargetDeviceRef;
+typedef TSharedRef<class FIOSTargetDevice> FIOSTargetDeviceRef;
 
 /** Type definition for shared references to instances of FIOSTargetDeviceOutput. */
-typedef TSharedPtr<class FIOSTargetDeviceOutput, ESPMode::ThreadSafe> FIOSTargetDeviceOutputPtr;
+typedef TSharedPtr<class FIOSTargetDeviceOutput> FIOSTargetDeviceOutputPtr;
 
 /**
  * Handles the communication to the Deployment Server over TCP (will start the DeploymentServer if no instance is found running)
@@ -152,7 +152,7 @@ private:
 	FMessageAddress DeviceEndpoint;
 
 	/** MessageEndpoint for communicating with remote device */
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
 	/** Contains the current AppID/GameName for Deployment/launching. */
 	FString AppId;

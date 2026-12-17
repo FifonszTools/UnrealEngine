@@ -54,7 +54,7 @@ private:
 	friend FWidgetLocatorByFilterFactory;
 };
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> FWidgetLocatorByFilterFactory::Create(
+TSharedRef<IElementLocator> FWidgetLocatorByFilterFactory::Create(
 	const FString& DebugString,
 	const FElementLocatorRef& RootLocator,
 	FFilterFunction Filter)

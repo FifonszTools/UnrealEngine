@@ -38,7 +38,7 @@ public:
 	 * @param OutServices Will contain the collection of services.
 	 * @return The number of services returned.
 	 */
-	virtual int32 GetServices(TArray<TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>>& OutServices) = 0;
+	virtual int32 GetServices(TArray<TSharedPtr<ITargetDeviceService>>& OutServices) = 0;
 
 	/**
 	 * Removes a service from the list of services that are started automatically.

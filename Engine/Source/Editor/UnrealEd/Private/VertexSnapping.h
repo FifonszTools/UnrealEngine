@@ -111,7 +111,7 @@ struct FSkinnedVertexCache
 	void Clear();
 
 private:
-	TSharedRef<FSkinnedVertexCacheState, ESPMode::ThreadSafe> State;
+	TSharedRef<FSkinnedVertexCacheState> State;
 };
 
 class FVertexSnappingImpl

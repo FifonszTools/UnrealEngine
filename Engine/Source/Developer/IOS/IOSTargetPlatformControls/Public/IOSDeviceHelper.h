@@ -41,12 +41,12 @@ struct FLibIMobileDevice
 /**
  * Type definition for shared pointers to instances of FIOSDeviceHelper
  */
-typedef TSharedPtr<class FIOSDeviceHelper, ESPMode::ThreadSafe> FIOSDeviceHelperPtr;
+typedef TSharedPtr<class FIOSDeviceHelper> FIOSDeviceHelperPtr;
 
 /**
  * Type definition for shared references to instances of FIOSDeviceHelper
  */
-typedef TSharedRef<class FIOSDeviceHelper, ESPMode::ThreadSafe> FIOSDeviceHelperRef;
+typedef TSharedRef<class FIOSDeviceHelper> FIOSDeviceHelperRef;
 
 /**
  * Delegate type for devices being connected or disconnected from the machine

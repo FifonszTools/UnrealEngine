@@ -28,7 +28,7 @@ FTargetDeviceProxy::FTargetDeviceProxy(const FString& InName)
 }
 
 
-FTargetDeviceProxy::FTargetDeviceProxy(const FString& InName, const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context, bool InIsAggregated)
+FTargetDeviceProxy::FTargetDeviceProxy(const FString& InName, const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context, bool InIsAggregated)
 	: Connected(false)
 	, Authorized(false)
 	, Name(InName)
@@ -46,7 +46,7 @@ FTargetDeviceProxy::FTargetDeviceProxy(const FString& InName, const FTargetDevic
 /* FTargetDeviceProxy interface
 *****************************************************************************/
 
-void FTargetDeviceProxy::UpdateFromMessage( const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context )
+void FTargetDeviceProxy::UpdateFromMessage( const FTargetDeviceServicePong& Message, const TSharedRef<IMessageContext>& Context )
 {
 	if (Name != (!Aggregated? Message.Name: Message.AllDevicesName))
 	{

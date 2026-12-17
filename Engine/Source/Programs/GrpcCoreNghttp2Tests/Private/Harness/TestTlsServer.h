@@ -59,7 +59,7 @@ public:
 	void Step();
 
 	uint16 GetPort() const { return Port; }
-	TSharedRef<FTestGrpcServer, ESPMode::ThreadSafe> GetGrpcServer() const { return GrpcServer.ToSharedRef(); }
+	TSharedRef<FTestGrpcServer> GetGrpcServer() const { return GrpcServer.ToSharedRef(); }
 
 	// Connections accepted so far (the client reached this listener).
 	int32 GetAcceptedCount() const { return AcceptedCount; }
@@ -93,8 +93,8 @@ private:
 	TArray<uint8> SendPending;    // encrypted bytes the socket did not take yet
 
 	FTestTlsServerConfig Config;
-	TSharedPtr<FInMemoryBytePipe, ESPMode::ThreadSafe> Pipe;
-	TSharedPtr<FTestGrpcServer, ESPMode::ThreadSafe> GrpcServer;
+	TSharedPtr<FInMemoryBytePipe> Pipe;
+	TSharedPtr<FTestGrpcServer> GrpcServer;
 
 	int32 AcceptedCount = 0;
 	bool bHandshakeComplete = false;

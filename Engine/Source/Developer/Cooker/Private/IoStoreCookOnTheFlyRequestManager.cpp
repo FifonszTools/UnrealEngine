@@ -1040,7 +1040,7 @@ private:
 	TSharedRef<UE::Cook::ICookOnTheFlyNetworkServer> ConnectionServer;
 	FCriticalSection ClientsCriticalSection;
 	TArray<UE::Cook::ICookOnTheFlyClientConnection*> Clients;
-	TSharedPtr<FMessageEndpoint, ESPMode::ThreadSafe> MessageEndpoint;
+	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 	const FString ServiceId;
 	FCriticalSection ContextsCriticalSection;
 	TMap<FName, TUniquePtr<FPlatformContext>> PlatformContexts;

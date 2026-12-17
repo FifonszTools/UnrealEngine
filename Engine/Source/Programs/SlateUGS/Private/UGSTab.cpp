@@ -284,7 +284,7 @@ void UGSTab::OnSyncChangelist(int Changelist)
 		Options |= UGSCore::EWorkspaceUpdateOptions::OpenSolutionAfterSync;
 	}
 
-	TSharedRef<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe> Context = MakeShared<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe>(
+	TSharedRef<UGSCore::FWorkspaceUpdateContext> Context = MakeShared<UGSCore::FWorkspaceUpdateContext>(
 		Changelist,
 		Options,
 		CombinedSyncFilter,
@@ -311,7 +311,7 @@ void UGSTab::OnBuildWorkspace()
 {
 	UGSCore::EWorkspaceUpdateOptions Options = UGSCore::EWorkspaceUpdateOptions::Build;
 
-	TSharedRef<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe> Context = MakeShared<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe>(
+	TSharedRef<UGSCore::FWorkspaceUpdateContext> Context = MakeShared<UGSCore::FWorkspaceUpdateContext>(
 		-1,
 		Options,
 		CombinedSyncFilter,
@@ -512,14 +512,14 @@ bool UGSTab::ShouldIncludeInReviewedList(const TSet<int>& PromotedChangeNumbers,
 
 void UGSTab::UpdateGameTabBuildList()
 {
-	TArray<TSharedRef<UGSCore::FPerforceChangeSummary, ESPMode::ThreadSafe>> Changes = PerforceMonitor->GetChanges();
+	TArray<TSharedRef<UGSCore::FPerforceChangeSummary>> Changes = PerforceMonitor->GetChanges();
 	TArray<TSharedPtr<FChangeInfo>> ChangeInfos;
 
 	// do we need to store these for something?
 	TSet<int> PromotedChangeNumbers = PerforceMonitor->GetPromotedChangeNumbers();
 
 	TArray<FString> ExcludeChanges;
-	TSharedPtr<UGSCore::FCustomConfigFile, ESPMode::ThreadSafe> ProjectConfigFile = Workspace->GetProjectConfigFile();
+	TSharedPtr<UGSCore::FCustomConfigFile> ProjectConfigFile = Workspace->GetProjectConfigFile();
 	if (ProjectConfigFile.IsValid())
 	{
 		ProjectConfigFile->TryGetValues(TEXT("Options.ExcludeChanges"), ExcludeChanges);
@@ -683,7 +683,7 @@ TSharedPtr<UGSCore::FUserSettings> UGSTab::GetUserSettings() const
 }
 
 // This is getting called on a thread, lock our stuff up
-void UGSTab::OnWorkspaceSyncComplete(TSharedRef<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe> WorkspaceContext, UGSCore::EWorkspaceUpdateResult SyncResult, const FString& StatusMessage)
+void UGSTab::OnWorkspaceSyncComplete(TSharedRef<UGSCore::FWorkspaceUpdateContext> WorkspaceContext, UGSCore::EWorkspaceUpdateResult SyncResult, const FString& StatusMessage)
 {
 	FScopeLock Lock(&CriticalSection);
 
@@ -774,7 +774,7 @@ bool UGSTab::SetupWorkspace()
 		TelemetryProjectIdentifier,
 		Log.ToSharedRef());
 
-	Workspace->OnUpdateComplete = [this] (TSharedRef<UGSCore::FWorkspaceUpdateContext, ESPMode::ThreadSafe> WorkspaceContext, UGSCore::EWorkspaceUpdateResult SyncResult, const FString& StatusMessage) {
+	Workspace->OnUpdateComplete = [this] (TSharedRef<UGSCore::FWorkspaceUpdateContext> WorkspaceContext, UGSCore::EWorkspaceUpdateResult SyncResult, const FString& StatusMessage) {
 		OnWorkspaceSyncComplete(WorkspaceContext, SyncResult, StatusMessage);
 	};
 

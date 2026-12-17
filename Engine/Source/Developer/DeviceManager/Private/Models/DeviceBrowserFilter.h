@@ -41,7 +41,7 @@ public:
 	 * @param Device The service to filter.
 	 * @return true if the service passed the filter, false otherwise.
 	 */
-	bool FilterDeviceService(const TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>& DeviceService)
+	bool FilterDeviceService(const TSharedPtr<ITargetDeviceService>& DeviceService)
 	{
 		if (DeviceService.IsValid())
 		{

@@ -93,7 +93,7 @@ bool FPerforceMonitor::HasZippedBinaries() const
 	return ChangeNumberToZippedBinaries.Num() > 0;
 }
 
-TArray<TSharedRef<FPerforceChangeSummary, ESPMode::ThreadSafe>> FPerforceMonitor::GetChanges() const
+TArray<TSharedRef<FPerforceChangeSummary>> FPerforceMonitor::GetChanges() const
 {
 	FScopeLock Lock(&CriticalSection);
 	return Changes;
@@ -221,7 +221,7 @@ bool FPerforceMonitor::UpdateChanges()
 			NewestChangeNumber = Changes[0]->Number;
 			OldestChangeNumber = Changes[Changes.Num() - 1]->Number;
 		}
-		for(const TSharedRef<FPerforceChangeSummary, ESPMode::ThreadSafe>& Change : Changes)
+		for(const TSharedRef<FPerforceChangeSummary>& Change : Changes)
 		{
 			CurrentChangelists.Add(Change->Number);
 		}
@@ -313,7 +313,7 @@ bool FPerforceMonitor::UpdateChanges()
 				{
 					InsertIdx++;
 				}
-				Changes.Insert(MakeShared<FPerforceChangeSummary, ESPMode::ThreadSafe>(NewChange), InsertIdx);
+				Changes.Insert(MakeShared<FPerforceChangeSummary>(NewChange), InsertIdx);
 			}
 
 			if(Changes.Num() > MaxChanges)

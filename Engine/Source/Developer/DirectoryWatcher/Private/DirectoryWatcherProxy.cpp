@@ -27,7 +27,7 @@ FDirectoryWatcherProxy::FDirectoryWatcherProxy()
 	: Inner(nullptr)
 	, bWatchMapPendingSort(false)
 	, bIsTicking(false)
-	, DeferredOperations(MakeShared<FDeferredOperations, ESPMode::ThreadSafe>())
+	, DeferredOperations(MakeShared<FDeferredOperations>())
 {
 	if (FParse::Param(FCommandLine::Get(), TEXT("NoDirectoryWatcher")))
 	{
@@ -180,7 +180,7 @@ void FDirectoryWatcherProxy::QueueDeferredOperation(FDeferredOperation&& Operati
 		// A game-thread task rather than Tick, because only the editor engine ticks the directory watcher and commandlets also
 		// register watches. The task and the proxy's destruction both happen on the game thread, so the pin can't race the destructor.
 		// If the task runs from within a callback during Tick it leaves the operations queued, and Tick applies them after dispatch.
-		UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, WeakDeferredOperations = TWeakPtr<FDeferredOperations, ESPMode::ThreadSafe>(DeferredOperations)]()
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, WeakDeferredOperations = TWeakPtr<FDeferredOperations>(DeferredOperations)]()
 		{
 			if (WeakDeferredOperations.Pin() && !bIsTicking)
 			{

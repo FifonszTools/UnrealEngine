@@ -36,7 +36,7 @@ public:
 	//~ ITargetDeviceServiceManager interface
 
 	virtual bool AddStartupService(const FString& DeviceName) override;
-	virtual int32 GetServices(TArray<TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>>& OutServices) override;
+	virtual int32 GetServices(TArray<TSharedPtr<ITargetDeviceService>>& OutServices) override;
 	virtual void RemoveStartupService(const FString& DeviceName) override;
 
 	DECLARE_DERIVED_EVENT(FTargetDeviceServiceManager, ITargetDeviceServiceManager::FOnTargetDeviceServiceAdded, FOnTargetDeviceServiceAdded);
@@ -59,7 +59,7 @@ protected:
 	 * @param DeviceName The name to of the device to add.
 	 * @return the created or preexisting service, nullptr if creation failed.
 	 */
-	TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe> AddService(const FString& DeviceName);
+	TSharedPtr<ITargetDeviceService> AddService(const FString& DeviceName);
 
 	/**
 	 * Adds a target device, a device service will be created if needed.
@@ -128,10 +128,10 @@ private:
 	FCriticalSection CriticalSection;
 
 	/** Holds the list of locally managed device services. */
-	TMap<FString, TSharedPtr<ITargetDeviceService, ESPMode::ThreadSafe>> DeviceServices;
+	TMap<FString, TSharedPtr<ITargetDeviceService>> DeviceServices;
 
 	/** Holds a weak pointer to the message bus. */
-	TWeakPtr<IMessageBus, ESPMode::ThreadSafe> MessageBusPtr;
+	TWeakPtr<IMessageBus> MessageBusPtr;
 
 	/** Holds the collection of identifiers for devices that start automatically (shared/unshared). */
 	TMap<FString, bool> StartupServices;

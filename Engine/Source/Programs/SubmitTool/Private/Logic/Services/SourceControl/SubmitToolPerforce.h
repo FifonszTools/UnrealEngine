@@ -80,7 +80,7 @@ struct FClientApiWrapper
 struct FP4Connection
 {
 public:
-	FP4Connection(TSharedRef<FClientApiWrapper, ESPMode::ThreadSafe> InConnection, bool bInCanCancel);
+	FP4Connection(TSharedRef<FClientApiWrapper> InConnection, bool bInCanCancel);
 	~FP4Connection();
 
 	FP4Connection(const FP4Connection&) = delete;
@@ -90,7 +90,7 @@ public:
 	bool WasCancelled() const { return Connection->bCancelBrokeCommand; }
 
 private:
-	TSharedRef<FClientApiWrapper, ESPMode::ThreadSafe> Connection;
+	TSharedRef<FClientApiWrapper> Connection;
 };
 
 enum class EConnectionCloseFilter : uint8
@@ -99,7 +99,7 @@ enum class EConnectionCloseFilter : uint8
 	AllIdle
 };
 
-class FConnectionPool : public TSharedFromThis<FConnectionPool, ESPMode::ThreadSafe>
+class FConnectionPool : public TSharedFromThis<FConnectionPool>
 {
 public:
 	FConnectionPool() = default;
@@ -126,9 +126,9 @@ public:
 
 private:
 	TUniquePtr<FP4Connection> TryAcquireConnection(bool bCanCancel, bool bForGameThread);
-	void ExtractConnectionsToClose(EConnectionCloseFilter InFilter, TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>>& OutConnectionsToClose);
+	void ExtractConnectionsToClose(EConnectionCloseFilter InFilter, TArray<TSharedPtr<FClientApiWrapper>>& OutConnectionsToClose);
 	void StartBackgroundConnectionCreate(bool bDedicated);
-	TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe> CreateConnection();
+	TSharedPtr<FClientApiWrapper> CreateConnection();
 	void OnConnectionCreateFailed();
 	void OnConnectionCreateSucceeded();
 	void MarkServerUnreachableIfConnectsFailed(bool bForGameThread, uint32 InConnectSuccessCountAtStart, uint32 InConnectFailureCountAtStart);
@@ -137,7 +137,7 @@ private:
 	/** True if a connection the caller could get (dedicated for the game thread, general otherwise) is in use. Call under Mutex. */
 	bool HasLeasedConnectionFor(bool bForGameThread) const;
 
-	TArray<TSharedPtr<FClientApiWrapper, ESPMode::ThreadSafe>> P4Connections;
+	TArray<TSharedPtr<FClientApiWrapper>> P4Connections;
 	int32 PendingGeneralCreates = 0;
 	std::atomic<bool> bDedicatedCreatePending = false;
 	FEventRef DedicatedCreateFinished{EEventMode::ManualReset};
@@ -238,7 +238,7 @@ private:
 	FAuthTicket P4Ticket;
 	mutable FCriticalSection TicketMutex;
 
-	TSharedRef<FConnectionPool, ESPMode::ThreadSafe> Connections = MakeShared<FConnectionPool, ESPMode::ThreadSafe>();
+	TSharedRef<FConnectionPool> Connections = MakeShared<FConnectionPool>();
 
 	static constexpr EP4ClientUserFlags DefaultFlags = EP4ClientUserFlags::UseClient | EP4ClientUserFlags::UseUser | EP4ClientUserFlags::UseZTag;
 };

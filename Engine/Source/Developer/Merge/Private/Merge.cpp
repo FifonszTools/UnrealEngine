@@ -41,7 +41,7 @@ static FRevisionInfo GetRevisionInfo(ISourceControlRevision const& FromRevision)
 static const UObject* LoadHeadRev(const FString& PackageName, const FString& AssetName, const ISourceControlState& SourceControlState, FRevisionInfo& OutRevInfo)
 {
 	// HistoryItem(0) is apparently the head revision:
-	TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = SourceControlState.GetHistoryItem(0);
+	TSharedPtr<ISourceControlRevision> Revision = SourceControlState.GetHistoryItem(0);
 	check(Revision.IsValid());
 	OutRevInfo = GetRevisionInfo(*Revision);
 	return FMergeToolUtils::LoadRevision(AssetName, *Revision);
@@ -56,7 +56,7 @@ static const UObject* LoadBaseRev(const FString& PackageName, const FString& Ass
 		const FSourceControlStatePtr BaseBranch = SourceControlProvider.GetState(ResolveInfo.BaseFile, EStateCacheUsage::Use);
 		if (BaseBranch.IsValid())
 		{
-			const TSharedPtr<ISourceControlRevision, ESPMode::ThreadSafe> Revision = BaseBranch->FindHistoryRevision(ResolveInfo.BaseRevision);
+			const TSharedPtr<ISourceControlRevision> Revision = BaseBranch->FindHistoryRevision(ResolveInfo.BaseRevision);
 			if (Revision.IsValid())
 			{
 				OutRevInfo = GetRevisionInfo(*Revision);

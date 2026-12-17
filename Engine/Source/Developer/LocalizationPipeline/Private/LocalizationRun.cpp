@@ -688,7 +688,7 @@ FRunResult RunLocalization(const FRunRequest& Request)
 
 		const FStageTimer Timer(TEXT("Sync localization folders"));
 		// Its messages are reported below rather than by the provider, which logs each as an error
-		const TSharedRef<FSync, ESPMode::ThreadSafe> SyncOperation = ISourceControlOperation::Create<FSync>();
+		const TSharedRef<FSync> SyncOperation = ISourceControlOperation::Create<FSync>();
 		SyncOperation->SetEnableErrorLogging(false);
 		bool bSynced = false;
 		Private::RunOnGameThread(Request, [&DirectoriesToSync, &bSynced, &SyncOperation]()

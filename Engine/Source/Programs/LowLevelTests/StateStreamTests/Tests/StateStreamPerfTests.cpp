@@ -237,7 +237,7 @@ namespace
 	{
 		TEntityStateStream<FPerfEntity>* StateStreamPtr = new TEntityStateStream<FPerfEntity>();
 		TEntityStateStream<FPerfEntity>& StateStream = *StateStreamPtr;
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		FStateStreamManager& Manager = *ManagerPtr;
 		int32 Frame = 0;
 		TUniquePtr<FStateStreamConsumer> Consumer;
@@ -1465,7 +1465,7 @@ TEST_CASE("StateStream::ConcurrentGameRenderStress", "[StateStream]")
 	{
 		TEntityStateStream<FPerfEntity>* StateStreamPtr = new TEntityStateStream<FPerfEntity>();
 		TEntityStateStream<FPerfEntity>& StateStream = *StateStreamPtr;
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		FStateStreamManager& Manager = *ManagerPtr;
 		Manager.RegisterStateStream<FTestProducerType>(StateStreamPtr);
 		FStateStreamProducer Producer(ManagerPtr, FTestProducerType());
@@ -2811,7 +2811,7 @@ TEST_CASE("StateStreamPerf::ReadPaths", "[StateStream][Perf][.]")
 	printf("   Decision input: the per-entity cost of reading values, against the frame that produced them\n");
 	for (const int32 NumEntities : {100000, 1000000})
 	{
-		TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> ManagerPtr = MakeShared<FStateStreamManager>();
+		TSharedPtr<FStateStreamManager> ManagerPtr = MakeShared<FStateStreamManager>();
 		TEntityStateStream<FPerfEntity>* StateStreamPtr = new TEntityStateStream<FPerfEntity>();
 		TEntityStateStream<FPerfEntity>& StateStream = *StateStreamPtr;
 		ManagerPtr->RegisterStateStream<FTestProducerType>(StateStreamPtr);

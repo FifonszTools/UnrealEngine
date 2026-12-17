@@ -48,7 +48,7 @@ namespace LoreChangelistServiceTestHelpers
 
 	FSCFileRef MakeFile(const TCHAR* InPath, ESCFileState InState)
 	{
-		return MakeShared<FSCFile, ESPMode::ThreadSafe>(InPath, InPath, InState);
+		return MakeShared<FSCFile>(InPath, InPath, InState);
 	}
 }
 
@@ -209,7 +209,7 @@ GROUP_TEST_CASE("LoreChangelistService", "SubmitTool::Lore::Changelist::The chan
 
 	const FLoreReviewRange Pending = Evaluate([](FLoreWorkingState& State)
 	{
-		State.Files.Add(MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/ws/A.txt"), TEXT("/ws/A.txt"), ESCFileState::Edit));
+		State.Files.Add(MakeShared<FSCFile>(TEXT("/ws/A.txt"), TEXT("/ws/A.txt"), ESCFileState::Edit));
 	});
 	CHECK_EQUALS(TEXT("pending files: the commit path"), !Pending.bActive && Pending.Unavailable.IsEmpty(), true);
 
@@ -291,13 +291,13 @@ GROUP_TEST_CASE("LoreChangelistService", "SubmitTool::Lore::Changelist::Same fil
 
 	const auto MakeMove = [](const TCHAR* InFrom)
 	{
-		return MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/ws/New.txt"), FString(), ESCFileState::Add, FString(), InFrom);
+		return MakeShared<FSCFile>(TEXT("/ws/New.txt"), FString(), ESCFileState::Add, FString(), InFrom);
 	};
 	CHECK(FLoreChangelistService::HasSameFiles({ MakeMove(TEXT("/ws/Old.txt")) }, { MakeMove(TEXT("/ws/Old.txt")) }));
 	CHECK_FALSE(FLoreChangelistService::HasSameFiles({ MakeMove(TEXT("/ws/Old.txt")) }, { MakeMove(TEXT("/ws/Other.txt")) }));
 
 	// A case-only rename lists both spellings, which FString keys would merge.
-	const TArray<FSCFileRef> CaseRename = { MakeShared<FSCFile, ESPMode::ThreadSafe>(TEXT("/ws/New.txt"), FString(), ESCFileState::Add, FString(), TEXT("/ws/new.txt")), MakeFile(TEXT("/ws/new.txt"), ESCFileState::Delete) };
+	const TArray<FSCFileRef> CaseRename = { MakeShared<FSCFile>(TEXT("/ws/New.txt"), FString(), ESCFileState::Add, FString(), TEXT("/ws/new.txt")), MakeFile(TEXT("/ws/new.txt"), ESCFileState::Delete) };
 	CHECK(FLoreChangelistService::HasSameFiles(CaseRename, { CaseRename[1], CaseRename[0] }));
 	CHECK_FALSE(FLoreChangelistService::HasSameFiles({ MakeFile(TEXT("/ws/A.txt"), ESCFileState::Edit) }, { MakeFile(TEXT("/ws/a.txt"), ESCFileState::Edit) }));
 }

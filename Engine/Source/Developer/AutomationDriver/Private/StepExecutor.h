@@ -12,8 +12,8 @@ class FStepExecutorFactory
 {
 public:
 
-	static TSharedRef<IStepExecutor, ESPMode::ThreadSafe> Create(
-		const TSharedRef<FDriverConfiguration, ESPMode::ThreadSafe>& Configuration,
-		const TSharedRef<FAutomatedApplication, ESPMode::ThreadSafe>& Application);
+	static TSharedRef<IStepExecutor> Create(
+		const TSharedRef<FDriverConfiguration>& Configuration,
+		const TSharedRef<FAutomatedApplication>& Application);
 
 };

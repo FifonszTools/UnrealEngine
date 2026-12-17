@@ -17,7 +17,7 @@ struct FJsonSerializerBase;
 class ISourceControlProvider;
 class ISourceControlChangelist;
 
-typedef TSharedPtr<ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistPtr;
+typedef TSharedPtr<ISourceControlChangelist> FSourceControlChangelistPtr;
 
 
 namespace UE::Virtualization

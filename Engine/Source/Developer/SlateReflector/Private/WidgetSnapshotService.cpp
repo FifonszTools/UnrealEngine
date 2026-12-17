@@ -12,7 +12,7 @@ FWidgetSnapshotService::FWidgetSnapshotService()
 {
 	if (FPlatformMisc::SupportsMessaging() && FPlatformProcess::SupportsMultithreading())
 	{
-		TSharedPtr<IMessageBus, ESPMode::ThreadSafe> MessageBusPtr = IMessagingModule::Get().GetDefaultBus();
+		TSharedPtr<IMessageBus> MessageBusPtr = IMessagingModule::Get().GetDefaultBus();
 
 		MessageEndpoint = FMessageEndpoint::Builder("FWidgetSnapshotService", MessageBusPtr.ToSharedRef())
 			.ReceivingOnThread(ENamedThreads::GameThread)
@@ -49,7 +49,7 @@ void FWidgetSnapshotService::AbortSnapshotRequest(const FGuid& InSnapshotRequest
 	PendingSnapshotResponseHandlers.Remove(InSnapshotRequestId);
 }
 
-void FWidgetSnapshotService::HandleWidgetSnapshotRequestMessage(const FWidgetSnapshotRequest& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FWidgetSnapshotService::HandleWidgetSnapshotRequestMessage(const FWidgetSnapshotRequest& Message, const TSharedRef<IMessageContext>& Context)
 {
 	if (MessageEndpoint.IsValid() && Message.TargetInstanceId == FApp::GetInstanceId())
 	{
@@ -64,7 +64,7 @@ void FWidgetSnapshotService::HandleWidgetSnapshotRequestMessage(const FWidgetSna
 	}
 }
 
-void FWidgetSnapshotService::HandleWidgetSnapshotResponseMessage(const FWidgetSnapshotResponse& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FWidgetSnapshotService::HandleWidgetSnapshotResponseMessage(const FWidgetSnapshotResponse& Message, const TSharedRef<IMessageContext>& Context)
 {
 	const FOnWidgetSnapshotResponse* FoundResponseHandler = PendingSnapshotResponseHandlers.Find(Message.SnapshotRequestId);
 	if (FoundResponseHandler && FoundResponseHandler->IsBound())
