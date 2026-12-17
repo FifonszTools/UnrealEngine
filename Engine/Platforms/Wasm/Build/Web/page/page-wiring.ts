@@ -62,8 +62,8 @@ function keepSound(rt: PageRuntime): void {
     (key) => {
       rt.audio.gesture();
       // A game that asks for the mouse after the click that lifted the cover (FortniteGame does, as the match starts) gets
-      // the lock on the next click: the engine's own request has no gesture, so the browser refuses it. Keys never lock,
-      // so Esc still releases the mouse. lock() does nothing unless the game wants the mouse and it is not locked.
+      // the lock on the next click: the engine's own request has no gesture, so the browser refuses it. A key never asks
+      // here, so Esc still releases the mouse. lock() does nothing unless the game wants the mouse and it is not locked.
       if (!key && rt.cover === "lifted") h.engine()?.ueWebPage?.lock();
     },
     () => undefined,

@@ -146,7 +146,32 @@ async function startEngine(glue: string, module: EngineModule): Promise<void> {
   const url = URL.createObjectURL(new Blob([glue], { type: "text/javascript" }));
   module.mainScriptUrlOrBlob = url; // the pthread Workers load the glue from this Blob instead of the network
   module.canvas = canvas;
-  module.ueWebPage = makePageHook(canvas, () => document.pointerLockElement !== null, module.ueWebPageWanted === true);
+  const page = makePageHook(canvas, () => document.pointerLockElement !== null, module.ueWebPageWanted === true);
+  const onEscape = (key: "down" | "up") => (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !e.repeat) page.escape(key);
+  };
+  window.addEventListener("keydown", onEscape("down"), { capture: true });
+  window.addEventListener("keyup", onEscape("up"), { capture: true });
+  window.addEventListener("blur", () => {
+    page.escape("lost");
+  });
+  // A click means Esc is no longer held, even if its release never reached the page
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      page.escape("lost");
+    },
+    { capture: true },
+  );
+  document.addEventListener("pointerlockchange", () => {
+    // A request already sent when input was released can still be granted
+    if (document.pointerLockElement) {
+      if (!page.wanted) document.exitPointerLock();
+    } else {
+      page.unlocked();
+    }
+  });
+  module.ueWebPage = page;
   module.ueEngineCalls = makeEngineCalls(module, document);
   module.ueOpfs = await opfsRoot().then(
     () => true,
@@ -350,6 +375,8 @@ const host: Host = {
     };
   },
   releaseInput: () => {
+    // The game no longer wants the mouse, so a lock request still waiting on Esc or a retry does not take it back
+    if (engine?.ueWebPage) engine.ueWebPage.wanted = false;
     if (document.pointerLockElement) document.exitPointerLock();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
   },
