@@ -77,7 +77,7 @@
 #include "SVerseClassCombo.h"
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
-#include "TypedElementOutliner/ActorCompatibility/EntityDragDropGraphEdOp.h"
+#include "EntityDragDropGraphEdOp.h"
 #include "Compatibility/SceneOutlinerTedsBridge.h"
 #include "TedsOutlinerMode.h"
 #include "Editor/UnrealEdEngine.h"
