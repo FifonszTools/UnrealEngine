@@ -9,18 +9,17 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionLightVector.generated.h"
+#include "MaterialExpressionAtmosphericLightVector.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
-class UMaterialExpressionLightVector : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Atmosphere Sun Light Vector", Partial, ScriptPackage=Engine)
+class UMaterialExpressionAtmosphericLightVector : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface

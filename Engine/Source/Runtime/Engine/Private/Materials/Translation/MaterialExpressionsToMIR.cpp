@@ -42,8 +42,6 @@
 #include "Materials/MaterialExpressionArctangent2.h"
 #include "Materials/MaterialExpressionArctangent2Fast.h"
 #include "Materials/MaterialExpressionArctangentFast.h"
-#include "Materials/MaterialExpressionAtmosphericLightColor.h"
-#include "Materials/MaterialExpressionAtmosphericLightVector.h"
 #include "Materials/MaterialExpressionBlackBody.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
@@ -87,7 +85,6 @@
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionFloor.h"
-#include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
 #include "Materials/MaterialExpressionFrac.h"
@@ -106,7 +103,6 @@
 #include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionLength.h"
 #include "Materials/MaterialExpressionLightmapUVs.h"
-#include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
@@ -171,10 +167,6 @@
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionSine.h"
-#include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
-#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
-#include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
-#include "Materials/MaterialExpressionSkyLightEnvMapSample.h"
 #include "Materials/MaterialExpressionSmoothStep.h"
 #include "Materials/MaterialExpressionSobol.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureObject.h"
@@ -222,7 +214,6 @@
 #include "Materials/MaterialExpressionOperator.h"
 #include "Materials/MaterialExpressionAggregate.h"
 #include "Materials/MaterialSharedPrivate.h"
-#include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionSubstrate.h"
@@ -2181,13 +2172,6 @@ void UMaterialExpressionCollectionTransform::Build(FMaterialEmitter& Em)
 	Em.Output(0, Result);
 }
 
-void UMaterialExpressionAtmosphericFogColor::Build(FMaterialEmitter& Em)
-{
-	// This node is deprecated in favor of UMaterialExpressionSkyAtmosphereAerialPerspective, and falls through to the newer expression
-	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue }));
-}
-
 void UMaterialExpressionDepthFade::Build(FMaterialEmitter& Em)
 {
 	// Scales Opacity by a Linear fade based on SceneDepth, from 0 at PixelDepth to 1 at FadeDistance
@@ -2252,67 +2236,6 @@ void UMaterialExpressionDistanceFieldGradient::Build(FMaterialEmitter& Em)
 void UMaterialExpressionDistanceToNearestSurface::Build(FMaterialEmitter& Em)
 {
 	EmitDistanceFieldExpression(Em, Position, WorldPositionOriginType, &MaterialTranslation::EmitDistanceToNearestSurface);
-}
-
-void UMaterialExpressionSkyAtmosphereAerialPerspective::Build(FMaterialEmitter& Em)
-{
-	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue }));
-}
-
-void UMaterialExpressionSkyAtmosphereLightDirection::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex) }));
-}
-
-void UMaterialExpressionSkyAtmosphereLightDiskLuminance::Build(FMaterialEmitter& Em)
-{
-	FValueRef CosHalfDiskRadius = Em.TryInput(&DiskAngularDiameterOverride);
-	if (CosHalfDiskRadius)
-	{
-		// Convert from apex angle (angular diameter) to cosine of the disk radius.
-		CosHalfDiskRadius = Em.Cos(Em.Multiply(Em.ConstantFloat(0.5f * float(UE_PI) / 180.0f), CosHalfDiskRadius));
-	}
-	else
-	{
-		CosHalfDiskRadius = Em.ConstantFloat(-1.0f);
-	}
-	// Emit EnergyConservationForOverridenDiscAngle as an bool constant so that it lowers to a literal 'true'/'false', in order to benefit from compiler optimisation.
-	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex), CosHalfDiskRadius, Em.ConstantBool(EnergyConservationForOverridenDiscAngle) }));
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminance::Build(FMaterialEmitter& Em)
-{
-	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue, Em.ConstantInt(LightIndex) }));
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex) }));
-}
-
-void UMaterialExpressionSkyAtmosphereViewLuminance::Build(FMaterialEmitter& Em)
-{
-	FValueRef WorldDirectionValue = Em.TryInput(&WorldDirection);
-	if (!WorldDirectionValue)
-	{
-		WorldDirectionValue = Em.Multiply(Em.ConstantFloat(-1.0f), Em.Builtin(MaterialBuiltins::CameraVector));
-	}
-	Em.Output(0, EmitExternalCode(Em, 0, { WorldDirectionValue }));
-}
-
-void UMaterialExpressionSkyLightEnvMapSample::Build(FMaterialEmitter& Em)
-{
-	if (Material && Material->bIsSky)
-	{
-		UE_LOGF(LogMaterial, Warning, "Using SkyLightEnvMapSample from a IsSky material can result in visual artifact. For instance, if the previous frame capture was super bright, it might leak onto a new frame, e.g. transtion from menu to game.");
-	}
-
-	FValueRef DirectionValue = Em.InputDefaultFloat3(&Direction, FVector3f(0.0f, 0.0f, 1.0f));
-	FValueRef RoughnessValue = Em.InputDefaultFloat(&Roughness, 0.0f);
-
-	Em.Output(0, EmitExternalCode(Em, 0, { DirectionValue, RoughnessValue }));
 }
 
 // Returns whether the character is an ASCII decimal digit.
@@ -2643,12 +2566,6 @@ void UMaterialExpressionMapARPassthroughCameraUV::Build(FMaterialEmitter& Em)
 	FValueRef UV = Em.Input(&Coordinates);
 	UE_MIR_CHECK(Em, UV);
 	Em.Output(0, Em.MapARPassthroughCameraUV(UV));
-}
-
-void UMaterialExpressionMainDirectionalLight::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.MainDirectionalLightIlluminance());
-	Em.Output(1, Em.MainDirectionalLightDirection());
 }
 
 void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)

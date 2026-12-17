@@ -13,7 +13,7 @@
 #include "MaterialExpressionAtmosphericFogColor.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Atmospheric Fog Color (deprecated)")
+UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Atmospheric Fog Color (deprecated)", Partial, ScriptPackage=Engine)
 class UMaterialExpressionAtmosphericFogColor : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
@@ -29,7 +29,6 @@ class UMaterialExpressionAtmosphericFogColor : public UMaterialExpressionExterna
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

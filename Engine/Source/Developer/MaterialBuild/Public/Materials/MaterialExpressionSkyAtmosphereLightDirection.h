@@ -7,24 +7,29 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionAtmosphericLightVector.generated.h"
+#include "MaterialExpressionSkyAtmosphereLightDirection.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Atmosphere Sun Light Vector")
-class UMaterialExpressionAtmosphericLightVector : public UMaterialExpressionExternalCodeBase
+UCLASS(Partial, ScriptPackage=Engine)
+class UMaterialExpressionSkyAtmosphereLightDirection : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
+	/** Index of the atmosphere light to sample. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = MaterialExpressionTextureCoordinate, meta = (UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", ShowAsInputPin = "Primary"))
+	int32 LightIndex;
+
 	//~ Begin UMaterialExpression Interface
+	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
-
 
 

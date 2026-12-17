@@ -384,6 +384,94 @@ struct FMaterialExpressionEyeAdaptationInverseTranslation : public FMaterialExpr
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionLightVector)
+struct FMaterialExpressionLightVectorTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionAtmosphericFogColor)
+struct FMaterialExpressionAtmosphericFogColorTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereLightIlluminance)
+struct FMaterialExpressionSkyAtmosphereLightIlluminanceTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround)
+struct FMaterialExpressionSkyAtmosphereLightIlluminanceOnGroundTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereLightDirection)
+struct FMaterialExpressionSkyAtmosphereLightDirectionTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereLightDiskLuminance)
+struct FMaterialExpressionSkyAtmosphereLightDiskLuminanceTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereViewLuminance)
+struct FMaterialExpressionSkyAtmosphereViewLuminanceTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereAerialPerspective)
+struct FMaterialExpressionSkyAtmosphereAerialPerspectiveTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance)
+struct FMaterialExpressionSkyAtmosphereDistantLightScatteredLuminanceTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionMainDirectionalLight)
+struct FMaterialExpressionMainDirectionalLightTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSkyLightEnvMapSample)
+struct FMaterialExpressionSkyLightEnvMapSampleTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionRound)
 struct FMaterialExpressionRoundTranslation : public FMaterialExpressionTranslation
 {

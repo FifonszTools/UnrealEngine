@@ -13,7 +13,7 @@
 #include "MaterialExpressionSkyAtmosphereLightIlluminance.generated.h"
 
 #if WITH_EDITOR
-UCLASS()
+UCLASS(Partial, ScriptPackage=Engine)
 class UMaterialExpressionSkyAtmosphereLightIlluminance : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -36,7 +36,6 @@ public:
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	//~ End UMaterialExpression Interface
@@ -44,7 +43,7 @@ public:
 
 
 
-UCLASS()
+UCLASS(Partial, ScriptPackage=Engine)
 class UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -57,7 +56,6 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 
@@ -66,7 +64,7 @@ public:
 
 
 
-UCLASS()
+UCLASS(Partial, ScriptPackage=Engine)
 class UMaterialExpressionSkyAtmosphereLightDiskLuminance : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -87,14 +85,13 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };
 
 
 
-UCLASS()
+UCLASS(Partial, ScriptPackage=Engine)
 class UMaterialExpressionSkyAtmosphereAerialPerspective : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -114,7 +111,6 @@ public:
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface
@@ -122,7 +118,7 @@ public:
 
 
 
-UCLASS()
+UCLASS(Partial, ScriptPackage=Engine)
 class UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -130,7 +126,6 @@ class UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance : public UM
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface

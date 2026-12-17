@@ -9,11 +9,11 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionAtmosphericLightColor.generated.h"
+#include "MaterialExpressionLightVector.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Atmosphere Sun Light Illuminance On Ground")
-class UMaterialExpressionAtmosphericLightColor : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionLightVector : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
@@ -25,5 +25,6 @@ public:
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
+
 
 

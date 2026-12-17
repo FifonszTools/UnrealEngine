@@ -10,22 +10,26 @@
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionMainDirectionalLight.generated.h"
+#include "MaterialExpressionSkyAtmosphereViewLuminance.generated.h"
 
 #if WITH_EDITOR
-UCLASS()
-class UMaterialExpressionMainDirectionalLight : public UMaterialExpression
+UCLASS(Partial, ScriptPackage=Engine)
+class UMaterialExpressionSkyAtmosphereViewLuminance : public UMaterialExpressionExternalCodeBase
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+	/** Sample the sky atmosphere using WorldDirection instead of the default camera-to-pixel V direction. */
+	UPROPERTY()
+	FExpressionInput WorldDirection;
+
+	// Compiles the input, which needs the legacy compiler.
+	friend struct FMaterialExpressionSkyAtmosphereViewLuminanceTranslation;
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Em) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
-	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip)override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

@@ -11,13 +11,18 @@
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionActorPositionWS.h"
 #include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionDeterminantSign.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
+#include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
+#include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
@@ -25,6 +30,10 @@
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
+#include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
+#include "Materials/MaterialExpressionSkyLightEnvMapSample.h"
 #include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
@@ -495,6 +504,176 @@ bool FMaterialTranslationLegacyBatch3ViewTest::RunTest(const FString& Parameters
 		UTEST_TRUE(*FString::Printf(TEXT("EyeAdaptation is read by the material (%s)"), *Setting), CountOf(EyeAdaptationSource, TEXT("EyeAdaptationLookup()")) > CountOf(DepthSource, TEXT("EyeAdaptationLookup()")));
 		UTEST_EQUAL(*FString::Printf(TEXT("EyeAdaptation does not look up the inverse (%s)"), *Setting), CountOf(EyeAdaptationSource, TEXT("EyeAdaptationInverseLookup(")), CountOf(DepthSource, TEXT("EyeAdaptationInverseLookup(")));
 	}
+	return true;
+}
+
+// The legacy translator runs the Compile of the light and sky expressions, which moved to translation partials. An expression left out of
+// the translation, or compiled to another HLSL function, drops its call from the source.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyBatch3LightTest,
+	"System.Engine.Materials.Translation.Legacy.Batch3LightExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyBatch3LightTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	const auto CountOf = [](const FString& Source, const TCHAR* Fragment)
+	{
+		int32 Count = 0;
+		for (int32 Position = Source.Find(Fragment, ESearchCase::CaseSensitive); Position != INDEX_NONE; Position = Source.Find(Fragment, ESearchCase::CaseSensitive, ESearchDir::FromStart, Position + 1))
+		{
+			++Count;
+		}
+		return Count;
+	};
+
+	// The first line of the source that holds the fragment and is not a comment, without its indentation, or an empty string.
+	const auto FindLine = [](const FString& Source, const TCHAR* Fragment)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			const FString Trimmed = Line.TrimStartAndEnd();
+			if (!Trimmed.StartsWith(TEXT("//")) && Trimmed.Contains(Fragment, ESearchCase::CaseSensitive))
+			{
+				return Trimmed;
+			}
+		}
+		return FString();
+	};
+
+	// The first line of the source, without its indentation, that assigns a local from a call of the function, or an empty string. The
+	// template names the functions too, in their definitions, so only the assignments in the body count.
+	const auto CallLine = [](const FString& Source, const FString& Function)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			const FString Trimmed = Line.TrimStartAndEnd();
+			if (Trimmed.StartsWith(TEXT("MaterialFloat")) && Trimmed.Contains(TEXT(" = ") + Function + TEXT("(")))
+			{
+				return Trimmed;
+			}
+		}
+		return FString();
+	};
+
+	// The translated source of a material whose roughness is a component of the expression the callback adds, or of the empty material.
+	const auto TranslateWith = [this](TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		if (UMaterialExpression* Expression = AddExpressionToTest(*Material))
+		{
+			Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Expression, 0));
+		}
+		return TranslateLegacy(*this, *Material);
+	};
+	const FString EmptySource = TranslateWith([](UMaterial&) -> UMaterialExpression* { return nullptr; });
+	UTEST_FALSE(TEXT("The legacy translation of the empty material produced source"), EmptySource.IsEmpty());
+	const auto Reads = [&](const FString& Source, const TCHAR* Fragment) { return CountOf(Source, Fragment) > CountOf(EmptySource, Fragment); };
+
+	// The light vector is only available in the light function domain, whose output is the emissive color.
+	const auto LightFunctionSource = [&](bool bWithLightVector)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Material->MaterialDomain = MD_LightFunction;
+		if (bWithLightVector)
+		{
+			Material->GetEditorOnlyData()->EmissiveColor.Connect(0, AddExpression<UMaterialExpressionLightVector>(*Material));
+		}
+		return TranslateLegacy(*this, *Material);
+	};
+	const FString EmptyLightFunctionSource = LightFunctionSource(false);
+	UTEST_FALSE(TEXT("The legacy translation of the empty light function produced source"), EmptyLightFunctionSource.IsEmpty());
+	// The light function reads the light vector of the pass, which the atmospheric light vector does not do.
+	const FString LightVectorSource = LightFunctionSource(true);
+	UTEST_TRUE(TEXT("LightVector reads the light vector of the light function"), CountOf(LightVectorSource, TEXT("return Parameters.LightVector;")) > CountOf(EmptyLightFunctionSource, TEXT("return Parameters.LightVector;")));
+	UTEST_EQUAL(TEXT("LightVector does not read the atmospheric light vector"), CountOf(LightVectorSource, TEXT("MaterialExpressionAtmosphericLightVector(Parameters)")), CountOf(EmptyLightFunctionSource, TEXT("MaterialExpressionAtmosphericLightVector(Parameters)")));
+
+	const FString FogSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionAtmosphericFogColor>(Material); });
+	UTEST_TRUE(TEXT("The deprecated AtmosphericFogColor falls through to the aerial perspective"), CallLine(FogSource, TEXT("MaterialExpressionSkyAtmosphereAerialPerspective")).Contains(TEXT("(Parameters, ")));
+
+	const FString AerialSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionSkyAtmosphereAerialPerspective>(Material); });
+	UTEST_TRUE(TEXT("SkyAtmosphereAerialPerspective reads the aerial perspective"), CallLine(AerialSource, TEXT("MaterialExpressionSkyAtmosphereAerialPerspective")).Contains(TEXT("(Parameters, ")));
+
+	const FString IlluminanceSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyAtmosphereLightIlluminance* Illuminance = AddExpression<UMaterialExpressionSkyAtmosphereLightIlluminance>(Material);
+		Illuminance->LightIndex = 1;
+		return Illuminance;
+	});
+	UTEST_TRUE(TEXT("SkyAtmosphereLightIlluminance reads the illuminance of its light"), CallLine(IlluminanceSource, TEXT("MaterialExpressionSkyAtmosphereLightIlluminance")).Contains(TEXT("(Parameters, ")) && CallLine(IlluminanceSource, TEXT("MaterialExpressionSkyAtmosphereLightIlluminance")).Contains(TEXT(", 1)")));
+
+	const FString OnGroundSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround* OnGround = AddExpression<UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround>(Material);
+		OnGround->LightIndex = 1;
+		return OnGround;
+	});
+	UTEST_TRUE(TEXT("SkyAtmosphereLightIlluminanceOnGround reads the illuminance of its light"), CallLine(OnGroundSource, TEXT("MaterialExpressionSkyAtmosphereLightIlluminanceOnGround")).Contains(TEXT("(Parameters, 1)")));
+
+	const FString DirectionSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyAtmosphereLightDirection* Direction = AddExpression<UMaterialExpressionSkyAtmosphereLightDirection>(Material);
+		Direction->LightIndex = 1;
+		return Direction;
+	});
+	UTEST_TRUE(TEXT("SkyAtmosphereLightDirection reads the direction of its light"), CallLine(DirectionSource, TEXT("MaterialExpressionSkyAtmosphereLightDirection")).Contains(TEXT("(Parameters, 1)")));
+
+	const FString DiskSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyAtmosphereLightDiskLuminance* Disk = AddExpression<UMaterialExpressionSkyAtmosphereLightDiskLuminance>(Material);
+		Disk->LightIndex = 1;
+		return Disk;
+	});
+	const FString DiskCall = CallLine(DiskSource, TEXT("MaterialExpressionSkyAtmosphereLightDiskLuminance"));
+	UTEST_TRUE(TEXT("SkyAtmosphereLightDiskLuminance reads the disk luminance of its light"), DiskCall.Contains(TEXT("(Parameters, 1, ")));
+	UTEST_TRUE(TEXT("SkyAtmosphereLightDiskLuminance keeps the disk angle and does not conserve the energy without an override"), DiskCall.Contains(TEXT("(Parameters, 1, -1.00000000f, false)")));
+
+	UTEST_TRUE(TEXT("SkyAtmosphereViewLuminance reads the view luminance"), CallLine(TranslateWith([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Material); }), TEXT("MaterialExpressionSkyAtmosphereViewLuminance")).Contains(TEXT("(Parameters, ")));
+	// A connected direction is the one the view luminance looks along.
+	const FString ConnectedViewSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyAtmosphereViewLuminance* View = AddExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Material);
+		UMaterialExpressionConstant3Vector* Direction = AddExpression<UMaterialExpressionConstant3Vector>(Material);
+		Direction->Constant = FLinearColor(0.0f, 1.0f, 0.0f);
+		// WorldDirection is private, so reach it through reflection.
+		const FStructProperty* DirectionProperty = CastField<FStructProperty>(View->GetClass()->FindPropertyByName(TEXT("WorldDirection")));
+		DirectionProperty->ContainerPtrToValuePtr<FExpressionInput>(View)->Connect(0, Direction);
+		return View;
+	});
+	UTEST_TRUE(TEXT("SkyAtmosphereViewLuminance passes the connected direction"), CallLine(ConnectedViewSource, TEXT("MaterialExpressionSkyAtmosphereViewLuminance")).Contains(TEXT("(Parameters, MaterialFloat3(0.00000000f,1.00000000f,0.00000000f).rgb)")));
+	UTEST_TRUE(TEXT("SkyAtmosphereDistantLightScatteredLuminance reads the scattered luminance"), CallLine(TranslateWith([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance>(Material); }), TEXT("MaterialExpressionSkyAtmosphereDistantLightScatteredLuminance")).Contains(TEXT("(Parameters)")));
+
+	// The main directional light has an output for the illuminance and one for the direction.
+	const auto MainLightSource = [&](int32 OutputIndex)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionMainDirectionalLight* Light = AddExpression<UMaterialExpressionMainDirectionalLight>(*Material);
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Light, 0, OutputIndex));
+		return TranslateLegacy(*this, *Material);
+	};
+	const FString IlluminanceOutputSource = MainLightSource(0);
+	const FString DirectionOutputSource = MainLightSource(1);
+	UTEST_TRUE(TEXT("The illuminance output of MainDirectionalLight reads the illuminance"), Reads(IlluminanceOutputSource, TEXT("MaterialExpressionMainDirectionalLightIlluminance()")));
+	UTEST_FALSE(TEXT("The illuminance output of MainDirectionalLight does not read the direction"), Reads(IlluminanceOutputSource, TEXT("MaterialExpressionMainDirectionalLightDirection()")));
+	UTEST_TRUE(TEXT("The direction output of MainDirectionalLight reads the direction"), Reads(DirectionOutputSource, TEXT("MaterialExpressionMainDirectionalLightDirection()")));
+	UTEST_FALSE(TEXT("The direction output of MainDirectionalLight does not read the illuminance"), Reads(DirectionOutputSource, TEXT("MaterialExpressionMainDirectionalLightIlluminance()")));
+
+	// The environment map sample reads the connected roughness, and a default direction and roughness without inputs.
+	const FString DefaultEnvMapSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionSkyLightEnvMapSample>(Material); });
+	UTEST_TRUE(TEXT("SkyLightEnvMapSample samples up with zero roughness without inputs"), CallLine(DefaultEnvMapSource, TEXT("MaterialExpressionSkyLightEnvMapSample")).Contains(TEXT("(MaterialFloat3(0.00000000f,0.00000000f,1.00000000f), 0.00000000f)")));
+	const FString RoughEnvMapSource = TranslateWith([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionSkyLightEnvMapSample* Sample = AddExpression<UMaterialExpressionSkyLightEnvMapSample>(Material);
+		UMaterialExpressionConstant* Roughness = AddExpression<UMaterialExpressionConstant>(Material);
+		Roughness->R = 0.75f;
+		Sample->Roughness.Connect(0, Roughness);
+		return Sample;
+	});
+	UTEST_TRUE(TEXT("SkyLightEnvMapSample passes the connected roughness as the second argument"), CallLine(RoughEnvMapSource, TEXT("MaterialExpressionSkyLightEnvMapSample")).Contains(TEXT("(MaterialFloat3(0.00000000f,0.00000000f,1.00000000f), 0.75000000f)")));
+
 	return true;
 }
 

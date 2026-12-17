@@ -92,6 +92,7 @@
 #include "Materials/MaterialExpressionArctangent2.h"
 #include "Materials/MaterialExpressionArctangent2Fast.h"
 #include "Materials/MaterialExpressionArctangentFast.h"
+#include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionBlend.h"
 #include "Materials/MaterialExpressionBlendMaterialAttributes.h"
 #include "Materials/MaterialExpressionBreakMaterialAttributes.h"
@@ -135,6 +136,7 @@
 #include "Materials/MaterialExpressionIsFirstPerson.h"
 #include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionLength.h"
+#include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
@@ -142,6 +144,7 @@
 #include "Materials/MaterialExpressionLogarithm10.h"
 #include "Materials/MaterialExpressionLogarithm2.h"
 #include "Materials/MaterialExpressionLoop.h"
+#include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMaterialProxyReplace.h"
@@ -171,6 +174,10 @@
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSign.h"
 #include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
+#include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
+#include "Materials/MaterialExpressionSkyLightEnvMapSample.h"
 #include "Materials/MaterialExpressionSmoothStep.h"
 #include "Materials/MaterialExpressionSquareRoot.h"
 #include "Materials/MaterialExpressionStaticBool.h"
@@ -205,7 +212,6 @@
 #include "Shader/ShaderValueCodegen.h"
 #endif
 
-#include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionCollectionTransform.h"
@@ -237,7 +243,6 @@
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
-#include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
@@ -294,12 +299,6 @@
 #include "Materials/MaterialExpressionDistanceToNearestSurface.h"
 #include "Materials/MaterialExpressionDistanceFieldGradient.h"
 #include "Materials/MaterialExpressionDistanceFieldApproxAO.h"
-#include "Materials/MaterialExpressionAtmosphericLightVector.h"
-#include "Materials/MaterialExpressionAtmosphericLightColor.h"
-#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
-#include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
-#include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
-#include "Materials/MaterialExpressionSkyLightEnvMapSample.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionSubstrate.h"
@@ -311,7 +310,6 @@
 #include "Materials/MaterialExpressionOperator.h"
 #include "Materials/MaterialExpressionAggregate.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
-#include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "EditorSupportDelegates.h"
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -6167,14 +6165,9 @@ void UMaterialExpressionParticleMacroUV::GetCaption(TArray<FString>& OutCaptions
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionLightVector::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionLightVectorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->LightVector();
-}
-
-void UMaterialExpressionLightVector::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Light Vector"));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -12419,51 +12412,17 @@ void UMaterialExpressionParticleSpriteRotation::GetCaption(TArray<FString>& OutC
 	Atmospheric fog material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-UMaterialExpressionAtmosphericFogColor::UMaterialExpressionAtmosphericFogColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionAtmosphericFogColorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = false;
-}
-
-FName UMaterialExpressionAtmosphericFogColor::GetInputName(int32 InputIndex) const
-{
-	if (GetInput(InputIndex) == &WorldPosition)
-	{
-		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
-	}
-
-	return Super::GetInputName(InputIndex);
-}
-
-void UMaterialExpressionAtmosphericFogColor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
-	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, WorldPositionOriginType))
-	{
-		if (UEdGraphNode* GraphNode = GetPartial<FMaterialExpressionGraphData>().GraphNode)
-		{
-			GraphNode->ReconstructNode();
-		}
-	}
-
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-int32 UMaterialExpressionAtmosphericFogColor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionAtmosphericFogColor& FogColor = GetOwner();
 	int32 WorldPositionInput = INDEX_NONE;
 
-	if( WorldPosition.GetTracedInput().Expression )
+	if( FogColor.WorldPosition.GetTracedInput().Expression )
 	{
-		WorldPositionInput = WorldPosition.Compile(Compiler);
+		WorldPositionInput = FogColor.WorldPosition.Compile(Compiler);
 	}
 
-	return Compiler->AtmosphericFogColor( WorldPositionInput, WorldPositionOriginType );
-}
-
-void UMaterialExpressionAtmosphericFogColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Atmospheric Fog Color (deprecated)"));
+	return Compiler->AtmosphericFogColor( WorldPositionInput, FogColor.WorldPositionOriginType );
 }
 
 /*------------------------------------------------------------------------------
@@ -12722,76 +12681,22 @@ EMaterialValueType UMaterialExpressionVertexInterpolator::GetOutputValueType(int
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionrAtmosphericLightVector
-///////////////////////////////////////////////////////////////////////////////
-#if WITH_EDITOR
-void UMaterialExpressionAtmosphericLightVector::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Atmosphere Sun Light Vector"));
-}
-#endif // WITH_EDITOR
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionrAtmosphericLightColor
-///////////////////////////////////////////////////////////////////////////////
-#if WITH_EDITOR
-void UMaterialExpressionAtmosphericLightColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Atmosphere Sun Light Illuminance On Ground (not per pixel)"));
-}
-#endif // WITH_EDITOR
-
-///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionSkyAtmosphereLightIlluminance
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-FName UMaterialExpressionSkyAtmosphereLightIlluminance::GetInputName(int32 InputIndex) const
+int32 FMaterialExpressionSkyAtmosphereLightIlluminanceTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (GetInput(InputIndex) == &WorldPosition)
-	{
-		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
-	}
-
-	return Super::GetInputName(InputIndex);
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminance::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
-	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, WorldPositionOriginType))
-	{
-		if (UEdGraphNode* GraphNode = GetPartial<FMaterialExpressionGraphData>().GraphNode)
-		{
-			GraphNode->ReconstructNode();
-		}
-	}
-
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-int32 UMaterialExpressionSkyAtmosphereLightIlluminance::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionSkyAtmosphereLightIlluminance& Illuminance = GetOwner();
 	int32 WorldPositionInput;
-	if (WorldPosition.GetTracedInput().Expression)
+	if (Illuminance.WorldPosition.GetTracedInput().Expression)
 	{
-		WorldPositionInput = WorldPosition.Compile(Compiler);
+		WorldPositionInput = Illuminance.WorldPosition.Compile(Compiler);
 	}
 	else
 	{
-		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(Illuminance.WorldPositionOriginType));
 	}
-	return Compiler->SkyAtmosphereLightIlluminance(WorldPositionInput, WorldPositionOriginType, LightIndex);
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminance::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("SkyAtmosphereLightIlluminance[%i]"), LightIndex));
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminance::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(TEXT("Returns the light illuminance at the specified world position. This node samples the transmitance texture once."), 80, OutToolTip);
-
+	return Compiler->SkyAtmosphereLightIlluminance(WorldPositionInput, Illuminance.WorldPositionOriginType, Illuminance.LightIndex);
 }
 #endif // WITH_EDITOR
 
@@ -12799,20 +12704,9 @@ void UMaterialExpressionSkyAtmosphereLightIlluminance::GetExpressionToolTip(TArr
 // UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyAtmosphereLightIlluminanceOnGroundTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	return Compiler->SkyAtmosphereLightIlluminanceOnGround(LightIndex);
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("SkyAtmosphereLightIlluminanceOnGround[%i]"), LightIndex));
-}
-
-void UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(TEXT("Returns the light illuminance at level = 0 meter on the ground at the top of the planet. This node is cheap: it does not sample the transmitance texture."), 80, OutToolTip);
-
+	return Compiler->SkyAtmosphereLightIlluminanceOnGround(GetOwner().LightIndex);
 }
 #endif // WITH_EDITOR
 
@@ -12820,14 +12714,9 @@ void UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::GetExpressionTool
 // UMaterialExpressionSkyAtmosphereLightDirection
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyAtmosphereLightDirection::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyAtmosphereLightDirectionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	return Compiler->SkyAtmosphereLightDirection(LightIndex);
-}
-
-void UMaterialExpressionSkyAtmosphereLightDirection::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("SkyAtmosphereLightDirection[%i]"), LightIndex));
+	return Compiler->SkyAtmosphereLightDirection(GetOwner().LightIndex);
 }
 #endif // WITH_EDITOR
 
@@ -12835,20 +12724,16 @@ void UMaterialExpressionSkyAtmosphereLightDirection::GetCaption(TArray<FString>&
 // UMaterialExpressionSkyAtmosphereLightDiskLuminance
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyAtmosphereLightDiskLuminance::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyAtmosphereLightDiskLuminanceTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionSkyAtmosphereLightDiskLuminance& DiskLuminance = GetOwner();
 	int32 CosHalfDiskRadiusCodeChunk = INDEX_NONE;
-	if (DiskAngularDiameterOverride.GetTracedInput().Expression)
+	if (DiskLuminance.DiskAngularDiameterOverride.GetTracedInput().Expression)
 	{
 		// Convert from apex angle (angular diameter) to cosine of the disk radius.
-		CosHalfDiskRadiusCodeChunk = Compiler->Cosine(Compiler->Mul(Compiler->Constant(0.5f * float(UE_PI) / 180.0f), DiskAngularDiameterOverride.Compile(Compiler)));
+		CosHalfDiskRadiusCodeChunk = Compiler->Cosine(Compiler->Mul(Compiler->Constant(0.5f * float(UE_PI) / 180.0f), DiskLuminance.DiskAngularDiameterOverride.Compile(Compiler)));
 	}
-	return Compiler->SkyAtmosphereLightDiskLuminance(LightIndex, CosHalfDiskRadiusCodeChunk, EnergyConservationForOverridenDiscAngle);
-}
-
-void UMaterialExpressionSkyAtmosphereLightDiskLuminance::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf(TEXT("SkyAtmosphereLightDiskLuminance[%i]"), LightIndex));
+	return Compiler->SkyAtmosphereLightDiskLuminance(DiskLuminance.LightIndex, CosHalfDiskRadiusCodeChunk, DiskLuminance.EnergyConservationForOverridenDiscAngle);
 }
 #endif // WITH_EDITOR
 
@@ -12856,107 +12741,52 @@ void UMaterialExpressionSkyAtmosphereLightDiskLuminance::GetCaption(TArray<FStri
 // UMaterialExpressionSkyAtmosphereViewLuminance
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyAtmosphereViewLuminance::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyAtmosphereViewLuminanceTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionSkyAtmosphereViewLuminance& ViewLuminance = GetOwner();
 	int32 WorldDirectionCodeChunk = INDEX_NONE;
-	if (WorldDirection.GetTracedInput().Expression)
+	if (ViewLuminance.WorldDirection.GetTracedInput().Expression)
 	{
-		WorldDirectionCodeChunk = WorldDirection.Compile(Compiler);
+		WorldDirectionCodeChunk = ViewLuminance.WorldDirection.Compile(Compiler);
 	}
 	return Compiler->SkyAtmosphereViewLuminance(WorldDirectionCodeChunk);
 }
-
-void UMaterialExpressionSkyAtmosphereViewLuminance::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("SkyAtmosphereViewLuminance"));
-}
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionSkyAtmosphereAerialPerpsective
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-FName UMaterialExpressionSkyAtmosphereAerialPerspective::GetInputName(int32 InputIndex) const
+int32 FMaterialExpressionSkyAtmosphereAerialPerspectiveTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (GetInput(InputIndex) == &WorldPosition)
-	{
-		return UE::MaterialTranslatorUtils::GetWorldPositionInputName(WorldPositionOriginType);
-	}
-
-	return Super::GetInputName(InputIndex);
-}
-
-void UMaterialExpressionSkyAtmosphereAerialPerspective::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
-	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, WorldPositionOriginType))
-	{
-		if (UEdGraphNode* GraphNode = GetPartial<FMaterialExpressionGraphData>().GraphNode)
-		{
-			GraphNode->ReconstructNode();
-		}
-	}
-
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-int32 UMaterialExpressionSkyAtmosphereAerialPerspective::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionSkyAtmosphereAerialPerspective& AerialPerspective = GetOwner();
 	int32 WorldPositionInput;
-	if (WorldPosition.GetTracedInput().Expression)
+	if (AerialPerspective.WorldPosition.GetTracedInput().Expression)
 	{
-		WorldPositionInput = WorldPosition.Compile(Compiler);
+		WorldPositionInput = AerialPerspective.WorldPosition.Compile(Compiler);
 	}
 	else
 	{
-		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(WorldPositionOriginType));
+		WorldPositionInput = Compiler->WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(AerialPerspective.WorldPositionOriginType));
 	}
-	return Compiler->SkyAtmosphereAerialPerspective(WorldPositionInput, WorldPositionOriginType);
-}
-
-void UMaterialExpressionSkyAtmosphereAerialPerspective::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("SkyAtmosphereAerialPerspective"));
+	return Compiler->SkyAtmosphereAerialPerspective(WorldPositionInput, AerialPerspective.WorldPositionOriginType);
 }
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionSkyAtmosphereAerialPerpsective
+// UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyAtmosphereDistantLightScatteredLuminanceTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->SkyAtmosphereDistantLightScatteredLuminance();
-}
-
-void UMaterialExpressionSkyAtmosphereDistantLightScatteredLuminance::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("SkyAtmosphereDistantLightScatteredLuminance"));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionMainDirectionalLight
 ///////////////////////////////////////////////////////////////////////////////
 
-UMaterialExpressionMainDirectionalLight::UMaterialExpressionMainDirectionalLight(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	struct FConstructorStatics
-	{
-		FText NAME_MainDirectionalLight;
-		FConstructorStatics() : NAME_MainDirectionalLight(LOCTEXT("Forward Selected Directional Light", "Forward Selected Directional Light")) {}
-	};
-	static FConstructorStatics ConstructorStatics;
-	MenuCategories.Add(ConstructorStatics.NAME_MainDirectionalLight);
-
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Illuminance")));
-	Outputs.Add(FExpressionOutput(TEXT("Direction")));
-}
-
-int32 UMaterialExpressionMainDirectionalLight::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionMainDirectionalLightTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (OutputIndex == 0)
 	{
@@ -12968,21 +12798,6 @@ int32 UMaterialExpressionMainDirectionalLight::Compile(class FMaterialCompiler* 
 	}
 	check(false);
 	return INDEX_NONE;
-}
-
-void UMaterialExpressionMainDirectionalLight::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Forward Selected Directional Light"));
-}
-
-EMaterialValueType UMaterialExpressionMainDirectionalLight::GetOutputValueType(int32 OutputIndex)
-{
-	return MCT_Float3; // Direction and illuminance are float3
-}
-
-void UMaterialExpressionMainDirectionalLight::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	OutToolTip.Add(FText(LOCTEXT("MainDirectionalLightTT", "This node returns attributes from the selected main directional light used for the forward shading and lighting of translucent, fog or single layer water. It accounts for ForwardShadingPriority then intensity.")).ToString());
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -13928,10 +13743,11 @@ int32 FMaterialExpressionLoopIterationTranslation::Compile(FMaterialCompiler* Co
 // UMaterialExpressionSkyLightEnvMapSample
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionSkyLightEnvMapSample::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSkyLightEnvMapSampleTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	int32 DirectionCodeChunk = Direction.GetTracedInput().Expression ? Direction.Compile(Compiler) : Compiler->Constant3(0.0f, 0.0f, 1.0f);
-	int32 RoughnessCodeChunk = Roughness.GetTracedInput().Expression ? Roughness.Compile(Compiler) : Compiler->Constant(0.0f);
+	UMaterialExpressionSkyLightEnvMapSample& EnvMapSample = GetOwner();
+	int32 DirectionCodeChunk = EnvMapSample.Direction.GetTracedInput().Expression ? EnvMapSample.Direction.Compile(Compiler) : Compiler->Constant3(0.0f, 0.0f, 1.0f);
+	int32 RoughnessCodeChunk = EnvMapSample.Roughness.GetTracedInput().Expression ? EnvMapSample.Roughness.Compile(Compiler) : Compiler->Constant(0.0f);
 
 	if (DirectionCodeChunk == INDEX_NONE)
 	{
@@ -13943,11 +13759,6 @@ int32 UMaterialExpressionSkyLightEnvMapSample::Compile(class FMaterialCompiler* 
 	}
 
 	return Compiler->SkyLightEnvMapSample(DirectionCodeChunk, RoughnessCodeChunk);
-}
-
-void UMaterialExpressionSkyLightEnvMapSample::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Sky Light Env Map Sample"));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
