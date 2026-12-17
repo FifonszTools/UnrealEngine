@@ -1334,6 +1334,7 @@ namespace Gauntlet
 				// TryGetValue leaves the out parameter null when the route is not registered.
 				Routes.TryGetValue(CallPath, out GauntletHttpRouteDelegate MatchedDelegate);
 
+				bool bInConnectionIo = false;
 				try
 				{
 					if (MatchedDelegate != null)
@@ -1350,7 +1351,9 @@ namespace Gauntlet
 						string RequestBody;
 						using (StreamReader Reader = new StreamReader(Context.Request.Body, RequestEncoding))
 						{
+							bInConnectionIo = true;
 							RequestBody = await Reader.ReadToEndAsync();
+							bInConnectionIo = false;
 						}
 
 						MatchedDelegate.Invoke(RequestBody, CallResponse);
@@ -1369,6 +1372,7 @@ namespace Gauntlet
 					Context.Response.ContentType = "text/plain";
 					byte[] ResponseBuffer = Encoding.UTF8.GetBytes(CallResponse.ResponseBody ?? string.Empty);
 					Context.Response.ContentLength = ResponseBuffer.Length;
+					bInConnectionIo = true;
 					await Context.Response.Body.WriteAsync(ResponseBuffer, 0, ResponseBuffer.Length);
 				}
 				catch (Exception Error)
@@ -1400,6 +1404,11 @@ namespace Gauntlet
 							Log.SuspendECErrorParsing();
 							Log.Info("Prevented Shutdown failure. Discarded response for call to {CallPath} because we are in the process of shutting down. Error: {ErrorMessage}", CallPath.Path, Error.Message);
 							Log.ResumeECErrorParsing();
+						}
+						else if (bInConnectionIo && Context.RequestAborted.IsCancellationRequested)
+						{
+							// The body read or the response write ended because the connection was aborted: the route did not fail, and the caller's fate is the test's call
+							Log.Info(KnownLogEvents.Horde_BuildHealth_Ignore, "Call to {CallPath} lost its connection before it completed. Error: {ErrorMessage}", CallPath.Path, Error.Message);
 						}
 						else
 						{

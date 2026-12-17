@@ -9,11 +9,13 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Gauntlet;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Logging = Microsoft.Extensions.Logging;
 
 namespace AutomationTool.Tests.Gauntlet
 {
@@ -38,6 +40,9 @@ namespace AutomationTool.Tests.Gauntlet
 		private const int MinimumWorkerThreads = 32;
 
 		private static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(10);
+
+		private const string LostConnectionRoute = "/lost-connection-post";
+		private const string FailingRoute = "/failing-post";
 		private RpcExecutor? Executor;
 
 		[ClassInitialize]
@@ -45,6 +50,19 @@ namespace AutomationTool.Tests.Gauntlet
 		{
 			ThreadPool.GetMinThreads(out int MinWorkerThreads, out int MinCompletionPortThreads);
 			ThreadPool.SetMinThreads(Math.Max(MinWorkerThreads, MinimumWorkerThreads), MinCompletionPortThreads);
+
+			// Gauntlet.Log throws when no UAT entry point set this flag; set it from the environment (InitializeIsBuildMachine needs GlobalCommandLine)
+			try
+			{
+				_ = Automation.IsBuildMachine;
+			}
+			catch (AutomationException)
+			{
+				MethodInfo? Setter = typeof(Automation).GetProperty(nameof(Automation.IsBuildMachine))?.GetSetMethod(nonPublic: true);
+				Assert.IsNotNull(Setter);
+				bool bIsBuildMachine = int.TryParse(Environment.GetEnvironmentVariable("IsBuildMachine"), out int Value) && Value != 0;
+				Setter.Invoke(null, new object[] { bIsBuildMachine });
+			}
 		}
 
 		[TestCleanup]
@@ -174,6 +192,57 @@ namespace AutomationTool.Tests.Gauntlet
 			// Assert
 			Assert.AreEqual(HttpStatusCode.OK, Response.StatusCode);
 			Assert.AreEqual("slow request", ReceivedBody);
+		}
+
+		[TestMethod]
+		public async Task RegisteredPost_CallerClosesBeforeBodyArrives_LogsConnectionLostNotFailed()
+		{
+			// Arrange
+			RpcExecutor TestExecutor = CreateExecutor(new IPEndPoint(IPAddress.Loopback, 0));
+			int DelegateCallCount = 0;
+			TestExecutor.RegisterHttpRoute(new RouteMapping(LostConnectionRoute), (_, _) =>
+				Interlocked.Increment(ref DelegateCallCount));
+			using GauntletLogCapture Capture = new GauntletLogCapture("Call to " + LostConnectionRoute);
+			TestExecutor.StartListenThread();
+			IPEndPoint Endpoint = TestExecutor.BoundEndpoint;
+
+			// Act
+			using (Socket Caller = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+			{
+				await Caller.ConnectAsync(Endpoint);
+				byte[] PartialRequest = Encoding.ASCII.GetBytes(
+					"POST " + LostConnectionRoute + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npartial");
+				int BytesSent = 0;
+				while (BytesSent < PartialRequest.Length)
+				{
+					BytesSent += await Caller.SendAsync(PartialRequest.AsMemory(BytesSent), SocketFlags.None);
+				}
+			}
+
+			// Assert
+			(Logging.LogLevel Level, string Line) Verdict = await Capture.FirstMatch.WaitAsync(HttpTimeout);
+			StringAssert.Contains(Verdict.Line, "lost its connection", "A connection that is gone must be noted, not logged as a failed route.");
+			Assert.AreEqual(Logging.LogLevel.Information, Verdict.Level, "The note must not carry a level the step summary promotes. Logged: " + Verdict.Line);
+			Assert.AreEqual(0, Volatile.Read(ref DelegateCallCount), "The delegate must not run on a body that never arrived.");
+		}
+
+		[TestMethod]
+		public async Task RegisteredPost_DelegateThrows_LogsFailedAtWarning()
+		{
+			// Arrange
+			RpcExecutor TestExecutor = CreateExecutor(new IPEndPoint(IPAddress.Loopback, 0));
+			TestExecutor.RegisterHttpRoute(new RouteMapping(FailingRoute), (_, _) => throw new InvalidOperationException("route failure"));
+			using GauntletLogCapture Capture = new GauntletLogCapture("Call to " + FailingRoute);
+			using HttpClient Client = StartAndCreateClient(TestExecutor);
+
+			// Act
+			(HttpStatusCode StatusCode, string Body, string ContentType) Result = await PostAsync(Client, FailingRoute, "complete body");
+
+			// Assert
+			Assert.AreEqual(HttpStatusCode.InternalServerError, Result.StatusCode);
+			(Logging.LogLevel Level, string Line) Verdict = await Capture.FirstMatch.WaitAsync(HttpTimeout);
+			StringAssert.Contains(Verdict.Line, " failed.", "A route delegate that throws is a failed route.");
+			Assert.AreEqual(Logging.LogLevel.Warning, Verdict.Level, "Logged: " + Verdict.Line);
 		}
 
 		[TestMethod]
@@ -596,6 +665,48 @@ namespace AutomationTool.Tests.Gauntlet
 			{
 				Length = FirstChunk.Length + SecondChunk.Length;
 				return true;
+			}
+		}
+
+		/// <summary>Wraps Gauntlet.Log's sink for its lifetime and completes with the level and text of the first line containing the marker.</summary>
+		private sealed class GauntletLogCapture : Logging.ILogger, IDisposable
+		{
+			private static readonly SemaphoreSlim OneAtATime = new SemaphoreSlim(1, 1);
+			private readonly string Marker;
+			private readonly Logging.ILogger Inner;
+			private readonly TaskCompletionSource<(Logging.LogLevel Level, string Line)> Match =
+				new TaskCompletionSource<(Logging.LogLevel Level, string Line)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+			public Task<(Logging.LogLevel Level, string Line)> FirstMatch => Match.Task;
+
+			public GauntletLogCapture(string InMarker)
+			{
+				OneAtATime.Wait();
+				Marker = InMarker;
+				Inner = global::Gauntlet.Log.Logger;
+				global::Gauntlet.Log.Logger = this;
+			}
+
+			public void Dispose()
+			{
+				global::Gauntlet.Log.Logger = Inner;
+				OneAtATime.Release();
+			}
+
+			public IDisposable? BeginScope<TState>(TState State) where TState : notnull => Inner.BeginScope(State);
+
+			public bool IsEnabled(Logging.LogLevel Level) => Inner.IsEnabled(Level);
+
+			public void Log<TState>(Logging.LogLevel Level, Logging.EventId EventId, TState State, Exception? Exception, Func<TState, Exception?, string> Formatter)
+			{
+				string Line = Formatter(State, Exception);
+				if (Line.Contains(Marker, StringComparison.Ordinal))
+				{
+					// The line under test is the assertion's, not the test log's: a Warning provoked on purpose must not colour the run
+					Match.TrySetResult((Level, Line));
+					return;
+				}
+				Inner.Log(Level, EventId, State, Exception, Formatter);
 			}
 		}
 	}

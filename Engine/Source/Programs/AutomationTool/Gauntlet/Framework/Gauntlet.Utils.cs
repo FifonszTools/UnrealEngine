@@ -222,7 +222,8 @@ namespace Gauntlet
 
 		static int SanitizationSuspendCount = 0;
 
-		static ILogger Logger = EpicGames.Core.Log.Logger;
+		/// <summary>The logger this class writes through; internal so a test can wrap it and read a line's level back.</summary>
+		internal static ILogger Logger = EpicGames.Core.Log.Logger;
 
 		public static void AddCallback(Action<string> CB)
 		{
