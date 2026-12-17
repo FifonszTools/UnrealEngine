@@ -117,6 +117,16 @@ void ComputeClustersHelper(FDynamicMesh3& Mesh, FSizedDisjointSet& OutPlaneGroup
 				}
 			}
 		}
+		else
+		{
+			// Merge the current groups of the edge's triangles, unless an earlier merge already joined them
+			const FIndex2i EdgeT = Mesh.GetEdgeT(EdgeID);
+			EdgeGroups = FIndex2i(OutPlaneGroups.Find(EdgeT.A), OutPlaneGroups.Find(EdgeT.B));
+			if (EdgeGroups.A == EdgeGroups.B)
+			{
+				continue;
+			}
+		}
 
 		// We know UpdatedWt < Threshold, so merge the groups
 		int32 Parent = OutPlaneGroups.Union(EdgeGroups.A, EdgeGroups.B);
