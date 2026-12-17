@@ -315,6 +315,7 @@ static FProperty* ResolveClassVarProperty(UVerseClass* Class, FProperty* VarProp
 				}
 			}
 		}
+		return nullptr;
 	}
 	return VarProp;
 }
@@ -1229,8 +1230,26 @@ static FClassVar FindClassVarInClass(const FClassVarKey& Key)
 		return FClassVar();
 	}
 
+	const FVerseClassVarAccessors* Accessors = Class->FindAccessors(Key.VarName);
 	FProperty* Property = ResolveClassVarProperty(Class, Key.OperandProperty);
-	return FClassVar(Property, Class->FindAccessors(Key.VarName), USolarisUtilLibrary::IsCheckedByValidate(Property));
+	if (!Accessors)
+	{
+		if (!Property)
+		{
+			return FClassVar();
+		}
+		UClass* OwnerClass = Property->GetOwner<UClass>();
+		if (!OwnerClass || !Key.ObjectClass->IsChildOf(OwnerClass))
+		{
+			return FClassVar();
+		}
+	}
+	else if (!Property)
+	{
+		Property = Key.OperandProperty;
+	}
+
+	return FClassVar(Property, Accessors, USolarisUtilLibrary::IsCheckedByValidate(Property));
 }
 
 // The property and accessors change only when the class is garbage collected or the compiler destroys its properties
@@ -1331,6 +1350,22 @@ static FORCENOINLINE void WriteClassVarViaAccessors(FFrame& Stack, UObject* Obj,
 	}
 }
 
+static FORCENOINLINE void DiscardClassVarRHSAndFinish(FFrame& Stack, FProperty* Property)
+{
+	if (Property)
+	{
+		void* DiscardStorage = FMemory_Alloca_Aligned(Property->GetSize(), Property->GetMinAlignment());
+		Property->InitializeValue(DiscardStorage);
+		Stack.Step(Stack.Object, DiscardStorage);
+		Property->DestroyValue(DiscardStorage);
+	}
+	else
+	{
+		Stack.StepCompiledIn<FProperty>(nullptr);
+	}
+	P_FINISH;
+}
+
 DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 {
 	const uint8* CallSiteAddress = Stack.Code;
@@ -1362,6 +1397,13 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	// for the one in the object's class.
 	if (VarName.IsNone() && !VarProp->HasAnyPropertyFlags(CPF_Virtual))
 	{
+		const UClass* OwnerClass = static_cast<const UClass*>(VarProp->InternalGetOwnerAsUObjectUnsafe());
+		checkSlow(!OwnerClass || VarProp->GetOwner<UClass>() == OwnerClass);
+		if (!OwnerClass || (Obj->GetClass() != OwnerClass && !Obj->IsA(OwnerClass)))
+		{
+			RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object of an incompatible class."));
+			return;
+		}
 		Result->InitField(Obj, VarProp);
 		Result->PredictsVarProperty = bPredictsVar ? VarProp : nullptr;
 		return;
@@ -1369,7 +1411,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execRefClassField)
 	const FClassVar& ClassVar = ClassVarCache.FindOrAdd(CallSiteAddress, FClassVarKey(Obj->GetClass(), VarProp, VarName));
 	if (!ClassVar.Property)
 	{
-		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object whose class chain contains no UVerseClass."));
+		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object of an incompatible class."));
 		return;
 	}
 	VarProp = ClassVar.Property;
@@ -1422,7 +1464,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execMakeClassVarProxy)
 	const FClassVar& ClassVar = ClassVarCache.FindOrAdd(CallSiteAddress, FClassVarKey(Obj->GetClass(), VarProp, VarName));
 	if (!ClassVar.Property)
 	{
-		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object whose class chain contains no UVerseClass."));
+		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object of an incompatible class."));
 		return;
 	}
 	VarProp = ClassVar.Property;
@@ -1482,7 +1524,7 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execReadClassVar)
 	const FClassVar& ClassVar = ClassVarCache.FindOrAdd(CallSiteAddress, FClassVarKey(Obj->GetClass(), VarProp, VarName));
 	if (!ClassVar.Property)
 	{
-		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object whose class chain contains no UVerseClass."));
+		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarRead, TEXT("Attempt to access a `var` on an object of an incompatible class."));
 		return;
 	}
 	VarProp = ClassVar.Property;
@@ -1514,35 +1556,37 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execSetClassVar)
 	const uint8* CallSiteAddress = Stack.Code;
 
 	P_GET_OBJECT(UObject, Obj);
+	FName VarName;
+	Stack.Step(Stack.Object, &VarName);
+	FProperty* VarProp = nullptr;
+	Stack.Step(Stack.Object, &VarProp);
+	FProperty* RHSType = nullptr;
+	Stack.Step(Stack.Object, &RHSType);
+
 	if (!Obj)
 	{
+		DiscardClassVarRHSAndFinish(Stack, RHSType);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of a NULL object."));
 		return;
 	}
-
-	FName VarName;
-	Stack.Step(Stack.Object, &VarName);
 	if (VarName == FName{})
 	{
+		DiscardClassVarRHSAndFinish(Stack, RHSType);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` with an empty FName."));
 		return;
 	}
-
-	FProperty* VarProp = nullptr;
-	Stack.Step(Stack.Object, &VarProp);
 	if (!VarProp)
 	{
+		DiscardClassVarRHSAndFinish(Stack, RHSType);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of a NULL `FProperty*`."));
 		return;
 	}
 
-	FProperty* RHSType = nullptr;
-	Stack.Step(Stack.Object, &RHSType);
-
 	const FClassVar& ClassVar = ClassVarCache.FindOrAdd(CallSiteAddress, FClassVarKey(Obj->GetClass(), VarProp, VarName));
 	if (!ClassVar.Property)
 	{
-		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of an object whose class chain contains no UVerseClass."));
+		DiscardClassVarRHSAndFinish(Stack, RHSType);
+		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of an object of an incompatible class."));
 		return;
 	}
 	VarProp = ClassVar.Property;
@@ -1572,25 +1616,28 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execWriteClassVar)
 {
 	const uint8* CallSiteAddress = Stack.Code;
 	P_GET_OBJECT(UObject, Obj);
+	FName VarName;
+	Stack.Step(Stack.Object, &VarName);
+	FProperty* VarProp = nullptr;
+	Stack.Step(Stack.Object, &VarProp);
+
 	if (!Obj)
 	{
+		DiscardClassVarRHSAndFinish(Stack, VarProp);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite,
 																		 TEXT("Attempt to write a `var` of a NULL object."));
 		return;
 	}
-	FName VarName;
-	Stack.Step(Stack.Object, &VarName);
 	if (VarName == FName{})
 	{
+		DiscardClassVarRHSAndFinish(Stack, VarProp);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite,
 																		 TEXT("Attempt to write a `var` with an empty FName."));
 		return;
 	}
-
-	FProperty* VarProp = nullptr;
-	Stack.Step(Stack.Object, &VarProp);
 	if (!VarProp)
 	{
+		DiscardClassVarRHSAndFinish(Stack, VarProp);
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite,
 																		 TEXT("Attempt to write a `var` of a NULL `FProperty*`."));
 		return;
@@ -1599,20 +1646,14 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execWriteClassVar)
 	const FClassVar& ClassVar = ClassVarCache.FindOrAdd(CallSiteAddress, FClassVarKey(Obj->GetClass(), VarProp, VarName));
 	if (!ClassVar.Property)
 	{
-		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of an object whose class chain contains no UVerseClass."));
+		DiscardClassVarRHSAndFinish(Stack, VarProp);
+		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite, TEXT("Attempt to write a `var` of an object of an incompatible class."));
 		return;
 	}
 	const FVerseClassVarAccessors* Accessors = ClassVar.Accessors;
 
 	if (!Accessors)
 	{
-		if (!Obj->IsA(reinterpret_cast<UVerseClass*>(VarProp->InternalGetOwnerAsUObjectUnsafe())))
-		{
-			RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_InvalidVarWrite,
-																			 TEXT("Attempt to write a `var` with an FProperty whose owner is not a UVerseClass."));
-			return;
-		}
-
 		// this var has no custom verse setter, so we just write it as usual
 		Stack.MostRecentProperty = VarProp;
 		Stack.MostRecentPropertyAddress = VarProp->ContainerPtrToValuePtr<uint8>(Obj);

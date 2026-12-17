@@ -101,12 +101,9 @@ public:
 	TArray<const uLang::CFunction*> GatherBoundFunctionsForUEFunction(const UFunction* UEFunction) const
 	{
 		TArray<const uLang::CFunction*> Result;
-		for (const auto& Pair : FunctionBindingDatas)
+		if (const FBoundFunctionInfo* BoundInfo = FunctionsByUEFunction.Find(UEFunction))
 		{
-			if (Pair.Value.GetUEFunctionNullable() == UEFunction)
-			{
-				Result.Add(Pair.Key.Key);
-			}
+			Result.Append(BoundInfo->Functions);
 		}
 		return Result;
 	}
@@ -213,7 +210,9 @@ private:
 	void LinkSuperClass(Verse::FInitOrValidateUVerseClass& InitOrValidate, const FSolarisScopeBindingDataSimple* SuperBindingData);
 	void LinkInterfaceHierarchy(const uLang::CClass* Interface);
 	void LinkSuperInterface(Verse::FInitOrValidateUVerseClass& InitOrValidate, const uLang::CClass* SuperInterface, Verse::EAddInterfaceType InterfaceType);
+	void BindUEFunction(const uLang::CFunction* SemanticFunction, FSolarisFunctionBindingData& FuncBindingData, UFunction* NewUEFunction);
 	void LinkFunction(FSolarisFunctionBindingData& FunctionBindingData);
+	bool ValidateUniqueScopeFNames(const TArray<const uLang::CClass*>& ClassesProcessed, const TArray<const uLang::CClass*>& InterfacesProcessed, const TArray<const uLang::CModulePart*>& ModulesProcessed);
 	void AppendLinkerGlitch(const char* SymbolName, const char* TypeName, const uLang::CAstNode* DefinitionAstNode) const;
 	static FFunctionMap CollectUHTNativeFunctions(const FSolarisScopeBindingData* BindingData);
 	bool ValidateFunction(const uLang::CFunction* SemanticFunction, FName MangledName, const uLang::CAstNode* FunctionLocusExpr, const uLang::SSignature& Signature, 
@@ -276,8 +275,15 @@ private:
 	TMap<TPair<UVerseClass*, UFunction*>, TUniquePtr<FSolarisLatentSpawnWrapper>> LatentSpawnWrappers;
 	TArray<FSolarisLatentSpawnWrapper*> LatentSpawnWrappersPendingCode;
 
+	struct FBoundFunctionInfo
+	{
+		TArray<const uLang::CFunction*, TInlineAllocator<1>> Functions;
+		const uLang::CFunction* FirstRoot = nullptr;
+	};
+
 	TMap<const uLang::CScope*, FSolarisScopeBindingData> ScopeBindingDatas;
 	TMap<FFunctionBindingKey, FSolarisFunctionBindingData> FunctionBindingDatas;
+	TMap<const UFunction*, FBoundFunctionInfo> FunctionsByUEFunction;
 	TMap<const uLang::CEnumeration*, FSolarisEnumerationBindingData> EnumBindingDatas;
 	
 	TMap<const uLang::CDefinition*, TSet<UObject*>> LinkDependencyOnFunction;

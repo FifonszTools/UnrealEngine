@@ -596,6 +596,11 @@ TOptional<TArray<const uLang::CScope*>> FSolClassGenerator::GenerateUClassesForC
 				LinkFunction(FunctionBindingDataPair.Value);
 			}
 		}
+
+		if (!ValidateUniqueScopeFNames(ClassesProcessed, InterfacesProcessed, ModulesProcessed))
+		{
+			return TOptional<TArray<const uLang::CScope*>>();
+		}
 	}
 
 	TArray<const uLang::CScope*> ScopesProcessed;
@@ -2403,7 +2408,7 @@ bool FSolClassGenerator::BindReflectedFunctions(const uLang::CLogicalScope& Scop
 
 		FuncBindingData.bIsNative = true;
 		FuncBindingData.bIsReflected = true;
-		FuncBindingData.SetUEFunction(Function);
+		BindUEFunction(SemanticFunction, FuncBindingData, Function);
 	}
 	return true;
 }
@@ -2862,7 +2867,7 @@ UFunction* FSolClassGenerator::FindOrGenerateVerseFunction(const uLang::CFunctio
 			ExistingFunction = OwningClass->FindFunctionByName(OldMangledName, EIncludeSuperFlag::ExcludeSuper);
 		}
 
-		FuncBindingData.SetUEFunction(ExistingFunction);
+		BindUEFunction(SemanticFunction, FuncBindingData, ExistingFunction);
 		return ExistingFunction;
 	}
 
@@ -2876,7 +2881,7 @@ UFunction* FSolClassGenerator::FindOrGenerateVerseFunction(const uLang::CFunctio
 		// of the function, so if we hit this case then it is totally correct to just return the
 		// function we just found
 
-		FuncBindingData.SetUEFunction(ExistingFunction);
+		BindUEFunction(SemanticFunction, FuncBindingData, ExistingFunction);
 		return ExistingFunction;
 	}
 
@@ -2984,8 +2989,33 @@ UFunction* FSolClassGenerator::FindOrGenerateVerseFunction(const uLang::CFunctio
 		GetUObjectGenerator().AddMarkFunctionNativeTask(NewFunction);
 	}
 
-	FuncBindingData.SetUEFunction(NewFunction);
+	BindUEFunction(SemanticFunction, FuncBindingData, NewFunction);
 	return NewFunction;
+}
+
+void FSolClassGenerator::BindUEFunction(const uLang::CFunction* SemanticFunction, FSolarisFunctionBindingData& FuncBindingData, UFunction* NewUEFunction)
+{
+	UFunction* OldUEFunction = FuncBindingData.GetUEFunctionNullable();
+	if (OldUEFunction == NewUEFunction)
+	{
+		return;
+	}
+
+	if (OldUEFunction)
+	{
+		if (FBoundFunctionInfo* OldInfo = FunctionsByUEFunction.Find(OldUEFunction))
+		{
+			OldInfo->Functions.RemoveSingle(SemanticFunction);
+			OldInfo->FirstRoot = nullptr;
+		}
+	}
+
+	FuncBindingData.SetUEFunction(NewUEFunction);
+
+	if (NewUEFunction)
+	{
+		FunctionsByUEFunction.FindOrAdd(NewUEFunction).Functions.Add(SemanticFunction);
+	}
 }
 
 bool FSolClassGenerator::ValidateFunction(const uLang::CFunction* SemanticFunction, FName MangledName, const uLang::CAstNode* FunctionLocusExpr, const uLang::SSignature& Signature,
@@ -3568,6 +3598,328 @@ void FSolClassGenerator::LinkFunction(FSolarisFunctionBindingData& FunctionBindi
 		FSolarisInitOrValidate<UVerseClass> InitOrValidate(Diagnostics, &*FunctionBindingData.TaskClass);
 		LinkSuperClass(InitOrValidate, GenericTaskClassBinding);
 	}
+}
+
+bool FSolClassGenerator::ValidateUniqueScopeFNames(
+	const TArray<const uLang::CClass*>& ClassesProcessed,
+	const TArray<const uLang::CClass*>& InterfacesProcessed,
+	const TArray<const uLang::CModulePart*>& ModulesProcessed)
+{
+	struct FScopeToValidate
+	{
+		const uLang::CScope* SemanticScope;
+		const FSolarisScopeBindingData* BindingData;
+	};
+
+	TArray<FScopeToValidate> ScopesToValidate;
+	auto&& CollectScope = [this, &ScopesToValidate](const uLang::CScope* SemanticScope)
+	{
+		const uLang::CAstPackage* Package = SemanticScope->GetPackage();
+		if (!Package || !VerseFN::UploadedAtFNVersion::EnforceBPVMUniqueFNames(Package->_UploadedAtFNVersion))
+		{
+			return;
+		}
+		const FSolarisScopeBindingData* ScopeBindingData = FindBindingDataForScope(SemanticScope);
+		if (!ScopeBindingData || ScopeBindingData->ImportType != ESolarisImportType::Verse)
+		{
+			return;
+		}
+		ScopesToValidate.Add({ SemanticScope, ScopeBindingData });
+	};
+
+	for (const uLang::CClass* SemanticInterface : InterfacesProcessed)
+	{
+		CollectScope(SemanticInterface);
+	}
+	for (const uLang::CClass* SemanticClass : ClassesProcessed)
+	{
+		CollectScope(SemanticClass);
+	}
+	for (const uLang::CModulePart* SemanticModule : ModulesProcessed)
+	{
+		CollectScope(SemanticModule);
+	}
+	if (ScopesToValidate.IsEmpty())
+	{
+		return true;
+	}
+
+	auto&& GetBaseOverriddenPrototype = [](const uLang::CFunction* Function) -> const uLang::CFunction*
+	{
+		while (const uLang::CFunction* Original = Function->GetCoercedOriginalFunction())
+		{
+			Function = Original;
+		}
+		return Function->GetBaseOverriddenDefinition().GetPrototypeDefinition();
+	};
+
+	auto&& FindOrCacheRoot = [this, &GetBaseOverriddenPrototype](const UFunction* Function) -> const uLang::CFunction*
+	{
+		FBoundFunctionInfo* Info = FunctionsByUEFunction.Find(Function);
+		if (!Info || Info->Functions.IsEmpty())
+		{
+			return nullptr;
+		}
+		if (!Info->FirstRoot)
+		{
+			Info->FirstRoot = GetBaseOverriddenPrototype(Info->Functions[0]);
+		}
+		return Info->FirstRoot;
+	};
+
+	static const FName BlockFunctionName(TEXT("$Block"));
+	static const FName InitInstanceFunctionName(TEXT("$InitInstance"));
+
+	TSet<FName> SeenPropertyNames;
+	TSet<const uLang::CFunction*> SeenRoots;
+	TMap<FName, const uLang::CFunction*> RootByFName;
+	TSet<FName> ReportedFNames;
+	TSet<const UClass*> ScannedInterfaces;
+	bool bValid = true;
+
+	auto&& ValidateDataProperties = [this, &SeenPropertyNames, &bValid](const uLang::CScope* SemanticScope, const FSolarisScopeBindingData* ScopeBindingData)
+	{
+		UStruct* Struct = ScopeBindingData->UEObject;
+		if (!Struct || !Struct->ChildProperties)
+		{
+			return;
+		}
+
+		SeenPropertyNames.Reset();
+		for (FField* Field = Struct->ChildProperties; Field != nullptr; Field = Field->Next)
+		{
+			const FName FieldName = Field->GetFName();
+			if (FieldName == UVerseClass::StructPaddingDummyName)
+			{
+				continue;
+			}
+			bool bAlreadyInSet = false;
+			SeenPropertyNames.Add(FieldName, &bAlreadyInSet);
+			if (bAlreadyInSet)
+			{
+				const uLang::CUTF8String ScopePath = SemanticScope->GetScopePath('/');
+				const uLang::CUTF8String FieldNameStr = FULangConversionUtils::FNameToULangStr(FieldName);
+				Diagnostics->AppendGlitch(
+					uLang::SGlitchResult(
+						uLang::EDiagnostic::ErrToolchain_Internal,
+						uLang::CUTF8String("Found multiple properties in `%s` that map to the same UE property name `%s`.",
+							ScopePath.AsCString(),
+							FieldNameStr.AsCString())),
+					uLang::SGlitchLocus(ScopeBindingData->DefinitionAstNode));
+				bValid = false;
+			}
+		}
+
+		if (!Struct->GetSuperStruct() || SeenPropertyNames.IsEmpty())
+		{
+			return;
+		}
+
+		for (UStruct* SuperStruct = Struct->GetSuperStruct(); SuperStruct != nullptr; SuperStruct = SuperStruct->GetSuperStruct())
+		{
+			for (FField* Field = SuperStruct->ChildProperties; Field != nullptr; Field = Field->Next)
+			{
+				const FName FieldName = Field->GetFName();
+				if (FieldName != UVerseClass::StructPaddingDummyName && SeenPropertyNames.Remove(FieldName) > 0)
+				{
+					const uLang::CUTF8String ScopePath = SemanticScope->GetScopePath('/');
+					const uLang::CUTF8String FieldNameStr = FULangConversionUtils::FNameToULangStr(FieldName);
+					Diagnostics->AppendGlitch(
+						uLang::SGlitchResult(
+							uLang::EDiagnostic::ErrToolchain_Internal,
+							uLang::CUTF8String("Property in `%s` maps to the same UE property name `%s` as an inherited property.",
+								ScopePath.AsCString(),
+								FieldNameStr.AsCString())),
+						uLang::SGlitchLocus(ScopeBindingData->DefinitionAstNode));
+					bValid = false;
+				}
+			}
+		}
+	};
+
+	auto&& ValidateFunctionLookupSpace = [this, &FindOrCacheRoot, &GetBaseOverriddenPrototype, &SeenRoots, &RootByFName, &ReportedFNames, &ScannedInterfaces, &bValid](
+		const uLang::CScope* SemanticScope,
+		const FSolarisScopeBindingData* ScopeBindingData)
+	{
+		UVerseClass* VerseClass = Cast<UVerseClass>(ScopeBindingData->UEObject);
+		if (!VerseClass)
+		{
+			return;
+		}
+
+		const bool bCheckCrossHierarchy = !VerseClass->Interfaces.IsEmpty() || Cast<UVerseClass>(VerseClass->GetSuperClass()) != nullptr;
+		if (bCheckCrossHierarchy)
+		{
+			RootByFName.Reset();
+			ReportedFNames.Reset();
+			ScannedInterfaces.Reset();
+		}
+
+		auto&& CheckFunction = [this, SemanticScope, ScopeBindingData, VerseClass, &FindOrCacheRoot, &RootByFName, &ReportedFNames, &bValid](
+			const UFunction* Function,
+			const uLang::CFunction* KnownRoot)
+		{
+			const FName FunctionFName = Function->GetFName();
+			if (FunctionFName == UVerseClass::InitCDOFunctionName
+				|| FunctionFName == BlockFunctionName
+				|| FunctionFName == InitInstanceFunctionName)
+			{
+				return;
+			}
+
+			const uLang::CFunction* Root = KnownRoot ? KnownRoot : FindOrCacheRoot(Function);
+			if (!Root)
+			{
+				return;
+			}
+
+			if (const uLang::CFunction* const* ExistingRoot = RootByFName.Find(FunctionFName))
+			{
+				if (*ExistingRoot != Root && !ReportedFNames.Contains(FunctionFName))
+				{
+					ReportedFNames.Add(FunctionFName);
+					const uLang::CAstNode* ReportLocus = ScopeBindingData->DefinitionAstNode;
+					if (Function->GetOuterUClass() == VerseClass)
+					{
+						if (const FBoundFunctionInfo* BoundInfo = FunctionsByUEFunction.Find(Function); BoundInfo && !BoundInfo->Functions.IsEmpty())
+						{
+							ReportLocus = BoundInfo->Functions[0]->GetIrNode();
+						}
+					}
+					else if (const UFunction* OwnFunction = VerseClass->FindFunctionByName(FunctionFName, EIncludeSuperFlag::ExcludeSuper))
+					{
+						if (const FBoundFunctionInfo* OwnBoundInfo = FunctionsByUEFunction.Find(OwnFunction); OwnBoundInfo && !OwnBoundInfo->Functions.IsEmpty())
+						{
+							ReportLocus = OwnBoundInfo->Functions[0]->GetIrNode();
+						}
+					}
+
+					const uLang::CUTF8String ScopePath = SemanticScope->GetScopePath('/');
+					const uLang::CUTF8String FunctionNameStr = FULangConversionUtils::FNameToULangStr(FunctionFName);
+					Diagnostics->AppendGlitch(
+						uLang::SGlitchResult(
+							uLang::EDiagnostic::ErrToolchain_Internal,
+							uLang::CUTF8String("Multiple unrelated functions in `%s` map to the same UE function name `%s`.",
+								ScopePath.AsCString(),
+								FunctionNameStr.AsCString())),
+						uLang::SGlitchLocus(ReportLocus));
+					bValid = false;
+				}
+			}
+			else
+			{
+				RootByFName.Add(FunctionFName, Root);
+			}
+		};
+
+		// 1. Own functions on this class: check same-UFunction collisions and seed RootByFName for Step 2.
+		for (UField* Field = VerseClass->Children; Field != nullptr; Field = Field->Next)
+		{
+			const UFunction* UEFunction = Cast<UFunction>(Field);
+			if (!UEFunction)
+			{
+				continue;
+			}
+			FBoundFunctionInfo* BoundInfo = FunctionsByUEFunction.Find(UEFunction);
+			if (!BoundInfo || BoundInfo->Functions.IsEmpty())
+			{
+				continue;
+			}
+
+			if (BoundInfo->Functions.Num() > 1)
+			{
+				if (!BoundInfo->FirstRoot)
+				{
+					BoundInfo->FirstRoot = GetBaseOverriddenPrototype(BoundInfo->Functions[0]);
+				}
+
+				SeenRoots.Reset();
+				SeenRoots.Add(BoundInfo->FirstRoot);
+				for (int32 Index = 1; Index < BoundInfo->Functions.Num(); ++Index)
+				{
+					const uLang::CFunction* OtherSemanticFunction = BoundInfo->Functions[Index];
+					const uLang::CFunction* OtherRoot = GetBaseOverriddenPrototype(OtherSemanticFunction);
+					bool bRootAlreadySeen = false;
+					SeenRoots.Add(OtherRoot, &bRootAlreadySeen);
+					if (bRootAlreadySeen)
+					{
+						continue;
+					}
+					const uLang::CUTF8String UEFunctionNameStr = FULangConversionUtils::FNameToULangStr(UEFunction->GetFName());
+					Diagnostics->AppendGlitch(
+						uLang::SGlitchResult(
+							uLang::EDiagnostic::ErrToolchain_Internal,
+							uLang::CUTF8String("Found multiple functions that map to the same target function `%s`.",
+								UEFunctionNameStr.AsCString())),
+						uLang::SGlitchLocus(OtherSemanticFunction->GetIrNode()));
+					bValid = false;
+				}
+			}
+
+			if (bCheckCrossHierarchy)
+			{
+				if (!BoundInfo->FirstRoot)
+				{
+					BoundInfo->FirstRoot = GetBaseOverriddenPrototype(BoundInfo->Functions[0]);
+				}
+				CheckFunction(UEFunction, BoundInfo->FirstRoot);
+			}
+		}
+
+		if (!bCheckCrossHierarchy)
+		{
+			return;
+		}
+
+		// 2. Cross-hierarchy UClass::FindFunctionByName lookup-space collisions (implemented interfaces and superclasses).
+		auto&& ScanInterfaces = [&CheckFunction, &ScannedInterfaces](const UClass* ClassToScan)
+		{
+			for (const FImplementedInterface& ImplementedInterface : ClassToScan->Interfaces)
+			{
+				if (const UClass* InterfaceClass = ImplementedInterface.Class)
+				{
+					bool bAlreadyScanned = false;
+					ScannedInterfaces.Add(InterfaceClass, &bAlreadyScanned);
+					if (bAlreadyScanned)
+					{
+						continue;
+					}
+					for (UField* Field = InterfaceClass->Children; Field != nullptr; Field = Field->Next)
+					{
+						if (const UFunction* Function = Cast<UFunction>(Field))
+						{
+							CheckFunction(Function, nullptr);
+						}
+					}
+				}
+			}
+		};
+
+		ScanInterfaces(VerseClass);
+		for (const UClass* SuperClass = VerseClass->GetSuperClass(); SuperClass != nullptr; SuperClass = SuperClass->GetSuperClass())
+		{
+			if (!Cast<UVerseClass>(SuperClass))
+			{
+				continue;
+			}
+			for (UField* Field = SuperClass->Children; Field != nullptr; Field = Field->Next)
+			{
+				if (const UFunction* Function = Cast<UFunction>(Field))
+				{
+					CheckFunction(Function, nullptr);
+				}
+			}
+			ScanInterfaces(SuperClass);
+		}
+	};
+
+	for (const FScopeToValidate& Scope : ScopesToValidate)
+	{
+		ValidateDataProperties(Scope.SemanticScope, Scope.BindingData);
+		ValidateFunctionLookupSpace(Scope.SemanticScope, Scope.BindingData);
+	}
+
+	return bValid;
 }
 
 void FSolClassGenerator::AppendLinkerGlitch(const char* SymbolName, const char* TypeName, const uLang::CAstNode* DefinitionAstNode) const
