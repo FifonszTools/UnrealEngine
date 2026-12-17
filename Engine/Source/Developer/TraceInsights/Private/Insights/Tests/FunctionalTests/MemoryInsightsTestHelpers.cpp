@@ -514,7 +514,8 @@ bool IsResolvedFunction(const FString& Function)
 
 bool IsTraceOrInsightsFunction(const FString& Function)
 {
-	if (Function.Contains(TEXT("InitializeModule")) || Function.Contains(TEXT("dynamic initializer")))
+	// Module loading, and automation test code in Tests namespaces.
+	if (Function.Contains(TEXT("InitializeModule")) || Function.Contains(TEXT("dynamic initializer")) || Function.Contains(TEXT("::Tests::")))
 	{
 		return false;
 	}
@@ -945,6 +946,11 @@ void AddQuerySteps(FAutomationTestBase& Test, TArray<FStep>& Steps, const TShare
 					*RuleName, Rows, ProviderQuery->Count, Leaves.Num(), Resolved, NoCallstack, Unresolved));
 				TestPtr->TestEqual(FString::Printf(TEXT("%s: the Allocs Table lists the allocations the query returns"), *RuleName), (int64)Rows,
 					ProviderQuery->Count);
+				if (Query.bMayBeEmpty && Rows == 0 && ProviderQuery->Count == 0)
+				{
+					TestPtr->AddWarning(FString::Printf(TEXT("%s: neither the Allocs Table nor the provider has allocations at these markers"), *RuleName));
+					return true;
+				}
 				TestPtr->TestTrue(FString::Printf(TEXT("%s: the query lists allocations"), *RuleName), Rows > 0);
 				TestPtr->TestTrue(FString::Printf(TEXT("%s: allocations show resolved function names"), *RuleName), Resolved > 0);
 				return true;
@@ -1180,13 +1186,14 @@ void AddLlmTagSteps(FAutomationTestBase& Test, TArray<FStep>& Steps, const TShar
 				return true;
 			}
 
-			auto CheckTag = [TestPtr, &All, TimeA](const FString& Tag, bool bMustMatch)
+			enum class ETagCheck { Match, Presence, LogOnly };
+			auto CheckTag = [TestPtr, &All, TimeA](const FString& Tag, ETagCheck Check)
 			{
 				const FLlmTagValue Llm = GetLlmTagValue(TEXT("Default"), Tag, *TimeA);
 				const FBaseTreeNodePtr Node = FindTagNode(All, Tag);
 				const double TableSize = GetAggregatedSize(Node);
 				TestPtr->AddInfo(FString::Printf(TEXT("%s: LLM %.3f MiB, Allocs Table %.3f MiB"), *Tag, (double)Llm.Value / OneMiB, TableSize / OneMiB));
-				if (!bMustMatch)
+				if (Check != ETagCheck::Match)
 				{
 					for (const FString& Child : GetLlmChildTags(TEXT("Default"), Tag))
 					{
@@ -1195,15 +1202,21 @@ void AddLlmTagSteps(FAutomationTestBase& Test, TArray<FStep>& Steps, const TShar
 						TestPtr->AddInfo(FString::Printf(TEXT("  LLM child %s: LLM %.3f MiB, Allocs Table %s"), *Child, (double)ChildLlm.Value / OneMiB,
 							ChildNode.IsValid() ? *FString::Printf(TEXT("%.3f MiB"), GetAggregatedSize(ChildNode) / OneMiB) : TEXT("no node")));
 					}
+				}
+				if (Check == ETagCheck::LogOnly)
+				{
 					return;
 				}
 				if (TestPtr->TestTrue(FString::Printf(TEXT("%s: the LLM graph has a value at marker A"), *Tag), Llm.bHasValue)
 					&& TestPtr->TestTrue(FString::Printf(TEXT("%s: the Allocs Table has the tag's allocations"), *Tag), Node.IsValid()))
 				{
-					TestPtr->TestTrue(FString::Printf(
-						TEXT("%s: the LLM graph and the Allocs Table differ by no more than 1 MiB (LLM %.3f MiB, table %.3f MiB)"),
-						*Tag, (double)Llm.Value / OneMiB, TableSize / OneMiB),
-						FMath::Abs((double)Llm.Value - TableSize) <= OneMiB);
+					if (Check == ETagCheck::Match)
+					{
+						TestPtr->TestTrue(FString::Printf(
+							TEXT("%s: the LLM graph and the Allocs Table differ by no more than 1 MiB (LLM %.3f MiB, table %.3f MiB)"),
+							*Tag, (double)Llm.Value / OneMiB, TableSize / OneMiB),
+							FMath::Abs((double)Llm.Value - TableSize) <= OneMiB);
+					}
 					// The 1 MiB bound alone passes for a small tag even when its group is empty.
 					TestPtr->TestTrue(FString::Printf(TEXT("%s: the Allocs Table group has allocations when LLM reports memory"), *Tag),
 						Llm.Value <= 0 || TableSize > 0.0);
@@ -1211,11 +1224,15 @@ void AddLlmTagSteps(FAutomationTestBase& Test, TArray<FStep>& Steps, const TShar
 			};
 			for (const FString& Tag : Checks.MatchingTags)
 			{
-				CheckTag(Tag, true);
+				CheckTag(Tag, ETagCheck::Match);
+			}
+			for (const FString& Tag : Checks.PresenceTags)
+			{
+				CheckTag(Tag, ETagCheck::Presence);
 			}
 			for (const FString& Tag : Checks.DiagnosticTags)
 			{
-				CheckTag(Tag, false);
+				CheckTag(Tag, ETagCheck::LogOnly);
 			}
 
 			const FLlmTagValue TrackedTotal = GetLlmTagValue(TEXT("Default"), TEXT("TrackedTotal"), *TimeA);
@@ -1241,7 +1258,7 @@ void AddLlmTagSteps(FAutomationTestBase& Test, TArray<FStep>& Steps, const TShar
 			const FBaseTreeNodePtr Untagged = FindTagNode(All, TEXT("Untagged"));
 			if (Untagged.IsValid())
 			{
-				CheckTag(TEXT("Untagged"), true);
+				CheckTag(TEXT("Untagged"), ETagCheck::Match);
 				TArray<FBaseTreeNodePtr> Leaves;
 				CollectLeaves(Untagged, Leaves);
 				TMap<FString, int32> TraceAndInsights;

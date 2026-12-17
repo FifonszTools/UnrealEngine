@@ -227,6 +227,8 @@ struct FRuleQuery
 {
 	ERule Rule = ERule::aAf;
 	double Markers[4] = { 0.0, 0.0, 0.0, 0.0 };
+	/** No allocations, in the Allocs Table and in the provider alike, is a warning instead of a failure. */
+	bool bMayBeEmpty = false;
 };
 
 struct FLlmChecks
@@ -234,6 +236,8 @@ struct FLlmChecks
 	double TimeNear = 60.0;
 	/** The LLM value must be within 1 MiB of the tag's Allocs Table group. */
 	TArray<FString> MatchingTags;
+	/** Like MatchingTags without the 1 MiB check: the LLM graph has a value and the Allocs Table has the tag's allocations. */
+	TArray<FString> PresenceTags;
 	/** Values are logged only. */
 	TArray<FString> DiagnosticTags;
 	/** The Allocs Table must have a group for these tags. */

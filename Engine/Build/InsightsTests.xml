@@ -10,6 +10,7 @@
 	<Option Name="ViewerMode" DefaultValue="false" Description="Whether to run insights tests in viewer mode"/>
 	<Option Name="HubMode" DefaultValue="false" Description="Whether to run insights tests in hub mode"/>
 	<Option Name="GenerateTraces" DefaultValue="false" Description="Set to true to generate insights traces against a list of clients"/>
+	<Option Name="MemoryGameTraces" Restrict="true|false" DefaultValue="false" Description="Record memory traces of a standalone game and of the packaged clients, and run the Memory Insights tests on them (Win64)"/>
 	<Option Name="HostTests" DefaultValue="UnrealInsights" Description="Tests to run with the Insights app"/>
 	<Option Name="Configuration" DefaultValue="Development" Description="Development, Debug or Shipping"/>
 	<Option Name="Devices" DefaultValue="" Description="A list of devices to test for all clients and platforms, separated by ;"/>
@@ -27,6 +28,8 @@
 
 	<Property Name="TestNodes" Value=""/>
 	<Property Name="HostAgents" Value="Win64;Linux;Mac" />
+	<Property Name="MemoryGameTraceDir" Value="$(RootDir)/LocalBuilds/InsightsMemoryGameTraces"/>
+	<Property Name="MemoryGameTraceArgs" Value="-trace=default,memory,bookmark"/>
 
 	<Property Name="ExtraArgs" Value=""/>
 	<Property Name="ExtraArgs" Value="$(ExtraArgs) -devices=$(Devices)" If="'$(Devices)' != ''"/>
@@ -40,6 +43,9 @@
 		<Agent Name="Insights Automation Prerequsites - $(BuildPlatform)" Type="$(AgentType)" If="$(TestOn$(BuildPlatform))">
 			<Node Name="Unreal Editor $(BuildPlatform)">
 				<Compile Target="UnrealEditor" Platform="$(BuildPlatform)" Configuration="$(Configuration)"  Arguments="-UBA"/>
+			</Node>
+			<Node Name="Shader Compile Worker $(BuildPlatform)">
+				<Compile Target="ShaderCompileWorker" Platform="$(BuildPlatform)" Configuration="Development" Arguments="-UBA"/>
 			</Node>
 			<Node Name="Unreal Insights $(BuildPlatform)">
 				<Compile Target="UnrealInsights" Platform="$(BuildPlatform)" Configuration="$(Configuration)" Arguments="-UBA"/>
@@ -98,6 +104,48 @@
 				<Property Name="HubModeTests" Value="StartsWith:UnrealInsights.Frontend.SessionBrowser+StartsWith:UnrealInsights.Frontend.UnrealTraceServer"/>
 				<Property Name="TestNodes" Value="$(TestNodes);Insights Hub Mode $(BuildPlatform)" If="$(HubMode)"/>
 				<Command Name="RunInsightsTests" Arguments="-test=InsightsTests -mode=Hub -HostTests=$(HubModeTests) -configuration=$(Configuration) $(ExtraArgs) -Verbose"/>
+			</Node>
+
+			<!-- Recording and testing share a node: the trace is gigabytes and stays on this agent. -->
+			<Node Name="Insights Standalone Memory Tests $(BuildPlatform)" Requires="Unreal Editor $(BuildPlatform);Shader Compile Worker $(BuildPlatform);Unreal Insights $(BuildPlatform)">
+				<Property Name="TestNodes" Value="$(TestNodes);Insights Standalone Memory Tests $(BuildPlatform)" If="$(MemoryGameTraces) And '$(BuildPlatform)' == 'Win64'"/>
+				<Property Name="StandaloneDir" Value="$(MemoryGameTraceDir)/Standalone"/>
+				<Property Name="StandaloneTrace" Value="$(StandaloneDir)/StandaloneGame.utrace"/>
+				<Delete Files="$(StandaloneDir)/..."/>
+				<!-- Without the template's GameplayStateTree plugin: the copied content doesn't use it, and a plugin that is off by default needs a project editor target. -->
+				<WriteTextFile File="$(StandaloneDir)/TP_ThirdPersonBP.uproject" Text="{ &quot;FileVersion&quot;: 3, &quot;EngineAssociation&quot;: &quot;&quot;, &quot;Category&quot;: &quot;&quot;, &quot;Description&quot;: &quot;&quot; }"/>
+				<Copy From="$(RootDir)/Templates/TP_ThirdPersonBP/Config/..." To="$(StandaloneDir)/Config/..." ErrorIfNotFound="true"/>
+				<Copy From="$(RootDir)/Templates/TP_ThirdPersonBP/Content/..." To="$(StandaloneDir)/Content/..." ErrorIfNotFound="true"/>
+				<!-- The template's shared content packs, where a project created from the template gets them. -->
+				<ForEach Name="ContentPack" Values="Characters;Input;LevelPrototyping">
+					<Copy From="$(RootDir)/Templates/TemplateResources/High/$(ContentPack)/Content/..." To="$(StandaloneDir)/Content/$(ContentPack)/..." ErrorIfNotFound="true"/>
+				</ForEach>
+				<!-- Untraced first: the trace starts at process start, so shader compiling on a fresh agent would push the tests' time markers into startup. -->
+				<Command Name="RunUnreal" Arguments="-project=$(StandaloneDir)/TP_ThirdPersonBP.uproject -build=Editor -test=UnrealGame.DefaultTest -platform=$(BuildPlatform) -configuration=$(Configuration) -MaxDuration=3600 -Args=&quot;-SECONDS=30&quot;" If="!$(SkipRun)"/>
+				<Command Name="RunUnreal" Arguments="-project=$(StandaloneDir)/TP_ThirdPersonBP.uproject -build=Editor -test=UnrealGame.DefaultTest -platform=$(BuildPlatform) -configuration=$(Configuration) -Args=&quot;$(MemoryGameTraceArgs) -tracefile=$(StandaloneTrace) -SECONDS=100&quot;" If="!$(SkipRun)"/>
+				<Command Name="RunInsightsTests" Arguments="-test=InsightsTests -mode=Viewer -OpenTraceFile=$(StandaloneTrace) -HostTests=StartsWith:UnrealInsights.MemoryGameTrace.Standalone -configuration=$(Configuration) $(ExtraArgs) -Verbose" If="!$(SkipRun)"/>
+			</Node>
+			<Node Name="Insights Package Memory Tests $(BuildPlatform)" Requires="Unreal Insights $(BuildPlatform);Build Cook Clients $(BuildPlatform);#ClientExecutables" IgnoreModified="$(RootDir)/...">
+				<Property Name="TestNodes" Value="$(TestNodes);Insights Package Memory Tests $(BuildPlatform)" If="$(MemoryGameTraces) And '$(BuildPlatform)' == 'Win64'"/>
+				<Property Name="PackageClients" Value=""/>
+				<Delete Files="$(MemoryGameTraceDir)/Package/..."/>
+				<ForEach Name="ClientSpec" Values="$(Clients)" Separator=",">
+					<Property Name="ClientTarget" Value=""/>
+					<Property Name="PlatformList" Value=""/>
+					<Property Name="ProjectDir" Value=""/>
+					<Property Name="ProjectName" Value=""/>
+					<Property Name="ClientTest" Value=""/>
+					<Property Name="ClientTraces" Value=""/>
+					<Regex Pattern="(.*);(.*);(.*);(.*);(.*);(.*)" Capture="ClientTarget;PlatformList;ProjectDir;ProjectName;ClientTest;ClientTraces" Input="$(ClientSpec)"/>
+					<Do If="ContainsItem('$(PlatformList)', '$(BuildPlatform)', '+')">
+						<Property Name="PackageClients" Value="$(PackageClients);$(ProjectName)"/>
+						<Property Name="PackageTrace" Value="$(MemoryGameTraceDir)/Package/$(ProjectName).utrace"/>
+						<Copy From="$(RootDir)/Client_Binaries/$(ProjectDir)/..." To="$(RootDir)/$(ProjectDir)/Saved/StagedBuilds" ErrorIfNotFound="true" Overwrite="True"/>
+						<Command Name="RunUnreal" Arguments="-project=$(RootDir)/$(ProjectDir)/$(ProjectName).uproject -build=$(RootDir)/$(ProjectDir)/Saved/StagedBuilds -test=UnrealGame.DefaultTest -platform=$(BuildPlatform) -configuration=$(Configuration) -Args=&quot;$(MemoryGameTraceArgs) -tracefile=$(PackageTrace) -SECONDS=60&quot;" If="!$(SkipRun)"/>
+						<Command Name="RunInsightsTests" Arguments="-test=InsightsTests -mode=Viewer -OpenTraceFile=$(PackageTrace) -HostTests=StartsWith:UnrealInsights.MemoryGameTrace.Package -configuration=$(Configuration) $(ExtraArgs) -Verbose" If="!$(SkipRun)"/>
+					</Do>
+				</ForEach>
+				<Error Message="Insights Package Memory Tests $(BuildPlatform): no client in Clients runs on $(BuildPlatform), so there is no packaged game to record." If="$(MemoryGameTraces) And '$(BuildPlatform)' == 'Win64' And '$(PackageClients)' == ''" ReportOnExecution="true" ReportOnNodes="Insights Package Memory Tests $(BuildPlatform)"/>
 			</Node>
 		</Agent>
 	</ForEach>
