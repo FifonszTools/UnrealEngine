@@ -51,6 +51,7 @@ namespace verse
 		COMPONENT_API void FindShapeSweepHits(TNonNullPtr<verse::collision_volume> QueryShape, FVTransform const& QueryTransform, FVVector3 const& QueryTraceVector, TArray<verse::sweep_hit>&) const;
 		COMPONENT_API void FindShapeSweepHitsPredicts(TNonNullPtr<verse::collision_volume> QueryShape, FVTransform const& QueryTransform, FVVector3 const& QueryTraceVector, TArray<verse::sweep_hit>&) const;
 		COMPONENT_API void FindEntityOverlaps(TNonNullPtr<verse::entity> QueryEntity, FVTransform const& QueryTransform, TArray<verse::overlap_hit>&) const;
+		COMPONENT_API void FindEntityOverlapsPredicts(TNonNullPtr<verse::entity> QueryEntity, FVTransform const& QueryTransform, TArray<verse::overlap_hit>&) const;
 		COMPONENT_API void FindEntitySweepHits(TNonNullPtr<verse::entity> QueryEntity, FVTransform const& QueryTransform, FVVector3 const& QueryTraceVector, TArray<verse::sweep_hit>&) const;
 
 		// component interface

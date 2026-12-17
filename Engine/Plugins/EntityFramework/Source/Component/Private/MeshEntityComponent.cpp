@@ -789,6 +789,11 @@ namespace verse {
 		return Enabled.Get() ? TOptional<EVerseTrue>{EVerseTrue::Value} : TOptional<EVerseTrue>{};
 	}
 
+	TOptional<EVerseTrue> mesh_component::IsEnabledPredicts()
+	{
+		return IsEnabled();
+	}
+
 #if WITH_EDITOR
 
 	void mesh_component::SetRenderAsSelected(bool bInSelected)
@@ -1170,6 +1175,61 @@ namespace verse {
 		}
 	}
 
+	void mesh_component::SetVisiblePredicts(const bool bInVisible)
+	{
+		const bool bIsPredictsClient = VersePredicts().IsClientObject(this);
+
+		// No predicts ID: no rollback, so leave it to replication.
+		UWorld* World = GetWorld();
+		if (!bIsPredictsClient && World && UE::Net::EntityReplicationUtil::IsClientWorld(World))
+		{
+			return;
+		}
+
+		// Server never wrote the counter: seed from what this client shows.
+		if (bIsPredictsClient && bVisiblePredicted.GetServerEpoch() == -1 && bVisiblePredicted.GetEpoch() == -1)
+		{
+			bVisiblePredicted.OnServerValueChanged(VisibleInternal.Get() ? 1 : -1);
+		}
+
+		// A repeat would restart the rollback timer and desync the version counts.
+		const bool bCurrentVisible = (!bIsPredictsClient && VisibleCounterInternal.Get() == -1) ? VisibleInternal.Get() : static_cast<bool>(bVisiblePredicted);
+		if (bCurrentVisible == bInVisible)
+		{
+			return;
+		}
+
+		if (!bVisiblePredicted.Set(bInVisible))
+		{
+			return;
+		}
+
+		if (!bIsPredictsClient)
+		{
+			VisibleCounterInternal = bVisiblePredicted.GetEpoch();
+			UE::Net::EntityReplicationUtil::MarkPropertyDirty(*this, &VisibleCounterInternal);
+			SetIsVisible(Eaccessor{}, bInVisible);
+			return;
+		}
+
+		if (VisibleInternal.Get() != bInVisible)
+		{
+			VisibleInternal.Set(bInVisible, this);
+			OnVisualPropertyChanged();
+		}
+	}
+
+	void mesh_component::ApplyServerVisible()
+	{
+		// The server's value: its counter, or the seed before that.
+		const bool bVisible = static_cast<bool>(bVisiblePredicted);
+		if (VisibleInternal.Get() != bVisible)
+		{
+			VisibleInternal.Set(bVisible, this);
+			OnVisualPropertyChanged();
+		}
+	}
+
 	void mesh_component::SetQueryable(Eaccessor, bool bInQueryable)
 	{
 		if (QueryableInternal.Get() != bInQueryable)
@@ -1376,7 +1436,28 @@ namespace verse {
 	
 	void mesh_component::OnRep_VisibleInternal()
 	{
+		// Until the server writes the counter, replicated Visible is the rollback value.
+		if (VisibleCounterInternal.Get() == -1 && VersePredicts().IsClientObject(this))
+		{
+			bVisiblePredicted.OnServerValueChanged(VisibleInternal.Get() ? 1 : -1);
+		}
+
+		// A newer client prediction keeps showing until the counter or rollback settles it.
+		if (FMath::Abs(bVisiblePredicted.GetEpoch()) > FMath::Abs(bVisiblePredicted.GetServerEpoch()))
+		{
+			VisibleInternal.Set(static_cast<bool>(bVisiblePredicted), this);
+		}
+
 		OnVisualPropertyChanged();
+	}
+
+	void mesh_component::OnRep_VisibleCounterInternal()
+	{
+		const FPredictedBool::EPredictionState Prediction = bVisiblePredicted.OnServerValueChanged(VisibleCounterInternal.Get());
+		if (FPredictedBool::IsCorrect(Prediction) == false)
+		{
+			ApplyServerVisible();
+		}
 	}
 
 	FMeshEntityComponentBaseImpl* mesh_component::GetImplementationOfType(FName InTypeId)

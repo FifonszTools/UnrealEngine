@@ -57,6 +57,9 @@ mesh_component<native><public> := class<epic_internal><final_super>(component, e
 
     @doc("Succeeds if the component is enabled, fails if it's disabled.")
     IsEnabled<native><override>()<decides><transacts>:void
+
+    @doc("`IsEnabled` for predicted code. On a client it returns the last value replicated from the server.")
+    IsEnabledPredicts<native><epic_internal>()<predicts><decides><transacts>:void
     
     # Need a replicated property to indicate to the client whether this is a standalone component or wrapping actor based functionality
     @replicated("")
@@ -161,6 +164,16 @@ mesh_component<native><public> := class<epic_internal><final_super>(component, e
     SetVisible<private><native>(:accessor, NewVisible:logic)<transacts>:void
 
     OnRep_VisibleInternal<private><native>()<transacts>:void
+
+    @doc("Sets `Visible` from predicted code: a client shows the change at once and reverts it if the server does not make it. Use either this or `set Visible` on a mesh, not both: a rollback restores the last value set through this function.")
+    SetVisiblePredicts<native><epic_internal>(NewVisible:logic)<predicts><transacts>:void
+
+    # Version of the predicted visibility (FPredictedBool epoch): its sign is the value, its size the version.
+    @replicated("RepNotify")
+    @transient
+    var VisibleCounterInternal<private><native>:int = -1
+
+    OnRep_VisibleCounterInternal<private><native>()<transacts>:void
     # End Visible implementation
 
     # Begin CanAffectNavigation implementation

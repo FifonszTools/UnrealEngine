@@ -21,6 +21,7 @@
 #include "VerseAssetsDefines.h"
 #include "VerseCollisionEventDispatcher.h"
 #include "VersePredictsTypes.h"
+#include "VersePredictsUtils.h"
 #include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 
 #include "SceneGraph.detail_mode.gen.h"
@@ -171,6 +172,7 @@ namespace verse {
 		UE_API void Enable();
 		UE_API void Disable();
 		UE_API TOptional<EVerseTrue> IsEnabled();
+		UE_API TOptional<EVerseTrue> IsEnabledPredicts();
 
 		inline bool IsCollidable() const
 		{
@@ -195,6 +197,9 @@ namespace verse {
 
 		// Verse setter for Visible; unlike SetIsVisible, it does not call OnVisualPropertyChanged.
 		UE_API void SetVisible(Eaccessor, bool bInVisible);
+
+		// Verse SetVisiblePredicts: a client shows it at once; the counter settles it.
+		UE_API void SetVisiblePredicts(const bool bInVisible);
 
 		inline bool CanAffectNavigation() const
 		{
@@ -476,6 +481,10 @@ namespace verse {
 		verse::TPtr<bool> VisibleInternal;
 		verse::TPtr<bool> CanAffectNavigationInternal;
 
+		// Predicted visibility: version in the size, value in the sign.
+		verse::TPtr<int64> VisibleCounterInternal;
+		FPredictedBool bVisiblePredicted{MakeWeakObjectPtr(this), [this]{ ApplyServerVisible(); }};
+
 		// Slot-aligned material cache, runtime only, can contain nullptr's.
 		TArray<TObjectPtr<verse::material>> Materials;
 
@@ -542,6 +551,10 @@ namespace verse {
 		UE_API void OnRep_QueryableInternal();
 		UE_API void OnRep_VisibleInternal();
 		UE_API void OnRep_CustomPrimitiveDataInternal();
+		UE_API void OnRep_VisibleCounterInternal();
+
+		// Client: shows the server's visibility, ending a prediction the server answered differently or never answered.
+		void ApplyServerVisible();
 
 		// Handles for the ListenersChanged callbacks registered on the entered/exited overlap events (server-side path,
 		// only used when mesh_component.OverlapUpdateConnector.UpdateOnOverlapSubscriptionChanged is enabled).

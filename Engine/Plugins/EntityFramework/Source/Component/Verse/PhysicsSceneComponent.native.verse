@@ -35,6 +35,11 @@ EmptySweepHitsGenerator<epic_internal><native>()<predicts><reads>:generator(swee
         return PhysicsScene.FindShapeOverlaps(Volume, GlobalTransform)
     return EmptyOverlapHitsGenerator()
 
+(Entity:entity).FindOverlapHitsPredicts<epic_internal>()<predicts><transacts>:generator(overlap_hit) =
+    if (PhysicsScene := GetPhysicsSceneForEntity[Entity]):
+        return PhysicsScene.FindEntityOverlapsPredicts(Entity, Entity.GetGlobalTransform())
+    return EmptyOverlapHitsGenerator()
+
 (Entity:entity).FindOverlapHitsPredicts<epic_internal>(GlobalTransform:transform, Volume:collision_volume)<predicts><reads>:generator(overlap_hit) =
     if (PhysicsScene := GetPhysicsSceneForEntity[Entity]):
         return PhysicsScene.FindShapeOverlapsPredicts(Volume, GlobalTransform)
@@ -124,6 +129,11 @@ physics_scene_component<native><epic_internal> := class<final><epic_internal><fi
         QueryEntity:entity, 
         QueryTransform:transform
         )<reads>:generator(overlap_hit)
+
+    FindEntityOverlapsPredicts<epic_internal><native>(
+        QueryEntity:entity,
+        QueryTransform:transform
+        )<predicts><reads>:generator(overlap_hit)
 
     # Trace QueryEntity from QueryTransform along the vector QueryTraceVector and return all hits
     FindEntitySweepHits<public><native>(

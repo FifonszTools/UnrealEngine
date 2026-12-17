@@ -285,6 +285,11 @@ namespace verse
 		// NOTE: When called from a verse loop, the output array is reused and not emptied
 		OutHits.Reset();
 
+		if (!PhysicsScene.IsValid())
+		{
+			return;
+		}
+
 		if (transform_component* QueryTransformComponent = QueryEntity->GetComponentByType<transform_component>())
 		{
 			if (mesh_component* QueryComponent = QueryEntity->GetComponentByType<mesh_component>())
@@ -298,6 +303,11 @@ namespace verse
 				PhysicsScene->OverlapRigidBody(QueryComponent->GetVerseRigidBody(), VerseSpatialMath::GetFTransform(QueryTransform), QueryTransformComponent->GetGlobalFTransform(), HitCollector);
 			}
 		}
+	}
+
+	void physics_scene_component::FindEntityOverlapsPredicts(TNonNullPtr<verse::entity> QueryEntity, FVTransform const& QueryTransform, TArray<verse::overlap_hit>& OutHits) const
+	{
+		FindEntityOverlaps(QueryEntity, QueryTransform, OutHits);
 	}
 
 	void physics_scene_component::FindEntitySweepHits(TNonNullPtr<verse::entity> QueryEntity, FVTransform const& QueryTransform, FVVector3 const& QueryTraceVector, TArray<verse::sweep_hit>& OutHits) const
