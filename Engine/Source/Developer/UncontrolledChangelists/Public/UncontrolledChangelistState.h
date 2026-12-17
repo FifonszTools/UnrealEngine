@@ -111,6 +111,11 @@ public:
 	UE_API TArray<FString> GetFilenames() const;
 
 	/**
+	 * Get the filenames in the CL whose status UpdateStatus refreshes. (Includes file states, offline files and deleted offline files)
+	 */
+	UE_API TArray<FString> GetAllFilenames() const;
+
+	/**
 	 * Check whether a file exists in the file states or offline files
 	 */
 	UE_API bool ContainsFilename(const FString& PackageFilename) const;
@@ -158,6 +163,12 @@ public:
 	UE_API bool UpdateStatus();
 
 	/**
+	 * Updates the status of all files contained in this changelist from the provider's state cache, without querying the provider.
+	 * @return 	True if the state has been modified.
+	 */
+	UE_API bool UpdateStatusFromCachedStates();
+
+	/**
 	 * Removes files present both in the Uncontrolled Changelist and the provided set.
 	 * @param 	InOutAddedAssets 	A Set representing Added Assets to check against.
 	 */
@@ -171,6 +182,10 @@ public:
 
 	/** Returns true if the Uncontrolled Changelists contains either Files or OfflineFiles.	*/
 	UE_API bool ContainsFiles() const;
+
+private:
+	/** Same as AddFiles, but checks files against the provider's state cache without querying the provider. */
+	bool AddFilesFromCachedStates(const TArray<FString>& InFilenames, const ECheckFlags InCheckFlags);
 
 public:
 	FUncontrolledChangelist Changelist;

@@ -98,8 +98,10 @@ public:
 
 	/**
 	 * Updates the status of Uncontrolled Changelists and files.
+	 * @param	InConcurrency	Asynchronous queries the provider in the background and applies the result when it completes.
+	 *							A request made while an asynchronous update is in flight is merged into that update.
 	 */
-	UE_API void UpdateStatus();
+	UE_API void UpdateStatus(EConcurrency::Type InConcurrency = EConcurrency::Synchronous);
 
 	/**
 	 * Gets a reference to the UncontrolledChangelists module
@@ -361,6 +363,10 @@ private:
 	// Used to determine if the initial Asset Registry scan was completed or the module was shutdown
 	struct FInitialScanEvent : public TSharedFromThis<FInitialScanEvent> {};
 	TSharedPtr<FInitialScanEvent> InitialScanEvent;
+
+	// Set while an asynchronous status update is in flight; reset on disable so its completion is ignored
+	struct FUpdateStatusRequest : public TSharedFromThis<FUpdateStatusRequest> {};
+	TSharedPtr<FUpdateStatusRequest> UpdateStatusRequest;
 
 	TPimplPtr<FAsyncTask<FUncontrolledChangelistsDiscoverAssetsTask>> DiscoverAssetsTask;
 	FUncontrolledChangelistsStateCache	UncontrolledChangelistsStateCache;

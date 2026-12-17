@@ -1002,8 +1002,8 @@ void SSourceControlChangelistsWidget::RequestChangelistsRefresh()
 	{
 		bAnyProviderAvailable = true;
 
-		// This operation is synchronous and completes right away.
-		FUncontrolledChangelistsModule::Get().UpdateStatus();
+		// The changelists refresh through OnUncontrolledChangelistStateChanged when the update completes.
+		FUncontrolledChangelistsModule::Get().UpdateStatus(EConcurrency::Asynchronous);
 	}
 
 	if (!bAnyProviderAvailable)

@@ -147,6 +147,7 @@ void FUncontrolledChangelistsModule::OnDisabled()
 {
 	// This will make sure callback for initial scan early outs if feature was disabled
 	InitialScanEvent.Reset();
+	UpdateStatusRequest.Reset();
 	
 	StopAssetDiscovery();
 
@@ -367,13 +368,65 @@ void FUncontrolledChangelistsModule::GroupFilesByUncontrolledChangelist(TArray<F
 	}
 }
 
-void FUncontrolledChangelistsModule::UpdateStatus()
+void FUncontrolledChangelistsModule::UpdateStatus(EConcurrency::Type InConcurrency)
 {
 	bool bHasStateChanged = false;
 
 	if (!IsEnabled())
 	{
 		return;
+	}
+
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	if (InConcurrency == EConcurrency::Asynchronous && SourceControlProvider.IsAvailable())
+	{
+		// The in-flight update applies the cached states of whatever files the changelists hold when it completes.
+		if (UpdateStatusRequest.IsValid())
+		{
+			return;
+		}
+
+		TArray<FString> FilesToUpdate;
+		for (const FUncontrolledChangelistsStateCache::ElementType& Pair : UncontrolledChangelistsStateCache)
+		{
+			FilesToUpdate.Append(Pair.Value->GetAllFilenames());
+		}
+
+		if (!FilesToUpdate.IsEmpty())
+		{
+			UpdateStatusRequest = MakeShared<FUpdateStatusRequest>();
+
+			auto UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+			UpdateStatusOperation->SetUpdateModifiedState(true);
+			UpdateStatusOperation->SetUpdateModifiedStateToLocalRevision(true);
+			UpdateStatusOperation->SetQuiet(true);
+			UpdateStatusOperation->SetForceUpdate(true);
+
+			SourceControlProvider.Execute(UpdateStatusOperation, FilesToUpdate, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateLambda(
+				[this, WeakUpdateStatusRequest = UpdateStatusRequest->AsWeak()](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
+				{
+					// Weak here allows us to check if the module has been disabled or shutdown before using [this]
+					if (!WeakUpdateStatusRequest.IsValid())
+					{
+						return;
+					}
+					UpdateStatusRequest.Reset();
+
+					bool bHasStateChangedAsync = false;
+					for (FUncontrolledChangelistsStateCache::ElementType& Pair : UncontrolledChangelistsStateCache)
+					{
+						bHasStateChangedAsync |= Pair.Value->UpdateStatusFromCachedStates();
+					}
+
+					if (bHasStateChangedAsync)
+					{
+						OnStateChanged();
+					}
+				}));
+
+			return;
+		}
 	}
 
 	for (FUncontrolledChangelistsStateCache::ElementType& Pair : UncontrolledChangelistsStateCache)

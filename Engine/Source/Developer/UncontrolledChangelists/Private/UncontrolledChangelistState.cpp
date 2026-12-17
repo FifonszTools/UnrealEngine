@@ -92,6 +92,14 @@ TArray<FString> FUncontrolledChangelistState::GetFilenames() const
 	return Filenames;
 }
 
+TArray<FString> FUncontrolledChangelistState::GetAllFilenames() const
+{
+	TArray<FString> Filenames = GetFilenames();
+	Algo::Copy(DeletedOfflineFiles, Filenames);
+
+	return Filenames;
+}
+
 bool FUncontrolledChangelistState::ContainsFilename(const FString& PackageFilename) const
 {
 	if (OfflineFiles.Contains(PackageFilename))
@@ -160,6 +168,23 @@ bool FUncontrolledChangelistState::Deserialize(const TSharedRef<FJsonObject> InJ
 
 bool FUncontrolledChangelistState::AddFiles(const TArray<FString>& InFilenames, const ECheckFlags InCheckFlags)
 {
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	if (((InCheckFlags & ECheckFlags::Modified) != ECheckFlags::None) && !InFilenames.IsEmpty() && SourceControlProvider.IsAvailable())
+	{
+		auto UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		UpdateStatusOperation->SetUpdateModifiedState(true);
+		UpdateStatusOperation->SetUpdateModifiedStateToLocalRevision(true);
+		UpdateStatusOperation->SetQuiet(true);
+		UpdateStatusOperation->SetForceUpdate(true);
+		SourceControlProvider.Execute(UpdateStatusOperation, InFilenames);
+	}
+
+	return AddFilesFromCachedStates(InFilenames, InCheckFlags);
+}
+
+bool FUncontrolledChangelistState::AddFilesFromCachedStates(const TArray<FString>& InFilenames, const ECheckFlags InCheckFlags)
+{
 	TArray<FSourceControlStateRef> FileStates;
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 	IFileManager& FileManager = IFileManager::Get();
@@ -192,16 +217,6 @@ bool FUncontrolledChangelistState::AddFiles(const TArray<FString>& InFilenames, 
 		}
 				
 		return (OldSize != OfflineFiles.Num()) || (OldDeletedSize != DeletedOfflineFiles.Num());
-	}
-
-	if (bCheckStatus)
-	{
-		auto UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
-		UpdateStatusOperation->SetUpdateModifiedState(true);
-		UpdateStatusOperation->SetUpdateModifiedStateToLocalRevision(true);
-		UpdateStatusOperation->SetQuiet(true);
-		UpdateStatusOperation->SetForceUpdate(true);
-		SourceControlProvider.Execute(UpdateStatusOperation, InFilenames);
 	}
 
 	const bool GetStateSucceeded = SourceControlProvider.GetState(InFilenames, FileStates, EStateCacheUsage::Use) == ECommandResult::Succeeded;
@@ -265,15 +280,29 @@ bool FUncontrolledChangelistState::RemoveFiles(const TArray<FString>& InFilename
 
 bool FUncontrolledChangelistState::UpdateStatus()
 {
-	TArray<FString> FilesToUpdate;
+	const TArray<FString> FilesToUpdate = GetAllFilenames();
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	if (!FilesToUpdate.IsEmpty() && SourceControlProvider.IsAvailable())
+	{
+		auto UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+		UpdateStatusOperation->SetUpdateModifiedState(true);
+		UpdateStatusOperation->SetUpdateModifiedStateToLocalRevision(true);
+		UpdateStatusOperation->SetQuiet(true);
+		UpdateStatusOperation->SetForceUpdate(true);
+		SourceControlProvider.Execute(UpdateStatusOperation, FilesToUpdate);
+	}
+
+	return UpdateStatusFromCachedStates();
+}
+
+bool FUncontrolledChangelistState::UpdateStatusFromCachedStates()
+{
+	const TArray<FString> FilesToUpdate = GetAllFilenames();
 	bool bOutChanged = false;
 	const int32 InitialFileNumber = Files.Num();
 	const int32 InitialOfflineFileNumber = OfflineFiles.Num();
 	const int32 InitialDeletedOfflineFiles = DeletedOfflineFiles.Num();
-
-	Algo::Transform(Files, FilesToUpdate, [](const FSourceControlStateRef& State) { return State->GetFilename(); });
-	Algo::Copy(OfflineFiles, FilesToUpdate);
-	Algo::Copy(DeletedOfflineFiles, FilesToUpdate);
 
 	Files.Empty();
 	OfflineFiles.Empty();
@@ -284,11 +313,11 @@ bool FUncontrolledChangelistState::UpdateStatus()
 		return bOutChanged;
 	}
 
-	bOutChanged |= AddFiles(FilesToUpdate, ECheckFlags::All);
+	bOutChanged |= AddFilesFromCachedStates(FilesToUpdate, ECheckFlags::All);
 
-	const bool bFileNumberChanged = InitialFileNumber == Files.Num();
-	const bool bOfflineFileNumberChanged = InitialOfflineFileNumber == OfflineFiles.Num();
-	const bool bDeletedOfflineFileNumberChanged = InitialDeletedOfflineFiles == DeletedOfflineFiles.Num();
+	const bool bFileNumberChanged = InitialFileNumber != Files.Num();
+	const bool bOfflineFileNumberChanged = InitialOfflineFileNumber != OfflineFiles.Num();
+	const bool bDeletedOfflineFileNumberChanged = InitialDeletedOfflineFiles != DeletedOfflineFiles.Num();
 
 	bOutChanged |= bFileNumberChanged || bOfflineFileNumberChanged || bDeletedOfflineFileNumberChanged;
 
