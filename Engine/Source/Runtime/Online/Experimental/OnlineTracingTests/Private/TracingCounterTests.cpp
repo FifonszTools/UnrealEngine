@@ -5,6 +5,7 @@
 #include "Containers/ArrayView.h"
 #include "CoreTypes.h"
 #include "HAL/PlatformProcess.h"
+#include "LogTestUtils.h"
 #include "Logging/StructuredLog.h"
 #include "Math/NumericLimits.h"
 #include "Online/Trace/CurrentSpanContext.h"
@@ -451,8 +452,8 @@ TEST_CASE("Counters - the counter blocks are whole cache lines, and their bytes 
 	const SIZE_T NumKeyIds = static_cast<SIZE_T>(Provider.GetRegistry().GetMaxEntries(ETraceNamePartition::AttributeKey)) + 1;
 	CHECK(StatsBytes >= NumScopeIds * (sizeof(FTracingScopeCounts) + sizeof(FScopeNameId)));
 	CHECK(RedactorBytes == NumKeyIds * NumTracingSinks * sizeof(uint32));
-	UE_LOGFMT(LogTemp, Display, "OnlineTracingTests: StatsBytes at the default caps=[{stats_bytes}], RedactorBytes=[{redactor_bytes}]", static_cast<uint64>(StatsBytes), static_cast<uint64>(RedactorBytes));
-	UE_LOGFMT(LogTemp, Display, "OnlineTracingTests: CounterBytes at the default caps=[{counter_bytes}], CounterBlockBytes=[{block_bytes}], Blocks=[{blocks}], FixedBytes=[{fixed_bytes}], SpanRecordBytes=[{record_bytes}], SpanContextBytes=[{context_bytes}], AttributeKeyBytes=[{key_bytes}]",
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "sizes_at_default_caps", "StatsBytes=[{stats_bytes}], RedactorBytes=[{redactor_bytes}]", static_cast<uint64>(StatsBytes), static_cast<uint64>(RedactorBytes));
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "sizes_at_default_caps", "CounterBytes=[{counter_bytes}], CounterBlockBytes=[{block_bytes}], Blocks=[{blocks}], FixedBytes=[{fixed_bytes}], SpanRecordBytes=[{record_bytes}], SpanContextBytes=[{context_bytes}], AttributeKeyBytes=[{key_bytes}]",
 		static_cast<uint64>(CounterBytes), static_cast<uint64>(sizeof(FTracingCounterBlock)), FTracingCounters::NumBlocks + 1, static_cast<uint64>(Provider.Get().GetFixedBytes()),
 		static_cast<uint64>(sizeof(FSpanRecord)), static_cast<uint64>(sizeof(FSpanContext)), static_cast<uint64>(sizeof(FAttributeKey)));
 }

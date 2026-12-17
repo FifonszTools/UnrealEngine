@@ -16,6 +16,13 @@
 
 #include <atomic>
 
+// FTracingDrainer: threads it cannot make, stops that time out, and loops they abandon.
+#define UE_ONLINE_TRACE_DRAINER_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Drainer", EventName, Fmt, ##__VA_ARGS__)
+
+#define UE_ONLINE_TRACE_DRAINER_LOGFMT_EVENT(Level, EventName) \
+	UE_ONLINE_TRACE_LOGFMT_EVENT_IMPL(Level, "Drainer", EventName)
+
 namespace UE::Online::Trace
 {
 
@@ -37,45 +44,46 @@ FTracingDrainer::~FTracingDrainer()
 	if (bAbandoned.load(std::memory_order_relaxed))
 	{
 		// Only a drainer freed after a stop timed out, which production never frees. Its abandoned loop reads this
-		// drainer and the pool until its shutdown completes, so the drainer stays until then. A ticked loop never runs
-		// again.
-		if (bAbandonedLoopRuns)
+		// drainer and the pool until its shutdown completes, so the drainer stays until then.
+		if (!bAbandonedLoopRuns)
 		{
-			if (!bShutdownRequested)
+			// A ticked loop never runs again, so nothing would complete its shutdown. Freeing it unregisters the
+			// signal.
+			while (NumWakesInFlight.load() != 0)
 			{
-				while (NumWakesInFlight.load() != 0)
-				{
-					FPlatformProcess::Yield();
-				}
-				RunLoop->RequestShutdown([this]()
-				{
-					ShutdownComplete.Notify();
-				});
-				bShutdownRequested = true;
+				FPlatformProcess::Yield();
 			}
-			bool bReported = false;
-			while (!ShutdownComplete.WaitFor(FMonotonicTimeSpan::FromSeconds(StopWaitSeconds)))
-			{
-				if (!bReported)
-				{
-					UE_LOGFMT(LogOnlineTracing, Error, "OnlineTracing's drainer is being freed while the loop a stop abandoned still runs; it waits for that loop to end.");
-					bReported = true;
-				}
-			}
-		}
-		if (ShutdownComplete.WaitFor(FMonotonicTimeSpan::FromSeconds(StopWaitSeconds)))
-		{
-			if (AbandonedThread)
-			{
-				AbandonedThread->Kill(/*bShouldWait*/ true);
-				delete AbandonedThread;
-			}
+			delete AbandonedThread;
 			delete RunLoop;
+			return;
 		}
-		else
+		if (!bShutdownRequested)
 		{
-			UE_LOGFMT(LogOnlineTracing, Error, "OnlineTracing's drainer was freed while the loop a stop abandoned still runs; the loop and its thread are leaked.");
+			while (NumWakesInFlight.load() != 0)
+			{
+				FPlatformProcess::Yield();
+			}
+			RunLoop->RequestShutdown([this]()
+			{
+				ShutdownComplete.Notify();
+			});
+			bShutdownRequested = true;
 		}
+		bool bReported = false;
+		while (!ShutdownComplete.WaitFor(FMonotonicTimeSpan::FromSeconds(StopWaitSeconds)))
+		{
+			if (!bReported)
+			{
+				UE_ONLINE_TRACE_DRAINER_LOGFMT_EVENT(Error, "free_waits_for_abandoned_loop");
+				bReported = true;
+			}
+		}
+		if (AbandonedThread)
+		{
+			AbandonedThread->Kill(/*bShouldWait*/ true);
+			delete AbandonedThread;
+		}
+		delete RunLoop;
 	}
 }
 
@@ -88,7 +96,7 @@ void FTracingDrainer::StartDraining(const FMakeThread MakeThread)
 	if (bAbandoned.load(std::memory_order_relaxed))
 	{
 		// The abandoned loop may still run with the signal registered: a new loop would share both.
-		UE_LOGFMT(LogOnlineTracing, Error, "OnlineTracing's drainer refuses to start: an earlier stop timed out and left its loop running, so nothing drains from now on.");
+		UE_ONLINE_TRACE_DRAINER_LOGFMT_EVENT(Error, "start_refused_abandoned_loop");
 		return;
 	}
 	// A loop initializes once.
@@ -107,7 +115,7 @@ void FTracingDrainer::StartDraining(const FMakeThread MakeThread)
 	if (Thread == nullptr && !bCallerTicks)
 	{
 		// The loop never ran and its signal was never registered, so no wake in flight can reach it.
-		UE_LOGFMT(LogOnlineTracing, Error, "OnlineTracing could not create its drainer thread, so nothing drains: recorded spans are dropped once the pool is full. MaxLiveSpans=[{max_live_spans}]",
+		UE_ONLINE_TRACE_DRAINER_LOGFMT(Error, "thread_not_created", "MaxLiveSpans=[{max_live_spans}]",
 			Pool.GetNumSlots());
 		bTakingWakes.store(false);
 		bRunning = false;
@@ -165,7 +173,7 @@ void FTracingDrainer::StopDraining()
 	if (!bStopped)
 	{
 		// Freeing the loop or its thread now could free what a wake or the loop still uses.
-		UE_LOGFMT(LogOnlineTracing, Error, "OnlineTracing's drainer did not stop in time; its loop and thread are left running and never freed. WakesInFlight=[{wakes_in_flight}]",
+		UE_ONLINE_TRACE_DRAINER_LOGFMT(Error, "stop_timed_out", "WakesInFlight=[{wakes_in_flight}]",
 			NumWakesInFlight.load());
 		// Released, never freed: RunLoop keeps it for the signal handler, the timers and any tick still to come.
 		[[maybe_unused]] FLoop* const Abandoned = Loop.Release();
@@ -248,7 +256,9 @@ void FTracingDrainer::RequestDrain()
 
 void FTracingDrainer::HandleSignal()
 {
-	if (bDrainAtOnce || bDrainRequested.exchange(false, std::memory_order_acquire))
+	// Taken first, so a request a drain at once handles is not left for a later wake.
+	const bool bRequested = bDrainRequested.exchange(false, std::memory_order_acquire);
+	if (bDrainAtOnce || bRequested)
 	{
 		Drain();
 		return;
@@ -286,3 +296,6 @@ void FTracingDrainer::Drain()
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_DRAINER_LOGFMT
+#undef UE_ONLINE_TRACE_DRAINER_LOGFMT_EVENT

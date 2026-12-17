@@ -172,7 +172,7 @@ TEST_CASE("Resource - SetTracingResource merges over service.name once, keeps th
 	CHECK_FALSE(Install.Installer.SetTracingResource(Again));
 	CHECK(RequireValue(*FTracingProviderTestAccess::GetEffectiveResource(Provider), ANSITEXTVIEW("service.name")) == TEXT("MyGame"));
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("SetTracingResource")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Integration][resource_already_set] Call=[SetTracingResource]")) == 1);
 }
 
 TEST_CASE("Resource - off a dedicated server every host. key and every device. key but the model keys is refused with one line each; a server keeps them", "[OnlineTracing][Resource][Integration]")
@@ -207,10 +207,10 @@ TEST_CASE("Resource - off a dedicated server every host. key and every device. k
 		CHECK(Resource.Find(ANSITEXTVIEW("device.model.name")) != nullptr);
 		CHECK(Resource.Find(ANSITEXTVIEW("deployment.environment.name")) != nullptr);
 		CHECK(Warnings.GetLines().Num() == (bServer ? 0 : 4));
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[host.name]")) == (bServer ? 0 : 1));
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[device.id]")) == (bServer ? 0 : 1));
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[host.ip]")) == (bServer ? 0 : 1));
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[device.model")) == 0);
+		CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[host.name]")) == (bServer ? 0 : 1));
+		CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[device.id]")) == (bServer ? 0 : 1));
+		CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[host.ip]")) == (bServer ? 0 : 1));
+		CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[device.model")) == 0);
 	}
 }
 
@@ -242,8 +242,8 @@ TEST_CASE("Resource - a hand-built entry takes its class from its declared key, 
 	CHECK_FALSE(HoldsText(*Effective, TEXT("undeclared-value")));
 	CHECK(Effective->Find(ANSITEXTVIEW("deployment.environment.name")) != nullptr);
 	CHECK(Warnings.GetLines().Num() == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[app.secret]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[app.undeclared]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_sensitive] Key=[app.secret]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_undeclared] Key=[app.undeclared]")) == 1);
 }
 TEST_CASE("Integration - RegisterTracingSchema publishes once and a second is refused with one line; the status text reports it", "[OnlineTracing][Integration][Redaction]")
 {
@@ -258,7 +258,7 @@ TEST_CASE("Integration - RegisterTracingSchema publishes once and a second is re
 	CHECK(Provider.IsSchemaReady());
 	CHECK(Provider.GetSchemaUrl() == Schema.SchemaUrl);
 	CHECK_FALSE(Install.Installer.RegisterTracingSchema(FTracingSchema()));
-	CHECK(Warnings.CountLinesWith(TEXT("RegisterTracingSchema")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Integration][schema_already_registered] Call=[RegisterTracingSchema]")) == 1);
 	CHECK(Warnings.GetLines().Num() == 1);
 #if !UE_BUILD_SHIPPING
 	FStringOutputDevice Out;
@@ -297,7 +297,7 @@ TEST_CASE("Integration - off the game thread each installer call returns false w
 	FTracingNetModeName NetMode;
 	CHECK_FALSE(Provider.FindPlayInEditorNetMode(0, NetMode));
 	CHECK(Warnings.GetLines().Num() == 3);
-	CHECK(Warnings.CountLinesWith(TEXT("game thread")) == 3);
+	CHECK(Warnings.CountLinesWith(TEXT("[Integration][call_off_game_thread]")) == 3);
 	// On the game thread the same calls still work.
 	FTracingResource Project;
 	Project.Set(ResourceAttributes::ServiceName, TEXT("FromGame"));
@@ -337,8 +337,8 @@ TEST_CASE("Integration - off the game thread each integration function returns f
 	CHECK(NumWorkerLookups == 0);
 	const int32 NumCalls = WITH_EDITOR ? 3 : 2;
 	CHECK(Warnings.GetLines().Num() == NumCalls);
-	CHECK(Warnings.CountLinesWith(TEXT("game thread")) == NumCalls);
-	CHECK(Warnings.CountLinesWith(TEXT("Call=[SetTracingResource]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Integration][call_off_game_thread]")) == NumCalls);
+	CHECK(Warnings.CountLinesWith(TEXT("[Integration][call_off_game_thread] Call=[SetTracingResource]")) == 1);
 	// On the game thread the same call looks it up once, so the count above can see a lookup.
 	const int32 NumLookupsBefore = GetNumModuleTracingInstallerLookupsOnThisThread();
 	CHECK_FALSE(RegisterTracingSchema(FTracingSchema()));
@@ -413,7 +413,7 @@ TEST_CASE("Resource - a Sensitive key set by the project never appears in what a
 		}
 	}
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[app.secret]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_sensitive] Key=[app.secret]")) == 1);
 }
 
 TEST_CASE("Resource - a case variant of an own key is refused and changes nothing", "[OnlineTracing][Resource][Redaction]")
@@ -441,9 +441,9 @@ TEST_CASE("Resource - a case variant of an own key is refused and changes nothin
 		CHECK_FALSE(Entry.Shape == EAttributeShape::FreeText);
 	}
 	CHECK(Warnings.GetLines().Num() == 3);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[Telemetry.Sdk.Name]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[Service.Name]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[service.name]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_mimics_own] Key=[Telemetry.Sdk.Name]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_mimics_own] Key=[Service.Name]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_mimics_own] Key=[service.name]")) == 1);
 }
 
 TEST_CASE("Resource - a project key redeclared with another shape or cap is refused by the registry and counted", "[OnlineTracing][Resource][Registry]")
@@ -485,7 +485,7 @@ TEST_CASE("Resource - each sink reads its own Resource: before the schema only O
 		Project.Set(ProjectSecret, TEXT("hunter2-secret-value"));
 		TestUtils::FScopedWarningCapture Warnings;
 		REQUIRE(FTracingProviderTestAccess::SetProjectResource(Provider.Get(), Project, /*bDedicatedServer*/ false));
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[app.secret]")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_key_sensitive] Key=[app.secret]")) == 1);
 		for (const bool bSchema : { false, true })
 		{
 			if (bSchema)
@@ -556,7 +556,7 @@ TEST_CASE("Resource - off a dedicated server the host. and device. prefixes are 
 	REQUIRE(Published != nullptr);
 	CHECK(Published->Find(ANSITEXTVIEW("Host.Name")) == nullptr);
 	CHECK(Published->Find(ANSITEXTVIEW("Device.Id")) == nullptr);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[Host.Name]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[Device.Id]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[Host.Name]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][resource_host_key_off_server] Key=[Device.Id]")) == 1);
 }
 } // UE::Online::Trace

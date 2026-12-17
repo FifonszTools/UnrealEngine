@@ -398,7 +398,7 @@ TEST_CASE("Pump - an export list longer than the slots, a corrupted link, is dra
 		NumDrained = Provider.Pump();
 	}
 	CHECK(NumDrained == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("NumSlots=[2], Left=[")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[SpanPool][export_list_corrupted] NumSlots=[2], Left=[")) == 1);
 	CHECK(Provider.Get().GetNumPendingSpans() == 0);
 }
 
@@ -424,7 +424,7 @@ TEST_CASE("Pump - a pool freed with a live or pending span fails an ensure and l
 	FEnsureScope Ensures([](const FEnsureHandlerArgs&) { return true; });
 	Pool.Reset();
 	CHECK(Ensures.GetCount() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("LiveSpans=[1], PendingSpans=[1]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[SpanPool][freed_with_spans] LiveSpans=[1], PendingSpans=[1]")) == 1);
 #else
 	SKIP("Only builds with ensures report a pool freed with spans in it.");
 #endif

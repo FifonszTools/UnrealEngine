@@ -248,7 +248,7 @@ TEST_CASE("Ring - at the defaults its fixed entries fit the largest span the cap
 	const SIZE_T RingBytes = Ring.GetBytes();
 	CHECK(RingBytes == FTracingReplayRing::GetBytes(Defaults));
 	CHECK(Provider.Get().GetFixedBytes() == Provider.GetPool().GetFixedBytes() + RingBytes);
-	UE_LOGFMT(LogOnlineTracing, Display, "Ring sizes at the defaults: EntryBytes=[{entry_bytes}], Entries=[{entries}], ProtectedTraces=[{protected_traces}], RingBytes=[{ring_bytes}]",
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "ring_sizes", "Case=[defaults], EntryBytes=[{entry_bytes}], Entries=[{entries}], ProtectedTraces=[{protected_traces}], RingBytes=[{ring_bytes}]",
 		Layout.GetEntryBytes(), NumEntries, FTracingReplayRing::GetNumProtectedTraces(NumEntries), static_cast<uint64>(RingBytes));
 
 	FTracingBootConfig Top;
@@ -256,7 +256,7 @@ TEST_CASE("Ring - at the defaults its fixed entries fit the largest span the cap
 	Top.MaxAttributesPerSpan = FTracingBootConfig::AttributesPerSpanRange.Max;
 	Top.MaxEventsPerSpan = FTracingBootConfig::EventsPerSpanRange.Max;
 	Top.MaxValueBytesPerSpan = FTracingBootConfig::ValueBytesPerSpanRange.Max;
-	UE_LOGFMT(LogOnlineTracing, Display, "Ring sizes at the top of every range: EntryBytes=[{entry_bytes}], Entries=[{entries}], RingBytes=[{ring_bytes}]",
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "ring_sizes", "Case=[top of every range], EntryBytes=[{entry_bytes}], Entries=[{entries}], RingBytes=[{ring_bytes}]",
 		FPackedSpanLayout(Top).GetEntryBytes(), FTracingReplayRing::GetNumEntries(Top), static_cast<uint64>(FTracingReplayRing::GetBytes(Top)));
 	CHECK(FTracingReplayRing::GetNumEntries(Top) > 0);
 
@@ -502,7 +502,7 @@ TEST_CASE("Ring - a scope holds at most its depth of unprotected entries, and a 
 TEST_CASE("Ring - Status, the stats payload and the install line carry its bytes and entries, and Status every new counter", "[OnlineTracing][Ring][Stats]")
 {
 	TestUtils::FScopedTracingInstall Install;
-	TestUtils::FScopedLogLines InstallLines(TEXT("OnlineTracing installed its provider"));
+	TestUtils::FScopedLogLines InstallLines(TEXT("[Installer][installed]"));
 	Install.StartupWithTestScope();
 	FTracingProvider& Provider = Install.GetInstalledProvider();
 	const TArray<FString> Installed = InstallLines.CopyLines();
@@ -595,7 +595,7 @@ TEST_CASE("Ring - its entries and bookkeeping fit ReplayBufferBytes at the defau
 		CHECK(Bytes == FTracingReplayRing::GetBytesForEntries(Boot, NumEntries));
 		// One entry more would not fit.
 		CHECK(FTracingReplayRing::GetBytesForEntries(Boot, NumEntries + 1) > static_cast<SIZE_T>(Boot.ReplayBufferBytes));
-		UE_LOGFMT(LogOnlineTracing, Display, "Ring sizes: ReplayBufferBytes=[{key}], EntryBytes=[{entry_bytes}], Entries=[{entries}], ProtectedTraces=[{protected_traces}], RingBytes=[{ring_bytes}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "ring_sizes", "ReplayBufferBytes=[{key}], EntryBytes=[{entry_bytes}], Entries=[{entries}], ProtectedTraces=[{protected_traces}], RingBytes=[{ring_bytes}]",
 			Boot.ReplayBufferBytes, FPackedSpanLayout(Boot).GetEntryBytes(), NumEntries, FTracingReplayRing::GetNumProtectedTraces(NumEntries), static_cast<uint64>(Bytes));
 	}
 	FTracingBootConfig ThirtyTwo;
@@ -1011,7 +1011,7 @@ TEST_CASE("Ring - ReplayBufferBytes that buys fewer than 4 entries makes no ring
 		CHECK(ApplyTracingReplayRingFloor(Floored));
 		CHECK(Floored.ReplayBufferBytes == 0);
 		CHECK(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.ReplayBufferBytes]")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][replay_ring_too_small] Key=[OnlineTracing.ReplayBufferBytes]")) == 1);
 	}
 	Boot.ReplayBufferBytes = static_cast<int32>(FTracingReplayRing::GetBytesForEntries(Boot, 4));
 	CHECK(FTracingReplayRing::GetNumEntries(Boot) == 4);
@@ -1087,6 +1087,7 @@ TEST_CASE("Ring - a released trace that fails again leaves a hole the next relea
 	// The second trace fails again, which clears its cell; the fifth release takes that cell, not the oldest's.
 	EndLocalRoot(RemoteParent(62), true);
 	EndLocalRoot(RemoteParent(65), false);
+	CHECK(FTracingReplayRingTestAccess::IsListed(Ring, TraceA));
 	LateA.End();
 	Provider.Pump();
 	CHECK(CountTrace(Ring, TraceA) == 2);
@@ -1388,7 +1389,7 @@ TEST_CASE("Ring - the installer warns once at boot when the registry caps in eff
 	FTracingProvider& Provider = Install.GetInstalledProvider();
 	CHECK(Provider.GetRingBytes() == 0);
 	CHECK(Provider.GetBootConfig().ReplayBufferBytes == 0);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.ReplayBufferBytes]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][replay_ring_too_small] Key=[OnlineTracing.ReplayBufferBytes]")) == 1);
 	CHECK(Warnings.CountLinesWith(TEXT("MinEntries=[4]")) == 1);
 }
 

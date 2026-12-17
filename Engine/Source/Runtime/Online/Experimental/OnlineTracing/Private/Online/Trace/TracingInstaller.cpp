@@ -19,6 +19,7 @@
 #include "Misc/StringBuilder.h"
 #include "Modules/ModuleManager.h"
 #include "Online/Trace/OnlineTracingLog.h"
+#include "Online/Trace/TracingIntegrationLog.h"
 #include "Online/Trace/SpanPool.h"
 #include "Online/Trace/TracingDrainer.h"
 #include "Online/Trace/TracingRedactor.h"
@@ -30,6 +31,13 @@
 #include "Online/Trace/TracingVisibility.h"
 
 #include <atomic>
+
+// FTracingInstaller: install, shutdown, the kill switch and the modules it loads.
+#define UE_ONLINE_TRACE_INSTALLER_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Installer", EventName, Fmt, ##__VA_ARGS__)
+
+#define UE_ONLINE_TRACE_INSTALLER_LOGFMT_EVENT(Level, EventName) \
+	UE_ONLINE_TRACE_LOGFMT_EVENT_IMPL(Level, "Installer", EventName)
 
 namespace UE::Online::Trace
 {
@@ -93,8 +101,8 @@ namespace
 			}
 		}
 		Config.MaxLiveSpans = Fits(Low) ? Low : 0;
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing's fixed boot memory is over its budget, so fewer live spans are used{disables}. Keys=[MaxLiveSpans, MaxAttributesPerSpan, MaxEventsPerSpan, MaxValueBytesPerSpan, registry caps], Key=[MaxLiveSpans], Given=[{given}], Used=[{used}], RegistryBytes=[{registry_bytes}], MaxBytes=[{max_bytes}]",
-			Config.MaxLiveSpans == 0 ? TEXT(", and it disables tracing") : TEXT(""), Given, Config.MaxLiveSpans, static_cast<uint64>(RegistryBytes), static_cast<uint64>(MaxBytes));
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Warning, "boot_bytes_over_budget", "Keys=[MaxLiveSpans, MaxAttributesPerSpan, MaxEventsPerSpan, MaxValueBytesPerSpan, registry caps], Key=[MaxLiveSpans], Given=[{given}], Used=[{used}], RegistryBytes=[{registry_bytes}], MaxBytes=[{max_bytes}], DisablesTracing=[{disables_tracing}]",
+			Given, Config.MaxLiveSpans, static_cast<uint64>(RegistryBytes), static_cast<uint64>(MaxBytes), Config.MaxLiveSpans == 0);
 	}
 }
 
@@ -142,6 +150,11 @@ bool FTracingProcessHost::ConfigureRegistry(const FTraceNameRegistryConfig& Conf
 FTraceNameRegistry& FTracingProcessHost::GetRegistry()
 {
 	return FTraceNameRegistry::Get();
+}
+
+bool FTracingProcessHost::IsRegistryMade() const
+{
+	return FTraceNameRegistry::IsMade();
 }
 
 TArray<FString> FTracingProcessHost::ReadEnabledScopes() const
@@ -273,7 +286,7 @@ namespace
 		{
 			return true;
 		}
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing's integration calls run on the game thread only; this one, made on another thread, changes nothing. Call=[{call}]", Call);
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Warning, "call_off_game_thread", "Call=[{call}]", Call);
 		return false;
 	}
 }
@@ -293,12 +306,12 @@ bool FTracingInstaller::SetTracingResource(const FTracingResource& Resource)
 	}
 	if (!Provider || State != EState::Installed)
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing has no provider installed, so SetTracingResource changes nothing.");
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "no_provider", "Call=[{call}]", "SetTracingResource");
 		return false;
 	}
 	if (bResourceSet)
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing's Resource is set once; this SetTracingResource changes nothing.");
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Warning, "resource_already_set", "Call=[{call}]", "SetTracingResource");
 		return false;
 	}
 	bResourceSet = true;
@@ -313,15 +326,15 @@ bool FTracingInstaller::RegisterTracingSchema(const FTracingSchema& Schema)
 	}
 	if (!Provider || State != EState::Installed)
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing has no provider installed, so RegisterTracingSchema changes nothing.");
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "no_provider", "Call=[{call}]", "RegisterTracingSchema");
 		return false;
 	}
 	if (!Provider->PublishSchema(Schema))
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing's schema is registered once; this RegisterTracingSchema changes nothing.");
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Warning, "schema_already_registered", "Call=[{call}]", "RegisterTracingSchema");
 		return false;
 	}
-	UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing registered its schema; keys now follow their dispositions. SchemaUrl=[{schema_url}], Overrides=[{overrides}]", Schema.SchemaUrl, Schema.Overrides.Num());
+	UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "schema_registered", "SchemaUrl=[{schema_url}], Overrides=[{overrides}]", Schema.SchemaUrl, Schema.Overrides.Num());
 	return true;
 }
 
@@ -333,7 +346,7 @@ bool FTracingInstaller::SetPlayInEditorNetMode(const int32 InstanceId, const FAn
 	}
 	if (!Provider || State != EState::Installed)
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing has no provider installed, so SetPlayInEditorNetMode changes nothing.");
+		UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "no_provider", "Call=[{call}]", "SetPlayInEditorNetMode");
 		return false;
 	}
 	return Provider->SetPlayInEditorNetMode(InstanceId, NetMode);
@@ -494,12 +507,22 @@ bool FTracingInstaller::Install()
 	BootConfig = SanitizeTracingBootConfig(Host.ReadBootConfig());
 	if (const ANSICHAR* const Reason = GetNotInstalledReason(BootConfig, Host.GetTarget()))
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing installs no provider this boot. Reason=[{reason}]", Reason);
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Log, "not_installed", "Reason=[{reason}]", Reason);
 		return false;
 	}
 	if (GetTraceProvider() != nullptr)
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing installs no provider: another trace provider is already installed, and is never replaced.");
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT_EVENT(Warning, "other_provider_installed");
+		return false;
+	}
+
+	// Refused before the registry is made, so a refused install holds none of its bytes. One made already keeps its caps.
+	const SIZE_T RegistryBytes = Host.IsRegistryMade() ? Host.GetRegistry().GetAllocatedBytes() : FTraceNameRegistry::GetAllocatedBytes(BootConfig.Registry);
+	if (RegistryBytes >= MaxFixedBootBytes)
+	{
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Warning, "registry_over_budget", "RegistryBytes=[{registry_bytes}], MaxBytes=[{max_bytes}]",
+			static_cast<uint64>(RegistryBytes), static_cast<uint64>(MaxFixedBootBytes));
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Log, "not_installed", "Reason=[{reason}]", "FixedBootBytes");
 		return false;
 	}
 
@@ -516,7 +539,7 @@ bool FTracingInstaller::Install()
 	FitFixedBootBytes(BootConfig, ProviderConfig.bLogExport, Host.GetRegistry().GetAllocatedBytes(), MaxFixedBootBytes);
 	if (BootConfig.MaxLiveSpans == 0)
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing installs no provider this boot. Reason=[{reason}]", "FixedBootBytes");
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Log, "not_installed", "Reason=[{reason}]", "FixedBootBytes");
 		return false;
 	}
 
@@ -540,7 +563,7 @@ bool FTracingInstaller::Install()
 			SetTraceProvider(Replaced);
 		}
 		RefusedProvider = Made;
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing installs no provider: another trace provider is already installed, and is never replaced.");
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT_EVENT(Warning, "other_provider_installed");
 		return false;
 	}
 	Provider = Made;
@@ -570,7 +593,7 @@ bool FTracingInstaller::Install()
 	});
 #endif
 	// Reported outside the fixed bytes and their cap.
-	UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing installed its provider. MaxLiveSpans=[{max_live_spans}], PoolBytes=[{pool_bytes}], FixedBytes=[{fixed_bytes}], RingBytes=[{ring_bytes}], LogExporterBytes=[{log_exporter_bytes}], DrainerStackBytes=[{drainer_stack_bytes}], CounterBytes=[{counter_bytes}], StatsBytes=[{stats_bytes}], RedactorBytes=[{redactor_bytes}], TracingEnabled=[{tracing_enabled}], EnabledScopes=[{enabled_scopes}], RegistryCapsApplied=[{registry_caps_applied}]",
+	UE_ONLINE_TRACE_INSTALLER_LOGFMT(Log, "installed", "MaxLiveSpans=[{max_live_spans}], PoolBytes=[{pool_bytes}], FixedBytes=[{fixed_bytes}], RingBytes=[{ring_bytes}], LogExporterBytes=[{log_exporter_bytes}], DrainerStackBytes=[{drainer_stack_bytes}], CounterBytes=[{counter_bytes}], StatsBytes=[{stats_bytes}], RedactorBytes=[{redactor_bytes}], TracingEnabled=[{tracing_enabled}], EnabledScopes=[{enabled_scopes}], RegistryCapsApplied=[{registry_caps_applied}]",
 		BootConfig.MaxLiveSpans, static_cast<uint64>(Provider->GetPoolBytes()), static_cast<uint64>(Provider->GetFixedBytes()), static_cast<uint64>(Provider->GetRingBytes()),
 		static_cast<uint64>(Provider->GetLogExporterBytes()), Host.GetDrainerStackBytes(),
 		static_cast<uint64>(Provider->GetCounterBytes()), static_cast<uint64>(Provider->GetStatsBytes()), static_cast<uint64>(Provider->GetRedactorBytes()), Provider->IsTracingEnabled(), Provider->GetNumEnabledScopeNames(), bRegistryCapsApplied);
@@ -623,7 +646,7 @@ void FTracingInstaller::Shutdown()
 	if (!Provider->ClaimReplayForShutdown(ShutdownReplayWaitSeconds))
 	{
 		// Its counts may land after this line.
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing shuts down while a failure replay still runs past the wait; the replay writes the ring alone, and the shutdown line may miss its counts. ReplayInFlight=[true], WaitSeconds=[{wait_seconds}]",
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Warning, "shutdown_replay_in_flight", "ReplayInFlight=[true], WaitSeconds=[{wait_seconds}]",
 			ShutdownReplayWaitSeconds);
 	}
 	RefreshTraceScopes();
@@ -633,7 +656,7 @@ void FTracingInstaller::Shutdown()
 	{
 		if (!Provider->TryPump(ShutdownDrainWaitSeconds) && NumSkippedShutdownDrains.fetch_add(1, std::memory_order_relaxed) == 0)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing skipped a drain at shutdown: a sink held the drain lock past the wait, so the spans it would take stay pending. WaitSeconds=[{wait_seconds}]",
+			UE_ONLINE_TRACE_INSTALLER_LOGFMT(Warning, "shutdown_drain_skipped", "WaitSeconds=[{wait_seconds}]",
 				ShutdownDrainWaitSeconds);
 		}
 	};
@@ -645,7 +668,7 @@ void FTracingInstaller::Shutdown()
 	const FTracingCounterTotals Totals = Provider->GetCounterTotals();
 	TStringBuilder<1024> Others;
 	AppendUnwarnedTracingCounters(Others, Totals);
-	UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing shut down; every scope is disabled from now on. PoolFull=[{pool_full}], SampledRootsCap=[{sampled_roots_cap}], RemoteSampledCap=[{remote_sampled_cap}], Quota=[{quota}], Reserve=[{reserve}], SpanRoomCut=[{span_room_cut}], ByteCapCut=[{byte_cap_cut}], BacklogFreed=[{backlog_freed}], DroppedAttributes=[{dropped_attributes}], DroppedEvents=[{dropped_events}], {counters}, LiveSpans=[{live_spans}], PendingSpans=[{pending_spans}], SkippedShutdownDrains=[{skipped_shutdown_drains}]",
+	UE_ONLINE_TRACE_INSTALLER_LOGFMT(Log, "shut_down", "PoolFull=[{pool_full}], SampledRootsCap=[{sampled_roots_cap}], RemoteSampledCap=[{remote_sampled_cap}], Quota=[{quota}], Reserve=[{reserve}], SpanRoomCut=[{span_room_cut}], ByteCapCut=[{byte_cap_cut}], BacklogFreed=[{backlog_freed}], DroppedAttributes=[{dropped_attributes}], DroppedEvents=[{dropped_events}], {counters}, LiveSpans=[{live_spans}], PendingSpans=[{pending_spans}], SkippedShutdownDrains=[{skipped_shutdown_drains}]",
 		Totals.Get(ETracingCounter::PoolFull), Totals.Get(ETracingCounter::SampledRootsCap), Totals.Get(ETracingCounter::RemoteSampledCap), Totals.Get(ETracingCounter::Quota),
 		Totals.Get(ETracingCounter::Reserve), Totals.Get(ETracingCounter::SpanRoomCut), Totals.Get(ETracingCounter::ByteCapCut), Totals.Get(ETracingDrainCounter::BacklogFreed),
 		Totals.Get(ETracingDrainCounter::DroppedAttributes), Totals.Get(ETracingDrainCounter::DroppedEvents), Others.ToView(), Provider->GetNumLiveSpans(), Provider->GetNumPendingSpans(),
@@ -665,11 +688,11 @@ FTracingReplayResult FTracingReplayEntry::Flush(const FTracingReplayFilter& Filt
 	{
 		if (bShutDown.load(std::memory_order_acquire))
 		{
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing is shut down, so FlushTracingFailureReplay writes nothing.");
+			UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "provider_shut_down", "Call=[{call}]", "FlushTracingFailureReplay");
 		}
 		else
 		{
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing has no provider installed, so FlushTracingFailureReplay writes nothing.");
+			UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "no_provider", "Call=[{call}]", "FlushTracingFailureReplay");
 		}
 		return FTracingReplayResult();
 	}
@@ -771,7 +794,7 @@ void FTracingInstaller::HandleModuleLoadingComplete()
 	{
 		if (!Host.LoadModule(Module))
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing could not load a module the [OnlineTracing] section lists in ModulesToLoad. Module=[{module}]", Module);
+			UE_ONLINE_TRACE_INSTALLER_LOGFMT(Warning, "listed_module_load_failed", "Module=[{module}]", Module);
 		}
 	}
 }
@@ -814,7 +837,7 @@ bool FTracingInstaller::ApplyTracingEnabled()
 			return bChanged;
 		}
 		bChanged = true;
-		UE_LOGFMT(LogOnlineTracing, Display, "OnlineTracing kill switch changed. TracingEnabled=[{tracing_enabled}]", bTracingEnabled);
+		UE_ONLINE_TRACE_INSTALLER_LOGFMT(Display, "kill_switch_changed", "TracingEnabled=[{tracing_enabled}]", bTracingEnabled);
 		const bool bReadAgain = Host.ReadTracingEnabled();
 		if (bReadAgain == bTracingEnabled)
 		{
@@ -825,3 +848,6 @@ bool FTracingInstaller::ApplyTracingEnabled()
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_INSTALLER_LOGFMT
+#undef UE_ONLINE_TRACE_INSTALLER_LOGFMT_EVENT

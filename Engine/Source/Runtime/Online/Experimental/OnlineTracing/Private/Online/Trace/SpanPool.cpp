@@ -26,6 +26,10 @@
 
 #include <atomic>
 
+// FSpanPool: a pool freed with spans in it, and a corrupted export list.
+#define UE_ONLINE_TRACE_SPANPOOL_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "SpanPool", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -345,7 +349,7 @@ FSpanPool::~FSpanPool()
 	const uint32 NumPending = GetNumPendingSpans();
 	if (!ensureMsgf(NumLive == 0 && NumPending == 0, TEXT("A span pool was freed with live or pending spans.")))
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "A span pool was freed with spans still in it; their handles now reach freed memory. LiveSpans=[{live_spans}], PendingSpans=[{pending_spans}]",
+		UE_ONLINE_TRACE_SPANPOOL_LOGFMT(Warning, "freed_with_spans", "LiveSpans=[{live_spans}], PendingSpans=[{pending_spans}]",
 			NumLive, NumPending);
 	}
 	for (uint32 Index = 0; Index < NumSlots; ++Index)
@@ -957,7 +961,7 @@ void FSpanPool::DetachExportList()
 			Index = GetRecord(Index).Next.load(std::memory_order_relaxed);
 		}
 		ensureMsgf(false, TEXT("The export list holds more entries than the pool has slots; the rest are not drained."));
-		UE_LOGFMT(LogOnlineTracing, Error, "The span pool's export list holds more entries than the pool has slots, so a link is corrupted; the entries past one per slot stay undrained. NumSlots=[{num_slots}], Left=[{left}]",
+		UE_ONLINE_TRACE_SPANPOOL_LOGFMT(Error, "export_list_corrupted", "NumSlots=[{num_slots}], Left=[{left}]",
 			NumSlots, NumLeft);
 	}
 	Algo::Reverse(Batch);
@@ -1032,7 +1036,8 @@ int32 FSpanPool::DrainEntries(const int32 BatchStart, const int32 BatchEnd)
 	uint32 FreedFirst = FSpanRecord::NoSlot;
 	uint32 FreedLast = FSpanRecord::NoSlot;
 	int32 NumCopied = 0;
-	// Changed only by a forked child's handler under the drain lock, so once per batch is as good as once per span.
+	// Changed only by a forked child's handler, under the drain lock unless its wait ran out, so once per batch is as
+	// good as once per span.
 	const uint32 Epoch = ProcessEpoch.load(std::memory_order_relaxed);
 	const bool bHasSinks = !Sinks.IsEmpty();
 	for (int32 BatchIndex = BatchStart; BatchIndex < BatchEnd; ++BatchIndex)
@@ -1362,6 +1367,7 @@ bool FSpanPool::ReplayView(const double MaxWaitSeconds, const TFunctionRef<bool(
 	UnderDrainLock();
 	return true;
 }
+
 bool FSpanPool::IsRecording(const FSpanRecordId Id) const
 {
 	return Id.Index < NumSlots && HoldsBuilding(GetRecord(Id.Index), Id);
@@ -1745,3 +1751,5 @@ FString FSpanPool::DescribeSlot(const uint32 SlotIndex) const
 #endif
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_SPANPOOL_LOGFMT

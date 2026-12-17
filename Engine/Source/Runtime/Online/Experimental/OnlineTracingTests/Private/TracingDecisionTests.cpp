@@ -268,11 +268,11 @@ TEST_CASE("Boot config - the sample and keep rates are clamped to 0 to 1, and th
 	CHECK(Used.MaxSampledRootsPerSecond == 0);
 	CHECK(Used.MaxRemoteSampledSpansPerSecond == 100000);
 	CHECK(Warnings.GetLines().Num() == 5);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.SampleRate], Given=[1.5], Used=[1]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.ErrorKeepRate], Given=[-0.25], Used=[0]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxKeptRootsPerSecond], Given=[1001], Used=[1000]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxSampledRootsPerSecond], Given=[-1], Used=[0]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxRemoteSampledSpansPerSecond], Given=[100001], Used=[100000]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.SampleRate], Given=[1.5], Used=[1]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.ErrorKeepRate], Given=[-0.25], Used=[0]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.MaxKeptRootsPerSecond], Given=[1001], Used=[1000]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.MaxSampledRootsPerSecond], Given=[-1], Used=[0]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.MaxRemoteSampledSpansPerSecond], Given=[100001], Used=[100000]")) == 1);
 
 	// A rate that is not a number samples nothing.
 	FTracingBootConfig NotANumber;
@@ -280,7 +280,7 @@ TEST_CASE("Boot config - the sample and keep rates are clamped to 0 to 1, and th
 	TestUtils::FScopedWarningCapture NaNWarnings;
 	CHECK(SanitizeTracingBootConfig(NotANumber).SampleRate == 0.0f);
 	CHECK(NaNWarnings.GetLines().Num() == 1);
-	CHECK(NaNWarnings.CountLinesWith(TEXT("Key=[OnlineTracing.SampleRate]")) == 1);
+	CHECK(NaNWarnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.SampleRate]")) == 1);
 	CHECK(NaNWarnings.CountLinesWith(TEXT("Used=[0]")) == 1);
 
 	const FTracingBootConfig Defaults;

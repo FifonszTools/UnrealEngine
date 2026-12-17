@@ -51,7 +51,7 @@ struct FTracingProviderTestAccess;
 /** A scope's quota of pool slots, ended spans included. */
 struct FTracingScopeQuota
 {
-	/** By name, ignoring case; a scope declared after the provider is made matches only in its declared spelling. */
+	/** By name, ignoring case. A later scope spelled otherwise needs its own id, which a full partition refuses. */
 	FString Scope;
 	/** 0 or less sets no quota. */
 	int32 MaxLiveSpans = 0;

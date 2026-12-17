@@ -19,6 +19,10 @@
 #include <atomic>
 #include <type_traits>
 
+// FTraceNameRegistry: names and keys it refuses, and caps it cannot apply.
+#define UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "NameRegistry", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -317,10 +321,22 @@ struct FTraceNameRegistry::FPartition
 	}
 };
 
-FTraceNameRegistry::FTraceNameRegistry(const FTraceNameRegistryConfig& Config)
-	: Epoch(TakeRegistryEpoch())
+struct FTraceNameRegistry::FPartitionLayout
 {
-	LLM_SCOPE_BYNAME(TEXT("OnlineTracing"));
+	SIZE_T Entries;
+	SIZE_T Slots;
+	SIZE_T ConflictFlags;
+	SIZE_T Bytes;
+	int32 MaxEntries;
+	int32 MaxBytes;
+	int32 NumReservedEntries;
+	int32 NumReservedBytes;
+	uint32 NumSlots;
+	bool bHasConflictFlags;
+};
+
+SIZE_T FTraceNameRegistry::GetLayouts(const FTraceNameRegistryConfig& Config, FPartitionLayout* const OutLayouts)
+{
 	const FTraceNamePartitionCaps Caps[] =
 	{
 		ClampCaps(Config.SpanNames),
@@ -332,26 +348,12 @@ FTraceNameRegistry::FTraceNameRegistry(const FTraceNameRegistryConfig& Config)
 	static_assert(UE_ARRAY_COUNT(Caps) == NumTraceNamePartitions, "Every partition needs caps of its own.");
 
 	// One allocation: the partitions, then each one's entries, hash slots, conflict flags and text.
-	struct FLayout
-	{
-		SIZE_T Entries;
-		SIZE_T Slots;
-		SIZE_T ConflictFlags;
-		SIZE_T Bytes;
-		int32 MaxEntries;
-		int32 MaxBytes;
-		int32 NumReservedEntries;
-		int32 NumReservedBytes;
-		uint32 NumSlots;
-		bool bHasConflictFlags;
-	};
-	FLayout Layouts[NumTraceNamePartitions];
 	SIZE_T Size = sizeof(FPartition) * NumTraceNamePartitions;
 	for (int32 Index = 0; Index < NumTraceNamePartitions; ++Index)
 	{
 		const ETraceNamePartition Kind = static_cast<ETraceNamePartition>(Index);
 		const bool bReserves = Kind == ETraceNamePartition::SpanName;
-		FLayout& Layout = Layouts[Index];
+		FPartitionLayout& Layout = OutLayouts[Index];
 		Layout.NumReservedEntries = bReserves ? 1 : 0;
 		Layout.NumReservedBytes = bReserves ? UnregisteredSpanName.Len() : 0;
 		Layout.bHasConflictFlags = Kind == ETraceNamePartition::AttributeKey;
@@ -370,7 +372,22 @@ FTraceNameRegistry::FTraceNameRegistry(const FTraceNameRegistryConfig& Config)
 		Layout.Bytes = Size;
 		Size += Layout.MaxBytes;
 	}
+	return Size;
+}
+
+SIZE_T FTraceNameRegistry::GetAllocatedBytes(const FTraceNameRegistryConfig& Config)
+{
+	FPartitionLayout Layouts[NumTraceNamePartitions];
 	// Rounding included, as the pool's and the ring's figures count.
+	return FMemory::QuantizeSize(GetLayouts(Config, Layouts), alignof(FPartition));
+}
+
+FTraceNameRegistry::FTraceNameRegistry(const FTraceNameRegistryConfig& Config)
+	: Epoch(TakeRegistryEpoch())
+{
+	LLM_SCOPE_BYNAME(TEXT("OnlineTracing"));
+	FPartitionLayout Layouts[NumTraceNamePartitions];
+	const SIZE_T Size = GetLayouts(Config, Layouts);
 	AllocatedBytes = FMemory::QuantizeSize(Size, alignof(FPartition));
 	void* const Storage = FMemory::Malloc(Size, alignof(FPartition));
 	// Zeroed, though read only below NumEntries, so a debugger shows no stale bytes.
@@ -379,7 +396,7 @@ FTraceNameRegistry::FTraceNameRegistry(const FTraceNameRegistryConfig& Config)
 	Partitions = static_cast<FPartition*>(Storage);
 	for (int32 Index = 0; Index < NumTraceNamePartitions; ++Index)
 	{
-		const FLayout& Layout = Layouts[Index];
+		const FPartitionLayout& Layout = Layouts[Index];
 		FPartition* const Partition = new (&Partitions[Index]) FPartition();
 		Partition->Entries = reinterpret_cast<FEntry*>(Base + Layout.Entries);
 		Partition->Slots = reinterpret_cast<std::atomic<uint16>*>(Base + Layout.Slots);
@@ -433,6 +450,11 @@ bool FTraceNameRegistry::Configure(const FTraceNameRegistryConfig& Config)
 	return GetProcessHolder().Configure(Config);
 }
 
+bool FTraceNameRegistry::IsMade()
+{
+	return GetProcessHolder().IsMade();
+}
+
 FTraceNameRegistryHolder::~FTraceNameRegistryHolder()
 {
 	delete Registry.load(std::memory_order_acquire);
@@ -451,7 +473,7 @@ bool FTraceNameRegistryHolder::Configure(const FTraceNameRegistryConfig& Config)
 		}
 		bMadeByConfigure = bConfigured;
 	}
-	UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry caps were not applied: the registry is already made, and its caps never change. MadeBy=[{made_by}]",
+	UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "caps_not_applied", "MadeBy=[{made_by}]",
 		bMadeByConfigure ? "Configure" : "Get");
 	return false;
 }
@@ -515,7 +537,7 @@ uint16 FTraceNameRegistry::Register(const ETraceNamePartition PartitionKind, con
 		Partition.NumDropped.fetch_add(1, std::memory_order_relaxed);
 		if (Partition.TakeFirstReport(ERefusalReason::InvalidName))
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry refused a name that is empty, longer than the longest it takes, or not printable ASCII; each such name is counted. Partition=[{partition}], NameLength=[{name_length}], MaxNameLength=[{max_name_length}], Reason=[{reason}]",
+			UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "name_refused", "Partition=[{partition}], NameLength=[{name_length}], MaxNameLength=[{max_name_length}], Reason=[{reason}]",
 				LexToString(PartitionKind), Name.Len(), MaxNameLength, LexToString(ERefusalReason::InvalidName));
 		}
 		return 0;
@@ -599,12 +621,12 @@ uint16 FTraceNameRegistry::Register(const ETraceNamePartition PartitionKind, con
 		{
 			if (Reason == ERefusalReason::Bytes)
 			{
-				UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry partition refuses names longer than the bytes it has left; shorter names still register, and each refusal is counted. Partition=[{partition}], BytesLeft=[{bytes_left}], NameLength=[{name_length}], Reason=[{reason}]",
+				UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "name_longer_than_bytes_left", "Partition=[{partition}], BytesLeft=[{bytes_left}], NameLength=[{name_length}], Reason=[{reason}]",
 					LexToString(PartitionKind), BytesLeft, Name.Len(), LexToString(Reason));
 			}
 			else
 			{
-				UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry partition is full; it refuses every new name and counts each refusal. Partition=[{partition}], MaxEntries=[{max_entries}], MaxBytes=[{max_bytes}], Reason=[{reason}]",
+				UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "partition_full", "Partition=[{partition}], MaxEntries=[{max_entries}], MaxBytes=[{max_bytes}], Reason=[{reason}]",
 					LexToString(PartitionKind), GetMaxEntries(PartitionKind), GetMaxBytes(PartitionKind), LexToString(Reason));
 			}
 		}
@@ -647,7 +669,7 @@ FAttributeKeyId FTraceNameRegistry::RegisterAttributeKey(const FAttributeKey& Ke
 		Reserving.NumDropped.fetch_add(1, std::memory_order_relaxed);
 		if (Reserving.TakeFirstReport(ERefusalReason::Reserved))
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry refused an attribute key whose name is reserved for the span's error code; its writes are dropped, and each refusal is counted. Key=[{key}], Reason=[{reason}]",
+			UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "reserved_key_refused", "Key=[{key}], Reason=[{reason}]",
 				ToUtf8View(Key.GetName()), LexToString(ERefusalReason::Reserved));
 		}
 		return FAttributeKeyId();
@@ -668,7 +690,7 @@ FAttributeKeyId FTraceNameRegistry::RegisterAttributeKey(const FAttributeKey& Ke
 	NumKeyConflicts.fetch_add(1, std::memory_order_relaxed);
 	if (!Partition.ConflictReported[Id - 1].exchange(true, std::memory_order_relaxed))
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "Trace name registry refused an attribute key declared with another type, privacy class, shape or byte cap than its name was first registered with. It keeps the first registration; this declaration gets no id, so a provider that interns keys drops its writes, and each refusal is counted. Key=[{key}], Type=[{type}], Sensitivity=[{sensitivity}], Shape=[{shape}], MaxBytes=[{max_bytes}], RegisteredType=[{registered_type}], RegisteredSensitivity=[{registered_sensitivity}], RegisteredShape=[{registered_shape}], RegisteredMaxBytes=[{registered_max_bytes}]",
+		UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT(Warning, "key_redeclaration_refused", "Kept=[Registered], Key=[{key}], Type=[{type}], Sensitivity=[{sensitivity}], Shape=[{shape}], MaxBytes=[{max_bytes}], RegisteredType=[{registered_type}], RegisteredSensitivity=[{registered_sensitivity}], RegisteredShape=[{registered_shape}], RegisteredMaxBytes=[{registered_max_bytes}]",
 			ToUtf8View(Key.GetName()), LexToString(Key.GetType()), LexToString(Key.GetSensitivity()), LexToString(Key.GetShape()), Key.GetMaxBytes(), LexToString(Entry.GetType()),
 			LexToString(Entry.GetSensitivity()), LexToString(Entry.GetShape()), Entry.GetMaxBytes());
 	}
@@ -801,3 +823,5 @@ SIZE_T FTraceNameRegistry::GetAllocatedBytes() const
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_NAMEREGISTRY_LOGFMT

@@ -101,6 +101,18 @@ TEST_CASE("LogIds - building the ids allocates nothing", "[OnlineTracing][LogIds
 }
 #endif
 
+TEST_CASE("Log framing - a line names its context and its event first, then its fields; a line with no fields has the two alone", "[OnlineTracing][LogIds]")
+{
+	TestUtils::FScopedLogVerbosity Level(LogOnlineTracing, ELogVerbosity::Log);
+	TestUtils::FScopedLogLines Lines(TEXT("[FramingTest]"));
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Log, "FramingTest", "with_fields", "Count=[{count}], Name=[{name}]", 3, TEXT("x"));
+	UE_ONLINE_TRACE_LOGFMT_EVENT_IMPL(Log, "FramingTest", "without_fields");
+	const TArray<FString> Taken = Lines.CopyLines();
+	REQUIRE(Taken.Num() == 2);
+	CHECK(Taken[0] == TEXT("[FramingTest][with_fields] Count=[3], Name=[x]"));
+	CHECK(Taken[1] == TEXT("[FramingTest][without_fields]"));
+}
+
 TEST_CASE("LogIds - a line with named fields and a line with positional fields each carry trace_id and span_id in their text", "[OnlineTracing][LogIds]")
 {
 	const FSpanContext Context = TestUtils::MakeContext(0x9E, ETraceFlags::Sampled);

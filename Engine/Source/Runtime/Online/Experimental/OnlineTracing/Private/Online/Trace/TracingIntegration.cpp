@@ -6,6 +6,7 @@
 #include "CoreGlobals.h"
 #include "Logging/StructuredLog.h"
 #include "Online/Trace/OnlineTracingLog.h"
+#include "Online/Trace/TracingIntegrationLog.h"
 #include "Online/Trace/TracingInstaller.h"
 #include "Online/Trace/TracingModuleAccess.h"
 #include "Online/Trace/TracingResource.h"
@@ -53,13 +54,13 @@ namespace
 	{
 		if (!IsInGameThread())
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing's integration calls run on the game thread only; this one, made on another thread, changes nothing. Call=[{call}]", Call);
+			UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Warning, "call_off_game_thread", "Call=[{call}]", Call);
 			return nullptr;
 		}
 		FTracingInstaller* const Installer = GetModuleTracingInstaller();
 		if (!Installer)
 		{
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing is not loaded, so the integration's call changes nothing. Call=[{call}]", Call);
+			UE_ONLINE_TRACE_INTEGRATION_LOGFMT(Log, "module_not_loaded", "Call=[{call}]", Call);
 		}
 		return Installer;
 	}

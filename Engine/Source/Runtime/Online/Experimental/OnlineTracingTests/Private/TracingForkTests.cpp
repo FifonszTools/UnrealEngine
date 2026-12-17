@@ -228,6 +228,10 @@ TEST_CASE("Fork - a child's three volume caps start full through the provider's 
 
 TEST_CASE("Fork - a replay on another thread while the child's handler runs cannot put a child's failed root in the ring before the handler clears it", "[OnlineTracing][Fork][Replay][Threads]")
 {
+	if (!FPlatformProcess::SupportsMultithreading())
+	{
+		SKIP("This platform runs no other threads.");
+	}
 	TestUtils::FFixedSampler Always(true);
 	TestUtils::FScopedPoolProvider Provider([&Always](FTracingProviderConfig& Config)
 	{
@@ -276,6 +280,10 @@ TEST_CASE("Fork - a replay on another thread while the child's handler runs cann
 
 TEST_CASE("Fork - a child's handler that cannot take the drain lock in time still starts its epoch and clears the ring, and logs it", "[OnlineTracing][Fork][Replay][Threads]")
 {
+	if (!FPlatformProcess::SupportsMultithreading())
+	{
+		SKIP("This platform runs no other threads.");
+	}
 	/** Holds the drain in its first delivery until released, bounded well inside the worker's join. */
 	struct FHoldingSink final : ISpanSnapshotSink
 	{
@@ -319,7 +327,7 @@ TEST_CASE("Fork - a child's handler that cannot take the drain lock in time stil
 	FHoldingSink Sink;
 	TestUtils::FScopedSnapshotSink SinkRegistration(Provider.GetPool(), Sink);
 	StartSpan(OnlineTracingTestScope, "Fork.Pending", { .Parent = FSpanParent::Root() }).End();
-	TestUtils::FScopedWarningCapture Warnings(TEXT("without the drain lock"));
+	TestUtils::FScopedWarningCapture Warnings(TEXT("[Provider][child_epoch_without_drain_lock]"));
 	{
 		TestUtils::FJoinedThread Drain([&Provider]()
 		{
@@ -338,7 +346,7 @@ TEST_CASE("Fork - a child's handler that cannot take the drain lock in time stil
 		Ring->CollectEntries(ERingSelection::All, { ParentFailure }, Refs);
 		CHECK(Refs.Num() == 0);
 	}
-	CHECK(Warnings.CountLinesWith(TEXT("without the drain lock")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Provider][child_epoch_without_drain_lock]")) == 1);
 }
 
 TEST_CASE("Fork - a child that gets threads at the end of the fork's frame starts the drainer then; one that never does starts it at once", "[OnlineTracing][Fork]")
@@ -467,7 +475,7 @@ TEST_CASE("Fork - a child claims counter blocks afresh past the parent's, warns 
 	};
 	DropOne();
 	Install.Pump();
-	CHECK(Warnings.CountLinesWith(TEXT("Cause=[PoolFull]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Visibility][first_drop] Cause=[PoolFull]")) == 1);
 	const uint32 ParentEpoch = Pool.GetProcessEpoch();
 
 	FTracingInstallerTestAccess::PostFork(Install.Installer, EForkProcessRole::Child);
@@ -484,7 +492,7 @@ TEST_CASE("Fork - a child claims counter blocks afresh past the parent's, warns 
 	// The child warns for itself; its cumulative counts start from its parent's.
 	DropOne();
 	Install.Pump();
-	CHECK(Warnings.CountLinesWith(TEXT("Cause=[PoolFull]")) == 2);
+	CHECK(Warnings.CountLinesWith(TEXT("[Visibility][first_drop] Cause=[PoolFull]")) == 2);
 	CHECK(Provider.GetCounterTotals().Get(ETracingCounter::PoolFull) == 2);
 	uint32 SeenEpoch = 0;
 	const FDelegateHandle Handle = Provider.OnStats().AddLambda([&SeenEpoch](const FTracingStats& Stats) { SeenEpoch = Stats.ProcessEpoch; });

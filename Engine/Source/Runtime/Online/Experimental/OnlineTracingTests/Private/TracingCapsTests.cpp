@@ -508,7 +508,7 @@ TEST_CASE("Quotas - a quota scope whose name the registry refuses logs one Warni
 	// Which feature lost its scopes is a Log line beside it.
 	const TArray<FString> Refused = Lines.CopyLines();
 	REQUIRE(Refused.Num() == 1);
-	CHECK(Refused[0].Contains(TEXT("quota")));
+	CHECK(Refused[0].Contains(TEXT("[Sampling][quota_scope_names_refused] NumQuotas=[3], NumRefused=[2]")));
 }
 
 TEST_CASE("Quotas - a quota scope spelled in another case than its declaration takes the scope's own id at capacity, so its quota holds", "[OnlineTracing][Quotas]")
@@ -530,6 +530,53 @@ TEST_CASE("Quotas - a quota scope spelled in another case than its declaration t
 	CHECK_FALSE(Over.IsRecording());
 	CHECK(Provider.Get().GetNumQuotaDrops() == 1);
 	Held.End();
+}
+
+TEST_CASE("Quotas - a quota of 0, which sets no quota, takes no scope id, so at capacity the scope a quota names still gets one", "[OnlineTracing][Quotas]")
+{
+	FTraceNameRegistryConfig Caps;
+	Caps.ScopeNames = { 1, 64 };
+	TestUtils::FScopedWarningCapture Warnings;
+	TestUtils::FScopedPoolProvider Provider(Caps, [](FTracingProviderConfig& Config)
+	{
+		Config.EnabledScopes = { TEXT("OnlineTracing.Test"), TEXT("OnlineTracing.OtherTest") };
+		Config.ScopeQuotas = { { TEXT("OnlineTracing.OtherTest"), 0 }, { TEXT("OnlineTracing.Test"), 1 } };
+	});
+	CHECK_FALSE(Provider.GetRegistry().Find<ETraceNamePartition::ScopeName>(ANSITEXTVIEW("OnlineTracing.OtherTest")).IsValid());
+	CHECK(Provider.GetRegistry().Find<ETraceNamePartition::ScopeName>(ANSITEXTVIEW("OnlineTracing.Test")).IsValid());
+	CHECK(Provider.GetRegistry().GetNumDropped(ETraceNamePartition::ScopeName) == 0);
+	CHECK(Warnings.GetLines().IsEmpty());
+	FOwnedSpan Held = StartRoot("Quotas.ZeroHeld");
+	REQUIRE(Held.IsRecording());
+	Provider.Pump();
+	const FOwnedSpan Over = StartRoot("Quotas.ZeroOver");
+	CHECK_FALSE(Over.IsRecording());
+	CHECK(Provider.Get().GetNumQuotaDrops() == 1);
+	Held.End();
+}
+
+TEST_CASE("Quotas - a quota with an empty scope name matches no scope, so the scopes a full partition gave no id are never over it", "[OnlineTracing][Quotas]")
+{
+	FTraceNameRegistryConfig Caps;
+	Caps.ScopeNames = { 1, 64 };
+	// The registry refuses the empty name and the second scope, each with a Warning.
+	TestUtils::FScopedWarningCapture Warnings;
+	TestUtils::FScopedPoolProvider Provider(Caps, [](FTracingProviderConfig& Config)
+	{
+		Config.EnabledScopes = { TEXT("OnlineTracing.Test"), TEXT("OnlineTracing.OtherTest") };
+		Config.ScopeQuotas = { { FString(), 1 } };
+	});
+	FOwnedSpan Named = StartRoot("Quotas.EmptyNamed");
+	REQUIRE(Named.IsRecording());
+	FOwnedSpan NoId = StartSpan(OnlineTracingOtherTestScope, "Quotas.EmptyNoId", { .Parent = FSpanParent::Root() });
+	REQUIRE(NoId.IsRecording());
+	REQUIRE_FALSE(Provider.GetRegistry().Find<ETraceNamePartition::ScopeName>(ANSITEXTVIEW("OnlineTracing.OtherTest")).IsValid());
+	Provider.Pump();
+	const FOwnedSpan Next = StartSpan(OnlineTracingOtherTestScope, "Quotas.EmptyNext", { .Parent = FSpanParent::Root() });
+	CHECK(Next.IsRecording());
+	CHECK(Provider.Get().GetNumQuotaDrops() == 0);
+	NoId.End();
+	Named.End();
 }
 
 TEST_CASE("Quotas - a start the reserve refuses keeps a trusted parent's sampled bit and rolls no keep", "[OnlineTracing][Quotas][Failures]")

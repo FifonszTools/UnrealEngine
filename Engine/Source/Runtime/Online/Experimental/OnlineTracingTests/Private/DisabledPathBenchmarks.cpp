@@ -5,6 +5,7 @@
 #include "Containers/Array.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
+#include "LogTestUtils.h"
 #include "Logging/StructuredLog.h"
 #include "Online/Trace/OnlineTracing.h"
 #include "Online/Trace/OnlineTracingLog.h"
@@ -261,7 +262,7 @@ TEST_CASE("Benchmark - call sites in a disabled scope against an empty loop", "[
 	REQUIRE(EmptyLoopMean != nullptr);
 	const double EmptyLoopNs = *EmptyLoopMean;
 	const double EmptyLoopNsPerSite = EmptyLoopNs / NumSitesPerRun;
-	UE_LOGFMT(LogOnlineTracing, Display, "Site=[{site}], NsPerSite=[{ns_per_site}]", EmptyLoop, EmptyLoopNsPerSite);
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b1_site", "Site=[{site}], NsPerSite=[{ns_per_site}]", EmptyLoop, EmptyLoopNsPerSite);
 	int32 NumOverBudget = 0;
 	for (const FSite& Site : Sites)
 	{
@@ -272,13 +273,13 @@ TEST_CASE("Benchmark - call sites in a disabled scope against an empty loop", "[
 		const double NsOverEmptyLoop = (SiteNs - EmptyLoopNs) / NumSitesPerRun;
 		const double Ratio = SiteNs / EmptyLoopNs;
 		const bool bWithinBudget = NsOverEmptyLoop <= Site.BudgetNs;
-		UE_LOGFMT(LogOnlineTracing, Display, "Site=[{site}], NsPerSite=[{ns_per_site}], NsOverEmptyLoop=[{ns_over_empty_loop}], Ratio=[{ratio}], Budget=[{budget}], Within=[{within}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b1_site", "Site=[{site}], NsPerSite=[{ns_per_site}], NsOverEmptyLoop=[{ns_over_empty_loop}], Ratio=[{ratio}], Budget=[{budget}], Within=[{within}]",
 			Site.Name, NsPerSite, NsOverEmptyLoop, Ratio, Site.BudgetNs, bWithinBudget);
 		NumOverBudget += bWithinBudget ? 0 : 1;
 	}
 	// One line to read first; an over-budget site fails no run, so it stays at Display.
 	const int32 NumSites = UE_ARRAY_COUNT(Sites);
-	UE_LOGFMT(LogOnlineTracing, Display, "Benchmark summary. Sites=[{sites}], OverBudget=[{over_budget}]", NumSites, NumOverBudget);
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b1_summary", "Sites=[{sites}], OverBudget=[{over_budget}]", NumSites, NumOverBudget);
 }
 
 } // UE::Online::Trace::Benchmark

@@ -78,7 +78,7 @@ private:
 	uint64 AnchorCycles = 0;
 	int64 AnchorNanoseconds = 0;
 	double NanosecondsPerCycle = 0.0;
-	/** The latest cycle count converted, and the time it was converted to. */
+	/** The latest cycle count converted, and the latest time any anchor mapped it to since: no time given passes it. */
 	uint64 LastCycles = 0;
 	int64 LastNanoseconds = 0;
 	bool bConverted = false;

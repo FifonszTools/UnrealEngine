@@ -398,8 +398,8 @@ TEST_CASE("Counters - dropped attributes and events are counted at the drain and
 	Provider.Pump();
 	CHECK(Provider.Get().GetCounterTotals().Get(ETracingDrainCounter::DroppedAttributes) == 2);
 	CHECK(Provider.Get().GetCounterTotals().Get(ETracingDrainCounter::DroppedEvents) == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("Cause=[DroppedAttributes]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Cause=[DroppedEvents]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Visibility][first_drop] Cause=[DroppedAttributes]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Visibility][first_drop] Cause=[DroppedEvents]")) == 1);
 }
 TEST_CASE("Stats - the state fingerprint hashes the boot settings, the kill switch and propagation, and changes with them", "[OnlineTracing][Stats]")
 {
@@ -563,10 +563,10 @@ TEST_CASE("Stats - each warned cause gets one first-drop line per provider from 
 			// The producer logs nothing: only the drain does.
 			CHECK(Warnings.GetLines().IsEmpty());
 			Provider.Pump();
-			CHECK(Warnings.CountLinesWith(FString::Printf(TEXT("Cause=[%s], Count=[2]"), Case.Cause)) == 1);
+			CHECK(Warnings.CountLinesWith(FString::Printf(TEXT("[Visibility][first_drop] Cause=[%s], Count=[2]"), Case.Cause)) == 1);
 			Case.CauseTwice(Provider, Held);
 			Provider.Pump();
-			CHECK(Warnings.CountLinesWith(FString::Printf(TEXT("Cause=[%s]"), Case.Cause)) == 1);
+			CHECK(Warnings.CountLinesWith(FString::Printf(TEXT("[Visibility][first_drop] Cause=[%s]"), Case.Cause)) == 1);
 			CHECK(Warnings.GetLines().Num() == 1);
 			for (FOwnedSpan& Span : Held)
 			{
@@ -618,7 +618,7 @@ TEST_CASE("Install - the shutdown line reports every cause and the drain's count
 		REQUIRE(Held.IsRecording());
 		StartStatsRoot("Stats.Dropped").End();
 	}
-	FScopedLogLines Lines(TEXT("OnlineTracing shut down"));
+	FScopedLogLines Lines(TEXT("[Installer][shut_down]"));
 	// Lines logged before, which the log may still hold buffered, are not this shutdown's.
 	GLog->Flush();
 	Lines.Lines.Empty();
@@ -693,7 +693,7 @@ TEST_CASE("Stats - with a drainer thread the shutdown summary is taken after the
 	{
 		StartStatsRoot().End();
 	}
-	FScopedLogLines Lines(TEXT("OnlineTracing shut down"));
+	FScopedLogLines Lines(TEXT("[Installer][shut_down]"));
 	GLog->Flush();
 	Lines.Lines.Empty();
 	Sink.Gate.Notify();
@@ -893,7 +893,7 @@ TEST_CASE("Stats - the first window's start is fixed at the first anchored drain
 #if !UE_BUILD_SHIPPING
 TEST_CASE("Status - the install host registers OnlineTracing.Status, its text holds every section, and the installer releases it at shutdown", "[OnlineTracing][Status][Install]")
 {
-	FScopedLogLines InstallLines(TEXT("OnlineTracing installed its provider"));
+	FScopedLogLines InstallLines(TEXT("[Installer][installed]"));
 	GLog->Flush();
 	InstallLines.Lines.Empty();
 	TestUtils::FScopedTracingInstall Install;

@@ -13,6 +13,7 @@
 #include "Online/Trace/TracingDrainer.h"
 #include "Online/Trace/TracingProvider.h"
 #include "CountingMalloc.h"
+#include "LogTestUtils.h"
 #include "Logging/StructuredLog.h"
 #include "Online/Trace/TracingStats.h"
 #include "SpanPoolTestUtils.h"
@@ -329,7 +330,7 @@ TEST_CASE("Allocation - a warm stats publish with a listener bound allocates not
 	TestUtils::FCountingMalloc::Arm();
 	PublishOnce();
 	const uint64 AfterUnbind = TestUtils::FCountingMalloc::Disarm();
-	UE_LOGFMT(LogTemp, Display, "OnlineTracingTests: allocations of the first publish after a listener is removed=[{allocations}]", AfterUnbind);
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "first_publish_after_unbind", "Allocations=[{allocations}]", AfterUnbind);
 	// The engine's broadcast compacts its invocation list after an unbind; measured here, it allocates nothing.
 	CHECK(AfterUnbind == 0);
 	TestUtils::FCountingMalloc::Arm();

@@ -72,6 +72,9 @@ public:
 	/** Made with the default caps if nothing made it yet. */
 	[[nodiscard]] virtual FTraceNameRegistry& GetRegistry() = 0;
 
+	/** Whether the registry is made, without making it. */
+	[[nodiscard]] virtual bool IsRegistryMade() const = 0;
+
 	virtual TArray<FString> ReadEnabledScopes() const = 0;
 
 	/** bTracingEnabled in the [OnlineTracing] section; true when absent. */
@@ -143,6 +146,7 @@ public:
 	virtual ETracingTarget GetTarget() const override;
 	virtual bool ConfigureRegistry(const FTraceNameRegistryConfig& Config) override;
 	virtual FTraceNameRegistry& GetRegistry() override;
+	virtual bool IsRegistryMade() const override;
 	virtual TArray<FString> ReadEnabledScopes() const override;
 	virtual bool ReadTracingEnabled() const override;
 	virtual bool IsLiveConfigFile(const FString& IniFilename) const override;

@@ -16,6 +16,10 @@
 
 #include <atomic>
 
+// FTracingDecisionState: who records, and the scope quotas.
+#define UE_ONLINE_TRACE_SAMPLING_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Sampling", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -92,13 +96,18 @@ FTracingDecisionState::FTracingDecisionState(const FTracingProviderConfig& Confi
 		int32 NumRefused = 0;
 		for (const FTracingScopeQuota& Quota : ScopeQuotas)
 		{
+			// It sets no quota, so its name would only take an id a scope with a quota may need.
+			if (Quota.MaxLiveSpans <= 0)
+			{
+				continue;
+			}
 			const auto Name = StringCast<ANSICHAR>(*Quota.Scope, Quota.Scope.Len());
 			NumRefused += Config.Registry->RegisterScopeName(FAnsiStringView(Name.Get(), Name.Length())).IsValid() ? 0 : 1;
 		}
 		if (NumRefused > 0)
 		{
 			// The registry's own Warning for the full partition is the one this raises.
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing could not register the scope names of some scope quotas; a scope with no id is never over its quota. NumQuotas=[{num_quotas}], NumRefused=[{num_refused}]",
+			UE_ONLINE_TRACE_SAMPLING_LOGFMT(Log, "quota_scope_names_refused", "NumQuotas=[{num_quotas}], NumRefused=[{num_refused}]",
 				ScopeQuotas.Num(), NumRefused);
 		}
 	}
@@ -115,6 +124,11 @@ void FTracingDecisionState::HandleForkedChild()
 
 int32 FTracingDecisionState::FindQuota(const FAnsiStringView ScopeName) const
 {
+	// Every scope without an id resolves to the empty name, and no scope is named empty.
+	if (ScopeName.IsEmpty())
+	{
+		return 0;
+	}
 	const FTracingScopeQuota* const Found = ScopeQuotas.FindByPredicate([ScopeName](const FTracingScopeQuota& Quota)
 	{
 		return ScopeName.Equals(FStringView(Quota.Scope), ESearchCase::IgnoreCase);
@@ -247,3 +261,5 @@ bool FTracingDecisionState::TryTakeRemoteSampled(const uint64 NowCycles)
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_SAMPLING_LOGFMT

@@ -285,7 +285,7 @@ TEST_CASE("Boot config - a MaxLiveSpans clamped to 0 says in its Warning that it
 		TestUtils::FScopedWarningCapture Warnings;
 		const FTracingBootConfig Used = SanitizeTracingBootConfig(Config);
 		REQUIRE(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("disables tracing")) == (Used.MaxLiveSpans == 0 ? 1 : 0));
+		CHECK(Warnings.CountLinesWith(TEXT("DisablesTracing=[true]")) == (Used.MaxLiveSpans == 0 ? 1 : 0));
 	}
 }
 TEST_CASE("Boot config - each clamped cap logs a Warning of its own", "[OnlineTracing][BootConfig]")
@@ -381,7 +381,7 @@ TEST_CASE("Boot config - MaxAttributesPerEvent above MaxAttributesPerSpan is low
 		CHECK(Used.MaxAttributesPerEvent == 2);
 		CHECK(Used.MaxAttributesPerSpan == 2);
 		CHECK(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxAttributesPerEvent], Given=[4], Used=[2]")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_above_span_cap] Key=[OnlineTracing.MaxAttributesPerEvent], Given=[4], Used=[2]")) == 1);
 		CHECK(Warnings.CountLinesWith(TEXT("OnlineTracing.MaxAttributesPerSpan")) == 1);
 	}
 	// Events with no attribute storage are events without attributes, which is valid.

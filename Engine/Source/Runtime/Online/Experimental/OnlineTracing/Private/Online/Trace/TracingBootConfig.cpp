@@ -14,6 +14,10 @@
 
 #include <atomic>
 
+// The boot settings: clamped, out of range, or changed after StartupModule read them.
+#define UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "BootConfig", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -203,7 +207,7 @@ namespace
 		// Console variables are set on the game thread, so ReportedChanges needs no lock.
 		ReportChangedTracingBootSettings(StartupRead, ReadTracingBootConfig(), ReportedChanges, [](const TCHAR* const ChangedKey, const int32 Value)
 		{
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing boot setting changed after StartupModule read it; the new value applies at the next boot. Key=[{key}], Value=[{value}]",
+			UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Log, "setting_changed_after_read", "Key=[{key}], Value=[{value}], AppliesAt=[NextBoot]",
 				ChangedKey, Value);
 		});
 	}
@@ -218,12 +222,12 @@ namespace
 		}
 		if (bZeroDisablesTracing && Used == 0)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing boot setting is out of range; the nearest value in range is used, and it disables tracing. Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}]",
+			UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Warning, "setting_out_of_range", "Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}], DisablesTracing=[true]",
 				CapKey, Value, Used, Range.Min, Range.Max);
 		}
 		else
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing boot setting is out of range; the nearest value in range is used. Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}]",
+			UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Warning, "setting_out_of_range", "Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}], DisablesTracing=[false]",
 				CapKey, Value, Used, Range.Min, Range.Max);
 		}
 		Value = Used;
@@ -237,7 +241,7 @@ namespace
 		{
 			return;
 		}
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing boot setting is out of range; the nearest value in range is used. Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}]",
+		UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Warning, "setting_out_of_range", "Key=[{key}], Given=[{given}], Used=[{used}], Min=[{min}], Max=[{max}], DisablesTracing=[false]",
 			RateKey, Rate, Used, Range.Min, Range.Max);
 		Rate = Used;
 	}
@@ -286,7 +290,7 @@ FTracingBootConfig SanitizeTracingBootConfig(const FTracingBootConfig& Given)
 	// An event's attributes are a share of its span's; an event with no attribute storage is valid.
 	if (Config.MaxAttributesPerEvent > Config.MaxAttributesPerSpan)
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing boot setting is above the per-span cap it is a share of; that cap is used. Key=[{key}], Given=[{given}], Used=[{used}], Cap=[{cap}]",
+		UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Warning, "setting_above_span_cap", "Key=[{key}], Given=[{given}], Used=[{used}], Cap=[{cap}]",
 			Key::MaxAttributesPerEvent, Config.MaxAttributesPerEvent, Config.MaxAttributesPerSpan, Key::MaxAttributesPerSpan);
 		Config.MaxAttributesPerEvent = Config.MaxAttributesPerSpan;
 	}
@@ -310,7 +314,7 @@ bool ApplyTracingReplayRingFloor(FTracingBootConfig& Config)
 	// Once the caps in Config are in effect: the ring's scope lists follow the scope-name cap.
 	if (Config.ReplayBufferBytes > 0 && FTracingReplayRing::GetNumEntries(Config) == 0)
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing boot setting buys fewer ring entries than failure replay needs, so no ring is made. Key=[{key}], Given=[{given}], Used=[0], MinEntries=[{min_entries}]",
+		UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT(Warning, "replay_ring_too_small", "Key=[{key}], Given=[{given}], Used=[0], MinEntries=[{min_entries}]",
 			Key::ReplayBufferBytes, Config.ReplayBufferBytes, FTracingReplayRing::MinEntries);
 		Config.ReplayBufferBytes = 0;
 		return true;
@@ -332,6 +336,7 @@ FTraceNameRegistryConfig ReadTracingRegistryCaps(const FTraceNameRegistry& Regis
 	Caps.ScopeNames = ReadPartition(ETraceNamePartition::ScopeName);
 	return Caps;
 }
+
 bool IsTracingBootKey(const FStringView Candidate)
 {
 	for (const FBootSetting& Setting : BootSettings)
@@ -389,3 +394,5 @@ void ReportChangedTracingBootSettings(const FTracingBootConfig& Read, const FTra
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_BOOTCONFIG_LOGFMT

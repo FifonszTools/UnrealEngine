@@ -141,11 +141,11 @@ namespace
 			const bool bWithin = Site.Ns <= Site.BudgetNs && (Site.SharedWrites < 0.0 || Site.SharedWrites <= Site.SharedWritesBudget) && (!bAllocationsMeasured || Site.Allocations == 0.0)
 				&& (Site.P99BudgetNs <= 0.0 || Site.P99Ns < 0.0 || Site.P99Ns < Site.P99BudgetNs);
 			const FString Allocations = FormatMeasured(Site.Allocations);
-			UE_LOGFMT(LogOnlineTracing, Display, "{bench} Site=[{site}], Ns=[{ns}], P99Ns=[{p99}], Budget=[{budget}], P99Budget=[{p99_budget}], SharedWrites=[{shared}], SharedWritesBudget=[{shared_budget}], WakeWritesPerOp=[{wake}], Allocations=[{allocations}], Within=[{within}]",
+			UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "bench_site", "Bench=[{bench}], Site=[{site}], Ns=[{ns}], P99Ns=[{p99}], Budget=[{budget}], P99Budget=[{p99_budget}], SharedWrites=[{shared}], SharedWritesBudget=[{shared_budget}], WakeWritesPerOp=[{wake}], Allocations=[{allocations}], Within=[{within}]",
 				Bench, Site.Name, Site.Ns, FormatMeasured(Site.P99Ns), Site.BudgetNs, Site.P99BudgetNs, FormatMeasured(Site.SharedWrites), Site.SharedWritesBudget, FormatMeasured(Site.WakeWrites), Allocations, bWithin);
 			NumOver += bWithin ? 0 : 1;
 		}
-		UE_LOGFMT(LogOnlineTracing, Display, "{bench} summary. Sites=[{sites}], OverBudget=[{over}]", Bench, Sites.Num(), NumOver);
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "bench_summary", "Bench=[{bench}], Sites=[{sites}], OverBudget=[{over}]", Bench, Sites.Num(), NumOver);
 		return NumOver;
 	}
 
@@ -422,7 +422,7 @@ TEST_CASE("Benchmark - B3: a recorded span's start and end with a real drainer t
 	}
 	const double OverheadNs = MeasureTimingOverheadNs();
 	const double OpOverheadNs = MeasureOpOverheadNs();
-	UE_LOGFMT(LogOnlineTracing, Display, "B3 timing. TimerHz=[{hz}], OpsPerBatch=[{ops}], OverheadNsPerOp=[{overhead}], OverheadNsPerTimedOp=[{op_overhead}]", 1.0 / FPlatformTime::GetSecondsPerCycle64(), OpsPerBatch,
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b3_timing", "TimerHz=[{hz}], OpsPerBatch=[{ops}], OverheadNsPerOp=[{overhead}], OverheadNsPerTimedOp=[{op_overhead}]", 1.0 / FPlatformTime::GetSecondsPerCycle64(), OpsPerBatch,
 		OverheadNs, OpOverheadNs);
 	TArray<FSiteResult> Sites;
 	const auto RunCase = [&Sites, OverheadNs, OpOverheadNs](const TCHAR* const Name, const double BudgetNs, const double SharedBudget, const bool bSample, const bool bWatch,
@@ -472,7 +472,7 @@ TEST_CASE("Benchmark - B3: a recorded span's start and end with a real drainer t
 		const uint64 KeepRefused = After.Get(ETracingCounter::KeepRefused) - Before.Get(ETracingCounter::KeepRefused);
 		// Every timed start recorded: none was refused a slot or a sampled bit.
 		CHECK(Recorded == Started);
-		UE_LOGFMT(LogOnlineTracing, Display, "B3 detail. Site=[{site}], TimedStarts=[{started}], Recorded=[{recorded}], KeepRefused=[{refused}], KeepRefusedShare=[{share}]", Name, Started, Recorded,
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b3_detail", "Site=[{site}], TimedStarts=[{started}], Recorded=[{recorded}], KeepRefused=[{refused}], KeepRefusedShare=[{share}]", Name, Started, Recorded,
 			KeepRefused, Started > 0 ? static_cast<double>(KeepRefused) / Started : 0.0);
 		FSiteResult& Site = Sites.AddDefaulted_GetRef();
 		Site.Name = Name;
@@ -526,7 +526,7 @@ TEST_CASE("Benchmark - B4: B3's child on 1, 4 and 16 threads at once, and a 65th
 	const double OpOverheadNs = MeasureOpOverheadNs();
 	constexpr int32 BatchesPerThread = 250;
 	constexpr int32 TimedOpsPerThread = 1000;
-	UE_LOGFMT(LogOnlineTracing, Display, "B4 host. HardwareThreads=[{threads}], Cores=[{cores}]", FPlatformMisc::NumberOfCoresIncludingHyperthreads(), FPlatformMisc::NumberOfCores());
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b4_host", "HardwareThreads=[{threads}], Cores=[{cores}]", FPlatformMisc::NumberOfCoresIncludingHyperthreads(), FPlatformMisc::NumberOfCores());
 	TArray<FSiteResult> Sites;
 	double OneThreadP50 = 0.0;
 	bool bMagazinesNeeded = false;
@@ -672,7 +672,7 @@ TEST_CASE("Benchmark - B4: B3's child on 1, 4 and 16 threads at once, and a 65th
 		// Every timed start recorded, as the budget requires, and no thread counted on the shared overflow block.
 		const uint64 TimedStarted = AfterTimed.Get(ETracingCounter::Started) - Before.Get(ETracingCounter::Started);
 		const uint64 TimedRecorded = AfterTimed.Get(ETracingCounter::Recorded) - Before.Get(ETracingCounter::Recorded);
-		UE_LOGFMT(LogOnlineTracing, Display, "B4 starts. Threads=[{threads}], RoundBatches=[{batches}], OpsPerThreadPerRound=[{ops}], TimedStarts=[{started}], TimedRecorded=[{recorded}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b4_starts", "Threads=[{threads}], RoundBatches=[{batches}], OpsPerThreadPerRound=[{ops}], TimedStarts=[{started}], TimedRecorded=[{recorded}]",
 			NumThreads, RoundBatches, RoundBatches * OpsPerBatch + TimedOpsPerThread, TimedStarted, TimedRecorded);
 		CHECK(TimedStarted == static_cast<uint64>(NumRounds) * NumThreads * (RoundBatches * OpsPerBatch + TimedOpsPerThread));
 		CHECK(TimedRecorded == TimedStarted);
@@ -694,7 +694,7 @@ TEST_CASE("Benchmark - B4: B3's child on 1, 4 and 16 threads at once, and a 65th
 		Site.WakeWrites = bSharedWritesMeasured ? FMath::Max(WakePerOp) : -1.0;
 		const double Pops = bSharedWritesMeasured ? FMath::Max(PopsPerOp) : -1.0;
 		const double Pushes = bSharedWritesMeasured ? FMath::Max(PushesPerOp) : -1.0;
-		UE_LOGFMT(LogOnlineTracing, Display, "B4 detail. Threads=[{threads}], P50Ns=[{p50}], P99Ns=[{p99}], P50RatioToOneThread=[{ratio}], MaxSharedWritesPerOp=[{shared}], MaxFreeListPopsPerOp=[{pops}], MaxExportPushesPerOp=[{pushes}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b4_detail", "Threads=[{threads}], P50Ns=[{p50}], P99Ns=[{p99}], P50RatioToOneThread=[{ratio}], MaxSharedWritesPerOp=[{shared}], MaxFreeListPopsPerOp=[{pops}], MaxExportPushesPerOp=[{pushes}]",
 			NumThreads, Site.Ns, Site.P99Ns, OneThreadP50 > 0.0 ? Site.Ns / OneThreadP50 : 0.0, FormatMeasured(Site.SharedWrites), FormatMeasured(Pops), FormatMeasured(Pushes));
 		const bool bP50Miss = Site.Ns > Site.BudgetNs;
 		const bool bP99Miss = Site.P99Ns >= 1000.0;
@@ -747,12 +747,12 @@ TEST_CASE("Benchmark - B4: B3's child on 1, 4 and 16 threads at once, and a 65th
 		REQUIRE(Barrier.AllArrived());
 		Provider.Pump();
 		const int32 NumOverflowThreads = Algo::CountIf(OverflowPerOp, [](const double Each) { return Each > 0.0; });
-		UE_LOGFMT(LogOnlineTracing, Display, "B4 detail. Threads=[{threads}], OverflowThreads=[{overflow}], MaxSharedWritesPerOp=[{shared}], MaxOverflowBlockWritesPerOp=[{overflow_writes}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b4_detail", "Threads=[{threads}], OverflowThreads=[{overflow}], MaxSharedWritesPerOp=[{shared}], MaxOverflowBlockWritesPerOp=[{overflow_writes}]",
 			NumThreads, bSharedWritesMeasured ? FString::FromInt(NumOverflowThreads) : FString(TEXT("not measured")), FormatMeasured(bSharedWritesMeasured ? FMath::Max(SharedPerOp) : -1.0),
 			FormatMeasured(bSharedWritesMeasured ? FMath::Max(OverflowPerOp) : -1.0));
 	}
 	LogSites(TEXT("B4"), Sites);
-	UE_LOGFMT(LogOnlineTracing, Display, "B4 verdict. MagazinesNeeded=[{needed}], Where=[{where}]", bMagazinesNeeded, Where.IsEmpty() ? TEXT("none") : *Where);
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b4_verdict", "MagazinesNeeded=[{needed}], Where=[{where}]", bMagazinesNeeded, Where.IsEmpty() ? TEXT("none") : *Where);
 }
 
 namespace
@@ -828,16 +828,16 @@ TEST_CASE("Benchmark - B5: the drain per recorded span to packed form with the m
 		const uint64 Start = FPlatformTime::Cycles64();
 		for (int32 Index = 0; Index < NumCalls; ++Index)
 		{
-			UE_LOGFMT(LogOnlineTracing, Verbose, "B5 engine log call trace_id={trace_id} span_id={span_id} {record}", UE_ONLINE_TRACE_LOG_FIELDS(Ids), ("record", View));
+			UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Verbose, "b5_engine_log_call", "trace_id={trace_id} span_id={span_id} {record}", Ids.GetTraceId(), Ids.GetSpanId(), View);
 		}
 		const double Ns = static_cast<double>(FPlatformTime::Cycles64() - Start) * FPlatformTime::GetSecondsPerCycle64() * 1e9 / NumCalls;
 #if !PLATFORM_USES_FIXED_GMalloc_CLASS
 		TestUtils::FCountingMalloc::Get();
 		TestUtils::FCountingMalloc::Arm();
-		UE_LOGFMT(LogOnlineTracing, Verbose, "B5 engine log call trace_id={trace_id} span_id={span_id} {record}", UE_ONLINE_TRACE_LOG_FIELDS(Ids), ("record", View));
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Verbose, "b5_engine_log_call", "trace_id={trace_id} span_id={span_id} {record}", Ids.GetTraceId(), Ids.GetSpanId(), View);
 		LogAllocationsPerCall = static_cast<double>(TestUtils::FCountingMalloc::Disarm());
 #endif
-		UE_LOGFMT(LogOnlineTracing, Display, "B5 detail. Site=[the engine's log call alone, Verbose, 700-byte record], NsPerCall=[{ns}], AllocationsPerCall=[{allocations}]", Ns,
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b5_detail", "Site=[the engine's log call alone, Verbose, 700-byte record], NsPerCall=[{ns}], AllocationsPerCall=[{allocations}]", Ns,
 			FormatMeasured(LogAllocationsPerCall));
 	}
 
@@ -983,7 +983,7 @@ TEST_CASE("Benchmark - B5: the drain per recorded span to packed form with the m
 		Provider.Get().OnStats().Remove(Listener);
 		if (const FTracingReplayRing* const Ring = FTracingProviderTestAccess::GetRing(Provider.Get()))
 		{
-			UE_LOGFMT(LogOnlineTracing, Display, "B5 detail. Site=[{site}], RingEntries=[{entries}], Held=[{held}], Protected=[{protected}], EvictedProtected=[{evicted}]", Case.Name,
+			UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b5_detail", "Site=[{site}], RingEntries=[{entries}], Held=[{held}], Protected=[{protected}], EvictedProtected=[{evicted}]", Case.Name,
 				Ring->GetNumEntries(), Ring->GetNumHeld(), Ring->GetNumProtected(), Provider.Get().GetCounterTotals().Get(ETracingDrainCounter::RingEvictedProtected));
 		}
 		FSiteResult& Site = Sites.AddDefaulted_GetRef();
@@ -997,7 +997,7 @@ TEST_CASE("Benchmark - B5: the drain per recorded span to packed form with the m
 		Site.Allocations = Allocations < 0.0 ? Allocations : !bLogCalls ? Allocations : LogAllocationsPerCall < 0.0 ? -1.0 : FMath::Max(0.0, Allocations - LogAllocationsPerCall);
 		if (bLogCalls)
 		{
-			UE_LOGFMT(LogOnlineTracing, Display, "B5 detail. Site=[{site}], AllocationsPerSpan=[{allocations}], EngineLogCallAllocationsPerCall=[{log_allocations}]", Case.Name, FormatMeasured(Allocations),
+			UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b5_detail", "Site=[{site}], AllocationsPerSpan=[{allocations}], EngineLogCallAllocationsPerCall=[{log_allocations}]", Case.Name, FormatMeasured(Allocations),
 				FormatMeasured(LogAllocationsPerCall));
 		}
 		if (Case.bPublish)
@@ -1036,7 +1036,7 @@ TEST_CASE("Benchmark - B5: the drain per recorded span to packed form with the m
 		const double WholeNs = TimeRecord(Buffer.Num());
 		const double CutNs = TimeRecord(Whole / 2);
 		CHECK(Outcome.bCut);
-		UE_LOGFMT(LogOnlineTracing, Display, "B5 detail. Site=[a record cut to fit half its length, measured once], WholeBytes=[{whole}], WholeNs=[{whole_ns}], CutNs=[{cut_ns}]", Whole, WholeNs, CutNs);
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b5_detail", "Site=[a record cut to fit half its length, measured once], WholeBytes=[{whole}], WholeNs=[{whole_ns}], CutNs=[{cut_ns}]", Whole, WholeNs, CutNs);
 	}
 
 	// Failure replay at the defaults with a 100-span failed login: its time and its allocations per call, on the
@@ -1072,7 +1072,7 @@ TEST_CASE("Benchmark - B5: the drain per recorded span to packed form with the m
 		Provider.Get().FlushFailureReplay(FTracingReplayFilter(), 64 * 1024);
 		ReplayAllocations = static_cast<double>(TestUtils::FCountingMalloc::Disarm());
 #endif
-		UE_LOGFMT(LogOnlineTracing, Display, "B5 detail. Site=[failure replay, defaults, a 100-span failed login], Spans=[{spans}], LeftOut=[{left_out}], Bytes=[{bytes}], RingHeld=[{held}], RingProtected=[{protected}], NsPerCall=[{ns}], AllocationsPerCall=[{allocations}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b5_detail", "Site=[failure replay, defaults, a 100-span failed login], Spans=[{spans}], LeftOut=[{left_out}], Bytes=[{bytes}], RingHeld=[{held}], RingProtected=[{protected}], NsPerCall=[{ns}], AllocationsPerCall=[{allocations}]",
 			Result.NumSpans, Result.NumLeftOut, Result.NumBytes, FTracingProviderTestAccess::GetRing(Provider.Get())->GetNumHeld(), FTracingProviderTestAccess::GetRing(Provider.Get())->GetNumProtected(),
 			Median(PerCall), FormatMeasured(ReplayAllocations));
 	}
@@ -1099,7 +1099,7 @@ TEST_CASE("Benchmark - B2 and B3 broken down: the steps of a start and an end, e
 	volatile uint64 Sink = 0;
 	const auto Log = [](const TCHAR* const Path, const TCHAR* const Step, const double Ns)
 	{
-		UE_LOGFMT(LogOnlineTracing, Display, "Breakdown Path=[{path}], Step=[{step}], Ns=[{ns}]", Path, Step, Ns);
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "breakdown", "Path=[{path}], Step=[{step}], Ns=[{ns}]", Path, Step, Ns);
 	};
 	// The unsampled path: a root the sampler drops, then its parts.
 	Log(TEXT("B2"), TEXT("whole: a root start and end, not sampled"), PerOpNs([](const int32 Index)

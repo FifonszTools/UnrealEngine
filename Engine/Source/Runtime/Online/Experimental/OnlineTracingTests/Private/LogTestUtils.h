@@ -14,7 +14,12 @@
 #include "Logging/LogVerbosity.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Online/Trace/OnlineTracingLog.h"
 #include "UObject/NameTypes.h"
+
+// The tests' benchmark and size output, framed as the module's lines are.
+#define UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Benchmark", EventName, Fmt, ##__VA_ARGS__)
 
 namespace UE::Online::Trace::TestUtils
 {

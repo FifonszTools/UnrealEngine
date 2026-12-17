@@ -53,7 +53,8 @@ TEST_CASE("SharedWrites - a recorded child writes two shared lines, a sampled or
 	REQUIRE(Parent.IsRecording());
 	const uint64 Child = CountSharedWrites([&Parent]() { StartSpan(OnlineTracingTestScope, "Shared.Child", { .Parent = Parent }).End(); }, Wakes);
 	CHECK(Child == 2);
-	// At most one wake, of up to three read-modify-writes: the in-flight add, the trigger and the subtract.
+	// At most one wake, counted at three sites: the in-flight add, the trigger and the subtract; the trigger's own
+	// writes inside the event loop are not counted.
 	CHECK(Wakes <= 3);
 	const uint64 SampledRoot = CountSharedWrites([]() { StartSpan(OnlineTracingTestScope, "Shared.Root", { .Parent = FSpanParent::Root() }).End(); }, Wakes);
 	CHECK(SampledRoot == 3);

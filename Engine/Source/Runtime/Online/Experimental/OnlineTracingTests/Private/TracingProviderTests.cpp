@@ -122,10 +122,12 @@ TEST_CASE("Tracing provider - a span in an enabled scope is dropped as a full po
 	{
 		const FSpanContext Parent = TestUtils::MakeContext(9, ETraceFlags::Sampled, ESpanContextOrigin::UntrustedRemote);
 		const FOwnedSpan Span = StartSpan(OnlineTracingTestScope, "Dropped", { .Parent = Parent });
+		CHECK_FALSE(Span.IsRecording());
 		CHECK(Span.GetContext().GetTraceId() == Parent.GetTraceId());
 		CHECK(Span.GetContext().GetSpanId() != Parent.GetSpanId());
 		CHECK_FALSE(Span.GetContext().IsSampled());
 		CHECK_FALSE(Span.GetContext().IsRemote());
+		CHECK(Provider.GetNumDroppedSpans() == 1);
 	}
 
 	SECTION("at a root: a new trace, not sampled")
@@ -180,7 +182,7 @@ TEST_CASE("Tracing provider - keeps its boot config clamped, with one Warning pe
 	const FTracingProvider Provider(MoveTemp(Config));
 	CHECK(Provider.GetBootConfig().MaxLiveSpans == FTracingBootConfig::LiveSpansRange.Max);
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxLiveSpans], Given=[70000], Used=[65535]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.MaxLiveSpans], Given=[70000], Used=[65535]")) == 1);
 }
 
 TEST_CASE("Tracing provider - dropped spans started on several threads at once never share an id", "[OnlineTracing][TracingProvider][Threads]")

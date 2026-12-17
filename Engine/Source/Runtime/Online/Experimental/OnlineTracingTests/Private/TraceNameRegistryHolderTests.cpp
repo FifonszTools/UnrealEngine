@@ -75,7 +75,7 @@ TEST_CASE("Registry holder - Configure after Get changes nothing, returns false 
 	CHECK(Registry.GetMaxEntries(ETraceNamePartition::SpanName) == Defaults.SpanNames.MaxEntries);
 	CHECK(Registry.GetMaxBytes(ETraceNamePartition::ScopeName) == Defaults.ScopeNames.MaxBytes);
 	REQUIRE(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("MadeBy=[Get]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Get]")) == 1);
 	CHECK(Warnings.GetCategories()[0] == LogOnlineTracing.GetCategoryName());
 }
 
@@ -89,7 +89,7 @@ TEST_CASE("Registry holder - a second Configure changes nothing, returns false a
 	CHECK(&Holder.Get() == &Registry);
 	CheckCaps(Registry, 8, 256);
 	REQUIRE(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("MadeBy=[Configure]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Configure]")) == 1);
 }
 
 TEST_CASE("Registry - the process-wide registry, once Get made it, keeps its caps through Configure, which logs one Warning", "[OnlineTracing][Registry]")
@@ -168,7 +168,7 @@ TEST_CASE("Registry holder - Configure racing Get on other threads: every thread
 		const FTraceNameRegistryConfig Defaults;
 		CHECK(Registry.GetMaxEntries(ETraceNamePartition::SpanName) == Defaults.SpanNames.MaxEntries);
 		REQUIRE(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("MadeBy=[Get]")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Get]")) == 1);
 	}
 }
 

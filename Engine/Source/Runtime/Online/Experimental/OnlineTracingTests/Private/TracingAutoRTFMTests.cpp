@@ -89,7 +89,8 @@ TEST_CASE("AutoRTFM - a span started in a transaction that aborts is ended with 
 	});
 	CHECK(Provider.Pump() == 1);
 	REQUIRE(Sink.Received.Num() == 1);
-	CHECK(Sink.Received[0].Events.Num() == 1);
+	REQUIRE(Sink.Received[0].Events.Num() == 1);
+	CHECK(Provider.GetRegistry().Resolve(Sink.Received[0].Events[0].Name).Equals(ANSITEXTVIEW("aborted"), ESearchCase::CaseSensitive));
 	CHECK(Sink.Received[0].Status == ESpanStatus::Unset);
 }
 
@@ -179,7 +180,8 @@ TEST_CASE("AutoRTFM - ending a stale copy of a handle in a transaction pops noth
 	});
 	CHECK(Provider.Pump() == 1);
 	REQUIRE(Sink.Received.Num() == 2);
-	CHECK(Sink.Received[1].Events.Num() == 1);
+	REQUIRE(Sink.Received[1].Events.Num() == 1);
+	CHECK(Provider.GetRegistry().Resolve(Sink.Received[1].Events[0].Name).Equals(ANSITEXTVIEW("aborted"), ESearchCase::CaseSensitive));
 }
 
 #endif // UE_AUTORTFM

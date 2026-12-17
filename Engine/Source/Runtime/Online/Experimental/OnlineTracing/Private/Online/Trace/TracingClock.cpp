@@ -88,12 +88,14 @@ bool FTracingTimeAnchor::Resync(const ITracingClock& Clock)
 int64 FTracingTimeAnchor::Convert(const uint64 Cycles)
 {
 	const int64 Nanoseconds = Map(Cycles);
-	// Both maxima: after a forward re-sync a later step back must not map a later count before an earlier one.
+	// The latest count's time under this anchor, not only the latest time: an older count converted after a forward
+	// re-sync then raises the anchor at a step back for each count after it, not only for those after the latest.
 	if (!bConverted || Cycles >= LastCycles)
 	{
 		LastCycles = Cycles;
 	}
-	LastNanoseconds = bConverted ? FMath::Max(LastNanoseconds, Nanoseconds) : Nanoseconds;
+	const int64 LatestNanoseconds = Cycles == LastCycles ? Nanoseconds : Map(LastCycles);
+	LastNanoseconds = bConverted ? FMath::Max(LastNanoseconds, LatestNanoseconds) : Nanoseconds;
 	bConverted = true;
 	return Nanoseconds;
 }

@@ -215,12 +215,9 @@ void FTracingReplayRing::InsertLocked(const FSpanSnapshot& Snapshot, const FTrac
 			AddReleasedLocked(TraceKey);
 		}
 	}
-	else if (Slot == NotProtected && bWatched && MaxProtectedEntries > 0)
+	else if (Slot == NotProtected && bWatched && MaxProtectedEntries > 0 && !IsReleasedLocked(TraceKey))
 	{
-		if (IsReleasedLocked(TraceKey))
-		{
-		}
-		else if (IsTraceReleasedLocked(Snapshot.TraceId))
+		if (IsTraceReleasedLocked(Snapshot.TraceId))
 		{
 			// Checked after the trim and eviction below, which may push out the held root the release rests on.
 			bReleasedByHeldRoot = true;

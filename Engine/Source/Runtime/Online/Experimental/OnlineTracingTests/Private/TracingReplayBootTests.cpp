@@ -39,8 +39,8 @@ TEST_CASE("Boot config - the replay ring's bytes default to 256 KiB in 0 to 1 Mi
 	CHECK(Used.ReplayBufferBytes == 1024 * 1024);
 	CHECK(Used.ReplayDepthPerScope == 1);
 	CHECK(Warnings.GetLines().Num() == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.ReplayBufferBytes], Given=[2097152], Used=[1048576]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.ReplayDepthPerScope], Given=[0], Used=[1]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.ReplayBufferBytes], Given=[2097152], Used=[1048576]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.ReplayDepthPerScope], Given=[0], Used=[1]")) == 1);
 
 	FTracingBootConfig NoRing;
 	NoRing.ReplayBufferBytes = 0;

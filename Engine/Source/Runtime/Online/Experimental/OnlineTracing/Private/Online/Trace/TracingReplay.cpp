@@ -23,6 +23,10 @@
 
 #include <atomic>
 
+// Failure replay: its frame, its records, and the calls it refuses.
+#define UE_ONLINE_TRACE_REPLAY_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Replay", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -31,10 +35,10 @@ namespace
 	/** What the log adds to each line, its prefix and line end, counted against MaxBytes. */
 	constexpr int32 LogLineAllowance = 64;
 
-	/** Its prefix, the two ids and the space before the record. */
-	constexpr int32 RecordLineText = 21 /* "OnlineTracing replay " */ + 9 /* "trace_id=" */ + 32 + 9 /* " span_id=" */ + 16 + 1;
+	/** Its framing, the two ids and the space before the record, as the record line writes them. */
+	constexpr int32 RecordLineText = UE_ARRAY_COUNT("[Replay][span_record] trace_id=") - 1 + 32 + UE_ARRAY_COUNT(" span_id=") - 1 + 16 + 1;
 
-	constexpr int32 ResourceLineText = 23 /* "OnlineTracing resource " */;
+	constexpr int32 ResourceLineText = UE_ARRAY_COUNT("[Replay][resource_record] ") - 1;
 
 	/** Each frame line's longest text and the allowance. */
 	constexpr int32 FrameLineBytes = 192 + LogLineAllowance;
@@ -103,7 +107,13 @@ FTracingReplayResult FTracingProvider::FlushFailureReplay(const FTracingReplayFi
 	// The draining thread would wait on its own drain.
 	if (IsDrainingThread())
 	{
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing writes no failure replay from the thread that drains: a sink, the drain or a stats listener. Call=[{call}]", "FlushFailureReplay");
+		UE_ONLINE_TRACE_REPLAY_LOGFMT(Warning, "refused_on_draining_thread", "Call=[{call}]", "FlushFailureReplay");
+		return Result;
+	}
+	// Its lines are at Log: below that, it would count what it never wrote.
+	if (!UE_LOG_ACTIVE(LogOnlineTracing, Log))
+	{
+		UE_ONLINE_TRACE_REPLAY_LOGFMT(Warning, "refused_log_not_active", "Call=[{call}], Needs=[{needs}]", "FlushFailureReplay", "Log");
 		return Result;
 	}
 	FTracingCounters& Counters = Pool->GetCounters();
@@ -111,7 +121,7 @@ FTracingReplayResult FTracingProvider::FlushFailureReplay(const FTracingReplayFi
 	{
 		Result.bRefusedBusy = true;
 		Counters.AddShared<ETracingDrainCounter::ReplayRefusedBusy>();
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing writes no failure replay while another runs or the provider shuts down. Reason=[{reason}]", "Busy");
+		UE_ONLINE_TRACE_REPLAY_LOGFMT(Log, "refused_busy", "Reason=[{reason}]", "Busy");
 		return Result;
 	}
 	ON_SCOPE_EXIT
@@ -291,12 +301,12 @@ FTracingReplayResult FTracingProvider::FlushFailureReplay(const FTracingReplayFi
 	}
 
 	// At Log, so it lands at the default verbosity; oldest first, so the newest is nearest the log's tail.
-	UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing failure replay begins. Traces=[{traces}], Spans=[{spans}], MaxBytes=[{max_bytes}], SchemaReady=[{schema_ready}]",
+	UE_ONLINE_TRACE_REPLAY_LOGFMT(Log, "started", "Traces=[{traces}], Spans=[{spans}], MaxBytes=[{max_bytes}], SchemaReady=[{schema_ready}]",
 		Traces.Num(), Items.Num(), MaxBytes, Result.bSchemaReady);
 	Result.NumBytes = FrameLineBytes;
 	if (ResourceLength > 0)
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing resource {record}", ("record", FAnsiStringView(Text.GetData(), ResourceLength)));
+		UE_ONLINE_TRACE_REPLAY_LOGFMT(Log, "resource_record", "{record}", FAnsiStringView(Text.GetData(), ResourceLength));
 		Result.NumBytes += ResourceLength + ResourceLineText + LogLineAllowance;
 	}
 	for (int32 TraceIndex = Traces.Num() - 1; TraceIndex >= 0; --TraceIndex)
@@ -312,15 +322,15 @@ FTracingReplayResult FTracingProvider::FlushFailureReplay(const FTracingReplayFi
 			const FPackedSpanHeader& Header = FPackedSpanLayout::GetHeader(Item.Entry);
 			const FTraceLogIds Ids(FSpanContext(Header.TraceId, Header.SpanId, ETraceFlags::None));
 			// The ids first, so no value in the record can put another trace_id ahead of them.
-			UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing replay trace_id={trace_id} span_id={span_id} {record}", UE_ONLINE_TRACE_LOG_FIELDS(Ids),
-				("record", FAnsiStringView(Text.GetData() + Item.TextOffset, Item.TextLength)));
+			UE_ONLINE_TRACE_REPLAY_LOGFMT(Log, "span_record", "trace_id={trace_id} span_id={span_id} {record}", Ids.GetTraceId(), Ids.GetSpanId(),
+				FAnsiStringView(Text.GetData() + Item.TextOffset, Item.TextLength));
 			++Result.NumSpans;
 			Result.NumOpenSpans += EnumHasAnyFlags(Header.PackedFlags, EPackedSpanFlags::Open) ? 1 : 0;
 			Result.NumBytes += Item.TextLength + RecordLineText + LogLineAllowance;
 		}
 	}
 	Result.NumBytes += FrameLineBytes;
-	UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing failure replay ends. Spans=[{spans}], OpenSpans=[{open_spans}], Bytes=[{bytes}], LeftOut=[{left_out}], Cut=[{cut}], Drain=[{drain}]",
+	UE_ONLINE_TRACE_REPLAY_LOGFMT(Log, "ended", "Spans=[{spans}], OpenSpans=[{open_spans}], Bytes=[{bytes}], LeftOut=[{left_out}], Cut=[{cut}], Drain=[{drain}]",
 		Result.NumSpans, Result.NumOpenSpans, Result.NumBytes, Result.NumLeftOut, Result.NumCut, GetDrainText(bNoDrain, Result.bDrainSkipped));
 	// So the lines are in the log before the caller captures it.
 	GLog->Flush();
@@ -333,3 +343,5 @@ FTracingReplayResult FTracingProvider::FlushFailureReplay(const FTracingReplayFi
 	return Result;
 }
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_REPLAY_LOGFMT

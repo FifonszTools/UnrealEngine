@@ -19,6 +19,10 @@
 
 #include <atomic>
 
+// FTracingVisibility: the first drop of each cause.
+#define UE_ONLINE_TRACE_VISIBILITY_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Visibility", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -242,7 +246,7 @@ void FTracingVisibility::WarnFirstDrops(const FTracingCounterTotals& Totals)
 		// Only the one that sets the bit warns.
 		if (Count > 0 && (WarnedCounterBits.load(std::memory_order_relaxed) & Bit) == 0 && (WarnedCounterBits.fetch_or(Bit, std::memory_order_relaxed) & Bit) == 0)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing dropped or cut tracing data for the first time; later drops of this cause are only counted. Cause=[{cause}], Count=[{count}]",
+			UE_ONLINE_TRACE_VISIBILITY_LOGFMT(Warning, "first_drop", "Cause=[{cause}], Count=[{count}]",
 				LexToString(Counter), Count);
 		}
 	}
@@ -252,7 +256,7 @@ void FTracingVisibility::WarnFirstDrops(const FTracingCounterTotals& Totals)
 		const uint64 Count = Totals.Get(Counter);
 		if (Count > 0 && (WarnedDrainBits.load(std::memory_order_relaxed) & Bit) == 0 && (WarnedDrainBits.fetch_or(Bit, std::memory_order_relaxed) & Bit) == 0)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing dropped or cut tracing data for the first time; later drops of this cause are only counted. Cause=[{cause}], Count=[{count}]",
+			UE_ONLINE_TRACE_VISIBILITY_LOGFMT(Warning, "first_drop", "Cause=[{cause}], Count=[{count}]",
 				LexToString(Counter), Count);
 		}
 	}
@@ -321,3 +325,5 @@ void FTracingVisibility::Publish(const uint8 ReasonBits, const FTracingCounterTo
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_VISIBILITY_LOGFMT

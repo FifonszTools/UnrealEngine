@@ -11,6 +11,7 @@
 #include "Logging/StructuredLog.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/FeedbackContext.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
 #include "Online/Trace/OnlineTracingLog.h"
 #include "Online/Trace/Test/ScopedTestTraceProvider.h"
@@ -191,16 +192,21 @@ TEST_CASE("Warning capture - keeps Warning and Error lines and passes every othe
 	FRecordingFeedback Outer;
 	FFeedbackContext* const Saved = GWarn;
 	GWarn = &Outer;
+	ON_SCOPE_EXIT
+	{
+		GWarn = Saved;
+	};
 	int32 NumKept = 0;
 	{
 		TestUtils::FScopedWarningCapture Warnings;
 		UE_LOGFMT(LogOnlineTracing, Display, "Capture test line at Display. Value=[{value}]", 1);
 		UE_LOGFMT(LogOnlineTracing, Warning, "Capture test line at Warning. Value=[{value}]", 2);
+		GWarn->Serialize(TEXT("Capture test line at Warning with a time"), ELogVerbosity::Warning, NAME_None, 1.0);
 		NumKept = Warnings.GetLines().Num();
-		CHECK(Warnings.CountLinesWith(TEXT("at Warning")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("at Warning")) == 2);
+		CHECK(Warnings.CountLinesWith(TEXT("with a time")) == 1);
 	}
-	GWarn = Saved;
-	CHECK(NumKept == 1);
+	CHECK(NumKept == 2);
 	CHECK(Outer.CountLinesWith(TEXT("Capture test line at Display")) == 1);
 	CHECK(Outer.CountLinesWith(TEXT("Capture test line at Warning")) == 0);
 }
@@ -326,10 +332,10 @@ TEST_CASE("Registry - a full partition refuses a name, counts each refusal and w
 	// One Warning for each partition that filled, however many names it then refused.
 	CHECK(Warnings.GetLines().Num() == 4);
 	CHECK(Warnings.CountLinesWith(TEXT("Reason=[Entries]")) == 4);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[EventName]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[ErrorCode]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[ScopeName]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[AttributeKey]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][partition_full] Partition=[EventName]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][partition_full] Partition=[ErrorCode]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][partition_full] Partition=[ScopeName]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][partition_full] Partition=[AttributeKey]")) == 1);
 	CHECK(Warnings.CountLinesWith(TEXT("MaxEntries=[2], MaxBytes=[64]")) == 4);
 }
 
@@ -457,8 +463,8 @@ TEST_CASE("Registry - a name that is empty, too long or not printable ASCII is r
 	// A name is a literal, so an invalid one is a bug: logged once per partition, with the first one's length.
 	CHECK(Warnings.GetLines().Num() == 2);
 	CHECK(Warnings.CountLinesWith(TEXT("Reason=[InvalidName]")) == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[EventName], NameLength=[0]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Partition=[ErrorCode], NameLength=[7]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][name_refused] Partition=[EventName], NameLength=[0]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][name_refused] Partition=[ErrorCode], NameLength=[7]")) == 1);
 }
 
 TEST_CASE("Registry - a span name that cannot register is recorded as unregistered and counted", "[OnlineTracing][Registry]")
@@ -512,10 +518,7 @@ TEST_CASE("Registry - a key redeclared with another type or privacy class regist
 	CHECK(Type == EAttributeType::Int64);
 	CHECK(Sensitivity == EAttributeSensitivity::None);
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[registry.redeclared], Type=[String], Sensitivity=[None], Shape=[Identifier], MaxBytes=[4096], RegisteredType=[Int64], RegisteredSensitivity=[None], RegisteredShape=[Scalar], RegisteredMaxBytes=[0]")) == 1);
-	// The line says which declaration was kept, and that only a provider that interns keys drops the other's writes.
-	CHECK(Warnings.CountLinesWith(TEXT("keeps the first registration")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("provider that interns keys drops its writes")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][key_redeclaration_refused] Kept=[Registered], Key=[registry.redeclared], Type=[String], Sensitivity=[None], Shape=[Identifier], MaxBytes=[4096], RegisteredType=[Int64], RegisteredSensitivity=[None], RegisteredShape=[Scalar], RegisteredMaxBytes=[0]")) == 1);
 
 	// Every write through a cache that holds the refusal counts, not only the registration.
 	FTraceNameCache Cache;

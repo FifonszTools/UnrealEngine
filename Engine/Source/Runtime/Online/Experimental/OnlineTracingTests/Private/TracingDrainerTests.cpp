@@ -11,6 +11,8 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/UnrealMemory.h"
 #include "Misc/MonotonicTime.h"
+#include "Misc/Optional.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Online/Trace/Span.h"
 #include "Online/Trace/SpanHandle.h"
 #include "Online/Trace/SpanPool.h"
@@ -133,6 +135,26 @@ TEST_CASE("Drainer - with no thread, the test's ticks run it: one wake arms one 
 	CHECK(FTracingDrainerTestAccess::GetNumTimersArmed(Drainer) == 2);
 	FTracingProviderTestAccess::StopDrainer(Provider.Get());
 	CHECK_FALSE(Drainer.IsRunning());
+}
+
+TEST_CASE("Drainer - a drain request the drain at start handled is not left set, so a later wake arms the flush timer; a later request drains at once", "[OnlineTracing][Drainer]")
+{
+	TestUtils::FScopedPoolProvider Provider(DrainAtOnce);
+	FCountingSink Sink;
+	TestUtils::FScopedSnapshotSink SinkRegistration(Provider.GetPool(), Sink);
+	FTracingProviderTestAccess::StartDrainer(Provider.Get(), /*bOwnThread*/ false);
+	FTracingDrainer& Drainer = FTracingProviderTestAccess::GetDrainer(Provider.Get());
+	// Requested before the first tick, so the drain at start, which runs at once, handles it.
+	Drainer.RequestDrain();
+	CHECK(TickUntil(Drainer, [&Drainer]() { return FTracingDrainerTestAccess::GetNumDrains(Drainer) >= 1; }));
+	EndSpans(3);
+	CHECK(TickUntil(Drainer, [&Sink]() { return Sink.NumReceived.load() == 3; }));
+	CHECK(FTracingDrainerTestAccess::GetNumTimersArmed(Drainer) == 1);
+	const uint64 DrainsBefore = FTracingDrainerTestAccess::GetNumDrains(Drainer);
+	Drainer.RequestDrain();
+	CHECK(TickUntil(Drainer, [&Drainer, DrainsBefore]() { return FTracingDrainerTestAccess::GetNumDrains(Drainer) > DrainsBefore; }));
+	CHECK(FTracingDrainerTestAccess::GetNumTimersArmed(Drainer) == 1);
+	FTracingProviderTestAccess::StopDrainer(Provider.Get());
 }
 
 TEST_CASE("Drainer - spans that ended while it was stopped, whose wake was dropped, drain once it starts", "[OnlineTracing][Drainer]")
@@ -456,7 +478,7 @@ TEST_CASE("Drainer - a stop that times out leaves its loop on a member never fre
 	FTracingProviderTestAccess::StopDrainer(Provider.Get());
 	CHECK_FALSE(Drainer.IsRunning());
 	CHECK(FTracingDrainerTestAccess::IsAbandoned(Drainer));
-	CHECK(Warnings.CountLinesWith(TEXT("did not stop in time")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][stop_timed_out]")) == 1);
 	// The provider records nothing more: nothing would drain it.
 	CHECK(Provider.Get().IsShutDown());
 
@@ -466,10 +488,28 @@ TEST_CASE("Drainer - a stop that times out leaves its loop on a member never fre
 
 	FTracingProviderTestAccess::StartDrainer(Provider.Get(), /*bOwnThread*/ true);
 	CHECK_FALSE(Drainer.IsRunning());
-	CHECK(Warnings.CountLinesWith(TEXT("refuses to start")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][start_refused_abandoned_loop]")) == 1);
 	CHECK(Warnings.GetLines().Num() == 2);
 }
 
+TEST_CASE("Drainer - a ticked drainer freed after its stop gave up frees its abandoned loop at once, so the loop's signal is unregistered and nothing leaks", "[OnlineTracing][Drainer]")
+{
+	TestUtils::FScopedWarningCapture Warnings;
+	TOptional<TestUtils::FScopedPoolProvider> Provider(InPlace, [](FTracingProviderConfig&) {});
+	FTracingDrainer& Drainer = FTracingProviderTestAccess::GetDrainer(Provider->Get());
+	FTracingProviderTestAccess::StartDrainer(Provider->Get(), /*bOwnThread*/ false);
+	REQUIRE(Drainer.IsRunning());
+	// The stop runs the ticked loop zero times, so it gives up and abandons the loop with its signal registered.
+	FTracingDrainerTestAccess::SetStopWaitSeconds(Drainer, 0);
+	FTracingProviderTestAccess::StopDrainer(Provider->Get());
+	REQUIRE(FTracingDrainerTestAccess::IsAbandoned(Drainer));
+	CHECK(FTracingDrainerTestAccess::IsSignalRegistered(Drainer));
+	Provider.Reset();
+	GLog->Flush();
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][stop_timed_out]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][free_waits_for_abandoned_loop]")) == 0);
+	CHECK(Warnings.GetLines().Num() == 1);
+}
 TEST_CASE("Fork - a pre-fork stop that times out latches shutdown and drains nothing, and the refreshed scopes record nothing after it", "[OnlineTracing][Fork][Drainer][Threads]")
 {
 	if (!FPlatformProcess::SupportsMultithreading())
@@ -501,7 +541,7 @@ TEST_CASE("Fork - a pre-fork stop that times out latches shutdown and drains not
 	CHECK(FTracingDrainerTestAccess::IsAbandoned(Drainer));
 	CHECK(Provider.IsShutDown());
 	CHECK(Provider.GetNumPendingSpans() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("did not stop in time")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][stop_timed_out]")) == 1);
 	// The installer refreshed the scopes, so a start after it records nothing.
 	CHECK_FALSE(OnlineTracingTestScope.IsEnabled());
 	{
@@ -526,7 +566,7 @@ TEST_CASE("Install - a host that fails to make the drainer's thread gets one Err
 	CHECK(Install.Host.NumDrainerThreadsMade == 1);
 	CHECK_FALSE(Drainer.IsRunning());
 	CHECK_FALSE(FTracingDrainerTestAccess::IsTakingWakes(Drainer));
-	CHECK(Warnings.CountLinesWith(TEXT("could not create its drainer thread")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Drainer][thread_not_created]")) == 1);
 	CHECK(Warnings.GetLines().Num() == 1);
 	// Its ticks run nothing: it is not running, so nothing drains what ends.
 	EndSpans(2, "Drainer.NoThread");

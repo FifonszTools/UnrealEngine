@@ -157,6 +157,11 @@ public:
 		return Registry.Get();
 	}
 
+	virtual bool IsRegistryMade() const override
+	{
+		return Registry.IsMade();
+	}
+
 	virtual TArray<FString> ReadEnabledScopes() const override
 	{
 		if (InstallWhileStarting)
@@ -173,7 +178,7 @@ public:
 			OnTracingEnabledRead();
 		}
 		const bool bRead = bTracingEnabled.load();
-		if (NumTracingEnabledReads++ == 0 && TracingEnabledAfterFirstRead.IsSet())
+		if (NumTracingEnabledReads.fetch_add(1, std::memory_order_relaxed) == 0 && TracingEnabledAfterFirstRead.IsSet())
 		{
 			bTracingEnabled = TracingEnabledAfterFirstRead.GetValue();
 		}
@@ -307,7 +312,7 @@ public:
 	mutable std::atomic<bool> bTracingEnabled = true;
 	/** The kill switch the ini holds once the installer first read it, as a change that no broadcast reports. */
 	TOptional<bool> TracingEnabledAfterFirstRead;
-	mutable int32 NumTracingEnabledReads = 0;
+	mutable std::atomic<int32> NumTracingEnabledReads = 0;
 	/** Runs at each read of the kill switch, before it is read, as a listener of the engine's config reads would. */
 	TFunction<void()> OnTracingEnabledRead;
 	FString LiveConfigFile = TEXT("OnlineTracingTestEngine.ini");

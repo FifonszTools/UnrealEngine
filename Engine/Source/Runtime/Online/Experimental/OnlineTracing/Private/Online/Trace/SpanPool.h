@@ -423,7 +423,7 @@ public:
 		return ProcessEpoch.load(std::memory_order_relaxed);
 	}
 
-	/** In a forked child: the drain frees older epochs' spans unseen. Bumped under the drain lock for a fake fork. */
+	/** In a forked child the drain frees older epochs' spans unseen. Bumped under the drain lock if its wait allows. */
 	void BumpProcessEpoch()
 	{
 		ProcessEpoch.fetch_add(1, std::memory_order_relaxed);

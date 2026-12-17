@@ -38,7 +38,7 @@ namespace UE::Online::Trace::TestUtils
 {
 
 /** What every first-drop Warning of the provider's drain contains. */
-inline const TCHAR* const FirstDropWarningText = TEXT("for the first time");
+inline const TCHAR* const FirstDropWarningText = TEXT("[Visibility][first_drop]");
 
 /** True when both contexts carry the same ids, flags and origin, including whether the peer was trusted. */
 inline bool IsSameContext(const FSpanContext& A, const FSpanContext& B)
@@ -271,13 +271,18 @@ public:
 
 	virtual void Serialize(const TCHAR* const Text, const ELogVerbosity::Type Verbosity, const FName& Category) override
 	{
-		if (IsKept(Verbosity) && Matches(FStringView(Text)))
-		{
-			Keep(FString(Text), Category);
-		}
-		else if (Previous)
+		if (!Take(Text, Verbosity, Category) && Previous)
 		{
 			Previous->Serialize(Text, Verbosity, Category);
+		}
+	}
+
+	/** FFeedbackContext writes this one apart from the one above. */
+	virtual void Serialize(const TCHAR* const Text, const ELogVerbosity::Type Verbosity, const FName& Category, const double Time) override
+	{
+		if (!Take(Text, Verbosity, Category) && Previous)
+		{
+			Previous->Serialize(Text, Verbosity, Category, Time);
 		}
 	}
 
@@ -340,6 +345,17 @@ private:
 		UE::TUniqueLock Lock(LinesMutex);
 		Lines.Add(MoveTemp(Text));
 		Categories.Add(Category);
+	}
+
+	/** Whether it kept the line. */
+	bool Take(const TCHAR* const Text, const ELogVerbosity::Type Verbosity, const FName& Category)
+	{
+		if (!IsKept(Verbosity) || !Matches(FStringView(Text)))
+		{
+			return false;
+		}
+		Keep(FString(Text), Category);
+		return true;
 	}
 
 	FFeedbackContext* Previous;

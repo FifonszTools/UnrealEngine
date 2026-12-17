@@ -13,6 +13,10 @@
 #include <atomic>
 #include <initializer_list>
 
+// FTracingRedactor: schema overrides it ignores.
+#define UE_ONLINE_TRACE_REDACTOR_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Redactor", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -88,7 +92,7 @@ bool FTracingRedactor::PublishSchema(const FTracingSchema& InSchema)
 		}
 		if (Reason)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing ignores a schema override; the first override for a key and sink stays. Reason=[{reason}], Key=[{key}], Sink=[{sink}]",
+			UE_ONLINE_TRACE_REDACTOR_LOGFMT(Warning, "schema_override_ignored", "Reason=[{reason}], Key=[{key}], Sink=[{sink}]",
 				Reason, Each.Key, SinkIndex);
 			continue;
 		}
@@ -335,3 +339,5 @@ void FTracingRedactor::Redact(const ETracingSink Sink, FSpanSnapshot& Snapshot, 
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_REDACTOR_LOGFMT

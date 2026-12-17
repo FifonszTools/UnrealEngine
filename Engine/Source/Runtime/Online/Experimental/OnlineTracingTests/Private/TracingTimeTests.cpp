@@ -601,6 +601,25 @@ TEST_CASE("Time - a count converted again after a re-sync steps forward keeps it
 	CHECK(Anchor.IsClamped());
 }
 
+TEST_CASE("Time - an older count converted after a re-sync steps forward bounds the counts after it, so a step back maps none of them before it", "[OnlineTracing][Time]")
+{
+	FFixedClock Clock;
+	FTracingTimeAnchor Anchor;
+	REQUIRE(Anchor.Resync(Clock));
+	const uint64 Base = Clock.Cycles;
+	Anchor.Convert(Base + 100);
+	// The wall clock steps forward a second; an older count converted now maps after the newer one.
+	Clock.UnixNanoseconds += 1000000000ll;
+	REQUIRE(Anchor.Resync(Clock));
+	const int64 Older = Anchor.Convert(Base + 10);
+	// Then back two seconds: the count just after the older one still maps no earlier than it.
+	Clock.UnixNanoseconds -= 2000000000ll;
+	REQUIRE(Anchor.Resync(Clock));
+	CHECK(Anchor.IsClamped());
+	CHECK(Anchor.Convert(Base + 11) >= Older);
+	CHECK(Anchor.Convert(Base + 100) >= Older);
+}
+
 TEST_CASE("Time - the drain counts the attributes each event dropped and a suspended event it could not add", "[OnlineTracing][Time][Counters]")
 {
 	FPlatformCyclesClock Clock;

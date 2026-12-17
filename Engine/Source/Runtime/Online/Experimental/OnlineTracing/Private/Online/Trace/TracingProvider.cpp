@@ -31,6 +31,10 @@
 
 #include <atomic>
 
+// FTracingProvider: forks, the Resource and the play-in-editor net modes.
+#define UE_ONLINE_TRACE_PROVIDER_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "Provider", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
 
@@ -224,7 +228,7 @@ void FTracingProvider::PrepareForFork()
 		int32 NumDrained = 0;
 		if (!Pool->TryPump(PreForkDrainWaitSeconds, NumDrained))
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing skipped its drain before a fork: a sink held the drain lock past the wait, so the spans it would take stay pending, and a child discards them with its new epoch. WaitSeconds=[{wait_seconds}]",
+			UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "pre_fork_drain_skipped", "WaitSeconds=[{wait_seconds}]",
 				PreForkDrainWaitSeconds);
 		}
 	}
@@ -266,7 +270,7 @@ void FTracingProvider::HandleForkedChild(const uint16 ChildIndex)
 	if (!Pool->TryRunUnderDrainLock(PreForkDrainWaitSeconds, Transition))
 	{
 		// Held past the wait (a sink, or an abandoned drain): both steps must run anyway.
-		UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing started a forked child's epoch without the drain lock: another thread held it past the wait, so a replay that drains meanwhile may keep a parent's spans or lose a child's. WaitSeconds=[{wait_seconds}]",
+		UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "child_epoch_without_drain_lock", "WaitSeconds=[{wait_seconds}]",
 			PreForkDrainWaitSeconds);
 		Transition();
 	}
@@ -620,7 +624,7 @@ bool FTracingProvider::SetProjectResource(const FTracingResource& Project, const
 		// Every check reads the declared key, never the entry's own fields, which a hand-built entry may disagree with.
 		if (!Entry.DeclaredKey.IsSet())
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing refuses a Resource entry with no declared key. Key=[{key}]", Entry.Name);
+			UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "resource_key_undeclared", "Key=[{key}]", Entry.Name);
 			continue;
 		}
 		const FAttributeKey& Key = *Entry.DeclaredKey;
@@ -628,7 +632,7 @@ bool FTracingProvider::SetProjectResource(const FTracingResource& Project, const
 		const FAttributeKey* const Own = FindOwnResourceKeyIgnoringCase(Name);
 		if (Own && !IsSameKey(Key, *Own))
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing refuses a Resource key that has the name of one of its own keys but is not that key: another case, class, shape or cap. Key=[{key}]", Name);
+			UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "resource_key_mimics_own", "Key=[{key}]", Name);
 			continue;
 		}
 		if (IsKeptAsMade(Name))
@@ -638,12 +642,12 @@ bool FTracingProvider::SetProjectResource(const FTracingResource& Project, const
 		const EAttributeSensitivity Sensitivity = Key.GetSensitivity();
 		if (Sensitivity == EAttributeSensitivity::Sensitive || Sensitivity == EAttributeSensitivity::Unclassified)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing refuses a Sensitive or Unclassified key in the Resource. Key=[{key}], Sensitivity=[{sensitivity}]", Name, Sensitivity == EAttributeSensitivity::Sensitive ? "Sensitive" : "Unclassified");
+			UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "resource_key_sensitive", "Key=[{key}], Sensitivity=[{sensitivity}]", Name, Sensitivity == EAttributeSensitivity::Sensitive ? "Sensitive" : "Unclassified");
 			continue;
 		}
 		if (IsHostOrDeviceKey(Name) && !bDedicatedServer)
 		{
-			UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing refuses a host or device key in the Resource of a process that is not a dedicated server. Key=[{key}]", Name);
+			UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "resource_host_key_off_server", "Key=[{key}]", Name);
 			continue;
 		}
 		FTracingResource::FEntry Resolved;
@@ -749,7 +753,7 @@ bool FTracingProvider::SetPlayInEditorNetMode(const int32 InstanceId, const FAns
 			return true;
 		}
 	}
-	UE_LOGFMT(LogOnlineTracing, Warning, "OnlineTracing stores no net mode for this play-in-editor instance. Reason=[{reason}], InstanceId=[{instance_id}], MaxInstances=[{max_instances}]",
+	UE_ONLINE_TRACE_PROVIDER_LOGFMT(Warning, "net_mode_not_stored", "Reason=[{reason}], InstanceId=[{instance_id}], MaxInstances=[{max_instances}]",
 		bFull ? "TableFull" : "NegativeInstance", InstanceId, MaxNetModes);
 	return false;
 }
@@ -910,3 +914,5 @@ FSpanId FTracingProvider::MakeSpanId(const FSpanContext& Parent, FStartDraws& Dr
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_PROVIDER_LOGFMT

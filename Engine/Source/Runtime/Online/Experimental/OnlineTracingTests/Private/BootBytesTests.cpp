@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "CoreTypes.h"
+#include "LogTestUtils.h"
 #include "Logging/StructuredLog.h"
 #include "Math/NumericLimits.h"
 #include "Online/Trace/OnlineTracingLog.h"
@@ -41,11 +42,14 @@ namespace
 		// The process host's stack, which the module makes the drainer's thread with; the test host makes none.
 		const uint32 DrainerStackBytes = FTracingProcessHost().GetDrainerStackBytes();
 		const SIZE_T Beside = Provider.GetCounterBytes() + Provider.GetStatsBytes() + Provider.GetRedactorBytes() + DrainerStackBytes;
-		UE_LOGFMT(LogOnlineTracing, Display, "B6 boot bytes. Case=[{case}], MaxLiveSpans=[{max_live_spans}], PoolAndDrainBytes=[{pool}], RegistryBytes=[{registry}], RingBytes=[{ring}], LogExporterBytes=[{exporter}], CappedBytes=[{capped}], CounterBytes=[{counters}], StatsBytes=[{stats}], RedactorBytes=[{redactor}], DrainerStackBytes=[{stack}], BesideBytes=[{beside}], TotalBytes=[{total}], TotalWithin2MiB=[{within_2mib}], TotalWithin4MiB=[{within_4mib}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b6_boot_bytes", "Case=[{case}], MaxLiveSpans=[{max_live_spans}], PoolAndDrainBytes=[{pool}], RegistryBytes=[{registry}], RingBytes=[{ring}], LogExporterBytes=[{exporter}], CappedBytes=[{capped}], CounterBytes=[{counters}], StatsBytes=[{stats}], RedactorBytes=[{redactor}], DrainerStackBytes=[{stack}], BesideBytes=[{beside}], TotalBytes=[{total}]",
 			Label, Provider.GetBootConfig().MaxLiveSpans, static_cast<uint64>(Pool), static_cast<uint64>(Registry), static_cast<uint64>(Ring), static_cast<uint64>(Exporter),
 			static_cast<uint64>(Capped), static_cast<uint64>(Provider.GetCounterBytes()), static_cast<uint64>(Provider.GetStatsBytes()), static_cast<uint64>(Provider.GetRedactorBytes()),
-			DrainerStackBytes, static_cast<uint64>(Beside), static_cast<uint64>(Capped + Beside), Capped + Beside <= TwoMebibytes, Capped + Beside <= FourMebibytes);
-		UE_LOGFMT(LogOnlineTracing, Display, "B6 cap check. Case=[{case}], CappedBytes=[{capped}], CapBytes=[{cap}], WithinCap=[{within}]", Label, static_cast<uint64>(Capped),
+			DrainerStackBytes, static_cast<uint64>(Beside), static_cast<uint64>(Capped + Beside));
+		// Its own line: the framing and these would pass the fields one line takes.
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b6_total_fit", "Case=[{case}], TotalBytes=[{total}], TotalWithin2MiB=[{within_2mib}], TotalWithin4MiB=[{within_4mib}]", Label,
+			static_cast<uint64>(Capped + Beside), Capped + Beside <= TwoMebibytes, Capped + Beside <= FourMebibytes);
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b6_cap_check", "Case=[{case}], CappedBytes=[{capped}], CapBytes=[{cap}], WithinCap=[{within}]", Label, static_cast<uint64>(Capped),
 			static_cast<uint64>(FTracingInstallerTestAccess::GetMaxFixedBootBytes()), Capped <= FTracingInstallerTestAccess::GetMaxFixedBootBytes());
 		return Capped;
 	}
@@ -90,7 +94,7 @@ TEST_CASE("Bytes - B6: at the top of every range the installer's cap lowers MaxL
 		const SIZE_T Capped = LogBootBytes(TEXT("top of the per-span and replay ranges"), Install);
 		CHECK(Capped <= FTracingInstallerTestAccess::GetMaxFixedBootBytes());
 		CHECK(Install.GetInstalledProvider().GetBootConfig().MaxLiveSpans < FTracingBootConfig::LiveSpansRange.Max);
-		CHECK(Warnings.CountLinesWith(TEXT("MaxLiveSpans")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[Installer][boot_bytes_over_budget]")) == 1);
 	}
 	{
 		// The registry's partitions at their tops alone pass the cap: nothing is installed.
@@ -106,8 +110,11 @@ TEST_CASE("Bytes - B6: at the top of every range the installer's cap lowers MaxL
 		Boot.ReplayBufferBytes = FTracingBootConfig::ReplayBufferBytesRange.Max;
 		Install.StartupWithTestScope();
 		CHECK(Install.Installer.GetProvider() == nullptr);
-		UE_LOGFMT(LogOnlineTracing, Display, "B6 boot bytes. Case=[top of every range, the registry's included], Installed=[{installed}], RegistryBytes=[{registry}]",
-			Install.Installer.GetProvider() != nullptr, static_cast<uint64>(Install.Host.Registry.Get().GetAllocatedBytes()));
+		// Refused before the registry is made, so the refusal holds none of its bytes.
+		CHECK_FALSE(Install.Host.Registry.IsMade());
+		CHECK(Warnings.CountLinesWith(TEXT("[Installer][registry_over_budget] RegistryBytes=")) == 1);
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "b6_boot_bytes", "Case=[top of every range, the registry's included], Installed=[{installed}], RegistryBytes=[{registry}]",
+			Install.Installer.GetProvider() != nullptr, static_cast<uint64>(FTraceNameRegistry::GetAllocatedBytes(Boot.Registry)));
 	}
 }
 
@@ -174,7 +181,7 @@ TEST_CASE("Bytes - the pool's, the ring's and the exporter's fixed-byte estimate
 		const SIZE_T PoolEstimate = FSpanPool::GetFixedBytes(Boot);
 		const SIZE_T RingEstimate = FTracingReplayRing::GetBytes(Boot);
 		const SIZE_T ExporterEstimate = FTracingLogExporter::GetBytes(Boot, Counters.GetNumScopeIds());
-		UE_LOGFMT(LogOnlineTracing, Display, "Fixed bytes, estimate against allocated. Quantum=[{quantum}], Case=[{case}], MaxLiveSpans=[{max_live_spans}], PoolEstimate=[{pool_estimate}], PoolAllocated=[{pool_allocated}], RingEntries=[{ring_entries}], RingEstimate=[{ring_estimate}], RingAllocated=[{ring_allocated}], ExporterEstimate=[{exporter_estimate}], ExporterAllocated=[{exporter_allocated}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "fixed_bytes_against_allocated", "Quantum=[{quantum}], Case=[{case}], MaxLiveSpans=[{max_live_spans}], PoolEstimate=[{pool_estimate}], PoolAllocated=[{pool_allocated}], RingEntries=[{ring_entries}], RingEstimate=[{ring_estimate}], RingAllocated=[{ring_allocated}], ExporterEstimate=[{exporter_estimate}], ExporterAllocated=[{exporter_allocated}]",
 			static_cast<uint64>(Quantum), Case.Label, Boot.MaxLiveSpans, static_cast<uint64>(PoolEstimate), static_cast<uint64>(Pool.GetFixedBytes()), NumRingEntries, static_cast<uint64>(RingEstimate),
 			static_cast<uint64>(RingAllocated), static_cast<uint64>(ExporterEstimate), static_cast<uint64>(Exporter.GetBytes()));
 		CHECK(Pool.GetFixedBytes() == PoolEstimate);
@@ -254,7 +261,7 @@ TEST_CASE("Bytes - the pool's, the ring's, the exporter's and the registry's fix
 		const FTracingLogExporter Exporter(Boot, Registry, Counters, {}, nullptr, nullptr);
 		const SIZE_T ExporterReserved = TestUtils::FCountingMalloc::DisarmReserved(NumReleased);
 		CHECK(NumReleased == 0);
-		UE_LOGFMT(LogOnlineTracing, Display, "Fixed bytes, estimate against reserved. Quantum=[{quantum}], Case=[{case}], PoolEstimate=[{pool_estimate}], PoolReserved=[{pool_reserved}], RingEstimate=[{ring_estimate}], RingReserved=[{ring_reserved}], ExporterEstimate=[{exporter_estimate}], ExporterReserved=[{exporter_reserved}], RegistryBytes=[{registry_bytes}], RegistryReserved=[{registry_reserved}]",
+		UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "fixed_bytes_against_reserved", "Quantum=[{quantum}], Case=[{case}], PoolEstimate=[{pool_estimate}], PoolReserved=[{pool_reserved}], RingEstimate=[{ring_estimate}], RingReserved=[{ring_reserved}], ExporterEstimate=[{exporter_estimate}], ExporterReserved=[{exporter_reserved}], RegistryBytes=[{registry_bytes}], RegistryReserved=[{registry_reserved}]",
 			static_cast<uint64>(Quantum), Case.Label, static_cast<uint64>(FSpanPool::GetFixedBytes(Boot)), static_cast<uint64>(PoolReserved), static_cast<uint64>(FTracingReplayRing::GetBytes(Boot)),
 			static_cast<uint64>(RingReserved), static_cast<uint64>(FTracingLogExporter::GetBytes(Boot, Counters.GetNumScopeIds())), static_cast<uint64>(ExporterReserved),
 			static_cast<uint64>(Registry.GetAllocatedBytes()), static_cast<uint64>(RegistryReserved));

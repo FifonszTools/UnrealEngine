@@ -341,9 +341,9 @@ TEST_CASE("Redaction - schema overrides are checked as registered: a bad key, a 
 	};
 	REQUIRE(Redactor.PublishSchema(Schema));
 	CHECK(Warnings.GetLines().Num() == 4);
-	CHECK(Warnings.CountLinesWith(TEXT("Reason=[Repeated]")) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Reason=[InvalidKey]")) == 2);
-	CHECK(Warnings.CountLinesWith(TEXT("Reason=[SinkOutOfRange]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Redactor][schema_override_ignored] Reason=[Repeated]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Redactor][schema_override_ignored] Reason=[InvalidKey]")) == 2);
+	CHECK(Warnings.CountLinesWith(TEXT("[Redactor][schema_override_ignored] Reason=[SinkOutOfRange]")) == 1);
 	ETracingRedactionCause Cause = ETracingRedactionCause::Count;
 	// The first override for a key and sink stays.
 	CHECK(Redactor.Decide(ANSITEXTVIEW("redaction.id"), EAttributeSensitivity::None, EAttributeShape::Identifier, ETracingSink::Otlp, Cause) == ETracingDisposition::Drop);

@@ -16,8 +16,24 @@
 
 #include <atomic>
 
+// FTracingLogExporter: its span and Resource records at Verbose, its summary, and the scopes it could not subscribe.
+#define UE_ONLINE_TRACE_LOGEXPORTER_LOGFMT(Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_LOGFMT_IMPL(Level, "LogExporter", EventName, Fmt, ##__VA_ARGS__)
+#define UE_ONLINE_TRACE_LOGEXPORTER_CLOGFMT(Condition, Level, EventName, Fmt, ...) \
+	UE_ONLINE_TRACE_CLOGFMT_IMPL(Condition, Level, "LogExporter", EventName, Fmt, ##__VA_ARGS__)
+
 namespace UE::Online::Trace
 {
+
+namespace
+{
+	/** As a log's condition, which runs only once the log's own verbosity test passed: so it says the line was written. */
+	bool MarkLogRecordWritten(bool& bOutWritten)
+	{
+		bOutWritten = true;
+		return true;
+	}
+}
 
 SIZE_T FTracingLogExporter::GetBytes(const FTracingBootConfig& Boot, const int32 NumScopeIds)
 {
@@ -49,7 +65,7 @@ FTracingLogExporter::FTracingLogExporter(const FTracingBootConfig& Boot, FTraceN
 	if (NumRefused > 0)
 	{
 		// The registry's own Warning for the full partition is the one this raises.
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing's log exporter could not register some subscribed scope names; their spans are not exported. NumSubscribed=[{num_subscribed}], NumRefused=[{num_refused}]",
+		UE_ONLINE_TRACE_LOGEXPORTER_LOGFMT(Log, "subscribed_scope_names_refused", "NumSubscribed=[{num_subscribed}], NumRefused=[{num_refused}]",
 			Subscribed.Num(), NumRefused);
 	}
 }
@@ -102,15 +118,20 @@ void FTracingLogExporter::ReceiveSnapshots(const TConstArrayView<FSpanSnapshot> 
 		const int32 Len = WriteTracingSpanRecord(Layout, Entry.GetData(), Registry, /*bWithValues*/ true, Buffer.GetData(), Buffer.Num(), Outcome);
 		const FTraceLogIds Ids(FSpanContext(Snapshot.TraceId, Snapshot.SpanId, ETraceFlags::None));
 		// The ids first, so no value in the record can put another trace_id ahead of them.
+		bool bWritten = !ShouldLog();
 		if (ShouldLog())
 		{
-			UE_LOGFMT(LogOnlineTracing, Verbose, "OnlineTracing span trace_id={trace_id} span_id={span_id} {record}", UE_ONLINE_TRACE_LOG_FIELDS(Ids),
-				("record", FAnsiStringView(Buffer.GetData(), Len)));
+			UE_ONLINE_TRACE_LOGEXPORTER_CLOGFMT(MarkLogRecordWritten(bWritten), Verbose, "span_record", "trace_id={trace_id} span_id={span_id} {record}", Ids.GetTraceId(), Ids.GetSpanId(),
+				FAnsiStringView(Buffer.GetData(), Len));
 		}
 		// Its values may hold personal data. A cut record's first attempt wrote to the buffer's end, so all of it is
 		// zeroed.
 		FMemory::Memzero(Buffer.GetData(), Outcome.bCut ? Buffer.Num() : Len);
 		FMemory::Memzero(Entry.GetData(), Entry.Num());
+		if (!bWritten)
+		{
+			continue;
+		}
 		Counters.AddDrain(ETracingDrainCounter::LogRecords);
 		Counters.AddDrain(ETracingDrainCounter::LogRecordBytes, static_cast<uint64>(Len));
 		++SummarySpans;
@@ -138,12 +159,19 @@ void FTracingLogExporter::WriteResourceRecord()
 	}
 	FTracingRecordOutcome Outcome;
 	const int32 Len = WriteTracingResourceRecord(*Resource, Buffer.GetData(), Buffer.Num(), Outcome);
+	bool bWritten = !ShouldLog();
 	if (ShouldLog())
 	{
-		UE_LOGFMT(LogOnlineTracing, Verbose, "OnlineTracing resource {record}", ("record", FAnsiStringView(Buffer.GetData(), Len)));
+		UE_ONLINE_TRACE_LOGEXPORTER_CLOGFMT(MarkLogRecordWritten(bWritten), Verbose, "resource_record", "{record}", FAnsiStringView(Buffer.GetData(), Len));
 	}
 	// As for a span: a cut record's first attempt wrote to the buffer's end.
 	FMemory::Memzero(Buffer.GetData(), Outcome.bCut ? Buffer.Num() : Len);
+	if (!bWritten)
+	{
+		// Verbose went off meanwhile: it is written at the next Verbose drain.
+		bResourcePending.store(true, std::memory_order_release);
+		return;
+	}
 	Counters.AddDrain(ETracingDrainCounter::LogResourceRecords);
 	Counters.AddDrain(ETracingDrainCounter::LogRecordBytes, static_cast<uint64>(Len));
 	SummaryBytes += static_cast<uint64>(Len);
@@ -162,7 +190,7 @@ void FTracingLogExporter::AfterDrain(const bool bWindowClosed)
 	}
 	if (bWindowClosed && (SummarySpans > 0 || SummaryBytes > 0))
 	{
-		UE_LOGFMT(LogOnlineTracing, Log, "OnlineTracing log export summary since the last. Spans=[{spans}], Bytes=[{bytes}], Cut=[{cut}]", SummarySpans, SummaryBytes, SummaryCut);
+		UE_ONLINE_TRACE_LOGEXPORTER_LOGFMT(Log, "summary", "Spans=[{spans}], Bytes=[{bytes}], Cut=[{cut}]", SummarySpans, SummaryBytes, SummaryCut);
 		SummarySpans = 0;
 		SummaryBytes = 0;
 		SummaryCut = 0;
@@ -170,3 +198,6 @@ void FTracingLogExporter::AfterDrain(const bool bWindowClosed)
 }
 
 } // UE::Online::Trace
+
+#undef UE_ONLINE_TRACE_LOGEXPORTER_LOGFMT
+#undef UE_ONLINE_TRACE_LOGEXPORTER_CLOGFMT

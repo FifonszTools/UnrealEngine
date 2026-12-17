@@ -23,8 +23,8 @@ enum class ETracingArrayAllocation : uint8
 static_assert(CONTAINER_INITIAL_ALLOC_ZERO_SLACK, "GetTracingArrayBytes models a first allocation with no slack.");
 
 /**
- * What the allocator reserves for a TArray's first allocation of Num elements, quantized, tail included, which
- * GetAllocatedSize leaves out; so a fixed-byte estimate counts what is really reserved. 0 for none.
+ * The bytes FMemory::QuantizeSize gives a TArray's first allocation of Num elements, tail included, which
+ * GetAllocatedSize leaves out. 0 for none.
  */
 template <typename ElementType>
 SIZE_T GetTracingArrayBytes(const int32 Num, const ETracingArrayAllocation Allocation = ETracingArrayAllocation::Grow)

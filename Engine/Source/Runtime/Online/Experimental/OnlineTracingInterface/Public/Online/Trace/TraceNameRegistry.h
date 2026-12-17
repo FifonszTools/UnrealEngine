@@ -134,6 +134,9 @@ public:
 	/** Once, before a provider is installed. Once Get or an earlier Configure has made it: false, with one Warning. */
 	[[nodiscard]] ONLINETRACINGINTERFACE_API static bool Configure(const FTraceNameRegistryConfig& Config);
 
+	/** Whether Get or Configure has made it, without making it. */
+	[[nodiscard]] ONLINETRACINGINTERFACE_API static bool IsMade();
+
 	/** UnregisteredSpanNameId, counting both the refused name and the span, when the name cannot be registered. */
 	ONLINETRACINGINTERFACE_API FSpanNameId RegisterSpanName(FAnsiStringView Name);
 
@@ -238,11 +241,18 @@ public:
 	/** Allocated once, when made. */
 	ONLINETRACINGINTERFACE_API SIZE_T GetAllocatedBytes() const;
 
+	/** What a registry made with Config allocates, without making one. */
+	[[nodiscard]] ONLINETRACINGINTERFACE_API static SIZE_T GetAllocatedBytes(const FTraceNameRegistryConfig& Config);
+
 private:
 	friend FTraceNameRegistryHolder;
 
 	struct FEntry;
 	struct FPartition;
+	struct FPartitionLayout;
+
+	/** Fills one layout per partition; the bytes of the one allocation, before rounding. */
+	static SIZE_T GetLayouts(const FTraceNameRegistryConfig& Config, FPartitionLayout* OutLayouts);
 
 	/** Holds the registry Get returns. */
 	static FTraceNameRegistryHolder& GetProcessHolder();

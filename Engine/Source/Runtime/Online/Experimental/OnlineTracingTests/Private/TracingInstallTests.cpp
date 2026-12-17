@@ -3,6 +3,7 @@
 
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
+#include "LogTestUtils.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/CoreMisc.h"
@@ -69,7 +70,7 @@ TEST_CASE("Install - when the registry was made before Startup, the installer an
 	FTracingProvider* const Provider = Install.Installer.GetProvider();
 	REQUIRE(Provider != nullptr);
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("MadeBy=[Get]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Get]")) == 1);
 	const FTraceNameRegistryConfig Defaults;
 	CHECK(Made.GetMaxEntries(ETraceNamePartition::SpanName) == Defaults.SpanNames.MaxEntries);
 	for (const FTracingBootConfig* const Reported : { &Install.Installer.GetBootConfig(), &Provider->GetBootConfig() })
@@ -78,6 +79,27 @@ TEST_CASE("Install - when the registry was made before Startup, the installer an
 		CHECK(Reported->Registry.SpanNames.MaxBytes == Defaults.SpanNames.MaxBytes);
 		CHECK(Reported->Registry.ScopeNames.MaxEntries == Defaults.ScopeNames.MaxEntries);
 	}
+}
+
+TEST_CASE("Install - when the registry was made before Startup, boot caps past the fixed-byte cap are not refused: the made registry's bytes count", "[OnlineTracing][Install]")
+{
+	TestUtils::FScopedTracingInstall Install;
+	const FTraceNameRegistry& Made = Install.Host.Registry.Get();
+	const FTraceNamePartitionCaps Top = { FTracingBootConfig::RegistryEntriesRange.Max, FTracingBootConfig::RegistryBytesRange.Max };
+	FTraceNameRegistryConfig& Asked = Install.Host.BootConfig.Registry;
+	Asked.SpanNames = Top;
+	Asked.EventNames = Top;
+	Asked.AttributeKeys = Top;
+	Asked.ErrorCodes = Top;
+	Asked.ScopeNames = Top;
+	REQUIRE(FTraceNameRegistry::GetAllocatedBytes(Asked) >= FTracingInstallerTestAccess::GetMaxFixedBootBytes());
+	TestUtils::FScopedWarningCapture Warnings;
+	Install.Startup();
+
+	REQUIRE(Install.Installer.GetProvider() != nullptr);
+	CHECK(Warnings.GetLines().Num() == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Get]")) == 1);
+	CHECK(Install.Installer.GetBootConfig().Registry.SpanNames.MaxEntries == Made.GetMaxEntries(ETraceNamePartition::SpanName));
 }
 
 TEST_CASE("Install - when the registry was configured before Startup, the installer and the provider report the caps it was made with", "[OnlineTracing][Install]")
@@ -94,7 +116,7 @@ TEST_CASE("Install - when the registry was configured before Startup, the instal
 	FTracingProvider* const Provider = Install.Installer.GetProvider();
 	REQUIRE(Provider != nullptr);
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("MadeBy=[Configure]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[NameRegistry][caps_not_applied] MadeBy=[Configure]")) == 1);
 	for (const FTracingBootConfig* const Reported : { &Install.Installer.GetBootConfig(), &Provider->GetBootConfig() })
 	{
 		CHECK(Reported->Registry.SpanNames.MaxEntries == 20);
@@ -161,7 +183,7 @@ TEST_CASE("Install - with the main enable off, the boot config is read and clamp
 	Install.Startup();
 
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Key=[OnlineTracing.MaxLiveSpans], Given=[-1], Used=[0]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[BootConfig][setting_out_of_range] Key=[OnlineTracing.MaxLiveSpans], Given=[-1], Used=[0]")) == 1);
 	CHECK_FALSE(Install.Installer.GetBootConfig().bEnabled);
 	CHECK(Install.Installer.GetBootConfig().MaxLiveSpans == 0);
 	CHECK(Install.Installer.GetProvider() == nullptr);
@@ -196,7 +218,7 @@ TEST_CASE("Install - at every per-span cap's maximum and the most live spans, th
 	CHECK(FTracingProvider::GetFixedBytes(OneMore, FTracingProviderConfig().bLogExport) + RegistryBytes > FTracingInstallerTestAccess::GetMaxFixedBootBytes());
 	REQUIRE(Warnings.GetLines().Num() == 1);
 	CHECK(Warnings.CountLinesWith(FString::Printf(TEXT("Given=[%d], Used=[%d]"), FTracingBootConfig::LiveSpansRange.Max, Used)) == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("MaxLiveSpans")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Installer][boot_bytes_over_budget]")) == 1);
 	CHECK(Warnings.CountLinesWith(TEXT("MaxValueBytesPerSpan")) == 1);
 }
 
@@ -232,7 +254,7 @@ TEST_CASE("Install - a provider already installed is never replaced: the install
 		TestUtils::FScopedWarningCapture Warnings;
 		Install.Startup();
 		CHECK(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("already installed")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[Installer][other_provider_installed]")) == 1);
 	}
 	CHECK(Install.Installer.GetProvider() == nullptr);
 	CHECK(GetTraceProvider() == &Other);
@@ -269,7 +291,7 @@ TEST_CASE("Install - a provider installed while it starts is never replaced: the
 		TestUtils::FScopedWarningCapture Warnings;
 		Install.Startup();
 		CHECK(Warnings.GetLines().Num() == 1);
-		CHECK(Warnings.CountLinesWith(TEXT("already installed")) == 1);
+		CHECK(Warnings.CountLinesWith(TEXT("[Installer][other_provider_installed]")) == 1);
 	}
 	CHECK(GetTraceProvider() == &Other);
 	CHECK(Install.Installer.GetProvider() == nullptr);
@@ -297,7 +319,7 @@ TEST_CASE("Install - the drainer's thread stack is reported beside the pool, out
 	CHECK(Install.Installer.GetDrainerStackBytes() == 64 * 1024);
 	// The pool and its drain's buffers at the default caps; the drainer's stack and loop are not among them.
 	const uint64 FixedBytes = FSpanPool::GetFixedBytes(FTracingBootConfig());
-	UE_LOGFMT(LogTemp, Display, "OnlineTracingTests: FixedBytes at the default caps=[{fixed_bytes}], DrainerStackBytes=[{drainer_stack_bytes}]", FixedBytes, ProcessHost.GetDrainerStackBytes());
+	UE_ONLINE_TRACE_BENCHMARK_LOGFMT(Display, "sizes_at_default_caps", "FixedBytes=[{fixed_bytes}], DrainerStackBytes=[{drainer_stack_bytes}]", FixedBytes, ProcessHost.GetDrainerStackBytes());
 	// The estimate counts the allocator's rounding: 1,133,568 where the allocator rounds no size.
 	CAPTURE(UE::Private::GMalloc->GetDescriptiveName());
 	if (!TestUtils::AllocatorRounds())

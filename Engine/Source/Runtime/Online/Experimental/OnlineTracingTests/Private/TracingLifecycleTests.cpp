@@ -94,7 +94,7 @@ TEST_CASE("Lifecycle - started while the engine loads its startup modules, loads
 	FTracingInstallerTestAccess::ModuleLoadingComplete(Install.Installer);
 	CHECK(Install.Host.LoadedModules == Install.Host.ModulesToLoad);
 	REQUIRE(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Module=[MissingIntegration]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Installer][listed_module_load_failed] Module=[MissingIntegration]")) == 1);
 	CHECK(Warnings.GetCategories()[0] == LogOnlineTracing.GetCategoryName());
 }
 
@@ -114,7 +114,7 @@ TEST_CASE("Lifecycle - started after the engine loaded its startup modules, load
 	Install.Host.RunDeferred();
 	CHECK(Install.Host.LoadedModules == Install.Host.ModulesToLoad);
 	CHECK(Warnings.GetLines().Num() == 1);
-	CHECK(Warnings.CountLinesWith(TEXT("Module=[MissingIntegration]")) == 1);
+	CHECK(Warnings.CountLinesWith(TEXT("[Installer][listed_module_load_failed] Module=[MissingIntegration]")) == 1);
 	CHECK_FALSE(FCoreDelegates::OnAllModuleLoadingPhasesComplete.IsBoundToObject(&Install.Installer));
 	CHECK(FCoreDelegates::TSOnConfigSectionsChanged().IsBoundToObject(&Install.Installer));
 }
