@@ -14,6 +14,7 @@
 #include "InputReplaySerialization.h"
 #include "InputReplayService.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
 /**
@@ -30,8 +31,8 @@ bool FInputReplayStreamStopTest::RunTest(const FString& Parameters)
 {
 	if (!FInputReplayService::IsAvailable())
 	{
-		AddInfo(TEXT("Input replay unavailable in this process; skipping."));
-		return true;
+		AddError(TEXT("The input replay service is unavailable."));
+		return false;
 	}
 
 	FInputReplayService& Service = FInputReplayService::Get();
@@ -67,8 +68,8 @@ bool FInputReplayMemoryPlaybackTest::RunTest(const FString& Parameters)
 
 	if (!FInputReplayService::IsAvailable())
 	{
-		AddInfo(TEXT("Input replay unavailable in this process; skipping."));
-		return true;
+		AddError(TEXT("The input replay service is unavailable."));
+		return false;
 	}
 
 	auto MakeButton = [](double Time, bool bPressed)
@@ -136,39 +137,96 @@ namespace UE::InputReplay::EchoTest
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("InputReplayEcho_Recorded.jsonl")));
 	}
 
-	/**
-	 * Playback options are read from the Input.Replay.* CVars, so this test pins
-	 * the ones that would break its exact-count assertions and fixed 1.5s wait -
-	 * Loop (would repeat the 0.15s recording) and TimeScale (a small value would
-	 * stretch playback past the window) - and restores them afterwards.
-	 */
-	static void ApplyDeterministicPlaybackCVars(bool& bOutSavedLoop, float& OutSavedTimeScale)
+	class FScopedPlaybackCVars
 	{
-		bOutSavedLoop = false;
-		OutSavedTimeScale = 1.0f;
-		if (IConsoleVariable* LoopCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.Loop")))
+	public:
+		FScopedPlaybackCVars()
+			: Tag(*FGuid::NewGuid().ToString(EGuidFormats::Digits))
 		{
-			bOutSavedLoop = LoopCVar->GetBool();
-			LoopCVar->Set(false);
 		}
-		if (IConsoleVariable* TimeScaleCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.TimeScale")))
-		{
-			OutSavedTimeScale = TimeScaleCVar->GetFloat();
-			TimeScaleCVar->Set(1.0f);
-		}
-	}
 
-	static void RestorePlaybackCVars(bool bLoop, float TimeScale)
-	{
-		if (IConsoleVariable* LoopCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.Loop")))
+		~FScopedPlaybackCVars()
 		{
-			LoopCVar->Set(bLoop);
+			Restore();
 		}
-		if (IConsoleVariable* TimeScaleCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.TimeScale")))
+
+		bool SetPlayback()
 		{
-			TimeScaleCVar->Set(TimeScale);
+			if (!Set(TEXT("Input.Replay.Loop"), TEXT("0"))
+				|| !Set(TEXT("Input.Replay.TimeScale"), TEXT("1"))
+				|| !Set(TEXT("Input.Replay.InjectAtDevicePoll"), TEXT("0")))
+			{
+				return false;
+			}
+
+			IConsoleVariable* LoopCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.Loop"));
+			IConsoleVariable* TimeScaleCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.TimeScale"));
+			IConsoleVariable* DevicePollCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Input.Replay.InjectAtDevicePoll"));
+			return LoopCVar != nullptr && TimeScaleCVar != nullptr && DevicePollCVar != nullptr
+				&& !LoopCVar->GetBool() && FMath::IsNearlyEqual(TimeScaleCVar->GetFloat(), 1.0f) && DevicePollCVar->GetInt() == 0;
 		}
-	}
+
+		void Restore()
+		{
+			if (bRestored)
+			{
+				return;
+			}
+			bRestored = true;
+			for (int32 Index = Saved.Num() - 1; Index >= 0; --Index)
+			{
+				Saved[Index].Variable->Unset(ECVF_SetByTemp, Tag);
+			}
+		}
+
+		bool HasRestoredValuesAndPriority() const
+		{
+			for (const FSavedValue& SavedValue : Saved)
+			{
+				if (SavedValue.Variable->GetString() != SavedValue.Value
+					|| static_cast<EConsoleVariableFlags>(SavedValue.Variable->GetFlags() & ECVF_SetByMask) != SavedValue.Priority)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+	private:
+		struct FSavedValue
+		{
+			IConsoleVariable* Variable = nullptr;
+			FString Value;
+			EConsoleVariableFlags Priority = ECVF_SetByConstructor;
+		};
+
+		bool Set(const TCHAR* Name, const TCHAR* Value)
+		{
+			IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name);
+			if (Variable == nullptr)
+			{
+				return false;
+			}
+
+			if (!Saved.ContainsByPredicate([Variable](const FSavedValue& SavedValue)
+			{
+				return SavedValue.Variable == Variable;
+			}))
+			{
+				FSavedValue& SavedValue = Saved.AddDefaulted_GetRef();
+				SavedValue.Variable = Variable;
+				SavedValue.Value = Variable->GetString();
+				SavedValue.Priority = static_cast<EConsoleVariableFlags>(Variable->GetFlags() & ECVF_SetByMask);
+			}
+
+			Variable->Set(Value, ECVF_SetByTemp, Tag);
+			return static_cast<EConsoleVariableFlags>(Variable->GetFlags() & ECVF_SetByMask) == ECVF_SetByTemp;
+		}
+
+		TArray<FSavedValue> Saved;
+		FName Tag;
+		bool bRestored = false;
+	};
 
 	static FInputReplayEvent MakeAnalog(double Time, float Value)
 	{
@@ -215,11 +273,10 @@ namespace UE::InputReplay::EchoTest
 class FInputReplayEchoVerifyCommand final : public IAutomationLatentCommand
 {
 public:
-	FInputReplayEchoVerifyCommand(FAutomationTestBase* InTest, bool bInRestoreLoop, float InRestoreTimeScale)
+	FInputReplayEchoVerifyCommand(FAutomationTestBase* InTest, TSharedRef<UE::InputReplay::EchoTest::FScopedPlaybackCVars> InSettings)
 		: Test(InTest)
 		, FinishAt(FPlatformTime::Seconds() + 1.5)
-		, bRestoreLoop(bInRestoreLoop)
-		, RestoreTimeScale(InRestoreTimeScale)
+		, Settings(MoveTemp(InSettings))
 	{
 	}
 
@@ -230,9 +287,7 @@ private:
 
 	double FinishAt;
 
-	/** Input.Replay.Loop / TimeScale values to restore once the test finishes (RunTest overrode them). */
-	bool bRestoreLoop;
-	float RestoreTimeScale;
+	TSharedRef<UE::InputReplay::EchoTest::FScopedPlaybackCVars> Settings;
 };
 
 bool FInputReplayEchoVerifyCommand::Update()
@@ -250,14 +305,16 @@ bool FInputReplayEchoVerifyCommand::Update()
 	Service.StopPlayback(Message);
 	Service.StopRecording(Message);
 
-	// Restore the playback CVars RunTest overrode, now that both sessions are
-	// stopped. Done before any early return below so it always runs.
-	EchoTest::RestorePlaybackCVars(bRestoreLoop, RestoreTimeScale);
+	// Restore the settings before the next check can return.
+	Settings->Restore();
+	Test->TestTrue(TEXT("The test restores the original values and priorities"), Settings->HasRestoredValuesAndPriority());
 
 	TArray<FString> Lines;
 	if (!FFileHelper::LoadFileToStringArray(Lines, *EchoTest::OutputFilePath()))
 	{
 		Test->AddError(TEXT("Echo recording file could not be read back."));
+		IFileManager::Get().Delete(*EchoTest::InputFilePath());
+		IFileManager::Get().Delete(*EchoTest::OutputFilePath());
 		return true;
 	}
 
@@ -265,6 +322,7 @@ bool FInputReplayEchoVerifyCommand::Update()
 	int32 PressCount = 0;
 	int32 ReleaseCount = 0;
 	int32 RawMoveCount = 0;
+	int32 ParsedEventCount = 0;
 	double LastTime = -1.0;
 	bool bTimesMonotonic = true;
 
@@ -276,6 +334,7 @@ bool FInputReplayEchoVerifyCommand::Update()
 			continue;
 		}
 
+		++ParsedEventCount;
 		if (Event.TimeSeconds < LastTime)
 		{
 			bTimesMonotonic = false;
@@ -309,6 +368,7 @@ bool FInputReplayEchoVerifyCommand::Update()
 	Test->TestEqual(TEXT("Injected button press was recorded"), PressCount, 1);
 	Test->TestEqual(TEXT("Injected button release was recorded"), ReleaseCount, 1);
 	Test->TestEqual(TEXT("Injected raw mouse move was recorded"), RawMoveCount, 1);
+	Test->TestEqual(TEXT("Mode 0 echoes the exact fixture count"), ParsedEventCount, 4);
 	Test->TestTrue(TEXT("Recorded timestamps are monotonic"), bTimesMonotonic);
 
 	IFileManager::Get().Delete(*EchoTest::InputFilePath());
@@ -322,8 +382,8 @@ bool FInputReplayEchoTest::RunTest(const FString& Parameters)
 
 	if (!FInputReplayService::IsAvailable())
 	{
-		AddInfo(TEXT("Input replay unavailable in this process; skipping."));
-		return true;
+		AddError(TEXT("The input replay service is unavailable."));
+		return false;
 	}
 
 	// Author the source recording through the serializer so the test also
@@ -344,21 +404,26 @@ bool FInputReplayEchoTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// Pin the playback CVars to deterministic values before starting, so a
-	// developer's leftover Input.Replay.Loop / TimeScale settings cannot break the
-	// exact-count assertions or the 1.5s wait. Restored on every exit path below
-	// and in the latent verify command.
-	bool bSavedLoop = false;
-	float SavedTimeScale = 1.0f;
-	EchoTest::ApplyDeterministicPlaybackCVars(bSavedLoop, SavedTimeScale);
+	// Use mode 0 at normal speed without a loop. The test checks the exact event count.
+	TSharedRef<EchoTest::FScopedPlaybackCVars> Settings = MakeShared<EchoTest::FScopedPlaybackCVars>();
+	if (!Settings->SetPlayback())
+	{
+		AddError(TEXT("The replay settings are missing or do not accept the test values."));
+		IFileManager::Get().Delete(*EchoTest::InputFilePath());
+		IFileManager::Get().Delete(*EchoTest::OutputFilePath());
+		return false;
+	}
 
 	FInputReplayService& Service = FInputReplayService::Get();
 
+	const FString FileName = EchoTest::OutputFilePath();
 	FString Message;
-	if (!Service.StartRecording(EchoTest::OutputFilePath(), Message))
+	if (!Service.StartRecording(FileName, Message))
 	{
 		AddError(FString::Printf(TEXT("StartRecording failed: %s"), *Message));
-		EchoTest::RestorePlaybackCVars(bSavedLoop, SavedTimeScale);
+		Settings->Restore();
+		IFileManager::Get().Delete(*EchoTest::InputFilePath());
+		IFileManager::Get().Delete(*EchoTest::OutputFilePath());
 		return false;
 	}
 
@@ -366,11 +431,13 @@ bool FInputReplayEchoTest::RunTest(const FString& Parameters)
 	{
 		AddError(FString::Printf(TEXT("StartPlayback failed: %s"), *Message));
 		Service.StopRecording(Message);
-		EchoTest::RestorePlaybackCVars(bSavedLoop, SavedTimeScale);
+		Settings->Restore();
+		IFileManager::Get().Delete(*EchoTest::InputFilePath());
+		IFileManager::Get().Delete(*EchoTest::OutputFilePath());
 		return false;
 	}
 
-	ADD_LATENT_AUTOMATION_COMMAND(FInputReplayEchoVerifyCommand(this, bSavedLoop, SavedTimeScale));
+	ADD_LATENT_AUTOMATION_COMMAND(FInputReplayEchoVerifyCommand(this, Settings));
 	return true;
 }
 

@@ -70,12 +70,12 @@ namespace UE::InputReplay::Private
 		TEXT("Only supported while the dedicated input thread is off (input.UseInputThread 0); ignored with a warning otherwise."),
 		ECVF_Default);
 
-	static TAutoConsoleVariable<bool> CVarInjectAtDevicePoll(
+	static TAutoConsoleVariable<int32> CVarInjectAtDevicePoll(
 		TEXT("Input.Replay.InjectAtDevicePoll"),
-		false,
-		TEXT("When true, Input.Replay.Play feeds recorded gamepad input through a virtual input device instead of dispatching it at the start of the frame.\n")
-		TEXT("Each event then enters the pipeline when the next device poll samples it (the input thread, the game thread top-up, or any other poll), as it would from a real gamepad,\n")
-		TEXT("and every sampled press logs how long it waited for the poll. Analog values are held and re-sent on every poll like hardware does, so an idle real gamepad cannot override them."),
+		0,
+		TEXT("Set this value to 0, 1, or 2. Mode 0 dispatches all events on the game thread. Mode 1 polls gamepad events.\n")
+		TEXT("Mode 2 also polls supported keyboard and mouse events on the Platform channel. Each polled event enters the pipeline on the next device poll.\n")
+		TEXT("The poll log records script time, poll cycles, polling thread, channel, and handler return cycles. Mode 2 sends the full keyboard and mouse sequence on the game thread if one event needs a cursor change."),
 		ECVF_Default);
 
 	static TAutoConsoleVariable<float> CVarStartDelay(
@@ -132,7 +132,7 @@ namespace UE::InputReplay::Private
 		Options.TimeScale = CVarTimeScale.GetValueOnGameThread();
 		Options.bLoop = CVarLoop.GetValueOnGameThread();
 		Options.bRemapToPrimaryUser = CVarRemapToPrimaryUser.GetValueOnGameThread();
-		Options.bInjectAtDevicePoll = CVarInjectAtDevicePoll.GetValueOnGameThread();
+		Options.DevicePollMode = FMath::Clamp(CVarInjectAtDevicePoll.GetValueOnGameThread(), 0, 2);
 		return Options;
 	}
 
@@ -839,7 +839,8 @@ bool FInputReplayService::StartPlayback(const FString& FileName, FString& OutMes
 
 bool FInputReplayService::BeginPlaybackNow(const FString& Path, FString& OutMessage)
 {
-	if (!Player->LoadAndPlay(Path, UE::InputReplay::Private::MakePlaybackOptionsFromCVars(), OutMessage))
+	const FInputReplayPlayer::FPlaybackOptions PlaybackOptions = UE::InputReplay::Private::MakePlaybackOptionsFromCVars();
+	if (!Player->LoadAndPlay(Path, PlaybackOptions, OutMessage))
 	{
 		return false;
 	}

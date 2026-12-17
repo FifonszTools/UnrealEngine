@@ -11,6 +11,7 @@
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
 
+class FGenericApplicationMessageHandler;
 class FGenericWindow;
 class FInputReplayPollDevice;
 class GenericApplication;
@@ -18,28 +19,15 @@ class GenericApplication;
 /**
  * Replays a recorded input file onto the live application.
  *
- * Scheduling is pure wall-clock: each Tick() dispatches every event whose
- * recorded timestamp has been reached, in file order (the loader stable-sorts
- * by timestamp so the Platform- and Game-channel streams interleave the way
- * they arrived). Frame rate only affects how many events batch into one tick,
- * exactly as it would for real hardware feeding a slow client.
+ * Tick dispatches due events on the game thread unless the selected mode assigns them to the device.
+ * The device polls the Platform and Game channels separately. Both channels and Tick use one clock.
+ * The loader preserves the recorded order of events with equal timestamps.
  *
- * Events are dispatched into the application's CURRENT top-level message
- * handler under the recorded producer channel, which makes playback
- * input-thread agnostic by construction:
+ * The message handler receives each event on its recorded channel. With the input thread active,
+ * FMultiThreadedInputMessageHandler queues the event for the next eligible drain.
+ * With the input thread off, the application handles the event synchronously.
  *
- *  - input thread ON: the installed handler is FMultiThreadedInputMessageHandler,
- *    so injected events take the same queue -> unconditional-Platform-drain /
- *    guarded-Game-drain path as real input (gamepad suppression during modals
- *    and focus loss behaves identically), and any recording consumers see
- *    them - which is what makes the record-of-playback echo test work.
- *
- *  - input thread OFF: the handler is Slate (possibly wrapped by the
- *    recorder), and dispatch is synchronous, exactly like a real device.
- *
- * Every dispatch runs inside FInputReplayInjectionScope so a consume-real-input
- * wrapper passes injected events through, and pressed keys/buttons/touches are
- * tracked so Stop() can synthesize releases instead of leaving stuck input.
+ * FInputReplayInjectionScope identifies replay input. Stop releases all held inputs.
  */
 class FInputReplayPlayer
 {
@@ -58,12 +46,10 @@ public:
 		bool bRemapToPrimaryUser = true;
 
 		/**
-		 * Feed recorded gamepad events (game channel analog, button and motion) through a virtual input device
-		 * instead of dispatching them at the start of the frame. Each event then enters the pipeline when the next
-		 * device poll samples it, on whichever thread polls first, as it would from a real gamepad. Use this to
-		 * measure device sampling latency; all other events still dispatch from Tick().
+		 * Select the device-poll replay mode. Mode 0 dispatches on the game thread.
+		 * Mode 1 polls gamepad events. Mode 2 also polls supported keyboard and mouse events.
 		 */
-		bool bInjectAtDevicePoll = false;
+		int32 DevicePollMode = 0;
 	};
 
 	~FInputReplayPlayer();
@@ -97,7 +83,7 @@ public:
 		return bPlaying;
 	}
 
-	/** Game-thread per-frame pump: dispatches all due events. */
+	/** Dispatches the events due on the game thread and checks for device completion. */
 	void Tick();
 
 	const FString& GetFilePath() const
@@ -112,6 +98,7 @@ public:
 		return Events.Num();
 	}
 
+	/** Counts all events due at Tick. This count cannot confirm delivery by the device. */
 	int32 GetDispatchedCount() const
 	{
 		return DispatchedCount;
@@ -122,10 +109,19 @@ public:
 		return Header;
 	}
 
-	/** Fired (game thread) after each event is dispatched; the service forwards these to the live event feed. */
+	/** Tick calls this delegate only for events that it dispatches on the game thread. */
 	FOnInputReplayEvent OnEventDispatched;
 
+#if WITH_DEV_AUTOMATION_TESTS
+	/** Use a private device for synchronous tests. Do not register it with the application. */
+	void AttachTestDevice(const TSharedRef<FGenericApplicationMessageHandler>& Handler);
+	void PollTestDevice(EInputEventChannel Channel, double ScriptTime);
+#endif
+
 private:
+	bool CanLoadOrStart(FString& OutError) const;
+	void PreparePollWindow();
+
 	/** Shared parse/sort/store for LoadFile and LoadFromContent. */
 	bool LoadFromLines(const TArray<FString>& Lines, const FString& SourceLabel, const FPlaybackOptions& InOptions, FString& OutError);
 
@@ -143,6 +139,9 @@ private:
 
 	/** Whether Event is fed through PollDevice rather than dispatched from Tick, under the current options. */
 	bool IsDevicePollEvent(const FInputReplayEvent& Event) const;
+
+	/** True if a keyboard or mouse event needs a live cursor change. */
+	bool RequiresGameThreadForKeyboardMouse(const FInputReplayEvent& Event) const;
 
 	/** Hands the device-polled events to PollDevice, creating and registering it with the application on first use. */
 	bool StartDevicePlayback(FString& OutError);
@@ -175,9 +174,16 @@ private:
 	TSet<TTuple<FName, int32, int32>> HeldControllerButtons;
 	TMap<int32, TTuple<FVector2D, int32, int32>> HeldTouches;
 
-	/** Virtual input device for bInjectAtDevicePoll. Once registered, the application keeps it for the rest of the process. */
+	/** Virtual input device for device-poll replay. The application keeps it for the process lifetime. */
 	TSharedPtr<FInputReplayPollDevice> PollDevice;
 
 	/** Application PollDevice is registered with, so a replaced application gets a fresh device. */
 	TWeakPtr<GenericApplication> PollDeviceApplication;
+
+	/** True when one keyboard or mouse event requires game-thread access for the full sequence. */
+	bool bUseGameThreadForKeyboardMouse = false;
+
+	/** Keep native windows alive until the last callback returns. Release them on the game thread. */
+	TArray<TSharedPtr<FGenericWindow>> PollWindows;
+	bool bNeedsPollWindow = false;
 };
