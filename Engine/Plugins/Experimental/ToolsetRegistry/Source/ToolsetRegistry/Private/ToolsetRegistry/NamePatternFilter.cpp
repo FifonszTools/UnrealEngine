@@ -5,14 +5,9 @@
 
 namespace UE::ToolsetRegistry::Internal
 {
-	bool IsRegexNamePattern(const FString& Pattern)
-	{
-		return Pattern.Len() > 2 && Pattern.StartsWith(TEXT("/")) && Pattern.EndsWith(TEXT("/"));
-	}
-
 	FRegexPattern MakeNamePattern(const FString& Pattern)
 	{
-		if (IsRegexNamePattern(Pattern))
+		if (Pattern.Len() > 2 && Pattern.StartsWith(TEXT("/")) && Pattern.EndsWith(TEXT("/")))
 		{
 			return FRegexPattern(Pattern.Mid(1, Pattern.Len() - 2));
 		}

@@ -138,7 +138,6 @@ public:
 	UE_API virtual FString GetToolsetName()    const override;
 	UE_API virtual FString GetToolsetVersion() const override;
 	UE_API virtual FString GetToolsetDescription() const override;
-	virtual bool AllowsCaseDistinctToolNames() const override { return true; }
 
 	/** The _meta object of the server's most recent initialize result, or null when the server sent none. */
 	UE_API TSharedPtr<const FJsonObject> GetServerMetadata() const;
@@ -270,12 +269,15 @@ private:
 	// error.message of a JSON-RPC error response, empty when it has none; unset when Response is not an error.
 	static TOptional<FString> GetJsonRpcErrorMessage(const FJsonObject& Response);
 
-	/** Builds a registry schema with qualified names and removes fields that the backend rejects. OutHasReconnectCollision reports whether the server advertises the exact name "reconnect", so the caller can disable the local handler. */
+	// Build the ToolsetRegistry schema envelope; qualifies tool names and strips backend-rejected
+	// fields. When OutHasReconnectCollision is non-null, it's set to whether a real tool's
+	// unqualified name collides (case-insensitively) with the synthetic "reconnect" tool - the
+	// caller needs this to also suppress ExecuteToolInternal's local interception of that name, or
+	// the real tool would be advertised but never actually reachable.
 	static UE::ToolsetRegistry::FToolsetJsonSchema BuildSchemaFromMCPTools(
 		const FString& Name, const FString& Description, const FString& Instructions,
 		const TArray<TSharedPtr<FJsonValue>>& Tools,
-		bool* OutHasReconnectCollision = nullptr,
-		TSet<FString, UE::ToolsetRegistry::FCaseInsensitiveToolNameKeyFuncs>* WarnedCaseCollisions = nullptr);
+		bool* OutHasReconnectCollision = nullptr);
 
 	static bool IsValidTool(const TSharedPtr<FJsonValue>& Tool);
 
@@ -445,7 +447,6 @@ private:
 
 	// ---- Cached schema ----
 	UE::ToolsetRegistry::FToolsetJsonSchema CachedSchema;
-	TSet<FString, UE::ToolsetRegistry::FCaseInsensitiveToolNameKeyFuncs> WarnedCaseCollisions;
 	// Tool count as of the last ApplyToolsListResult call; 0 before the first one. Lets that
 	// function detect a mid-session drop from a previously non-empty list to zero.
 	int32 LastKnownToolCount = 0;

@@ -59,7 +59,6 @@ public class ModelContextProtocolEditorTests : ModuleRules
 					"SlateCore",
 					"TypedElementFramework",
 					"TypedElementRuntime",
-					"ToolsetCore",
 					"ToolsetRegistry",
 					"ToolsetRegistryEditor"
 				});

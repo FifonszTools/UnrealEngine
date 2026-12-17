@@ -12,13 +12,11 @@
 #include "Misc/AutomationTest.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
-#include "UObject/StrongObjectPtr.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
 #include "ModelContextProtocolToolSearch.h"
 #include "ModelContextProtocolSettings.h"
-#include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetRegistry.h"
 #include "ToolsetRegistry/ToolsetRegistrySubsystem.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
@@ -104,7 +102,6 @@ BEGIN_DEFINE_SPEC(FModelContextProtocolToolsetRegistryTests, "AIAssistant.ModelC
 	TUniquePtr<UE::ModelContextProtocol::Tests::FModelContextProtocolServerGuard> ServerGuard;
 	bool bSavedEnableToolSearch = false;
 	TSharedPtr<FAttributedOnlyToolset> AttributedOnlyToolset;
-	TStrongObjectPtr<UMockModelContextProtocolPermissionProvider> DispatchPermissionProvider;
 
 	void SendJsonRpcRequest(const TSharedRef<FJsonObject>& JsonRpcBody, const TFunction<void(FHttpResponsePtr, bool)>& OnComplete, const FString& InSessionId = FString())
 	{
@@ -146,14 +143,9 @@ BEGIN_DEFINE_SPEC(FModelContextProtocolToolsetRegistryTests, "AIAssistant.ModelC
 		TSharedRef<FJsonObject> InitRequest = MakeJsonRpcRequest(TEXT("initialize"), MakeShared<FJsonValueNumber>(1), InitParams);
 		SendJsonRpcRequest(InitRequest, [this, Done](FHttpResponsePtr Response, bool bConnected)
 		{
-			if (TestTrue(TEXT("Initialization request connects"), bConnected) && TestTrue(TEXT("Initialization response exists"), Response.IsValid()))
+			if (Response.IsValid())
 			{
 				SessionId = Response->GetHeader(TEXT("Mcp-Session-Id"));
-				if (!TestFalse(TEXT("Initialization returns a session ID"), SessionId.IsEmpty()))
-				{
-					Done.Execute();
-					return;
-				}
 
 				TSharedRef<FJsonObject> InitializedNotification = UE::ModelContextProtocol::Tests::MakeJsonRpcNotification(TEXT("notifications/initialized"));
 				SendJsonRpcRequest(InitializedNotification, [Done](FHttpResponsePtr, bool)
@@ -254,287 +246,6 @@ void FModelContextProtocolToolsetRegistryTests::Define()
 	{
 		ServerGuard.Reset();
 	});
-
-	Describe(TEXT("CanonicalNativeOwnership"), [this]()
-	{
-		for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
-		{
-			It(FString::Printf(TEXT("describes a distinct direct MCP name beside a schema-backed UFunction for protocol %s"), UE::ModelContextProtocol::ToString(Version)), [this, Version]()
-			{
-				ConfigureMode(true);
-				ON_SCOPE_EXIT { RestoreMode(); };
-				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
-				const TSharedRef<FMockModelContextProtocolTool> Direct = MakeShared<FMockModelContextProtocolTool>();
-				Direct->Name = MockToolsetName + TEXT(".greet");
-				if (!TestTrue(TEXT("The case-distinct direct tool registers"), Module.AddTool(Direct))) { return; }
-				ON_SCOPE_EXIT { Module.RemoveTool(Direct); };
-				TestTrue(TEXT("The direct tool remains listed"), Module.GetTools().Contains(Direct));
-				TestTrue(TEXT("Exact lookup selects the direct tool"), Module.FindTool(Direct->Name) == Direct);
-				const TSharedPtr<IModelContextProtocolTool> DescribeTools = Module.FindTool(UE::ModelContextProtocol::DescribeToolsName);
-				if (!TestTrue(TEXT("describe_tools exists"), DescribeTools.IsValid())) { return; }
-				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
-				Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(Direct->Name)});
-				bool bCompleted = false;
-				DescribeTools->RunAsync(FModelContextProtocolToolRequestId(MakeShared<FJsonValueString>(TEXT("canonical-native-ownership"))), Arguments, Version, [this, Direct, &bCompleted](const FModelContextProtocolToolResult& Result)
-				{
-					bCompleted = true;
-					const TArray<TSharedPtr<FJsonValue>>* Content = nullptr;
-					if (!Result.JsonObject.IsValid() || !Result.JsonObject->TryGetArrayField(TEXT("content"), Content) || Content == nullptr || Content->Num() != 1)
-					{
-						AddError(TEXT("Description contains one text block"));
-						return;
-					}
-					TSharedPtr<FJsonObject> Answer;
-					const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create((*Content)[0]->AsObject()->GetStringField(TEXT("text")));
-					if (!TestTrue(TEXT("Description parses"), FJsonSerializer::Deserialize(Reader, Answer) && Answer.IsValid())) { return; }
-					const TSharedPtr<FJsonObject> Tools = Answer->GetObjectField(TEXT("tools"));
-					if (!TestEqual(TEXT("Only the requested descriptor is returned"), Tools->Values.Num(), 1)) { return; }
-					for (const auto& Field : Tools->Values)
-					{
-						TestEqualSensitive(TEXT("The response key keeps the requested spelling"), FString(*Field.Key), Direct->Name);
-						TestEqualSensitive(TEXT("The descriptor belongs to the direct tool"), Field.Value->AsObject()->GetStringField(TEXT("name")), Direct->Name);
-					}
-					TestFalse(TEXT("Canonical UFunction ownership does not hide a distinct direct tool"), Answer->GetObjectField(TEXT("errors"))->HasField(Direct->Name));
-				});
-				TestTrue(TEXT("Description completes synchronously"), bCompleted);
-			});
-		}
-	});
-
-	Describe(TEXT("PermissionHiddenOwnership"), [this]()
-	{
-		for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
-		{
-			It(FString::Printf(TEXT("keeps a permission-hidden UFunction name registered for protocol %s"), UE::ModelContextProtocol::ToString(Version)), [this, Version]()
-			{
-				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
-				if (!TestNotNull(TEXT("Toolset registry exists"), Registry)) { return; }
-				TStrongObjectPtr<UMockModelContextProtocolPermissionProvider> PermissionProvider(NewObject<UMockModelContextProtocolPermissionProvider>());
-				Registry->RegisterToolsetPermissionProvider(PermissionProvider.Get());
-				ON_SCOPE_EXIT { UMockToolsetDefinition::ToolsToHide.Reset(); Registry->UnregisterToolsetPermissionProvider(PermissionProvider.Get()); };
-				UMockToolsetDefinition::ToolsToHide.Reset();
-				ConfigureMode(true);
-				ON_SCOPE_EXIT { RestoreMode(); };
-				const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = Registry->Find(MockToolsetName);
-				if (!TestTrue(TEXT("UFunction toolset exists"), Toolset.IsValid())) { return; }
-				ON_SCOPE_EXIT { Toolset->SetEnabled(true); UMockToolsetDefinition::ToolsToHide.Reset(); };
-				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
-				const TSharedRef<FMockModelContextProtocolTool> Collision = MakeShared<FMockModelContextProtocolTool>();
-				Collision->Name = GreetToolName;
-				Collision->InputSchema->SetStringField(TEXT("type"), TEXT("string"));
-				if (!TestTrue(TEXT("Direct MCP collision registers in search mode"), Module.AddTool(Collision))) { return; }
-				ON_SCOPE_EXIT { Module.RemoveTool(Collision); };
-				const TSharedPtr<IModelContextProtocolTool> DescribeTools = Module.FindTool(UE::ModelContextProtocol::DescribeToolsName);
-				if (!TestTrue(TEXT("describe_tools exists"), DescribeTools.IsValid())) { return; }
-				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
-				Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(GreetToolName), MakeShared<FJsonValueString>(AddToolName)});
-				const auto CheckDescriptors = [this, &DescribeTools, &Arguments, Version](bool bGreetVisible, bool bAddVisible, bool bDirectCollision)
-				{
-					bool bCompleted = false;
-					DescribeTools->RunAsync(FModelContextProtocolToolRequestId(MakeShared<FJsonValueString>(TEXT("permission-hidden-ownership"))), Arguments, Version, [this, bGreetVisible, bAddVisible, bDirectCollision, &bCompleted](const FModelContextProtocolToolResult& Result)
-					{
-						bCompleted = true;
-						const TArray<TSharedPtr<FJsonValue>>* Content = nullptr;
-						if (!Result.JsonObject.IsValid() || !Result.JsonObject->TryGetArrayField(TEXT("content"), Content) || Content == nullptr || Content->Num() != 1)
-						{
-							AddError(TEXT("Description contains one text block"));
-							return;
-						}
-						TSharedPtr<FJsonObject> Answer;
-						const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create((*Content)[0]->AsObject()->GetStringField(TEXT("text")));
-						if (!TestTrue(TEXT("Description parses"), FJsonSerializer::Deserialize(Reader, Answer) && Answer.IsValid())) { return; }
-						const TSharedPtr<FJsonObject> Tools = Answer->GetObjectField(TEXT("tools"));
-						TestEqual(TEXT("Sibling visibility matches the registered provider"), Tools->HasField(AddToolName), bAddVisible);
-						if (!bGreetVisible)
-						{
-							TestFalse(TEXT("Hidden or disabled registry name does not fall back to the direct MCP descriptor"), Tools->HasField(GreetToolName));
-							const TSharedPtr<FJsonObject>* Errors = nullptr;
-							TestTrue(TEXT("Hidden or disabled registry name returns an individual error"), Answer->TryGetObjectField(TEXT("errors"), Errors) && (*Errors)->HasField(GreetToolName));
-						}
-						else if (TestTrue(TEXT("Visible tool has a descriptor"), Tools->HasField(GreetToolName)))
-						{
-							TestEqualSensitive(TEXT("Registration controls descriptor ownership"), Tools->GetObjectField(GreetToolName)->GetObjectField(TEXT("inputSchema"))->GetStringField(TEXT("type")), bDirectCollision ? TEXT("string") : TEXT("object"));
-						}
-					});
-					TestTrue(TEXT("Description completes synchronously"), bCompleted);
-				};
-				for (const bool bHidden : {false, true, false})
-				{
-					UMockToolsetDefinition::ToolsToHide = bHidden ? TArray<FName>{TEXT("Greet")} : TArray<FName>{};
-					const TArray<FString> VisibleNames = Toolset->GetJsonSchema().ListToolNames();
-					TestEqual(TEXT("Permissions control the registry schema"), VisibleNames.Contains(GreetToolName), !bHidden);
-					TestTrue(TEXT("Partial hiding keeps the sibling visible"), VisibleNames.Contains(AddToolName));
-					CheckDescriptors(!bHidden, true, false);
-				}
-				for (const bool bExplicitlyDisabled : {false, true})
-				{
-					UMockToolsetDefinition::ToolsToHide = bExplicitlyDisabled ? TArray<FName>{} : TArray<FName>{TEXT("Greet"), TEXT("Add")};
-					Toolset->SetNameFilters({}, {});
-					if (bExplicitlyDisabled) { Toolset->SetEnabled(false); }
-					TestFalse(TEXT("Hidden or disabled providers are unavailable for normal lookup"), Registry->Find(MockToolsetName).IsValid());
-					CheckDescriptors(false, false, false);
-					UMockToolsetDefinition::ToolsToHide.Reset();
-					Toolset->SetEnabled(true);
-					TestTrue(TEXT("Restoration enables normal lookup"), Registry->Find(MockToolsetName) == Toolset);
-					CheckDescriptors(true, true, false);
-				}
-				TestTrue(TEXT("The provider unregisters"), Registry->UnregisterToolset(Toolset));
-				CheckDescriptors(true, false, true);
-				TestTrue(TEXT("The provider registers again"), Registry->RegisterToolset(Toolset));
-				CheckDescriptors(true, true, false);
-				TestFalse(TEXT("Discovery does not invoke the direct MCP tool"), Collision->bRunCalled);
-			});
-		}
-	});
-
-	for (const bool bToolSearch : {false, true})
-	{
-		Describe(bToolSearch ? TEXT("PermissionHiddenDispatch search") : TEXT("PermissionHiddenDispatch eager"), [this, bToolSearch]()
-		{
-			BeforeEach([this, bToolSearch]()
-			{
-				UMockToolsetDefinition::ToolsToHide.Reset();
-				DispatchPermissionProvider.Reset(NewObject<UMockModelContextProtocolPermissionProvider>());
-				UE::ToolsetRegistry::FToolsetRegistry::Get()->RegisterToolsetPermissionProvider(DispatchPermissionProvider.Get());
-				ConfigureMode(bToolSearch);
-			});
-			AfterEach([this]()
-			{
-				UMockToolsetDefinition::ToolsToHide.Reset();
-				UE::ToolsetRegistry::FToolsetRegistry::Get()->UnregisterToolsetPermissionProvider(DispatchPermissionProvider.Get());
-				DispatchPermissionProvider.Reset();
-				RestoreMode();
-			});
-			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
-			{
-				LatentIt(FString::Printf(TEXT("enforces permission changes on registered calls for protocol %s"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version](const FDoneDelegate& Done)
-				{
-					const TSharedPtr<IModelContextProtocolTool> Tool = IModelContextProtocolModule::GetChecked().FindTool(bToolSearch ? CallToolToolName : GreetToolName);
-					if (!TestTrue(TEXT("The dispatch tool exists before hiding"), Tool.IsValid())) { Done.Execute(); return; }
-					const TSharedRef<FJsonObject> ToolArguments = MakeShared<FJsonObject>();
-					ToolArguments->SetStringField(TEXT("name"), TEXT("Permission test"));
-					TSharedRef<FJsonObject> Arguments = ToolArguments;
-					if (bToolSearch)
-					{
-						Arguments = MakeShared<FJsonObject>();
-						Arguments->SetStringField(TEXT("toolset_name"), MockToolsetName);
-						Arguments->SetStringField(TEXT("tool_name"), TEXT("Greet"));
-						Arguments->SetObjectField(TEXT("arguments"), ToolArguments);
-					}
-					UMockToolsetDefinition::ToolsToHide = {TEXT("Greet")};
-					const FModelContextProtocolToolRequestId HiddenRequest(MakeShared<FJsonValueString>(TEXT("hidden-dispatch")));
-					Tool->RunAsync(HiddenRequest, Arguments, Version, [this, Tool, Arguments, Version, Done](const FModelContextProtocolToolResult& HiddenResult)
-					{
-						bool bIsError = false;
-						TestTrue(TEXT("A hidden UFunction returns a tool error"), HiddenResult.JsonObject.IsValid() && HiddenResult.JsonObject->TryGetBoolField(TEXT("isError"), bIsError) && bIsError);
-						UMockToolsetDefinition::ToolsToHide.Reset();
-						const FModelContextProtocolToolRequestId RestoredRequest(MakeShared<FJsonValueString>(TEXT("restored-dispatch")));
-						Tool->RunAsync(RestoredRequest, Arguments, Version, [this, Tool, Done](const FModelContextProtocolToolResult& RestoredResult)
-						{
-							bool bIsError = false;
-							TestTrue(TEXT("Restored permissions return a tool result"), RestoredResult.JsonObject.IsValid());
-							if (RestoredResult.JsonObject.IsValid())
-							{
-								RestoredResult.JsonObject->TryGetBoolField(TEXT("isError"), bIsError);
-								TestFalse(TEXT("Restored permissions allow the same registered call"), bIsError);
-								TestTrue(TEXT("The actual UFunction returns its greeting"), JsonObjectToString(RestoredResult.JsonObject.ToSharedRef()).Contains(TEXT("Hello, Permission test!")));
-							}
-							Done.Execute();
-						});
-					});
-				});
-			}
-		});
-
-		Describe(bToolSearch ? TEXT("CaseSensitiveUFunctions search") : TEXT("CaseSensitiveUFunctions eager"), [this, bToolSearch]()
-		{
-			BeforeEach([this, bToolSearch]()
-			{
-				SessionId.Reset();
-				ConfigureMode(bToolSearch);
-				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
-				if (!Registry) { AddError(TEXT("Toolset registry exists")); return; }
-				const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = Registry->Find(MockToolsetName);
-				if (!TestTrue(TEXT("Native UFunction provider is registered"), Toolset.IsValid())) { return; }
-				TestTrue(TEXT("Provider advertises the exact UFunction name"), Toolset->GetJsonSchema().ListToolNames().ContainsByPredicate([](const FString& Name) { return Name.Equals(GreetToolName, ESearchCase::CaseSensitive); }));
-				if (!bToolSearch) { TestTrue(TEXT("Eager mode registers the exact UFunction name"), IModelContextProtocolModule::GetChecked().FindTool(GreetToolName).IsValid()); }
-			});
-			AfterEach([this]() { RestoreMode(); });
-			for (const FString& Spelling : {FString(TEXT("Greet")), FString(TEXT("greet")), FString(TEXT("GREET"))})
-			{
-				const bool bExact = Spelling.Equals(TEXT("Greet"), ESearchCase::CaseSensitive);
-				const TCHAR* NameForm = bExact ? TEXT("exact") : Spelling.Equals(TEXT("greet"), ESearchCase::CaseSensitive) ? TEXT("lowercase") : TEXT("uppercase");
-				LatentIt(FString::Printf(TEXT("accepts only exact UFunction names with %s spelling"), NameForm), [this, bToolSearch, Spelling, bExact](const FDoneDelegate& Done)
-				{
-					InitializeSession(FDoneDelegate::CreateLambda([this, bToolSearch, Spelling, bExact, Done]()
-					{
-						if (SessionId.IsEmpty()) { Done.Execute(); return; }
-						const TSharedRef<FJsonObject> ToolArguments = MakeShared<FJsonObject>();
-						ToolArguments->SetStringField(TEXT("name"), TEXT("Case test"));
-						TSharedRef<FJsonObject> Arguments = ToolArguments;
-						if (bToolSearch)
-						{
-							Arguments = MakeShared<FJsonObject>();
-							Arguments->SetStringField(TEXT("toolset_name"), MockToolsetName);
-							Arguments->SetStringField(TEXT("tool_name"), Spelling);
-							Arguments->SetObjectField(TEXT("arguments"), ToolArguments);
-						}
-						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
-						Parameters->SetStringField(TEXT("name"), bToolSearch ? CallToolToolName : MockToolsetName + TEXT(".") + Spelling);
-						Parameters->SetObjectField(TEXT("arguments"), Arguments);
-						SendJsonRpcRequest(MakeJsonRpcRequest(TEXT("tools/call"), MakeShared<FJsonValueNumber>(51), Parameters), [this, bToolSearch, Spelling, bExact, Done](FHttpResponsePtr Response, bool bConnected)
-						{
-							if (TestTrue(TEXT("MCP request connects"), bConnected) && TestTrue(TEXT("MCP response exists"), Response.IsValid()))
-							{
-								const TSharedPtr<FJsonObject> Reply = ParseJsonRpcResponse(Response);
-								if (TestTrue(TEXT("MCP response parses"), Reply.IsValid()))
-								{
-									const TSharedPtr<FJsonObject>* Result = nullptr;
-									const bool bHasResult = Reply->TryGetObjectField(TEXT("result"), Result);
-									bool bIsError = false;
-									if (bHasResult && Result && Result->IsValid()) { (*Result)->TryGetBoolField(TEXT("isError"), bIsError); }
-									TestEqual(TEXT("Only the exact advertised name succeeds"), bHasResult && !bIsError && !Reply->HasField(TEXT("error")), bExact);
-									if (!bExact && bToolSearch)
-									{
-										TestTrue(TEXT("Search returns a tool error"), bIsError);
-										TestFalse(TEXT("Search does not return a protocol error"), Reply->HasField(TEXT("error")));
-										const TArray<TSharedPtr<FJsonValue>>* Content = nullptr;
-										if (!bHasResult || Result == nullptr || !Result->IsValid() || !(*Result)->TryGetArrayField(TEXT("content"), Content) || Content == nullptr)
-										{
-											AddError(TEXT("Search error has content"));
-										}
-										else if (TestEqual(TEXT("Search error has one text block"), Content->Num(), 1))
-										{
-											const TSharedPtr<FJsonObject>* ContentObject = nullptr;
-											if (!(*Content)[0].IsValid() || !(*Content)[0]->TryGetObject(ContentObject) || ContentObject == nullptr || !ContentObject->IsValid())
-											{
-												AddError(TEXT("Search error content is an object"));
-											}
-											else
-											{
-												TestEqualSensitive(TEXT("Search rejects the exact unknown spelling"), (*ContentObject)->GetStringField(TEXT("text")), FString::Printf(TEXT("Tool '%s' not found"), *Spelling));
-											}
-										}
-									}
-									else if (!bExact)
-									{
-										const TSharedPtr<FJsonObject>* Error = nullptr;
-										TestFalse(TEXT("Eager lookup does not return a tool result"), bHasResult);
-										if (TestTrue(TEXT("Eager lookup returns a protocol error"), Reply->TryGetObjectField(TEXT("error"), Error)))
-										{
-											TestEqual(TEXT("Unknown tool returns invalid params"), (*Error)->GetIntegerField(TEXT("code")), -32602);
-											TestEqualSensitive(TEXT("Eager lookup rejects the exact unknown spelling"), (*Error)->GetStringField(TEXT("message")), FString::Printf(TEXT("Unknown tool: %s.%s"), *MockToolsetName, *Spelling));
-										}
-									}
-								}
-							}
-							CleanupSession(Done);
-						}, SessionId);
-					}));
-				});
-			}
-		});
-	}
 
 	// ---- Tool search disabled: every toolset tool is registered as a native MCP tool at startup. ----
 	Describe("With tool search disabled", [this]()
@@ -1350,6 +1061,9 @@ void FModelContextProtocolToolsetRegistryTests::Define()
 					return;
 				}
 
+				// FToolsetRegistry::ExecuteTool logs at Error level for unknown toolset; mark that line as expected so it does not fail the test.
+				AddExpectedError(TEXT("Toolset 'NonexistentToolset' not found"), EAutomationExpectedErrorFlags::Contains);
+
 				TSharedRef<FJsonObject> CallParams = MakeExecuteToolCallParams(TEXT("NonexistentToolset"), GreetBareName, /*ToolArguments=*/nullptr);
 
 				TSharedRef<FJsonObject> CallRequest = MakeJsonRpcRequest(TEXT("tools/call"), MakeShared<FJsonValueNumber>(22), CallParams);
@@ -1366,25 +1080,6 @@ void FModelContextProtocolToolsetRegistryTests::Define()
 								bool bIsError = false;
 								(*ResultObject)->TryGetBoolField(TEXT("isError"), bIsError);
 								TestTrue("Should return error for unknown toolset", bIsError);
-								const TArray<TSharedPtr<FJsonValue>>* Content = nullptr;
-								if (!(*ResultObject)->TryGetArrayField(TEXT("content"), Content) || Content == nullptr)
-								{
-									AddError(TEXT("Error has content"));
-								}
-								else if (TestEqual(TEXT("Error has one text block"), Content->Num(), 1))
-								{
-									const TSharedPtr<FJsonObject>* ContentObject = nullptr;
-									if (!(*Content)[0].IsValid() || !(*Content)[0]->TryGetObject(ContentObject) || ContentObject == nullptr || !ContentObject->IsValid())
-									{
-										AddError(TEXT("Error content is an object"));
-									}
-									else
-									{
-										const FString Error = (*ContentObject)->GetStringField(TEXT("text"));
-										TestTrue(TEXT("Error identifies the requested toolset"), Error.StartsWith(TEXT("Toolset 'NonexistentToolset' not found. Available toolsets: "), ESearchCase::CaseSensitive));
-										TestTrue(TEXT("Error lists the mock toolset"), Error.Contains(MockToolsetName, ESearchCase::CaseSensitive));
-									}
-								}
 							}
 						}
 					}

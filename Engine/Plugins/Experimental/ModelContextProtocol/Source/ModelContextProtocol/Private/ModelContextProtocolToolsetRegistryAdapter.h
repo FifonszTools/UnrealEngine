@@ -6,7 +6,6 @@
 #include "IModelContextProtocolTool.h"
 #include "ModelContextProtocolSession.h"
 #include "ModelContextProtocolToolResults.h"
-#include "ModelContextProtocolToolSearch.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Templates/UniquePtr.h"
@@ -100,24 +99,18 @@ private:
 
 	/** Returns the full JSON schema for a named toolset, or an error. Callers must copy the shared registry schema before mutation. */
 	TValueOrError<TSharedPtr<FJsonObject>, FString> GetToolsetSchema(const FString& ToolsetName) const;
-	FDescribeResults GetToolsetSchemas(const TArray<FString>& ToolsetNames, bool bIncludeSchemas) const;
-	FDescribeResults GetToolDescriptors(const TArray<FString>& ToolNames) const;
+	TMap<FString, TValueOrError<TSharedPtr<FJsonObject>, FString>> GetToolsetSchemas(const TArray<FString>& ToolsetNames, bool bIncludeSchemas) const;
+	TMap<FString, TValueOrError<TSharedPtr<FJsonObject>, FString>> GetToolDescriptors(const TArray<FString>& ToolNames) const;
 
 	/** Tool-search mode needs direct registry dispatch because its toolset tools have no native MCP registration. */
-	TSharedPtr<IModelContextProtocolTool> ResolveToolsetTool(const FString& ToolsetName, const FString& ToolName, FString& OutError);
+	TSharedPtr<IModelContextProtocolTool> ResolveToolsetTool(const FString& ToolsetName, const FString& ToolName) const;
 
 	/** Adapters keyed by the name of the toolset that supplied them. */
-	UE::ModelContextProtocol::Private::TToolNameMap<TArray<TSharedRef<FToolsetRegistryToolAdapter>>> RegisteredAdapters;
+	TMap<FString, TArray<TSharedRef<FToolsetRegistryToolAdapter>>> RegisteredAdapters;
 	TArray<TSharedRef<IModelContextProtocolTool>> MetaTools;
 
-	struct FCachedToolsetSchema
-	{
-		TSharedPtr<FJsonObject> Source;
-		UE::ModelContextProtocol::Private::TToolNameMap<TSharedPtr<FJsonObject>> OutputSchemas;
-	};
-
-	/** Tool-search adapters need cached output schemas because their tools have no native MCP registration. */
-	UE::ModelContextProtocol::Private::TToolNameMap<FCachedToolsetSchema> CachedToolsetSchemas;
+	/** Tool-search adapters need cached output schemas because their tools have no native MCP registration. Keyed by the supplying toolset; each entry pairs a qualified tool name with its output schema. */
+	TMap<FString, TArray<TPair<FString, TSharedPtr<FJsonObject>>>> CachedOutputSchemas;
 
 	FDelegateHandle OnRefreshToolsHandle;
 	FDelegateHandle OnGatherInstructionsHandle;

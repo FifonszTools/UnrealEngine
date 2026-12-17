@@ -51,8 +51,6 @@ namespace UE::ToolsetRegistry
 		UE_API virtual FString GetToolsetVersion() const override;
 
 		UE_API virtual bool IsValid() const override;
-		UE_API virtual TArray<FString> ListToolNames() const override;
-		UE_API virtual bool HasRegisteredToolName(const FString& FullToolName) const override;
 		//~End FToolset API
 
 		// Returns the description of the toolset from the baked entry.
@@ -83,9 +81,6 @@ namespace UE::ToolsetRegistry
 	private:
 		// Baked metadata for this toolset. Drives description, schema, and per-tool atoms.
 		FToolsetManifestEntry Entry;
-
-		mutable TArray<FName> CachedHiddenTools;
-		mutable FToolsetJsonSchema PermissionFilteredSchema;
 
 		// Resolved from Entry.ToolsetClass at construction. Pin'd via TWeakObjectPtr so we
 		// notice when live-coding reloads the class out from under us.

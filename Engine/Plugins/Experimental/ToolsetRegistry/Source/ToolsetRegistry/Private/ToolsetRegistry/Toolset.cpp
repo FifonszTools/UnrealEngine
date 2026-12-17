@@ -7,52 +7,12 @@
 #include "Dom/JsonValue.h"
 #include "Internationalization/Regex.h"
 #include "Misc/Optional.h"
-#include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 
 #include "ToolsetRegistry/NamePatternFilter.h"
 
 namespace UE::ToolsetRegistry
 {
-	static FToolsetJsonSchema FilterSchemaTools(const FToolsetJsonSchema& Schema, const FString& ToolsetName, TFunctionRef<bool(const FString&)> IsAllowed)
-	{
-		const TSharedPtr<FJsonObject>& Object = Schema.GetJsonObject();
-		const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
-		if (!Object.IsValid() || !Object->TryGetArrayField(TEXT("tools"), Tools))
-		{
-			return Schema;
-		}
-
-		TArray<TSharedPtr<FJsonValue>> FilteredTools;
-		for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
-		{
-			TOptional<FString> ToolName = FToolsetJsonSchema::TryGetToolName(ToolValue);
-			if (ToolName.IsSet() && !ToolName.GetValue().IsEmpty() && !ToolName.GetValue().Contains(TEXT(".")))
-			{
-				ToolName = ToolsetName + TEXT(".") + ToolName.GetValue();
-			}
-			if (!ToolName.IsSet() || IsAllowed(ToolName.GetValue()))
-			{
-				FilteredTools.Add(ToolValue);
-			}
-		}
-
-		if (FilteredTools.Num() == Tools->Num())
-		{
-			return Schema;
-		}
-
-		if (FilteredTools.IsEmpty())
-		{
-			return FToolsetJsonSchema();
-		}
-
-		// Copy rather than mutate: the schema an implementer hands back may be one it keeps.
-		TSharedRef<FJsonObject> FilteredObject = MakeShared<FJsonObject>(*Object);
-		FilteredObject->SetArrayField(TEXT("tools"), FilteredTools);
-		return FToolsetJsonSchema(FilteredObject);
-	}
-
 	FToolset::FToolset() = default;
 
 	FToolset::~FToolset() = default;
@@ -65,10 +25,8 @@ namespace UE::ToolsetRegistry
 			return MakeFulfilledPromise<TValueOrError<FString, FString>>(
 				MakeError(FString::Printf(TEXT("Toolset '%s' not found"), *GetToolsetName()))).GetFuture();
 		}
-		// IsEnabled refreshes the advertised names and filters together for case-distinct toolsets.
 		const FString FullToolName = GetToolsetName() + TEXT(".") + ToolName;
-		const bool bCaseDistinct = AllowsCaseDistinctToolNames();
-		if (DisabledTools.Contains(bCaseDistinct ? FullToolName : FullToolName.ToLower()) || (bCaseDistinct && !AdvertisedToolNames.Contains(FullToolName)))
+		if (!IsToolEnabled(FullToolName))
 		{
 			return MakeFulfilledPromise<TValueOrError<FString, FString>>(
 				MakeError(FString::Printf(TEXT("Tool '%s' not found in toolset '%s'"), *ToolName, *GetToolsetName()))).GetFuture();
@@ -78,16 +36,7 @@ namespace UE::ToolsetRegistry
 
 	bool FToolset::IsEnabled() const
 	{
-		if (!bEnabled)
-		{
-			return false;
-		}
-		if (!AllowsCaseDistinctToolNames())
-		{
-			return true;
-		}
-		RefreshNameFilters(GetJsonSchemaInternal());
-		return bEnabledByFilters;
+		return bEnabled;
 	}
 
 	void FToolset::SetEnabled(bool bInEnabled)
@@ -99,43 +48,53 @@ namespace UE::ToolsetRegistry
 		const TArray<FString>& BlockPatterns, const TArray<FString>& AllowPatterns)
 	{
 		// Compile patterns once for use at both toolset and tool level.
-		CompiledBlockPatterns = Internal::CompilePatterns(BlockPatterns);
-		CompiledAllowPatterns = Internal::CompilePatterns(AllowPatterns);
-		bFiltersApplied = false;
-		RefreshNameFilters(GetJsonSchemaInternal());
-		SetEnabled(AllowsCaseDistinctToolNames() || bEnabledByFilters);
+		TArray<FRegexPattern> CompiledBlock = Internal::CompilePatterns(BlockPatterns);
+		TArray<FRegexPattern> CompiledAllow = Internal::CompilePatterns(AllowPatterns);
+
+		// Apply to the toolset itself.
+		SetEnabled(Internal::IsNameAllowed(GetToolsetName(), CompiledBlock, CompiledAllow));
+
+		// Apply to individual tools.
+		DisabledTools.Empty();
+		
+		TArray<FString> ToolNames = ListToolNames();
+		if (ToolNames.IsEmpty())
+		{
+			// Disable the toolset whether the toolset has no tools or a permission provider withholds them all.
+			SetEnabled(false);
+			return;
+		}
+
+		if (BlockPatterns.IsEmpty() && AllowPatterns.IsEmpty())
+		{
+			return;
+		}
+
+		for (const FString& ToolName : ToolNames)
+		{
+			if (!Internal::IsNameAllowed(ToolName, CompiledBlock, CompiledAllow))
+			{
+				DisabledTools.Add(ToolName);
+			}
+		}
+		if (DisabledTools.Num() == ToolNames.Num())
+		{
+			SetEnabled(false);
+		}
 	}
 
 	bool FToolset::IsToolEnabled(const FString& FullToolName) const
 	{
-		return IsEnabled() && !DisabledTools.Contains(AllowsCaseDistinctToolNames() ? FullToolName : FullToolName.ToLower());
+		return IsEnabled() && !DisabledTools.Contains(FullToolName);
 	}
 
 	TArray<FString> FToolset::ListToolNames() const
 	{
-		TArray<FString> ToolNames = GetJsonSchemaInternal().ListToolNames();
-		const FString Prefix = GetToolsetName() + TEXT(".");
-		for (FString& ToolName : ToolNames)
-		{
-			if (!ToolName.IsEmpty() && !ToolName.Contains(TEXT(".")))
-			{
-				ToolName = Prefix + ToolName;
-			}
-		}
-		return ToolNames;
-	}
-
-	bool FToolset::HasRegisteredToolName(const FString& FullToolName) const
-	{
-		return ListToolNames().ContainsByPredicate([&FullToolName](const FString& Name) { return FCaseSensitiveToolNameKeyFuncs::Matches(Name, FullToolName); });
+		return GetJsonSchemaInternal().ListToolNames();
 	}
 
 	FString FToolset::ResolveRegisteredToolName(const FString& RequestedName)
 	{
-		if (AllowsCaseDistinctToolNames())
-		{
-			return RequestedName;
-		}
 		const FToolsetJsonSchema Schema = GetJsonSchemaInternal();
 		if (Schema.IsEmpty())
 		{
@@ -165,15 +124,11 @@ namespace UE::ToolsetRegistry
 
 	FToolsetJsonSchema FToolset::GetJsonSchema() const
 	{
-		if (!bEnabled)
+		if (!IsEnabled())
 		{
 			return FToolsetJsonSchema();
 		}
-		if (AllowsCaseDistinctToolNames())
-		{
-			RefreshNameFilters(GetJsonSchemaInternal());
-			return bEnabledByFilters ? CachedFilteredSchema : FToolsetJsonSchema();
-		}
+
 		const FToolsetJsonSchema Schema = GetJsonSchemaInternal();
 
 		if (DisabledTools.IsEmpty())
@@ -182,65 +137,36 @@ namespace UE::ToolsetRegistry
 		}
 
 		const TSharedPtr<FJsonObject>& Object = Schema.GetJsonObject();
-		if (bFiltersApplied && FilteredSchemaSource == Object)
+		const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+		if (!Object.IsValid() || !Object->TryGetArrayField(TEXT("tools"), Tools))
 		{
-			return CachedFilteredSchema;
-		}
-		bFiltersApplied = true;
-		FilteredSchemaSource = Object;
-		CachedFilteredSchema = FilterSchemaTools(Schema, GetToolsetName(), [this](const FString& Name) { return IsToolEnabled(Name); });
-		return CachedFilteredSchema;
-	}
-
-	void FToolset::RefreshNameFilters(const FToolsetJsonSchema& Schema) const
-	{
-		const bool bCaseDistinct = AllowsCaseDistinctToolNames();
-		const TSharedPtr<FJsonObject>& Object = Schema.GetJsonObject();
-		if (bCaseDistinct)
-		{
-			if (bFiltersApplied && FilteredSchemaSource == Object)
-			{
-				return;
-			}
-			bFiltersApplied = true;
-			FilteredSchemaSource = Object;
-			CachedFilteredSchema = Schema;
-		}
-		// Apply to the toolset itself.
-		bEnabledByFilters = Internal::IsNameAllowed(GetToolsetName(), CompiledBlockPatterns, CompiledAllowPatterns);
-		DisabledTools.Reset();
-		AdvertisedToolNames.Reset();
-
-		// Apply to individual tools.
-		TArray<FString> ToolNames = Schema.ListToolNames();
-		if (ToolNames.IsEmpty())
-		{
-			// Disable the toolset whether the toolset has no tools or a permission provider withholds them all.
-			bEnabledByFilters = false;
-			return;
-		}
-		for (FString& ToolName : ToolNames)
-		{
-			if (!ToolName.IsEmpty() && !ToolName.Contains(TEXT(".")))
-			{
-				ToolName = GetToolsetName() + TEXT(".") + ToolName;
-			}
-			if (bCaseDistinct)
-			{
-				AdvertisedToolNames.Add(ToolName);
-			}
-			if (!Internal::IsNameAllowed(ToolName, CompiledBlockPatterns, CompiledAllowPatterns))
-			{
-				DisabledTools.Add(bCaseDistinct ? ToolName : ToolName.ToLower());
-			}
-		}
-		bEnabledByFilters &= ToolNames.ContainsByPredicate([this, bCaseDistinct](const FString& ToolName) { return !DisabledTools.Contains(bCaseDistinct ? ToolName : ToolName.ToLower()); });
-		if (!bCaseDistinct || DisabledTools.IsEmpty())
-		{
-			return;
+			return Schema;
 		}
 
-		CachedFilteredSchema = FilterSchemaTools(Schema, GetToolsetName(), [this](const FString& Name) { return !DisabledTools.Contains(Name); });
+		TArray<TSharedPtr<FJsonValue>> FilteredTools;
+		for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
+		{
+			TOptional<FString> ToolName = FToolsetJsonSchema::TryGetToolName(ToolValue);
+			if (!ToolName.IsSet() || IsToolEnabled(ToolName.GetValue()))
+			{
+				FilteredTools.Add(ToolValue);
+			}
+		}
+
+		if (FilteredTools.Num() == Tools->Num())
+		{
+			return Schema;
+		}
+
+		if (FilteredTools.IsEmpty())
+		{
+			return FToolsetJsonSchema();
+		}
+
+		// Copy rather than mutate: the schema an implementer hands back may be one it keeps.
+		TSharedRef<FJsonObject> FilteredObject = MakeShared<FJsonObject>(*Object);
+		FilteredObject->SetArrayField(TEXT("tools"), FilteredTools);
+		return FToolsetJsonSchema(FilteredObject);
 	}
 
 }  // namespace UE::ToolsetRegistry

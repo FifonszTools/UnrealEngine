@@ -10,11 +10,9 @@
 #include "ModelContextProtocolToolResults.h"
 #include "ModelContextProtocolUtils.h"
 
-#include "Algo/Compare.h"
 #include "Async/Async.h"
 #include "Containers/Set.h"
 #include "Containers/SharedString.h"
-#include "Containers/StringView.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "JsonSchema/JsonSchemaGenerator.h"
@@ -49,20 +47,6 @@ namespace UE::ModelContextProtocol::Private
 	bool IsOfferedToClients(const UE::ToolsetRegistry::FToolset& Toolset)
 	{
 		return Toolset.AnswersUnattributedCalls();
-	}
-
-	static FString FormatUnknownToolset(UE::ToolsetRegistry::FToolsetRegistry& Registry, const FString& ToolsetName)
-	{
-		TArray<FString> Names;
-		Registry.ForEachToolset(
-			[&Names](const FString& Name, const UE::ToolsetRegistry::FToolset& Candidate)
-			{
-				if (IsOfferedToClients(Candidate))
-				{
-					Names.Add(Name);
-				}
-			});
-		return FString::Printf(TEXT("Toolset '%s' not found. Available toolsets: %s"), *ToolsetName, *FString::Join(Names, TEXT(", ")));
 	}
 
 	// MCP clients read readOnlyHint, not accessMode. A Write tool can remove or overwrite data,
@@ -577,9 +561,6 @@ void FToolsetRegistryToolAdapter::CancelAsync(const FModelContextProtocolToolReq
 
 int32 FToolsetRegistryToolAdapterManager::RegisterToolsFromSchema(const FString& ToolsetName, const UE::ToolsetRegistry::FToolsetJsonSchema& Schema, bool bRegisterAsAdapter)
 {
-	FCachedToolsetSchema& CachedSchema = CachedToolsetSchemas.FindOrAdd(ToolsetName);
-	CachedSchema.Source = Schema.GetJsonObject();
-	CachedSchema.OutputSchemas.Reset();
 	IModelContextProtocolModule* const Module = bRegisterAsAdapter ? IModelContextProtocolModule::Get() : nullptr;
 	if (bRegisterAsAdapter && !Module)
 	{
@@ -598,7 +579,7 @@ int32 FToolsetRegistryToolAdapterManager::RegisterToolsFromSchema(const FString&
 		return 0;
 	}
 
-	TArray<TSharedRef<FToolsetRegistryToolAdapter>> AdaptersToRegister;
+	int32 RegisteredCount = 0;
 	for (const TSharedPtr<FJsonValue>& ToolValue : *ToolsField)
 	{
 		const TSharedPtr<FJsonObject>& ToolJsonObject = ToolValue->AsObject();
@@ -624,18 +605,9 @@ int32 FToolsetRegistryToolAdapterManager::RegisterToolsFromSchema(const FString&
 		// Cache under the canonical qualified name regardless of whether the manifest's `name` is bare or already qualified.
 		const FString QualifiedName = ToolName.Contains(TEXT(".")) ? ToolName : (ToolsetName + TEXT(".") + ToolName);
 		const TValueOrError<UE::ToolsetRegistry::FToolDescriptor, FString> Descriptor = UE::ToolsetRegistry::FToolDescriptor::FromString(QualifiedName, false);
-		if (!Descriptor.HasError())
+		if (!Descriptor.HasError() && Descriptor.GetValue().ToolsetName.Equals(ToolsetName, ESearchCase::IgnoreCase))
 		{
-			const FString& OwnerName = Descriptor.GetValue().ToolsetName;
-			if (Algo::Compare(MakeStringView(OwnerName), MakeStringView(ToolsetName)))
-			{
-				CachedSchema.OutputSchemas.FindOrAdd(QualifiedName, OutputSchema);
-			}
-			else if (OwnerName.Equals(ToolsetName, ESearchCase::IgnoreCase))
-			{
-				UE_LOGF(LogModelContextProtocol, Verbose, "Ignoring tool '%ls' because its toolset prefix differs in case from '%ls'.", *UE::ModelContextProtocol::EscapeControlCharactersForLog(ToolName), *UE::ModelContextProtocol::EscapeControlCharactersForLog(ToolsetName));
-				continue;
-			}
+			CachedOutputSchemas.FindOrAdd(ToolsetName).Emplace(UE::ToolsetRegistry::FToolDescriptor::MakeQualifiedName(ToolsetName, Descriptor.GetValue().ToolName), OutputSchema);
 		}
 
 		if (!bRegisterAsAdapter)
@@ -660,31 +632,11 @@ int32 FToolsetRegistryToolAdapterManager::RegisterToolsFromSchema(const FString&
 			Annotations = UE::ModelContextProtocol::Private::AddReadOnlyHint(*AnnotationsField);
 		}
 
-		AdaptersToRegister.Add(MakeShared<FToolsetRegistryToolAdapter>(ToolName, ToolDescription, InputSchema, OutputSchema, Annotations));
-	}
-
-	int32 RegisteredCount = 0;
-	for (const TSharedRef<FToolsetRegistryToolAdapter>& Adapter : AdaptersToRegister)
-	{
-		// The tool list callback can retire this adapter before AddTool returns.
-		RegisteredAdapters.FindOrAdd(ToolsetName).Add(Adapter);
-		const bool bAdded = Module->AddTool(Adapter);
-		TArray<TSharedRef<FToolsetRegistryToolAdapter>>* CurrentAdapters = RegisteredAdapters.Find(ToolsetName);
-		if (!CurrentAdapters || CurrentAdapters->IsEmpty() || CurrentAdapters->Last() != Adapter)
+		TSharedRef<FToolsetRegistryToolAdapter> Adapter = MakeShared<FToolsetRegistryToolAdapter>(ToolName, ToolDescription, InputSchema, OutputSchema, Annotations);
+		if (Module->AddTool(Adapter))
 		{
-			break;
-		}
-		if (bAdded)
-		{
-			++RegisteredCount;
-		}
-		else
-		{
-			CurrentAdapters->Pop(EAllowShrinking::No);
-			if (CurrentAdapters->IsEmpty())
-			{
-				RegisteredAdapters.Remove(ToolsetName);
-			}
+			RegisteredAdapters.FindOrAdd(ToolsetName).Add(Adapter);
+			RegisteredCount++;
 		}
 	}
 
@@ -779,24 +731,15 @@ void FToolsetRegistryToolAdapterManager::RegisterTools()
 
 	const bool bToolSearch = UE::ModelContextProtocol::IsToolSearchEnabled();
 
-	// Eager tool list callbacks can replace a provider while we register its adapters.
-	TArray<FString> ToolsetNames;
-	ToolsetRegistry->ForEachToolset([&ToolsetNames](const FString& ToolsetName, const UE::ToolsetRegistry::FToolset&)
+	// Walk every toolset schema once: cache per-tool `outputSchema` under its qualified name; in eager mode also create + register an MCP adapter per tool.
+	ToolsetRegistry->ForEachToolset([this, bToolSearch](const FString& ToolsetName, const UE::ToolsetRegistry::FToolset& Toolset)
 	{
-		ToolsetNames.Add(ToolsetName);
+		if (!UE::ModelContextProtocol::Private::IsOfferedToClients(Toolset))
+		{
+			return;
+		}
+		RegisterToolsFromSchema(ToolsetName, Toolset.GetJsonSchema(), /*bRegisterAsAdapter=*/!bToolSearch);
 	});
-	for (const FString& ToolsetName : ToolsetNames)
-	{
-		if (CachedToolsetSchemas.Contains(ToolsetName))
-		{
-			continue;
-		}
-		const TSharedPtr<UE::ToolsetRegistry::FToolset> Current = ToolsetRegistry->Find(ToolsetName);
-		if (Current.IsValid() && Algo::Compare(MakeStringView(Current->GetToolsetName()), MakeStringView(ToolsetName)) && UE::ModelContextProtocol::Private::IsOfferedToClients(*Current))
-		{
-			RegisterToolsFromSchema(ToolsetName, Current->GetJsonSchema(), /*bRegisterAsAdapter=*/!bToolSearch);
-		}
-	}
 
 	if (bToolSearch)
 	{
@@ -824,9 +767,9 @@ void FToolsetRegistryToolAdapterManager::RegisterTools()
 			return GetToolDescriptors(ToolNames);
 		})));
 
-		RegisterMetaTool(MakeShared<FCallTool>(FResolveToolsetToolDelegate([this](const FString& ToolsetName, const FString& ToolName, FString& OutError)
+		RegisterMetaTool(MakeShared<FCallTool>(FResolveToolsetToolDelegate([this](const FString& ToolsetName, const FString& ToolName)
 		{
-			return ResolveToolsetTool(ToolsetName, ToolName, OutError);
+			return ResolveToolsetTool(ToolsetName, ToolName);
 		})));
 
 		int32 ToolsetCount = 0;
@@ -861,7 +804,7 @@ void FToolsetRegistryToolAdapterManager::HandleRegistryChange(TConstArrayView<FS
 		// one sees the broadcast, and re-reading it makes a late or repeated change harmless.
 		RemoveToolset(ToolsetName);
 		const TSharedPtr<UE::ToolsetRegistry::FToolset> Current = ToolsetRegistry ? ToolsetRegistry->Find(ToolsetName) : nullptr;
-		if (Current.IsValid() && Algo::Compare(MakeStringView(Current->GetToolsetName()), MakeStringView(ToolsetName)) && UE::ModelContextProtocol::Private::IsOfferedToClients(*Current))
+		if (Current.IsValid() && UE::ModelContextProtocol::Private::IsOfferedToClients(*Current))
 		{
 			RegisterToolsFromSchema(ToolsetName, Current->GetJsonSchema(), /*bRegisterAsAdapter=*/!bToolSearch);
 		}
@@ -870,7 +813,6 @@ void FToolsetRegistryToolAdapterManager::HandleRegistryChange(TConstArrayView<FS
 
 void FToolsetRegistryToolAdapterManager::RemoveToolset(const FString& ToolsetName)
 {
-	CachedToolsetSchemas.Remove(ToolsetName);
 	TArray<TSharedRef<FToolsetRegistryToolAdapter>> Adapters;
 	RegisteredAdapters.RemoveAndCopyValue(ToolsetName, Adapters);
 	if (IModelContextProtocolModule* Module = IModelContextProtocolModule::Get())
@@ -880,6 +822,7 @@ void FToolsetRegistryToolAdapterManager::RemoveToolset(const FString& ToolsetNam
 			Module->RemoveTool(Adapter);
 		}
 	}
+	CachedOutputSchemas.Remove(ToolsetName);
 }
 
 void FToolsetRegistryToolAdapterManager::DeregisterTools(bool bBroadcast)
@@ -902,7 +845,7 @@ void FToolsetRegistryToolAdapterManager::DeregisterTools(bool bBroadcast)
 
 	RegisteredAdapters.Reset();
 	MetaTools.Reset();
-	CachedToolsetSchemas.Reset();
+	CachedOutputSchemas.Reset();
 
 	if (bBroadcast)
 	{
@@ -921,33 +864,45 @@ void FToolsetRegistryToolAdapterManager::NotifyClientsToolsListChanged()
 	}
 }
 
-TSharedPtr<IModelContextProtocolTool> FToolsetRegistryToolAdapterManager::ResolveToolsetTool(const FString& ToolsetName, const FString& ToolName, FString& OutError)
+TSharedPtr<IModelContextProtocolTool> FToolsetRegistryToolAdapterManager::ResolveToolsetTool(const FString& ToolsetName, const FString& ToolName) const
 {
-	const FString QualifiedName = UE::ToolsetRegistry::FToolDescriptor::MakeQualifiedName(ToolsetName, ToolName);
+	FString QualifiedName = UE::ToolsetRegistry::FToolDescriptor::MakeQualifiedName(ToolsetName, ToolName);
 	// Resolved as absent when it is not ours to offer, which is also how it reads in the
 	// catalog: a name reached by guessing rather than by listing gets the same answer.
-	UE::ToolsetRegistry::FToolsetRegistry* ToolsetRegistry = UE::ModelContextProtocol::Private::GetToolsetRegistry();
-	const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = ToolsetRegistry ? ToolsetRegistry->Find(ToolsetName) : nullptr;
-	if (!Toolset.IsValid() || !Algo::Compare(MakeStringView(Toolset->GetToolsetName()), MakeStringView(ToolsetName)) || !UE::ModelContextProtocol::Private::IsOfferedToClients(*Toolset))
+	if (UE::ToolsetRegistry::FToolsetRegistry* ToolsetRegistry = UE::ModelContextProtocol::Private::GetToolsetRegistry())
 	{
-		OutError = ToolsetRegistry ? UE::ModelContextProtocol::Private::FormatUnknownToolset(*ToolsetRegistry, ToolsetName) : TEXT("ToolsetRegistry not available.");
-		return nullptr;
+		const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = ToolsetRegistry->Find(ToolsetName);
+		if (Toolset.IsValid() && !UE::ModelContextProtocol::Private::IsOfferedToClients(*Toolset))
+		{
+			return nullptr;
+		}
+		if (Toolset.IsValid()) { QualifiedName = UE::ToolsetRegistry::FToolDescriptor::MakeQualifiedName(Toolset->GetToolsetName(), ToolName); }
 	}
 
-	// Providers can replace their catalog without requesting an MCP rebuild.
-	const UE::ToolsetRegistry::FToolsetJsonSchema Schema = Toolset->GetJsonSchema();
-	const FCachedToolsetSchema* CachedSchema = CachedToolsetSchemas.Find(ToolsetName);
-	if (!CachedSchema || CachedSchema->Source != Schema.GetJsonObject())
+	// Tool-search mode does not register toolset tools with the MCP module, so the dispatched tool's `outputSchema` is not reachable via `Module->FindTool`. Use the cache populated at `RegisterTools` time.
+	TSharedPtr<FJsonObject> DispatchedOutputSchema;
+	const TPair<FString, TSharedPtr<FJsonObject>>* CachedTool = nullptr;
+	int32 MatchCount = 0;
+	if (const TArray<TPair<FString, TSharedPtr<FJsonObject>>>* ToolsetOutputSchemas = CachedOutputSchemas.Find(ToolsetName))
 	{
-		RegisterToolsFromSchema(ToolsetName, Schema, false);
-		CachedSchema = CachedToolsetSchemas.Find(ToolsetName);
+		for (const TPair<FString, TSharedPtr<FJsonObject>>& Candidate : *ToolsetOutputSchemas)
+		{
+			if (!Candidate.Key.Equals(QualifiedName, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			++MatchCount;
+			CachedTool = &Candidate;
+			if (Candidate.Key.Equals(QualifiedName, ESearchCase::CaseSensitive)) { MatchCount = 1; break; }
+		}
 	}
-	const TSharedPtr<FJsonObject>* OutputSchema = CachedSchema->OutputSchemas.Find(QualifiedName);
-	if (!OutputSchema)
+	if (MatchCount > 1) { return nullptr; }
+	if (CachedTool)
 	{
-		return nullptr;
+		QualifiedName = CachedTool->Key;
+		DispatchedOutputSchema = CachedTool->Value;
 	}
-	return MakeShared<FToolsetRegistryToolAdapter>(QualifiedName, FString(), nullptr, *OutputSchema, nullptr, false);
+	return MakeShared<FToolsetRegistryToolAdapter>(QualifiedName, FString(), nullptr, DispatchedOutputSchema, nullptr, false);
 }
 
 FString FToolsetRegistryToolAdapterManager::GetToolsetCatalogText() const
@@ -988,9 +943,20 @@ TValueOrError<TSharedPtr<FJsonObject>, FString> FToolsetRegistryToolAdapterManag
 	// Answered as absent when it is not ours to offer, which is also how it reads in the
 	// catalog: a name reached by guessing rather than by listing gets the same answer.
 	TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = ToolsetRegistry->Find(ToolsetName);
-	if (!Toolset.IsValid() || !Algo::Compare(MakeStringView(Toolset->GetToolsetName()), MakeStringView(ToolsetName)) || !UE::ModelContextProtocol::Private::IsOfferedToClients(*Toolset))
+	if (!Toolset.IsValid() || !UE::ModelContextProtocol::Private::IsOfferedToClients(*Toolset))
 	{
-		return MakeError(UE::ModelContextProtocol::Private::FormatUnknownToolset(*ToolsetRegistry, ToolsetName));
+		TArray<FString> Names;
+		ToolsetRegistry->ForEachToolset(
+			[&Names](const FString& Name, const UE::ToolsetRegistry::FToolset& Candidate)
+			{
+				if (UE::ModelContextProtocol::Private::IsOfferedToClients(Candidate))
+				{
+					Names.Add(Name);
+				}
+			});
+		return MakeError(FString::Printf(
+			TEXT("Toolset '%s' not found. Available toolsets: %s"),
+			*ToolsetName, *FString::Join(Names, TEXT(", "))));
 	}
 
 	const TSharedPtr<FJsonObject> Schema = Toolset->GetJsonSchema().GetJsonObject();
@@ -1022,27 +988,15 @@ FDescribeResults FToolsetRegistryToolAdapterManager::GetToolsetSchemas(const TAr
 		const TArray<TSharedPtr<FJsonValue>>* SourceTools = nullptr;
 		if (SourceToolsetSchema->TryGetArrayField(TEXT("tools"), SourceTools) && SourceTools)
 		{
-			TArray<TSharedPtr<FJsonValue>> Tools;
-			Tools.Reserve(SourceTools->Num());
-			for (const TSharedPtr<FJsonValue>& Tool : *SourceTools)
+			TArray<TSharedPtr<FJsonValue>> Tools = *SourceTools;
+			for (TSharedPtr<FJsonValue>& Tool : Tools)
 			{
 				const TSharedPtr<FJsonObject>* SourceTool = nullptr;
 				if (!Tool.IsValid() || !Tool->TryGetObject(SourceTool) || !SourceTool || !SourceTool->IsValid())
 				{
-					Tools.Add(Tool);
 					continue;
 				}
-				FString Name;
-				if ((*SourceTool)->TryGetStringField(TEXT("name"), Name))
-				{
-					const TValueOrError<UE::ToolsetRegistry::FToolDescriptor, FString> Descriptor = UE::ToolsetRegistry::FToolDescriptor::FromString(Name, false);
-					if (!Descriptor.HasError() && Descriptor.GetValue().ToolsetName.Equals(ToolsetName, ESearchCase::IgnoreCase) && !Algo::Compare(MakeStringView(Descriptor.GetValue().ToolsetName), MakeStringView(ToolsetName)))
-					{
-						UE_LOGF(LogModelContextProtocol, Verbose, "Ignoring tool '%ls' because its toolset prefix differs in case from '%ls'.", *UE::ModelContextProtocol::EscapeControlCharactersForLog(Name), *UE::ModelContextProtocol::EscapeControlCharactersForLog(ToolsetName));
-						continue;
-					}
-				}
-				Tools.Add(MakeShared<FJsonValueObject>(UE::ModelContextProtocol::Private::CopyToolDescriptor(*SourceTool, ToolsetName, bIncludeSchemas)));
+				Tool = MakeShared<FJsonValueObject>(UE::ModelContextProtocol::Private::CopyToolDescriptor(*SourceTool, ToolsetName, bIncludeSchemas));
 			}
 			ToolsetSchema->SetArrayField(TEXT("tools"), MoveTemp(Tools));
 		}
@@ -1054,49 +1008,16 @@ FDescribeResults FToolsetRegistryToolAdapterManager::GetToolsetSchemas(const TAr
 FDescribeResults FToolsetRegistryToolAdapterManager::GetToolDescriptors(const TArray<FString>& ToolNames) const
 {
 	FDescribeResults Results;
-	struct FRequestedToolset
-	{
-		TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset;
-		UE::ModelContextProtocol::Private::FToolNameSet Names;
-	};
-	UE::ModelContextProtocol::Private::TToolNameMap<FRequestedToolset> ToolNamesByToolset;
+	TMap<FString, TSet<FString>> ToolNamesByToolset;
 	UE::ToolsetRegistry::FToolsetRegistry* ToolsetRegistry = UE::ModelContextProtocol::Private::GetToolsetRegistry();
 	IModelContextProtocolModule* Module = IModelContextProtocolModule::Get();
-	const auto AddNativeDescriptor = [&Results](const FString& ToolName, const TSharedPtr<IModelContextProtocolTool>& Tool)
-	{
-		const TSharedPtr<FJsonObject> Descriptor = MakeShared<FJsonObject>();
-		Descriptor->SetStringField(TEXT("name"), Tool->GetName());
-		const FString Description = Tool->GetDescription();
-		if (!Description.IsEmpty())
-		{
-			Descriptor->SetStringField(TEXT("description"), Description);
-		}
-		Descriptor->SetObjectField(TEXT("inputSchema"), Tool->GetInputJsonSchema());
-		if (const TSharedPtr<FJsonObject> OutputSchema = Tool->GetOutputJsonSchema())
-		{
-			Descriptor->SetObjectField(TEXT("outputSchema"), OutputSchema);
-		}
-		if (const TSharedPtr<FJsonObject> Annotations = Tool->GetAnnotations())
-		{
-			Descriptor->SetObjectField(TEXT("annotations"), Annotations);
-		}
-		Results.Add(ToolName, MakeValue(Descriptor));
-	};
 	for (const FString& ToolName : ToolNames)
 	{
 		FString ToolsetName;
 		ToolName.Split(TEXT("."), &ToolsetName, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
-		if (FRequestedToolset* Requested = ToolNamesByToolset.Find(ToolsetName))
+		if (!ToolsetName.IsEmpty() && ToolsetRegistry && ToolsetRegistry->Find(ToolsetName).IsValid())
 		{
-			Requested->Names.Add(ToolName);
-			continue;
-		}
-		const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = !ToolsetName.IsEmpty() && ToolsetRegistry ? ToolsetRegistry->FindRegistered(ToolsetName) : nullptr;
-		if (Toolset.IsValid() && Algo::Compare(MakeStringView(Toolset->GetToolsetName()), MakeStringView(ToolsetName)))
-		{
-			FRequestedToolset& Requested = ToolNamesByToolset.Add(ToolsetName);
-			Requested.Toolset = Toolset;
-			Requested.Names.Add(ToolName);
+			ToolNamesByToolset.FindOrAdd(ToolsetName).Add(ToolName);
 			continue;
 		}
 		if (Results.Contains(ToolName))
@@ -1106,19 +1027,42 @@ FDescribeResults FToolsetRegistryToolAdapterManager::GetToolDescriptors(const TA
 		const TSharedPtr<IModelContextProtocolTool> Tool = Module ? Module->FindTool(ToolName) : nullptr;
 		if (Tool.IsValid())
 		{
-			AddNativeDescriptor(ToolName, Tool);
+			const TSharedPtr<FJsonObject> Descriptor = MakeShared<FJsonObject>();
+			Descriptor->SetStringField(TEXT("name"), Tool->GetName());
+			const FString Description = Tool->GetDescription();
+			if (!Description.IsEmpty())
+			{
+				Descriptor->SetStringField(TEXT("description"), Description);
+			}
+			Descriptor->SetObjectField(TEXT("inputSchema"), Tool->GetInputJsonSchema());
+			if (const TSharedPtr<FJsonObject> OutputSchema = Tool->GetOutputJsonSchema())
+			{
+				Descriptor->SetObjectField(TEXT("outputSchema"), OutputSchema);
+			}
+			if (const TSharedPtr<FJsonObject> Annotations = Tool->GetAnnotations())
+			{
+				Descriptor->SetObjectField(TEXT("annotations"), Annotations);
+			}
+			Results.Add(ToolName, MakeValue(Descriptor));
 		}
 		else
 		{
 			Results.Add(ToolName, MakeError(FString::Printf(TEXT("Tool '%s' not found."), *ToolName)));
 		}
 	}
-	for (const auto& [ToolsetName, Requested] : ToolNamesByToolset)
+	for (const auto& [ToolsetName, RequestedNames] : ToolNamesByToolset)
 	{
-		const UE::ModelContextProtocol::Private::FToolNameSet& RequestedNames = Requested.Names;
 		TValueOrError<TSharedPtr<FJsonObject>, FString> Result = GetToolsetSchema(ToolsetName);
+		if (Result.HasError())
+		{
+			for (const FString& ToolName : RequestedNames)
+			{
+				Results.Add(ToolName, MakeError(FString::Printf(TEXT("Tool '%s' not found."), *ToolName)));
+			}
+			continue;
+		}
 		const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
-		if (Result.HasValue() && Result.GetValue()->TryGetArrayField(TEXT("tools"), Tools) && Tools)
+		if (Result.GetValue()->TryGetArrayField(TEXT("tools"), Tools) && Tools)
 		{
 			for (const TSharedPtr<FJsonValue>& Tool : *Tools)
 			{
@@ -1148,15 +1092,6 @@ FDescribeResults FToolsetRegistryToolAdapterManager::GetToolDescriptors(const TA
 		{
 			if (!Results.Contains(ToolName))
 			{
-				if (const TSharedPtr<IModelContextProtocolTool> Tool = Module ? Module->FindTool(ToolName) : nullptr)
-				{
-					// Filtered registry names must not fall through to an exact native collision.
-					if (!Requested.Toolset->HasRegisteredToolName(ToolName))
-					{
-						AddNativeDescriptor(ToolName, Tool);
-						continue;
-					}
-				}
 				Results.Add(ToolName, MakeError(FString::Printf(TEXT("Tool '%s' not found."), *ToolName)));
 			}
 		}

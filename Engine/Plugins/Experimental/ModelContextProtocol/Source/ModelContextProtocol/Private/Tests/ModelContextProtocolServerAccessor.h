@@ -6,7 +6,6 @@
 
 #include "ModelContextProtocolSession.h"
 
-#include "Delegates/Delegate.h"
 #include "HttpResultCallback.h"
 #include "HttpServerResponse.h"
 #include "Templates/Function.h"
@@ -75,7 +74,6 @@ namespace UE::ModelContextProtocol
 		static MODELCONTEXTPROTOCOL_API void ScheduleTaskChanged(FModelContextProtocolServer& Server, const FString& TaskId);
 		static MODELCONTEXTPROTOCOL_API void ScheduleResourceChanged(FModelContextProtocolServer& Server, const FString& Uri);
 		static MODELCONTEXTPROTOCOL_API int32 CountChangeNotificationBindings(const FModelContextProtocolServer& Server);
-		static MODELCONTEXTPROTOCOL_API FSimpleMulticastDelegate& OnToolsListChanged();
 		static MODELCONTEXTPROTOCOL_API void MakeSubscriptionHeartbeatsDue(FModelContextProtocolServer& Server);
 		static MODELCONTEXTPROTOCOL_API void GetSubscriptionCounts(const FModelContextProtocolServer& Server, int32& ActiveStreams, int32& PendingIdentifiers, int32& QueuedChunks);
 		static MODELCONTEXTPROTOCOL_API int32 GetSessionCount(const FModelContextProtocolServer& Server);

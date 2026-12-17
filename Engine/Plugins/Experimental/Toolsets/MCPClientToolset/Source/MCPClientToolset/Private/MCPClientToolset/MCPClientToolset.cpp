@@ -3,11 +3,8 @@
 
 #include "MCPClientToolset/MCPClientToolset.h"
 
-#include "Algo/Compare.h"
 #include "Async/Async.h"
 #include "Containers/StringConv.h"
-#include "Containers/Set.h"
-#include "Containers/StringView.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "HAL/CriticalSection.h"
@@ -30,19 +27,16 @@
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AES.h"
 #include "Misc/Base64.h"
-#include "Misc/Char.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
-#include "Misc/StringBuilder.h"
 #include "PlatformHttp.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
-#include "String/Escape.h"
 #include "MCPClientToolset/MCPClientToolsetLog.h"
 #include "ToolsetRegistry/ToolAccessMode.h"
 
@@ -1358,19 +1352,8 @@ void FMCPClientToolset::FireSSERequest(
 UE::ToolsetRegistry::FToolsetJsonSchema FMCPClientToolset::BuildSchemaFromMCPTools(
 	const FString& Name, const FString& Description, const FString& Instructions,
 	const TArray<TSharedPtr<FJsonValue>>& Tools,
-	bool* OutHasReconnectCollision,
-	TSet<FString, UE::ToolsetRegistry::FCaseInsensitiveToolNameKeyFuncs>* WarnedCaseCollisions)
+	bool* OutHasReconnectCollision)
 {
-	auto ShouldWarnAboutCollision = [WarnedCaseCollisions](const FString& ToolName)
-	{
-		bool bAlreadyWarned = false;
-		if (WarnedCaseCollisions)
-		{
-			WarnedCaseCollisions->Add(ToolName, &bAlreadyWarned);
-		}
-		return !bAlreadyWarned;
-	};
-
 	// Wrap the MCP tools array in the ToolsetRegistry envelope.
 	// "description" is required by the backend; "version" is conventional.
 	TSharedPtr<FJsonObject> Schema = MakeShared<FJsonObject>();
@@ -1379,8 +1362,9 @@ UE::ToolsetRegistry::FToolsetJsonSchema FMCPClientToolset::BuildSchemaFromMCPToo
 	Schema->SetStringField(TEXT("version"),     TEXT("1.0"));
 
 	TArray<TSharedPtr<FJsonValue>> ToolsArray;
-	TSet<FString, UE::ToolsetRegistry::FCaseInsensitiveToolNameKeyFuncs> RegisteredNames;
-	// Only an exact remote name can shadow the synthetic reconnect tool.
+	// Set when a real tool's unqualified name collides with the synthetic reconnect tool's name
+	// (FString comparison is case-insensitive, so "Reconnect"/"RECONNECT" collide too) - checked
+	// before appending the synthetic tool below, so a genuine server tool is never shadowed by it.
 	bool bHasReconnectCollision = false;
 	for (const TSharedPtr<FJsonValue>& ToolValue : Tools)
 	{
@@ -1400,18 +1384,7 @@ UE::ToolsetRegistry::FToolsetJsonSchema FMCPClientToolset::BuildSchemaFromMCPToo
 		FString UnqualifiedName;
 		if (Tool->TryGetStringField(TEXT("name"), UnqualifiedName))
 		{
-			if (const FString* ExistingName = RegisteredNames.Find(UnqualifiedName); ExistingName && !Algo::Compare(MakeStringView(*ExistingName), MakeStringView(UnqualifiedName)))
-			{
-				if (ShouldWarnAboutCollision(UnqualifiedName))
-				{
-					UE_LOGF(LogMCPClientToolset, Warning, "MCPClientToolset '%ls': external tool names '%ls' and '%ls' differ only by case. Both tools remain available with their exact names.", *WriteToString<128>(UE::String::Escape(Name)), *WriteToString<128>(UE::String::Escape(*ExistingName)), *WriteToString<128>(UE::String::Escape(UnqualifiedName)));
-				}
-			}
-			else
-			{
-				RegisteredNames.Add(UnqualifiedName);
-			}
-			if (UnqualifiedName.Equals(TEXT("reconnect"), ESearchCase::CaseSensitive))
+			if (UnqualifiedName.Equals(TEXT("reconnect"), ESearchCase::IgnoreCase))
 			{
 				bHasReconnectCollision = true;
 			}
@@ -1470,22 +1443,27 @@ UE::ToolsetRegistry::FToolsetJsonSchema FMCPClientToolset::BuildSchemaFromMCPToo
 	// (checked above, surfaced to the caller via OutHasReconnectCollision), in which case
 	// ExecuteToolInternal must send "reconnect" on to the real server instead of intercepting it,
 	// or the genuine tool would be advertised but never actually reachable.
+	//
+	// Side effect worth knowing about: FToolset's "every tool is blocked -> disable the whole
+	// toolset" rule (Toolset.cpp, compares DisabledTools.Num() against the full tool count) can no
+	// longer trigger for an MCP toolset purely from a per-tool block list, since this synthetic
+	// entry is always present and is rarely covered by an operator's block pattern. An operator who
+	// intends to block every one of a server's tools this way ends up with a toolset advertising
+	// only "reconnect". Blocking by the toolset's own name (rather than its individual tools) still
+	// disables it outright, unaffected by this. Not changed here: fixing it means touching
+	// Toolset.cpp, shared code every toolset in the engine goes through, for a non-fatal effect
+	// that already has a working alternative.
 	if (OutHasReconnectCollision)
 	{
 		*OutHasReconnectCollision = bHasReconnectCollision;
 	}
 
-	if (!bHasReconnectCollision)
-	{
-		if (const FString* ExistingName = RegisteredNames.Find(TEXT("reconnect")); ExistingName && ShouldWarnAboutCollision(*ExistingName))
-		{
-			UE_LOGF(LogMCPClientToolset, Warning, "MCPClientToolset '%ls': external tool '%ls' differs only by case from synthetic tool 'reconnect'. Both tools remain available with their exact names.", *WriteToString<128>(UE::String::Escape(Name)), *WriteToString<128>(UE::String::Escape(*ExistingName)));
-		}
-	}
-
 	if (bHasReconnectCollision)
 	{
-		UE_LOGF(LogMCPClientToolset, Warning, "MCPClientToolset '%ls': server has a tool literally named 'reconnect' - skipping the synthetic reconnect tool to avoid shadowing it", *WriteToString<128>(UE::String::Escape(Name)));
+		UE_LOGF(LogMCPClientToolset, Warning,
+			"MCPClientToolset '%ls': server has a tool literally named 'reconnect' (any case) - "
+			"skipping the synthetic reconnect tool to avoid shadowing it",
+			*Name);
 	}
 	else
 	{
@@ -1566,7 +1544,7 @@ int32 FMCPClientToolset::ApplyToolsListResult(const TSharedPtr<FJsonObject>& Res
 	}
 
 	CachedSchema = BuildSchemaFromMCPTools(
-		Config.Name, Config.Description, ServerInstructions, Tools, &bServerOwnsReconnectName, &WarnedCaseCollisions);
+		Config.Name, Config.Description, ServerInstructions, Tools, &bServerOwnsReconnectName);
 
 	if (OutWentFromNonEmptyToZero)
 	{

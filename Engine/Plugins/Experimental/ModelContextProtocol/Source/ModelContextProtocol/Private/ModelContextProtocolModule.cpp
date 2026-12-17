@@ -10,18 +10,8 @@
 
 #include "CoreGlobals.h"
 #include "HAL/IConsoleManager.h"
-#include "ToolsetRegistry/ToolNameKeyFuncs.h"
 #include "Misc/CoreDelegates.h"
 #include "UObject/UObjectGlobals.h"
-
-#if WITH_TESTS
-#include "Tests/ModelContextProtocolServerAccessor.h"
-
-FSimpleMulticastDelegate& UE::ModelContextProtocol::FServerAccessor::OnToolsListChanged()
-{
-	return static_cast<FModelContextProtocolModule&>(IModelContextProtocolModule::GetChecked()).OnToolsListChangedDelegate;
-}
-#endif
 
 namespace UE::ModelContextProtocol::Private
 {
@@ -130,10 +120,11 @@ FString FModelContextProtocolModule::GetReferencerName() const
 
 TSharedPtr<IModelContextProtocolTool> FModelContextProtocolModule::FindTool(const FString& ToolName) const
 {
-	const TSharedRef<IModelContextProtocolTool>* Tool = Tools.FindByPredicate([&ToolName](const TSharedRef<IModelContextProtocolTool>& Candidate)
-	{
-		return UE::ToolsetRegistry::FCaseSensitiveToolNameKeyFuncs::Matches(Candidate->GetName(), ToolName);
-	});
+	const TSharedRef<IModelContextProtocolTool>* Tool = Tools.FindByPredicate(
+		[&ToolName](const TSharedPtr<IModelContextProtocolTool>& Tool)
+			{
+				return Tool->GetName().Equals(ToolName, ESearchCase::IgnoreCase);
+			});
 	return Tool ? *Tool : TSharedPtr<IModelContextProtocolTool>();
 }
 

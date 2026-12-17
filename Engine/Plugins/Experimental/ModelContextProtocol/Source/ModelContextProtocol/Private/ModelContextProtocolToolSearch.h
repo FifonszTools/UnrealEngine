@@ -7,9 +7,7 @@
 #include "ModelContextProtocolSession.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
-#include "Containers/Set.h"
 #include "Templates/ValueOrError.h"
-#include "ToolsetRegistry/ToolNameKeyFuncs.h"
 
 #include <atomic>
 
@@ -19,40 +17,18 @@ namespace UE::ModelContextProtocol
 	inline constexpr TCHAR DescribeToolsetsName[] = TEXT("describe_toolsets");
 	inline constexpr TCHAR DescribeToolsName[] = TEXT("describe_tools");
 	inline constexpr TCHAR CallToolName[] = TEXT("call_tool");
-
-	namespace Private
-	{
-		template <typename ValueType>
-		struct TToolNameKeyFuncs : TDefaultMapHashableKeyFuncs<FString, ValueType, false>
-		{
-			static bool Matches(const FString& First, const FString& Second)
-			{
-				return UE::ToolsetRegistry::FCaseSensitiveToolNameKeyFuncs::Matches(First, Second);
-			}
-
-			static uint32 GetKeyHash(const FString& Name)
-			{
-				return UE::ToolsetRegistry::FCaseSensitiveToolNameKeyFuncs::GetKeyHash(Name);
-			}
-		};
-
-		template <typename ValueType>
-		using TToolNameMap = TMap<FString, ValueType, FDefaultSetAllocator, TToolNameKeyFuncs<ValueType>>;
-
-		using FToolNameSet = TSet<FString, UE::ToolsetRegistry::FCaseSensitiveToolNameKeyFuncs>;
-	}
 }
 
 /** Callback: returns a text listing of all available toolsets (name + description). */
 using FListToolsetsDelegate = TFunction<FString()>;
 
-using FDescribeResults = UE::ModelContextProtocol::Private::TToolNameMap<TValueOrError<TSharedPtr<FJsonObject>, FString>>;
+using FDescribeResults = TMap<FString, TValueOrError<TSharedPtr<FJsonObject>, FString>>;
 
 using FDescribeToolsetsDelegate = TFunction<FDescribeResults(const TArray<FString>& ToolsetNames, bool bIncludeSchemas)>;
 using FDescribeToolsDelegate = TFunction<FDescribeResults(const TArray<FString>& ToolNames)>;
 
 /** Toolset dispatch stays with the adapter because these tools are not registered in the MCP module. */
-using FResolveToolsetToolDelegate = TFunction<TSharedPtr<IModelContextProtocolTool>(const FString& ToolsetName, const FString& ToolName, FString& OutError)>;
+using FResolveToolsetToolDelegate = TFunction<TSharedPtr<IModelContextProtocolTool>(const FString& ToolsetName, const FString& ToolName)>;
 
 /**
  * Lists all available toolsets with their names and descriptions.
