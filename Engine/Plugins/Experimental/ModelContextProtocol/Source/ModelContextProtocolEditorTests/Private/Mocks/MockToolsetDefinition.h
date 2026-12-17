@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ToolsetCore/ToolsetPermissionProvider.h"
 #include "ToolsetRegistry/ToolsetDefinition.h"
 
 #include "MockToolsetDefinition.generated.h"
@@ -23,4 +24,18 @@ public:
 	/** Adds two numbers together */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"))
 	static int32 Add(int32 A, int32 B);
+
+	static inline TArray<FName> ToolsToHide;
+
+	virtual TArray<FName> GetToolsToHide_Implementation(const TScriptInterface<IToolsetPermissionProvider>&) const override { return ToolsToHide; }
+};
+
+UCLASS(Hidden)
+class UMockModelContextProtocolPermissionProvider : public UObject, public IToolsetPermissionProvider
+{
+	GENERATED_BODY()
+
+public:
+	virtual TArray<FString> GetGrantedRoles() const override { return {}; }
+	virtual bool IsRestricted() const override { return false; }
 };

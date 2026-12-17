@@ -28,6 +28,7 @@
 #include "ToolsetRegistry/ToolsetDefinition.h"
 #include "ToolsetRegistry/ToolsetErrorReporting.h"
 #include "ToolsetRegistry/ToolsetManifestPaths.h"
+#include "ToolsetRegistry/ToolNameKeyFuncs.h"
 #include "ToolsetRegistry/ToolsetRegistry.h"
 #include "ToolsetRegistry/ToolsetRegistryManifest.h"
 #include "ToolsetRegistry/ValueOrErrorFuture.h"
@@ -143,7 +144,12 @@ namespace UE::ToolsetRegistry
 				 "The manifest does not match the running code; re-cook to regenerate."),
 			*Entry.ToolsetClass.ToString());
 		ToolsetClass = ResolvedClass;
-		ToolsetName = FFunctionLibraryToolset::GetToolsetClassName(ResolvedClass);
+		// Cooked FNames can lose the spelling that the baked schema advertises.
+		ToolsetName = Entry.JsonSchema.Get().GetToolsetName();
+		if (ToolsetName.IsEmpty())
+		{
+			ToolsetName = FFunctionLibraryToolset::GetToolsetClassName(ResolvedClass);
+		}
 		GenerateToolCallObjects();
 	}
 
@@ -289,14 +295,61 @@ namespace UE::ToolsetRegistry
 		return Hidden;
 	}
 
+	TArray<FString> FFunctionLibraryToolset::ListToolNames() const
+	{
+		TArray<FString> Names;
+		Names.Reserve(Entry.Tools.Num());
+		for (const TPair<FName, FToolsetToolManifestEntry>& Tool : Entry.Tools)
+		{
+			FString Name;
+			const TSharedPtr<FJsonObject>& Schema = Tool.Value.JsonSchema.Get().GetJsonObject();
+			if (!Schema.IsValid() || !Schema->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty())
+			{
+				Name = ToolsetName + TEXT(".") + Tool.Key.ToString();
+			}
+			Names.Add(MoveTemp(Name));
+		}
+		return Names;
+	}
+
+	bool FFunctionLibraryToolset::HasRegisteredToolName(const FString& FullToolName) const
+	{
+		for (const TPair<FName, FToolsetToolManifestEntry>& Tool : Entry.Tools)
+		{
+			FString Name;
+			const TSharedPtr<FJsonObject>& Schema = Tool.Value.JsonSchema.Get().GetJsonObject();
+			if (Schema.IsValid() && Schema->TryGetStringField(TEXT("name"), Name) && !Name.IsEmpty())
+			{
+				if (FCaseSensitiveToolNameKeyFuncs::Matches(Name, FullToolName))
+				{
+					return true;
+				}
+			}
+			else
+			{
+				// Cooked native ownership can lose spelling when schema generation fails.
+				Name = ToolsetName + TEXT(".") + Tool.Key.ToString();
+				if (FCaseInsensitiveToolNameKeyFuncs::Matches(Name, FullToolName))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	FToolsetJsonSchema FFunctionLibraryToolset::GetJsonSchemaInternal() const
 	{
-		const TArray<FName> Hidden = GetToolsToHide();
+		TArray<FName> Hidden = GetToolsToHide();
 		if (Hidden.IsEmpty())
 		{
 			// Nothing withheld: hand back the baked schema untouched. This is the default state, so
 			// the rebuild below only ever runs for a host that restricts something.
 			return Entry.JsonSchema.Get();
+		}
+		if (CachedHiddenTools == Hidden)
+		{
+			return PermissionFilteredSchema;
 		}
 
 		const TSharedPtr<FJsonObject>& Object = Entry.JsonSchema.Get().GetJsonObject();
@@ -336,7 +389,9 @@ namespace UE::ToolsetRegistry
 		// Copy so the baked schema keeps every tool for the next caller.
 		TSharedRef<FJsonObject> VisibleSchema = MakeShared<FJsonObject>(*Object);
 		VisibleSchema->SetArrayField(TEXT("tools"), VisibleTools);
-		return FToolsetJsonSchema(VisibleSchema);
+		CachedHiddenTools = MoveTemp(Hidden);
+		PermissionFilteredSchema = FToolsetJsonSchema(VisibleSchema);
+		return PermissionFilteredSchema;
 	}
 
 	UObject* FFunctionLibraryToolset::ResolveDispatchTarget() const

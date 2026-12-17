@@ -31,6 +31,7 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/StringOutputDevice.h"
 #include "Logging/LogScopedVerbosityOverride.h"
+#include "Logging/LogSuppressionInterface.h"
 #include "ModelContextProtocol.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/JsonReader.h"
@@ -52,6 +53,8 @@ namespace UE::ModelContextProtocol::Tests
 	public:
 		FString Name = TEXT("McpOutputContractTest");
 		bool bBareToolName = false;
+		bool bAllowCaseDistinctNames = true;
+		bool bValid = true;
 		TSharedPtr<FJsonObject> OutputSchema;
 		TSharedPtr<FJsonObject> InputSchema;
 		TArray<TSharedPtr<FJsonValue>> AdditionalTools;
@@ -60,10 +63,24 @@ namespace UE::ModelContextProtocol::Tests
 		FString ReceivedArguments;
 		int32 InvocationCount = 0;
 		mutable int32 SchemaReadCount = 0;
+		TOptional<UE::ToolsetRegistry::FToolsetJsonSchema> CatalogOverride;
+		TArray<FString> SchemaLessNames;
 
 		virtual FString GetToolsetName() const override { return Name; }
 		virtual FString GetToolsetVersion() const override { return TEXT("1.0"); }
 		virtual FString GetToolsetDescription() const override { return TEXT("Returns the configured test result."); }
+		virtual bool AllowsCaseDistinctToolNames() const override { return bAllowCaseDistinctNames; }
+		virtual bool IsValid() const override { return bValid; }
+		virtual TArray<FString> ListToolNames() const override
+		{
+			TArray<FString> Names = FToolset::ListToolNames();
+			Names.Append(SchemaLessNames);
+			return Names;
+		}
+		virtual bool HasRegisteredToolName(const FString& FullToolName) const override
+		{
+			return FToolset::HasRegisteredToolName(FullToolName) || (!bAllowCaseDistinctNames && SchemaLessNames.ContainsByPredicate([&FullToolName](const FString& Name) { return Name.Len() == FullToolName.Len() && Name.Equals(FullToolName, ESearchCase::IgnoreCase); }));
+		}
 
 	protected:
 		virtual TFuture<TValueOrError<FString, FString>> ExecuteToolInternal(const FString& ToolName, const FString& JsonInput, UE::ToolsetRegistry::FToolCallContext Context) override
@@ -77,6 +94,10 @@ namespace UE::ModelContextProtocol::Tests
 		virtual UE::ToolsetRegistry::FToolsetJsonSchema GetJsonSchemaInternal() const override
 		{
 			++SchemaReadCount;
+			if (CatalogOverride.IsSet())
+			{
+				return CatalogOverride.GetValue();
+			}
 			const TSharedRef<FJsonObject> Tool = MakeShared<FJsonObject>();
 			Tool->SetStringField(TEXT("name"), bBareToolName ? TEXT("Result") : GetToolsetName() + TEXT(".Result"));
 			Tool->SetStringField(TEXT("description"), GetToolsetDescription());
@@ -151,6 +172,34 @@ namespace UE::ModelContextProtocol::Tests
 		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
 		FJsonSerializer::Deserialize(Reader, Object);
 		return Object;
+	}
+
+	TArray<FString> ReadDescriptionNames(const FString& JsonString, const FString& FieldName)
+	{
+		TArray<FString> Names;
+		if (!ParseObject(JsonString).IsValid()) { return Names; }
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
+		EJsonNotation Notation;
+		int32 Depth = 0;
+		bool bReadNames = false;
+		while (Reader->ReadNext(Notation))
+		{
+			if (bReadNames && Depth == 2 && (Notation == EJsonNotation::ObjectStart || Notation == EJsonNotation::String))
+			{
+				Names.Add(Reader->GetIdentifier());
+			}
+			if (Notation == EJsonNotation::ObjectStart || Notation == EJsonNotation::ArrayStart)
+			{
+				if (Depth == 1) { bReadNames = Reader->GetIdentifier().Equals(FieldName, ESearchCase::CaseSensitive); }
+				++Depth;
+			}
+			else if (Notation == EJsonNotation::ObjectEnd || Notation == EJsonNotation::ArrayEnd)
+			{
+				--Depth;
+				if (Depth == 1) { bReadNames = false; }
+			}
+		}
+		return Names;
 	}
 
 	FString SerializeValue(const TSharedPtr<FJsonValue>& Value)
@@ -284,7 +333,7 @@ namespace UE::ModelContextProtocol::Tests
 BEGIN_DEFINE_SPEC(FModelContextProtocolToolsetRegistryAdapterTests, "AIAssistant.ModelContextProtocol.ToolsetRegistryAdapter", EAutomationTestFlags::ProductFilter | EAutomationTestFlags_ApplicationContextMask)
 
 	// Posts one JSON-RPC request, with ExtraHeaders among its headers, and returns the result object of the response.
-	TSharedPtr<FJsonObject> SendRequest(FModelContextProtocolServer& Server, const FString& SessionId, const FString& Method, const TSharedRef<FJsonObject>& Parameters, UE::ModelContextProtocol::EProtocolVersion Version = UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, FString* OutSessionId = nullptr, const TMap<FString, TArray<FString>>& ExtraHeaders = {});
+	TSharedPtr<FJsonObject> SendRequest(FModelContextProtocolServer& Server, const FString& SessionId, const FString& Method, const TSharedRef<FJsonObject>& Parameters, UE::ModelContextProtocol::EProtocolVersion Version = UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, FString* OutSessionId = nullptr, bool bExpectProtocolError = false, const TMap<FString, TArray<FString>>& ExtraHeaders = {});
 
 	FModelContextProtocolToolResult Transform(const FString& JsonString, const TSharedPtr<FJsonObject>& OutputSchema, const FString& ToolName = TEXT("T"), TOptional<UE::ModelContextProtocol::EProtocolVersion> Version = UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25)
 	{
@@ -293,7 +342,7 @@ BEGIN_DEFINE_SPEC(FModelContextProtocolToolsetRegistryAdapterTests, "AIAssistant
 
 END_DEFINE_SPEC(FModelContextProtocolToolsetRegistryAdapterTests)
 
-TSharedPtr<FJsonObject> FModelContextProtocolToolsetRegistryAdapterTests::SendRequest(FModelContextProtocolServer& Server, const FString& SessionId, const FString& Method, const TSharedRef<FJsonObject>& Parameters, UE::ModelContextProtocol::EProtocolVersion Version, FString* OutSessionId, const TMap<FString, TArray<FString>>& ExtraHeaders)
+TSharedPtr<FJsonObject> FModelContextProtocolToolsetRegistryAdapterTests::SendRequest(FModelContextProtocolServer& Server, const FString& SessionId, const FString& Method, const TSharedRef<FJsonObject>& Parameters, UE::ModelContextProtocol::EProtocolVersion Version, FString* OutSessionId, bool bExpectProtocolError, const TMap<FString, TArray<FString>>& ExtraHeaders)
 {
 	const TSharedRef<FJsonObject> Envelope = MakeShared<FJsonObject>();
 	Envelope->SetStringField(TEXT("jsonrpc"), TEXT("2.0"));
@@ -357,7 +406,7 @@ TSharedPtr<FJsonObject> FModelContextProtocolToolsetRegistryAdapterTests::SendRe
 	{
 		return nullptr;
 	}
-	TestEqual(TEXT("POST request succeeds"), Response->Code, EHttpServerResponseCodes::Ok);
+	TestEqual(TEXT("POST status matches the expected result"), Response->Code, bExpectProtocolError ? EHttpServerResponseCodes::BadRequest : EHttpServerResponseCodes::Ok);
 	if (OutSessionId)
 	{
 		const TArray<FString>* Sessions = Response->Headers.Find(TEXT("Mcp-Session-Id"));
@@ -379,6 +428,15 @@ TSharedPtr<FJsonObject> FModelContextProtocolToolsetRegistryAdapterTests::SendRe
 		return nullptr;
 	}
 	TestEqual(TEXT("POST response preserves the request identifier"), ResponseEnvelope->GetStringField(TEXT("id")), TEXT("output-contract"));
+	if (bExpectProtocolError)
+	{
+		TestFalse(TEXT("Rejected request has no result"), ResponseEnvelope->HasField(TEXT("result")));
+		const TSharedPtr<FJsonObject>* Error = nullptr;
+		if (!TestTrue(TEXT("Rejected request has a protocol error"), ResponseEnvelope->TryGetObjectField(TEXT("error"), Error))) { return nullptr; }
+		TestEqual(TEXT("Unknown tool returns invalid params"), (*Error)->GetIntegerField(TEXT("code")), -32602);
+		TestTrue(TEXT("Error identifies the unknown tool"), (*Error)->GetStringField(TEXT("message")).Contains(TEXT("Unknown tool:")));
+		return *Error;
+	}
 	const TSharedPtr<FJsonObject>* Result = nullptr;
 	if (!TestTrue(TEXT("POST response has a result"), ResponseEnvelope->TryGetObjectField(TEXT("result"), Result)))
 	{
@@ -479,7 +537,7 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 				{
 					ExtraHeaders.Add(ClientHostAppHeader, ClientHostAppHeaderValues);
 				}
-				const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, ExtraHeaders);
+				const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, false, ExtraHeaders);
 				if (!Result.IsValid()) { return; }
 				if (bUseTasks)
 				{
@@ -507,6 +565,461 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 					TestEqualSensitive(TEXT("client attribution"), Event.FindRef(TEXT("ClientNameHash")), ExpectedClientHash);
 					TestEqualSensitive(TEXT("model attribution"), Event.FindRef(TEXT("ModelNameHash")), ExpectedModelHash);
 					TestEqualSensitive(TEXT("host app attribution"), Event.FindRef(TEXT("ClientHostAppNameHash")), ExpectedHostAppHash);
+				}
+			});
+		}
+	});
+
+	Describe(TEXT("NativeToolNames"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+			{
+				It(FString::Printf(TEXT("selects case-distinct native tools through %s protocol %s"), bToolSearch ? TEXT("call_tool") : TEXT("tools/call"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version]
+				{
+					using namespace UE::ModelContextProtocol;
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					const EProtocolVersion PreviousMaximumProtocolVersion = Settings->MaximumProtocolVersion;
+					Settings->bEnableToolSearch = bToolSearch;
+					Settings->MaximumProtocolVersion = Version;
+					OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; Settings->MaximumProtocolVersion = PreviousMaximumProtocolVersion; OnToolSearchEnabledChanged().Broadcast(); };
+					IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+					const TSharedRef<FMockModelContextProtocolTool> Uppercase = MakeShared<FMockModelContextProtocolTool>();
+					const TSharedRef<FMockModelContextProtocolTool> Lowercase = MakeShared<FMockModelContextProtocolTool>();
+					Uppercase->Name = TEXT("McpNativeRead");
+					Lowercase->Name = TEXT("mcpnativeread");
+					ON_SCOPE_EXIT { Module.RemoveTool(Uppercase); Module.RemoveTool(Lowercase); };
+					TestTrue(TEXT("Uppercase tool registers"), Module.AddTool(Uppercase));
+					TestTrue(TEXT("Lowercase tool registers"), Module.AddTool(Lowercase));
+					FModelContextProtocolServer Server;
+					const FString SessionId = TEXT("native-case-session");
+					FServerAccessor::AddInitializedSession(Server, SessionId);
+					const auto Call = [this, &Server, &SessionId, bToolSearch, Version](const FString& Name, bool bUnknown)
+					{
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						if (bToolSearch) { Arguments->SetStringField(TEXT("tool_name"), Name); }
+						Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : Name);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						return SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, bUnknown && !bToolSearch);
+					};
+					for (const TSharedRef<FMockModelContextProtocolTool>& Selected : {Uppercase, Lowercase})
+					{
+						Uppercase->bRunCalled = false;
+						Lowercase->bRunCalled = false;
+						const TSharedPtr<FJsonObject> Result = Call(Selected->Name, false);
+						if (Result.IsValid()) { TestFalse(TEXT("Exact call succeeds"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError"))); }
+						TestEqual(TEXT("Uppercase dispatch selects only its own tool"), Uppercase->bRunCalled, Selected == Uppercase);
+						TestEqual(TEXT("Lowercase dispatch selects only its own tool"), Lowercase->bRunCalled, Selected == Lowercase);
+					}
+					Uppercase->bRunCalled = false;
+					Lowercase->bRunCalled = false;
+					const TSharedPtr<FJsonObject> UnknownResult = Call(TEXT("MCPNATIVEREAD"), true);
+					if (bToolSearch && UnknownResult.IsValid()) { TestTrue(TEXT("Unknown wrapped call returns a tool error"), UnknownResult->GetBoolField(TEXT("isError"))); }
+					TestFalse(TEXT("Unknown call does not run the uppercase tool"), Uppercase->bRunCalled);
+					TestFalse(TEXT("Unknown call does not run the lowercase tool"), Lowercase->bRunCalled);
+					TestTrue(TEXT("Lowercase tool is removed"), Module.RemoveTool(Lowercase));
+					const TSharedPtr<FJsonObject> AfterRemovalResult = Call(TEXT("MCPNATIVEREAD"), true);
+					if (bToolSearch && AfterRemovalResult.IsValid()) { TestTrue(TEXT("Removal does not enable another spelling"), AfterRemovalResult->GetBoolField(TEXT("isError"))); }
+					TestFalse(TEXT("Unknown spelling does not run the remaining tool"), Uppercase->bRunCalled);
+					TestFalse(TEXT("Unknown spelling does not run the removed tool"), Lowercase->bRunCalled);
+					if (bToolSearch)
+					{
+						const TSharedRef<FMockModelContextProtocolTool> MetaNameVariant = MakeShared<FMockModelContextProtocolTool>();
+						MetaNameVariant->Name = TEXT("Call_Tool");
+						ON_SCOPE_EXIT { Module.RemoveTool(MetaNameVariant); };
+						TestTrue(TEXT("Case-distinct meta-tool name registers"), Module.AddTool(MetaNameVariant));
+						const TSharedPtr<FJsonObject> VariantResult = Call(MetaNameVariant->Name, false);
+						if (VariantResult.IsValid()) { TestFalse(TEXT("Case-distinct tool does not count as self-dispatch"), VariantResult->HasField(TEXT("isError")) && VariantResult->GetBoolField(TEXT("isError"))); }
+						TestTrue(TEXT("Exact meta-tool name variant runs"), MetaNameVariant->bRunCalled);
+						MetaNameVariant->bRunCalled = false;
+						const TSharedPtr<FJsonObject> SelfResult = Call(CallToolName, false);
+						if (TestTrue(TEXT("Self-dispatch returns a result"), SelfResult.IsValid()))
+						{
+							TestTrue(TEXT("Exact self-dispatch remains rejected"), SelfResult->GetBoolField(TEXT("isError")));
+							const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SelfResult, TEXT("text"));
+							if (TestEqual(TEXT("Self-dispatch returns one error"), Blocks.Num(), 1)) { TestEqualSensitive(TEXT("The self-dispatch guard rejects the call"), Blocks[0]->GetStringField(TEXT("text")), TEXT("call_tool cannot dispatch to itself")); }
+						}
+						TestFalse(TEXT("Self-dispatch does not select the case-distinct tool"), MetaNameVariant->bRunCalled);
+						TestTrue(TEXT("Meta-tool name variant is removed"), Module.RemoveTool(MetaNameVariant));
+						const TSharedPtr<FJsonObject> MixedCaseSelfResult = Call(TEXT("CALL_TOOL"), false);
+						if (MixedCaseSelfResult.IsValid())
+						{
+							TestTrue(TEXT("Unregistered meta-tool spelling returns an error"), MixedCaseSelfResult->GetBoolField(TEXT("isError")));
+							const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(MixedCaseSelfResult, TEXT("text"));
+							if (TestEqual(TEXT("Unknown meta-tool returns one error"), Blocks.Num(), 1)) { TestEqualSensitive(TEXT("Unknown spelling is not self-dispatch"), Blocks[0]->GetStringField(TEXT("text")), TEXT("Tool 'CALL_TOOL' not found")); }
+						}
+					}
+				});
+			}
+		}
+	});
+
+	Describe(TEXT("CaseSensitiveDiscovery"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const bool bBareToolName : {false, true})
+			{
+				It(FString::Printf(TEXT("rejects case-colliding local plugin tools with %s names in %s"), bBareToolName ? TEXT("mixed bare and qualified") : TEXT("qualified"), bToolSearch ? TEXT("search mode") : TEXT("eager mode")), [this, bToolSearch, bBareToolName]
+				{
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					Settings->bEnableToolSearch = bToolSearch;
+					UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!Registry) { AddError(TEXT("registry exists")); return; }
+					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+					Toolset->Name = TEXT("McpLocalCaseCollisionTest");
+					Toolset->bAllowCaseDistinctNames = false;
+					Toolset->bBareToolName = bBareToolName;
+					const TSharedRef<FJsonObject> OtherTool = MakeShared<FJsonObject>();
+					OtherTool->SetStringField(TEXT("name"), Toolset->Name + TEXT(".result"));
+					OtherTool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+					Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(OtherTool));
+#if !NO_LOGGING
+					const FLogCategoryBase* LogCategory = FLogSuppressionInterface::Get().FindCategory(FName(TEXT("LogToolsetRegistry")));
+					if (!TestNotNull(TEXT("Registry log category exists"), LogCategory)) { return; }
+					FLogScopedVerbosityOverride VerbosityOverride(const_cast<FLogCategoryBase*>(LogCategory), ELogVerbosity::Error);
+					AddExpectedMessage(TEXT("Local tool names must be unique ignoring case"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+					const bool bRegistered = Registry->RegisterToolset(Toolset);
+					TestFalse(TEXT("Local collision rejects registration"), bRegistered);
+					if (bRegistered) { Registry->UnregisterToolset(Toolset); }
+					TestFalse(TEXT("Rejected local toolset is absent"), Registry->Find(Toolset->Name).IsValid());
+					TestFalse(TEXT("Rejected name is not registered with MCP"), IModelContextProtocolModule::GetChecked().FindTool(Toolset->Name + TEXT(".Result")).IsValid());
+					TestEqual(TEXT("Rejected local tool never executes"), Toolset->InvocationCount, 0);
+				});
+			}
+		}
+
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+			{
+				It(FString::Printf(TEXT("omits mismatched toolset prefixes from discovery and dispatch through %s protocol %s"), bToolSearch ? TEXT("tool search") : TEXT("eager mode"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version]
+				{
+					using namespace UE::ModelContextProtocol;
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					const EProtocolVersion PreviousVersion = Settings->MaximumProtocolVersion;
+					Settings->bEnableToolSearch = bToolSearch;
+					Settings->MaximumProtocolVersion = Version;
+					OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; Settings->MaximumProtocolVersion = PreviousVersion; OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+					Toolset->Name = TEXT("McpRejectedPrefixTest");
+					Toolset->JsonResult = TEXT("{}");
+					const FString LeafName = TEXT("Rejected");
+					const TArray<FString> RejectedNames = {Toolset->Name.ToLower() + TEXT(".") + LeafName, Toolset->Name + TEXT(".Nested.") + LeafName};
+					for (const FString& RejectedName : RejectedNames)
+					{
+						const TSharedRef<FJsonObject> RejectedTool = MakeShared<FJsonObject>();
+						RejectedTool->SetStringField(TEXT("name"), RejectedName);
+						RejectedTool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+						Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(RejectedTool));
+					}
+					if (!TestTrue(TEXT("Toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+					ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+					FModelContextProtocolServer Server;
+					const FString SessionId = TEXT("rejected-prefix-session");
+					FServerAccessor::AddInitializedSession(Server, SessionId);
+					for (const bool bIncludeSchemas : {false, true})
+					{
+						TSharedPtr<FJsonObject> Catalog;
+						if (bToolSearch)
+						{
+							const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+							Arguments->SetArrayField(TEXT("toolset_names"), {MakeShared<FJsonValueString>(Toolset->Name)});
+							Arguments->SetBoolField(TEXT("include_schemas"), bIncludeSchemas);
+							const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+							Parameters->SetStringField(TEXT("name"), DescribeToolsetsName);
+							Parameters->SetObjectField(TEXT("arguments"), Arguments);
+							const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version), TEXT("text"));
+							if (!TestEqual(TEXT("Discovery returns one text block"), Blocks.Num(), 1)) { return; }
+							Catalog = DescribedToolsetOf(ParseObject(Blocks[0]->GetStringField(TEXT("text"))), Toolset->Name);
+						}
+						else
+						{
+							const int32 SavedPageSize = PaginationPageSize;
+							PaginationPageSize = 0;
+							ON_SCOPE_EXIT { PaginationPageSize = SavedPageSize; };
+							Catalog = SendRequest(Server, SessionId, TEXT("tools/list"), MakeShared<FJsonObject>(), Version);
+						}
+						const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+						if (!TestTrue(TEXT("Discovery returns tools"), Catalog.IsValid() && Catalog->TryGetArrayField(TEXT("tools"), Tools))) { return; }
+						bool bFoundValidTool = false;
+						for (const TSharedPtr<FJsonValue>& Tool : *Tools)
+						{
+							const FString Name = Tool->AsObject()->GetStringField(TEXT("name"));
+							bFoundValidTool |= Name.Equals(Toolset->Name + TEXT(".Result"), ESearchCase::CaseSensitive);
+							TestFalse(TEXT("Discovery omits rejected names"), RejectedNames.ContainsByPredicate([&Name](const FString& RejectedName) { return RejectedName.Equals(Name, ESearchCase::CaseSensitive); }));
+						}
+						TestTrue(TEXT("Discovery retains the qualified valid tool"), bFoundValidTool);
+					}
+					for (const FString& RejectedName : RejectedNames)
+					{
+						if (bToolSearch)
+						{
+							const TSharedRef<FJsonObject> DescribeArguments = MakeShared<FJsonObject>();
+							DescribeArguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(RejectedName)});
+							const TSharedRef<FJsonObject> DescribeParameters = MakeShared<FJsonObject>();
+							DescribeParameters->SetStringField(TEXT("name"), DescribeToolsName);
+							DescribeParameters->SetObjectField(TEXT("arguments"), DescribeArguments);
+							const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), DescribeParameters, Version), TEXT("text"));
+							if (TestEqual(TEXT("descriptor discovery returns one block"), Blocks.Num(), 1))
+							{
+								const FString Answer = Blocks[0]->GetStringField(TEXT("text"));
+								TestTrue(TEXT("malformed descriptor is absent"), ReadDescriptionNames(Answer, TEXT("tools")).IsEmpty());
+								TestEqual(TEXT("malformed descriptor returns an error"), ReadDescriptionNames(Answer, TEXT("errors")).Num(), 1);
+							}
+						}
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						if (bToolSearch) { Arguments->SetStringField(TEXT("tool_name"), RejectedName); }
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : RejectedName);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, !bToolSearch);
+						if (bToolSearch && TestTrue(TEXT("Search returns a result"), Result.IsValid()))
+						{
+							TestTrue(TEXT("Search rejects the malformed name"), Result->GetBoolField(TEXT("isError")));
+							const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(Result, TEXT("text"));
+							if (TestEqual(TEXT("Search rejection has one text block"), Blocks.Num(), 1)) { TestEqualSensitive(TEXT("Search error identifies the rejected name"), Blocks[0]->GetStringField(TEXT("text")), FString::Printf(TEXT("Tool '%s' not found"), *RejectedName)); }
+						}
+						if (bToolSearch)
+						{
+							Arguments->SetStringField(TEXT("toolset_name"), Toolset->Name);
+							Arguments->SetStringField(TEXT("tool_name"), LeafName);
+							const TSharedPtr<FJsonObject> QualifiedResult = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
+							if (TestTrue(TEXT("Qualified search returns a result"), QualifiedResult.IsValid()))
+							{
+								TestTrue(TEXT("Qualified search rejects the malformed descriptor"), QualifiedResult->GetBoolField(TEXT("isError")));
+								const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(QualifiedResult, TEXT("text"));
+								const FString Expected = FString::Printf(TEXT("Tool '%s' not found"), *LeafName);
+								if (TestEqual(TEXT("Qualified search returns one error"), Blocks.Num(), 1)) { TestEqualSensitive(TEXT("Qualified search rejects the exact requested leaf"), Blocks[0]->GetStringField(TEXT("text")), Expected); }
+							}
+						}
+					}
+					TestEqual(TEXT("Rejected prefixes never execute"), Toolset->InvocationCount, 0);
+				});
+
+				It(FString::Printf(TEXT("keeps a native tool with a case-distinct toolset prefix through %s protocol %s"), bToolSearch ? TEXT("tool search") : TEXT("eager mode"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version]
+				{
+					using namespace UE::ModelContextProtocol;
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					const EProtocolVersion PreviousVersion = Settings->MaximumProtocolVersion;
+					Settings->bEnableToolSearch = bToolSearch;
+					Settings->MaximumProtocolVersion = Version;
+					OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; Settings->MaximumProtocolVersion = PreviousVersion; OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+					Toolset->Name = TEXT("McpNativePrefixTest");
+					Toolset->JsonResult = TEXT("{\"returnValue\":\"registry\"}");
+					if (!TestTrue(TEXT("Toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+					ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+					IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+					const TSharedRef<FMockModelContextProtocolTool> NativeTool = MakeShared<FMockModelContextProtocolTool>();
+					NativeTool->Name = Toolset->Name.ToLower() + TEXT(".Result");
+					ON_SCOPE_EXIT { Module.RemoveTool(NativeTool); };
+					if (!TestTrue(TEXT("Case-distinct native tool registers"), Module.AddTool(NativeTool))) { return; }
+					const TSharedRef<FMockModelContextProtocolTool> NativeLeaf = MakeShared<FMockModelContextProtocolTool>();
+					NativeLeaf->Name = Toolset->Name + TEXT(".result");
+					ON_SCOPE_EXIT { Module.RemoveTool(NativeLeaf); };
+					if (!TestTrue(TEXT("Native tool with a case-distinct leaf registers"), Module.AddTool(NativeLeaf))) { return; }
+					FModelContextProtocolServer Server;
+					const FString SessionId = TEXT("native-prefix-session");
+					FServerAccessor::AddInitializedSession(Server, SessionId);
+					TGuardValue<int32> PageSize(PaginationPageSize, 0);
+					const TSharedPtr<FJsonObject> Listed = SendRequest(Server, SessionId, TEXT("tools/list"), MakeShared<FJsonObject>(), Version);
+					if (!TestTrue(TEXT("Tool listing succeeds"), Listed.IsValid())) { return; }
+					const auto IsListed = [&Listed](const FString& Name)
+					{
+						return Listed->GetArrayField(TEXT("tools")).ContainsByPredicate([&Name](const TSharedPtr<FJsonValue>& Value) { return Value->AsObject()->GetStringField(TEXT("name")).Equals(Name, ESearchCase::CaseSensitive); });
+					};
+					TestTrue(TEXT("Native tool is listed with its exact prefix"), IsListed(NativeTool->Name));
+					TestTrue(TEXT("Native tool is listed with its exact leaf"), IsListed(NativeLeaf->Name));
+					TestEqual(TEXT("Registry tool appears directly only in eager mode"), IsListed(Toolset->Name + TEXT(".Result")), !bToolSearch);
+					if (bToolSearch)
+					{
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(NativeTool->Name)});
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), DescribeToolsName);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version), TEXT("text"));
+						if (TestEqual(TEXT("Native description returns one text block"), Blocks.Num(), 1))
+						{
+							const TSharedPtr<FJsonObject> Description = ParseObject(Blocks[0]->GetStringField(TEXT("text")));
+							if (TestTrue(TEXT("Native description parses"), Description.IsValid()))
+							{
+								const TSharedPtr<FJsonObject>* Descriptor = nullptr;
+								TestEqual(TEXT("Native description has no errors"), Description->GetObjectField(TEXT("errors"))->Values.Num(), 0);
+								if (TestTrue(TEXT("Native descriptor exists"), Description->GetObjectField(TEXT("tools"))->TryGetObjectField(NativeTool->Name, Descriptor)))
+								{
+									TestEqualSensitive(TEXT("Native descriptor retains its own spelling"), (*Descriptor)->GetStringField(TEXT("name")), NativeTool->Name);
+									TestEqualSensitive(TEXT("Native descriptor retains its own description"), (*Descriptor)->GetStringField(TEXT("description")), NativeTool->GetDescription());
+								}
+							}
+						}
+					}
+					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+					if (bToolSearch) { Arguments->SetStringField(TEXT("tool_name"), NativeTool->Name); }
+					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+					Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : NativeTool->Name);
+					Parameters->SetObjectField(TEXT("arguments"), Arguments);
+					const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
+					if (TestTrue(TEXT("Native call returns a result"), Result.IsValid())) { TestFalse(TEXT("Native call succeeds"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError"))); }
+					TestTrue(TEXT("Exact native call runs the native tool"), NativeTool->bRunCalled);
+					if (bToolSearch) { Arguments->SetStringField(TEXT("tool_name"), NativeLeaf->Name); }
+					else { Parameters->SetStringField(TEXT("name"), NativeLeaf->Name); }
+					const TSharedPtr<FJsonObject> LeafResult = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
+					if (TestTrue(TEXT("Native leaf call returns a result"), LeafResult.IsValid())) { TestFalse(TEXT("Native leaf call succeeds"), LeafResult->HasField(TEXT("isError")) && LeafResult->GetBoolField(TEXT("isError"))); }
+					TestTrue(TEXT("Exact native leaf call runs the native tool"), NativeLeaf->bRunCalled);
+					TestEqual(TEXT("Native call does not run the case-distinct registry tool"), Toolset->InvocationCount, 0);
+				});
+			}
+		}
+
+		for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+		{
+			It(FString::Printf(TEXT("preserves exact descriptor and error keys through protocol %s"), UE::ModelContextProtocol::ToString(Version)), [this, Version]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+				const EProtocolVersion PreviousVersion = Settings->MaximumProtocolVersion;
+				Settings->bEnableToolSearch = true;
+				Settings->MaximumProtocolVersion = Version;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; Settings->MaximumProtocolVersion = PreviousVersion; OnToolSearchEnabledChanged().Broadcast(); };
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+				const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+				Toolset->Name = TEXT("McpCaseDiscoveryTest");
+				Toolset->OutputSchema = MakeReturnValueOutputSchema(MakeStringSchema());
+				const FString UpperName = Toolset->Name + TEXT(".Result");
+				const FString LowerName = Toolset->Name + TEXT(".result");
+				const TSharedRef<FJsonObject> LowerDescriptor = MakeShared<FJsonObject>();
+				LowerDescriptor->SetStringField(TEXT("name"), LowerName);
+				LowerDescriptor->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+				Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(LowerDescriptor));
+				if (!TestTrue(TEXT("Toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+				const TSharedRef<FMockModelContextProtocolTool> NativeUpper = MakeShared<FMockModelContextProtocolTool>();
+				const TSharedRef<FMockModelContextProtocolTool> NativeLower = MakeShared<FMockModelContextProtocolTool>();
+				NativeUpper->Name = TEXT("McpNative.Read");
+				NativeLower->Name = TEXT("McpNative.read");
+				NativeUpper->OutputSchema = MakeReturnValueOutputSchema(MakeStringSchema());
+				ON_SCOPE_EXIT { Module.RemoveTool(NativeUpper); Module.RemoveTool(NativeLower); };
+				TestTrue(TEXT("Uppercase native name registers"), Module.AddTool(NativeUpper));
+				TestTrue(TEXT("Lowercase native name registers"), Module.AddTool(NativeLower));
+				FModelContextProtocolServer Server;
+				const FString SessionId = TEXT("case-discovery-session");
+				FServerAccessor::AddInitializedSession(Server, SessionId);
+				const auto DescribeNames = [this, &Server, &SessionId, Version](const TCHAR* MetaToolName, const TCHAR* ParameterName, const TArray<FString>& Names)
+				{
+					TArray<TSharedPtr<FJsonValue>> Values;
+					for (const FString& Name : Names) { Values.Add(MakeShared<FJsonValueString>(Name)); }
+					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+					Arguments->SetArrayField(ParameterName, MoveTemp(Values));
+					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+					Parameters->SetStringField(TEXT("name"), MetaToolName);
+					Parameters->SetObjectField(TEXT("arguments"), Arguments);
+					const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version), TEXT("text"));
+					return TestEqual(TEXT("Discovery returns one text block"), Blocks.Num(), 1) ? Blocks[0]->GetStringField(TEXT("text")) : FString();
+				};
+				const TArray<FString> FoundNames = {UpperName, LowerName, NativeUpper->Name, NativeLower->Name};
+				const TArray<FString> MissingNames = {Toolset->Name + TEXT(".RESULT"), UpperName.ToLower(), TEXT("McpNative.READ"), TEXT("Missing"), TEXT("missing")};
+				TArray<FString> RequestedNames = FoundNames;
+				RequestedNames.Append(MissingNames);
+				RequestedNames.Add(UpperName);
+				const FString Answer = DescribeNames(DescribeToolsName, TEXT("tool_names"), RequestedNames);
+				TestTrue(TEXT("Discovery response is valid JSON"), ParseObject(Answer).IsValid());
+				const TArray<FString> DescribedNames = ReadDescriptionNames(Answer, TEXT("tools"));
+				const TArray<FString> ErrorNames = ReadDescriptionNames(Answer, TEXT("errors"));
+				TestEqual(TEXT("Batch keeps every case-distinct descriptor and removes exact duplicates"), DescribedNames.Num(), FoundNames.Num());
+				TestEqual(TEXT("Batch keeps every case-distinct error"), ErrorNames.Num(), MissingNames.Num());
+				const TSharedRef<TJsonReader<>> BatchReader = TJsonReaderFactory<>::Create(Answer);
+				EJsonNotation Notation;
+				int32 Depth = 0;
+				bool bReadTools = false;
+				FString DescriptorKey;
+				int32 DescriptorNameCount = 0;
+				int32 OutputSchemaCount = 0;
+				while (BatchReader->ReadNext(Notation))
+				{
+					if (bReadTools && Depth == 2 && Notation == EJsonNotation::ObjectStart) { DescriptorKey = BatchReader->GetIdentifier(); }
+					if (bReadTools && Depth == 3 && Notation == EJsonNotation::String && BatchReader->GetIdentifier().Equals(TEXT("name"), ESearchCase::CaseSensitive))
+					{
+						++DescriptorNameCount;
+						TestEqualSensitive(TEXT("Batch descriptor name matches its own key"), BatchReader->GetValueAsString(), DescriptorKey);
+					}
+					if (bReadTools && Depth == 3 && Notation == EJsonNotation::ObjectStart && BatchReader->GetIdentifier().Equals(TEXT("outputSchema"), ESearchCase::CaseSensitive))
+					{
+						++OutputSchemaCount;
+						TestTrue(TEXT("Batch output schema stays with its own descriptor"), DescriptorKey.Equals(UpperName, ESearchCase::CaseSensitive) || DescriptorKey.Equals(NativeUpper->Name, ESearchCase::CaseSensitive));
+					}
+					if (Notation == EJsonNotation::ObjectStart || Notation == EJsonNotation::ArrayStart)
+					{
+						if (Depth == 1) { bReadTools = BatchReader->GetIdentifier().Equals(TEXT("tools"), ESearchCase::CaseSensitive); }
+						++Depth;
+					}
+					else if (Notation == EJsonNotation::ObjectEnd || Notation == EJsonNotation::ArrayEnd)
+					{
+						--Depth;
+						if (Depth == 1) { bReadTools = false; }
+					}
+				}
+				TestEqual(TEXT("Every batch descriptor has its own name"), DescriptorNameCount, FoundNames.Num());
+				TestEqual(TEXT("Batch keeps both output schemas"), OutputSchemaCount, 2);
+				for (const FString& Name : FoundNames)
+				{
+					TestTrue(TEXT("Descriptor key preserves exact spelling"), DescribedNames.ContainsByPredicate([&Name](const FString& Candidate) { return Candidate.Equals(Name, ESearchCase::CaseSensitive); }));
+					const TSharedPtr<FJsonObject> SingleAnswer = ParseObject(DescribeNames(DescribeToolsName, TEXT("tool_names"), {Name}));
+					if (!TestTrue(TEXT("Single descriptor response parses"), SingleAnswer.IsValid())) { continue; }
+					const TSharedPtr<FJsonObject>* Descriptor = nullptr;
+					if (!TestTrue(TEXT("Exact descriptor exists"), SingleAnswer->GetObjectField(TEXT("tools"))->TryGetObjectField(Name, Descriptor))) { continue; }
+					TestEqualSensitive(TEXT("Descriptor retains its own name"), (*Descriptor)->GetStringField(TEXT("name")), Name);
+					TestEqual(TEXT("Descriptor retains its own output schema"), (*Descriptor)->HasField(TEXT("outputSchema")), Name.Equals(UpperName, ESearchCase::CaseSensitive) || Name.Equals(NativeUpper->Name, ESearchCase::CaseSensitive));
+				}
+				for (const FString& Name : MissingNames)
+				{
+					TestTrue(TEXT("Error key preserves exact spelling"), ErrorNames.ContainsByPredicate([&Name](const FString& Candidate) { return Candidate.Equals(Name, ESearchCase::CaseSensitive); }));
+				}
+				const FString ToolsetAnswer = DescribeNames(DescribeToolsetsName, TEXT("toolset_names"), {Toolset->Name, Toolset->Name.ToLower(), Toolset->Name.ToUpper(), Toolset->Name});
+				const TArray<FString> DescribedToolsets = ReadDescriptionNames(ToolsetAnswer, TEXT("toolsets"));
+				const TArray<FString> ToolsetErrors = ReadDescriptionNames(ToolsetAnswer, TEXT("errors"));
+				if (TestEqual(TEXT("Only the exact toolset name is described"), DescribedToolsets.Num(), 1)) { TestEqualSensitive(TEXT("Successful toolset key keeps its exact spelling"), DescribedToolsets[0], Toolset->Name); }
+				TestEqual(TEXT("Each incorrect toolset spelling has an error"), ToolsetErrors.Num(), 2);
+				for (const FString& ToolsetName : {Toolset->Name.ToLower(), Toolset->Name.ToUpper()})
+				{
+					TestTrue(TEXT("Toolset error key keeps its exact spelling"), ToolsetErrors.ContainsByPredicate([&ToolsetName](const FString& Name) { return Name.Equals(ToolsetName, ESearchCase::CaseSensitive); }));
+					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+					Arguments->SetStringField(TEXT("toolset_name"), ToolsetName);
+					Arguments->SetStringField(TEXT("tool_name"), TEXT("Result"));
+					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+					Parameters->SetStringField(TEXT("name"), CallToolName);
+					Parameters->SetObjectField(TEXT("arguments"), Arguments);
+					const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
+					if (Result.IsValid()) { TestTrue(TEXT("Incorrect toolset spelling returns an error"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError"))); }
+				}
+				TestEqual(TEXT("Incorrect toolset spelling never executes a tool"), Toolset->InvocationCount, 0);
+				for (const TCHAR* Name : {TEXT("CALL_TOOL"), TEXT("DESCRIBE_TOOLS"), TEXT("DESCRIBE_TOOLSETS"), TEXT("LIST_TOOLSETS")})
+				{
+					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+					Parameters->SetStringField(TEXT("name"), Name);
+					Parameters->SetObjectField(TEXT("arguments"), MakeShared<FJsonObject>());
+					SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, true);
 				}
 			});
 		}
@@ -567,6 +1080,13 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 						Parameters->SetObjectField(TEXT("_meta"), Metadata);
 						const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
 						FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+						if (!SuppliedToolName.Equals(TEXT("Result"), ESearchCase::CaseSensitive) && !SuppliedToolName.Equals(QualifiedName, ESearchCase::CaseSensitive))
+						{
+							TestEqual(TEXT("Different case does not execute the tool"), Toolset->InvocationCount, 0);
+							TestEqual(TEXT("Different case does not record a registry call"), RecordedCalls.Num(), 0);
+							if (Result.IsValid()) { TestTrue(TEXT("Different case returns a tool error"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError"))); }
+							return;
+						}
 						TestEqual(TEXT("the registry executes the tool once"), Toolset->InvocationCount, 1);
 						TestEqualSensitive(TEXT("the registry receives the bare tool name"), Toolset->ReceivedToolName, TEXT("Result"));
 						const TSharedPtr<FJsonObject> ReceivedArguments = ParseObject(Toolset->ReceivedArguments);
@@ -596,73 +1116,125 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 
 		for (const FString& SuppliedToolName : {FString(TEXT("Result")), FString(TEXT("result")), FString(TEXT("ReSuLt"))})
 		{
-			const TCHAR* NameVariant = SuppliedToolName.Equals(TEXT("Result"), ESearchCase::CaseSensitive) ? TEXT("uppercase") : SuppliedToolName.Equals(TEXT("result"), ESearchCase::CaseSensitive) ? TEXT("lowercase") : TEXT("ambiguous");
-			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+			const TCHAR* NameVariant = SuppliedToolName.Equals(TEXT("Result"), ESearchCase::CaseSensitive) ? TEXT("uppercase") : SuppliedToolName.Equals(TEXT("result"), ESearchCase::CaseSensitive) ? TEXT("lowercase") : TEXT("unregistered");
+			for (const bool bToolSearch : {false, true})
 			{
-				It(FString::Printf(TEXT("resolves distinct advertised name %s %s through protocol %s"), NameVariant, *SuppliedToolName, UE::ModelContextProtocol::ToString(Version)), [this, SuppliedToolName, Version]
+				for (const bool bCaseCollision : {false, true})
 				{
-					using namespace UE::ModelContextProtocol;
-					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
-					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
-					const EProtocolVersion PreviousMaximumProtocolVersion = Settings->MaximumProtocolVersion;
-					Settings->MaximumProtocolVersion = Version;
-					Settings->bEnableToolSearch = true;
-					OnToolSearchEnabledChanged().Broadcast();
-					ON_SCOPE_EXIT { Settings->MaximumProtocolVersion = PreviousMaximumProtocolVersion; Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
-					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
-					if (!Registry) { AddError(TEXT("registry exists")); return; }
-					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
-					Toolset->Name = TEXT("McpDistinctToolNameTest");
-					Toolset->OutputSchema = MakeReturnValueOutputSchema(MakeStringSchema());
-					const TSharedRef<FJsonObject> AdditionalTool = MakeShared<FJsonObject>();
-					AdditionalTool->SetStringField(TEXT("name"), Toolset->Name.ToLower() + TEXT(".result"));
-					AdditionalTool->SetObjectField(TEXT("inputSchema"), MakeShared<FJsonObject>());
-					Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(AdditionalTool));
-					const bool bLowercaseTool = SuppliedToolName.Equals(TEXT("result"), ESearchCase::CaseSensitive);
-					const bool bAmbiguousTool = SuppliedToolName.Equals(TEXT("ReSuLt"), ESearchCase::CaseSensitive);
-					Toolset->JsonResult = TEXT("{\"returnValue\":\"ok\"}");
-					if (!TestTrue(TEXT("toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
-					ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
-					IConsoleVariable* AnalyticsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("ToolsetRegistry.EnableAnalytics"));
-					if (!TestNotNull(TEXT("analytics setting exists"), AnalyticsEnabled)) { return; }
-					FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-					const UE::ToolsetRegistry::Tests::FScopedToolCallAnalyticsOverride AnalyticsOverride(*AnalyticsEnabled);
-					TArray<TArray<FAnalyticsEventAttribute>> RecordedCalls;
-					const UE::ToolsetRegistry::Tests::FScopedToolCallCapture Capture(Toolset->Name, AnalyticsOverride.WasEnabled(), RecordToolsetCalls(*this, RecordedCalls));
-					FModelContextProtocolServer Server;
-					const FString SessionId = TEXT("call-tool-distinct-name-session");
-					FServerAccessor::AddInitializedSession(Server, SessionId);
-					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
-					Arguments->SetStringField(TEXT("toolset_name"), Toolset->Name.ToLower());
-					Arguments->SetStringField(TEXT("tool_name"), Toolset->Name + TEXT(".") + SuppliedToolName);
-					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
-					Parameters->SetStringField(TEXT("name"), CallToolName);
-					Parameters->SetObjectField(TEXT("arguments"), Arguments);
-					const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version);
-					FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-					if (TestEqual(TEXT("analytics count follows dispatch"), RecordedCalls.Num(), bAmbiguousTool ? 0 : 1) && !bAmbiguousTool)
+					for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
 					{
-						const FAnalyticsEventAttribute* ToolHash = RecordedCalls[0].FindByPredicate([](const FAnalyticsEventAttribute& Attribute) { return Attribute.GetName() == TEXT("ToolNameHash"); });
-						const FString QualifiedName = Toolset->Name + TEXT(".") + SuppliedToolName;
-						if (TestNotNull(TEXT("tool hash exists"), ToolHash)) { TestEqualSensitive(TEXT("tool hash preserves case-distinct names"), ToolHash->GetValue(), LexToString(UE::ToolsetRegistry::Analytics::HashIdentifier(QualifiedName))); }
+						It(FString::Printf(TEXT("matches %s name %s with %s through %s protocol %s"), NameVariant, *SuppliedToolName, bCaseCollision ? TEXT("case-distinct tools") : TEXT("one tool"), bToolSearch ? TEXT("tool search") : TEXT("eager mode"), UE::ModelContextProtocol::ToString(Version)), [this, SuppliedToolName, Version, bToolSearch, bCaseCollision]
+						{
+							using namespace UE::ModelContextProtocol;
+							UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+							const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+							const EProtocolVersion PreviousMaximumProtocolVersion = Settings->MaximumProtocolVersion;
+							Settings->MaximumProtocolVersion = Version;
+							Settings->bEnableToolSearch = bToolSearch;
+							OnToolSearchEnabledChanged().Broadcast();
+							ON_SCOPE_EXIT { Settings->MaximumProtocolVersion = PreviousMaximumProtocolVersion; Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+							UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+							if (!Registry) { AddError(TEXT("registry exists")); return; }
+							const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+							Toolset->Name = TEXT("McpDistinctToolNameTest");
+							Toolset->OutputSchema = MakeReturnValueOutputSchema(MakeStringSchema());
+							const TSharedRef<FJsonObject> AdditionalTool = MakeShared<FJsonObject>();
+							AdditionalTool->SetStringField(TEXT("name"), Toolset->Name + TEXT(".result"));
+							AdditionalTool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+							if (bCaseCollision) { Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(AdditionalTool)); }
+							const bool bLowercaseTool = bCaseCollision && SuppliedToolName.Equals(TEXT("result"), ESearchCase::CaseSensitive);
+							const bool bUnknownTool = !SuppliedToolName.Equals(TEXT("Result"), ESearchCase::CaseSensitive) && !bLowercaseTool;
+							const FString ExpectedToolName = bLowercaseTool ? TEXT("result") : TEXT("Result");
+							Toolset->JsonResult = TEXT("{\"returnValue\":\"ok\"}");
+							if (!TestTrue(TEXT("toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+							ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+							IConsoleVariable* AnalyticsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("ToolsetRegistry.EnableAnalytics"));
+							if (!TestNotNull(TEXT("analytics setting exists"), AnalyticsEnabled)) { return; }
+							FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+							const UE::ToolsetRegistry::Tests::FScopedToolCallAnalyticsOverride AnalyticsOverride(*AnalyticsEnabled);
+							TArray<TArray<FAnalyticsEventAttribute>> RecordedCalls;
+							const UE::ToolsetRegistry::Tests::FScopedToolCallCapture Capture(Toolset->Name, AnalyticsOverride.WasEnabled(), RecordToolsetCalls(*this, RecordedCalls));
+							FModelContextProtocolServer Server;
+							const FString SessionId = TEXT("call-tool-distinct-name-session");
+							FServerAccessor::AddInitializedSession(Server, SessionId);
+							TSharedPtr<FJsonObject> Catalog;
+							if (bToolSearch)
+							{
+								const TSharedRef<FJsonObject> DiscoveryArguments = MakeShared<FJsonObject>();
+								DiscoveryArguments->SetArrayField(TEXT("toolset_names"), {MakeShared<FJsonValueString>(Toolset->Name)});
+								DiscoveryArguments->SetBoolField(TEXT("include_schemas"), true);
+								const TSharedRef<FJsonObject> DiscoveryParameters = MakeShared<FJsonObject>();
+								DiscoveryParameters->SetStringField(TEXT("name"), DescribeToolsetsName);
+								DiscoveryParameters->SetObjectField(TEXT("arguments"), DiscoveryArguments);
+								const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), DiscoveryParameters, Version), TEXT("text"));
+								if (!TestEqual(TEXT("Toolset discovery returns one text block"), Blocks.Num(), 1)) { return; }
+								Catalog = DescribedToolsetOf(ParseObject(Blocks[0]->GetStringField(TEXT("text"))), Toolset->Name);
+							}
+							else
+							{
+								const int32 SavedPageSize = PaginationPageSize;
+								PaginationPageSize = 0;
+								ON_SCOPE_EXIT { PaginationPageSize = SavedPageSize; };
+								Catalog = SendRequest(Server, SessionId, TEXT("tools/list"), MakeShared<FJsonObject>(), Version);
+							}
+							if (!TestTrue(TEXT("Discovery returns a catalog"), Catalog.IsValid())) { return; }
+							const TArray<TSharedPtr<FJsonValue>>* ListedTools = nullptr;
+							if (!TestTrue(TEXT("Catalog has tools"), Catalog->TryGetArrayField(TEXT("tools"), ListedTools))) { return; }
+							int32 PrimaryCount = 0;
+							int32 SecondaryCount = 0;
+							for (const TSharedPtr<FJsonValue>& ListedTool : *ListedTools)
+							{
+								const TSharedPtr<FJsonObject> Descriptor = ListedTool->AsObject();
+								const FString ListedName = Descriptor->GetStringField(TEXT("name"));
+								if (!ListedName.StartsWith(Toolset->Name + TEXT("."), ESearchCase::CaseSensitive)) { continue; }
+								const bool bPrimary = ListedName.Equals(Toolset->Name + TEXT(".Result"), ESearchCase::CaseSensitive);
+								if (bPrimary)
+								{
+									++PrimaryCount;
+								}
+								else
+								{
+									++SecondaryCount;
+								}
+								TestTrue(TEXT("Discovery keeps each advertised spelling"), bPrimary || (bCaseCollision && ListedName.Equals(AdditionalTool->GetStringField(TEXT("name")), ESearchCase::CaseSensitive)));
+								TestEqual(TEXT("Discovery keeps each output schema"), Descriptor->HasField(TEXT("outputSchema")), bPrimary);
+							}
+							TestEqual(TEXT("Discovery lists the primary tool once"), PrimaryCount, 1);
+							TestEqual(TEXT("Discovery keeps the case-distinct tool"), SecondaryCount, bCaseCollision ? 1 : 0);
+							const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+							Arguments->SetStringField(TEXT("toolset_name"), Toolset->Name);
+							Arguments->SetStringField(TEXT("tool_name"), Toolset->Name + TEXT(".") + SuppliedToolName);
+							const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+							const FString EagerName = Toolset->Name + TEXT(".") + SuppliedToolName;
+							Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : EagerName);
+							Parameters->SetObjectField(TEXT("arguments"), bToolSearch ? Arguments : MakeShared<FJsonObject>());
+							const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, bUnknownTool && !bToolSearch);
+							FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+							if (TestEqual(TEXT("analytics count follows dispatch"), RecordedCalls.Num(), bUnknownTool ? 0 : 1) && !bUnknownTool)
+							{
+								const FAnalyticsEventAttribute* ToolHash = RecordedCalls[0].FindByPredicate([](const FAnalyticsEventAttribute& Attribute) { return Attribute.GetName() == TEXT("ToolNameHash"); });
+								const FString QualifiedName = Toolset->Name + TEXT(".") + ExpectedToolName;
+								if (TestNotNull(TEXT("tool hash exists"), ToolHash)) { TestEqualSensitive(TEXT("tool hash preserves case-distinct names"), ToolHash->GetValue(), LexToString(UE::ToolsetRegistry::Analytics::HashIdentifier(QualifiedName))); }
+							}
+							TestEqual(TEXT("dispatch selects only an exact tool"), Toolset->InvocationCount, bUnknownTool ? 0 : 1);
+							if (!Result.IsValid()) { return; }
+							if (bToolSearch || !bUnknownTool) { TestEqual(TEXT("unregistered names return an error"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError")), bUnknownTool); }
+							if (bUnknownTool) { return; }
+							TestEqualSensitive(TEXT("dispatch preserves the exact advertised name"), Toolset->ReceivedToolName, ExpectedToolName);
+							TestEqual(TEXT("the selected schema controls structured content"), Result->HasField(TEXT("structuredContent")), !bLowercaseTool);
+							if (bLowercaseTool)
+							{
+								const TArray<TSharedPtr<FJsonObject>> TextBlocks = ContentBlocksOfType(Result, TEXT("text"));
+								if (TestEqual(TEXT("the no-schema result has one text block"), TextBlocks.Num(), 1)) { TestEqual(TEXT("the no-schema result keeps its JSON text"), TextBlocks[0]->GetStringField(TEXT("text")), Toolset->JsonResult); }
+							}
+							else
+							{
+								const TSharedPtr<FJsonValue> ReturnValue = ResolvePointer(Result, TEXT("/structuredContent/returnValue"));
+								if (TestTrue(TEXT("the declared schema supplies structured content"), ReturnValue.IsValid())) { TestEqual(TEXT("the structured result keeps its value"), ReturnValue->AsString(), TEXT("ok")); }
+							}
+						});
 					}
-					TestEqual(TEXT("dispatch selects one exact tool or rejects ambiguity"), Toolset->InvocationCount, bAmbiguousTool ? 0 : 1);
-					if (!Result.IsValid()) { return; }
-					TestEqual(TEXT("ambiguous names return an error"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError")), bAmbiguousTool);
-					if (bAmbiguousTool) { return; }
-					TestTrue(TEXT("dispatch preserves the exact advertised name"), Toolset->ReceivedToolName.Equals(SuppliedToolName, ESearchCase::CaseSensitive));
-					TestEqual(TEXT("the selected schema controls structured content"), Result->HasField(TEXT("structuredContent")), !bLowercaseTool);
-					if (bLowercaseTool)
-					{
-						const TArray<TSharedPtr<FJsonObject>> TextBlocks = ContentBlocksOfType(Result, TEXT("text"));
-						if (TestEqual(TEXT("the no-schema result has one text block"), TextBlocks.Num(), 1)) { TestEqual(TEXT("the no-schema result keeps its JSON text"), TextBlocks[0]->GetStringField(TEXT("text")), Toolset->JsonResult); }
-					}
-					else
-					{
-						const TSharedPtr<FJsonValue> ReturnValue = ResolvePointer(Result, TEXT("/structuredContent/returnValue"));
-						if (TestTrue(TEXT("the declared schema supplies structured content"), ReturnValue.IsValid())) { TestEqual(TEXT("the structured result keeps its value"), ReturnValue->AsString(), TEXT("ok")); }
-					}
-				});
+				}
 			}
 		}
 
@@ -699,8 +1271,8 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 				const FString SessionId = TEXT("call-tool-cache-owner-session");
 				FServerAccessor::AddInitializedSession(Server, SessionId);
 				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
-				Arguments->SetStringField(TEXT("toolset_name"), Nested->Name.ToLower());
-				Arguments->SetStringField(TEXT("tool_name"), TEXT("rEsUlT"));
+				Arguments->SetStringField(TEXT("toolset_name"), Nested->Name);
+				Arguments->SetStringField(TEXT("tool_name"), TEXT("Result"));
 				const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
 				Parameters->SetStringField(TEXT("name"), CallToolName);
 				Parameters->SetObjectField(TEXT("arguments"), Arguments);
@@ -764,32 +1336,555 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			}
 		}
 
-		It(TEXT("reports an unknown prefixed toolset without duplicating its name"), [this]
+		for (const bool bWrongCase : {false, true})
 		{
-			using namespace UE::ModelContextProtocol;
-			UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
-			const bool bPrevious = Settings->bEnableToolSearch;
-			Settings->bEnableToolSearch = true;
-			OnToolSearchEnabledChanged().Broadcast();
-			ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPrevious; OnToolSearchEnabledChanged().Broadcast(); };
+			It(bWrongCase ? TEXT("reports a wrong-case toolset with the offered spelling") : TEXT("reports an unknown prefixed toolset without duplicating its name"), [this, bWrongCase]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPrevious = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = true;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPrevious; OnToolSearchEnabledChanged().Broadcast(); };
+				FModelContextProtocolServer Server;
+				const FString SessionId = TEXT("call-tool-missing-session");
+				FServerAccessor::AddInitializedSession(Server, SessionId);
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+				const TSharedRef<FRebuildBurstTestToolset> Toolset = MakeShared<FRebuildBurstTestToolset>(TEXT("McpCallToolOfferedName"));
+				if (!TestTrue(TEXT("Offered toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				const FString SuppliedName = bWrongCase ? Toolset->GetToolsetName().ToLower() : FString(TEXT("McpCallToolNameTest.Missing"));
+				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+				Arguments->SetStringField(TEXT("toolset_name"), SuppliedName);
+				Arguments->SetStringField(TEXT("tool_name"), SuppliedName + TEXT(".Ping"));
+				const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+				Parameters->SetStringField(TEXT("name"), CallToolName);
+				Parameters->SetObjectField(TEXT("arguments"), Arguments);
+				const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters);
+				if (!Result.IsValid()) { return; }
+				TestTrue(TEXT("unknown toolset returns an error"), Result->GetBoolField(TEXT("isError")));
+				const TArray<TSharedPtr<FJsonObject>> TextBlocks = ContentBlocksOfType(Result, TEXT("text"));
+				if (TestEqual(TEXT("one error message exists"), TextBlocks.Num(), 1))
+				{
+					const FString Message = TextBlocks[0]->GetStringField(TEXT("text"));
+					const FString ExpectedPrefix = FString::Printf(TEXT("Toolset '%s' not found. Available toolsets: "), *SuppliedName);
+					TestTrue(TEXT("The error identifies the rejected toolset"), Message.StartsWith(ExpectedPrefix, ESearchCase::CaseSensitive));
+					TestTrue(TEXT("The error includes the exact offered spelling"), Message.RightChop(ExpectedPrefix.Len()).Contains(Toolset->GetToolsetName(), ESearchCase::CaseSensitive));
+				}
+			});
+		}
+	});
+
+	Describe(TEXT("SchemaLessOwnership"), [this]
+	{
+		for (const bool bExternal : {false, true})
+		{
+			It(FString::Printf(TEXT("uses %s ownership for names absent from the schema"), bExternal ? TEXT("exact external") : TEXT("case-insensitive native")), [this, bExternal]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = true;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!Registry) { AddError(TEXT("Registry exists")); return; }
+				const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+				Toolset->Name = TEXT("McpSchemaLessOwnership");
+				Toolset->bAllowCaseDistinctNames = bExternal;
+				const FString OwnedName = Toolset->Name + TEXT(".hidden");
+				const FString VariantName = Toolset->Name + TEXT(".Hidden");
+				Toolset->SchemaLessNames = {OwnedName};
+				if (!TestTrue(TEXT("Provider registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				const TSharedPtr<IModelContextProtocolTool> Describe = IModelContextProtocolModule::GetChecked().FindTool(DescribeToolsName);
+				if (!TestTrue(TEXT("describe_tools exists"), Describe.IsValid())) { return; }
+				for (const FString& Name : {OwnedName, VariantName})
+				{
+					const TSharedRef<FMockModelContextProtocolTool> Native = MakeShared<FMockModelContextProtocolTool>();
+					Native->Name = Name;
+					if (!TestTrue(TEXT("Native tool registers"), IModelContextProtocolModule::GetChecked().AddTool(Native))) { continue; }
+					ON_SCOPE_EXIT { IModelContextProtocolModule::GetChecked().RemoveTool(Native); };
+					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+					Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(Name)});
+					const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(Describe->Run(Arguments).JsonObject, TEXT("text"));
+					if (!TestEqual(TEXT("Description returns one text block"), Blocks.Num(), 1)) { continue; }
+					const TSharedPtr<FJsonObject> Answer = ParseObject(Blocks[0]->GetStringField(TEXT("text")));
+					if (!TestTrue(TEXT("Description parses"), Answer.IsValid())) { continue; }
+					const bool bFallbackAllowed = bExternal && Name.Equals(VariantName, ESearchCase::CaseSensitive);
+					TestEqual(TEXT("Owned names cannot use native descriptor fallback"), Answer->GetObjectField(TEXT("tools"))->HasField(Name), bFallbackAllowed);
+					TestEqual(TEXT("Only a distinct external name avoids the ownership error"), Answer->GetObjectField(TEXT("errors"))->HasField(Name), !bFallbackAllowed);
+				}
+			});
+		}
+	});
+
+	Describe(TEXT("LocalCaseCollisionRefresh"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			It(FString::Printf(TEXT("withdraws a case-colliding local catalog in %s"), bToolSearch ? TEXT("search mode") : TEXT("eager mode")), [this, bToolSearch]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = bToolSearch;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+				const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+				Toolset->Name = TEXT("McpLocalCaseCollisionRefresh");
+				Toolset->bAllowCaseDistinctNames = false;
+				Toolset->JsonResult = TEXT("{}");
+				if (!TestTrue(TEXT("Original catalog registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				FModelContextProtocolServer Server;
+				const FString SessionId = TEXT("local-case-collision-refresh");
+				FServerAccessor::AddInitializedSession(Server, SessionId);
+				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+				if (bToolSearch)
+				{
+					Arguments->SetStringField(TEXT("toolset_name"), Toolset->Name);
+					Arguments->SetStringField(TEXT("tool_name"), TEXT("Result"));
+				}
+				const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+				Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : Toolset->Name + TEXT(".Result"));
+				Parameters->SetObjectField(TEXT("arguments"), Arguments);
+				SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, EProtocolVersion::Version2025_11_25);
+				TestEqual(TEXT("Original exact name executes"), Toolset->InvocationCount, 1);
+				const TSharedRef<FJsonObject> Collision = MakeShared<FJsonObject>();
+				Collision->SetStringField(TEXT("name"), Toolset->Name + TEXT(".result"));
+				Collision->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+				Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(Collision));
 #if !NO_LOGGING
-			AddExpectedError(TEXT("Toolset 'McpCallToolNameTest.Missing' not found"), EAutomationExpectedErrorFlags::Contains);
+				const FLogCategoryBase* LogCategory = FLogSuppressionInterface::Get().FindCategory(FName(TEXT("LogToolsetRegistry")));
+				if (!TestNotNull(TEXT("Registry log category exists"), LogCategory)) { return; }
+				FLogScopedVerbosityOverride VerbosityOverride(const_cast<FLogCategoryBase*>(LogCategory), ELogVerbosity::Error);
+				AddExpectedMessage(TEXT("Local tool names must be unique ignoring case"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
 #endif
-			FModelContextProtocolServer Server;
-			const FString SessionId = TEXT("call-tool-missing-session");
-			FServerAccessor::AddInitializedSession(Server, SessionId);
-			const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
-			Arguments->SetStringField(TEXT("toolset_name"), TEXT("McpCallToolNameTest.Missing"));
-			Arguments->SetStringField(TEXT("tool_name"), TEXT("McpCallToolNameTest.Missing.Result"));
-			const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
-			Parameters->SetStringField(TEXT("name"), CallToolName);
-			Parameters->SetObjectField(TEXT("arguments"), Arguments);
-			const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters);
-			if (!Result.IsValid()) { return; }
-			TestTrue(TEXT("unknown toolset returns an error"), Result->GetBoolField(TEXT("isError")));
-			const TArray<TSharedPtr<FJsonObject>> TextBlocks = ContentBlocksOfType(Result, TEXT("text"));
-			if (TestEqual(TEXT("one error message exists"), TextBlocks.Num(), 1)) { TestTrue(TEXT("the error uses the supplied toolset name"), TextBlocks[0]->GetStringField(TEXT("text")).StartsWith(TEXT("Toolset 'McpCallToolNameTest.Missing' not found"))); }
-		});
+				Registry->RefreshToolset(Toolset);
+				TestFalse(TEXT("Registry disables the case-colliding catalog"), Registry->Find(Toolset->Name).IsValid());
+				SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, EProtocolVersion::Version2025_11_25, nullptr, !bToolSearch);
+				TestEqual(TEXT("A case-colliding catalog cannot execute"), Toolset->InvocationCount, 1);
+				Toolset->AdditionalTools.Reset();
+				Registry->RefreshToolset(Toolset);
+				SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, EProtocolVersion::Version2025_11_25);
+				TestEqual(TEXT("A valid refresh restores dispatch"), Toolset->InvocationCount, 2);
+			});
+		}
+	});
+
+	Describe(TEXT("CaseSensitiveDescriptorOwnership"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			It(FString::Printf(TEXT("keeps a direct MCP tool with a case-distinct registry name in %s"), bToolSearch ? TEXT("search mode") : TEXT("eager mode")), [this, bToolSearch]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = bToolSearch;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!Registry) { AddError(TEXT("Registry exists")); return; }
+				const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+				Toolset->Name = TEXT("McpCaseSensitiveDescriptorOwnership");
+				Toolset->bAllowCaseDistinctNames = false;
+				if (!TestTrue(TEXT("Provider registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				const TSharedRef<FMockModelContextProtocolTool> Native = MakeShared<FMockModelContextProtocolTool>();
+				Native->Name = Toolset->Name + TEXT(".result");
+				TestFalse(TEXT("Provider does not claim the case-distinct MCP name"), Toolset->HasRegisteredToolName(Native->Name));
+				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+				if (!TestTrue(TEXT("Native tool registers"), Module.AddTool(Native))) { return; }
+				ON_SCOPE_EXIT { Module.RemoveTool(Native); };
+				FModelContextProtocolServer Server;
+				const FString SessionId = TEXT("case-sensitive-descriptor-ownership");
+				FServerAccessor::AddInitializedSession(Server, SessionId);
+				if (bToolSearch)
+				{
+					const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+					Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(Native->Name)});
+					const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+					Parameters->SetStringField(TEXT("name"), DescribeToolsName);
+					Parameters->SetObjectField(TEXT("arguments"), Arguments);
+					const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, EProtocolVersion::Version2025_11_25), TEXT("text"));
+					if (!TestEqual(TEXT("Native description returns one text block"), Blocks.Num(), 1)) { return; }
+					const TSharedPtr<FJsonObject> Description = ParseObject(Blocks[0]->GetStringField(TEXT("text")));
+					TestEqual(TEXT("Native description has no errors"), Description->GetObjectField(TEXT("errors"))->Values.Num(), 0);
+					const TSharedPtr<FJsonObject>* Descriptor = nullptr;
+					if (TestTrue(TEXT("Native descriptor remains available"), Description->GetObjectField(TEXT("tools"))->TryGetObjectField(Native->Name, Descriptor)))
+					{
+						TestEqualSensitive(TEXT("Description comes from the direct MCP tool"), (*Descriptor)->GetStringField(TEXT("description")), Native->Description);
+					}
+				}
+				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+				if (bToolSearch) { Arguments->SetStringField(TEXT("tool_name"), Native->Name); }
+				const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+				Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : Native->Name);
+				Parameters->SetObjectField(TEXT("arguments"), Arguments);
+				SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, EProtocolVersion::Version2025_11_25);
+				TestTrue(TEXT("Native tool remains callable"), Native->bRunCalled);
+			});
+		}
+	});
+
+	Describe(TEXT("ExactRegistryDispatch"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const bool bBareToolName : {false, true})
+			{
+				It(FString::Printf(TEXT("rejects external aliases before and after catalog changes with %s names in %s"), bBareToolName ? TEXT("bare") : TEXT("qualified"), bToolSearch ? TEXT("search mode") : TEXT("eager mode")), [this, bToolSearch, bBareToolName]
+				{
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					Settings->bEnableToolSearch = bToolSearch;
+					UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+#if !NO_LOGGING
+					const FLogCategoryBase* LogCategory = FLogSuppressionInterface::Get().FindCategory(FName(TEXT("LogToolsetRegistry")));
+					if (!TestNotNull(TEXT("Toolset registry log category exists"), LogCategory)) { return; }
+					FLogScopedVerbosityOverride VerbosityOverride(const_cast<FLogCategoryBase*>(LogCategory), ELogVerbosity::Error);
+#endif
+					Toolset->Name = TEXT("McpExactRegistryTest");
+					Toolset->bBareToolName = bBareToolName;
+					Toolset->JsonResult = TEXT("{}");
+					if (!TestTrue(TEXT("External toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+					ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+					for (const bool bIncludeVariant : {false, true, false})
+					{
+						Toolset->AdditionalTools.Reset();
+						if (bIncludeVariant)
+						{
+							const TSharedRef<FJsonObject> Variant = MakeShared<FJsonObject>();
+							Variant->SetStringField(TEXT("name"), bBareToolName ? TEXT("result") : Toolset->Name + TEXT(".result"));
+							Variant->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+							Variant->SetObjectField(TEXT("annotations"), ParseObject(TEXT("{\"accessMode\":\"write\"}")));
+							Toolset->AdditionalTools.Add(MakeShared<FJsonValueObject>(Variant));
+						}
+						Registry->RefreshToolset(Toolset);
+						for (const FString& Name : {Toolset->Name + TEXT(".Result"), Toolset->Name + TEXT(".result"), Toolset->Name + TEXT(".RESULT"), Toolset->Name.ToLower() + TEXT(".Result")})
+						{
+							const bool bAdvertised = Name.Equals(Toolset->Name + TEXT(".Result"), ESearchCase::CaseSensitive) || (bIncludeVariant && Name.Equals(Toolset->Name + TEXT(".result"), ESearchCase::CaseSensitive));
+							const TSharedPtr<const FJsonObject> Annotations = Registry->FindToolAnnotations(Name);
+							TestEqual(TEXT("Only exact advertised names have annotations"), Annotations.IsValid(), bAdvertised);
+							if (Annotations.IsValid() && bAdvertised)
+							{
+								TestEqualSensitive(TEXT("Annotations belong to the exact tool"), Annotations->GetStringField(TEXT("accessMode")), Name.EndsWith(TEXT(".Result"), ESearchCase::CaseSensitive) ? TEXT("read") : TEXT("write"));
+							}
+							const int32 PreviousCount = Toolset->InvocationCount;
+#if !NO_LOGGING
+							if (Name.StartsWith(Toolset->Name.ToLower() + TEXT("."), ESearchCase::CaseSensitive))
+							{
+								AddExpectedMessage(TEXT("not found"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+							}
+#endif
+							const TValueOrError<FString, FString> Result = Registry->ExecuteTool(Name, TEXT("{}")).Consume();
+							TestEqual(TEXT("Registry dispatch accepts only exact advertised names"), Result.HasValue(), bAdvertised);
+							TestEqual(TEXT("Rejected aliases never reach the provider"), Toolset->InvocationCount, PreviousCount + (bAdvertised ? 1 : 0));
+							if (bAdvertised) { TestEqualSensitive(TEXT("Provider receives the requested spelling"), Toolset->ReceivedToolName, Name.RightChop(Toolset->Name.Len() + 1)); }
+						}
+					}
+				});
+			}
+		}
+	});
+
+	Describe(TEXT("CaseOnlyProviderReplacement"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+			{
+				It(FString::Printf(TEXT("removes the stored spelling and schema through %s protocol %s"), bToolSearch ? TEXT("search mode") : TEXT("eager mode"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version]
+				{
+					using namespace UE::ModelContextProtocol;
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					const EProtocolVersion PreviousVersion = Settings->MaximumProtocolVersion;
+					Settings->bEnableToolSearch = bToolSearch;
+					Settings->MaximumProtocolVersion = Version;
+					OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; Settings->MaximumProtocolVersion = PreviousVersion; OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+					const TSharedRef<FOutputContractTestToolset> Original = MakeShared<FOutputContractTestToolset>();
+					Original->Name = TEXT("McpCaseReplacementTest");
+					Original->OutputSchema = MakeReturnValueOutputSchema(MakeStringSchema());
+					Original->JsonResult = TEXT("{\"returnValue\":\"original\"}");
+					if (!TestTrue(TEXT("Original provider registers"), Registry->RegisterToolset(Original))) { return; }
+					const TSharedRef<FOutputContractTestToolset> Replacement = MakeShared<FOutputContractTestToolset>();
+					Replacement->Name = Original->Name.ToLower();
+					Replacement->OutputSchema = MakeReturnValueOutputSchema(ParseObject(TEXT("{\"type\":\"integer\"}")).ToSharedRef());
+					Replacement->JsonResult = TEXT("{\"returnValue\":17}");
+					ON_SCOPE_EXIT { if (Registry->FindRegistered(Replacement->Name).IsValid()) { Registry->UnregisterToolset(Replacement); } };
+					FModelContextProtocolServer Server;
+					const FString SessionId = TEXT("case-replacement-session");
+					FServerAccessor::AddInitializedSession(Server, SessionId);
+					const FString OriginalName = Original->Name + TEXT(".Result");
+					const FString ReplacementName = Replacement->Name + TEXT(".Result");
+					const auto Call = [this, &Server, &SessionId, bToolSearch, Version](const FString& Name, bool bMissing)
+					{
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						if (bToolSearch)
+						{
+							int32 Separator = INDEX_NONE;
+							Name.FindLastChar(TEXT('.'), Separator);
+							Arguments->SetStringField(TEXT("toolset_name"), Name.Left(Separator));
+							Arguments->SetStringField(TEXT("tool_name"), Name);
+						}
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : Name);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, bMissing && !bToolSearch);
+						if (Result.IsValid() && (bToolSearch || !bMissing)) { TestEqual(TEXT("Only current exact names execute"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError")), bMissing); }
+						return Result;
+					};
+					Call(OriginalName, false);
+					Original->bValid = false;
+					if (!TestTrue(TEXT("Case-only replacement registers"), Registry->RegisterToolset(Replacement))) { return; }
+					TestFalse(TEXT("Old eager adapter is removed"), IModelContextProtocolModule::GetChecked().FindTool(OriginalName).IsValid());
+					Call(OriginalName, true);
+					TestEqual(TEXT("Old spelling does not reach the replacement"), Replacement->InvocationCount, 0);
+					const TSharedPtr<FJsonObject> ReplacementResult = Call(ReplacementName, false);
+					if (TestTrue(TEXT("Replacement call returns a result"), ReplacementResult.IsValid()))
+					{
+						const TSharedPtr<FJsonObject>* Structured = nullptr;
+						if (TestTrue(TEXT("Replacement uses its output schema"), ReplacementResult->TryGetObjectField(TEXT("structuredContent"), Structured)))
+						{
+							TestEqual(TEXT("Replacement returns its integer result"), (*Structured)->GetIntegerField(TEXT("returnValue")), 17);
+						}
+					}
+					TSharedPtr<FJsonObject> Catalog;
+					if (bToolSearch)
+					{
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(OriginalName), MakeShared<FJsonValueString>(ReplacementName)});
+						Arguments->SetBoolField(TEXT("include_schemas"), true);
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), DescribeToolsName);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version), TEXT("text"));
+						if (!TestEqual(TEXT("Search discovery returns one text block"), Blocks.Num(), 1)) { return; }
+						const TSharedPtr<FJsonObject> Description = ParseObject(Blocks[0]->GetStringField(TEXT("text")));
+						TestTrue(TEXT("Search discovery rejects the old spelling"), Description->GetObjectField(TEXT("errors"))->HasField(OriginalName));
+						TArray<TSharedPtr<FJsonValue>> Descriptors;
+						Description->GetObjectField(TEXT("tools"))->Values.GenerateValueArray(Descriptors);
+						Catalog = MakeShared<FJsonObject>();
+						Catalog->SetArrayField(TEXT("tools"), MoveTemp(Descriptors));
+					}
+					else
+					{
+						const int32 PreviousPageSize = PaginationPageSize;
+						PaginationPageSize = 0;
+						ON_SCOPE_EXIT { PaginationPageSize = PreviousPageSize; };
+						Catalog = SendRequest(Server, SessionId, TEXT("tools/list"), MakeShared<FJsonObject>(), Version);
+					}
+					const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+					if (!Catalog.IsValid() || !Catalog->TryGetArrayField(TEXT("tools"), Tools) || Tools == nullptr)
+					{
+						AddError(TEXT("Discovery returns tools"));
+						return;
+					}
+					bool bFoundReplacement = false;
+					for (const TSharedPtr<FJsonValue>& Tool : *Tools)
+					{
+						const TSharedPtr<FJsonObject> Descriptor = Tool->AsObject();
+						const FString Name = Descriptor->GetStringField(TEXT("name"));
+						TestFalse(TEXT("Discovery removes the old spelling"), Name.Equals(OriginalName, ESearchCase::CaseSensitive));
+						if (Name.Equals(ReplacementName, ESearchCase::CaseSensitive))
+						{
+							bFoundReplacement = true;
+							TestEqualSensitive(TEXT("Discovery uses the replacement schema"), Descriptor->GetObjectField(TEXT("outputSchema"))->GetObjectField(TEXT("properties"))->GetObjectField(TEXT("returnValue"))->GetStringField(TEXT("type")), TEXT("integer"));
+						}
+					}
+					TestTrue(TEXT("Discovery includes the replacement"), bFoundReplacement);
+					TestTrue(TEXT("Removal through the old spelling removes the registered provider"), Registry->UnregisterToolset(Original));
+					TestFalse(TEXT("Replacement eager adapter is removed"), IModelContextProtocolModule::GetChecked().FindTool(ReplacementName).IsValid());
+					const int32 PreviousCount = Replacement->InvocationCount;
+					Call(OriginalName, true);
+					Call(ReplacementName, true);
+					TestEqual(TEXT("Removed names do not dispatch"), Replacement->InvocationCount, PreviousCount);
+				});
+			}
+		}
+	});
+
+	Describe(TEXT("CatalogReplacement"), [this]
+	{
+		for (const bool bToolSearch : {false, true})
+		{
+			for (const UE::ModelContextProtocol::EProtocolVersion Version : {UE::ModelContextProtocol::EProtocolVersion::Version2025_11_25, UE::ModelContextProtocol::EProtocolVersion::Version2026_07_28})
+			{
+				It(FString::Printf(TEXT("updates names and output schemas through %s protocol %s"), bToolSearch ? TEXT("ownerless search") : TEXT("eager refresh"), UE::ModelContextProtocol::ToString(Version)), [this, bToolSearch, Version]
+				{
+					using namespace UE::ModelContextProtocol;
+					UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+					const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+					const EProtocolVersion PreviousMaximumProtocolVersion = Settings->MaximumProtocolVersion;
+					Settings->MaximumProtocolVersion = Version;
+					Settings->bEnableToolSearch = bToolSearch;
+					OnToolSearchEnabledChanged().Broadcast();
+					ON_SCOPE_EXIT { Settings->MaximumProtocolVersion = PreviousMaximumProtocolVersion; Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+					UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+					if (!Registry) { AddError(TEXT("registry exists")); return; }
+					const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+					Toolset->Name = TEXT("McpCatalogReplacementTest");
+					Toolset->JsonResult = TEXT("{\"returnValue\":\"ok\"}");
+					const auto MakeCatalog = [&Toolset](bool bReplaced)
+					{
+						const TSharedRef<FJsonObject> Schema = MakeShared<FJsonObject>();
+						Schema->SetStringField(TEXT("name"), Toolset->Name);
+						TArray<TSharedPtr<FJsonValue>> Tools;
+						for (const FString& Name : {FString(TEXT("Read")), FString(TEXT("read")), FString(bReplaced ? TEXT("Added") : TEXT("Removed"))})
+						{
+							const TSharedRef<FJsonObject> Tool = MakeShared<FJsonObject>();
+							Tool->SetStringField(TEXT("name"), Toolset->Name + TEXT(".") + Name);
+							Tool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+							if (Name.Equals(bReplaced ? TEXT("read") : TEXT("Read"), ESearchCase::CaseSensitive))
+							{
+								Tool->SetObjectField(TEXT("outputSchema"), MakeReturnValueOutputSchema(MakeStringSchema()));
+							}
+							Tools.Add(MakeShared<FJsonValueObject>(Tool));
+						}
+						if (bReplaced)
+						{
+							const TSharedRef<FJsonObject> BlockedTool = MakeShared<FJsonObject>();
+							BlockedTool->SetStringField(TEXT("name"), Toolset->Name + TEXT(".Delete"));
+							BlockedTool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+							Tools.Add(MakeShared<FJsonValueObject>(BlockedTool));
+						}
+						Schema->SetArrayField(TEXT("tools"), MoveTemp(Tools));
+						return UE::ToolsetRegistry::FToolsetJsonSchema(Schema);
+					};
+					Toolset->CatalogOverride = MakeCatalog(false);
+					if (!TestTrue(TEXT("toolset registers"), Registry->RegisterToolset(Toolset))) { return; }
+					ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+					Toolset->SetNameFilters({TEXT("/Delete$/")}, {});
+					FModelContextProtocolServer Server;
+					const FString SessionId = TEXT("catalog-replacement-session");
+					FServerAccessor::AddInitializedSession(Server, SessionId);
+					const auto Call = [this, &Server, &SessionId, &Toolset, bToolSearch, Version](const FString& Name, bool bMissing, bool bStructured, bool bToolsetUnavailable = false)
+					{
+						const int32 PreviousCount = Toolset->InvocationCount;
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						if (bToolSearch)
+						{
+							Arguments->SetStringField(TEXT("toolset_name"), Toolset->Name);
+							Arguments->SetStringField(TEXT("tool_name"), Name);
+						}
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), bToolSearch ? FString(CallToolName) : Toolset->Name + TEXT(".") + Name);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TSharedPtr<FJsonObject> Result = SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version, nullptr, bMissing && !bToolSearch);
+						TestEqual(TEXT("only advertised names dispatch"), Toolset->InvocationCount, PreviousCount + (bMissing ? 0 : 1));
+						if (!Result.IsValid()) { return; }
+						if (bMissing)
+						{
+							if (bToolSearch)
+							{
+								TestTrue(TEXT("missing name returns a tool error"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError")));
+								const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(Result, TEXT("text"));
+								if (TestEqual(TEXT("missing name returns one error"), Blocks.Num(), 1))
+								{
+									const FString Error = Blocks[0]->GetStringField(TEXT("text"));
+									if (bToolsetUnavailable)
+									{
+										const FString ExpectedPrefix = FString::Printf(TEXT("Toolset '%s' not found. Available toolsets: "), *Toolset->Name);
+										TestTrue(TEXT("error identifies the unavailable toolset"), Error.StartsWith(ExpectedPrefix, ESearchCase::CaseSensitive));
+									}
+									else
+									{
+										TestEqualSensitive(TEXT("error identifies the missing tool"), Error, FString::Printf(TEXT("Tool '%s' not found"), *Name));
+									}
+								}
+							}
+							else
+							{
+								TestEqualSensitive(TEXT("error identifies the missing tool"), Result->GetStringField(TEXT("message")), TEXT("Unknown tool: ") + Toolset->Name + TEXT(".") + Name);
+							}
+							return;
+						}
+						TestFalse(TEXT("current tool succeeds"), Result->HasField(TEXT("isError")) && Result->GetBoolField(TEXT("isError")));
+						TestEqualSensitive(TEXT("dispatch preserves the exact name"), Toolset->ReceivedToolName, Name);
+						TestEqual(TEXT("output uses the current schema"), Result->HasField(TEXT("structuredContent")), bStructured);
+						if (bStructured)
+						{
+							const TSharedPtr<FJsonValue> Value = ResolvePointer(Result, TEXT("/structuredContent/returnValue"));
+							if (TestTrue(TEXT("structured return value exists"), Value.IsValid())) { TestEqualSensitive(TEXT("structured return value is preserved"), Value->AsString(), TEXT("ok")); }
+						}
+					};
+					Call(TEXT("Read"), false, true);
+					Call(TEXT("read"), false, false);
+					Call(TEXT("Removed"), false, false);
+					Toolset->CatalogOverride = MakeCatalog(true);
+					if (!bToolSearch) { IModelContextProtocolModule::GetChecked().OnRefreshTools().Broadcast(); }
+					Call(TEXT("Delete"), true, false);
+					TSharedPtr<FJsonObject> Catalog;
+					if (bToolSearch)
+					{
+						const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+						Arguments->SetArrayField(TEXT("toolset_names"), {MakeShared<FJsonValueString>(Toolset->Name)});
+						Arguments->SetBoolField(TEXT("include_schemas"), true);
+						const TSharedRef<FJsonObject> Parameters = MakeShared<FJsonObject>();
+						Parameters->SetStringField(TEXT("name"), DescribeToolsetsName);
+						Parameters->SetObjectField(TEXT("arguments"), Arguments);
+						const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters, Version), TEXT("text"));
+						if (!TestEqual(TEXT("discovery returns one text block"), Blocks.Num(), 1)) { return; }
+						Catalog = DescribedToolsetOf(ParseObject(Blocks[0]->GetStringField(TEXT("text"))), Toolset->Name);
+					}
+					else
+					{
+						const int32 SavedPageSize = PaginationPageSize;
+						PaginationPageSize = 0;
+						ON_SCOPE_EXIT { PaginationPageSize = SavedPageSize; };
+						Catalog = SendRequest(Server, SessionId, TEXT("tools/list"), MakeShared<FJsonObject>(), Version);
+					}
+					const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+					if (!Catalog.IsValid() || !Catalog->TryGetArrayField(TEXT("tools"), Tools) || Tools == nullptr)
+					{
+						AddError(TEXT("replacement catalog is discoverable"));
+						return;
+					}
+					int32 ToolCount = 0;
+					TArray<FString> DiscoveredNames;
+					for (const TSharedPtr<FJsonValue>& Tool : *Tools)
+					{
+						const TSharedPtr<FJsonObject> Descriptor = Tool->AsObject();
+						const FString Name = Descriptor->GetStringField(TEXT("name"));
+						if (!Name.StartsWith(Toolset->Name + TEXT("."), ESearchCase::CaseSensitive)) { continue; }
+						++ToolCount;
+						DiscoveredNames.Add(Name);
+						TestTrue(TEXT("discovery has only current exact names"), Name.Equals(Toolset->Name + TEXT(".Read"), ESearchCase::CaseSensitive) || Name.Equals(Toolset->Name + TEXT(".read"), ESearchCase::CaseSensitive) || Name.Equals(Toolset->Name + TEXT(".Added"), ESearchCase::CaseSensitive));
+						TestEqual(TEXT("discovery has the current output schema"), Descriptor->HasField(TEXT("outputSchema")), Name.Equals(Toolset->Name + TEXT(".read"), ESearchCase::CaseSensitive));
+					}
+					TestEqual(TEXT("replacement contains all three tools"), ToolCount, 3);
+					for (const FString& Expected : {Toolset->Name + TEXT(".Read"), Toolset->Name + TEXT(".read"), Toolset->Name + TEXT(".Added")})
+					{
+						TestEqual(TEXT("Each current exact name appears once"), DiscoveredNames.FilterByPredicate([&Expected](const FString& Actual) { return Actual.Equals(Expected, ESearchCase::CaseSensitive); }).Num(), 1);
+					}
+					Call(TEXT("Added"), false, false);
+					Call(TEXT("Removed"), true, false);
+					Call(TEXT("Read"), false, false);
+					Call(TEXT("read"), false, true);
+					Call(TEXT("READ"), true, false);
+					Toolset->CatalogOverride = UE::ToolsetRegistry::FToolsetJsonSchema();
+					if (!bToolSearch) { IModelContextProtocolModule::GetChecked().OnRefreshTools().Broadcast(); }
+					Call(TEXT("read"), true, false, true);
+					Toolset->CatalogOverride = MakeCatalog(false);
+					if (!bToolSearch) { IModelContextProtocolModule::GetChecked().OnRefreshTools().Broadcast(); }
+					Call(TEXT("Read"), false, true);
+					Call(TEXT("Added"), true, false);
+				});
+			}
+		}
 	});
 
 	Describe(TEXT("metatool schema discovery"), [this]
@@ -872,7 +1967,7 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			}
 		});
 
-		It(TEXT("describes toolset batches with one schema read per unique name"), [this]
+		It(TEXT("bounds schema reads by unique toolset names in batches"), [this]
 		{
 			using namespace UE::ModelContextProtocol;
 			UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
@@ -909,8 +2004,8 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			const int32 FirstReadsBefore = First->SchemaReadCount;
 			const int32 SecondReadsBefore = Second->SchemaReadCount;
 			const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(Tool->Run(Arguments).JsonObject, TEXT("text"));
-			TestEqual(TEXT("duplicate toolset reads its schema once"), First->SchemaReadCount - FirstReadsBefore, 1);
-			TestEqual(TEXT("other toolset reads its schema once"), Second->SchemaReadCount - SecondReadsBefore, 1);
+			TestEqual(TEXT("duplicate toolset shares lookup, discovery, and available-name reads"), First->SchemaReadCount - FirstReadsBefore, 3);
+			TestEqual(TEXT("other toolset has the same bounded reads"), Second->SchemaReadCount - SecondReadsBefore, 3);
 			if (!TestEqual(TEXT("one batch response"), Blocks.Num(), 1))
 			{
 				return;
@@ -1051,6 +2146,91 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			}
 		});
 
+		for (const bool bExternal : {false, true})
+		for (const bool bNativeFirst : {false, true})
+		{
+			It(FString::Printf(TEXT("describes case-distinct native tools sharing a %s registry prefix with native first %d"), bExternal ? TEXT("external") : TEXT("local"), bNativeFirst), [this, bExternal, bNativeFirst]
+			{
+				using namespace UE::ModelContextProtocol;
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPrevious = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = true;
+				OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPrevious; OnToolSearchEnabledChanged().Broadcast(); };
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("registry exists"), Registry)) { return; }
+				const TSharedRef<FOutputContractTestToolset> Toolset = MakeShared<FOutputContractTestToolset>();
+				Toolset->Name = TEXT("McpSharedNativePrefixTest");
+				Toolset->bAllowCaseDistinctNames = bExternal;
+				if (!TestTrue(TEXT("registry tool registers"), Registry->RegisterToolset(Toolset))) { return; }
+				ON_SCOPE_EXIT { Registry->UnregisterToolset(Toolset); };
+				const FString RegistryName = Toolset->Name + TEXT(".Result");
+				const TSharedRef<FMockModelContextProtocolTool> Native = MakeShared<FMockModelContextProtocolTool>();
+				Native->Name = Toolset->Name + TEXT(".result");
+				Native->InputSchema = MakeShared<FJsonObject>();
+				Native->InputSchema->SetStringField(TEXT("type"), TEXT("string"));
+				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+				if (!TestTrue(TEXT("native tool registers"), Module.AddTool(Native))) { return; }
+				ON_SCOPE_EXIT { Module.RemoveTool(Native); };
+				const TSharedPtr<IModelContextProtocolTool> Describe = Module.FindTool(DescribeToolsName);
+				if (!TestTrue(TEXT("describe_tools exists"), Describe.IsValid())) { return; }
+				const TSharedRef<FJsonObject> Arguments = MakeShared<FJsonObject>();
+				Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(bNativeFirst ? Native->Name : RegistryName), MakeShared<FJsonValueString>(bNativeFirst ? RegistryName : Native->Name)});
+				const int32 ReadsBefore = Toolset->SchemaReadCount;
+				const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(Describe->Run(Arguments).JsonObject, TEXT("text"));
+				TestTrue(TEXT("mixed discovery keeps schema reads bounded"), Toolset->SchemaReadCount - ReadsBefore <= 4);
+				if (!TestEqual(TEXT("batch returns one text block"), Blocks.Num(), 1)) { return; }
+				const FString BatchAnswer = Blocks[0]->GetStringField(TEXT("text"));
+				const TArray<FString> DescribedNames = ReadDescriptionNames(BatchAnswer, TEXT("tools"));
+				TestEqual(TEXT("both exact names are described"), DescribedNames.Num(), 2);
+				TestEqual(TEXT("neither name is missing"), ReadDescriptionNames(BatchAnswer, TEXT("errors")).Num(), 0);
+				const TSharedRef<TJsonReader<>> BatchReader = TJsonReaderFactory<>::Create(BatchAnswer);
+				EJsonNotation Notation;
+				int32 Depth = 0;
+				bool bReadTools = false;
+				bool bReadInputSchema = false;
+				FString DescriptorKey;
+				int32 InputSchemaCount = 0;
+				while (BatchReader->ReadNext(Notation))
+				{
+					if (bReadTools && Depth == 2 && Notation == EJsonNotation::ObjectStart) { DescriptorKey = BatchReader->GetIdentifier(); }
+					if (bReadInputSchema && Depth == 4 && Notation == EJsonNotation::String && BatchReader->GetIdentifier().Equals(TEXT("type"), ESearchCase::CaseSensitive))
+					{
+						++InputSchemaCount;
+						TestEqualSensitive(TEXT("Batch input schema stays with its exact descriptor"), BatchReader->GetValueAsString(), DescriptorKey.Equals(RegistryName, ESearchCase::CaseSensitive) ? TEXT("object") : TEXT("string"));
+					}
+					if (Notation == EJsonNotation::ObjectStart || Notation == EJsonNotation::ArrayStart)
+					{
+						if (Depth == 1) { bReadTools = BatchReader->GetIdentifier().Equals(TEXT("tools"), ESearchCase::CaseSensitive); }
+						if (bReadTools && Depth == 3) { bReadInputSchema = BatchReader->GetIdentifier().Equals(TEXT("inputSchema"), ESearchCase::CaseSensitive); }
+						++Depth;
+					}
+					else if (Notation == EJsonNotation::ObjectEnd || Notation == EJsonNotation::ArrayEnd)
+					{
+						--Depth;
+						if (Depth == 3) { bReadInputSchema = false; }
+						if (Depth == 1) { bReadTools = false; }
+					}
+				}
+				TestEqual(TEXT("Both batch descriptors retain their input schema types"), InputSchemaCount, 2);
+				for (const FString& Name : {RegistryName, Native->Name})
+				{
+					TestTrue(TEXT("Batch descriptor key preserves exact spelling"), DescribedNames.ContainsByPredicate([&Name](const FString& Candidate) { return Candidate.Equals(Name, ESearchCase::CaseSensitive); }));
+					Arguments->SetArrayField(TEXT("tool_names"), {MakeShared<FJsonValueString>(Name)});
+					const TArray<TSharedPtr<FJsonObject>> SingleBlocks = ContentBlocksOfType(Describe->Run(Arguments).JsonObject, TEXT("text"));
+					if (!TestEqual(TEXT("single name returns one text block"), SingleBlocks.Num(), 1)) { continue; }
+					const TSharedPtr<FJsonObject> Answer = ParseObject(SingleBlocks[0]->GetStringField(TEXT("text")));
+					const TSharedPtr<FJsonObject>* Descriptor = nullptr;
+					if (!Answer.IsValid() || !Answer->GetObjectField(TEXT("tools"))->TryGetObjectField(Name, Descriptor) || Descriptor == nullptr || !Descriptor->IsValid())
+					{
+						AddError(TEXT("single descriptor exists"));
+						continue;
+					}
+					TestEqualSensitive(TEXT("each name retains its input schema"), (*Descriptor)->GetObjectField(TEXT("inputSchema"))->GetStringField(TEXT("type")), Name.Equals(RegistryName, ESearchCase::CaseSensitive) ? TEXT("object") : TEXT("string"));
+				}
+			});
+		}
+
 		It(TEXT("describes qualified and top-level tools without collisions"), [this]
 		{
 			using namespace UE::ModelContextProtocol;
@@ -1120,8 +2300,8 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			const int32 FirstReadsBefore = First->SchemaReadCount;
 			const int32 SecondReadsBefore = Second->SchemaReadCount;
 			const TArray<TSharedPtr<FJsonObject>> Blocks = ContentBlocksOfType(SendRequest(Server, SessionId, TEXT("tools/call"), Parameters), TEXT("text"));
-			TestEqual(TEXT("multiple tools and duplicates read their toolset schema once"), First->SchemaReadCount - FirstReadsBefore, 1);
-			TestEqual(TEXT("other toolset schema is read once"), Second->SchemaReadCount - SecondReadsBefore, 1);
+			TestEqual(TEXT("multiple tools and duplicates share enabled-state and discovery reads"), First->SchemaReadCount - FirstReadsBefore, 2);
+			TestEqual(TEXT("other toolset has the same bounded reads"), Second->SchemaReadCount - SecondReadsBefore, 2);
 			if (!TestEqual(TEXT("one text response"), Blocks.Num(), 1))
 			{
 				return;
@@ -1164,11 +2344,8 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 				if (TestTrue(TEXT("mixed-case response parses"), MixedCaseAnswer.IsValid()))
 				{
 					const TSharedPtr<FJsonObject> MixedCaseTools = MixedCaseAnswer->GetObjectField(TEXT("tools"));
-					if (TestEqual(TEXT("mixed-case request resolves one tool"), MixedCaseTools->Values.Num(), 1))
-					{
-						TestTrue(TEXT("response key preserves request casing"), MixedCaseTools->Values.CreateConstIterator().Key().ToView().Equals(FStringView(MixedCaseName), ESearchCase::CaseSensitive));
-						TestTrue(TEXT("descriptor name preserves canonical casing"), MixedCaseTools->GetObjectField(MixedCaseName)->GetStringField(TEXT("name")).Equals(FirstName, ESearchCase::CaseSensitive));
-					}
+					TestEqual(TEXT("different case does not describe a tool"), MixedCaseTools->Values.Num(), 0);
+					TestTrue(TEXT("different case returns an individual error"), MixedCaseAnswer->GetObjectField(TEXT("errors"))->HasField(MixedCaseName));
 				}
 			}
 			TestTrue(TEXT("top-level schema exists"), Tools->GetObjectField(DescribeToolsName)->HasField(TEXT("inputSchema")));
@@ -2793,47 +3970,146 @@ void FModelContextProtocolToolsetRegistryAdapterTests::Define()
 			TestTrue(TEXT("the tool comes from the replacement"), ReplacementAdapter != OriginalAdapter);
 		});
 
-		It(TEXT("serves a replacement that an earlier listener registered during the broadcast"), [this]
+		for (const bool bChangeCase : {false, true})
 		{
-			UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
-			if (!TestNotNull(TEXT("toolset registry exists"), Registry))
+			It(bChangeCase ? TEXT("ignores the old casing when an earlier listener replaces a toolset during the broadcast") : TEXT("serves a replacement that an earlier listener registered during the broadcast"), [this, bChangeCase]
 			{
-				return;
-			}
+				UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("toolset registry exists"), Registry))
+				{
+					return;
+				}
+				IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+				UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+				const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+				Settings->bEnableToolSearch = false;
+				UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
+				ON_SCOPE_EXIT
+				{
+					Settings->bEnableToolSearch = bPreviousToolSearch;
+					UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
+				};
+
+				const TSharedRef<FRebuildBurstTestToolset> Original = MakeShared<FRebuildBurstTestToolset>(TEXT("McpIncrementalStaleEventTest"));
+				int32 ReplacementSchemaReads = 0;
+				int32 ReadsAfterReplacement = 0;
+				const FString ReplacementName = bChangeCase ? Original->GetToolsetName().ToLower() : Original->GetToolsetName();
+				const TSharedRef<FRebuildBurstTestToolset> Replacement = MakeShared<FRebuildBurstTestToolset>(ReplacementName, [&ReplacementSchemaReads] { ++ReplacementSchemaReads; });
+				// Bound after the adapter manager, so it runs first: multicast delegates broadcast in reverse binding order.
+				bool bReplaced = false;
+				const FDelegateHandle ReplaceHandle = Registry->OnToolsetRegistryChanged().AddLambda(
+					[Registry, Original, Replacement, &bReplaced, &ReplacementSchemaReads, &ReadsAfterReplacement](UE::ToolsetRegistry::EToolsetRegistryChange Change, TConstArrayView<FString> ToolsetNames)
+				{
+					if (!bReplaced && Change == UE::ToolsetRegistry::EToolsetRegistryChange::Registered && ToolsetNames.Num() == 1 && ToolsetNames[0] == Original->GetToolsetName())
+					{
+						bReplaced = true;
+						Registry->UnregisterToolset(Original);
+						Registry->RegisterToolset(Replacement);
+						ReadsAfterReplacement = ReplacementSchemaReads;
+					}
+				});
+				ON_SCOPE_EXIT
+				{
+					Registry->OnToolsetRegistryChanged().Remove(ReplaceHandle);
+					Registry->UnregisterToolset(Replacement);
+				};
+
+				TestTrue(TEXT("original toolset registers"), Registry->RegisterToolset(Original));
+				TestTrue(TEXT("the listener replaced it"), bReplaced);
+				if (bChangeCase)
+				{
+					TestEqual(TEXT("The stale event does not read the replacement schema"), ReplacementSchemaReads, ReadsAfterReplacement);
+					TestFalse(TEXT("The original spelling is absent"), Module.FindTool(Original->GetToolsetName() + TEXT(".Ping")).IsValid());
+				}
+				TestTrue(TEXT("The replacement's spelling is served"), Module.FindTool(Replacement->GetToolsetName() + TEXT(".Ping")).IsValid());
+			});
+		}
+
+		It(TEXT("removes the old casing when a tool list callback replaces its provider"), [this]
+		{
+			using namespace UE::ModelContextProtocol;
+			UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+			if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
 			IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
 			UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
 			const bool bPreviousToolSearch = Settings->bEnableToolSearch;
 			Settings->bEnableToolSearch = false;
-			UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
-			ON_SCOPE_EXIT
-			{
-				Settings->bEnableToolSearch = bPreviousToolSearch;
-				UE::ModelContextProtocol::OnToolSearchEnabledChanged().Broadcast();
-			};
-
-			const TSharedRef<FRebuildBurstTestToolset> Original = MakeShared<FRebuildBurstTestToolset>(TEXT("McpIncrementalStaleEventTest"));
-			const TSharedRef<FRebuildBurstTestToolset> Replacement = MakeShared<FRebuildBurstTestToolset>(Original->GetToolsetName());
-			// Bound after the adapter manager, so it runs first: multicast delegates broadcast in reverse binding order.
+			OnToolSearchEnabledChanged().Broadcast();
+			ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+			const TSharedRef<FOutputContractTestToolset> Original = MakeShared<FOutputContractTestToolset>();
+			Original->Name = TEXT("McpToolListCaseReplacement");
+			const TSharedRef<FRebuildBurstTestToolset> Replacement = MakeShared<FRebuildBurstTestToolset>(Original->GetToolsetName().ToLower());
+			const FString OriginalName = Original->GetToolsetName() + TEXT(".Result");
+			const FString PendingName = Original->GetToolsetName() + TEXT(".Pending");
+			const FString ReplacementName = Replacement->GetToolsetName() + TEXT(".Ping");
+			const TSharedRef<FJsonObject> PendingTool = MakeShared<FJsonObject>();
+			PendingTool->SetStringField(TEXT("name"), PendingName);
+			PendingTool->SetObjectField(TEXT("inputSchema"), ParseObject(TEXT("{\"type\":\"object\"}")));
+			Original->AdditionalTools.Add(MakeShared<FJsonValueObject>(PendingTool));
 			bool bReplaced = false;
-			const FDelegateHandle ReplaceHandle = Registry->OnToolsetRegistryChanged().AddLambda(
-				[Registry, Original, Replacement, &bReplaced](UE::ToolsetRegistry::EToolsetRegistryChange Change, TConstArrayView<FString> ToolsetNames)
+			FSimpleMulticastDelegate& OnToolsListChanged = FServerAccessor::OnToolsListChanged();
+			const FDelegateHandle Handle = OnToolsListChanged.AddLambda([&]
 			{
-				if (!bReplaced && Change == UE::ToolsetRegistry::EToolsetRegistryChange::Registered && ToolsetNames.Num() == 1 && ToolsetNames[0] == Original->GetToolsetName())
+				if (!bReplaced && Module.FindTool(OriginalName))
 				{
 					bReplaced = true;
-					Registry->UnregisterToolset(Original);
-					Registry->RegisterToolset(Replacement);
+					TestTrue(TEXT("The callback unregisters the original"), Registry->UnregisterToolset(Original));
+					TestTrue(TEXT("The callback registers the replacement"), Registry->RegisterToolset(Replacement));
 				}
 			});
 			ON_SCOPE_EXIT
 			{
-				Registry->OnToolsetRegistryChanged().Remove(ReplaceHandle);
-				Registry->UnregisterToolset(Replacement);
+				OnToolsListChanged.Remove(Handle);
+				if (const TSharedPtr<UE::ToolsetRegistry::FToolset> Current = Registry->FindRegistered(Original->GetToolsetName())) { Registry->UnregisterToolset(Current); }
+				if (const TSharedPtr<IModelContextProtocolTool> RetiredAdapter = Module.FindTool(OriginalName)) { Module.RemoveTool(RetiredAdapter.ToSharedRef()); }
+				if (const TSharedPtr<IModelContextProtocolTool> RetiredAdapter = Module.FindTool(PendingName)) { Module.RemoveTool(RetiredAdapter.ToSharedRef()); }
 			};
+			TestTrue(TEXT("Original provider registers"), Registry->RegisterToolset(Original));
+			TestTrue(TEXT("Tool list notification replaces the provider"), bReplaced);
+			TestFalse(TEXT("Retired casing is absent"), Module.FindTool(OriginalName).IsValid());
+			TestFalse(TEXT("Pending tools from the retired provider are absent"), Module.FindTool(PendingName).IsValid());
+			TestTrue(TEXT("Replacement casing is present"), Module.FindTool(ReplacementName).IsValid());
+		});
 
-			TestTrue(TEXT("original toolset registers"), Registry->RegisterToolset(Original));
-			TestTrue(TEXT("the listener replaced it"), bReplaced);
-			TestTrue(TEXT("the replacement's tool is served"), Module.FindTool(Original->GetToolsetName() + TEXT(".Ping")).IsValid());
+		It(TEXT("keeps the replacement casing when an eager refresh changes the toolset catalog"), [this]
+		{
+			using namespace UE::ModelContextProtocol;
+			UE::ToolsetRegistry::FToolsetRegistry* Registry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+			if (!TestNotNull(TEXT("Registry exists"), Registry)) { return; }
+			IModelContextProtocolModule& Module = IModelContextProtocolModule::GetChecked();
+			UModelContextProtocolSettings* Settings = GetMutableDefault<UModelContextProtocolSettings>();
+			const bool bPreviousToolSearch = Settings->bEnableToolSearch;
+			Settings->bEnableToolSearch = false;
+			OnToolSearchEnabledChanged().Broadcast();
+			ON_SCOPE_EXIT { Settings->bEnableToolSearch = bPreviousToolSearch; OnToolSearchEnabledChanged().Broadcast(); };
+			const TSharedRef<FRebuildBurstTestToolset> Original = MakeShared<FRebuildBurstTestToolset>(TEXT("McpRefreshCaseReplacement"));
+			const TSharedRef<FRebuildBurstTestToolset> Replacement = MakeShared<FRebuildBurstTestToolset>(Original->GetToolsetName().ToLower());
+			const TSharedRef<FRebuildBurstTestToolset> Additional = MakeShared<FRebuildBurstTestToolset>(TEXT("McpRefreshCaseReplacementAdditional"));
+			if (!TestTrue(TEXT("Original provider registers"), Registry->RegisterToolset(Original))) { return; }
+			const FString OriginalName = Original->GetToolsetName() + TEXT(".Ping");
+			bool bReplaced = false;
+			FSimpleMulticastDelegate& OnToolsListChanged = FServerAccessor::OnToolsListChanged();
+			const FDelegateHandle Handle = OnToolsListChanged.AddLambda([&]
+			{
+				if (!bReplaced && Module.FindTool(OriginalName))
+				{
+					bReplaced = true;
+					TestTrue(TEXT("The callback unregisters the original"), Registry->UnregisterToolset(Original));
+					TestTrue(TEXT("The callback registers the replacement"), Registry->RegisterToolset(Replacement));
+					TestTrue(TEXT("The callback adds a provider"), Registry->RegisterToolset(Additional));
+				}
+			});
+			ON_SCOPE_EXIT
+			{
+				OnToolsListChanged.Remove(Handle);
+				if (const TSharedPtr<UE::ToolsetRegistry::FToolset> Current = Registry->FindRegistered(Original->GetToolsetName())) { Registry->UnregisterToolset(Current); }
+				if (Registry->FindRegistered(Additional->GetToolsetName())) { Registry->UnregisterToolset(Additional); }
+			};
+			Module.RefreshTools();
+			TestTrue(TEXT("The refresh replaces the provider"), bReplaced);
+			TestFalse(TEXT("Retired casing is absent"), Module.FindTool(OriginalName).IsValid());
+			TestTrue(TEXT("Replacement casing is present"), Module.FindTool(Replacement->GetToolsetName() + TEXT(".Ping")).IsValid());
+			TestTrue(TEXT("The additional provider is present"), Module.FindTool(Additional->GetToolsetName() + TEXT(".Ping")).IsValid());
 		});
 
 		It(TEXT("a toolset reported changed after going invalid stops being served"), [this]

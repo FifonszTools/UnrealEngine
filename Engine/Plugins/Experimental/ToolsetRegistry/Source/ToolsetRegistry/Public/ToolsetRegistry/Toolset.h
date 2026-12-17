@@ -8,11 +8,13 @@
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
+#include "Internationalization/Regex.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/ValueOrError.h"
 #include "UObject/NameTypes.h"
 
 #include "ToolsetRegistry/ToolCallContext.h"
+#include "ToolsetRegistry/ToolNameKeyFuncs.h"
 #include "ToolsetRegistry/ToolsetJsonSchema.h"
 
 #define UE_API TOOLSETREGISTRY_API
@@ -75,6 +77,15 @@ namespace UE::ToolsetRegistry
 			return true;
 		}
 
+		/**
+		 * Return true when tool names use exact case. Calls must use a name in the current schema.
+		 * Publish a new schema object when the catalog changes so the registry can apply the filters again.
+		 */
+		virtual bool AllowsCaseDistinctToolNames() const
+		{
+			return false;
+		}
+
 		/// Returns true if the toolset is enabled.
 		UE_API bool IsEnabled() const;
 
@@ -94,9 +105,11 @@ namespace UE::ToolsetRegistry
 		/// Tool name should be the fully-qualified tool name (e.g., "ToolsetName.ToolName").
 		UE_API bool IsToolEnabled(const FString& FullToolName) const;
 
-		/// Returns the full names of all tools in this toolset, ignoring per-tool filters
-		/// and the enabled state of the toolset.
-		UE_API TArray<FString> ListToolNames() const;
+		/// Returns full names from the toolset schema without registry filters or enabled-state checks. Overrides can also return names that a permission provider hides.
+		UE_API virtual TArray<FString> ListToolNames() const;
+
+		/// Checks ownership of a full name with exact case for discovery. Overrides retain ownership of names that permissions hide.
+		UE_API virtual bool HasRegisteredToolName(const FString& FullToolName) const;
 
 	protected:
 		/// Executes a tool by name. Called by ExecuteTool() after enable checks pass.
@@ -104,6 +117,7 @@ namespace UE::ToolsetRegistry
 			const FString& ToolName, const FString& JsonInput, FToolCallContext Context) = 0;
 
 		/// Get the schema for all tools in the toolset, before any filtering.
+		/// Consumers cache by object identity, so publish a new schema object when its contents change.
 		virtual FToolsetJsonSchema GetJsonSchemaInternal() const = 0;
 
 		/// Returns the baked manifest entry for this toolset, or null if the toolset isn't manifest-driven.
@@ -121,16 +135,23 @@ namespace UE::ToolsetRegistry
 		friend class FToolsetRegistry;
 
 		FString ResolveRegisteredToolName(const FString& RequestedName);
+		void RefreshNameFilters(const FToolsetJsonSchema& Schema) const;
 
 		TWeakPtr<FJsonObject> RegisteredToolNameSchema;
 		TMap<FString, FString> RegisteredToolNames;
+		TArray<FRegexPattern> CompiledBlockPatterns;
+		TArray<FRegexPattern> CompiledAllowPatterns;
+		mutable TSharedPtr<FJsonObject> FilteredSchemaSource;
+		mutable FToolsetJsonSchema CachedFilteredSchema;
+		mutable bool bFiltersApplied = false;
+		mutable bool bEnabledByFilters = true;
 
 		/// Whether this toolset has been explicitly enabled or disabled via SetEnabled().
 		bool bEnabled = true;
 
-		/// Full names of disabled tools. Populated eagerly by SetNameFilters.
-		/// An empty set means all tools are enabled (no filters active).
-		TSet<FString> DisabledTools;
+		/// Full names of disabled tools, folded to lowercase when case-distinct names are not allowed.
+		mutable TSet<FString, FCaseSensitiveToolNameKeyFuncs> DisabledTools;
+		mutable TSet<FString, FCaseSensitiveToolNameKeyFuncs> AdvertisedToolNames;
 	};
 
 }

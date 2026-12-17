@@ -24,13 +24,13 @@ public:
 	virtual const TArray<TSharedRef<IModelContextProtocolTool>>& GetTools() const = 0;
 
 	/**
-	 * Find tool by name (case-insensitive)
+	 * Find a tool by its case-sensitive name.
 	 * @see IModelContextProtocolTool::GetName
 	 */
 	[[nodiscard]] virtual TSharedPtr<IModelContextProtocolTool> FindTool(const FString& ToolName) const = 0;
 
 	/**
-	 * Add tool to server, ensuring no tool is already registered by the same name (case-insensitive).
+	 * Add a tool to the server unless its case-sensitive name is already registered.
 	 * Note: Tool providers *should* listen for OnRefreshTools to re-add tools. 
 	 * @see IModelContextProtocolTool::GetName
 	 * @return true if the tool was successfully registered, false if there is already a tool by this name being served.

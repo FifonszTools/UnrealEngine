@@ -3,7 +3,9 @@
 
 #include "ModelContextProtocolToolSearch.h"
 
+#include "Algo/Compare.h"
 #include "Async/Async.h"
+#include "Containers/StringView.h"
 #include "Dom/JsonObject.h"
 #include "IModelContextProtocolModule.h"
 #include "Misc/ScopeExit.h"
@@ -25,26 +27,35 @@ namespace UE::ModelContextProtocol::Private
 
 	FModelContextProtocolToolResult MakeDescribeResult(const FDescribeResults& Results, const TCHAR* DescriptionsField)
 	{
-		const TSharedRef<FJsonObject> Descriptions = MakeShared<FJsonObject>();
-		const TSharedRef<FJsonObject> Errors = MakeShared<FJsonObject>();
+		TToolNameMap<TSharedPtr<FJsonValue>> Descriptions;
+		TToolNameMap<TSharedPtr<FJsonValue>> Errors;
 		for (const auto& [Name, Result] : Results)
 		{
+			if (!IsValidJsonEncoding(FStringView(Name)))
+			{
+				return MakeErrorResult(TEXT("The description name cannot be serialized."));
+			}
 			if (Result.HasError())
 			{
-				Errors->SetStringField(Name, Result.GetError());
+				Errors.Add(Name, MakeShared<FJsonValueString>(Result.GetError()));
 			}
 			else if (!IsJsonObjectSerializable(Result.GetValue()))
 			{
-				Errors->SetStringField(Name, TEXT("The description cannot be serialized."));
+				Errors.Add(Name, MakeShared<FJsonValueString>(TEXT("The description cannot be serialized.")));
 			}
 			else
 			{
-				Descriptions->SetObjectField(Name, Result.GetValue());
+				Descriptions.Add(Name, MakeShared<FJsonValueObject>(Result.GetValue()));
 			}
 		}
+		TArray<TSharedPtr<FJsonValue>> DescriptionValues;
+		TArray<TSharedPtr<FJsonValue>> ErrorValues;
+		Descriptions.GenerateValueArray(DescriptionValues);
+		Errors.GenerateValueArray(ErrorValues);
 		const TSharedRef<FJsonObject> Response = MakeShared<FJsonObject>();
-		Response->SetObjectField(DescriptionsField, Descriptions);
-		Response->SetObjectField(TEXT("errors"), Errors);
+		// Use arrays for the limit check only because FJsonObject merges case-distinct keys.
+		Response->SetArrayField(DescriptionsField, MoveTemp(DescriptionValues));
+		Response->SetArrayField(TEXT("errors"), MoveTemp(ErrorValues));
 		// The response wrapper must not reduce the depth available to each independently checked description.
 		if (!IsJsonObjectSerializable(Response, MaximumJsonContainerDepth + 2))
 		{
@@ -52,7 +63,22 @@ namespace UE::ModelContextProtocol::Private
 		}
 		FString ResponseText;
 		const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&ResponseText);
-		FJsonSerializer::Serialize(Response, Writer);
+		// FJsonObject merges case-distinct keys, so write the named entries directly.
+		Writer->WriteObjectStart();
+		Writer->WriteObjectStart(DescriptionsField);
+		for (const auto& [Name, Value] : Descriptions)
+		{
+			FJsonSerializer::Serialize(Value, Name, Writer, false);
+		}
+		Writer->WriteObjectEnd();
+		Writer->WriteObjectStart(TEXT("errors"));
+		for (const auto& [Name, Value] : Errors)
+		{
+			FJsonSerializer::Serialize(Value, Name, Writer, false);
+		}
+		Writer->WriteObjectEnd();
+		Writer->WriteObjectEnd();
+		Writer->Close();
 		return MakeTextResult(ResponseText);
 	}
 }
@@ -283,7 +309,11 @@ void FCallTool::RunAsync(const FModelContextProtocolToolRequestId& RequestId, co
 	Params->TryGetStringField(TEXT("toolset_name"), ToolsetName);
 	if (!ToolsetName.IsEmpty())
 	{
-		ToolName.RemoveFromStart(ToolsetName + TEXT("."), ESearchCase::IgnoreCase);
+		const FString Prefix = ToolsetName + TEXT(".");
+		if (Algo::Compare(MakeStringView(ToolName).Left(Prefix.Len()), MakeStringView(Prefix)))
+		{
+			ToolName.RightChopInline(Prefix.Len());
+		}
 		if (ToolName.IsEmpty() || ToolName.Contains(TEXT(".")))
 		{
 			OnComplete(UE::ModelContextProtocol::MakeErrorResult(TEXT("Expected non-empty unqualified tool name after toolset prefix removal")));
@@ -301,14 +331,6 @@ void FCallTool::RunAsync(const FModelContextProtocolToolRequestId& RequestId, co
 	Params->TryGetObjectField(TEXT("arguments"), ArgumentsObject);
 	TSharedPtr<FJsonObject> Arguments = (ArgumentsObject && ArgumentsObject->IsValid()) ? *ArgumentsObject : MakeShared<FJsonObject>();
 
-	// Top-level self-dispatch through call_tool would recurse; reject explicitly. The toolset-qualified shape `(toolset_name=X, tool_name=call_tool)` is left to the toolset registry to reject as "tool not found", which preserves the freedom for a toolset to legitimately own a tool literally named `call_tool` should that ever happen.
-	// `IModelContextProtocolModule::FindTool` is documented case-insensitive, so the guard matches its semantics: a mixed-case `Call_Tool` resolves to the meta-tool via FindTool and must therefore also be rejected here.
-	if (ToolsetName.IsEmpty() && ToolName.Equals(UE::ModelContextProtocol::CallToolName, ESearchCase::IgnoreCase))
-	{
-		OnComplete(UE::ModelContextProtocol::MakeErrorResult(TEXT("call_tool cannot dispatch to itself")));
-		return;
-	}
-
 	IModelContextProtocolModule* Module = IModelContextProtocolModule::Get();
 	if (!Module)
 	{
@@ -316,10 +338,17 @@ void FCallTool::RunAsync(const FModelContextProtocolToolRequestId& RequestId, co
 		return;
 	}
 
-	const TSharedPtr<IModelContextProtocolTool> Tool = ToolsetName.IsEmpty() ? Module->FindTool(ToolName) : ResolveToolsetTool(ToolsetName, ToolName);
+	FString ResolutionError;
+	const TSharedPtr<IModelContextProtocolTool> Tool = ToolsetName.IsEmpty() ? Module->FindTool(ToolName) : ResolveToolsetTool(ToolsetName, ToolName, ResolutionError);
 	if (!Tool.IsValid())
 	{
-		OnComplete(UE::ModelContextProtocol::MakeErrorResult(FString::Printf(TEXT("Tool '%s' not found"), *ToolName)));
+		OnComplete(UE::ModelContextProtocol::MakeErrorResult(ResolutionError.IsEmpty() ? FString::Printf(TEXT("Tool '%s' not found"), *ToolName) : MoveTemp(ResolutionError)));
+		return;
+	}
+	// Self-dispatch would recurse, but a case-distinct name can select a different tool.
+	if (Tool.Get() == this)
+	{
+		OnComplete(UE::ModelContextProtocol::MakeErrorResult(TEXT("call_tool cannot dispatch to itself")));
 		return;
 	}
 

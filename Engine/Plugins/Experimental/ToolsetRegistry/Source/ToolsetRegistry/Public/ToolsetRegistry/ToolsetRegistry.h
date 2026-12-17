@@ -143,11 +143,16 @@ namespace UE::ToolsetRegistry
 			const FString& ToolsetName, bool LogErrors = false, FString* ErrorMessage = nullptr);
 
 		/**
+		 * Looks up name ownership for enabled and disabled toolsets. Find only returns enabled toolsets.
+		 * @param ToolsetName Name to look up without regard to case.
+		 * @return The valid registered toolset, or null if no such toolset exists.
+		 */
+		UE_API TSharedPtr<FToolset> FindRegistered(const FString& ToolsetName) const;
+
+		/**
 		 * Finds the annotations a tool publishes in its toolset's schema, such as accessMode.
 		 *
-		 * @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool. Resolved the way
-		 *   ExecuteTool resolves it, so a name that differs from the registered one only in case
-		 *   finds the same tool.
+		 * @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool. Uses case-insensitive lookup for local tools and exact names for external tools.
 		 * @return The tool's annotations object, or null when the name does not resolve to an
 		 *   enabled tool of a registered toolset or the tool publishes no annotations.
 		 */

@@ -21,12 +21,14 @@
 #include "ToolsetRegistry/FunctionLibraryToolset.h"
 #include "ToolsetRegistry/JsonConversion.h"
 #include "ToolsetRegistry/JsonValueOrError.h"
+#include "ToolsetRegistry/ManifestBaker.h"
 #include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetRegistry.h"
 #include "ToolsetRegistry/ToolsetRegistrySubsystem.h"
 #include "AsyncFunctionResult/AsyncFunctionResultFutureHandler.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
 #include "Tests/ToolsetRegistryTestSchemaBuilder.h"
+#include "Tests/ToolsetRegistryTestFactory.h"
 #include "Tests/ToolsetRegistryTestFlags.h"
 #include "Tests/UntilFutureCommand.h"
 
@@ -324,6 +326,102 @@ END_DEFINE_SPEC(FFunctionLibraryToolsetSpec)
 
 void FFunctionLibraryToolsetSpec::Define()
 {
+	Describe(TEXT("BakedNamespace"), [this]
+	{
+		It(TEXT("keeps the baked namespace when reflected spelling differs"), [this]
+		{
+			using namespace UE::ToolsetRegistry;
+			FToolsetManifestEntry Entry = BakeEntryForToolsetClass(UFakeToolset::StaticClass());
+			const FString NativeName = FFunctionLibraryToolset::GetToolsetClassName(UFakeToolset::StaticClass());
+			const FString BakedName = NativeName.ToUpper();
+			TestFalse(TEXT("fixture has different namespace spelling"), BakedName.Equals(NativeName, ESearchCase::CaseSensitive));
+			const TSharedPtr<FJsonObject> Schema = Entry.JsonSchema.Get().GetJsonObject();
+			Schema->SetStringField(TEXT("name"), BakedName);
+			for (const TSharedPtr<FJsonValue>& Tool : Schema->GetArrayField(TEXT("tools")))
+			{
+				const TSharedPtr<FJsonObject> Object = Tool->AsObject();
+				Object->SetStringField(TEXT("name"), BakedName + Object->GetStringField(TEXT("name")).RightChop(NativeName.Len()));
+			}
+			for (auto& Tool : Entry.Tools) { Tool.Value.bRuntimeCallable = true; }
+			FilterEntryToRuntimeCallable(Entry, NativeName);
+			const TSharedRef<FFunctionLibraryToolset> Toolset = MakeShared<FFunctionLibraryToolset>(MoveTemp(Entry));
+			TestEqualSensitive(TEXT("provider uses the canonical baked namespace"), Toolset->GetToolsetName(), BakedName);
+			TestEqualSensitive(TEXT("schema keeps its baked namespace"), Toolset->GetJsonSchema().GetToolsetName(), BakedName);
+			TestEqual(TEXT("runtime filtering keeps both tools"), Toolset->GetJsonSchema().ListToolNames().Num(), 2);
+			const TArray<FString> RegisteredNames = Toolset->ListToolNames();
+			TestEqual(TEXT("ownership keeps both baked tools"), RegisteredNames.Num(), 2);
+			for (const FString& Name : RegisteredNames) { TestTrue(TEXT("ownership uses the baked namespace"), Name.StartsWith(BakedName + TEXT("."), ESearchCase::CaseSensitive)); }
+			const TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+			for (const FString& Pattern : TArray<FString>(Registry->GetAllowedNames())) { Registry->RemoveAllowedName(Pattern); }
+			for (const FString& Pattern : TArray<FString>(Registry->GetBlockedNames())) { Registry->RemoveBlockedName(Pattern); }
+			TestTrue(TEXT("baked provider registers"), Registry->RegisterToolset(Toolset));
+			TArray<FString> RemovedNames;
+			const FDelegateHandle Handle = Registry->OnToolsetRegistryChanged().AddLambda([&RemovedNames](EToolsetRegistryChange Change, TConstArrayView<FString> Names)
+			{
+				if (Change == EToolsetRegistryChange::Unregistered) { RemovedNames.Append(Names); }
+			});
+			ON_SCOPE_EXIT { Registry->OnToolsetRegistryChanged().Remove(Handle); };
+			TArray<UObject*> UnloadingObjects = {UFakeToolset::StaticClass()};
+			FToolsetRegistryTestFactory::CleanupUnloadingObjectsForTesting(*Registry, MakeArrayView(UnloadingObjects));
+			TestFalse(TEXT("class cleanup removes the baked provider"), Registry->FindRegistered(BakedName).IsValid());
+			if (TestEqual(TEXT("class cleanup reports one removed provider"), RemovedNames.Num(), 1)) { TestEqualSensitive(TEXT("class cleanup reports the stored baked spelling"), RemovedNames[0], BakedName); }
+			AddCommand(UE::ToolsetRegistry::Internal::FUntilFutureCommand::Create<TValueOrError<FString, FString>>(Toolset->ExecuteTool(TEXT("simpletool"), FakeToolsetInput), [this, Toolset](TValueOrError<FString, FString>&& Result)
+			{
+				TestTrue(TEXT("native function lookup remains case insensitive"), Result.HasValue());
+			}));
+		});
+
+		It(TEXT("keeps ownership of callable manifest entries without schemas"), [this]
+		{
+			using namespace UE::ToolsetRegistry;
+			FToolsetManifestEntry Entry = BakeEntryForToolsetClass(UFakeToolset::StaticClass());
+			const FString ToolsetName = Entry.JsonSchema.Get().GetToolsetName();
+			const FString MissingName = ToolsetName + TEXT(".SimpleTool");
+			const TSharedPtr<FJsonObject> Schema = Entry.JsonSchema.Get().GetJsonObject();
+			TArray<TSharedPtr<FJsonValue>> Tools = Schema->GetArrayField(TEXT("tools"));
+			TestEqual(TEXT("fixture removes one tool schema"), Tools.RemoveAll([&MissingName](const TSharedPtr<FJsonValue>& Tool) { return Tool->AsObject()->GetStringField(TEXT("name")).Equals(MissingName, ESearchCase::CaseSensitive); }), 1);
+			Schema->SetArrayField(TEXT("tools"), MoveTemp(Tools));
+			Entry.Tools.FindChecked(FName(TEXT("SimpleTool"))).JsonSchema.Set(FToolsetJsonSchema());
+			const TSharedRef<FFunctionLibraryToolset> Toolset = MakeShared<FFunctionLibraryToolset>(MoveTemp(Entry));
+			TestEqual(TEXT("catalog contains only the tool with a schema"), Toolset->GetJsonSchema().ListToolNames().Num(), 1);
+			const TArray<FString> OwnedNames = Toolset->ListToolNames();
+			TestEqual(TEXT("ownership includes both callable manifest entries"), OwnedNames.Num(), 2);
+			TestTrue(TEXT("ownership includes the tool without a schema"), OwnedNames.ContainsByPredicate([&MissingName](const FString& Name) { return Name.Equals(MissingName, ESearchCase::CaseSensitive); }));
+			TestTrue(TEXT("Missing schema retains the native registration"), Toolset->HasRegisteredToolName(MissingName));
+			TestTrue(TEXT("Missing schema tolerates changed reflected spelling"), Toolset->HasRegisteredToolName(MissingName.ToLower()));
+			const TArray<FString> CanonicalNames = Toolset->GetJsonSchema().ListToolNames();
+			if (!TestEqual(TEXT("One canonical schema remains"), CanonicalNames.Num(), 1)) { return; }
+			const FString& CanonicalName = CanonicalNames[0];
+			TestTrue(TEXT("The sibling retains its canonical registration"), Toolset->HasRegisteredToolName(CanonicalName));
+			TestFalse(TEXT("The sibling does not register a case alias"), Toolset->HasRegisteredToolName(CanonicalName.ToLower()));
+			TestFalse(TEXT("An unrelated name is not registered"), Toolset->HasRegisteredToolName(ToolsetName + TEXT(".Absent")));
+		});
+	});
+
+	Describe(TEXT("NativeCaseInsensitiveLookup"), [this]
+	{
+		for (const FString& Spelling : {FString(TEXT("SimpleTool")), FString(TEXT("simpletool")), FString(TEXT("SIMPLETOOL"))})
+		{
+			const TCHAR* NameForm = Spelling.Equals(TEXT("SimpleTool"), ESearchCase::CaseSensitive) ? TEXT("exact") : Spelling.Equals(TEXT("simpletool"), ESearchCase::CaseSensitive) ? TEXT("lowercase") : TEXT("uppercase");
+			It(FString::Printf(TEXT("preserves native lookup and filter protection for %s names"), NameForm), [this, Spelling]
+			{
+				ToolsetRegistryContainer Container(UFakeToolset::StaticClass());
+				const TSharedPtr<UE::ToolsetRegistry::FFunctionLibraryToolset> Toolset = Container.ToolsetHandler();
+				if (!TestTrue(TEXT("Native toolset registers"), Toolset.IsValid())) { return; }
+				AddCommand(UE::ToolsetRegistry::Internal::FUntilFutureCommand::Create<TValueOrError<FString, FString>>(Toolset->ExecuteTool(Spelling, FakeToolsetInput), [this, Toolset, Spelling](TValueOrError<FString, FString>&& Result)
+				{
+					TestTrue(TEXT("Unfiltered native spelling succeeds"), Result.HasValue());
+					Toolset->SetNameFilters({TEXT("/[.]SimpleTool$/")}, {});
+					TestTrue(TEXT("Other native tools keep the toolset enabled"), Toolset->IsEnabled());
+					TestFalse(TEXT("Native spelling cannot bypass the filter"), Toolset->IsToolEnabled(FakeToolsetName + TEXT(".") + Spelling));
+					TFuture<TValueOrError<FString, FString>> BlockedResult = Toolset->ExecuteTool(Spelling, FakeToolsetInput);
+					if (TestTrue(TEXT("Filtered native call completes immediately"), BlockedResult.IsReady())) { TestTrue(TEXT("Filtered native spelling cannot execute"), BlockedResult.Get().HasError()); }
+					TestTrue(TEXT("Different native tool remains enabled"), Toolset->IsToolEnabled(FakeToolsetName + TEXT(".SimpleNoReturnTool")));
+				}));
+			});
+		}
+	});
+
 	Describe(TEXT("Registration"), [this]
 	{
 		It(TEXT("rejects a null toolset class"), [this]
@@ -509,6 +607,38 @@ void FFunctionLibraryToolsetSpec::Define()
 
 	Describe(TEXT("Hiding"), [this]
 	{
+		It(TEXT("keeps registered names through permission and filter changes"), [this]()
+		{
+			FScopedFakePermissionProvider ProviderGuard;
+			UFakeToolsetWithHiddenTools::ToolsToHide.Reset();
+			ON_SCOPE_EXIT { UFakeToolsetWithHiddenTools::ToolsToHide.Reset(); };
+			ToolsetRegistryContainer Container(UFakeToolsetWithHiddenTools::StaticClass());
+			const TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = Container.ToolsetHandler();
+			if (!TestTrue(TEXT("UFunction provider exists"), Toolset.IsValid())) { return; }
+			ON_SCOPE_EXIT { Toolset->SetEnabled(true); Toolset->SetNameFilters({}, {}); };
+			const TArray<FString> OriginalNames = Toolset->ListToolNames();
+			TestEqual(TEXT("Both tools are registered"), OriginalNames.Num(), 2);
+			UFakeToolsetWithHiddenTools::ToolsToHide = {FName(*HiddenToolName)};
+			const UE::ToolsetRegistry::FToolsetJsonSchema VisibleSchema = Toolset->GetJsonSchema();
+			TestEqual(TEXT("Permissions hide one descriptor"), VisibleSchema.ListToolNames().Num(), 1);
+			TestEqual(TEXT("Permissions do not release names"), Toolset->ListToolNames(), OriginalNames);
+			for (const FString& Name : OriginalNames)
+			{
+				TestTrue(TEXT("Permission-hidden names remain registered"), Toolset->HasRegisteredToolName(Name));
+				TestFalse(TEXT("Permission-hidden names do not register case aliases"), Toolset->HasRegisteredToolName(Name.ToLower()));
+			}
+			Toolset->SetNameFilters({QualifiedToolName(VisibleToolName)}, {});
+			Toolset->SetEnabled(false);
+			TestEqual(TEXT("Filters and disabled state do not release names"), Toolset->ListToolNames(), OriginalNames);
+			for (const FString& Name : OriginalNames)
+			{
+				TestTrue(TEXT("Disabled names remain registered"), Toolset->HasRegisteredToolName(Name));
+				TestFalse(TEXT("Disabled names do not register case aliases"), Toolset->HasRegisteredToolName(Name.ToLower()));
+			}
+			UFakeToolsetWithHiddenTools::ToolsToHide.Reset();
+			TestEqual(TEXT("Permission restoration preserves ownership"), Toolset->ListToolNames(), OriginalNames);
+		});
+
 		// Tools a definition withholds are absent from the schema *and* uncallable. Hiding is
 		// resolved inside FFunctionLibraryToolset, upstream of the registry's block/allow patterns,
 		// so these tests cover both halves rather than assuming the schema alone gates execution.
@@ -532,6 +662,26 @@ void FFunctionLibraryToolsetSpec::Define()
 				ToolNames.Contains(QualifiedToolName(HiddenToolName)));
 			TestTrue(TEXT("Schema keeps the sibling tool"),
 				ToolNames.Contains(QualifiedToolName(VisibleToolName)));
+		});
+
+		It(TEXT("keeps the visible schema identity while permissions and filters stay the same"), [this]
+		{
+			FScopedFakePermissionProvider ProviderGuard;
+			UFakeToolsetWithHiddenTools::ToolsToHide = {FName(*HiddenToolName)};
+			ON_SCOPE_EXIT { UFakeToolsetWithHiddenTools::ToolsToHide.Reset(); };
+			ToolsetRegistryContainer Container(UFakeToolsetWithHiddenTools::StaticClass());
+			const TSharedPtr<UE::ToolsetRegistry::FFunctionLibraryToolset> Toolset = Container.ToolsetHandler();
+			if (!TestTrue(TEXT("Valid toolset handler returned"), Toolset.IsValid())) { return; }
+			const UE::ToolsetRegistry::FToolsetJsonSchema PermissionFilteredSchema = Toolset->GetJsonSchema();
+			TestEqual(TEXT("The permission filter keeps one tool"), PermissionFilteredSchema.ListToolNames().Num(), 1);
+			TestTrue(TEXT("Unchanged permissions reuse the schema"), Toolset->GetJsonSchema().GetJsonObject() == PermissionFilteredSchema.GetJsonObject());
+			UFakeToolsetWithHiddenTools::ToolsToHide.Reset();
+			Toolset->SetNameFilters({QualifiedToolName(VisibleToolName)}, {});
+			const UE::ToolsetRegistry::FToolsetJsonSchema NameFilteredSchema = Toolset->GetJsonSchema();
+			TestEqual(TEXT("The name filter keeps the other tool"), NameFilteredSchema.ListToolNames(), TArray<FString>{QualifiedToolName(HiddenToolName)});
+			TestTrue(TEXT("Unchanged name filters reuse the schema"), Toolset->GetJsonSchema().GetJsonObject() == NameFilteredSchema.GetJsonObject());
+			Toolset->SetNameFilters({}, {});
+			TestEqual(TEXT("Clearing filters restores both tools"), Toolset->GetJsonSchema().ListToolNames().Num(), 2);
 		});
 
 		It(TEXT("refuses to execute a withheld tool"), [this]
