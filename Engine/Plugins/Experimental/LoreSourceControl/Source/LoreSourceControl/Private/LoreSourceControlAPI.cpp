@@ -598,16 +598,19 @@ bool IsCompatibleVersion(const FString& InCompatibilityVersion)
 {
 	bool bIsCompatible = true;
 
-	// Call the delegate on the main thread.
-	LoreSourceControlTasks::ExecuteOnGameThreadAndWait(UE_SOURCE_LOCATION,
-		[&InCompatibilityVersion, &bIsCompatible]()
-		{
-			if (FLoreSourceControlModule::Get().OnVersionCompatible().IsBound())
+	if (InCompatibilityVersion.Len() > 0)
+	{
+		// Call the delegate on the main thread.
+		LoreSourceControlTasks::ExecuteOnGameThreadAndWait(UE_SOURCE_LOCATION,
+			[&InCompatibilityVersion, &bIsCompatible]()
 			{
-				bIsCompatible = FLoreSourceControlModule::Get().OnVersionCompatible().Execute(InCompatibilityVersion);
+				if (FLoreSourceControlModule::Get().OnVersionCompatible().IsBound())
+				{
+					bIsCompatible = FLoreSourceControlModule::Get().OnVersionCompatible().Execute(InCompatibilityVersion);
+				}
 			}
-		}
-	);
+		);
+	}
 
 	return bIsCompatible;
 }

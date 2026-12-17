@@ -9,9 +9,6 @@
 namespace LoreSourceControlCVars
 {
 
-// Is the Lore binary compatibility check enabled?
-extern TAutoConsoleVariable<bool> CVarLoreRevisionControlCompatibilityCheckV2;
-
 // The interval for the async save timer.
 extern TAutoConsoleVariable<int32> CVarLoreRevisionControlAsyncSaveIntervalV2;
 

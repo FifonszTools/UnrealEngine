@@ -270,7 +270,7 @@ static void BuildBranchHistoryData(
 		Data->BranchId = Snapshot.BranchId;
 		Data->ParentId = Snapshot.ParentIdSelf;
 		Data->bIsSkipped = Snapshot.bIsSkipped;
-		Data->bIsCompatible = LoreSourceControlHandlers::IsCompatibleWithEditor(Snapshot.CompatibilityVersion);
+		Data->bIsCompatible = LoreSourceControlHelpers::IsCompatibleVersion(Snapshot.CompatibilityVersion);
 		Data->CreatedAt = Snapshot.CreatedAt;
 		Data->CreatedBy.DisplayName = CreatedByName;
 		Data->CreatedBy.Id = CreatedById;

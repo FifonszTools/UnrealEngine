@@ -38,8 +38,6 @@ namespace LoreSourceControlHandlers
 	bool SyncToLatestRevision(const FString& InRepositoryRoot, const FString& InLatestRevisionId);
 	/** Brings the Branch History panel back into focus after the world reload, when it had it */
 	bool SyncToRevision(const FString& InRevisionId);
-	/** Empty versions are compatible, as is any version while the compatibility check is disabled */
-	bool IsCompatibleWithEditor(const FString& InCompatibilityVersion);
 	/** A zero InRevisionNumber means the latest revision, without naming its version */
 	void ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion);
 

@@ -21,7 +21,6 @@
 #include "LoreSourceControlUtils.h"
 #include "ILoreSourceControlBranchExplorerController.h"
 #include "LoreSourceControlCached.h"
-#include "LoreSourceControlCVars.h"
 #include "LoreSourceControlAPI.h"
 #include "LoreSourceControlPersonalBranch.h"
 #include "LoreSourceControlOperations.h"
@@ -951,7 +950,7 @@ static bool HasCompatibleLatestRevision()
 		const FString RepositoryRoot = LoreSourceControlUtils::FindRepositoryRoot(ProjectDirectory);
 		const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(RepositoryRoot);
 		const FString RemoteBranchHead = LoreSourceControlCached::GetBranchHeadIdRemote(RepositoryRoot, LocalBranchId);
-		if (LoreSourceControlHandlers::IsCompatibleWithEditor(LoreSourceControlCached::GetRevisionCompatibilityVersion(RepositoryRoot, RemoteBranchHead)))
+		if (LoreSourceControlHelpers::IsCompatibleVersion(LoreSourceControlCached::GetRevisionCompatibilityVersion(RepositoryRoot, RemoteBranchHead)))
 		{
 			return true;
 		}
@@ -1102,26 +1101,6 @@ bool LoreSourceControlHandlers::SyncToLatestRevision(const FString& InRepository
 bool LoreSourceControlHandlers::SyncToRevision(const FString& InRevisionId)
 {
 	return SyncAndRefocusBranchHistory([&InRevisionId]() { return FSourceControlWindows::SyncRevision(InRevisionId); });
-}
-
-bool LoreSourceControlHandlers::IsCompatibleWithEditor(const FString& InCompatibilityVersion)
-{
-	if (InCompatibilityVersion.IsEmpty())
-	{
-		return true;
-	}
-
-	if (!LoreSourceControlCVars::CVarLoreRevisionControlCompatibilityCheckV2.GetValueOnAnyThread())
-	{
-		return true;
-	}
-
-	if (!FLoreSourceControlModule::Get().OnVersionCompatible().IsBound())
-	{
-		return true;
-	}
-
-	return FLoreSourceControlModule::Get().OnVersionCompatible().Execute(InCompatibilityVersion);
 }
 
 void LoreSourceControlHandlers::ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion)

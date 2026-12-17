@@ -7,12 +7,6 @@
 namespace LoreSourceControlCVars
 {
 
-static bool gCompatibilityCheckV2 = true;
-TAutoConsoleVariable<bool> CVarLoreRevisionControlCompatibilityCheckV2(
-	TEXT("Lore.CompatibilityCheck"),
-	gCompatibilityCheckV2,
-	TEXT("Enables binary compatibility check."));
-
 static int32 gAsyncSaveIntervalV2 = 1;
 TAutoConsoleVariable<int32> CVarLoreRevisionControlAsyncSaveIntervalV2(
 	TEXT("Lore.AsyncSaveInterval"),
