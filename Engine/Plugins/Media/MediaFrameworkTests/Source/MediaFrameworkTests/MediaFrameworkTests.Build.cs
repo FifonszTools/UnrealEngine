@@ -12,25 +12,14 @@ public class MediaFrameworkTests : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"Analytics",
-				"AnalyticsET",
 				"Core",
 				"CoreUObject",
-				"ElectraBase",
-				"ElectraHTTPStream",
-				"ElectraPlayerRuntime",
 				"Engine",
-				"HTTP",
-				"LevelSequence",
 				"Media",
 				"MediaAssets",
-				"MediaCompositing",
 				"MediaTestSupport",
 				"MediaUtils",
-				"MovieScene",
-				"MovieSceneTracks",
 				"RenderCore",
-				"Sockets",
 			});
 	}
 }

@@ -18,7 +18,6 @@
 #include "ITmvMediaModule.h"
 #include "ImageCore.h"
 #include "MediaPlayerFacade.h"
-#include "Misc/App.h"
 #include "Misc/CString.h"
 #include "Misc/FileHelper.h"
 #include "Misc/OutputDevice.h"
@@ -400,21 +399,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TStrongObjectPtr<UTmvMediaTranscodeJob> Job;
 	TSharedRef<bool> bFinished = MakeShared<bool>(false);
 
-	/**
-	 * Returns true, with a warning so the run doesn't read as a pass, when rendering is off (as with -nullrhi): a job that
-	 * reads its input through a media player captures the frames its media texture renders, which then never happens, and
-	 * the Electra player isn't created at all.
-	 */
-	bool SkipIfRenderingIsOff()
-	{
-		if (FApp::CanEverRender())
-		{
-			return false;
-		}
-		TestRunner->AddWarning(TEXT("Skipped: the test reads frames through a media player, which needs a real RHI to render them (rendering is off, as with -nullrhi)."));
-		return true;
-	}
-
 	/** Encodes the test frames and tone into an H.264 and AAC MP4, the source of the later steps. */
 	void MakeSourceMp4(const TCHAR* InName)
 	{
@@ -578,19 +562,11 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 
 	TEST_METHOD(VideoTransformsTrimsChangesRateAndKeepsAudio)
 	{
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		TransformTrimRateAndAudio(TEXT("Transform"));
 	}
 
 	TEST_METHOD(SingleFrameExtractionKeepsFrameIdentityAndOrientation)
 	{
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		SingleFrameExtraction(TEXT("Frame"));
 	}
 
@@ -688,10 +664,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TEST_METHOD(PumpedReadingKeepsTheFramesOfReadingOnePerTick)
 	{
 		using namespace UE::TmvMedia::Wmf::Tests;
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		MakeSourceMp4(TEXT("PumpParity"));
 		const FString TickedDir = FPaths::Combine(Dir, TEXT("Ticked"));
 		const FString PumpedDir = FPaths::Combine(Dir, TEXT("Pumped"));
@@ -747,10 +719,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TEST_METHOD(SteppedReadingAtALowOutputRate)
 	{
 		using namespace UE::TmvMedia::Wmf::Tests;
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		MakeSourceMp4(TEXT("LowRate"));
 		const FString TickedDir = FPaths::Combine(Dir, TEXT("Ticked"));
 		const FString SteppedDir = FPaths::Combine(Dir, TEXT("Stepped"));
@@ -862,10 +830,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TEST_METHOD(TmvTranscodeIsTheSamePumpedOrOnePerTick)
 	{
 		using namespace UE::TmvMedia::Wmf::Tests;
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		MakeSourceMp4(TEXT("PumpTmv"));
 		const TSharedPtr<ITmvMediaEncoderFactory, ESPMode::ThreadSafe> Apv = ITmvMediaModule::GetOrLoad().FindEncoderFactory(TEXT("OpenApv"));
 		ASSERT_THAT(IsTrue(Apv.IsValid()));
@@ -978,10 +942,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TEST_METHOD(ApvContainerOutputsCarryTheirDecoderConfiguration)
 	{
 		using namespace UE::TmvMedia::Wmf::Tests;
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		MakeSourceMp4(TEXT("ApvConfig"));
 		const TSharedPtr<ITmvMediaEncoderFactory, ESPMode::ThreadSafe> Apv = ITmvMediaModule::GetOrLoad().FindEncoderFactory(TEXT("OpenApv"));
 		ASSERT_THAT(IsTrue(Apv.IsValid()));
@@ -1026,10 +986,6 @@ TEST_CLASS(FTmvMediaWmfTranscodeTests, "System.Plugins.TmvMedia.Wmf.Transcode")
 	TEST_METHOD(ImageSequenceWithAGapIsTheSamePumpedOrOnePerTick)
 	{
 		using namespace UE::TmvMedia::Wmf::Tests;
-		if (SkipIfRenderingIsOff())
-		{
-			return;
-		}
 		Dir = MakeTestDir(TEXT("PumpImgMedia"));
 		const FString FramesDir = FPaths::Combine(Dir, TEXT("Frames"));
 		IFileManager::Get().MakeDirectory(*FramesDir, true);
