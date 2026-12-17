@@ -17,6 +17,7 @@
 #include "Kismet2/BlueprintImpl.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Tasks/Task.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tests/EnsureScope.h"
@@ -33,6 +34,7 @@
 #include "ToolsetRegistry/ToolsetRegistryAnalytics.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
 #include "ToolsetRegistry/ToolCallContextPrivate.h"
+#include "ToolsetRegistry/Module.h"
 #include "FakeToolset.h"
 #include "FakeConverter.h"
 #include "ScopedSpatialConverterAxisOverride.h"
@@ -211,6 +213,68 @@ namespace UE::ToolsetRegistry
 					TEXT("RegisterToolsetHandler_Duplicate"),
 					Registry->RegisterToolset(ValidToolsetHandler));
 			});
+
+			It(TEXT("reports case-only toolset name collisions without replacing the original"), [this]
+			{
+				const TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+				for (const FString& Pattern : TArray<FString>(Registry->GetAllowedNames())) { Registry->RemoveAllowedName(Pattern); }
+				for (const FString& Pattern : TArray<FString>(Registry->GetBlockedNames())) { Registry->RemoveBlockedName(Pattern); }
+				const TSharedRef<FFakeToolset> Original = MakeShared<FFakeToolset>(TEXT("CaseCollision"));
+				const TSharedRef<FFakeToolset> Collision = MakeShared<FFakeToolset>(TEXT("casecollision"));
+				TestTrue(TEXT("Original toolset registers"), Registry->RegisterToolset(Original));
+#if !NO_LOGGING
+				LOG_SCOPE_VERBOSITY_OVERRIDE(LogToolsetRegistry, ELogVerbosity::Error);
+				AddExpectedMessage(TEXT("its name differs only by case from registered toolset"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+				TestFalse(TEXT("Conflicting name is rejected"), Registry->RegisterToolset(Collision));
+				TestTrue(TEXT("Original handler stays registered"), Registry->Find(TEXT("CaseCollision")) == Original);
+			});
+
+			for (const bool bAllowList : {false, true})
+			{
+				It(FString::Printf(TEXT("uses case-insensitive identity for %s plain patterns"), bAllowList ? TEXT("allow") : TEXT("block")), [this, bAllowList]
+				{
+					const TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+					for (const FString& Pattern : TArray<FString>(Registry->GetAllowedNames())) { Registry->RemoveAllowedName(Pattern); }
+					for (const FString& Pattern : TArray<FString>(Registry->GetBlockedNames())) { Registry->RemoveBlockedName(Pattern); }
+					for (const FString& Pattern : {FString(TEXT("Read")), FString(TEXT("read")), FString(TEXT("READ"))})
+					{
+						if (bAllowList) { Registry->AddAllowedName(Pattern); }
+						else { Registry->AddBlockedName(Pattern); }
+					}
+					const TArray<FString>& Patterns = bAllowList ? Registry->GetAllowedNames() : Registry->GetBlockedNames();
+					if (TestEqual(TEXT("Case variants keep one plain pattern"), Patterns.Num(), 1)) { TestEqualSensitive(TEXT("Original spelling remains"), Patterns[0], TEXT("Read")); }
+					if (bAllowList) { Registry->RemoveAllowedName(TEXT("rEaD")); }
+					else { Registry->RemoveBlockedName(TEXT("rEaD")); }
+					TestTrue(TEXT("A case variant removes the plain pattern"), Patterns.IsEmpty());
+				});
+
+				It(FString::Printf(TEXT("preserves exact spelling when adding and removing %s regex patterns"), bAllowList ? TEXT("allow") : TEXT("block")), [this, bAllowList]
+				{
+					const TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+					for (const FString& Pattern : TArray<FString>(Registry->GetAllowedNames())) { Registry->RemoveAllowedName(Pattern); }
+					for (const FString& Pattern : TArray<FString>(Registry->GetBlockedNames())) { Registry->RemoveBlockedName(Pattern); }
+					const FString UpperPattern = TEXT("/^CaseNames[.]Read$/");
+					const FString LowerPattern = TEXT("/^CaseNames[.]read$/");
+					if (bAllowList)
+					{
+						Registry->AddAllowedName(UpperPattern);
+						Registry->AddAllowedName(LowerPattern);
+						Registry->AddAllowedName(UpperPattern);
+					}
+					else
+					{
+						Registry->AddBlockedName(UpperPattern);
+						Registry->AddBlockedName(LowerPattern);
+						Registry->AddBlockedName(UpperPattern);
+					}
+					TestEqual(TEXT("Two distinct regex patterns remain without an exact duplicate"), bAllowList ? Registry->GetAllowedNames().Num() : Registry->GetBlockedNames().Num(), 2);
+					if (bAllowList) { Registry->RemoveAllowedName(UpperPattern); }
+					else { Registry->RemoveBlockedName(UpperPattern); }
+					const TArray<FString>& Patterns = bAllowList ? Registry->GetAllowedNames() : Registry->GetBlockedNames();
+					if (TestEqual(TEXT("Only the exact pattern was removed"), Patterns.Num(), 1)) { TestEqualSensitive(TEXT("Lowercase pattern remains"), Patterns[0], LowerPattern); }
+				});
+			}
 		});
 
 		Describe(TEXT("Unregistration"), [this]

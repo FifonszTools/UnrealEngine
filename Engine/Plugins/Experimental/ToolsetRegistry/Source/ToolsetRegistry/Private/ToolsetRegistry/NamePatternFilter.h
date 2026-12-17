@@ -14,6 +14,8 @@ namespace UE::ToolsetRegistry::Internal
 	/// matched as case-insensitive substrings.
 	FRegexPattern MakeNamePattern(const FString& Pattern);
 
+	bool IsRegexNamePattern(const FString& Pattern);
+
 	/// Compile a list of pattern strings into FRegexPattern objects.
 	TOOLSETREGISTRY_API TArray<FRegexPattern> CompilePatterns(const TArray<FString>& PatternStrings);
 

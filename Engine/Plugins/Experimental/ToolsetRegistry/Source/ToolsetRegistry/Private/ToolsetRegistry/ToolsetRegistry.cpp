@@ -3,9 +3,11 @@
 
 #include "ToolsetRegistry/ToolsetRegistry.h"
 
+#include "Algo/Compare.h"
 #include "Containers/Array.h"
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/Set.h"
+#include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "Delegates/IDelegateInstance.h"
@@ -17,6 +19,7 @@
 #endif
 #include "HAL/PlatformTime.h"
 #include "Logging/LogVerbosity.h"
+#include "Misc/Char.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Optional.h"
 #include "Misc/Variant.h"
@@ -35,6 +38,7 @@
 #include "ToolsetRegistry/FunctionLibraryToolset.h"
 #include "ToolsetRegistry/GuidConverter.h"
 #include "ToolsetRegistry/Module.h"
+#include "ToolsetRegistry/NamePatternFilter.h"
 #include "ToolsetRegistry/ReferenceConverter.h"
 #include "ToolsetRegistry/RotatorConverter.h"
 #include "ToolsetRegistry/RunOnMainThread.h"
@@ -49,6 +53,30 @@
 
 namespace UE::ToolsetRegistry::Internal
 {
+	static bool HasUniqueLocalToolNames(const FToolset& Toolset)
+	{
+		if (Toolset.AllowsCaseDistinctToolNames())
+		{
+			return true;
+		}
+		TSet<FString, FCaseInsensitiveToolNameKeyFuncs> RegisteredNames;
+		for (const FString& ToolName : Toolset.ListToolNames())
+		{
+			if (const FString* ExistingName = RegisteredNames.Find(ToolName))
+			{
+				UE_LOGF(LogToolsetRegistry, Error, "Toolset '%ls': tool names '%ls' and '%ls' conflict. Local tool names must be unique ignoring case.", *Toolset.GetToolsetName(), **ExistingName, *ToolName);
+				return false;
+			}
+			RegisteredNames.Add(ToolName);
+		}
+		return true;
+	}
+
+	static bool AreNamePatternsEqual(const FString& FirstPattern, const FString& SecondPattern)
+	{
+		return IsRegexNamePattern(FirstPattern) ? FCaseSensitiveToolNameKeyFuncs::Matches(FirstPattern, SecondPattern) : FCaseInsensitiveToolNameKeyFuncs::Matches(FirstPattern, SecondPattern);
+	}
+
 	// Editor state held for one tool call. Release() must run on the game thread when the tool
 	// completes: the last shared reference can drop on any thread.
 	class FEditorStateGuard
@@ -228,7 +256,14 @@ namespace UE::ToolsetRegistry
 		ToolsetNames.Reserve(ToolsetHandlers.Num());
 		for (const auto& [ToolsetName, Toolset] : ToolsetHandlers)
 		{
-			Toolset->SetNameFilters(BlockedNames, AllowedNames);
+			if (Internal::HasUniqueLocalToolNames(*Toolset))
+			{
+				Toolset->SetNameFilters(BlockedNames, AllowedNames);
+			}
+			else
+			{
+				Toolset->SetEnabled(false);
+			}
 			ToolsetNames.Add(ToolsetName);
 		}
 		OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::ToolsChanged, ToolsetNames);
@@ -236,19 +271,26 @@ namespace UE::ToolsetRegistry
 
 	void FToolsetRegistry::RefreshToolset(const TSharedRef<FToolset>& Toolset)
 	{
-		const FString ToolsetName = Toolset->GetToolsetName();
-		const TSharedPtr<FToolset>* Registered = ToolsetHandlers.Find(ToolsetName);
-		if (!Registered || Registered->Get() != &Toolset.Get())
+		const FSetElementId ToolsetId = ToolsetHandlers.FindId(Toolset->GetToolsetName());
+		if (!ToolsetId.IsValidId() || ToolsetHandlers.Get(ToolsetId).Value.Get() != &Toolset.Get())
 		{
 			return;
 		}
-		Toolset->SetNameFilters(BlockedNames, AllowedNames);
+		const FString ToolsetName = ToolsetHandlers.Get(ToolsetId).Key;
+		if (Internal::HasUniqueLocalToolNames(*Toolset))
+		{
+			Toolset->SetNameFilters(BlockedNames, AllowedNames);
+		}
+		else
+		{
+			Toolset->SetEnabled(false);
+		}
 		OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::ToolsChanged, MakeArrayView(&ToolsetName, 1));
 	}
 
 	void FToolsetRegistry::AddBlockedName(const FString& Name)
 	{
-		if (Name.IsEmpty() || BlockedNames.Contains(Name))
+		if (Name.IsEmpty() || BlockedNames.ContainsByPredicate([&Name](const FString& Pattern) { return Internal::AreNamePatternsEqual(Pattern, Name); }))
 		{
 			return;
 		}
@@ -258,7 +300,7 @@ namespace UE::ToolsetRegistry
 
 	void FToolsetRegistry::RemoveBlockedName(const FString& Name)
 	{
-		if (BlockedNames.Remove(Name) == 0)
+		if (BlockedNames.RemoveAll([&Name](const FString& Pattern) { return Internal::AreNamePatternsEqual(Pattern, Name); }) == 0)
 		{
 			return;
 		}
@@ -272,7 +314,7 @@ namespace UE::ToolsetRegistry
 
 	void FToolsetRegistry::AddAllowedName(const FString& Name)
 	{
-		if (Name.IsEmpty() || AllowedNames.Contains(Name))
+		if (Name.IsEmpty() || AllowedNames.ContainsByPredicate([&Name](const FString& Pattern) { return Internal::AreNamePatternsEqual(Pattern, Name); }))
 		{
 			return;
 		}
@@ -282,7 +324,7 @@ namespace UE::ToolsetRegistry
 
 	void FToolsetRegistry::RemoveAllowedName(const FString& Name)
 	{
-		if (AllowedNames.Remove(Name) == 0)
+		if (AllowedNames.RemoveAll([&Name](const FString& Pattern) { return Internal::AreNamePatternsEqual(Pattern, Name); }) == 0)
 		{
 			return;
 		}
@@ -303,11 +345,12 @@ namespace UE::ToolsetRegistry
 			// Providers share no base, so the interface is the only thing every toolset class has.
 			if (ToolsetClass && ToolsetClass->ImplementsInterface(UToolsetProvider::StaticClass()))
 			{
-				FString ToolsetName = FFunctionLibraryToolset::GetToolsetClassName(ToolsetClass);
-				if (ToolsetHandlers.Find(ToolsetName))
+				const FSetElementId ToolsetId = ToolsetHandlers.FindId(FFunctionLibraryToolset::GetToolsetClassName(ToolsetClass));
+				if (ToolsetId.IsValidId())
 				{
+					FString ToolsetName = ToolsetHandlers.Get(ToolsetId).Key;
 					UE_LOGF(LogToolsetRegistry, Display, "Unregistering Toolset %ls because its class is unloading", *ToolsetName);
-					ToolsetHandlers.Remove(ToolsetName);
+					ToolsetHandlers.Remove(ToolsetId);
 					RemovedToolsetNames.Add(MoveTemp(ToolsetName));
 				}
 			}
@@ -382,9 +425,11 @@ namespace UE::ToolsetRegistry
 					"Toolset %ls could not be rebuilt after its class was reinstanced and stays "
 					"unavailable until it is registered again", *ToolsetName);
 				// Still registered, but invalid now, so it exposes nothing.
-				if (ToolsetHandlers.Contains(ToolsetName))
+				const FSetElementId ToolsetId = ToolsetHandlers.FindId(ToolsetName);
+				if (ToolsetId.IsValidId())
 				{
-					OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::ToolsChanged, MakeArrayView(&ToolsetName, 1));
+					const FString RegisteredToolsetName = ToolsetHandlers.Get(ToolsetId).Key;
+					OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::ToolsChanged, MakeArrayView(&RegisteredToolsetName, 1));
 				}
 			}
 		}
@@ -404,11 +449,21 @@ namespace UE::ToolsetRegistry
 		}
 
 		FString ToolsetName = ToolsetHandler->GetToolsetName();
-		TSharedPtr<FToolset>* ExistingToolsetHandler = ToolsetHandlers.Find(ToolsetName);
-		if (ExistingToolsetHandler != nullptr)
+		if (!Internal::HasUniqueLocalToolNames(*ToolsetHandler))
 		{
-			if ((*ExistingToolsetHandler)->IsValid())
+			return false;
+		}
+		const FSetElementId ExistingToolsetId = ToolsetHandlers.FindId(ToolsetName);
+		if (ExistingToolsetId.IsValidId())
+		{
+			const TSharedPtr<FToolset>& ExistingToolsetHandler = ToolsetHandlers.Get(ExistingToolsetId).Value;
+			if (ExistingToolsetHandler->IsValid())
 			{
+				if (!Algo::Compare(MakeStringView(ExistingToolsetHandler->GetToolsetName()), MakeStringView(ToolsetName)))
+				{
+					UE_LOGF(LogToolsetRegistry, Error, "Cannot register toolset '%ls': its name differs only by case from registered toolset '%ls'.", *ToolsetName, *ExistingToolsetHandler->GetToolsetName());
+					return false;
+				}
 				UE_LOGF(
 					LogToolsetRegistry, Warning, "Toolset '%ls' already registered.",
 					*ToolsetName);
@@ -416,8 +471,9 @@ namespace UE::ToolsetRegistry
 			}
 
 			// Listeners see the old toolset gone before the replacement arrives.
-			ToolsetHandlers.Remove(ToolsetName);
-			OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::Unregistered, MakeArrayView(&ToolsetName, 1));
+			const FString RemovedToolsetName = ToolsetHandlers.Get(ExistingToolsetId).Key;
+			ToolsetHandlers.Remove(ExistingToolsetId);
+			OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::Unregistered, MakeArrayView(&RemovedToolsetName, 1));
 			if (!ensureAlwaysMsgf(!ToolsetHandlers.Contains(ToolsetName), TEXT("Toolset '%s' was registered by a listener while the toolset it replaces was unregistered."), *ToolsetName))
 			{
 				return false;
@@ -439,14 +495,17 @@ namespace UE::ToolsetRegistry
 			return false;
 		}
 		const FString ToolsetName = ToolsetHandler->GetToolsetName();
-		if (ToolsetHandlers.Remove(ToolsetName) == 0)
+		const FSetElementId ToolsetId = ToolsetHandlers.FindId(ToolsetName);
+		if (!ToolsetId.IsValidId())
 		{
 			UE_LOGF(
 				LogToolsetRegistry, Warning, "Toolset '%ls' not registered",
 				*ToolsetName);
 			return false;
 		}
-		OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::Unregistered, MakeArrayView(&ToolsetName, 1));
+		const FString RemovedToolsetName = ToolsetHandlers.Get(ToolsetId).Key;
+		ToolsetHandlers.Remove(ToolsetId);
+		OnToolsetRegistryChangedDelegate.Broadcast(EToolsetRegistryChange::Unregistered, MakeArrayView(&RemovedToolsetName, 1));
 		return true;
 	}
 
@@ -565,10 +624,10 @@ namespace UE::ToolsetRegistry
 	TSharedPtr<FToolset> FToolsetRegistry::Find(
 		const FString& ToolsetName, bool LogErrors, FString* ErrorMessage)
 	{
-		TSharedPtr<FToolset>* FoundToolsetHandler = ToolsetHandlers.Find(ToolsetName);
-		if (FoundToolsetHandler != nullptr && (*FoundToolsetHandler)->IsValid() && (*FoundToolsetHandler)->IsEnabled())
+		const TSharedPtr<FToolset> FoundToolsetHandler = FindRegistered(ToolsetName);
+		if (FoundToolsetHandler.IsValid() && FoundToolsetHandler->IsEnabled())
 		{
-			return *FoundToolsetHandler;
+			return FoundToolsetHandler;
 		}
 
 		if (LogErrors || ErrorMessage)
@@ -586,6 +645,12 @@ namespace UE::ToolsetRegistry
 		return nullptr;
 	}
 
+	TSharedPtr<FToolset> FToolsetRegistry::FindRegistered(const FString& ToolsetName) const
+	{
+		const TSharedPtr<FToolset>* FoundToolsetHandler = ToolsetHandlers.Find(ToolsetName);
+		return FoundToolsetHandler && FoundToolsetHandler->IsValid() && (*FoundToolsetHandler)->IsValid() ? *FoundToolsetHandler : nullptr;
+	}
+
 	TSharedPtr<const FJsonObject> FToolsetRegistry::FindToolAnnotations(const FString& ToolName)
 	{
 		const TValueOrError<FToolDescriptor, FString> Descriptor =
@@ -595,7 +660,7 @@ namespace UE::ToolsetRegistry
 			return nullptr;
 		}
 		const TSharedPtr<FToolset> Toolset = Find(Descriptor.GetValue().ToolsetName);
-		if (!Toolset.IsValid())
+		if (!Toolset.IsValid() || (Toolset->AllowsCaseDistinctToolNames() && !Algo::Compare(MakeStringView(Toolset->GetToolsetName()), MakeStringView(Descriptor.GetValue().ToolsetName))))
 		{
 			return nullptr;
 		}
@@ -618,8 +683,18 @@ namespace UE::ToolsetRegistry
 			{
 				continue;
 			}
-			SchemaToolName->RemoveFromStart(ToolsetPrefix, ESearchCase::IgnoreCase);
-			if (!SchemaToolName->Equals(RegisteredToolName, ESearchCase::CaseSensitive))
+			if (Toolset->AllowsCaseDistinctToolNames())
+			{
+				if (Algo::Compare(MakeStringView(SchemaToolName.GetValue()).Left(ToolsetPrefix.Len()), MakeStringView(ToolsetPrefix)))
+				{
+					SchemaToolName->RightChopInline(ToolsetPrefix.Len());
+				}
+			}
+			else
+			{
+				SchemaToolName->RemoveFromStart(ToolsetPrefix, ESearchCase::IgnoreCase);
+			}
+			if (!Algo::Compare(MakeStringView(SchemaToolName.GetValue()), MakeStringView(RegisteredToolName)))
 			{
 				continue;
 			}
@@ -673,7 +748,7 @@ namespace UE::ToolsetRegistry
 		}
 
 		TSharedPtr<FToolset>* FoundToolsetHandler = ToolsetHandlers.Find(ToolDescriptor.ToolsetName);
-		if (!FoundToolsetHandler || !(*FoundToolsetHandler)->IsValid())
+		if (!FoundToolsetHandler || !(*FoundToolsetHandler)->IsValid() || ((*FoundToolsetHandler)->AllowsCaseDistinctToolNames() && !Algo::Compare(MakeStringView((*FoundToolsetHandler)->GetToolsetName()), MakeStringView(ToolDescriptor.ToolsetName))))
 		{
 			FString Message = DescribeToolsetNotFound(ToolDescriptor.ToolsetName, ToolsetHandlers);
 			UE_LOGF(LogToolsetRegistry, Error, "%ls", *Message);
@@ -688,8 +763,7 @@ namespace UE::ToolsetRegistry
 
 		FString ToolsetName = (*FoundToolsetHandler)->GetToolsetName();
 		const bool bRecordAnalytics = Analytics::CanRecordToolCall(ToolsetName);
-		// Toolsets receive the registered spelling, matching the name FindToolAnnotations resolves,
-		// so one that forwards the name verbatim (an MCP server) gets one its catalog contains.
+		// Only native toolsets normalize names because external providers can distinguish their spelling.
 		FString ToolName =
 			(*FoundToolsetHandler)->ResolveRegisteredToolName(ToolDescriptor.ToolName);
 		TOptional<FCallAttribution> Attribution;

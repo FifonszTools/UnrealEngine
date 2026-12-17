@@ -5,6 +5,8 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "MCPClientToolset/MCPClientToolset.h"
+#include "MCPClientToolset/MCPClientToolsetLog.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Misc/AutomationTest.h"
 #include "Containers/Ticker.h"
 #include "HAL/PlatformTime.h"
@@ -1912,32 +1914,94 @@ void FMCPClientToolsetSpec::Define()
 			}
 		});
 
-		It(TEXT("skips the synthetic reconnect tool when a real tool collides with it"), [this]()
+		for (const FString& Name : {FString(TEXT("reconnect")), FString(TEXT("Reconnect")), FString(TEXT("RECONNECT"))})
 		{
-			// Case-insensitive on purpose: FString comparison (and TSet<FString> hashing) is
-			// case-insensitive, so "Reconnect" collides with the synthetic tool exactly as much as
-			// an exact-case "reconnect" would.
-			TArray<TSharedPtr<FJsonValue>> Tools;
-			Tools.Add(MakeToolWithSchemaExtras(TEXT("Reconnect")));
-
-			bool bHasCollision = false;
-			const TSharedPtr<FJsonObject> Parsed = ParseObject(
-				FMCP::BuildSchemaFromMCPTools(TEXT("MyMCP"), TEXT("desc"), FString(), Tools, &bHasCollision));
-			if (!TestTrue(TEXT("parsed"), Parsed.IsValid())) { return; }
-			TestTrue(TEXT("collision reported to caller"), bHasCollision);
-
-			const TArray<TSharedPtr<FJsonValue>>* OutTools = nullptr;
-			if (TestTrue(TEXT("tools array"), Parsed->TryGetArrayField(TEXT("tools"), OutTools)))
+			const TCHAR* NameForm = Name.Equals(TEXT("reconnect"), ESearchCase::CaseSensitive) ? TEXT("lowercase") : Name.Equals(TEXT("Reconnect"), ESearchCase::CaseSensitive) ? TEXT("initial uppercase") : TEXT("uppercase");
+			It(FString::Printf(TEXT("checks the exact reconnect spelling with %s letters"), NameForm), [this, Name]()
 			{
-				// Only the real tool - no second, shadowing "reconnect" entry.
-				if (TestEqual(TEXT("just the real tool"), OutTools->Num(), 1))
+				const TArray<TSharedPtr<FJsonValue>> Tools = {MakeToolWithSchemaExtras(*Name)};
+				const bool bExpectedCollision = Name.Equals(TEXT("reconnect"), ESearchCase::CaseSensitive);
+#if !NO_LOGGING
+				LOG_SCOPE_VERBOSITY_OVERRIDE(LogMCPClientToolset, ELogVerbosity::Warning);
+				AddExpectedMessage(bExpectedCollision ? TEXT("skipping the synthetic reconnect tool") : TEXT("differs only by case from synthetic tool"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+				bool bHasCollision = !bExpectedCollision;
+				const TSharedPtr<FJsonObject> Parsed = ParseObject(FMCP::BuildSchemaFromMCPTools(TEXT("MyMCP"), TEXT("desc"), FString(), Tools, &bHasCollision));
+				if (!TestTrue(TEXT("Schema parses"), Parsed.IsValid())) { return; }
+				TestEqual(TEXT("Only the exact name collides"), bHasCollision, bExpectedCollision);
+				const TArray<TSharedPtr<FJsonValue>>* OutTools = nullptr;
+				if (!TestTrue(TEXT("Schema contains tools"), Parsed->TryGetArrayField(TEXT("tools"), OutTools))) { return; }
+				if (TestEqual(TEXT("A case-distinct server tool keeps the synthetic tool"), OutTools->Num(), bExpectedCollision ? 1 : 2))
 				{
-					FString OutName;
-					TestTrue(TEXT("name string"),
-						(*OutTools)[0]->AsObject()->TryGetStringField(TEXT("name"), OutName));
-					TestEqual(TEXT("real tool kept, unshadowed"), OutName, TEXT("MyMCP.Reconnect"));
+					TestEqualSensitive(TEXT("Remote name keeps its exact spelling"), (*OutTools)[0]->AsObject()->GetStringField(TEXT("name")), TEXT("MyMCP.") + Name);
+					if (!bExpectedCollision) { TestEqualSensitive(TEXT("Synthetic name stays lowercase"), (*OutTools)[1]->AsObject()->GetStringField(TEXT("name")), TEXT("MyMCP.reconnect")); }
 				}
+			});
+		}
+
+		It(TEXT("preserves case-distinct remote names and their schemas"), [this]()
+		{
+			const TSharedPtr<FJsonValue> Upper = MakeToolWithSchemaExtras(TEXT("Read"));
+			const TSharedPtr<FJsonValue> Lower = MakeToolWithSchemaExtras(TEXT("read"));
+			const FString UpperSchemaJson = TEXT(R"({"type":"object","properties":{"UpperValue":{"type":"string"}},"required":["UpperValue"]})");
+			const FString LowerSchemaJson = TEXT(R"({"type":"object","properties":{"lowerValue":{"type":"integer"}},"required":["lowerValue"]})");
+			Upper->AsObject()->SetObjectField(TEXT("inputSchema"), ParseObject(UpperSchemaJson));
+			Lower->AsObject()->SetObjectField(TEXT("inputSchema"), ParseObject(LowerSchemaJson));
+			Upper->AsObject()->SetStringField(TEXT("description"), TEXT("Uppercase tool"));
+			Lower->AsObject()->SetStringField(TEXT("description"), TEXT("Lowercase tool"));
+#if !NO_LOGGING
+			LOG_SCOPE_VERBOSITY_OVERRIDE(LogMCPClientToolset, ELogVerbosity::Warning);
+			AddExpectedMessage(TEXT("external tool names 'Read' and 'read' differ only by case"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+			const TSharedPtr<FJsonObject> Parsed = ParseObject(FMCP::BuildSchemaFromMCPTools(TEXT("MyMCP"), TEXT("desc"), FString(), {Upper, Lower}));
+			if (!TestTrue(TEXT("Schema parses"), Parsed.IsValid())) { return; }
+			const TArray<TSharedPtr<FJsonValue>>& Tools = Parsed->GetArrayField(TEXT("tools"));
+			if (!TestEqual(TEXT("Both remote tools and reconnect remain"), Tools.Num(), 3)) { return; }
+			TestEqualSensitive(TEXT("Uppercase name remains distinct"), Tools[0]->AsObject()->GetStringField(TEXT("name")), TEXT("MyMCP.Read"));
+			TestEqualSensitive(TEXT("Lowercase name remains distinct"), Tools[1]->AsObject()->GetStringField(TEXT("name")), TEXT("MyMCP.read"));
+			TestEqualSensitive(TEXT("Uppercase descriptor remains distinct"), Tools[0]->AsObject()->GetStringField(TEXT("description")), TEXT("Uppercase tool"));
+			TestEqualSensitive(TEXT("Lowercase descriptor remains distinct"), Tools[1]->AsObject()->GetStringField(TEXT("description")), TEXT("Lowercase tool"));
+			for (int32 Index = 0; Index != 2; ++Index)
+			{
+				const FString ExpectedProperty = Index == 0 ? TEXT("UpperValue") : TEXT("lowerValue");
+				const FString ExpectedType = Index == 0 ? TEXT("string") : TEXT("integer");
+				const TSharedPtr<FJsonObject> InputSchema = Tools[Index]->AsObject()->GetObjectField(TEXT("inputSchema"));
+				if (!TestTrue(TEXT("Input schema is valid"), InputSchema.IsValid())) { continue; }
+				TestEqualSensitive(TEXT("Schema type keeps its spelling"), InputSchema->GetStringField(TEXT("type")), TEXT("object"));
+				const TSharedPtr<FJsonObject> Properties = InputSchema->GetObjectField(TEXT("properties"));
+				if (!TestTrue(TEXT("Schema properties are valid"), Properties.IsValid())) { continue; }
+				TestEqual(TEXT("One input property remains"), Properties->Values.Num(), 1);
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Property : Properties->Values)
+				{
+					TestEqualSensitive(TEXT("Property name keeps its spelling"), Property.Key, ExpectedProperty);
+					const TSharedPtr<FJsonObject> PropertySchema = Property.Value.IsValid() ? Property.Value->AsObject() : nullptr;
+					if (TestTrue(TEXT("Property schema is valid"), PropertySchema.IsValid())) { TestEqualSensitive(TEXT("Property type keeps its spelling"), PropertySchema->GetStringField(TEXT("type")), ExpectedType); }
+				}
+				const TArray<TSharedPtr<FJsonValue>>& Required = InputSchema->GetArrayField(TEXT("required"));
+				if (TestEqual(TEXT("One required property remains"), Required.Num(), 1)) { TestEqualSensitive(TEXT("Required name keeps its spelling"), Required[0]->AsString(), ExpectedProperty); }
 			}
+		});
+
+		It(TEXT("filters remote Reconnect separately from synthetic reconnect"), [this]()
+		{
+			FMCP::FConfig Config;
+			Config.Name = TEXT("CaseFilterClient");
+			const TSharedRef<FMCP> Toolset = MakeShared<FMCP>(FMCP::FPrivateToken{}, Config);
+#if !NO_LOGGING
+			LOG_SCOPE_VERBOSITY_OVERRIDE(LogMCPClientToolset, ELogVerbosity::Warning);
+			AddExpectedMessage(TEXT("differs only by case from synthetic tool"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+			Toolset->CachedSchema = FMCP::BuildSchemaFromMCPTools(Config.Name, FString(), FString(), {MakeToolWithSchemaExtras(TEXT("Reconnect"))});
+			Toolset->SetNameFilters({TEXT("/[.]Reconnect$/")}, {});
+			const TArray<FString> Names = Toolset->GetJsonSchema().ListToolNames();
+			if (TestEqual(TEXT("Synthetic tool remains advertised"), Names.Num(), 1)) { TestEqualSensitive(TEXT("Only lowercase reconnect remains"), Names[0], TEXT("CaseFilterClient.reconnect")); }
+			TestTrue(TEXT("Synthetic reconnect remains enabled"), Toolset->IsToolEnabled(TEXT("CaseFilterClient.reconnect")));
+			const TValueOrError<FString, FString> Result = Toolset->ExecuteTool(TEXT("Reconnect"), TEXT("{}")).Get();
+			if (TestTrue(TEXT("Blocked remote tool returns an error"), Result.HasError())) { TestEqualSensitive(TEXT("The name filter rejects the remote tool"), Result.GetError(), TEXT("Tool 'Reconnect' not found in toolset 'CaseFilterClient'")); }
+			TestTrue(TEXT("No blocked remote request was queued"), Toolset->PendingRequests.IsEmpty());
+			Toolset->SetNameFilters({TEXT("/[.]Reconnect$/"), TEXT("/[.]reconnect$/")}, {});
+			TestFalse(TEXT("Blocking both names disables the toolset"), Toolset->IsEnabled());
+			TestTrue(TEXT("Fully blocked schema is empty"), Toolset->GetJsonSchema().IsEmpty());
 		});
 
 		It(TEXT("reports no collision when no real tool is named 'reconnect'"), [this]()
@@ -1987,6 +2051,95 @@ void FMCPClientToolsetSpec::Define()
 			TestTrue(TEXT("readOnlyHint kept"), ToolAnnotations(Schema, 1)->GetBoolField(TEXT("readOnlyHint")));
 			TestFalse(TEXT("server's annotations left unchanged"), ServerAnnotations[0]->HasField(TEXT("accessMode")));
 		});
+	});
+
+	Describe(TEXT("ToolNameCase"), [this]()
+	{
+		LatentIt(TEXT("rejects unadvertised aliases before sending to a tolerant server"), FTimespan::FromSeconds(15), [this](const FDoneDelegate& Done)
+		{
+			const TSharedRef<FMCPRecoveryTestServer> Server = MakeShared<FMCPRecoveryTestServer>();
+			Server->SessionId = TEXT("session-b");
+			Server->bInitialized = true;
+			if (!TestTrue(TEXT("Server starts"), Server->Start())) { Server->Stop(); Done.Execute(); return; }
+			FMCP::FConfig Config;
+			Config.Name = TEXT("CaseSensitiveAliasTest");
+			Config.ServerUrl = FString::Printf(TEXT("http://127.0.0.1:%u%s"), Server->Port, *Server->Path);
+			Config.Transport = FMCP::FConfig::ETransport::StreamableHTTP;
+			const TSharedRef<FMCP> Toolset = MakeShared<FMCP>(FMCP::FPrivateToken{}, Config);
+			Toolset->StreamableSessionId = Server->SessionId;
+			const TSharedPtr<FJsonObject> Catalog = ParseObject(TEXT("{\"result\":{\"tools\":[{\"name\":\"Read\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"read\",\"inputSchema\":{\"type\":\"object\"}}]}}"));
+#if !NO_LOGGING
+			LOG_SCOPE_VERBOSITY_OVERRIDE(LogMCPClientToolset, ELogVerbosity::Warning);
+			AddExpectedMessage(TEXT("external tool names 'Read' and 'read' differ only by case"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+			TestEqual(TEXT("Both remote names are discovered"), Toolset->ApplyToolsListResult(Catalog, TEXT("")), 2);
+			TestEqual(TEXT("Both remote names remain after refresh"), Toolset->ApplyToolsListResult(Catalog, TEXT("")), 2);
+			Toolset->SetNameFilters({TEXT("/Read$/")}, {});
+			const auto AliasResult = MakeShared<TFuture<TValueOrError<FString, FString>>>(Toolset->ExecuteTool(TEXT("READ"), TEXT("{}")));
+			const auto ExactResult = MakeShared<TFuture<TValueOrError<FString, FString>>>(Toolset->ExecuteTool(TEXT("read"), TEXT("{}")));
+			const double Deadline = FPlatformTime::Seconds() + 10.0;
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this, Server, Toolset, AliasResult, ExactResult, Deadline, Done](float)
+			{
+				Server->Tick();
+				if ((!AliasResult->IsReady() || !ExactResult->IsReady()) && FPlatformTime::Seconds() < Deadline) { return true; }
+				if (TestTrue(TEXT("Unadvertised alias completes"), AliasResult->IsReady())) { TestTrue(TEXT("Unadvertised alias is rejected"), AliasResult->Get().HasError()); }
+				if (TestTrue(TEXT("Advertised exact call completes"), ExactResult->IsReady())) { TestTrue(TEXT("Advertised exact call succeeds"), ExactResult->Get().HasValue()); }
+				TestEqual(TEXT("Only the advertised call reaches the tolerant server"), Server->Methods.FilterByPredicate([](const FString& Method) { return Method == TEXT("tools/call"); }).Num(), 1);
+				if (TestTrue(TEXT("Server receives the permitted call"), Server->LastToolCallParameters.IsValid()))
+				{
+					TestEqualSensitive(TEXT("Wire name is the permitted lowercase tool"), Server->LastToolCallParameters->GetStringField(TEXT("name")), TEXT("read"));
+				}
+				Server->Stop();
+				Done.Execute();
+				return false;
+			}));
+		});
+
+		for (const FString& Name : {FString(TEXT("Read")), FString(TEXT("read")), FString(TEXT("Reconnect")), FString(TEXT("reconnect"))})
+		{
+			const TCHAR* NameForm = Name.Equals(Name.ToLower(), ESearchCase::CaseSensitive) ? TEXT("lowercase") : TEXT("initial uppercase");
+			LatentIt(FString::Printf(TEXT("sends the exact remote name %s with %s letters"), *Name, NameForm), FTimespan::FromSeconds(15), [this, Name](const FDoneDelegate& Done)
+			{
+				const TSharedRef<FMCPRecoveryTestServer> Server = MakeShared<FMCPRecoveryTestServer>();
+				Server->SessionId = TEXT("session-b");
+				Server->bInitialized = true;
+				if (!TestTrue(TEXT("Server starts"), Server->Start()))
+				{
+					Server->Stop();
+					Done.Execute();
+					return;
+				}
+				FMCP::FConfig Config;
+				Config.Name = TEXT("CaseSensitiveClientTest");
+				Config.ServerUrl = FString::Printf(TEXT("http://127.0.0.1:%u%s"), Server->Port, *Server->Path);
+				Config.Transport = FMCP::FConfig::ETransport::StreamableHTTP;
+				const TSharedRef<FMCP> Toolset = MakeShared<FMCP>(FMCP::FPrivateToken{}, Config);
+				Toolset->StreamableSessionId = Server->SessionId;
+				const TSharedPtr<FJsonObject> Catalog = ParseObject(TEXT("{\"result\":{\"tools\":[{\"name\":\"Read\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"read\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"Reconnect\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"reconnect\",\"inputSchema\":{\"type\":\"object\"}}]}}"));
+#if !NO_LOGGING
+				LOG_SCOPE_VERBOSITY_OVERRIDE(LogMCPClientToolset, ELogVerbosity::Warning);
+				AddExpectedError(TEXT("skipping the synthetic reconnect tool"), EAutomationExpectedErrorFlags::Contains, 1);
+				AddExpectedMessage(TEXT("external tool names"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+#endif
+				TestEqual(TEXT("Client discovers all case-distinct names"), Toolset->ApplyToolsListResult(Catalog, TEXT("")), 4);
+				TestTrue(TEXT("External provider permits case-distinct names"), Toolset->AllowsCaseDistinctToolNames());
+				const auto Result = MakeShared<TFuture<TValueOrError<FString, FString>>>(Toolset->ExecuteTool(Name, TEXT("{}"), UE::ToolsetRegistry::FToolCallContext()));
+				const double Deadline = FPlatformTime::Seconds() + 10.0;
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this, Server, Toolset, Result, Deadline, Done, Name](float)
+				{
+					Server->Tick();
+					if (!Result->IsReady() && FPlatformTime::Seconds() < Deadline) { return true; }
+					if (TestTrue(TEXT("Remote call completes"), Result->IsReady())) { TestTrue(TEXT("Remote call succeeds"), Result->Get().HasValue()); }
+					if (TestTrue(TEXT("Server receives the call"), Server->LastToolCallParameters.IsValid()))
+					{
+						TestEqualSensitive(TEXT("Wire name preserves exact spelling"), Server->LastToolCallParameters->GetStringField(TEXT("name")), Name);
+					}
+					Server->Stop();
+					Done.Execute();
+					return false;
+				}));
+			});
+		}
 	});
 
 	// -------------------------------------------------------------------------

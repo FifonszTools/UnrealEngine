@@ -11,6 +11,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/OutputDeviceNull.h"
+#include "Logging/LogScopedVerbosityOverride.h"
+#include "ModelContextProtocol.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -108,15 +110,16 @@ void FModelContextProtocolModuleTests::Define()
 			}
 		});
 
-		It("should find tools case-insensitively", [this]()
+		It("should reject tool names with different case", [this]()
 		{
 			if (!TestNotNull("Module should exist", Module)) { return; }
 			MockTool->Name = TEXT("test_case_sensitive");
 			TSharedRef<IModelContextProtocolTool> ToolRef = MockTool.ToSharedRef();
-			Module->AddTool(ToolRef);
 			ToolsToCleanUp.Add(ToolRef);
+			if (!TestTrue(TEXT("Tool registers"), Module->AddTool(ToolRef))) { return; }
+			TestEqual(TEXT("Exact lookup selects the registered tool"), Module->FindTool(MockTool->Name).Get(), &ToolRef.Get());
 			TSharedPtr<IModelContextProtocolTool> Found = Module->FindTool(TEXT("TEST_CASE_SENSITIVE"));
-			TestTrue("Case-insensitive lookup should work", Found.IsValid());
+			TestFalse("Different case does not resolve", Found.IsValid());
 		});
 
 		It("should return nullptr for unknown tool names", [this]()
@@ -126,8 +129,53 @@ void FModelContextProtocolModuleTests::Define()
 			TestFalse("Should return nullptr for unknown", Found.IsValid());
 		});
 
+		for (const bool bLowercaseFirst : {false, true})
+		{
+			It(FString::Printf(TEXT("keeps case-distinct tools with %s registration first"), bLowercaseFirst ? TEXT("lowercase") : TEXT("uppercase")), [this, bLowercaseFirst]()
+			{
+				FLogScopedVerbosityOverride VerbosityOverride(&LogModelContextProtocol, ELogVerbosity::Warning);
+				if (!TestNotNull(TEXT("Module exists"), Module)) { return; }
+				const int32 InitialCount = Module->GetTools().Num();
+				const TSharedRef<FMockModelContextProtocolTool> First = MakeShared<FMockModelContextProtocolTool>();
+				const TSharedRef<FMockModelContextProtocolTool> Second = MakeShared<FMockModelContextProtocolTool>();
+				const TSharedRef<FMockModelContextProtocolTool> Third = MakeShared<FMockModelContextProtocolTool>();
+				First->Name = bLowercaseFirst ? TEXT("test_case_read") : TEXT("test_case_Read");
+				Second->Name = bLowercaseFirst ? TEXT("test_case_Read") : TEXT("test_case_read");
+				Third->Name = TEXT("test_case_READ");
+				for (const TSharedRef<FMockModelContextProtocolTool>& Tool : {First, Second, Third})
+				{
+					ToolsToCleanUp.Add(Tool);
+					TestTrue(TEXT("Case-distinct name registers"), Module->AddTool(Tool));
+				}
+				TestEqual(TEXT("All three tools remain registered"), Module->GetTools().Num(), InitialCount + 3);
+#if !NO_LOGGING
+				AddExpectedError(TEXT("is already registered"), EAutomationExpectedErrorFlags::Contains, 3);
+#endif
+				for (const TSharedRef<FMockModelContextProtocolTool>& Tool : {First, Second, Third})
+				{
+					TestEqual(TEXT("Exact lookup selects its own tool"), Module->FindTool(Tool->Name).Get(), static_cast<IModelContextProtocolTool*>(&Tool.Get()));
+					const TSharedRef<FMockModelContextProtocolTool> Duplicate = MakeShared<FMockModelContextProtocolTool>();
+					Duplicate->Name = Tool->Name;
+					ToolsToCleanUp.Add(Duplicate);
+					TestFalse(TEXT("Exact duplicate is rejected"), Module->AddTool(Duplicate));
+				}
+				TestEqual(TEXT("Rejected duplicates do not change the count"), Module->GetTools().Num(), InitialCount + 3);
+				TestFalse(TEXT("Unregistered spelling does not resolve"), Module->FindTool(TEXT("test_case_ReAd")).IsValid());
+				TestTrue(TEXT("Third tool is removed"), Module->RemoveTool(Third));
+				TestFalse(TEXT("Removal does not enable another spelling"), Module->FindTool(TEXT("test_case_ReAd")).IsValid());
+				TestTrue(TEXT("First tool is removed"), Module->RemoveTool(First));
+				TestFalse(TEXT("One remaining tool still needs an exact name"), Module->FindTool(TEXT("test_case_ReAd")).IsValid());
+				TestFalse(TEXT("Removed spelling does not select another tool"), Module->FindTool(First->Name).IsValid());
+				TestEqual(TEXT("Remaining exact name still resolves"), Module->FindTool(Second->Name).Get(), static_cast<IModelContextProtocolTool*>(&Second.Get()));
+				TestTrue(TEXT("Second tool is removed"), Module->RemoveTool(Second));
+				TestFalse(TEXT("Removed tools no longer resolve"), Module->FindTool(TEXT("test_case_ReAd")).IsValid());
+				TestEqual(TEXT("Removal restores the initial count"), Module->GetTools().Num(), InitialCount);
+			});
+		}
+
 		It("should reject duplicate tool names", [this]()
 		{
+			FLogScopedVerbosityOverride VerbosityOverride(&LogModelContextProtocol, ELogVerbosity::Warning);
 			if (!TestNotNull("Module should exist", Module)) { return; }
 			MockTool->Name = TEXT("test_duplicate_tool");
 			TSharedRef<IModelContextProtocolTool> ToolRef = MockTool.ToSharedRef();
@@ -136,7 +184,9 @@ void FModelContextProtocolModuleTests::Define()
 
 			TSharedPtr<FMockModelContextProtocolTool> DuplicateTool = MakeShared<FMockModelContextProtocolTool>();
 			DuplicateTool->Name = TEXT("test_duplicate_tool");
+#if !NO_LOGGING
 			AddExpectedError(TEXT("is already registered"), EAutomationExpectedErrorFlags::Contains);
+#endif
 			TestFalse("AddTool should reject duplicate name", Module->AddTool(DuplicateTool.ToSharedRef()));
 		});
 
